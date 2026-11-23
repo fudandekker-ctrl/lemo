@@ -26,7 +26,9 @@ ThreadContext::Binding::~Binding() {
 }
 ThreadContext::Binding ThreadContext::bind_root() { return Binding(std::make_shared<State>()); }
 ThreadContext::Binding ThreadContext::bind(const Snapshot &snapshot) {
-    return Binding(std::make_shared<State>(*snapshot.state_));
+    if (current()) throw std::logic_error("Native thread context is already bound");
+    // Clone before publishing: one Snapshot may initialize several children.
+    return Binding(inherit(*snapshot.state_));
 }
 bool ThreadContext::is_bound() noexcept { return bool(current()); }
 ThreadContext::Snapshot ThreadContext::capture() {
@@ -37,8 +39,28 @@ ThreadContext::Snapshot ThreadContext::capture() {
         if (it->second.key.expired()) { released.push_back(it->second.value);it=state->slots.erase(it); }
         else ++it;
     }
-    auto copy=std::make_shared<const State>(*state);
+    auto copy=inherit(*state);
     return Snapshot(std::move(copy));
+}
+std::shared_ptr<ThreadContext::State> ThreadContext::inherit(const State &source) {
+    auto result = std::make_shared<State>();
+    for (const auto &entry : source.slots) {
+        const auto key = entry.second.key.lock();
+        if (!key) continue;
+        auto value = key->child_clone ? key->child_clone(entry.second.value) : entry.second.value;
+        result->slots.emplace(key.get(), State::Slot{key, std::move(value)});
+    }
+    return result;
+}
+ThreadContext::Value ThreadContext::get_or_initialize(const std::shared_ptr<Key> &key,
+        const std::function<Value()> &initialize) {
+    const auto state = current();
+    if (!state) throw std::logic_error("Native thread context is not bound");
+    const auto found = state->slots.find(key.get());
+    if (found != state->slots.end() && found->second.key.lock() == key) return found->second.value;
+    auto value = initialize(); // Failure must not publish a partial initial value.
+    set(key, value);
+    return value;
 }
 ThreadContext::Value ThreadContext::get(const std::shared_ptr<Key> &key,const Value &initial) {
     auto state=current();

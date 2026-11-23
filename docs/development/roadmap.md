@@ -278,3 +278,5 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 2026-11-23 native RDD 隔离审查发现并修正 public backend 的同 schema 跨来源替换：在读取 Batch 前核对实际固定 Scan/Table 身份；负例与原 RDD 执行在[五项聚焦](../../runs/test-runner/20261123-query-execution-native-r2/report.json)通过。它属于真实 Scan/Narrow RDD 原批的正确性修订，待固定快照复审；生产 Session/Context、RDD→EP 与 AQE 仍未闭合。
 
 2026-11-23 QueryExecution 限定 native profile 已接原规划/执行时序：原 Analyzer→Optimizer→七策略 Planner→安全准备→真实 SQLExecutionRDD/Narrow/Source，在三分片真实 DuckDB 上通过；通用默认路径保留。合同和[本批五项证据](../../runs/test-runner/20261123-query-execution-native-r2/report.json)归 [SparkPlan owner](../reference/spark-plan.md#queryexecution-的限定-native-profile)。生产 Session/Context、request bootstrap、RDD→EP/Worker 和 AQE 仍为主干缺口，当前不登记模块闭合。
+
+2026-11-23 NativeSparkContext/typed 属性继承已接正式代码：每应用 RDD IDs、required CallSite、原 ThreadContext snapshot 冻结/每次 bind 独立 clone，普通 DynamicVariable 身份不变。合同归 [RDD owner](../reference/rdd-core.md#context-properties)；生产 request bootstrap/Context共享与 RDD→EP 组合仍待接；[七项集中检查](../../runs/test-runner/20261123-native-session-context-r3/report.json)通过，不升级模块。

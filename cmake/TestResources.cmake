@@ -18,6 +18,7 @@ cspark_label_tests(resource_1
   context_stop_thread
   rdd_provenance
   spark_context_properties
+  native_spark_context
   rdd_info_factory
   catalyst_query_ingress
   native_fixed_source_contract

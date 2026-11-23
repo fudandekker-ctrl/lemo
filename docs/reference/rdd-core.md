@@ -282,7 +282,7 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 ### 尚未接入的主干和非阻塞细节
 
 - **JSON与withScope：** to_json/from_json/to_string目前明确拒绝，未安装Jackson对应的控制元数据映射，不引入引擎或临时JSON模型。withScope两重载尚未移植；归RDD来源模块。完成条件为源Suite:54–135的JSON顺序/祖先round-trip和嵌套属性行为，并补ignoreParent、body异常恢复及畸形旧scope的边界。源在try之前解析旧scope，noOverride按“存在”判断（包括空文本/false），finally恢复原始scope和noOverride字符串；allowNesting=true不清父noOverride。不能以typed scope构造证明这些入口已支持。
-- **真实创建捕获：** [RDDNode已在构造期保存creationSite并按源读取scope属性](#rdd-info-factory)；属性缺失得到None，存在值则调用明确拒绝的JSON入口，不能伪造解析成功。[属性与调用点helpers](#context-properties)已保留缺失/空值/删除、clone及覆盖语义；真实线程属性provider和子线程快照交接尚未安装，不能用TaskContext共享属性身份替代继承clone。C++无法直接复刻JVM调用栈，需提供实际前端/宿主来源绑定，未支持时拒绝，不填CallSite.empty。
+- **真实创建捕获：** [RDDNode已在构造期保存creationSite并按源读取scope属性](#rdd-info-factory)；属性缺失得到None，存在值则调用明确拒绝的JSON入口，不能伪造解析成功。[属性与调用点helpers](#context-properties)已保留缺失/空值/删除、clone及覆盖语义；下节 NativeSparkContext 已提供 typed 属性继承与快照交接；生产 request thread 尚未接入，不能用TaskContext共享属性身份替代继承clone。C++无法直接复刻JVM调用栈，需提供实际前端/宿主来源绑定，未支持时拒绝，不填CallSite.empty。
 - **fromRdd工厂：** [实际工厂已接入](#rdd-info-factory)，不再是统一拒绝入口；仍按所需来源、JSON/配置及类名角色的真实能力逐项拒绝。真实Stage/StageInfo工厂与退出依赖归[运行scheduler owner](spark-scheduler.md#native-scheduler-host)。
 - **展示细节：** JSON展示、JVM诊断/自动方法名、源class简单名formatter等按上述所属模块补齐；尚未支持的路径不得以typeid原字符串、空快照或假成功替代。先闭合真实创建元数据前置，再随Stage同批实现fromStage，不把补齐所有展示重载作为下一模块前提。
 
@@ -300,7 +300,11 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 - set_call_site(String)只写短式；CallSite重载分别写两式，clear删除两键。get_call_site按源从左到右分别读短式和长式override；仅缺失字段才用一次惰性capture，空文本override有效。两override都在时不调用capture；采集失败保留原异常，不换空来源。
 - capture_call_site是源Utils.getCallSite的native绑定边界；默认明确拒绝。实际PG/宿主采集与诊断formatter尚未安装，不能将测试中的显式来源当生产栈采集实现。
 
-**线程继承仍未接：** 源SparkContext使用每context InheritableThreadLocal，子线程创建时clone父属性。C++宿主须按该时点交付独立snapshot并安装到其真实线程绑定；clone helper不等于std::thread自动继承，也没有本批新增的线程属性状态权威。TaskContext继续消费传入的同一属性对象，不能把它的共享引用误作Context子线程clone。RDD构造捕获与fromRdd已消费这些角色；真实生产宿主接线仍未安装，不能据夹具完成声明默认执行链已切换；JSON/withScope及额外展示按[既有待办](#rdd-provenance)处理。
+**native 属性继承与 Context：** [NativeSparkContext](../../include/cspark/rdd/native_spark_context.hpp)每应用实例拥有原 atomic RDD ID 序列，必须注入真实 CallSite 捕获。它复用原 helpers 的惰性覆盖规则；stop/env/persist/shuffle/resource-profile 等未接服务仍沿原接口明确拒绝，不制造另一应用或集群权威。
+
+[InheritableLocalProperties](../../include/cspark/rdd/inheritable_local_properties.hpp)复用原 ThreadContext Key/Slot，每 Context 一个私有 typed key；独立 root 首次访问创建独立属性，显式 set/null 保留身份和值。capture 在父线程冻结属性，bind 为每个 consumer 再 clone，因此同一不可变 snapshot 可交多个子线程而不共享可变 Properties。普通 DynamicVariable key 无 clone hook，原引用身份不变。clone/初始化先完成再发布；失败不安装半个 binding，已有父值保持。NativeDaemonThread 仍在构造时 capture，实际子线程 bind，孙线程继承其直接父线程。
+
+这对应固定 SparkContext.scala:378–385/799–803/2451–2456/2887–2890、Utils.scala:2996–3003，及 SparkContextSuite.scala:592–618 的继承边界。C++ snapshot 重用需 capture+bind 两次 clone，属于语言适配；不声称 std::thread 自动继承或 JVM 栈采集已实现。真实 production Context 共享、request thread bootstrap 与 CallSite owner 接线仍待入口组合；JSON/withScope仍归[原待办](#rdd-provenance)。
 
 [context_properties_test](../../tests/rdd/context_properties_test.cpp)验证源key缺失/空/删除、独立clone跨线程交接、helper读取当前安装绑定而不缓存旧对象、null get/clone与非法写、双override绕过失败capture、单override、一次惰性采集及求值顺序、原错误身份和缺宿主拒绝。夹具只为helpers提供属性对象及明确来源，不实现生产ThreadLocal provider；跨线程clone测试不冒称跑通源自动继承用例。TaskContext和TaskMetrics沿已有聚焦入口验证该属性类型移动未改变其共享身份/注册合同。
 
@@ -510,3 +514,5 @@ LocalProperties.snapshot新增锁内字符串map观察，用于[MetricsConfig](s
 TaskContext为[SQLConf只读配置](catalyst-catalog.md#sqlconf-core-port-map)增加标准shared_from_this能力，仍无SQL/Catalyst反向依赖；新配置provider按原JVM引用语义强持真实Context并live查询。未拥有Context的SQL只读构造路径拒绝，原栈上Context其它生命周期操作不变。配置作用域不是Task.run/native执行/恢复完成证明。
 
 LocalProperties的原Java Properties monitor按[SQLConf批量set合同](catalyst-catalog.md#sqlconf-core-port-map)提供with_lock桥，逐项访问与批量scope共用可重入锁，保证校验回调期间同线程属性读取及其它线程排他；不是新增属性副本或执行/取消权威。
+
+NativeSparkContext 本批[七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)覆盖实际 RDD 构造、四线程128个ID、独立Context、惰性CallSite错误身份、父子/兄弟/孙线程及snapshot多次绑定、null和真实bad_alloc后可重试；同时复验原ThreadContext、Context helpers、SQLConf scope和模块边界。生产来源采集与request bootstrap仍未安装。

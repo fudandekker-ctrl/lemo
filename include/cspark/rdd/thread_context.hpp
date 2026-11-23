@@ -6,14 +6,21 @@
  */
 #pragma once
 #include <any>
+#include <functional>
 #include <memory>
 namespace cspark::util {
 template<class T> class DynamicVariable;
+class InheritableLocalProperties;
 class ThreadContext {
     struct State;
-    struct Key {};
     using Value = std::shared_ptr<const std::any>;
+    struct Key {
+        // Ordinary DynamicVariable values retain object identity on inheritance.
+        // Only an explicitly installed typed property binding supplies a clone.
+        std::function<Value(const Value &)> child_clone;
+    };
     template<class T> friend class DynamicVariable;
+    friend class InheritableLocalProperties;
 public:
     class Snapshot {
     public:
@@ -40,6 +47,8 @@ public:
     static bool is_bound() noexcept;
 private:
     static Value get(const std::shared_ptr<Key> &, const Value &initial);
+    static Value get_or_initialize(const std::shared_ptr<Key> &, const std::function<Value()> &);
+    static std::shared_ptr<State> inherit(const State &);
     static void set(const std::shared_ptr<Key> &, Value);
     static std::shared_ptr<State> &current();
 };
