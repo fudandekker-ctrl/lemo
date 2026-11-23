@@ -122,7 +122,8 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     configure(conf);
     if (scenario.consumer == Consumer::Filter || scenario.consumer == Consumer::Chain || scenario.consumer == Consumer::Empty) {
         auto excluded = conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("") +
-            ",org.apache.spark.sql.catalyst.optimizer.PushDownPredicates";
+            ",org.apache.spark.sql.catalyst.optimizer.PushDownPredicates"
+            ",org.apache.spark.sql.catalyst.optimizer.PushPredicateThroughNonJoin";
         if (scenario.consumer == Consumer::Chain)
             excluded += ",org.apache.spark.sql.catalyst.optimizer.CollapseProject,org.apache.spark.sql.catalyst.optimizer.ColumnPruning";
         conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
@@ -203,8 +204,16 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     }
     const auto actual = std::dynamic_pointer_cast<NativeCoalescedRDD>(owner);
     check(bool(actual), "default Planner omitted actual CoalescedRDD");
-    check(scenario.consumer == Consumer::None ? root == actual : consumers > 0,
-        "default chain eliminated the actual upper P/F consumer");
+    const bool actual_consumer = scenario.consumer == Consumer::None ? root == actual : consumers > 0;
+    if (!actual_consumer) {
+        std::cerr << "COALESCE_CONSUMER_PLAN consumer=" << int(scenario.consumer) << " requested=" << scenario.requested
+            << " source_files=" << files.size() << " lower_pf=" << scenario.project_filter << " consumers=" << consumers
+            << " projects=" << projects << " filters=" << filters << " root=" << root->formatted_class_name() << '\n'
+            << "excluded=" << conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("") << '\n'
+            << "logical:\n" << logical->tree_string() << "optimized:\n" << qe->optimized_plan()->tree_string()
+            << "physical:\n" << qe->executed_plan()->tree_string();
+    }
+    check(actual_consumer, "default chain eliminated the actual upper P/F consumer");
     if (scenario.consumer == Consumer::Filter || scenario.consumer == Consumer::Empty || scenario.consumer == Consumer::Chain)
         check(filters >= 1, "disabled optional predicate pushdown did not preserve an actual upper Filter");
     if (scenario.consumer == Consumer::Chain) check(projects >= 2 && consumers >= 3,
