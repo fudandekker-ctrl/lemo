@@ -214,6 +214,7 @@ cspark_label_tests(resource_1
   catalyst_propagate_empty
   catalyst_trees
   catalyst_lazy_try
+  catalyst_query_execution_metering
   catalyst_rules
   catalyst_expressions
   catalyst_query_plan

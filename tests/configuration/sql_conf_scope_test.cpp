@@ -1,5 +1,7 @@
 #include "cspark/sql/internal/read_only_sql_conf.hpp"
 #include "cspark/catalyst/sql_conf_helper.hpp"
+#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "cspark/sql/internal/sql_conf_module.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -39,7 +41,25 @@ public:
     using SQLConfHelper::with_sql_conf;
 };
 void task_contracts() {
+    check(!SQLConf::testing_mode(), "missing host is an unknown testing fact, not false");
     rejects([] { SQLConf::get(); }, "observation host unavailable");
+    // The original first SQLConf::get above initializes the companion without a host.
+    // Its full-validation default must stay unverified for this process.
+    auto unhosted = std::make_shared<SQLConf>();
+    const auto &fields = SQLConfModule::get();
+    rejects([&] { unhosted->get_conf(*fields.plan_change_validation); }, "testing host at SQLConf module initialization");
+    rejects([&] { cspark::catalyst::rule_executor_settings_from_sql_conf(unhosted); }, "observation host unavailable");
+    unhosted->set_conf(*fields.plan_change_validation, true);
+    check(unhosted->get_conf(*fields.plan_change_validation), "explicit full value works without inventing a captured default");
+    rejects([&] { cspark::catalyst::rule_executor_settings_from_sql_conf(unhosted); }, "observation host unavailable");
+    unhosted->unset_conf(*fields.plan_change_validation);
+    rejects([&] { unhosted->get_conf(*fields.plan_change_validation); }, "testing host at SQLConf module initialization");
+    check(unhosted->get_conf(*fields.plan_change_log_level) == "TRACE" &&
+        !unhosted->get_conf(*fields.plan_change_log_rules) && !unhosted->get_conf(*fields.plan_change_log_batches) &&
+        unhosted->get_conf(*fields.lightweight_plan_change_validation), "unknown full default does not poison the other new typed declarations");
+    check(!unhosted->case_sensitive_analysis() && unhosted->max_to_string_fields() == 25 &&
+        !unhosted->char_varchar_as_string() && unhosted->dataframe_query_context_enabled(),
+        "unknown full default does not poison existing supported SQL API settings");
     auto entry = SQLConf::build_conf("spark.sql.scope.number")->int_conf().create_with_default(13);
     auto properties = std::make_shared<cspark::LocalProperties>();
     properties->set_property(entry->key, "7");
@@ -123,6 +143,21 @@ void scope_and_host_contracts(const std::shared_ptr<Runtime> &runtime) {
     SQLConf::set_runtime(runtime);
     const auto fallback = SQLConf::get_fallback_conf();
     check(SQLConf::get() == fallback && runtime->testing_probes == 0, "ordinary thread reads fallback without testing probe");
+    const auto &fields = SQLConfModule::get();
+    check(SQLConf::testing_mode() == true, "late host supplies a current testing observation");
+    rejects([&] { fallback->get_conf(*fields.plan_change_validation); }, "testing host at SQLConf module initialization");
+    rejects([&] { cspark::catalyst::rule_executor_settings_from_sql_conf(fallback); }, "testing host at SQLConf module initialization");
+    for (bool explicit_value : {false, true}) {
+        fallback->set_conf(*fields.plan_change_validation, explicit_value);
+        const auto settings = cspark::catalyst::rule_executor_settings_from_sql_conf(fallback);
+        check(settings.testing && settings.full_validation == explicit_value,
+            "late host allows explicit full settings without recapturing an unknown default");
+    }
+    fallback->unset_conf(*fields.plan_change_validation);
+    runtime->testing = false;
+    check(SQLConf::testing_mode() == false, "current testing observation tracks later native false");
+    rejects([&] { fallback->get_conf(*fields.plan_change_validation); }, "testing host at SQLConf module initialization");
+    runtime->testing = true;
     auto outer = std::make_shared<SQLConf>(), inner = std::make_shared<SQLConf>();
     check(SQLConf::with_existing_conf(outer, [&] {
         check(SQLConf::get() == outer, "outer existing scope");

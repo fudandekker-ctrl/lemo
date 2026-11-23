@@ -19,7 +19,25 @@ template<class F> void rejects(F action, const char *text) {
 class Runtime final : public SQLConfRuntime {
 public:
     bool is_scheduler_event_loop_thread() const override { return false; }
-    bool is_testing() const override { throw std::logic_error("ordinary getter must not read testing"); }
+    bool is_testing() const override {
+        const auto previous = testing_probes_.fetch_add(1);
+        // Spark SQLConf.scala captures createWithDefault(Utils.isTesting) once
+        // while loading its companion. Ordinary SQLConf.get must not repeat it.
+        if (previous != 0 || !bootstrapping_.load())
+            throw std::logic_error("ordinary getter must not read testing");
+        return false;
+    }
+    void finish_bootstrap() {
+        bootstrapping_.store(false);
+        check(testing_probes_.load() == 1, "SQLConf companion captures testing exactly once during bootstrap");
+    }
+    void check_no_later_testing() const {
+        check(!bootstrapping_.load() && testing_probes_.load() == 1,
+            "ordinary SQL/API getters do not observe testing after companion bootstrap");
+    }
+private:
+    mutable std::atomic<int> testing_probes_{0};
+    std::atomic<bool> bootstrapping_{true};
 };
 bool expected_ansi() { auto *value = std::getenv("SPARK_ANSI_SQL_MODE"); return !value || std::string(value) != "false"; }
 void independent_default() {
@@ -38,8 +56,10 @@ void independent_default() {
 }
 void values_and_bridge() {
     independent_default();
-    SQLConf::set_runtime(std::make_shared<Runtime>());
+    auto runtime = std::make_shared<Runtime>();
+    SQLConf::set_runtime(runtime);
     auto api = SqlApiConf::get();
+    runtime->finish_bootstrap();
     auto sql = SQLConf::get();
     check(api.get() == static_cast<const SqlApiConf *>(sql.get()) && api->ansi_enabled() == expected_ansi() &&
         api->max_to_string_fields() == 25, "API object bootstrap dynamically enters SQLConf, retaining its own defaults");
@@ -122,9 +142,11 @@ void values_and_bridge() {
     SqlApiConfHelper::set_conf_getter([release, independent] { return independent; }); release.reset();
     SqlApiConfHelper::set_conf_getter([] { return SQLConf::get(); });
     check(SqlApiConf::get().get() == SQLConf::get().get(), "releasing old getter captures may reenter publication safely");
+    runtime->check_no_later_testing();
 }
 void concurrent_first_use() {
-    SQLConf::set_runtime(std::make_shared<Runtime>());
+    auto runtime = std::make_shared<Runtime>();
+    SQLConf::set_runtime(runtime);
     std::atomic<int> passed{0};
     std::vector<std::thread> threads;
     for (int i = 0; i < 8; ++i) threads.emplace_back([&, i] {
@@ -139,10 +161,14 @@ void concurrent_first_use() {
         } catch (...) {}
     });
     for (auto &thread : threads) thread.join();
+    runtime->finish_bootstrap();
     check(passed == 8, "mixed SQL/API first initialization has no deadlock or partial publication");
+    check(SqlApiConf::get().get() == SQLConf::get().get(), "ordinary getter remains usable after concurrent bootstrap");
+    runtime->check_no_later_testing();
 }
 void reentrant_bootstrap() {
-    SQLConf::set_runtime(std::make_shared<Runtime>());
+    auto runtime = std::make_shared<Runtime>();
+    SQLConf::set_runtime(runtime);
     auto observed = std::make_shared<int>(0);
     auto capture = std::shared_ptr<int>(new int(0), [observed](int *value) {
         delete value;
@@ -154,6 +180,9 @@ void reentrant_bootstrap() {
     capture.reset();
     check(SqlApiConf::get()->max_to_string_fields() == 25 && *observed == 1,
         "replaced getter destruction reenters only after core bootstrap, with no API guard cycle");
+    runtime->finish_bootstrap();
+    check(SqlApiConf::get().get() == SQLConf::get().get(), "ordinary getter remains usable after reentrant bootstrap");
+    runtime->check_no_later_testing();
 }
 void sticky_module_failure() {
     // Deliberately collide via the common registry before SQLConf has loaded.
@@ -181,9 +210,12 @@ int main(int argc, char **argv) {
         else if (mode == "concurrent") concurrent_first_use();
         else if (mode == "failure") sticky_module_failure();
         else if (mode == "sql-first") {
-            SQLConf::set_runtime(std::make_shared<Runtime>());
+            auto runtime = std::make_shared<Runtime>();
+            SQLConf::set_runtime(runtime);
             auto sql = SQLConf::get();
+            runtime->finish_bootstrap();
             check(SqlApiConf::get().get() == sql.get(), "SQL-first bootstrap installs API dynamic getter");
+            runtime->check_no_later_testing();
         } else values_and_bridge();
     } catch (const std::exception &error) { cspark::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
     return 0;

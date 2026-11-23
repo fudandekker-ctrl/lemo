@@ -17,6 +17,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/rules/rule_executor.hpp"
 #include "cspark/catalyst/rules/rule_id_error.hpp"
+#include "cspark/sql/internal/sql_conf.hpp"
+#include "cspark/sql/internal/sql_conf_module.hpp"
 #include <iostream>
 #include <thread>
 
@@ -70,6 +72,219 @@ protected:
     std::optional<std::string> validate_plan_changes(const Ptr &a, const Ptr &b) const override { return full ? full(a, b) : std::nullopt; }
     std::optional<std::string> validate_plan_changes_lightweight(const Ptr &a, const Ptr &b) const override { return light ? light(a, b) : std::nullopt; }
 };
+// Native host facts remain separate from the companion's captured default.
+namespace sql = cspark::sql::internal;
+class SettingsRuntime final : public sql::SQLConfRuntime {
+public:
+    bool testing = false;
+    bool is_scheduler_event_loop_thread() const override { return false; }
+    bool is_testing() const override { return testing; }
+};
+class CountingSQLConf final : public sql::SQLConf {
+public:
+    CountingSQLConf() : observed_(std::make_shared<cspark::internal::config::FunctionProvider>(
+        [this](const std::string &key) {
+            if (key == "spark.sql.lightweightPlanChangeValidation") {
+                ++light_reads;
+                if (reject_light_read) throw std::runtime_error("unexpected lightweight setting read");
+            }
+            return raw_get(key);
+        })) {}
+    mutable int light_reads = 0;
+    bool reject_light_read = false;
+protected:
+    const cspark::internal::config::ConfigReader &config_reader() const override { return observed_; }
+private:
+    const cspark::internal::config::ConfigReader observed_;
+};
+// Exercise the real adapter on each execute, with the actual scoped SQLConf.
+class SQLConfExecutor final : public Executor {
+public:
+    std::vector<Batch> sequence;
+    std::function<void(PlanChangeLogLevel, const std::string &)> sink;
+    std::function<std::optional<std::string>(const Ptr &, const Ptr &)> full, light;
+protected:
+    std::string name() const override { return "SQLConfExecutor"; }
+    std::vector<Batch> batches() const override { return sequence; }
+    RuleExecutorSettings settings() const override { return rule_executor_settings_from_sql_conf(sql::SQLConf::get(), sink); }
+    std::optional<std::string> validate_plan_changes(const Ptr &a, const Ptr &b) const override { return full ? full(a, b) : std::nullopt; }
+    std::optional<std::string> validate_plan_changes_lightweight(const Ptr &a, const Ptr &b) const override { return light ? light(a, b) : std::nullopt; }
+};
+void sql_conf_settings_contracts() {
+    rejects([] { rule_executor_settings_from_sql_conf(nullptr); }, "actual SQLConf");
+    auto runtime = std::make_shared<SettingsRuntime>();
+    sql::SQLConf::set_runtime(runtime); // Must precede the first SQLConf companion load.
+    auto conf = std::make_shared<CountingSQLConf>();
+    const auto &fields = sql::SQLConfModule::get();
+    check(sql::SQLConf::testing_mode() == false && !conf->get_conf(*fields.plan_change_validation),
+        "first companion load captures actual false testing fact");
+    runtime->testing = true;
+    auto snapshot = rule_executor_settings_from_sql_conf(conf);
+    check(snapshot.testing && snapshot.full_validation == false && conf->light_reads == 0 &&
+        !conf->get_conf(*fields.plan_change_validation), "runtime testing changes without recapturing full default or eagerly reading light");
+    SQLConfExecutor executor;
+    executor.sequence = {{"batch-a", Executor::fixed_point(1), {decrement(), zero()}},
+        {"batch-b", Executor::fixed_point(1), {decrement()}}};
+    std::vector<std::pair<PlanChangeLogLevel, std::string>> logs;
+    executor.sink = [&](auto level, const auto &message) { logs.emplace_back(level, message); };
+    sql::SQLConf::with_existing_conf(conf, [&] {
+        check(conf->get_conf(*fields.plan_change_log_level) == "TRACE" &&
+            !conf->get_conf(*fields.plan_change_log_rules) && !conf->get_conf(*fields.plan_change_log_batches),
+            "source defaults preserve TRACE and absent optional filters");
+        const std::vector<std::pair<std::string, PlanChangeLogLevel>> levels = {
+            {"tRaCe", PlanChangeLogLevel::Trace}, {"dEbUg", PlanChangeLogLevel::Debug},
+            {"iNfO", PlanChangeLogLevel::Info}, {"wArN", PlanChangeLogLevel::Warn}, {"eRrOr", PlanChangeLogLevel::Error}};
+        for (const auto &entry : levels) {
+            conf->set_conf_string(fields.plan_change_log_level->key, entry.first);
+            logs.clear();
+            check(value(executor.execute(number(3))) == 0 && logs.size() == 5 &&
+                std::all_of(logs.begin(), logs.end(), [&](const auto &log) { return log.first == entry.second; }),
+                "each SQLConf level reaches actual rule/batch/metrics logging");
+        }
+        check(conf->get_conf(*fields.plan_change_log_level) == "ERROR", "typed log level uses ROOT uppercase");
+        rejects([&] { conf->set_conf_string(fields.plan_change_log_level->key, "fatal"); }, "Invalid value");
+        check(conf->get_conf_string(fields.plan_change_log_level->key) == "eRrOr" &&
+            conf->get_conf(*fields.plan_change_log_level) == "ERROR", "invalid level preserves previous explicit value");
+        conf->set_conf_string(fields.plan_change_log_rules->key, "");
+        conf->set_conf_string(fields.plan_change_log_batches->key, "");
+        snapshot = rule_executor_settings_from_sql_conf(conf);
+        check(snapshot.plan_change_log.rules && snapshot.plan_change_log.rules->empty() &&
+            snapshot.plan_change_log.batches && snapshot.plan_change_log.batches->empty(), "Some(empty) is not an absent filter");
+        logs.clear(); executor.execute(number(3));
+        check(logs.size() == 1 && logs[0].second.find("Metrics") != std::string::npos,
+            "explicit empty rule/batch filters suppress their logs but preserve metrics");
+        conf->set_conf_string(fields.plan_change_log_rules->key, " , Decrement, missing, Decrement, ");
+        conf->set_conf_string(fields.plan_change_log_batches->key, " , batch-b, absent, ");
+        snapshot = rule_executor_settings_from_sql_conf(conf);
+        check(snapshot.plan_change_log.rules && *snapshot.plan_change_log.rules == std::set<std::string>{"Decrement", "missing"} &&
+            snapshot.plan_change_log.batches && *snapshot.plan_change_log.batches == std::set<std::string>{"batch-b", "absent"},
+            "CSV filters trim whitespace, discard empty names and deduplicate");
+        logs.clear(); executor.execute(number(3));
+        check(logs.size() == 3 && logs[0].second.find("Applying Rule Decrement") != std::string::npos &&
+            logs[1].second == "Batch batch-b has no effect." && logs[2].second.find("Metrics") != std::string::npos,
+            "rule and batch filters select independently, including unchanged batches");
+        conf->unset_conf(*fields.plan_change_log_rules);
+        conf->unset_conf(*fields.plan_change_log_batches);
+        snapshot = rule_executor_settings_from_sql_conf(conf);
+        check(!snapshot.plan_change_log.rules && !snapshot.plan_change_log.batches, "RESET restores None for both optional filters");
+        logs.clear(); executor.execute(number(3));
+        check(logs.size() == 5, "absent filters select all rules and batches again");
+    });
+    // SQLConf-backed settings must drive the same full/light matrix as Spark's suite.
+    executor.sequence = {{"validate", Executor::fixed_point(1), {decrement()}}};
+    int full_calls = 0, light_calls = 0;
+    executor.full = [&](const Ptr &before, const Ptr &after) -> std::optional<std::string> {
+        ++full_calls;
+        return before->fast_equals(*after) ? std::nullopt : std::optional<std::string>("full SQLConf failure");
+    };
+    executor.light = [&](const Ptr &, const Ptr &) -> std::optional<std::string> { ++light_calls; return "light SQLConf failure"; };
+    sql::SQLConf::with_existing_conf(conf, [&] {
+        for (bool full : {false, true}) for (bool light : {false, true}) {
+            conf->set_conf(*fields.plan_change_validation, full);
+            conf->set_conf(*fields.lightweight_plan_change_validation, light);
+            conf->light_reads = full_calls = light_calls = 0;
+            check(value(executor.execute(number(0))) == 0 && conf->light_reads == 0 &&
+                full_calls == (full ? 1 : 0) && light_calls == 0, "no-op never reads lightweight or validates an equal replacement");
+            conf->light_reads = full_calls = light_calls = 0;
+            if (full || light) rejects([&] { executor.execute(number(1)); }, full ? "full SQLConf failure" : "light SQLConf failure");
+            else check(value(executor.execute(number(1))) == 0, "both SQLConf validation settings disable checks");
+            check(conf->light_reads == (full ? 0 : 1) && full_calls == (full ? 2 : 0) &&
+                light_calls == (!full && light ? 1 : 0), "full validation takes precedence without evaluating lightweight");
+        }
+        conf->set_conf(*fields.plan_change_validation, true);
+        conf->reject_light_read = true;
+        executor.full = {};
+        check(value(executor.execute(number(1))) == 0, "full validation short circuits even a failing lightweight reader");
+        conf->set_conf(*fields.plan_change_validation, false);
+        check(value(executor.execute(number(0))) == 0, "no-op short circuits even a failing lightweight reader");
+        rejects([&] { executor.execute(number(1)); }, "unexpected lightweight setting read");
+        conf->reject_light_read = false;
+        conf->unset_conf(*fields.lightweight_plan_change_validation);
+        conf->light_reads = light_calls = 0;
+        rejects([&] { executor.execute(number(1)); }, "light SQLConf failure");
+        check(conf->light_reads == 1 && light_calls == 1, "default lightweight=true reaches validation on effective rewrite");
+    });
+    // Eager fields are immutable snapshots; only the deferred lightweight read stays live.
+    {
+        auto eager = std::make_shared<sql::SQLConf>();
+        eager->set_conf(*fields.plan_change_validation, false);
+        eager->set_conf(*fields.lightweight_plan_change_validation, false);
+        eager->set_conf_string(fields.plan_change_log_level->key, "debug");
+        TestExecutor captured;
+        logs.clear();
+        captured.configuration = rule_executor_settings_from_sql_conf(eager, executor.sink);
+        captured.sequence = {{"captured", Executor::fixed_point(1), {decrement()}}};
+        captured.full = [](const Ptr &, const Ptr &) -> std::optional<std::string> { return "new full snapshot"; };
+        eager->set_conf(*fields.plan_change_validation, true);
+        eager->set_conf_string(fields.plan_change_log_level->key, "error");
+        eager->set_conf_string(fields.plan_change_log_rules->key, "");
+        eager->set_conf_string(fields.plan_change_log_batches->key, "");
+        check(value(captured.execute(number(1))) == 0 && logs.size() == 3 &&
+            std::all_of(logs.begin(), logs.end(), [](const auto &log) { return log.first == PlanChangeLogLevel::Debug; }),
+            "full/log level/filters retain factory-time values despite later conf mutations");
+        captured.configuration = rule_executor_settings_from_sql_conf(eager, executor.sink);
+        try { captured.execute(number(1)); throw std::logic_error("missing configured initial validation failure"); }
+        catch (const PlanValidationError &error) {
+            check(error.error_class() == "PLAN_VALIDATION_FAILED_RULE_EXECUTOR" &&
+                error.parameters().at("reason") == "new full snapshot", "next factory snapshot observes full and validates initial plan");
+        }
+    }
+    // The source lazy val is evaluated after the first effective rewrite and cached only for that execute.
+    executor.light = [&](const Ptr &, const Ptr &) -> std::optional<std::string> { ++light_calls; return {}; };
+    bool change_to_true = true;
+    int expected_reads = 0;
+    auto no_op = std::make_shared<Change>("before-change", [&](const Ptr &plan) {
+        check(conf->light_reads == expected_reads, "lightweight remains unread before first effective rewrite"); return plan;
+    });
+    auto first = std::make_shared<Change>("first-change", [&](const Ptr &plan) {
+        check(conf->light_reads == expected_reads, "settings creation does not read lightweight");
+        if (change_to_true) conf->set_conf(*fields.lightweight_plan_change_validation, true);
+        return number(value(plan) - 1);
+    });
+    auto second = std::make_shared<Change>("second-change", [&](const Ptr &plan) {
+        check(conf->light_reads == expected_reads + 1, "first effective rewrite reads exactly once");
+        conf->set_conf(*fields.lightweight_plan_change_validation, false);
+        return number(value(plan) - 1);
+    });
+    executor.sequence = {{"lazy", Executor::fixed_point(1), {no_op, first, second}}};
+    sql::SQLConf::with_existing_conf(conf, [&] {
+        conf->set_conf(*fields.lightweight_plan_change_validation, false);
+        conf->light_reads = light_calls = 0;
+        check(value(executor.execute(number(3))) == 1 && conf->light_reads == 1 && light_calls == 2,
+            "lazy read sees first rewrite mutation, then caches true across later mutation");
+        expected_reads = 1; change_to_true = false; light_calls = 0;
+        check(value(executor.execute(number(3))) == 1 && conf->light_reads == 2 && light_calls == 0,
+            "new execute rereads false once rather than reusing the previous lazy value");
+    });
+    // A new settings snapshot observes the currently scoped conf, never a stale outer one.
+    auto inner = std::make_shared<sql::SQLConf>();
+    inner->set_conf(*fields.plan_change_validation, false);
+    inner->set_conf(*fields.lightweight_plan_change_validation, true);
+    conf->set_conf(*fields.lightweight_plan_change_validation, false);
+    executor.sequence = {{"scoped", Executor::fixed_point(1), {decrement()}}};
+    executor.light = [&](const Ptr &, const Ptr &) -> std::optional<std::string> { return "inner scoped validation"; };
+    sql::SQLConf::with_existing_conf(conf, [&] {
+        check(value(executor.execute(number(1))) == 0, "outer conf disables lightweight");
+        sql::SQLConf::with_existing_conf(inner, [&] { rejects([&] { executor.execute(number(1)); }, "inner scoped validation"); });
+        check(value(executor.execute(number(1))) == 0, "nested scope restores outer settings identity");
+    });
+    // The deferred typed reader owns its SQLConf until settings are released.
+    std::weak_ptr<sql::SQLConf> weak;
+    TestExecutor retained;
+    {
+        auto owned = std::make_shared<sql::SQLConf>(); weak = owned;
+        owned->set_conf(*fields.plan_change_validation, false);
+        retained.configuration = rule_executor_settings_from_sql_conf(owned);
+    }
+    retained.sequence = {{"owned", Executor::fixed_point(1), {decrement()}}};
+    int retained_checks = 0;
+    retained.light = [&](const Ptr &, const Ptr &) -> std::optional<std::string> { ++retained_checks; return {}; };
+    check(!weak.expired() && value(retained.execute(number(1))) == 0 && retained_checks == 1,
+        "deferred provider retains and reads SQLConf after caller releases it");
+    retained.configuration = {};
+    check(weak.expired(), "releasing settings releases captured SQLConf without a cycle");
+    runtime->testing = false;
+}
 void strategy_contracts() {
     TestExecutor executor;
     executor.configuration.testing = true;
@@ -312,6 +527,6 @@ void tracking_and_logging_contracts() {
 }
 } // namespace
 int main() {
-    try { strategy_contracts(); validation_contracts(); ordered_failure_and_success_contracts(); once_recheck_accounting(); rule_id_errors_and_laziness(); tracking_and_logging_contracts(); std::cout << "Catalyst rules contracts passed\n"; return 0; }
+    try { sql_conf_settings_contracts(); strategy_contracts(); validation_contracts(); ordered_failure_and_success_contracts(); once_recheck_accounting(); rule_id_errors_and_laziness(); tracking_and_logging_contracts(); std::cout << "Catalyst rules contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -875,3 +875,5 @@ StackCoercion/StackTypeCoercion归 `cspark_catalyst_analysis`，沿原TypeCoerci
 [StringLiteralTypeCoercion/StringLiteralCoercion](../../include/cspark/catalyst/analysis/string_literal_type_coercion.hpp)归既有cspark_catalyst_analysis，拥有原匹配、分析期求值时机和Literal替换；[native查询服务](../../include/cspark/native_planning/catalyst_type_coercion.hpp)仍归cspark_catalyst_duckdb，消费原生Cast/常量求值及错误分类，LP不保存连接。未新增库或反向依赖；[资格/待办/验证](catalyst-rules.md#string-literal-type-coercion)只在原owner维护。
 
 [RuleIdNotFoundError](../../include/cspark/catalyst/rules/rule_id_error.hpp)归既有cspark_catalyst基础模块，仅为源规则登记失败的结构化异常；RuleId/TreeNode不反向包含错误头。Once错误复用现有RuleExecutor的PlanValidationError和对照生成器，不新增库或协议；[核心错误、消费者与待办](catalyst-rules.md#rule-executor-core-contracts)在原owner维护。
+
+[rule_executor_settings.cpp](../../src/catalyst/rules/rule_executor_settings.cpp)归既有cspark_catalyst，单向消费SQLConf typed声明/原宿主事实；SQL内部配置不反向依赖Catalyst。轻量校验provider属于查询执行入口配置，不进入LP或Task数据面。[metering](../../include/cspark/catalyst/rules/query_execution_metering.hpp)仍持有唯一计数与presence，不新增库/协议；详细合同见[规则owner](catalyst-rules.md#rule-executor-sql-conf)。

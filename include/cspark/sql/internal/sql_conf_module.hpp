@@ -24,6 +24,11 @@ public:
     SQLConfModule(const SQLConfModule &) = delete;
     SQLConfModule &operator=(const SQLConfModule &) = delete;
     template<class T> using Entry = std::shared_ptr<cspark::internal::config::ConfigEntry<T>>;
+    const Entry<std::string> plan_change_log_level;
+    const std::shared_ptr<cspark::internal::config::OptionalConfigEntry<std::string>> plan_change_log_rules;
+    const std::shared_ptr<cspark::internal::config::OptionalConfigEntry<std::string>> plan_change_log_batches;
+    const Entry<bool> plan_change_validation;
+    const Entry<bool> lightweight_plan_change_validation;
     const Entry<bool> case_sensitive_analysis;
     const Entry<std::string> session_local_time_zone;
     const Entry<bool> ansi_enabled;

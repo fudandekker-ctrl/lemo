@@ -293,7 +293,7 @@ QueryPlanningTracker 仍假设单线程规划，不把共享 Tracker 的并发�
 
 Rule 和 Executor 显式提供 canonical 名称，替代 JVM 类名反射；RuleId 延迟查表行为保留。Strategy 用不可混淆的 Once / FixedPoint kind 表达 Scala case object / case class；Batch 字段仍为名称、策略和有序规则序列。节点继续使用[永久通用树接口](catalyst-trees.md)，不接入小型 LP 原型。
 
-RuleExecutorSettings 是每次执行读取的配置快照，映射 SQLConf 的 testing/full/lightweight 和日志设置；其生产配置适配待 query-context 模块统一接入，不建立另一套进程全局 SQLConf。PlanChangeLogger 通过带级别的 sink 输出 C++ 诊断，替代 JVM Logging/MDC；计划对照保留左右变化展示，空 sink 不输出。日志文本排版和哈希不承担跨进程身份或协议兼容。
+RuleExecutorSettings 是每次执行读取的配置快照；[typed SQLConf工厂](#rule-executor-sql-conf)已提供testing/full与日志配置，并保留lightweight首次有效改写时的懒读取。正式会话/Analyzer/Optimizer供给点仍待query-context安装，不建立另一套进程全局SQLConf。PlanChangeLogger 通过带级别的 sink 输出 C++ 诊断，替代 JVM Logging/MDC；计划对照保留左右变化展示，空 sink 不输出。日志文本排版和哈希不承担跨进程身份或协议兼容。
 
 Tracker 的 LogicalPlan 回调使用正式永久类型，不用旧 variant LP 或 AnyTreeNode 替代。通用rules_test的空引用夹具只验证通知次数；[QueryExecution实际LP交接](#rule-executor-core-contracts)另核成功时已分析计划身份、失败时原计划身份及相应phase边界，仍不代表默认生产规划链接通。top-K 用 partial_sort 替代 BoundedPriorityQueue，返回范围和按耗时降序合同相同，不承诺相同耗时的顺序。
 
@@ -322,7 +322,7 @@ Tracker 的 LogicalPlan 回调使用正式永久类型，不用旧 variant LP �
 
 [本批八项聚焦](../../runs/test-runner/20261123-rule-executor-contracts-final/report.json)范围为rules、trees/ID pruning、TypeCoercionRule、AnalysisContext动态入口、Optimizer框架、Resolver后处理、QueryExecution及模块边界，结果以具名report为准。源码机制核对包含独立只读审计；本批最终差异由作者核对，按开发批次节奏未新增独立交付review，不声称完成额外review或整个模块认证。
 
-**仍待完成，非重复台账：** 正式SQLConf→RuleExecutorSettings及日志配置供给/会话装配归[query-context owner](catalyst-catalog.md)，完整默认Analyzer/Optimizer内容归本页对应节；核心执行器不以空规则或默认子集解除拒绝。通用模块的完整公开接口/组合及最终源码证据仍需里程碑核证，不能仅凭本批八项将状态升级为模块闭合。展示类非阻塞待办为QueryExecutionMetering.dump中仅有效调用而尚未累计total-time的名字可见性（源按timeMap列行，当前聚合map可列出该名字）、四个独立total getter的原API对应及更多日志边界；全局快照差值可包含其它线程，与每查询Tracker隔离合同分开。这些最终范围须按原机制补齐/核证，不能因推迟而删除；没有在本批扩展为生产多机或AQE验证。
+**仍待完成，非重复台账：** 正式SQLConf→RuleExecutorSettings及日志配置供给/会话装配归[query-context owner](catalyst-catalog.md)，完整默认Analyzer/Optimizer内容归本页对应节；核心执行器不以空规则或默认子集解除拒绝。通用模块的完整公开接口/组合及最终源码证据仍需里程碑核证，不能仅凭本批八项将状态升级为模块闭合。[QueryExecutionMetering原公开getter和dump行资格](#query-execution-metering-contracts)已在后继批次补齐，剩余更多日志/展示边界按本owner后补；全局快照差值可包含其它线程，与每查询Tracker隔离合同分开。这些最终范围须按原机制补齐/核证，不能因推迟而删除；没有在本批扩展为生产多机或AQE验证。
 
 
 ## 首个逻辑规则：EliminateResolvedHint
@@ -3785,3 +3785,28 @@ Equality特例先于通用comparison finder，覆盖EqualTo/EqualNullSafe两方�
 [直接测试](../../tests/duckdb/string_literal_type_coercion_test.cpp)核正/负/零、DateAdd/Sub闰日、source Cast→eager求值顺序与一次性、非Literal foldable字符串、非foldable及非string no-op、未解析/analyzed门禁、identity/tag、缺坏provider、NULL拒绝、分析期坏天数及overflow诊断/cause、native小数转换政策、日期child不求值、真实DateTimeOperations→StringLiteralCoercion的Combined/FixedPoint组合及producer销毁后计划执行。[完整native Task投影](../../tests/duckdb/binary_arithmetic_test.cpp)新增分析期Literal与DATE列/NULL行组合，仍由既有Planner/EnsureRequirements/native region构造完整Task，无普通算子间物化。[首轮六项报告](../../runs/test-runner/20261123-string-literal-type-coercion-final/report.json)五项通过，新夹具因对尚未resolved的Project.output读取exprId失败；按既有身份合同改读原Alias.expr_id，不改产品实现。[第二轮](../../runs/test-runner/20261123-string-literal-type-coercion-final-r2/report.json)在直接apply未登记子规则ID处失败；固定源由Combined消费transform，修正为相同入口，不伪造ID，并保留独立apply拒绝断言。[新规则最终复验](../../runs/test-runner/20261123-string-literal-type-coercion-final-r3/report.json)结果以报告为准；datetime、完整binary Task、常量求值消费者、TypeCoercionRule及模块边界复用首轮通过证据。新夹具之外代码/测试保持不变，制品等价核验仅覆盖上述相关范围，不是完整默认分析链。
 
 待办归本节及[日期表达式owner](catalyst-expressions.md#date-days)：NULL拆箱/native空值资格、完整注册Cast/复杂类型附件与collation、更多原生错误类别/函数与QueryContext、完整普通/ANSI类型序列及native父准备、Analyzer/Session/PG与生产Task生命周期。完成须补齐所述资格、必要原序列与真实上下游交接/匹配验证；本批非NULL折叠表达式与Task投影不关闭整个helper域或Analyzer模块，不缩小最终目标。
+
+
+<a id="rule-executor-sql-conf"></a>
+### SQLConf到RuleExecutor的原配置接缝
+
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际读取SQLConf.scala:365–425,5768–5772、RuleExecutor.scala:50–119,209–318、SparkEnvUtils.scala、ConfigBuilder，以及SQLConfSuite optional RESET和RuleExecutorSuite full/light场景；[七份固定源及摘要](../../runs/spark-porting-source/rule-executor-settings-20261123/manifest.json)。保留5条typed原声明的顺序/key/doc/version/internal：日志level默认TRACE并ROOT大写后验证五级、rules/batches为optional CSV、full默认testing事实、light默认true。复用既有SQLConf/Builder/Entry/Reader，没有私有配置map或未登记字符串读取替代typed声明；完整SQLConf其余条目仍按原owner推进。
+
+[rule_executor_settings_from_sql_conf](../../src/catalyst/rules/rule_executor_settings.cpp)属于现有cspark_catalyst，消费SQLConf配置与宿主testing观察，输出RuleExecutorSettings；调用者在本次execute入口/现有settings钩子生成配置。日志级别、filter与full在入口读取，None filter与显式空filter不同；后者屏蔽对应rule/batch日志，metrics日志不受filter影响。工厂不自动安装到未完成的默认Analyzer/Optimizer，也不以旧链回退掩盖未安装。SQLConfRuntime仍是既有宿主观察接缝，testing_mode在发布锁外调用宿主，不新增scheduler/testing事实权威。
+
+Source `.createWithDefault(Utils.isTesting)`的**初始化捕获时机**保留：模块初始化时有宿主则存实际bool，此后testing事实变化不重捕获该默认；RuleExecutor当前testing行为仍读取当前宿主。若该时刻缺宿主，C++保留未核证的默认能力，访问明确Unsupported；晚装宿主不把未知改成false或重新捕获另一个值。显式full配置可覆盖未核证默认，其余声明继续可用；正式启动须先安装原观察宿主或显式提供该项。此为缺失JVM原生事实的能力适配，不是默默选择不同默认。
+
+lightweight沿源lazy val：RuleExecutorSettings追加可选provider，**仅首次有效改写且full=false时读取一次**，本次execute缓存，下一次重新生成/读取；full=true及全程no-op不观察该provider的值或错误。没有provider的既有显式settings继续读取原bool。provider拥有实际SQLConf引用供本查询使用，输出LP不保存回调/连接或配置服务；缺宿主、未知默认、Reader/解析失败直接传播，不退化为关闭校验。
+
+实际消费者为[rules_test中的SQLConfExecutor](../../tests/catalyst/rules_test.cpp)：真实scoped SQLConf→工厂→实际RuleExecutor→校验/日志，核五级/非法写保留、optional/empty/CSV、full/light四组合、懒读/短路/错误时机、单轮缓存/下轮重读、嵌套scope与provider寿命。[sql_conf_scope_test](../../tests/configuration/sql_conf_scope_test.cpp)保留原首次缺宿主顺序，核未知默认、晚装不重捕获及显式覆盖，没有放宽原Task/read-only/宿主保护。源CSV split/trim/filter-empty另核固定SparkStringUtils:20–22；ROOT Unicode尚未核域沿既有native转换器明确拒绝，不猜locale政策。
+
+本批与独立metering实现一起由主线程统一[十四项聚焦](../../runs/test-runner/20261123-rule-settings-metering-final/report.json)：首轮八项通过、六个API初始化模式因旧fixture无条件拒绝合法的模块初始化testing读取而失败。按固定源新增一次性bootstrap观察断言，并保留后续普通getter不得再读取的保护；[七个API模式最终复验](../../runs/test-runner/20261123-rule-settings-metering-api-final-r2/report.json)结果以报告为准。仅该测试文件改变，未改产品代码；其余七项相关核心检查复用首轮通过证据，按源码指纹/制品等价核对，不重跑相邻回归。覆盖rules/metering、SQLConf scope/core、API初始化/重入/失败/并发与ANSI默认模式、既有TypeCoercion/Optimizer消费者及模块边界。未运行Spark JVM suite或生产新链。正式Session/Analyzer/Optimizer默认配置供给点仍未安装；全日志/Unicode及更广配置声明、完整默认批次和PG/Task生产生命周期仍归原owner，模块不因此升级闭合。
+
+<a id="query-execution-metering-contracts"></a>
+### QueryExecutionMetering公开统计与dump行资格
+
+[原结构](../../include/cspark/catalyst/rules/query_execution_metering.hpp)及[实现](../../src/catalyst/rules/query_execution_metering.cpp)依据同份固定QueryExecutionMetering.scala:27–103：补total_time/total_num_runs/total_num_effective_runs/total_effective_time。保留单mutex与唯一聚合计数，每条entry额外保存是否已记录total-time的presence事实，而非第二份计数权威。
+
+源dump枚举timeMap的key：只有inc_execution_time_by赋予行资格，delta=0也赋予；只记effective或runs仍参与总数/快照，不产生行。校验失败前已产生的effective事实不能消失，也不能因此当成完整成功调用。dump标题独立累计全部规则的总time/runs，筛选行不丢隐藏名字的总数；reset同时移除计数与presence，时间降序和并发快照边界保持既有适配。没有新增溢出政策或每查询隔离承诺。
+
+[独立测试](../../tests/catalyst/query_execution_metering_test.cpp)走真实RuleExecutor校验失败，核effective保留/无dump行、零时间开放行、独立计数/总标题、reset、四getter、成功行/排序和有界并发累计；与配置接缝同批集中验证，不由两个实现代理重复跑相邻测试。剩余日志外观/更多展示边界留原owner，不将本节统计合同当作完整规划框架或多机认证。

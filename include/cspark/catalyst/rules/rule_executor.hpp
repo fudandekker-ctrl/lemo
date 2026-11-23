@@ -22,6 +22,7 @@
 #include <chrono>
 #include <set>
 
+namespace cspark::sql::internal { class SQLConf; }
 namespace cspark::catalyst {
 enum class PlanChangeLogLevel { Trace, Debug, Info, Warn, Error };
 struct PlanChangeLogSettings {
@@ -36,7 +37,13 @@ struct RuleExecutorSettings {
     std::optional<bool> full_validation; // Defaults to testing, as in SQLConf.
     bool lightweight_validation = true;
     PlanChangeLogSettings plan_change_log;
+    // Source lazy val: evaluated at most once per execute, only after an
+    // effective change when full validation is disabled.
+    std::function<bool()> lightweight_validation_provider;
 };
+RuleExecutorSettings rule_executor_settings_from_sql_conf(
+    std::shared_ptr<cspark::sql::internal::SQLConf>,
+    std::function<void(PlanChangeLogLevel, const std::string &)> sink = {});
 class PlanValidationError : public std::runtime_error {
 public:
     PlanValidationError(std::string error_class, std::map<std::string, std::string> parameters, std::string message)
@@ -129,6 +136,12 @@ public:
         auto *tracker = QueryPlanningTracker::get();
         const auto before_metrics = get_current_metrics();
         const bool full = configuration.full_validation.value_or(configuration.testing);
+        std::optional<bool> lightweight;
+        const auto use_lightweight = [&] {
+            if (!lightweight) lightweight = configuration.lightweight_validation_provider ?
+                configuration.lightweight_validation_provider() : configuration.lightweight_validation;
+            return *lightweight;
+        };
         if (full) {
             if (auto reason = validate_plan_changes(plan, plan))
                 throw PlanValidationError("PLAN_VALIDATION_FAILED_RULE_EXECUTOR", {{"ruleExecutor", name()}, {"reason", *reason}},
@@ -151,7 +164,7 @@ public:
                         meter.inc_num_effective_execution(rule->rule_name());
                         meter.inc_time_effective_execution_by(rule->rule_name(), time);
                         logger.log_rule(rule->rule_name(), current, result);
-                        if (full || configuration.lightweight_validation) {
+                        if (full || use_lightweight()) {
                             auto reason = full ? validate_plan_changes(current, result) : validate_plan_changes_lightweight(current, result);
                             if (reason) throw PlanValidationError("PLAN_VALIDATION_FAILED_RULE_IN_BATCH",
                                 {{"rule", rule->rule_name()}, {"batch", batch.name}, {"reason", *reason}},

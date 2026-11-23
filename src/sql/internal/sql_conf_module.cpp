@@ -34,6 +34,16 @@ std::string root_upper(std::string value) {
     }
     return value;
 }
+std::shared_ptr<config::ConfigEntry<bool>> validation_default(config::ConfigBuilder::Ptr builder) {
+    // Source createWithDefault(Utils.isTesting) captures during companion init.
+    const auto testing = SQLConf::testing_mode();
+    if (testing) return builder->boolean_conf().create_with_default(*testing);
+    // Keep the unknown fact unknown. A later host installation must not
+    // silently recapture a different default or poison unrelated declarations.
+    return builder->boolean_conf().create_with_default_function([]() -> bool {
+        throw UnsupportedSQLConfPath("plan validation default requires testing host at SQLConf module initialization");
+    });
+}
 std::string qualify_timezone(std::string) {
     throw UnsupportedSQLConfPath("native time zone validation/structured TIME_ZONE qualification is not connected");
 }
@@ -49,7 +59,12 @@ config::ConfigBuilder::Ptr SQLConfModule::declaration(const std::string &key, co
     return builder;
 }
 SQLConfModule::SQLConfModule()
-    : case_sensitive_analysis(declaration("spark.sql.caseSensitive", "Whether the query analyzer should be case sensitive or not. Default to case insensitive. It is highly discouraged to turn on case sensitive mode.", "1.4.0", true)->boolean_conf().create_with_default(false)),
+    : plan_change_log_level(declaration("spark.sql.planChangeLog.level", "Configures the log level for logging the change from the original plan to the new plan after a rule or batch is applied. The value can be 'trace', 'debug', 'info', 'warn', or 'error'. The default log level is 'trace'.", "3.1.0", true)->string_conf().transform(root_upper).check_value([](const std::string &value) { return std::set<std::string>{"TRACE", "DEBUG", "INFO", "WARN", "ERROR"}.count(value) != 0; }, "Invalid value for 'spark.sql.planChangeLog.level'. Valid values are 'trace', 'debug', 'info', 'warn' and 'error'.").create_with_default("trace")),
+      plan_change_log_rules(declaration("spark.sql.planChangeLog.rules", "Configures a list of rules for logging plan changes, in which the rules are specified by their rule names and separated by comma.", "3.1.0", true)->string_conf().create_optional()),
+      plan_change_log_batches(declaration("spark.sql.planChangeLog.batches", "Configures a list of batches for logging plan changes, in which the batches are specified by their batch names and separated by comma.", "3.1.0", true)->string_conf().create_optional()),
+      plan_change_validation(validation_default(declaration("spark.sql.planChangeValidation", "If true, Spark will validate all the plan changes made by analyzer/optimizer and other catalyst rules, to make sure every rule returns a valid plan", "3.4.0", true))),
+      lightweight_plan_change_validation(declaration("spark.sql.lightweightPlanChangeValidation", "Similar to spark.sql.planChangeValidation, this validates plan changes and runs after every rule, however it is enabled by default and so it should be lightweight.", "4.0.0", true)->boolean_conf().create_with_default(true)),
+      case_sensitive_analysis(declaration("spark.sql.caseSensitive", "Whether the query analyzer should be case sensitive or not. Default to case insensitive. It is highly discouraged to turn on case sensitive mode.", "1.4.0", true)->boolean_conf().create_with_default(false)),
       session_local_time_zone(declaration("spark.sql.session.timeZone", "The ID of session local timezone in the format of either region-based zone IDs or zone offsets. Region IDs must have the form 'area/city', such as 'America/Los_Angeles'. Zone offsets must be in the format '(+|-)HH', '(+|-)HH:mm' or '(+|-)HH:mm:ss', e.g '-08', '+01:00' or '-13:33:33'. Also 'UTC' and 'Z' are supported as aliases of '+00:00'. Other short names are not recommended to use because they can be ambiguous.", "2.2.0", false)->string_conf().transform(qualify_timezone).create_with_default_function(default_timezone)),
       ansi_enabled(declaration("spark.sql.ansi.enabled", "When true, Spark SQL uses an ANSI compliant dialect instead of being Hive compliant. For example, Spark will throw an exception at runtime instead of returning null results when the inputs to a SQL operator/function are invalid. For full details of this dialect, you can find them in the section \"ANSI Compliance\" of Spark's documentation. Some ANSI dialect features may be not from the ANSI SQL standard directly, but their behaviors align with ANSI SQL's style", "3.0.0", false)->boolean_conf().create_with_default(default_ansi())),
       enforce_reserved_keywords(declaration("spark.sql.ansi.enforceReservedKeywords", "When true and 'spark.sql.ansi.enabled' is true, the Spark SQL parser enforces the ANSI reserved keywords and forbids SQL queries that use reserved keywords as alias names and/or identifiers for table, view, function, etc.", "3.3.0", false)->boolean_conf().create_with_default(false)),

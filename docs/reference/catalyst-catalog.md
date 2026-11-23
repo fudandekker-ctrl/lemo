@@ -345,3 +345,8 @@ SQLExecutionRDD/QueryExecution.to_rdd本批已按当前SQLConf原语完成[创�
 固定`SessionState.scala`（204行）、`BaseSessionStateBuilder.scala`（483行）及`SessionStateSuite.scala`（242行）全文已读，[来源证据](../../runs/spark-porting-source/session-state-20261123/manifest.json)。SessionState持有会话专属配置、函数/表函数注册、目录/parser、analyzer/optimizer/planner、listener、columnar/AQE/normalization规则、资源/artifact等协作者；catalog/analyzer/optimizer/resourceLoader/streaming/artifact按源惰性构造，不能用QueryExecution测试facade宣称已迁该容器。Builder配置在无父时合并shared conf→新增SparkConf非static→初始session options，有父时clone并按legacy配置决定是否覆盖；各注册表/experimental/listener/目录状态克隆分工不同，不用一个map浅拷贝替代。
 
 必要依赖核对中的独立[SparkOptimizer/ExperimentalMethods](catalyst-rules.md#spark-optimizer)原结构、扩展消费者及限定批次已有，默认扫描/core批次仍明确拒绝；Builder原137–138、301起optimizer、357起planner的协作者依赖保留，不将Catalyst Optimizer直接充当SparkOptimizer。当前尚无正式SessionState/Builder、SharedState及真实PG活动session宿主；QueryExecutionSession是现有typed适配面，不是它们的完成证明。后续按原结构补SharedState/注册表/扩展/资源及cache/listener生命周期协作者，再装配长期SessionState；Streaming/JVM专属职责逐项排除或适配，不能在批处理必要组合处放空对象。该核查不改变PG负责parser、DuckDB负责计算的职责，不新增替代会话或临时计划模型。
+
+
+### RuleExecutor配置族
+
+[SQLConfModule](../../include/cspark/sql/internal/sql_conf_module.hpp)在上述17项SQL API声明之外，已补5条原RuleExecutor typed声明；[配置工厂、初始化捕获、懒读取和验证边界](catalyst-rules.md#rule-executor-sql-conf)统一归规则owner。SQL内部层只提供配置和原宿主事实，不依赖Catalyst执行器；现有cspark_catalyst单向消费cspark_sql_configuration。正式PG/Session与默认Analyzer/Optimizer安装仍缺，不能把配置族已有等同query-context模块闭合。

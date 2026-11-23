@@ -112,6 +112,7 @@ cspark_label_tests(ut
   catalyst_sort_order
   catalyst_trees
   catalyst_lazy_try
+  catalyst_query_execution_metering
   catalyst_rules
   catalyst_expressions
   catalyst_query_plan
@@ -767,6 +768,7 @@ cspark_label_tests(plan
   catalyst_propagate_empty
   catalyst_trees
   catalyst_lazy_try
+  catalyst_query_execution_metering
   catalyst_rules
   catalyst_expressions
   catalyst_query_plan

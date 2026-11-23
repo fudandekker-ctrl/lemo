@@ -28,32 +28,45 @@ QueryExecutionMetrics QueryExecutionMetering::get_metrics() const {
     std::lock_guard<std::mutex> lock(mutex_);
     QueryExecutionMetrics sum;
     for (const auto &entry : rules_) {
-        sum.time += entry.second.time; sum.num_runs += entry.second.num_runs;
-        sum.num_effective_runs += entry.second.num_effective_runs; sum.time_effective += entry.second.time_effective;
+        sum.time += entry.second.metrics.time; sum.num_runs += entry.second.metrics.num_runs;
+        sum.num_effective_runs += entry.second.metrics.num_effective_runs; sum.time_effective += entry.second.metrics.time_effective;
     }
     return sum;
 }
+int64_t QueryExecutionMetering::total_time() const { return get_metrics().time; }
+int64_t QueryExecutionMetering::total_num_runs() const { return get_metrics().num_runs; }
+int64_t QueryExecutionMetering::total_num_effective_runs() const { return get_metrics().num_effective_runs; }
+int64_t QueryExecutionMetering::total_effective_time() const { return get_metrics().time_effective; }
 void QueryExecutionMetering::inc_execution_time_by(const std::string &name, int64_t time) {
-    std::lock_guard<std::mutex> lock(mutex_); rules_[name].time += time;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto &entry = rules_[name];
+    entry.metrics.time += time;
+    entry.has_execution_time = true;
 }
 void QueryExecutionMetering::inc_time_effective_execution_by(const std::string &name, int64_t time) {
-    std::lock_guard<std::mutex> lock(mutex_); rules_[name].time_effective += time;
+    std::lock_guard<std::mutex> lock(mutex_); rules_[name].metrics.time_effective += time;
 }
 void QueryExecutionMetering::inc_num_effective_execution(const std::string &name) {
-    std::lock_guard<std::mutex> lock(mutex_); ++rules_[name].num_effective_runs;
+    std::lock_guard<std::mutex> lock(mutex_); ++rules_[name].metrics.num_effective_runs;
 }
 void QueryExecutionMetering::inc_num_execution(const std::string &name) {
-    std::lock_guard<std::mutex> lock(mutex_); ++rules_[name].num_runs;
+    std::lock_guard<std::mutex> lock(mutex_); ++rules_[name].metrics.num_runs;
 }
 std::string QueryExecutionMetering::dump_time_spent() const {
     std::vector<std::pair<std::string, QueryExecutionMetrics>> entries;
-    { std::lock_guard<std::mutex> lock(mutex_); entries.assign(rules_.begin(), rules_.end()); }
+    QueryExecutionMetrics total;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto &entry : rules_) {
+            total.time += entry.second.metrics.time;
+            total.num_runs += entry.second.metrics.num_runs;
+            if (entry.second.has_execution_time) entries.emplace_back(entry.first, entry.second.metrics);
+        }
+    }
     std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.second.time > b.second.time; });
     size_t width = 4;
-    QueryExecutionMetrics total;
     for (const auto &entry : entries) {
         width = std::max(width, entry.first.size());
-        total.time += entry.second.time; total.num_runs += entry.second.num_runs;
     }
     std::ostringstream out;
     out << "\n=== Metrics of Analyzer/Optimizer Rules ===\nTotal number of runs: " << total.num_runs

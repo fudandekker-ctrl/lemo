@@ -34,13 +34,22 @@ public:
     static QueryExecutionMetering &global();
     void reset_metrics();
     QueryExecutionMetrics get_metrics() const;
+    int64_t total_time() const;
+    int64_t total_num_runs() const;
+    int64_t total_num_effective_runs() const;
+    int64_t total_effective_time() const;
     std::string dump_time_spent() const;
     void inc_execution_time_by(const std::string &, int64_t);
     void inc_time_effective_execution_by(const std::string &, int64_t);
     void inc_num_effective_execution(const std::string &);
     void inc_num_execution(const std::string &);
 private:
+    struct RuleMetrics {
+        QueryExecutionMetrics metrics;
+        // Spark dumpTimeSpent enumerates timeMap keys, including zero deltas.
+        bool has_execution_time = false;
+    };
     mutable std::mutex mutex_;
-    std::map<std::string, QueryExecutionMetrics> rules_;
+    std::map<std::string, RuleMetrics> rules_;
 };
 } // namespace cspark::catalyst

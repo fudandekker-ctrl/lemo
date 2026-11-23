@@ -53,6 +53,8 @@ public:
     static Ptr get_fallback_conf();
     static void set_sql_conf_getter(Getter);
     static void set_runtime(std::shared_ptr<const SQLConfRuntime>);
+    // Host observation, without initializing the SQLConf companion recursively.
+    static std::optional<bool> testing_mode();
     template<class F> static decltype(auto) with_existing_conf(Ptr conf, F &&action) {
         ExistingScope scope(std::move(conf));
         return std::forward<F>(action)();

@@ -46,6 +46,12 @@ void SQLConf::set_runtime(std::shared_ptr<const SQLConfRuntime> host) {
         runtime().host.swap(host);
     }
 }
+std::optional<bool> SQLConf::testing_mode() {
+    std::shared_ptr<const SQLConfRuntime> host;
+    { std::lock_guard<std::mutex> lock(runtime().mutex); host = runtime().host; }
+    if (!host) return {};
+    return host->is_testing(); // Call the host outside the publication lock.
+}
 SQLConf::Ptr SQLConf::get() {
     (void)SQLConfModule::get();
     if (auto *task = cspark::TaskContext::get()) {
