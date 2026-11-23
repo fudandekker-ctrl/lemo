@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/optimizer/collapse_repartition.hpp"
 #include "cspark/catalyst/optimizer/optimize_repartition.hpp"
@@ -184,5 +185,5 @@ void optimize_rule() {
 }
 
 }
-int main() {try {descriptors();collapse_rule();optimize_rule();std::cout<<"Repartition family, property visitors and CollapseRepartition/OptimizeRepartition passed\n";return 0;}
+int main() { cspark::test::initialize_planner_conf();try {descriptors();collapse_rule();optimize_rule();std::cout<<"Repartition family, property visitors and CollapseRepartition/OptimizeRepartition passed\n";return 0;}
 catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

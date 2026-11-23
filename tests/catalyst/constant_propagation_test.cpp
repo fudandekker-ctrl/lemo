@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/constant_propagation.hpp"
 #include "cspark/catalyst/optimizer/constant_folding.hpp"
 #include "cspark/catalyst/optimizer/boolean_simplification.hpp"
@@ -210,7 +211,7 @@ void combinations_and_native() {
     rejects([&]{f.rewrite(both(text_eq,text_eq));},"unqualified");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { source_structure(); combinations_and_native(); std::cout<<"constant propagation contracts passed\n"; return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n'; return 1; }
 }

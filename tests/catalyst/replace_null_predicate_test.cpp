@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
@@ -219,4 +220,4 @@ void native_results_and_combinations() {
 }
 
 }
-int main() { try { native_qualification(); structural_contracts(); native_results_and_combinations(); return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }
+int main() { cspark::test::initialize_planner_conf(); try { native_qualification(); structural_contracts(); native_results_and_combinations(); return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

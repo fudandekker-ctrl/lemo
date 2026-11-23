@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
 #include "cspark/catalyst/analysis/unresolved_relation.hpp"
@@ -211,7 +212,7 @@ void batch_and_cleanup_contract() {
     catch (const UnsupportedAnalysisPath &) {}
 }
 } // namespace
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { join_contract(); partition_contract(); batch_and_cleanup_contract(); std::cout << "ResolveHints contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

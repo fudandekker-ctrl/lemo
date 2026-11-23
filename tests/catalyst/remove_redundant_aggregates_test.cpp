@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/remove_redundant_aggregates.hpp"
 #include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
 #include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
@@ -189,4 +190,4 @@ void native_compositions(){
     }
 }
 }
-int main(){try{source_contracts();distinct_key_contracts();native_compositions();std::cout<<"redundant aggregate contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){ cspark::test::initialize_planner_conf();try{source_contracts();distinct_key_contracts();native_compositions();std::cout<<"redundant aggregate contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/unresolved_seed.hpp"
 #include "cspark/catalyst/analysis/unresolved_relation.hpp"
@@ -144,7 +145,7 @@ void normalization_and_native_rejection() {
     rejects<std::invalid_argument>([&] { (void)compiler.compile(std::make_shared<Randn>(std::make_shared<Literal>(d::Value::BIGINT(1)))); }, "Randn");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { permanent_descriptors(); rule_and_owner(); analysis_seed_validation(); normalization_and_native_rejection(); std::cout << "random seed contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

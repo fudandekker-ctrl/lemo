@@ -31,7 +31,6 @@ public:
 };
 struct OptimizerSettings {
     std::shared_ptr<const OptimizerServices> services;
-    int maximum_iterations = 100;
     bool prevent_constant_folding_for_count_bug = true;
     CollapseProjectOptions subquery_collapse_project;
     std::optional<std::string> excluded_rules;
@@ -111,7 +110,7 @@ protected:
     std::string name() const override { return "org.apache.spark.sql.catalyst.optimizer.Optimizer"; }
     RuleExecutorSettings settings() const override { return configuration_.rule_executor; }
     Strategy optimizer_fixed_point() const {
-        return fixed_point(configuration_.maximum_iterations, false, "spark.sql.optimizer.maxIterations");
+        return fixed_point(conf()->optimizer_max_iterations(), false, "spark.sql.optimizer.maxIterations");
     }
     const std::shared_ptr<CatalogManager> &catalog_manager() const {
         if (!catalog_manager_) throw UnsupportedOptimizerPath("CatalogManager unavailable");

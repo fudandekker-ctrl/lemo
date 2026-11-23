@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/resolve_aggregate_functions.hpp"
 #include "cspark/catalyst/analysis/remove_temp_resolved_column.hpp"
 #include "cspark/catalyst/analysis/temp_resolved_column.hpp"
@@ -205,4 +206,4 @@ void nested_and_sort(){
     }
 }
 }
-int main(){try{node_and_retry();having_and_outputs();nested_and_sort();std::cout<<"Aggregate candidate resolution contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){ cspark::test::initialize_planner_conf();try{node_and_retry();having_and_outputs();nested_and_sort();std::cout<<"Aggregate candidate resolution contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

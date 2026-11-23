@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/native_planning/catalyst_value_window.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
@@ -124,4 +125,4 @@ void native_results(){
     }
 }
 }
-int main(){try{source_shapes_and_qualification();native_results();restore_and_empty();}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){ cspark::test::initialize_planner_conf();try{source_shapes_and_qualification();native_results();restore_and_empty();}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

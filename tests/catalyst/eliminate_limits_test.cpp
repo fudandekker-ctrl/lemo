@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/eliminate_limits.hpp"
 #include "cspark/catalyst/optimizer/limit_push_down.hpp"
 #include "cspark/catalyst/optimizer/push_projection_through_limit.hpp"
@@ -194,7 +195,7 @@ void failures() {
 
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { bounds_and_zero();combinations();failures();std::cout<<"EliminateLimits contracts passed"<<std::endl;return 0; }
     catch(const std::exception&e){std::cerr<<e.what()<<std::endl;return 1;}
 }

@@ -3811,8 +3811,10 @@ lightweight沿源lazy val：RuleExecutorSettings追加可选provider，**仅首�
 
 [独立测试](../../tests/catalyst/query_execution_metering_test.cpp)走真实RuleExecutor校验失败，核effective保留/无dump行、零时间开放行、独立计数/总标题、reset、四getter、成功行/排序和有界并发累计；与配置接缝同批集中验证，不由两个实现代理重复跑相邻测试。剩余日志外观/更多展示边界留原owner，不将本节统计合同当作完整规划框架或多机认证。
 
-动态配置接线的基础差距已确认：固定Rule.scala:26继承SQLConfHelper，而当前C++Rule仅提供规则名/ID/apply，现已按源组合已有SQLConfHelper（[本批十三项集中验证](../../runs/test-runner/20261123-shared-planner-conf-final/report.json)已覆盖）。不能用每个Analyzer/Optimizer自设provider或构造期拷值替代这个原公共合同。后续须先核定SQLConfHelper/AnalysisException的基础模块依赖，按源补齐共享conf访问，再接Analyzer/Optimizer的每次批次读取；现有默认拒绝保持，未将此差距当作已实现。
+动态配置接线的基础差距已确认：固定Rule.scala:26继承SQLConfHelper，而当前C++Rule仅提供规则名/ID/apply，现已按源组合已有SQLConfHelper（[本批十三项集中验证](../../runs/test-runner/20261123-shared-planner-conf-final/report.json)已覆盖）。不能用每个Analyzer/Optimizer自设provider或构造期拷值替代这个原公共合同。现已核定共享访问依赖并接入Analyzer/Optimizer每次批次读取；现有默认拒绝保持，未将此差距当作已实现。
 
-固定Analyzer.scala:299–300与Optimizer.scala:49–50也直接混入SQLConfHelper，当前C++对应类已补同一公共继承；与Rule共享原conf访问机制，没有新增每类provider接口。Rule继承/typed getter的增量构建见[增量构建报告](../../runs/dev-prepare/20261123-rule-conf-inheritance/report.json)；新增的Analyzer/Optimizer继承及真实实例scope、异常恢复/动态getter已由[本批十三项集中验证](../../runs/test-runner/20261123-shared-planner-conf-final/report.json)验证，不将前述历史prepare当作新增头文件证据。maximum_iterations消费者仍未切换，正式默认批次与会话安装保持原拒绝边界。
+固定Analyzer.scala:299–300与Optimizer.scala:49–50也直接混入SQLConfHelper，当前C++对应类已补同一公共继承；与Rule共享原conf访问机制，没有新增每类provider接口。Rule继承/typed getter的增量构建见[增量构建报告](../../runs/dev-prepare/20261123-rule-conf-inheritance/report.json)；新增的Analyzer/Optimizer继承及真实实例scope、异常恢复/动态getter已由[本批十三项集中验证](../../runs/test-runner/20261123-shared-planner-conf-final/report.json)验证，不将前述历史prepare当作新增头文件证据。后继动态接线已移除maximum_iterations副本，将fixedPoint改为当前conf的getter；这项实现已完成本批集中验证（36通过、1项原已知失败），正式默认批次与会话安装仍保持原拒绝边界。
 
-本批共享配置访问由主线程统一公共继承、多个代理分文件补getter和真实Rule/Analyzer/Optimizer合同测试；主线程核对固定源并集中构建/验证和差异自审，未额外运行独立交付review。完整动态fixedPoint及正式settings供给仍未安装，原maximum_iterations字段没有在本批静默改义；共享访问合同已有不等于默认Analyzer/Optimizer或query-context模块闭合。
+本批共享配置访问由主线程统一公共继承、多个代理分文件补getter和真实Rule/Analyzer/Optimizer合同测试；主线程核对固定源并集中构建/验证和差异自审，未额外运行独立交付review。动态fixedPoint已在后继批次接通并移除maximum_iterations副本；正式settings供给仍未安装；共享访问合同已有不等于默认Analyzer/Optimizer或query-context模块闭合。
+
+动态迭代消费者批次当前验证：Analyzer/Optimizer fixedPoint已直接读取当前conf的原getter，删除构造期maximum_iterations副本；两个独立实现任务迁移实际迭代夹具，主线程补齐其余真实规划器测试的合格宿主。集中[37项报告](../../runs/test-runner/20261123-dynamic-planner-conf-final-r2/report.json)为36 passed/1 failed；失败仍是本owner早已记录且待资格决定的PushFoldableIntoBranches invalid_boolean错误域，未因本批关闭或移除。首轮未执行测试，实际为新夹具对protected batches的编译访问错误，已用测试类公开using修正，未扩大生产API。本批已核最终源码/制品证据并完成第五批全表摘要复核，不宣称整个默认分析/优化链闭合。

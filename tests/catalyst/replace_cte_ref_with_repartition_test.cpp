@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/plans/logical/subquery.hpp"
@@ -91,4 +92,4 @@ void original_batch_and_real_planning() {
     Optimizer enabled(8,true);auto inlined=enabled.execute(original);check(!inlined->tree_pattern_bits().contains_pattern(c::TreePattern::CTE) && !inlined->tree_pattern_bits().contains_pattern(c::TreePattern::REPARTITION_OPERATION),"deterministic inline path remains legal with no forced shared shuffle");
 }
 }
-int main(){try{lowering_and_scope();skip_existing_and_restore_identity();original_batch_and_real_planning();}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){ cspark::test::initialize_planner_conf();try{lowering_and_scope();skip_existing_and_restore_identity();original_batch_and_real_planning();}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

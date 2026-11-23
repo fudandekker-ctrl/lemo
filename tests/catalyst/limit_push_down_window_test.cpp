@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/limit_push_down_through_window.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "cspark/catalyst/optimizer/collapse_project.hpp"
@@ -212,4 +213,4 @@ void combinations() {
     auto without=c::Limit::apply(number(2),f.window());check(SourceBatch(f,100,testing).execute(without)->fast_equals(*without),"optional rule exclusion preserves legal unoptimized plan");
 }
 }
-int main(){try{structure();combinations();return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){ cspark::test::initialize_planner_conf();try{structure();combinations();return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

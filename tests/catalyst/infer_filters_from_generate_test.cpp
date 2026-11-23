@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/infer_filters_from_generate.hpp"
 #include "cspark/catalyst/optimizer/infer_filters_from_constraints.hpp"
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
@@ -173,4 +174,4 @@ void native_data() {
     }
 }
 }
-int main(){try{structure();native_data();std::cout<<"InferFiltersFromGenerate contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){ cspark::test::initialize_planner_conf();try{structure();native_data();std::cout<<"InferFiltersFromGenerate contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

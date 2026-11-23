@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/resolve_commands_with_if_exists.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/resolve_functions.hpp"
@@ -119,7 +120,7 @@ void post_hoc_batch_and_unsupported_lookup() {
     // not reclassified as a missing function to gain a silent no-op.
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { source_rewrite_contract();permanent_descriptors_and_analysis();post_hoc_batch_and_unsupported_lookup(); }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
     return 0;

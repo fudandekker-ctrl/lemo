@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/remove_redundant_aliases.hpp"
 #include "cspark/catalyst/optimizer/push_projection_through_union.hpp"
 #include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
@@ -205,5 +206,5 @@ void original_rewrite_batch(){
     rejects([&]{Unassembled(settings).execute(p);},"Operator Optimization");
 }
 }
-int main(){try{ordinary_and_metadata();sequential_join_union_and_subquery();subquery_reference_switch();original_rewrite_batch();
+int main(){ cspark::test::initialize_planner_conf();try{ordinary_and_metadata();sequential_join_union_and_subquery();subquery_reference_switch();original_rewrite_batch();
     std::cout<<"redundant aliases and original RewriteSubquery contracts passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

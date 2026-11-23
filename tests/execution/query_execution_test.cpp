@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "cspark/execution/query_execution.hpp"
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/spark_planner.hpp"
@@ -378,7 +379,7 @@ void normalization_and_lazy_detection() {
     rejects<std::invalid_argument>([&] { e::QueryExecution::prepare_for_execution({nullptr}, std::make_shared<Physical>("x")); });
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { phases_and_clones(); rdd_handoff(); cached_failures(); command_modes(); normalization_and_lazy_detection(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

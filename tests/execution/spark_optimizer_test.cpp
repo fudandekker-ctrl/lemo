@@ -3,6 +3,7 @@
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
 #include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include <atomic>
 #include <iostream>
 #include <thread>
@@ -59,7 +60,8 @@ void clone_and_live_consumer() {
     check(fork->extra_strategies() == s::ExperimentalMethods::Strategies{second}, "original later updates do not mutate fork");
     auto one = std::make_shared<c::OneRowRelation>();
     auto project = std::make_shared<c::Project>(c::Project::ProjectList{}, one);
-    c::OptimizerSettings settings; settings.maximum_iterations = 7;
+    cspark::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "7");
+    c::OptimizerSettings settings;
     settings.rule_executor.testing = true;
     Host optimizer(methods, settings, Host::Selection::User);
     auto batch = optimizer.default_batches().at(0);
@@ -128,7 +130,13 @@ void publication() {
 }
 }
 int main() {
-    try { clone_and_live_consumer(); original_pushdown_and_guards(); publication(); }
+    try {
+        cspark::test::initialize_planner_conf();
+        using Conf = cspark::sql::internal::SQLConf;
+        for (const auto scenario : {clone_and_live_consumer, original_pushdown_and_guards, publication}) {
+            Conf::with_existing_conf(std::make_shared<Conf>(), scenario);
+        }
+    }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

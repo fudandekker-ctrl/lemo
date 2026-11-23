@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/generate_optimization.hpp"
 #include "cspark/catalyst/optimizer/column_pruning.hpp"
 #include "cspark/catalyst/optimizer/collapse_project.hpp"
@@ -180,7 +181,7 @@ void native_cardinality() {
     }
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { rule_contracts(); source_combination(); native_cardinality(); std::cout << "GenerateOptimization contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

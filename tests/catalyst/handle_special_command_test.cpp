@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/unresolved_relation.hpp"
 #include "cspark/catalyst/plans/logical/command.hpp"
@@ -130,7 +131,7 @@ void execution_failure_and_tree_boundary() {
     check(saved&&saved->children_to_analyze()[0]==nested&&!nested->is_analyzed(),"ordinary analysis never descends into hidden innerChildren");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { traits_and_rule_contract();execution_failure_and_tree_boundary(); }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
     return 0;

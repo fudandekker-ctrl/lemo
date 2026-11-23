@@ -20,6 +20,7 @@
 #include "cspark/catalyst/plans/logical/cte_operators.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "planner_conf_fixture.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
@@ -259,15 +260,24 @@ void analyzer_entry() {
         check(!invalid->analyzed() && AnalysisContext::get() == previous && QueryPlanningTracker::get() == nullptr,
               "source ExprId integrity hook runs before rules and restores state on failure");
         auto changing = std::make_shared<Observe>(tracker, true);
-        AnalyzerSettings settings; settings.maximum_iterations = 2;
-        AnalyzerFixture limited(changing, settings);
-        rejects<std::runtime_error>([&] { limited.execute_and_track(input, tracker); }, "spark.sql.analyzer.maxIterations");
-        check(AnalysisContext::get() == previous && !input->analyzed() && QueryPlanningTracker::get() == nullptr,
-              "nonconvergence restores query context and tracker without accepting plan");
+        AnalyzerFixture limited(changing, {});
+        const auto previous_conf = limited.conf();
+        auto conf = std::make_shared<cspark::sql::internal::SQLConf>();
+        cspark::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+            conf->set_conf_string("spark.sql.analyzer.maxIterations", "2");
+            rejects<std::runtime_error>([&] { limited.execute_and_track(input, tracker); }, "spark.sql.analyzer.maxIterations");
+            check(changing->calls == 2, "actual Analyzer execution obeys the active two-iteration limit");
+            conf->set_conf_string("spark.sql.analyzer.maxIterations", "4");
+            rejects<std::runtime_error>([&] { limited.execute_and_track(input, tracker); }, "spark.sql.analyzer.maxIterations");
+            check(changing->calls == 6, "same Analyzer reads the updated four-iteration limit on its next execution");
+        });
+        check(limited.conf() == previous_conf && AnalysisContext::get() == previous &&
+              !input->analyzed() && QueryPlanningTracker::get() == nullptr,
+              "nonconvergence restores SQLConf, query context and tracker without accepting plan");
     });
 }
 }
 int main() {
-    try { inherited_configuration_scope(); priorities(); lifecycle(); preparation_failures(); analyzer_entry(); std::cout << "Analyzer lifecycle passed\n"; }
+    try { cspark::test::initialize_planner_conf(); inherited_configuration_scope(); priorities(); lifecycle(); preparation_failures(); analyzer_entry(); std::cout << "Analyzer lifecycle passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

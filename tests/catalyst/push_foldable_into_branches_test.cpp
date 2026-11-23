@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/push_foldable_into_branches.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "cspark/catalyst/optimizer/boolean_simplification.hpp"
@@ -190,7 +191,7 @@ void native_results_and_original_batch() {
     check(dynamic_cast<const c::EqualTo *>(retained.get()),"optional exclusion retains legal original operator around If");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { source_shapes();native_results_and_original_batch();native_right_branch_error_domain(); }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
     return 0;

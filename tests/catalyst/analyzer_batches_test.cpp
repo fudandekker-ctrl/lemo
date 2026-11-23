@@ -21,6 +21,7 @@
 #include "cspark/catalyst/analysis/cleanup_aliases.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "planner_conf_fixture.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
@@ -91,8 +92,10 @@ int main() {
     try {
         using namespace cspark::catalyst;
         static_assert(std::is_abstract_v<Analyzer>, "default Analyzer still requires complete analysis checks");
+        auto conf = cspark::test::initialize_planner_conf();
         auto manager = std::make_shared<CatalogManager>(std::make_shared<Plugin>(), std::make_shared<Session>());
-        AnalyzerSettings settings; settings.maximum_iterations = 5; settings.rule_executor.testing = true;
+        conf->set_conf_string("spark.sql.analyzer.maxIterations", "5");
+        AnalyzerSettings settings; settings.rule_executor.testing = true;
         settings.hint_error_handler = std::make_shared<Handler>();
         auto probe = std::make_shared<Probe>();
         BatchHost host(manager, settings, probe);
@@ -129,13 +132,20 @@ int main() {
         check(cleaned && cleaned->expr_id()==output->expr_id() && dynamic_cast<const AttributeReference *>(cleaned->child().get()),
               "actual cleanup batch removes nested aliases and retains public output identity");
         check(!result->analyzed() && host.execute(result)->fast_equals(*result), "post-resolution batches are stable and do not accept analysis");
-        AnalyzerSettings limited_settings = settings; limited_settings.maximum_iterations = 2;
-        BatchHost limited(manager,limited_settings,probe);
         auto alias_input = std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(std::make_shared<Alias>(a,"nested"),"top")},data);
         bool exhausted = false;
-        try { limited.execute(alias_input); }
-        catch (const std::runtime_error &e) { exhausted = std::string(e.what()).find("spark.sql.analyzer.maxIterations") != std::string::npos; }
+        auto limited_conf = std::make_shared<cspark::sql::internal::SQLConf>();
+        limited_conf->set_conf_string("spark.sql.analyzer.maxIterations", "2");
+        cspark::sql::internal::SQLConf::with_existing_conf(limited_conf, [&] {
+            try { host.execute(alias_input); }
+            catch (const std::runtime_error &e) { exhausted = std::string(e.what()).find("spark.sql.analyzer.maxIterations") != std::string::npos; }
+        });
         check(exhausted && !alias_input->analyzed(), "Cleanup does not weaken source maximum-iteration failure");
+        const auto recovered = std::dynamic_pointer_cast<const Project>(host.execute(alias_input));
+        const auto recovered_alias = recovered ? std::dynamic_pointer_cast<const Alias>(recovered->project_list()[0]) : nullptr;
+        check(recovered_alias && dynamic_cast<const AttributeReference *>(recovered_alias->child().get()) &&
+              host.cleanup().strategy.max_iterations == 5 && !recovered->analyzed(),
+              "same Analyzer executes cleanup with restored live SQLConf after limited-scope failure");
         std::cout << "Analyzer default assembly and post-resolution batch contracts passed\n";
         return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

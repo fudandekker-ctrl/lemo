@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
 #include "cspark/catalyst/optimizer/pull_out_nested_data_outer_ref_expressions.hpp"
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
@@ -240,5 +241,5 @@ void native_inline_values() {
     });
 }
 }
-int main() { try { one_row_contracts(); map_contracts(); native_inline_values(); std::cout<<"subquery preparation contracts passed\n"; return 0; }
+int main() { cspark::test::initialize_planner_conf(); try { one_row_contracts(); map_contracts(); native_inline_values(); std::cout<<"subquery preparation contracts passed\n"; return 0; }
 catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

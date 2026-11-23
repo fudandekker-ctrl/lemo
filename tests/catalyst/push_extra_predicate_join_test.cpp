@@ -5,6 +5,7 @@
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/catalyst/optimizer/push_extra_predicate_through_join.hpp"
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
+#include "planner_conf_fixture.hpp"
 #include <algorithm>
 #include <iostream>
 namespace {
@@ -117,7 +118,7 @@ void extraction_and_native_probe(){
 
     auto services = std::make_shared<OptimizerServices>();
     services->predicate_comparisons.multi_commutative_op_threshold = 7;
-    OptimizerSettings settings; settings.services = services; settings.maximum_iterations = 10; settings.rule_executor.testing = true;
+    OptimizerSettings settings; settings.services = services; settings.rule_executor.testing = true;
     Host host(settings);
     const auto batch = host.push_extra_predicate_through_join_batch();
     check(batch.rules.size() == 2 && batch.rules[0]->rule_name().find("PushExtraPredicateThroughJoin") != std::string::npos &&
@@ -154,4 +155,4 @@ void extraction_and_native_probe(){
 
 }
 }
-int main(){try{extraction_and_native_probe();return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{auto conf = cspark::test::initialize_planner_conf();conf->set_conf_string("spark.sql.optimizer.maxIterations", "10");extraction_and_native_probe();return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

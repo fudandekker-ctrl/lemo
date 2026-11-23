@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/plans/logical/event_time_watermark.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
@@ -94,7 +95,7 @@ void source_elimination_and_original_batch() {
     rejects([&]{rule.apply(nullptr);},"null EliminateEventTimeWatermark");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { metadata_and_source_delay();source_elimination_and_original_batch(); }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
     return 0;

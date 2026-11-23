@@ -29,7 +29,6 @@ namespace cspark::catalyst {
 class CatalogManager;
 class ResolverExtension;
 struct AnalyzerSettings {
-    int maximum_iterations = 100; // SQLConf.ANALYZER_MAX_ITERATIONS
     RuleExecutorSettings rule_executor;
     HybridAnalyzerSettings hybrid_analyzer;
     ResolverGuardSettings resolver_guard;
@@ -86,7 +85,7 @@ protected:
     std::string name() const override { return "org.apache.spark.sql.catalyst.analysis.Analyzer"; }
     RuleExecutorSettings settings() const override { return configuration_.rule_executor; }
     Strategy analyzer_fixed_point() const {
-        return fixed_point(configuration_.maximum_iterations, true, "spark.sql.analyzer.maxIterations");
+        return fixed_point(conf()->analyzer_max_iterations(), true, "spark.sql.analyzer.maxIterations");
     }
     std::optional<std::string> validate_plan_changes(const Ptr &, const Ptr &current) const override {
         return LogicalPlanIntegrity::validate_expr_id_uniqueness(current);

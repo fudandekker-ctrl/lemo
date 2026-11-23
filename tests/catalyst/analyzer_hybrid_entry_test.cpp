@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
 #include "cspark/catalyst/analysis/resolver/resolver_extension.hpp"
@@ -136,7 +137,7 @@ void fresh_resolver_extensions_and_failure() {
     context->set_single_pass_resolver_bridge_state({});
 }
 } // namespace
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { analyzed_shortcut(); real_paths_and_scope(); fresh_resolver_extensions_and_failure(); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;

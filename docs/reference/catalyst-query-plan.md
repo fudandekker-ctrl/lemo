@@ -42,7 +42,7 @@ canonical 计划始终是独立根对象并带标记。未来物理执行入口�
 - 归一化名称和 ExprId、首个重复 ordinal、来源不同不相等、canonical 标记/缓存及不修改原根。
 - 两类 lazy helper 的并发计算/单对象发布、失败重试、空值拒绝和 producer 生命周期；表达式 optional/vector 的形状与 Map/类型排除。
 
-没有执行 Spark JVM 测试。尚未完成 QueryPlan 的 normalizePredicates（依赖 And 等具体表达式 canonicalization）、AnalysisException 专用 append 和 generateFieldString 等诊断辅助；[SubqueryExpression 抽象与 AnalysisHelper](catalyst-logical-plan.md)已有分析状态基础，具体 Scalar/List/Exists 节点、SortOrder 的完整类型能力校验、完整 LogicalPlan/PhysicalPlan、统计、真实规则批次与生产入口仍按原模块继续迁移。这些未完成项不改变 QueryPlan 的长期字段和遍历接口，也不退回临时模型。
+没有执行 Spark JVM 测试。尚未完成 QueryPlan 的 normalizePredicates（依赖 And 等具体表达式 canonicalization）、AnalysisException 专用 append 和 generateFieldString 等诊断辅助；[SubqueryExpression 抽象与 AnalysisHelper](catalyst-logical-plan.md)已有分析状态基础，具体Scalar/List/Exists永久节点及相应分析消费者已迁入，见[子查询owner](catalyst-logical-plan.md)；其生产执行/lowering、SortOrder完整类型能力、完整LogicalPlan/PhysicalPlan、统计与默认规则/生产入口仍按原模块继续闭合。这些未完成项不改变 QueryPlan 的长期字段和遍历接口，也不退回临时模型。
 
 
 PlanSchema.data_type 的原生视图遵守固定 DuckDB STRUCT/TUPLE 合同：字段名全部非空且按引擎标识符规则唯一时使用 STRUCT，含空名或大小写等价重复名时使用 TUPLE；原始逻辑名字、metadata 与 NULL 性仍按位置保留在 fields。不会构造只在 release 下未触发 Verify 的非法具名 STRUCT。实际读取引擎 types.cpp 的 Verify 与 STRUCT/TUPLE；新增重复名字断言位于 catalyst_callable_cleanup，尚未运行 DuckDB debug 构建。QueryPlan.deterministic 按固定源码提供可覆盖接口，默认仍为本节点所有表达式与所有孩子的合取；AppendColumns 的后端 callable 覆盖见[对象 LP](catalyst-logical-plan.md#object-plans)。

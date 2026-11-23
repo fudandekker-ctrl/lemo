@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/cte_substitution.hpp"
 #include "cspark/catalyst/analysis/windows_substitution.hpp"
@@ -168,7 +169,7 @@ void complete_batch() {
           "all six rules execute through real tracker and scopes restore");
 }
 } // namespace
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { window_contract(); ordinals_and_descriptors(); lazy_and_union(); complete_batch(); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;

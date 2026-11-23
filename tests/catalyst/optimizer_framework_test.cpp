@@ -28,6 +28,7 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "planner_conf_fixture.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
@@ -153,7 +154,8 @@ void native_batch_assembly() {
     auto services = std::make_shared<OptimizerServices>();
     services->local_relations = std::make_shared<cspark::NativeLocalRelationEvaluator>(connection);
     services->cross_join_enabled = false;
-    OptimizerSettings settings; settings.maximum_iterations = 9; settings.services = services;
+    cspark::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "9");
+    OptimizerSettings settings; settings.services = services;
     BatchProbe probe(settings);
     const auto groups = probe.available();
     const std::vector<std::string> names{"Rewrite With expression", "Eliminate Distinct", "Inline CTE",
@@ -233,8 +235,8 @@ void exclusion_and_flattening() {
     const auto names = unconfigured.Optimizer::non_excludable_rules();
     check(names.size() == 16 && names.front() == protected_name && names.back() == "org.apache.spark.sql.catalyst.optimizer.Optimizer$OptimizeSubqueries", "fixed source non-excludable list");
     check(unconfigured.excluded_once_batches() == std::set<std::string>({"PartitionPruning", "RewriteSubquery", "Extract Python UDFs", "Infer Filters"}), "source Once exemptions");
-    OptimizerSettings max; max.maximum_iterations = 23;
-    CustomOptimizer configured({}, max); const auto fixed = configured.optimizer_fixed_point();
+    cspark::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "23");
+    CustomOptimizer configured({}); const auto fixed = configured.optimizer_fixed_point();
     check(fixed.max_iterations == 23 && !fixed.error_on_exceed && fixed.max_iterations_setting == "spark.sql.optimizer.maxIterations", "optimizer fixed point has its source configuration and defaults");
     try { UnassembledOptimizer(settings).execute(row()); throw std::logic_error("reduced default optimizer accepted"); }
     catch (const UnsupportedOptimizerPath &) {}
@@ -286,11 +288,46 @@ void iterations_and_once() {
         auto named = std::dynamic_pointer_cast<const NamedExpression>(alias->with_new_children({literal(number - 1)}));
         return std::make_shared<Project>(Project::ProjectList{named}, proj->child());
     });
-    OptimizerSettings settings; settings.maximum_iterations = 2; settings.rule_executor.testing = true;
+    cspark::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "2");
+    OptimizerSettings settings; settings.rule_executor.testing = true;
     CustomOptimizer probe({}, settings);
     try { CustomOptimizer({{"decrement", probe.optimizer_fixed_point(), {decrement}}}, settings).execute(project(literal(4))); throw std::logic_error("iteration limit bypassed"); }
     catch (const std::runtime_error &e) { check(std::string(e.what()).find("spark.sql.optimizer.maxIterations") != std::string::npos, "source optimizer iteration config appears in actual limit failure"); }
     check(decrements == 2, "source fixed-point limit controls actual rule execution");
+    // Reassemble through the real Optimizer::batches on every execute, as Spark does.
+    class LiveOptimizer final : public Optimizer {
+    public:
+    using Optimizer::batches;
+        LiveOptimizer(std::shared_ptr<Rule<LogicalPlan>> rule, OptimizerSettings settings)
+            : Optimizer(nullptr, std::move(settings)), rule_(std::move(rule)) {}
+        std::vector<Batch> default_batches() const override {
+            return {{"live decrement", optimizer_fixed_point(), {rule_}}};
+        }
+    private:
+        std::shared_ptr<Rule<LogicalPlan>> rule_;
+    };
+    LiveOptimizer live(decrement, settings);
+    const auto first_batch = live.batches().at(0);
+    auto configuration = live.conf();
+    configuration->set_conf_string("spark.sql.optimizer.maxIterations", "3");
+    check(first_batch.strategy.max_iterations == 2 && live.batches().at(0).strategy.max_iterations == 3,
+          "same Optimizer reassembles with live configuration while earlier batch retains its limit");
+    decrements = 0;
+    try { live.execute(project(literal(4))); throw std::logic_error("updated iteration limit bypassed"); }
+    catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("spark.sql.optimizer.maxIterations") != std::string::npos,
+              "updated live limit retains source configuration failure");
+    }
+    check(decrements == 3, "same Optimizer executes the updated three-iteration budget");
+    configuration->set_conf_string("spark.sql.optimizer.maxIterations", "6");
+    decrements = 0;
+    auto converged = std::dynamic_pointer_cast<const Project>(live.execute(project(literal(4))));
+    check(bool(converged), "updated live budget retains Project shape");
+    auto value = std::dynamic_pointer_cast<const Literal>(
+        std::dynamic_pointer_cast<const Alias>(converged->project_list()[0])->child());
+    check(value && value->value().GetValue<int32_t>() == 0 && decrements == 5,
+          "same Optimizer converges after raising the live execution budget");
+
     int increments = 0;
     auto increment = std::make_shared<TraceRule>("fixture.increment", increments, [](const Plan &p) -> Plan {
         const auto proj = std::dynamic_pointer_cast<const Project>(p);
@@ -333,7 +370,14 @@ void cte_stats() {
 }
 }
 int main() {
-    try { inherited_configuration_scope(); native_batch_assembly(); exclusion_and_flattening(); real_rule_and_validation(); iterations_and_once(); cte_stats(); }
+    try {
+        cspark::test::initialize_planner_conf();
+        using Conf = cspark::sql::internal::SQLConf;
+        for (const auto scenario : {inherited_configuration_scope, native_batch_assembly,
+                 exclusion_and_flattening, real_rule_and_validation, iterations_and_once, cte_stats}) {
+            Conf::with_existing_conf(std::make_shared<Conf>(), scenario);
+        }
+    }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

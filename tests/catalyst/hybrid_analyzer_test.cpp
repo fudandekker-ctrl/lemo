@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/resolver/hybrid_analyzer.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
@@ -350,7 +351,7 @@ void nested_bridge_real_resolver_and_tracker() {
     AnalysisContext::get()->set_single_pass_resolver_bridge_state({});
 }
 } // namespace
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try {
         routing_and_state(); failure_precedence_and_cause(); fatal_and_interruption(); comparison_and_timing();
         testing_defaults_and_checked_cause(); nested_bridge_real_resolver_and_tracker();

@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "cspark/catalyst/optimizer/boolean_simplification.hpp"
 #include "cspark/catalyst/expressions/scalar_subquery.hpp"
@@ -163,7 +164,7 @@ void invariants_and_failures() {
     catch (const std::runtime_error &e) { check(std::string(e.what()) == "recursive optimizer failure", "recursive exception propagates unchanged"); }
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { ordinary_and_nested(); protected_aggregate_and_identity(); invariants_and_failures(); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;

@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/finish_analysis.hpp"
 #include "cspark/catalyst/catalog/catalog_manager.hpp"
 #include "cspark/catalyst/analysis/sql_function_node.hpp"
@@ -204,7 +205,7 @@ void handler_ownership(const Owner &owner, FinishAnalysisServices s) {
     check(weak.expired(), "hint collaborator released with owning FinishAnalysis");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try {
         d::DuckDB database(nullptr);
         auto connection = std::make_shared<d::Connection>(database);

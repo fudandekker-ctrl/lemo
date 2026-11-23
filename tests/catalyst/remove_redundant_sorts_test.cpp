@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/remove_redundant_sorts.hpp"
 #include "cspark/catalyst/optimizer/eliminate_sorts.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
@@ -115,7 +116,7 @@ void original_batch() {
     check(rejected,"one complete source batch does not open incomplete full default optimizer");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { direct_rule(); original_batch(); std::cout << "RemoveRedundantSorts and original batch contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/keep_legacy_outputs.hpp"
 #include "cspark/catalyst/plans/logical/v2_commands.hpp"
@@ -141,7 +142,7 @@ void batch_contract() {
     check(Host(false).execute(input) == input, "Analyzer query configuration reaches actual rule");
 }
 } // namespace
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { descriptors(); rewrite_contract(); batch_contract(); std::cout << "KeepLegacyOutputs contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

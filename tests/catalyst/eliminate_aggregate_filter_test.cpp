@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/eliminate_aggregate_filter.hpp"
 #include "cspark/catalyst/optimizer/constant_folding.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
@@ -305,7 +306,7 @@ void independent_instance() {
     check(empty.IsNull() && empty.type().EqualsIncludingCollation(saved->data_type()),"fresh instance restores native definition and initializes empty aggregate");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { structural_contracts();native_results_and_combinations();native_relation_cardinality();original_task_error_boundary();independent_instance();std::cout<<"aggregate filter contracts passed\n";return 0; }
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/resolve_update_event_time_watermark_column.hpp"
 #include "cspark/catalyst/analysis/eliminate_event_time_watermark.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
@@ -87,7 +88,7 @@ void missing_watermark_error_and_composition() {
     auto batch=f.watermark(f.leaf(false));check(Host().execute(batch)==batch->child(),"same original final batch still eliminates resolved batch watermark");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { first_delay_and_boundaries();missing_watermark_error_and_composition(); }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
     return 0;

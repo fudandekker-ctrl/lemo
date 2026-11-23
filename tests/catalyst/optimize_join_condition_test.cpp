@@ -1,3 +1,4 @@
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/optimize_join_condition.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
@@ -187,5 +188,5 @@ void native_truth() {
     }
 }
 }
-int main(){try{source_shapes();contexts_and_failures();native_truth();std::cout<<"OptimizeJoinCondition contracts passed\n";return 0;}
+int main(){ cspark::test::initialize_planner_conf();try{source_shapes();contexts_and_failures();native_truth();std::cout<<"OptimizeJoinCondition contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/lookup_functions.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
@@ -201,7 +202,7 @@ void errors_and_batch() {
     check(result == input && !result->analyzed() && !AnalysisHelperContext::in_analyzer(), "real early batch chain preserves unresolved function, does not accept SQL and restores scope");
 }
 }
-int main() {
+int main() { cspark::test::initialize_planner_conf();
     try { catalog_contract(); cache_and_metadata(); errors_and_batch(); std::cout << "LookupFunctions contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
