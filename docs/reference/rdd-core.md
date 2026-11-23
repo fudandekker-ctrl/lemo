@@ -656,7 +656,7 @@ Range封存首轮暴露原builtin身份快照只有inclusive generate_series，�
 
 [Sort/Range角色三项收尾](../../runs/test-runner/20261124-native-sort-range-role/report.json)全部通过：完整原生pipeline、边界（含旧inclusive generator身份/NULL及伪造回调）和公共region审计。RangeSort与普通local Sort按实际selected角色分开，新增factory篡改bucket必须被精确合同拒绝。未变的Range两项/协议/模块沿上述identity-r2复用；原13项未变的11通过亦保留原范围，不称最终全仓或最终13项重跑。初始096b487a静态审查的不存在头文件和旧owner文字已修，5ba9a2fb身份与角色修订固定快照独立复审未发现可操作问题（reviewer未自行运行测试）。
 
-最后产品构建为[实际Sort/Range角色修订](../../runs/dev-prepare/20261124-native-sort-range-role/report.json)，已重新编译最后guard/factory并链接C++/PG制品；其后仅测试反例/文档改变，产品文件未变。当前cspark与cspark_pg.so的SHA256与该回执逐一相同；whole-source digest不同，不声称所有源码哈希相同，也未为提交重复引擎回归。
+Range批收尾时最后产品构建为[实际Sort/Range角色修订](../../runs/dev-prepare/20261124-native-sort-range-role/report.json)，已重新编译最后guard/factory并链接C++/PG制品；其后仅测试反例/文档改变，产品文件未变。该批收尾时cspark与cspark_pg.so的SHA256与该回执逐一相同（后继Collect/TopK/PG已重新链接，不指当前制品）；whole-source digest不同，不声称所有源码哈希相同，也未为提交重复引擎回归。
 
 
 <a id="native-collect-limit-rdd"></a>
@@ -678,7 +678,7 @@ EP Candidate用现SliceSpec LocalCandidate/PerPartition及39/40；Final消费真
 <a id="native-take-ordered-rdd"></a>
 ## TakeOrderedAndProject 的真实候选与最终投影
 
-2026-11-24 当前源码已接入并通过[最终产品构建](../../runs/dev-prepare/20261124-native-take-ordered-direct-gather/report.json)及[最终网络补验](../../runs/test-runner/20261124-native-take-ordered-direct-gather/report.json)，**bb60c433独立固定快照审查未发现可操作问题**；只证明下述限定首域，不构成完整TopK/生产会话已贯通的声明。实际TakeOrderedAndProjectExec.do_execute消费真实child.execute，并将同一actual PP交typed backend；首域为非零partition/非零业务的fixed-source unary链，upper>0且0≤offset<upper，排序键须是经原native binder资格核验的直接AttributeReference。LocalTable/Range/Collect/Aggregate/Join父域、复杂排序键、零partition/零upper/offset≥upper、PG入口和AQE未开放。原SpecialLimits六形状、严格阈值和Collect fallback保持，未扩展middle TopK的上方消费者。
+2026-11-24 当前源码已接入并通过[最终产品构建](../../runs/dev-prepare/20261124-native-take-ordered-direct-gather/report.json)及[最终网络补验](../../runs/test-runner/20261124-native-take-ordered-direct-gather/report.json)，**bb60c433独立固定快照审查未发现可操作问题**；只证明下述限定首域，不构成完整TopK/生产会话已贯通的声明。实际TakeOrderedAndProjectExec.do_execute消费真实child.execute，并将同一actual PP交typed backend；首域为非零partition/非零业务的fixed-source unary链，upper>0且0≤offset<upper，排序键须是经原native binder资格核验的直接AttributeReference。LocalTable/Range/Collect/Aggregate/Join父域、复杂排序键、零partition/零upper/offset≥upper及AQE未开放。本C++批证据不含PG；后继[PG terminal限定接入](catalyst-catalog.md#pg-terminal-到现有-topkcollectlimit-执行链)另有正式入口证据。原SpecialLimits六形状、严格阈值和Collect fallback保持，未扩展middle TopK的上方消费者。
 
 单个实际parent partition直接Final；多个partition先建立NativeTakeOrderedRDD Candidate，每分区native LogicalTopN(upper, offset=0)保留**完整actual child输出**，经原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle内部Single Shuffle后，Final执行native LogicalTopN(count=upper-offset, offset=offset)，最后才执行actual projectList。Candidate不编译或执行最终投影，隐藏排序键不会被过早丢弃，未来非确定投影也不能因本地候选阶段重复求值；当前非确定表达式资格与执行尚未验证。RDD不维护C++候选堆或逐行比较，计算、内存与spill仍归DuckDB。
 
