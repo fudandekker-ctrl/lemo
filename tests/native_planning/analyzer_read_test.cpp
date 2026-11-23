@@ -79,11 +79,13 @@ std::shared_ptr<const c::Window> ranking_window(d::Connection &connection,const 
 class PretendRankingDefinition final : public c::NativeRankingWindowDefinition {
 public:
     c::RankingWindowKind kind() const override { return c::RankingWindowKind::RowNumber; }
-    const d::LogicalType &result_type() const override { return d::LogicalType::BIGINT; }
+    const d::LogicalType &result_type() const override { return type_; }
     bool deterministic() const override { return true; }
     bool throwable() const override { return false; }
     bool equals(const c::NativeRankingWindowDefinition &) const override { return true; }
     size_t hash_code() const override { return 0; }
+private:
+    const d::LogicalType type_{d::LogicalType::BIGINT};
 };
 void window_profile(d::Connection &connection) {
     const auto input=read_query(connection);

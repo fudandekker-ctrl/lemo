@@ -127,7 +127,7 @@ Built compile(const TableDefinition &fixed,Case scenario) {
     auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
     auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
         std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
-        NativeReadCachePolicy::DisabledRegistration);
+        NativeReadCachePolicy::DisabledRegistration,{});
     auto query=test::scan_query_fixture("orders",fixed);
     // Actual data-dependent equality is empty in this fixture. It cannot be
     // folded to a source-free zero-partition relation by a literal-false rule.

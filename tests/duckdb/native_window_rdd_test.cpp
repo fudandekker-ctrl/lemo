@@ -12,6 +12,7 @@
 #include "cspark/rdd/dependency.hpp"
 #include "cspark/rdd/dynamic_variable.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/executor/native_plan.hpp"
 #include "cspark/table/parquet.hpp"
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
@@ -150,7 +151,7 @@ void native_shape(d::LogicalOperator &root) {
         return false;
     };
     const auto visit=[&](const auto &self,d::LogicalOperator &node)->void {
-        if (node.type==d::LogicalOperatorType::LOGICAL_ORDER && node.children.size()==1 &&
+        if (node.type==d::LogicalOperatorType::LOGICAL_ORDER_BY && node.children.size()==1 &&
             contains_window(contains_window,*node.children[0])) {
             restored=true;
             check(node.Cast<d::LogicalOrder>().orders.size()==2,"Window dropped stronger trailing child ordering");
