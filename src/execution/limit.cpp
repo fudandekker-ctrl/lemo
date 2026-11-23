@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/limit.hpp"
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 #include <algorithm>
 #include <algorithm>
 namespace cspark::execution {
@@ -27,7 +28,10 @@ bool BaseLimitExec::same_parameters(const SparkPlan &other) const {
     return limit() == static_cast<const BaseLimitExec &>(other).limit();
 }
 SparkPlan::BatchRDDPtr BaseLimitExec::do_execute() const {
-    throw std::logic_error("Limit requires the complete DuckDB Task backend");
+    auto backend=rdd_backend();
+    auto result=backend->limit(std::dynamic_pointer_cast<const BaseLimitExec>(self()),child()->execute());
+    if(!result)throw std::logic_error("Limit RDD backend returned null");
+    return result;
 }
 SparkPlan::Ptr LocalLimitExec::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("LocalLimit requires one child");

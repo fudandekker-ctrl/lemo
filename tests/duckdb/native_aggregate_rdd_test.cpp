@@ -184,7 +184,7 @@ void exercise(const TableDefinition &fixed,bool grouped) {
     auto physical_source=computed_source;physical_source.inputs[0].role=NativeRDDRegionInputRole::Boundary;
     rejects([&]{compile_native_rdd_region(physical_source);},"fixed schema");
     auto self_source=computed_source;self_source.root=source;self_source.inputs[0].boundary=source->region();
-    rejects([&]{compile_native_rdd_region(self_source);},"selected immediate Sort/Aggregate parent");
+    rejects([&]{compile_native_rdd_region(self_source);},"selected immediate Sort/Aggregate/Limit parent");
     e::ProjectExec::NamedList visible;
     for(const auto &output:partial->region()->output()) visible.push_back(output);
     auto projection=std::make_shared<e::ProjectExec>(visible,partial->region());

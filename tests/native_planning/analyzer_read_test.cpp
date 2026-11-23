@@ -62,6 +62,11 @@ void native_domain(d::Connection &connection) {
     auto plan = read_query(connection);
     validate_native_analyzer_read_plan(connection, plan);
     check(!plan->analyzed(), "native capability validation never marks analyzed");
+    const auto limit=c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(3)),plan);
+    const auto offset=std::make_shared<c::Offset>(std::make_shared<c::Literal>(d::Value::INTEGER(1)),limit);
+    validate_native_analyzer_read_plan(connection,offset);
+    check(same_output(offset,plan) && !offset->analyzed(),
+        "Limit/Offset capability proof preserves original output and leaves analysis authority unchanged");
     const auto shuffled = std::make_shared<c::Repartition>(1, true, plan);
     validate_native_analyzer_read_plan(connection, shuffled);
     check(same_output(shuffled, plan) && !shuffled->analyzed(),

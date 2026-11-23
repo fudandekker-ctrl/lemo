@@ -1,10 +1,15 @@
 #pragma once
+#include <optional>
+#include <cstdint>
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/sort_exec.hpp"
 #include "cspark/execution/limit.hpp"
 #include <duckdb.hpp>
 #include <duckdb/planner/logical_operator.hpp>
 namespace cspark {
+// Source slice(from,until) bounds, shared by metadata and native lowering.
+struct NativeLimitBounds { std::optional<uint64_t> count; uint64_t skip=0; };
+NativeLimitBounds native_limit_bounds(const execution::BaseLimitExec &);
 // Input is the native subtree for the exact planned child. Project's index is
 // allocated by the whole-Task owner and must not collide with that subtree.
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_project(duckdb::Connection &,

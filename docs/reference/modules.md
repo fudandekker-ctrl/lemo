@@ -92,6 +92,8 @@ AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别
 桥接仍不依赖 executor 或角色服务，Worker 使用已有桥接依赖；不增加反向依赖。
 当前范围合同见[顺序与范围辅助](../design/planning/operators.md#364-顺序窗口与范围辅助)，早期实现过程见 [RangeSort 工作项](../work-items/native-range-sort.md)。全局窗口分解由私有 `physical_global_window.inc` 选择，固定排名摘要计划与实际树证明归 `rank.cpp`/`fragment_rank.inc`，同源物化输入上的内部重写辅助归私有 `physical_rewrite.inc`，原生状态 Window 的能力/类型证明归 `fragment.cpp`；均在现有 bridge 中，不改变 DuckDB 内核或模块依赖，见[全局窗口合同](../work-items/native-global-window.md)。
 
+`spark_task/unary.hpp`的`NativeLimitBounds`只归Task适配，绑定与kernel共用原slice规范化；EP的SliceSpec仍归plan/entry，不让Task反向依赖plan或新增计算/分布权威。
+
 `native_planning/row_domains.hpp` 是桥接模块的私有行域构造，保留零列行袋的内部载体；同owner的公开窄接口`native_planning/row_domain_binding.hpp`由`fragment.cpp`复用该构造并颁发同步借用root的native证明，`spark_task`不能相对路径包含私有实现。一次闭合求值标记由 PP 校验和 RDD 展开，不新增 Worker 协议或模块依赖，见[行域合同](../design/planning/compilation.md#零列空输入与一次求值的行域)。
 普通 PG/CLI 编译由 cspark_entry 统一走 owned Query→原生 LogicalPlan→分布式 PhysicalPlan→RDD→Stage/Task；原生 bridge 不直接决定 Stage 或调用 master。物理节点模板包含同目录的 `physical_*.inc` 私有实现片段，编入同一个 `cspark_duckdb_planning`。物理计划合同与实现边界见[分布式物理计划设计](../design/physical-plan.md)。`state.cpp`、`distribution.cpp` 和 codec 保留原生状态与分布合同检查，不构成另一条规划策略后备。
 `task.cpp` 的 `restore_native_task_plan` 仅供规划桥接重建代理输入图，不解析物理来源。原生 payload 的固定 I/O 类型和图归同一桥接库；`state.cpp` 只适配输入输出批次及文件级原生类型签名，不注册计算函数。Task 内私有输入的文件读取源由 `task.cpp` 组装，`worker/fragment_execution.cpp` 在消费 DuckDB 输出后引用标量列或调用无损编码，并向既有 Parquet Writer 传入不透明 footer 元数据；executor/Writer 继续核验公开 wire Schema，不解析状态签名，不增加模块依赖。

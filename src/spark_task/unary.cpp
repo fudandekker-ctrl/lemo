@@ -25,6 +25,16 @@ d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,cons
     });return expression;
 }
 }
+NativeLimitBounds native_limit_bounds(const execution::BaseLimitExec &limit) {
+    const auto global=dynamic_cast<const execution::GlobalLimitExec *>(&limit);
+    if(!global && !dynamic_cast<const execution::LocalLimitExec *>(&limit))
+        throw std::invalid_argument("Unsupported BaseLimit subtype in native Task");
+    NativeLimitBounds bounds;
+    bounds.skip=global?uint64_t(std::max<int64_t>(0,global->offset())):0;
+    if(!global || limit.limit()>=0)
+        bounds.count=uint64_t(std::max<int64_t>(int64_t(limit.limit())-int64_t(bounds.skip),0));
+    return bounds;
+}
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_limit(const execution::BaseLimitExec &limit,
     duckdb::unique_ptr<duckdb::LogicalOperator> input) {
     namespace d = duckdb;
@@ -35,11 +45,9 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_limit(const execution
         throw std::invalid_argument("Unsupported BaseLimit subtype in native Task");
     if (global && !global->child()->output_partitioning()->satisfies(*global->required_child_distribution()[0]))
         throw std::invalid_argument("Native GlobalLimit requires the planned single-partition input");
-    const auto offset = global ? std::max<int64_t>(0, global->offset()) : int64_t(0);
-    auto count = d::BoundLimitNode();
-    if (!global || limit.limit() >= 0)
-        count = d::BoundLimitNode::ConstantValue(std::max<int64_t>(int64_t(limit.limit()) - offset, 0));
-    auto skip = offset > 0 ? d::BoundLimitNode::ConstantValue(offset) : d::BoundLimitNode();
+    const auto bounds=native_limit_bounds(limit);
+    auto count=bounds.count?d::BoundLimitNode::ConstantValue(*bounds.count):d::BoundLimitNode();
+    auto skip=bounds.skip?d::BoundLimitNode::ConstantValue(bounds.skip):d::BoundLimitNode();
     auto result = d::make_uniq<d::LogicalLimit>(std::move(count), std::move(skip));
     result->children.push_back(std::move(input));
     result->ResolveOperatorTypes();

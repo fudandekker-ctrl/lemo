@@ -919,3 +919,20 @@ RDD→EP按[真实owner layout](rdd-core.md#native-zero-column-row-domain)构造
 空Project仍是实际Local region，原Narrow selector可与Partial融合；真正Gather仍是唯一宽边界。ResultContract只按业务映射输出，公开零业务root及RowWitness仍拒绝。此接口调整未新增Task格式/协议、传输serde、Stage或输出权威；[八项聚焦](../../runs/test-runner/20261123-native-zero-column-r3/report.json)与[真实PG](../../runs/test-runner/20261123-native-zero-column-pg/report.json)通过，新增COUNTSTAR四组合保2Stage/3map+1reducer、编译owner释放及同EP重放；总13次网络执行64selected，未增加carrier物化。e56c5471固定快照独立静态审查未发现可操作问题（未自行运行测试）。
 
 公开零业务root在native factory前拒绝的[补充检查](../../runs/test-runner/20261123-native-zero-column-public-result/report.json)通过，未改产品制品，仅补相应拒绝断言。
+
+
+### 实际 BaseLimit 与 SliceSpec
+
+[BaseLimit RDD](rdd-core.md#native-limit-rdd)经原do_execute与实际backend进入EP，不替换SpecialLimits或重选PP。EP将真实Local/Global Limit独立描述为既有LimitNode/SliceSpec：LocalCandidate为PerPartition、GlobalFinal为Single完整输入，count/skip直接消费同一binding。业务属性/ValueId与原parent layout保持；required-order只引用实际Sort证书的已知比较事实，EP不另开绑定session或生成排序事实。
+
+相邻Source/PF/Sort/Limit经真实OneToOne及明确cutoff交原selector融合，真正Single Shuffle仍是宽边界；没有因为Limit新增Stage类型、Task协议、IO或输出权威。原32非空Optimizer默认组、七策略及六安全准备顺序不变，Analyzer/Optimizer read proof接原LocalLimit/GlobalLimit/Offset节点及原native表达式检查，原CheckAnalysis保留foldability/INTEGER/NULL/negative错误权威。QueryExecution ready检查只开放当前非零业务BaseLimit，Local正bound，Global实际PP child Single；backend再核真实分片数与输入owner。[首12项中的9项](../../runs/test-runner/20261123-native-limit/report.json)、[受影响五项中的四项](../../runs/test-runner/20261123-native-limit-r2/report.json)、[Optimizer收尾](../../runs/test-runner/20261123-native-limit-r3/report.json)与[最终网络](../../runs/test-runner/20261123-native-limit-r4/report.json)按实际行为复用，未把它们写成最终12项全量重跑。首轮缺EliminateOffsets native service已接原constant evaluator及真实Add binder，LimitPushDown共用同一实际binder/查询EvalMode；只有LIMIT/OFFSET表达式角色接受其实际bound INTEGER Add，中间表达式仍由原native编译器验证。原aggregate错误文字及网络单Global/Local排序oracle前提按固定源修正，未改规则或放松拒绝。LIMIT0必须命中LocalTableScan，root Collect必须命中CollectLimit的实际ready拒绝。独立审查待补。
+
+
+<a id="source-free-zero-partition-boundary"></a>
+### 无源叶子与零分区的当前边界
+
+固定Spark `LocalTableScanExec.scala`对空集合返回真实emptyRDD（零partition），非空使用`min(rows,leafNodeDefaultParallelism)`；`EmptyRDD.scala`没有可compute分区，`EmptyRelationExec`亦沿emptyRDD。OneRow是一个真实零字段tuple，不能成为其他空输入的默认行。现local/empty native compiler及NativeLocalRelationData/原生collection序列化已有局部资格，生产leaf do_execute、真实native RDD与EP叶子尚未交接；中间Project(empty)仍有三个真实map的COUNTSTAR证据不等于零partition/零map已接。
+
+现EP computation与Stage要求非空分区/Task，无源独立求值角色要求`{0}`，不能强制多slice LocalTableScan单分区。Shuffle map声明要求非空，并用实际首map构造producer锚；直接删除非空检查会丢真实身份且越界。Partial零partition→Single/Gather一个Final reducer的源语义需要无map/无Attempt的空域证明与真实sealed schema；Final仍须交DuckDB计算空组COUNT=0。
+
+Worker已有typed-empty输入及零external-source fragment，通常不需先增加数据codec；但现无producer的empty输入仅可作为Source，不能把它伪装成Shuffle/Gather。支持真实零域需原RDD/EP/Shuffle/Stage及结果owner共同定义零Task完成、零map dependency资格、父就绪/发布及终端空结果；保留唯一输出/Attempt权威，不造selected Attempt、来源文件、默认行或dummy input。此为已确认缺口与待讨论适配方向，尚未实施，也未审计完整零Task发布/恢复链。非空、自然单slice的local/OneRow可以独立评估，不能因此宣称完整无源/零域已闭合。

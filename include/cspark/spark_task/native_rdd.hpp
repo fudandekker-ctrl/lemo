@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/spark_task/unary.hpp"
 #include "cspark/native_planning/row_domain_binding.hpp"
 #include "cspark/spark_task/aggregate.hpp"
 #include "cspark/native_planning/aggregate_state_binding.hpp"
@@ -88,9 +89,9 @@ struct NativeRDDRegionInput {
     execution::SparkPlan::Ptr boundary;
     std::shared_ptr<const NativeBatchRDD> owner;
     // Boundary-role Source/Shuffle schemas must equal their fixed/sealed
-    // physical input. Computed Join/Sort/Aggregate cuts use complete outputs.
+    // physical input. Computed Join/Sort/Aggregate/Limit cuts use complete outputs.
     std::optional<Schema> storage_schema;
-    // A selected Sort/Aggregate may consume its real immediate Source RDD's
+    // A selected Sort/Aggregate/Limit may consume its real immediate Source RDD's
     // computed output. This is a distinct, fully sealed positional layout.
     NativeRDDRegionInputRole role = NativeRDDRegionInputRole::Boundary;
 };
@@ -273,10 +274,34 @@ private:
     const bool global_;
     const int32_t spill_frequency_;
 };
+enum class NativeLimitScope { Local, Global };
+// Original BaseLimit phase facts for an actual same-query parent. No row
+// computation, reader, Stage identity or implicit shuffle is owned here.
+class NativeLimitBinding final {
+public:
+    NativeLimitScope scope() const { return scope_; }
+    int32_t upper_bound() const { return upper_; }
+    int32_t offset() const { return offset_; }
+    const std::optional<uint64_t> &count() const { return bounds_.count; }
+    uint64_t skip() const { return bounds_.skip; }
+    const std::shared_ptr<const NativeRDDOutputLayout> &input_layout() const { return input_layout_; }
+    const catalyst::SortOrder::Ordering &required_input_ordering() const { return ordering_; }
+    void validate(const execution::BaseLimitExec &,const NativeBatchRDD &) const;
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeLimitBinding(const execution::BaseLimitExec &,std::shared_ptr<const NativeBatchRDD>);
+    const std::shared_ptr<const execution::BaseLimitExec> actual_;
+    const NativeLimitScope scope_;
+    const int32_t upper_,offset_;
+    const NativeLimitBounds bounds_;
+    const std::shared_ptr<const NativeRDDOutputLayout> input_layout_;
+    const catalyst::SortOrder::Ordering ordering_;
+};
 class NativeNarrowRDD final : public NativeBatchRDD {
 public:
     const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
     const std::shared_ptr<const NativeSortBinding> &sort_binding() const { return sort_binding_; }
+    const std::shared_ptr<const NativeLimitBinding> &limit_binding() const { return limit_binding_; }
     const NativeDataSourceRDD &source_rdd() const override { return parent_->source_rdd(); }
     const NativeBatchRDD &boundary_rdd() const override { return parent_->boundary_rdd(); }
     std::string formatted_class_name() const override { return "NativeNarrowRDD"; }
@@ -285,9 +310,10 @@ protected:
 private:
     friend class NativeSparkPlanRDDBackend;
     NativeNarrowRDD(std::shared_ptr<NativeBatchRDD> parent, execution::SparkPlan::Ptr detached,
-        std::shared_ptr<const NativeRDDPlanningServices>, std::shared_ptr<const NativeSortBinding>);
+        std::shared_ptr<const NativeRDDPlanningServices>, std::shared_ptr<const NativeSortBinding>, std::shared_ptr<const NativeLimitBinding>);
     const std::shared_ptr<NativeBatchRDD> parent_;
     const std::shared_ptr<const NativeSortBinding> sort_binding_;
+    const std::shared_ptr<const NativeLimitBinding> limit_binding_;
 };
 // Immutable phase proof for an actual original AggUtils HashAggregate request.
 // State definitions remain native owner-issued facts; no live state or IO.
@@ -341,11 +367,12 @@ public:
     BatchRDDPtr project(std::shared_ptr<const execution::ProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr filter(std::shared_ptr<const execution::FilterExec>, BatchRDDPtr) const override;
     BatchRDDPtr hash_aggregate(std::shared_ptr<const execution::aggregate::HashAggregateExec>, BatchRDDPtr) const override;
+    BatchRDDPtr limit(std::shared_ptr<const execution::BaseLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr sort(std::shared_ptr<const execution::SortExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffle_exchange(std::shared_ptr<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffled_hash_join(std::shared_ptr<const execution::joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
 private:
-    BatchRDDPtr narrow(const execution::SparkPlan::Ptr &, BatchRDDPtr, std::shared_ptr<const NativeSortBinding> = {}) const;
+    BatchRDDPtr narrow(const execution::SparkPlan::Ptr &, BatchRDDPtr, std::shared_ptr<const NativeSortBinding> = {}, std::shared_ptr<const NativeLimitBinding> = {}) const;
     const std::shared_ptr<const NativeRDDPlanningServices> services_;
     const std::shared_ptr<SparkContext> context_;
 };

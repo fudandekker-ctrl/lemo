@@ -10,6 +10,7 @@ namespace aggregate { class HashAggregateExec; }
 class ProjectExec;
 class FilterExec;
 class SortExec;
+class BaseLimitExec;
 namespace datasources::v2 { class BatchScanExec; }
 // Query-owned typed execution collaborator, not a planning/strategy callback.
 // Installed on the final prepared physical clone before execute's LazyTry starts.
@@ -29,6 +30,9 @@ public:
     }
     virtual BatchRDDPtr hash_aggregate(std::shared_ptr<const aggregate::HashAggregateExec>, BatchRDDPtr) const {
         throw std::logic_error("HashAggregate requires the complete DuckDB Task backend");
+    }
+    virtual BatchRDDPtr limit(std::shared_ptr<const BaseLimitExec>, BatchRDDPtr) const {
+        throw std::logic_error("Limit requires the complete DuckDB Task backend");
     }
     virtual BatchRDDPtr sort(std::shared_ptr<const SortExec>, BatchRDDPtr) const {
         throw std::logic_error("Sort requires the complete DuckDB Task backend");

@@ -114,6 +114,31 @@ struct Fixture {
 LP project(c::Expression::Ptr expression, const LP &input) {
     return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(std::move(expression), "result")}, input);
 }
+void limit_profile(Fixture &f) {
+    auto source=f.scan();
+    const auto limit=c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(3)),source);
+    const auto offset=std::make_shared<c::Offset>(std::make_shared<c::Literal>(d::Value::INTEGER(1)),limit);
+    validate_native_optimizer_read_plan(*f.connection,offset,c::OptimizerReadPhase::Before);
+    e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,f.settings());
+    const auto result=optimizer.execute(offset);
+    validate_native_optimizer_read_plan(*f.connection,result,c::OptimizerReadPhase::After);
+    const auto expected=source->output(),actual=result->output();
+    check(expected.size()==actual.size(),"default Limit optimization changed output width");
+    for(size_t i=0;i<actual.size();++i)
+        check(actual[i]->expr_id()==expected[i]->expr_id() && actual[i]->data_type().EqualsIncludingCollation(expected[i]->data_type()),
+            "default Limit optimization changed its actual source slot identity/type");
+    if(f.conf->ansi_enabled()) {
+        // Original EliminateOffsets creates a bound Add, then original folding
+        // consumes it. Keep that intermediate expression in its bound scope.
+        const auto nested=std::make_shared<c::Offset>(std::make_shared<c::Literal>(d::Value::INTEGER(1)),
+            std::make_shared<c::Offset>(std::make_shared<c::Literal>(d::Value::INTEGER(1)),source));
+        const auto combined=optimizer.execute(nested);
+        const auto remaining=std::dynamic_pointer_cast<const c::Offset>(combined);
+        check(remaining && c::IntegerLiteral::unapply(*remaining->offset_expr())==std::optional<int32_t>(2),
+            "default native EliminateOffsets/ConstantFolding did not retain actual INTEGER offset sum");
+    }
+    check(f.splits==0,"Limit capability proof or default optimization requested source partitions");
+}
 void original_default_chain(Fixture &f) {
     auto settings = f.settings();
     e::SparkOptimizer optimizer(f.manager, f.session, f.extensions, settings);
@@ -410,7 +435,7 @@ int main() {
         for (const bool ansi : {false, true}) {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); limit_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); factory_contract(fixture);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";

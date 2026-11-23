@@ -24,6 +24,7 @@
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/arithmetic.hpp"
 #include <typeinfo>
 namespace cspark {
 namespace {
@@ -45,7 +46,7 @@ void check_attribute(const c::AttributeReference &attribute, const Attributes &v
     }
     require(found, "native analysis attribute escapes its input scope");
 }
-void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false) {
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false) {
     require(bool(expression), "null native analysis expression");
     if (const auto aggregate=std::dynamic_pointer_cast<const c::AggregateExpression>(expression)) {
         const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
@@ -74,6 +75,10 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // These are the real permanent classes emitted by the PG/native adapter.
+    } else if (limit_bound_scope && exact<c::Add>(*expression)) {
+        const auto add=std::dynamic_pointer_cast<const c::Add>(expression);
+        require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
+            "native Limit/Offset Add requires its bound INTEGER native definition");
     } else if (exact<c::SortOrder>(*expression)) {
         const auto order=std::dynamic_pointer_cast<const c::SortOrder>(expression);
         if (!exact<c::AttributeReference>(*order->child()) || !order->same_order_expressions().empty())
@@ -95,7 +100,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else unsupported("native read analysis expression family is not yet supported");
     // Validate descendants explicitly: a resolved parent must not hide a UDF,
     // object expression, subquery, Cast, or stale reference inside its children.
-    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope);
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope);
     require(expression->resolved(), "native analysis expression is unresolved");
 }
 void check_source(const std::shared_ptr<const c::DataSourceV2Relation> &relation) {
@@ -128,7 +133,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             require(node->children().empty() && node->output().empty(), "OneRowRelation must have its original empty layout");
             return;
         }
-        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read analysis logical node family is not yet supported");
         if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
             // This is the existing permanent count-one Shuffle producer, not
@@ -179,7 +184,8 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         }
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
         for (const auto &expression : node->expressions()) {
-            check_expression(expression, visible, compiler,connection,bool(aggregate));
+            check_expression(expression, visible, compiler,connection,bool(aggregate),
+                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node));
             if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
             // Expression binding only. The native compiler checks exact column
             // identities/positions and original native facts; no rows are read.

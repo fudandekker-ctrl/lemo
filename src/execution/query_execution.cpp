@@ -23,6 +23,7 @@
 #include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
 #include "cspark/execution/sort_exec.hpp"
+#include "cspark/execution/limit.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/lazy_expression.hpp"
@@ -67,6 +68,11 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         const auto sort=std::dynamic_pointer_cast<const SortExec>(node);
         const bool native_sort=sort && (!sort->global() ||
             std::dynamic_pointer_cast<const c::SinglePartition>(sort->child()->output_partitioning()));
+        const auto limit=std::dynamic_pointer_cast<const BaseLimitExec>(node);
+        const auto global_limit=std::dynamic_pointer_cast<const GlobalLimitExec>(node);
+        const bool native_limit=limit && !limit->output().empty() &&
+            ((std::dynamic_pointer_cast<const LocalLimitExec>(node) && limit->limit()>0) ||
+             (global_limit && std::dynamic_pointer_cast<const c::SinglePartition>(global_limit->child()->output_partitioning())));
         const auto shuffle = std::dynamic_pointer_cast<const exchange::ShuffleExchangeExec>(node);
         const bool single = shuffle && std::dynamic_pointer_cast<const c::SinglePartition>(shuffle->output_partitioning());
         const auto hash = shuffle ? std::dynamic_pointer_cast<const c::HashPartitioning>(shuffle->output_partitioning()) : nullptr;
@@ -74,7 +80,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             !hash->expressions().empty() && std::all_of(hash->expressions().begin(), hash->expressions().end(), [](const auto &key) {
                 return bool(std::dynamic_pointer_cast<const c::AttributeReference>(key)) && key->deterministic();
             });
-        if ((std::dynamic_pointer_cast<const ProjectExec>(node) || std::dynamic_pointer_cast<const FilterExec>(node) || single || native_hash || native_sort) &&
+        if ((std::dynamic_pointer_cast<const ProjectExec>(node) || std::dynamic_pointer_cast<const FilterExec>(node) || single || native_hash || native_sort || native_limit) &&
                 node->children().size() == 1) {
             visit(node->children()[0]); return;
         }

@@ -18,6 +18,7 @@
 #include "cspark/native_planning/catalyst_optimizer_settings.hpp"
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_arithmetic.hpp"
 #include "cspark/native_planning/catalyst_local_relation.hpp"
 #include "cspark/native_planning/catalyst_set_operations.hpp"
 #include "cspark/native_planning/catalyst_map.hpp"
@@ -64,6 +65,14 @@ c::OptimizerSettings make_native_read_optimizer_settings(std::shared_ptr<duckdb:
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_cast(
             std::make_shared<c::Cast>(std::move(child), std::move(target)));
     };
+    native->eliminate_offsets.evaluate = native->constant_evaluator;
+    native->eliminate_offsets.arithmetic_mode = ansi ? c::EvalMode::Ansi : c::EvalMode::Legacy;
+    native->eliminate_offsets.bind_add = [connection](const std::shared_ptr<const c::Add> &expression) {
+        return std::dynamic_pointer_cast<const c::Add>(bind_native_binary_arithmetic(*connection, expression));
+    };
+    native->limit_push_down.bind_add = native->eliminate_offsets.bind_add;
+    native->limit_push_down.arithmetic_mode = native->eliminate_offsets.arithmetic_mode;
+    native->limit_push_down.projection = native->alias_projection;
     native->collapse_project.constant_evaluator = native->constant_evaluator;
     native->collapse_project.equality = [connection](const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
         return std::dynamic_pointer_cast<const c::EqualTo>(

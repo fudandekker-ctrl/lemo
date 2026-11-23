@@ -2,6 +2,7 @@
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/sort_exec.hpp"
+#include "cspark/execution/limit.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/native_planning/aggregate_state_binding.hpp"
 #include "cspark/native_planning/state.hpp"
@@ -187,11 +188,12 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
                     (std::dynamic_pointer_cast<const e::ProjectExec>(physical) || std::dynamic_pointer_cast<const e::FilterExec>(physical) ||
-                     std::dynamic_pointer_cast<const e::SortExec>(physical)) &&
+                     std::dynamic_pointer_cast<const e::SortExec>(physical) || std::dynamic_pointer_cast<const e::BaseLimitExec>(physical)) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
-                // Sort is its own typed computation, never a Project step.
-                if(std::dynamic_pointer_cast<const e::SortExec>(physical)) break;
+                // Sort and Limit are actual typed computations, never Project steps.
+                if(std::dynamic_pointer_cast<const e::SortExec>(physical) ||
+                    std::dynamic_pointer_cast<const e::BaseLimitExec>(physical)) break;
                 region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
             }
             break;
@@ -219,9 +221,14 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                 const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent());
                 region.parents={visit(shuffle->parent())};
             } else region.parents={visit(aggregate->parent())};
-        } else if(const auto sort=std::dynamic_pointer_cast<const e::SortExec>(boundary->region())) {
+        } else if(std::dynamic_pointer_cast<const e::SortExec>(boundary->region()) ||
+                  std::dynamic_pointer_cast<const e::BaseLimitExec>(boundary->region())) {
             const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(boundary);
-            require(bool(narrow),"native Sort must own its actual narrow RDD");
+            require(bool(narrow),"native Sort/Limit must own its actual narrow RDD");
+            if(const auto limit=std::dynamic_pointer_cast<const e::BaseLimitExec>(boundary->region())) {
+                require(bool(narrow->limit_binding()),"native Limit has no actual bounds/input certificate");
+                narrow->limit_binding()->validate(*limit,*narrow->parent());
+            }
             if(current!=boundary) {
                 gray.erase(boundary.get());path.pop_back();region.parents={visit(boundary)};
             } else region.parents={visit(narrow->parent())};
@@ -462,11 +469,13 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool join_body=join && region.root==join;
         const auto sort=std::dynamic_pointer_cast<const e::SortExec>(region.boundary->region());
         const bool sort_body=sort && region.root==region.boundary;
+        const auto limit=std::dynamic_pointer_cast<const e::BaseLimitExec>(region.boundary->region());
+        const bool limit_body=limit && region.root==region.boundary;
         const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
         const bool final_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Final;
         const auto aggregate_shuffle=final_aggregate?std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent()):nullptr;
-        const bool local_after_cutoff=(join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body);
+        const bool local_after_cutoff=(join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=std::make_shared<const NativeRDDOutputLayout>(
             native_rdd_output_layout(*region.root,final?storage_output_schema:std::optional<Schema>{}));
@@ -535,6 +544,32 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 } else {
                     request.kind=p::PhysicalNodeKind::PartialAggregate;request.selected_node=std::make_shared<p::PartialAggregateNode>(description,spec);
                 }
+            } else if(limit_body) {
+                const auto owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
+                const auto certificate=owner->limit_binding();
+                require(bool(certificate),"native Limit requires its actual bounds/input certificate");
+                certificate->validate(*limit,*owner->parent());
+                p::SliceSpec spec;spec.limit=certificate->count();spec.offset=certificate->skip();
+                spec.role=certificate->scope()==NativeLimitScope::Local?p::SliceRole::LocalCandidate:p::SliceRole::GlobalFinal;
+                const auto &input=description.inputs[0];
+                const auto &input_layout=*outputs.at(region.parents[0]).layout;
+                const auto &attributes=input_layout.business_attributes();
+                for(const auto &order:certificate->required_input_ordering()) {
+                    const auto key=std::dynamic_pointer_cast<const c::AttributeReference>(order->child());
+                    require(bool(key),"native Limit required ordering is outside the actual attribute domain");
+                    const auto found=std::find_if(attributes.begin(),attributes.end(),[&](const auto &attribute) {
+                        return attribute->expr_id()==key->expr_id();
+                    });
+                    require(found!=attributes.end(),"native Limit ordering has no actual input occurrence");
+                    const auto fact=order_columns.find(key->expr_id());
+                    require(fact!=order_columns.end() && fact->second.type.EqualsIncludingCollation((*found)->data_type()),
+                        "native Limit ordering has no authenticated actual Sort fact");
+                    const auto ordinal=input_layout.business_to_storage().at(size_t(found-attributes.begin()));
+                    const auto &column=input.columns.at(ordinal);
+                    spec.required_order.push_back({{input.producer,ordinal,column.value},
+                        !order->direction().is_ascending(),order->null_ordering().is_nulls_first(),fact->second.comparison});
+                }
+                request.kind=p::PhysicalNodeKind::Limit;request.selected_node=std::make_shared<p::LimitNode>(description,spec);
             } else if(sort_body) {
                 p::OrderSpec spec;spec.scope=sort->global()?p::OrderScope::Global:p::OrderScope::PartitionLocal;
                 const auto owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
@@ -619,7 +654,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         else if(aggregate_body) {
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],aggregate->parent(),outputs.at(region.parents[0]).schema,
                 std::dynamic_pointer_cast<NativeDataSourceRDD>(aggregate->parent())?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
-        } else if(sort_body) {
+        } else if(sort_body || limit_body) {
             const auto parent=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root)->parent();
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema,
                 std::dynamic_pointer_cast<NativeDataSourceRDD>(parent)?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
