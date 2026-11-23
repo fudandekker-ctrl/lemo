@@ -382,3 +382,5 @@ Window[收尾文档检查](../../runs/test-runner/20261124-native-window-closure
 Window upper产品构建通过；集中12main中10main及documentation通过，新增Analyzer/network夹具错误引用未resolved frame Window的导出属性，触发AttributeSeq qualifier读取拒绝。按固定Alias.toAttribute原语义只修新增typed upper夹具提供canonical frame/内部Rank ORDER，保原14/54 raw解析矩阵，不改产品。两项补验与修订复审待完成，证据及未解析输入边界归[原owner](../reference/rdd-core.md#native-window-consumers)，计数仍4。
 
 Window typed夹具补准备因新测试frame变量基类指针错误停止（results为空），已按现有WindowFrame接口修正，产品未改；原失败报告归[owner](../reference/rdd-core.md#native-window-consumers)，运行证据仍待补齐。
+
+Window upper typed-frame补验Analyzer及documentation通过，网络新断言误混实际Single Task域与P/F kernel的原RowLocal capability；按原serializer只修该期望并保common Window Single与完整final schema断言，产品未改，完整22/86尚未通过。证据归[owner](../reference/rdd-core.md#native-window-consumers)。

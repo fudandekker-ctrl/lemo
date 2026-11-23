@@ -333,9 +333,12 @@ Built compile(const TableDefinition &fixed,Case scenario) {
             !common_windows[0].window_frames && !common_windows[0].composition &&
             common_windows[0].partitioning.scope==NativePartitionScope::Single,
             "upper P/F lost its unique complete Single Window computation");
-        check(native.output_schema==native_rdd_task_output_schema(*root) &&
-            native.partitioning.scope==NativePartitionScope::Single,
+        check(native.output_schema==native_rdd_task_output_schema(*root),
             "upper Window output confused common and final storage layouts");
+        // The actual RDD/Task domain is Single; its P/F kernel is still
+        // row-local. Only the complete common Window requires Single capability.
+        check(!native.window && native.partitioning.scope==NativePartitionScope::RowLocal,
+            "upper Window consumer lost its existing row-local native capability");
         check(execution.output_expr_ids.size()==root_output.size(),"upper Window output lost public ExprIds");
         for(size_t i=0;i<root_output.size();++i)
             check(execution.output_expr_ids[i]==root_output[i]->expr_id() &&
