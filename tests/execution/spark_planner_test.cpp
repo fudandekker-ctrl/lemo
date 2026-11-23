@@ -1,6 +1,9 @@
 #include "cspark/execution/spark_planner.hpp"
 #include "cspark/execution/experimental_methods.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/datasources/v2/data_source_v2_strategy.hpp"
+#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
+#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/plans/logical/return_answer.hpp"
@@ -68,6 +71,52 @@ public:
     std::vector<StrategyPtr> extra;
     std::vector<StrategyPtr> extra_planning_strategies() const override { return extra; }
 };
+// Metadata-only source: reaching to_batch would be an erroneous read during
+// planning. No fake reader or data-producing backend is supplied by this test.
+class PlanningScan final : public c::Scan {
+public:
+    explicit PlanningScan(c::PlanSchema schema) : schema_(std::move(schema)) {}
+    c::PlanSchema read_schema() const override { return schema_; }
+    c::Batch::Ptr to_batch() const override {
+        ++batch_calls;
+        throw std::logic_error("planning must not create a source reader");
+    }
+    mutable int batch_calls = 0;
+private:
+    const c::PlanSchema schema_;
+};
+class PlanningTable final : public c::Table {
+public:
+    std::string name() const override { return "planning_scan"; }
+    c::PlanSchema schema() const override { return {{{"key", duckdb::LogicalType::BOOLEAN, true, {}, {}}}}; }
+    std::vector<c::Column::Ptr> columns() const override {
+        return {c::Column::create("key", c::AnnotatedType(duckdb::LogicalType::BOOLEAN), true)};
+    }
+    std::set<c::TableCapability> capabilities() const override { return {c::TableCapability::BATCH_READ}; }
+};
+void default_scan_planning() {
+    auto table = std::make_shared<PlanningTable>();
+    auto source = c::DataSourceV2Relation::create(table);
+    auto scan = std::make_shared<PlanningScan>(table->schema());
+    auto relation = std::make_shared<c::DataSourceV2ScanRelation>(source, scan, source->output());
+    auto filtered = std::make_shared<c::Filter>(source->output()[0], relation);
+    auto alias = std::make_shared<c::Alias>(source->output()[0], "result");
+    auto logical = std::make_shared<c::Project>(c::Project::ProjectList{alias}, filtered);
+    auto planner = std::make_shared<e::SparkPlanner>(e::SparkPlannerSettings{}, backend(),
+        std::make_shared<cspark::sql::ExperimentalMethods>());
+    auto result = planner->plan(std::make_shared<c::ReturnAnswer>(logical)).next();
+    auto project = std::dynamic_pointer_cast<const e::ProjectExec>(result);
+    check(bool(project), "default planner selects V2 scan and retains projection");
+    auto filter = std::dynamic_pointer_cast<const e::FilterExec>(project->child());
+    check(bool(filter), "default source planning retains residual Filter");
+    auto physical_scan = std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(filter->child());
+    check(physical_scan && physical_scan->scan() == scan && physical_scan->table() == table &&
+        physical_scan->output() == source->output() && project->project_list()[0] == alias &&
+        filter->condition() == source->output()[0] && result->logical_link() == logical,
+        "real default ScanRelation consumer preserves source, residuals and output identities");
+    check(scan->batch_calls == 0, "default planning does not materialize or read input partitions");
+    rejects([&] { planner->plan(source); });
+}
 void assembled_strategy_order() {
     auto experimental = std::make_shared<cspark::sql::ExperimentalMethods>();
     e::SparkPlannerSettings settings;
@@ -76,16 +125,17 @@ void assembled_strategy_order() {
     settings.join_selection.join_selection.num_shuffle_partitions = 1;
     check(planner->num_partitions() == 17, "planner owns immutable session settings snapshot");
     auto sequence = planner->strategies();
-    check(sequence.size() == 6 && dynamic_cast<const e::SpecialLimits *>(sequence[0].get()) &&
-        dynamic_cast<const e::Aggregation *>(sequence[1].get()) && dynamic_cast<const e::Window *>(sequence[2].get()) &&
-        dynamic_cast<const e::WindowGroupLimit *>(sequence[3].get()) && dynamic_cast<const e::JoinSelection *>(sequence[4].get()) &&
-        dynamic_cast<const e::BasicOperators *>(sequence[5].get()), "migrated strategies preserve source relative order");
+    check(sequence.size() == 7 && dynamic_cast<const e::datasources::v2::DataSourceV2Strategy *>(sequence[0].get()) &&
+        dynamic_cast<const e::SpecialLimits *>(sequence[1].get()) && dynamic_cast<const e::Aggregation *>(sequence[2].get()) &&
+        dynamic_cast<const e::Window *>(sequence[3].get()) && dynamic_cast<const e::WindowGroupLimit *>(sequence[4].get()) &&
+        dynamic_cast<const e::JoinSelection *>(sequence[5].get()) && dynamic_cast<const e::BasicOperators *>(sequence[6].get()),
+        "source scan strategy precedes SpecialLimits and preserves original relative order");
     auto first = std::make_shared<Physical>("experimental"), second = std::make_shared<Physical>("extension");
     auto user = std::make_shared<Strategy>([first](const Strategy &, const LP &) -> Candidates { return {first}; });
     auto extra = std::make_shared<Strategy>([second](const Strategy &, const LP &) -> Candidates { return {second}; });
     experimental->set_extra_strategies({user, user}); planner->extra = {extra};
     sequence = planner->strategies();
-    check(sequence.size() == 9 && sequence[0] == user && sequence[1] == user && sequence[2] == extra,
+    check(sequence.size() == 10 && sequence[0] == user && sequence[1] == user && sequence[2] == extra,
         "experimental then extension then defaults preserves duplicates and order");
     auto local = std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{});
     auto old_cursor = planner->plan(local);
@@ -197,4 +247,4 @@ void candidates_errors_and_lifetime() {
     check(weak.expired(),"no planner retention after candidate cursor is released");
 }
 }
-int main(){try{source_nodes();recursive_planning_and_links();candidates_errors_and_lifetime();assembled_strategy_order();scan_projection_contracts();std::cout<<"SparkPlanner source placeholder and logical-link contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{source_nodes();recursive_planning_and_links();candidates_errors_and_lifetime();assembled_strategy_order();scan_projection_contracts();default_scan_planning();std::cout<<"SparkPlanner source placeholder and logical-link contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -101,6 +101,8 @@
 
 首个实施批次并行推进三个独立合同（Planner阶段提交`585c2ddd`、Optimizer阶段提交`0dd9d67c`、准备阶段提交`aa0f81c3`，资格修订`e2926923`；本批七项C++/模块检查通过，documentation历史证据缺项单独处理，均不代表模块闭合）：原Optimizer显式规则排除应在缺失可选规则构造前生效（非可排除规则不变）；SparkPlanner原扩展优先级及已迁策略顺序的具体装配；固定非AQE批处理物理准备及未承接语义的能力校验。主线程统一共享接口、CMake与进度owner；这些局部合同尚不等于生产Session、Scan或新链执行已接通。原有Session/扫描、Analyzer必要解析及检查、优化后可执行性、SparkPlan到运行图的字段/Exchange身份映射仍为下一主干阻塞。 当前[集中报告](../../runs/test-runner/20261123-trunk-assembly-r2/report.json)主检查7/7通过，文档检查因新worktree缺历史证据失败；新夹具编译错误和两项独立审查修订均在本批解决，不扩成额外模块闭合。 [文档最终检查](../../runs/test-runner/20261123-trunk-documentation-final/report.json)通过（0错误、11项内容审阅提示，已区分历史过程/当前合同）；不为文档修订重跑七项引擎合同。5个未迁Operator规则及2个未资格候选需显式排除，必需降低保护仍保留。 新worktree仅逐字节补入原文实际引用的历史JSON/XML目标（约2.4MB，来源/摘要归本次runs/environment-evidence），不复制build/依赖或原始查询数据，不将历史结果当新制品验收。具体类型、UDF和非阻塞策略留原owner，未实现域明确拒绝，必要降低/正确性检查不能随可选优化一起排除。
 
+下一批Scan必要主干已接入代码：Catalyst读角色/ScanRelation、无pushdown保守降低、真实DataSourceV2Strategy/BatchScanExec、NativeQueryTable typed provider及同Binder metadata proxy到原Task信封；本批尚在集中编译/审查，不能计模块闭合。实际固定来源分片到生产运行图、真实Session/Analyzer及默认优化的必要服务仍缺。
+
 编译、聚焦测试及独立审查按相关批次集中进行；每个独立完整工作本地提交，未经验证的阶段提交明确标注，不以提交推导模块闭合。已准备新worktree的独立依赖包及固定Spark归档，未借用原worktree可写build。
 
 历史近期里程碑为 **OP2/OP3核心Optimizer原默认批次可真实组装并通过组合验证**，不是生产SQL贯通。其真实上游消费者是 `QueryExecution::lazy_optimized_plan → session.optimizer.execute_and_track → batches/default_batches`；现阶段仍是接口调用与测试Session，没有生产Session。固定源及逐项依赖由[Optimizer owner](../reference/catalyst-rules.md#optimizer-framework)维护；本次主线程核对default_batches当前四个完整组拒绝（单行组及限定浮点Once已接，复杂浮点递归仍待补）及原Operator序列，子任务补核源对象，不把未读完的helper/suite当作已取证。

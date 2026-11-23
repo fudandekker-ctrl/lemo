@@ -15,7 +15,8 @@ namespace {
 void require(bool value,const char *message) { if (!value) throw std::invalid_argument(message); }
 class Builder {
 public:
-    explicit Builder(d::Connection &connection) : connection_(connection) {}
+    Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder)
+        : connection_(connection), read_builder_(std::move(read_builder)) {}
     c::LogicalPlan::Ptr build(const NativeQuery &query) {
         validate_native_query(query);
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
@@ -33,7 +34,7 @@ public:
             require(input.kind==NativeQueryInputKind::Existing && input.query==0 && !input.generator && input.rows.empty(),"Catalyst ingress non-fixed input is not yet supported");
             const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
             const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
-            auto table=std::make_shared<NativeQueryTable>(relation);
+            auto table=std::make_shared<NativeQueryTable>(relation, read_builder_);
             auto scan=c::DataSourceV2Relation::create(table);
             c::LogicalPlan::Ptr plan=std::make_shared<c::SubqueryAlias>(input.alias,scan);
             const auto output=plan->output();require(output.size()==input.schema.size(),"Catalyst ingress scan output size");
@@ -112,15 +113,32 @@ private:
         throw std::invalid_argument("Catalyst ingress scalar family is not yet supported");
     }
     d::Connection &connection_;
+    const NativeQueryTable::ReadBuilder read_builder_;
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
 };
 }
-NativeQueryTable::NativeQueryTable(BoundRelation relation) : relation_(std::move(relation)) { validate_schema(relation_.definition.schema); }
+NativeQueryTable::NativeQueryTable(BoundRelation relation, ReadBuilder read_builder)
+    : relation_(std::move(relation)), read_builder_(std::move(read_builder)) {
+    validate_schema(relation_.definition.schema);
+}
+std::set<c::TableCapability> NativeQueryTable::capabilities() const {
+    if (read_builder_) return {c::TableCapability::BATCH_READ};
+    return {};
+}
+std::unique_ptr<c::ScanBuilder> NativeQueryTable::new_scan_builder(const c::CaseInsensitiveStringMap &options) const {
+    if (!read_builder_) throw c::UnsupportedScanPath("NativeQueryTable read provider unavailable");
+    auto builder = read_builder_(relation_, options);
+    if (!builder) throw c::UnsupportedScanPath("NativeQueryTable read provider returned null ScanBuilder");
+    return builder;
+}
 std::vector<c::Column::Ptr> NativeQueryTable::columns() const {
     std::vector<c::Column::Ptr> columns;
     for (const auto &column:relation_.definition.schema) columns.push_back(c::Column::create(column.name,c::AnnotatedType(decode_duckdb_type(column.type)),column.nullable));
     return columns;
 }
 c::PlanSchema NativeQueryTable::schema() const { return c::CatalogV2Util::v2_columns_to_struct_type(columns()); }
-c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection,const NativeQuery &query) { return Builder(connection).build(query); }
+c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,
+        NativeQueryTable::ReadBuilder read_builder) {
+    return Builder(connection, std::move(read_builder)).build(query);
+}
 }

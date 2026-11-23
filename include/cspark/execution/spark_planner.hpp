@@ -17,12 +17,14 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/execution/spark_strategies.hpp"
+#include "cspark/catalyst/optimizer/collapse_project.hpp"
 namespace cspark::sql { class ExperimentalMethods; }
 namespace cspark::execution {
 // Immutable query configuration supplied by the session owner. Mapping the
 // production SQLConf into this snapshot belongs to that owner, not the planner.
 struct SparkPlannerSettings {
     JoinSelectionConfig join_selection;
+    catalyst::CollapseProjectOptions scan_projection;
     std::optional<int32_t> leaf_node_default_parallelism;
     int32_t top_k_sort_fallback_threshold = std::numeric_limits<int32_t>::max() - 15;
 };

@@ -91,6 +91,17 @@ C++ 用模板基类表达源 trait 的线性组合：默认 PartitioningPreservi
 夹具只提供 owned 属性和真实永久表达式，compute 明确拒绝；没有运行真正的 ProjectExec/FilterExec、原生表达式值计算、Shuffle、SQL、上游 JVM suite 或性能基准。具体 Project/Filter、聚合物理策略消费、完整原生 pipeline 及生产属性证明仍待接入；有限候选展开的合同测试不代表生产性能收益或整个物理模块完成。
 
 
+<a id="v2-batch-scan"></a>
+## V2批扫描与完整native Task输入
+
+Catalyst的[SupportsRead](../../include/cspark/catalyst/catalog/supports_read.hpp)、ScanBuilder/Scan/Batch/InputPartition和[DataSourceV2ScanRelation](../../include/cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp)保留原角色、Schema、输出ExprId和独立builder。ScanRelation是原leaf而非MultiInstanceRelation；clone不另分配输出身份。readSchema与输出包括collation/递归类型附件及NULL性核验，普通重命名按位置保留。未知统计保留size-only，未实现的非空keyGrouped/ordering报告拒绝；None/Some(empty)保留原Product区别。原Batch.createReaderFactory的读取职责由完整DuckDB Task适配承担，不引入逐行reader或假factory。
+
+[原无pushdown降低](../../src/execution/datasources/v2/v2_scan_relation_push_down.cpp)每个关系occurrence创建独立builder→build→ScanRelation，保留原Project/Filter及完整Schema；固定PushDownUtils.pruneColumns的无列裁剪分支提供此保守路径依据。实际[DataSourceV2Strategy](../../src/execution/datasources/v2/data_source_v2_strategy.cpp)由默认SparkPlanner在原位置消费ScanRelation，保留残余Project/Filter。[BatchScanExec](../../src/execution/datasources/v2/batch_scan_exec.cpp)按源普通lazy val分别缓存Batch和分片成功值，初始化失败可重试，空集合与失败不混同；不按路径或同Table合并occurrence，不从split数量谎报Hash/Single。非空runtime/DPP/SPJ/ordering、V1/LocalScan/stream/写入尚未承接，不能用回退reader补缺。物理do_execute仍明确等待生产运行图接线。
+
+[spark_task/scan](../../include/cspark/spark_task/scan.hpp)在同Task Binder索引域绑定既有metadata proxy，按显式位置映射保列顺序/重复，交compile_native_task_region融合完整本地原生树。复用既有serialize/finalize/restore；路径和范围只在原PlanInput/Worker NativeFileInput，不放入计算payload、不另造codec或文件读取器。Worker原fixed-input读取仍由DuckDB完成。新增cspark_spark_task对纯cspark_duckdb_planning的依赖仅复用该接缝；execution公共层不依赖native/plan或服务角色。
+
+固定依据实际核读Spark4.0.1的SupportsRead/ScanBuilder/Scan/Batch/InputPartition、DataSourceV2Relation/ScanRelation、V2ScanRelationPushDown/PushDownUtils、DataSourceV2Strategy/BatchScanExec及DataSourceV2Suite相关读/裁剪/残余过滤场景；DataSourceV2StrategySuite的翻译检查不当整链读取证明。metadata代理的父子Binder共享索引核对固定DuckDB2.0.0 binder.cpp:55–62、248–249。新增三组专属测试和ingress/默认Planner配套已编码，集中编译与独立审查进行中，未宣称生产Session/Stage/Worker贯通。
+
 ## 原生批处理的必要物理准备
 
 [接口](../../include/cspark/execution/native_preparations.hpp)及[实现](../../src/execution/native_preparations.cpp)提供`prepare_native_batch_plan`：能力预检→复用QueryExecution原顺序折叠/日志→ValidateRequirements后检。原QueryExecution.scala:531–563中六条已迁规则按相对顺序装配：RemoveRedundantProjects、EnsureRequirements、InsertSortForLimitAndOffset、ReplaceHashWithSortAgg、RemoveRedundantSorts、RemoveRedundantWindowGroupLimits。可选清理关闭仍保留EnsureRequirements；未安装AQE/reuse请求明确拒绝。公开低层build仅供装配检查，不是替代安全准备入口。
@@ -109,11 +120,11 @@ SparkPlanner.collectPlaceholders 沿物理普通树 collect 所有 PlanLater，�
 
 SparkStrategies.plan 先调用通用规划，再对候选的 next 懒执行 setLogicalLink。普通根链接原 LP；ReturnAnswer 根链接其 child。子计划自己的直接链接先建立，随后祖先的继承标签不越过该边界；hasNext 只判断可用性，不提前写逻辑链接。所需 [ReturnAnswer 正式 LP](catalyst-logical-plan.md#returnanswer-规划根标记)已按 basicLogicalOperators.scala 接入。
 
-SparkPlanner现可由不可变`SparkPlannerSettings`、typed `SparkPlannerBackend`及`ExperimentalMethods`具体构造。原扩展优先级为extraStrategies→extraPlanningStrategies→已迁默认策略；默认相对顺序固定为SpecialLimits、Aggregation、Window、WindowGroupLimit、JoinSelection、BasicOperators。后端只提供聚合节点构造、键归一及Join资格/提示协作者，不能替换整个默认列表或退回DuckDB全局规划。保留protected默认构造供原测试/派生策略扩展，未配置的基类settings/默认策略访问明确拒绝。
+SparkPlanner现可由不可变`SparkPlannerSettings`、typed `SparkPlannerBackend`及`ExperimentalMethods`具体构造。原扩展优先级为extraStrategies→extraPlanningStrategies→已迁默认策略；当前默认相对顺序固定为DataSourceV2Strategy、SpecialLimits、Aggregation、Window、WindowGroupLimit、JoinSelection、BasicOperators。后端只提供聚合节点构造、键归一及Join资格/提示协作者，不能替换整个默认列表或退回DuckDB全局规划。保留protected默认构造供原测试/派生策略扩展，未配置的基类settings/默认策略访问明确拒绝。
 
 `prune_filter_project`按固定SparkPlanner.scala:87–114保留原project/filter引用集合、reduceLeftOption(And)顺序及列裁剪：纯属性覆盖过滤引用时沿原投影列顺序扫描；其余扫描完整引用集合并保留Project，Alias不可悄悄改变公开输出身份。ScanBuilder是本helper的扫描节点构造协作者，不负责优化、Task或数据读取。原`numPartitions`由快照提供；正式SQLConf映射仍属于后续Session装配。
 
-这是已迁策略域的装配，尚未安装LogicalQueryStage、V2/文件/内存扫描、Python/Script等源角色；没有空占位策略，无法规划的输入明确拒绝。生产Session、Scan及完整默认链仍待真实接入，不以测试构造的Planner或本地ScanBuilder宣称完成。新增装配/helper已通过[本批七项C++/模块检查](../../runs/test-runner/20261123-trunk-assembly-r2/report.json)；同报告documentation因新worktree未带入历史证据单独失败，未将其记为全绿。独立固定源码审查未发现Planner代码缺陷，旧文档同步问题已修正。
+这是已迁策略域的装配，V2普通批扫描角色已在原位置接入（本包待验证）；尚未安装LogicalQueryStage、V1/文件/内存扫描、Python/Script等源角色；没有空占位策略，无法规划的输入明确拒绝。生产Session、Scan及完整默认链仍待真实接入，不以测试构造的Planner或本地ScanBuilder宣称完成。新增装配/helper已通过[本批七项C++/模块检查](../../runs/test-runner/20261123-trunk-assembly-r2/report.json)；同报告documentation因新worktree未带入历史证据单独失败，未将其记为全绿。独立固定源码审查未发现Planner代码缺陷，旧文档同步问题已修正。
 
 [spark_planner](../../tests/execution/spark_planner_test.cpp)使用测试策略子类和拒绝数据 compute 的真实 SparkPlan 夹具，消费上述真实公共路径：ReturnAnswer 委托、PlanLater 表达式/孩子边界、相等与身份、root/重复占位收集、不可执行拒绝、递归 Project/Filter/OneRow LP 替换、next 时逻辑链接与子树边界、候选策略延迟/顺序、不支持子计划及策略错误传播、共享 planner 的 cursor 生命周期。固定 QueryPlanner.scala 与 SparkPlanner/SparkStrategies 入口决定这些断言；检索固定 PlannerSuite 没有找到专门的 planLater/collectPlaceholders 独立测试，不冒称移植完整 PlannerSuite。该段历史验证未执行真实SQL、原生Task、默认策略集合、生产入口或上游JVM suites；新增已迁策略集合的测试与待验证状态见上段。
 

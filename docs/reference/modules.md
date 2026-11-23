@@ -23,6 +23,10 @@
 
 2026-10-30 的主链路和生命周期静态核查以源码 `f710057aa22a` 为基线。原记录可用 `git show bb3b2600:docs/reference/modules.md` 查看，证据范围为源码与测试断言阅读。
 
+## Spark批扫描接缝
+
+Catalyst connector/read角色及DataSourceV2ScanRelation沿现有cspark_catalyst_analysis拥有，纯描述不依赖plan或服务；V2ScanRelationPushDown、DataSourceV2Strategy、BatchScanExec归cspark_spark_execution。NativeQueryTable的ReadBuilder由entry注入固定BoundRelation语义，不让execution反向依赖native。cspark_spark_task/scan同时消费物理边界和既有native metadata代理；其新增对cspark_duckdb_planning纯库依赖只复用源注册/绑定与原Task信封，不能授权调用旧全局关系规划器。分片策略、运行图、Attempt/输出选择和Worker文件输入仍归原owner；当前实现/未接边界归[SparkPlan参考](spark-plan.md#v2-batch-scan)。
+
 ## 可选执行准备模块
 
 `master/execution_preparation.hpp` 与 `master/optional_preparation.hpp` 维护无输出选择权和派发权的准备接口及不可续期的提交期限。DAG 仍是 Stage 转移所有者；Coordinator 仅派生有界选中域并调用附件。`runtime_filter` 是该接口的独立使用者，依赖只读计划与 master 接口头，不链接 master 执行实现；`optimizer/runtime_filter.cpp` 拥有候选选择，`native_planning/filter_proof.cpp` 拥有原生语义证明，`native_planning/scan_preparation.cpp` 拥有原生键域消费适配，`worker/scan_preparation.cpp` 组合既有缓存/读取预算。默认开启、显式关闭、准入、成本与上游差异统一见[可选扫描准备](../design/distributed-execution.md#可选扫描准备与-runtime-filter)。新增 module 的 include 依赖由 `check_module_boundaries.py` 约束，不放宽原角色的反向依赖。

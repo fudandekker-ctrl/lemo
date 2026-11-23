@@ -18,6 +18,7 @@
 #include "cspark/execution/spark_planner.hpp"
 #include "cspark/execution/experimental_methods.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 namespace cspark::execution {
 SparkPlanner::SparkPlanner(SparkPlannerSettings settings, SparkPlannerBackend backend,
@@ -27,10 +28,11 @@ SparkPlanner::SparkPlanner(SparkPlannerSettings settings, SparkPlannerBackend ba
     if (settings_->join_selection.join_selection.num_shuffle_partitions <= 0 ||
         (settings_->leaf_node_default_parallelism && *settings_->leaf_node_default_parallelism <= 0))
         throw std::invalid_argument("SparkPlanner partition counts must be positive");
-    // SparkPlanner.scala:47-54, preserving relative order of the migrated batch
-    // strategies. Source/AQE/Python/cache/script families remain unsupported;
+    // SparkPlanner.scala:43-54, preserving relative order of the migrated batch
+    // strategies. Other source/AQE/Python/cache/script families remain unsupported;
     // no placeholder strategy or whole-query fallback is installed for them.
     default_strategies_ = {
+        std::make_shared<datasources::v2::DataSourceV2Strategy>(settings_->scan_projection),
         std::make_shared<SpecialLimits>(settings_->top_k_sort_fallback_threshold),
         std::make_shared<Aggregation>(std::move(backend.aggregate_factory), std::move(backend.normalize_key)),
         std::make_shared<Window>(), std::make_shared<WindowGroupLimit>(),
