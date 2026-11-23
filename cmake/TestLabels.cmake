@@ -115,6 +115,7 @@ cspark_label_tests(ut
   catalyst_query_execution_metering
   catalyst_rules
   catalyst_expressions
+  catalyst_like_family
   catalyst_query_plan
   catalyst_analysis_helper
   catalyst_analysis_context
@@ -773,6 +774,7 @@ cspark_label_tests(plan
   catalyst_query_execution_metering
   catalyst_rules
   catalyst_expressions
+  catalyst_like_family
   catalyst_query_plan
   catalyst_analysis_helper
   catalyst_analysis_context

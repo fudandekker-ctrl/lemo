@@ -1086,3 +1086,23 @@ NamePlaceholder 为 unresolved、不可空、不可fold的 Unevaluable 叶子，
 [ANSI独立字符串提升](catalyst-rules.md#ansi-string-promotion-type-coercion)已按原BinaryOperator/unary/DateAddSub分派接当前永久节点；Abs新建与Minus复制分开，Native arithmetic参数签名查询不等于发布执行定义。共享literal-aware probe保留Cast/转发语义，由原owner列明实际消费者与未迁范围；缺失专用日期节点、完整类型序列/环境资格仍待补。
 
 普通DateAdd/Sub的可折叠字符串天数已接[独立StringLiteralCoercion](catalyst-rules.md#string-literal-type-coercion)：分析期由DuckDB严格转换/求值后生成INTEGER Literal，不能与ANSI保留运行期Cast的分支混同。非foldable字符串列保持原式，NULL结果和未核资格明确拒绝；完整默认Analyzer/生产接线仍缺，细节及待办归原规则owner。
+
+<a id="like-family"></a>
+## StringRegexExpression / Like / MultiLike：永久规划描述与执行门禁
+
+[永久节点](../../include/cspark/catalyst/expressions/regexp_expressions.hpp)及[实现](../../src/catalyst/expressions/regexp_expressions.cpp)对应固定Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的`regexpExpressions.scala:45–92,145–217,292–448`。主线程与独立源码核对已实际读取这些基类/具体类、RegexpExpressionsSuite的Like/四类MultiLike与NULL/转义场景，以及完整LikeSimplificationSuite；[三文件来源](../../runs/spark-porting-source/like-family-20261123/manifest.json)逐字节对固定归档核验。JVM套件未运行，Scala regex/eval/codegen不移入C++规划器。
+
+StringRegexExpression保留BinaryExpression/Predicate/ImplicitCastInputTypes角色，Like保留left/right与原Java Char域的char16_t escapeChar，默认反斜杠；BOOLEAN结果与当前原生VARCHAR输入要求归既有类型描述，未复制Spark collation类型系统。MultiLikeBase保留UnaryExpression/Predicate/ImplicitCastInputTypes及LikeAllBase/LikeAnyBase、LikeAll/NotLikeAll/LikeAny/NotLikeAny具体身份；patterns为保序optional UTF8字符串构造字段，NULL、空串、重复、顺序与空集合均参与身份/复制，不成为表达式孩子或通用行数据codec。NotLikeAll/Any是逐模式否定的具体类，不转换成Not(LikeAll/Any)或普通AND/OR树。nullable=true与nullIntolerant=true沿固定源，deterministic/foldable沿孩子；因为native资格尚未安装，throwable保守为true，不能用规划类型或可折叠标记当作可执行证据。
+
+LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_children/clone和原Origin/tag保留；with_new_patterns产生同一具体类的新节点并保存child和Origin/tag。Like escape完整16bit进入身份/code/JSON；BMP SQL/display复用Literal字符串展示，孤立surrogate无法无损显示为原生UTF8 SQL，明确拒绝sql/simple_string，仍能复制并显示数值元信息。MultiLike.sql沿源继承Expression.sql，只展示child，不是可恢复完整计划或执行SQL；patterns由arg/code/JSON保留。未将这种源展示边界当作丢失构造身份。
+
+真实内部消费者是Project/Filter与既有Expression/QueryPlan树、AttributeSet、类型检查/剪枝、canonical/semantic身份；新测试将同一五类送入真实CatalystExpressionCompiler，确认仍由现有Unsupported分支明确拒绝。未修改compiler，也没有native LIKE执行、常量求值、SQL入口或优化规则。测试仅证明这些规划合同与拒绝边界，绝不证明NULL/空集合/逐模式否定的匹配结果。
+
+| 原owner待办 / 归属 | 实际消费者、影响与完成条件 |
+|---|---|
+| expressions/native / Like完整原生执行 | 后续LikeSimplification和Task compiler实际需要二元Like及四类MultiLike的完整输入与输出合同；需DuckDB独占匹配/局部状态并核绑定环境、collation、escape、NULL/空/错误及重执行。当前未提供native provider，额外类型/多字节escape等未资格域明确拒绝，不以C++ regex或共享逐值serde补洞 |
+| optimizer / LikeSimplification原规则 | 固定`expressions.scala:751–837`五种普通模式与四Multi分支、cheap-child、balanced predicate及NULL/残留模式门禁均未实施，原Operator默认组仍拒绝；只有上述节点前置完成不能关闭该规则待办 |
+| qualification / native与源改写资格 | [固定DuckDB2.0.0 like.cpp来源](../../runs/spark-porting-source/like-family-20261123/duckdb/manifest.json)已核归档摘要与bootstrap固定声明一致；两参LIKE无默认escape，三参like_escape仅接受≤1字节escape；不能直接绑定两参冒充源默认反斜杠。现有StringPredicate原生collation准备不一致，不能假定Like→EndsWith等在所有collation等价。原规则prefix.length+suffix.length采用Java UTF16长度，而Length采用numChars；补充平面字符有静态风险，尚无本批运行反例，也未证明Spark默认链有缺陷。NULL pattern消除child、Multi重复child及残留错误模式时机须真实native核证；确需偏离核心规则时先提出具体证据及最小适配 |
+| expressions/frontend / parser与展示边界 | expressionToEscapeChar常量提取/诊断、ILike/RLike其它家族、PG/函数注册及全collation域未由此迁入；沿实际调用方独立补齐，不能借新节点名声称SQL已可用。孤立surrogate SQL展示属语言适配未支持域，身份保留；不扩成新数据codec |
+
+[本批四项聚焦报告](../../runs/test-runner/20261123-like-family-final/report.json)通过：新Like族规划/原生拒绝、既有Expression、QueryPlan与module_boundaries；最终代码指纹已核。独立代理逐文件核对新增节点、测试、注册及固定源，未发现可操作问题；共享checkout独立上下文审阅，未声称源码/机器隔离。不据新增节点数量计算模块完成度，LP/表达式和Optimizer仍为移植中，原PushFoldable等已记录语义失败不因本批通过消失。

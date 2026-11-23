@@ -2123,6 +2123,8 @@ OptimizeCsvJsonExprs
 
 [PushFoldableIntoBranches候选的右侧求值资格](#push-foldable-into-branches)尚未闭合，补入真实规则反例后测试失败，另待最小适配决定；不因已有类而视为已迁完。
 
+[Like永久节点前置](catalyst-expressions.md#like-family)已实现规划描述，native执行及完整LikeSimplification仍缺，不能从未迁规则名单删除。
+
 这6项及已迁规则的剩余必要分支归optimizer规则覆盖；影响为完整默认operator组尚不可装配。各项完成条件是对应固定object的机制、native资格和直接场景闭合后，在原位置接入真实规则，而非填入返回原计划的占位。单项内部非阻塞函数/类型分支仍可按其owner明确拒绝并留待办；不以这些细节全部完成作为QueryExecution等下一主干结构迁移的前提。默认生产切换的完整性门禁不因此降低。
 
 
