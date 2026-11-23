@@ -28,6 +28,7 @@
 #include <atomic>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <memory>
 #include <string>
@@ -106,6 +107,10 @@ struct Observation {
     size_t created=0, closed=0, views=0;
     std::vector<std::shared_ptr<const ExecutionPlanSnapshot>> definitions;
     std::vector<AdaptiveShuffleStatistics> consumed;
+    // Enabled only for the separate real selected-block-loss execution.
+    std::optional<std::pair<uint32_t,uint32_t>> generation_probe;
+    std::vector<AdaptiveShuffleStatistics> completed_generations;
+    std::vector<TaskIdentity> invalidated_producers;
 };
 class RecordingObserver final : public AdaptiveMaterializationObserver {
 public:
@@ -115,9 +120,32 @@ public:
         ++observed_->created;observed_->definitions.push_back(std::move(definition));
     }
     void completed(uint32_t stage,std::shared_ptr<const Materialization> source) override {
-        next_->completed(stage,std::move(source));
+        next_->completed(stage,source);
+        if(observed_->generation_probe && stage==observed_->generation_probe->first) {
+            // Metadata only: the production host has just consumed the real
+            // OutputTracker completion. No IO, scheduler call or new job here.
+            auto current=next_->shuffle_statistics(source,observed_->generation_probe->second);
+            check(current && current->source==source && current->bucket_bytes && current->bucket_bytes->size()==4,
+                "completed generation lost its concrete-stage statistics");
+            for(size_t bucket=0;bucket<current->bucket_bytes->size();++bucket)
+                check(current->bucket_bytes->at(bucket)==source->statistics.port_partitions.at({current->port,uint32_t(bucket)}).stored_bytes,
+                    "completed generation MapStats differ from its actual selected bucket bytes");
+            if(!observed_->completed_generations.empty()) {
+                const auto &previous=observed_->completed_generations.back();
+                check(source->generation>previous.source->generation && current->bucket_bytes!=previous.bucket_bytes,
+                    "recovered generation reused old Shuffle completion cells");
+                rejects([&]{next_->shuffle_statistics(previous.source,previous.port);});
+                // Refusing the stale view cannot invalidate the new one.
+                check(next_->shuffle_statistics(source,current->port).has_value(),
+                    "stale-view refusal corrupted the current generation");
+            }
+            observed_->completed_generations.push_back(*current);
+        }
     }
-    void invalidated(const TaskIdentity &id,const std::string &detail) override { next_->invalidated(id,detail); }
+    void invalidated(const TaskIdentity &id,const std::string &detail) override {
+        next_->invalidated(id,detail);
+        if(observed_->generation_probe)observed_->invalidated_producers.push_back(id);
+    }
     std::optional<AdaptiveShuffleStatistics> shuffle_statistics(std::shared_ptr<const Materialization> current,uint32_t port) override {
         auto result=next_->shuffle_statistics(current,port);
         if(result) {
@@ -232,6 +260,124 @@ Built compile(const TableDefinition &fixed,Case scenario) {
     }
     return {std::move(execution),session,runtime,source_rdd->input(),scenario,std::move(observed)};
 }
+// Reuse the production file-backed output mode only during construction of
+// this fault fixture's Workers. All query execution uses restored environment.
+// This mirrors physical_pipeline_test's FileBackedShuffleFixture.
+struct FileBackedShuffleFixture {
+    std::optional<std::string> memory,storage;
+    bool active=true;
+    FileBackedShuffleFixture() {
+        if(const auto value=std::getenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES"))memory=value;
+        if(const auto value=std::getenv("CSPARK_SHUFFLE_STORAGE"))storage=value;
+        if(::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)!=0 ||
+            ::setenv("CSPARK_SHUFFLE_STORAGE","direct",1)!=0) {
+            restore();throw std::runtime_error("cannot configure native AQE file-loss fixture");
+        }
+    }
+    void restore() {
+        if(!active)return;
+        if(memory)::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",memory->c_str(),1);
+        else ::unsetenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES");
+        if(storage)::setenv("CSPARK_SHUFFLE_STORAGE",storage->c_str(),1);
+        else ::unsetenv("CSPARK_SHUFFLE_STORAGE");
+        active=false;
+    }
+    ~FileBackedShuffleFixture(){restore();}
+};
+void generation_recovery(const Directory &directory) {
+    // The original matrix's two Workers have already been destroyed. Reuse
+    // its immutable fixture files without increasing concurrent Worker count.
+    DuckDBExecutor oracle((directory.path/"generation-oracle").string());
+    const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
+    const auto fixed=discover_parquet_table({a,b,a});
+    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    auto built=compile(fixed,{});
+    const auto observed=built.observed;
+    const auto &groups=built.execution.query.adaptive->shuffle_read_policy->groups;
+    check(groups.size()==1 && groups.begin()->second.size()==1,"generation fixture lacks eligible read domain");
+    const auto exchange_id=groups.begin()->second.front().inputs.front().exchange;
+    std::optional<std::pair<uint32_t,uint32_t>> producer;
+    for(const auto &stage:built.execution.query.stages)for(const auto &exchange:stage.exchanges)
+        if(exchange.id==exchange_id) {
+            check(!producer,"generation fixture has ambiguous producer");producer=std::make_pair(stage.id,exchange.port);
+        }
+    check(producer.has_value(),"generation fixture lost actual lowered Exchange owner");
+    observed->generation_probe=producer;
+    const auto first_root=directory.path/"generation-worker-a",second_root=directory.path/"generation-worker-b";
+    FileBackedShuffleFixture file_outputs;
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",first_root);
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",second_root);
+    file_outputs.restore();first.start();second.start();
+    const std::vector<std::pair<fs::path,std::string>> workers{{first_root,first.incarnation()},
+        {second_root,second.incarnation()}};
+    std::optional<TaskIdentity> removed_producer;
+    size_t views_before_loss=0;
+    SchedulingHooks hooks;
+    hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
+        if(consumer.stage_id==built.execution.query.result_stage && consumer.attempt_id==0 && !removed_producer) {
+            check(observed->completed_generations.size()==1 && observed->views>0,
+                "loss preceded real completion or first coalesce numeric consumption");
+            const auto &selected=observed->completed_generations.front().source;
+            check(selected->statistics.query_id==consumer.query_id,"loss selected another query's output");
+            for(const auto &manifest:selected->blocks.producers) {
+                for(const auto &file:manifest->outputs) {
+                    if(file.port!=producer->second || !file.rows || !file.bytes)continue;
+                    const auto &id=manifest->identity;
+                    check(id.stage_id==producer->first && id.attempt_id==0,"loss selected an unexpected map Attempt");
+                    const auto key=remote_task_key(id);
+                    for(const auto &worker:workers) {
+                        const auto path=worker.first/("session-"+worker.second)/"tasks"/key/"output"/
+                            output_file_name(file.port,file.partition);
+                        if(fs::is_regular_file(path)) {
+                            check(fs::remove(path),"cannot remove exact selected native AQE Shuffle block");
+                            removed_producer=id;break;
+                        }
+                    }
+                    if(removed_producer)break;
+                }
+                if(removed_producer)break;
+            }
+            check(removed_producer.has_value(),"loss did not remove exactly one nonempty selected block");
+            views_before_loss=observed->views;
+        }
+        return true;
+    };
+    test::RegisteredCoordinator coordinator(directory.path/"generation-recovery",
+        {first.endpoint(),second.endpoint()},{},hooks);
+    const auto result=coordinator.execute(built.execution.query);
+    const auto expected="SELECT key,count(value),count(*) FROM "+source+" GROUP BY key";
+    const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+    check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
+        "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows==0,
+        "native AQE recovered generation changed complete NULL/duplicate result bag");
+    bool fetched=false,repaired=false,reduced=false;
+    for(const auto &attempt:coordinator.attempts()) {
+        fetched|=attempt.identity.stage_id==built.execution.query.result_stage && attempt.identity.attempt_id==0 &&
+            attempt.state=="fetch_failed" && attempt.failure && attempt.failure->category==TaskFailureCategory::Fetch;
+        repaired|=removed_producer && attempt.identity.query_id==removed_producer->query_id &&
+            attempt.identity.stage_id==removed_producer->stage_id && attempt.identity.task_id==removed_producer->task_id &&
+            attempt.identity.attempt_id==1 && attempt.state=="selected";
+        reduced|=attempt.identity.stage_id==built.execution.query.result_stage && attempt.identity.attempt_id==1 && attempt.state=="selected";
+    }
+    check(removed_producer && fetched && repaired && reduced,"native AQE loss did not cross real FetchFailed/map/reducer recovery");
+    check(std::find(observed->invalidated_producers.begin(),observed->invalidated_producers.end(),*removed_producer)!=
+        observed->invalidated_producers.end(),"real DAG did not notify the selected map invalidation");
+    check(observed->completed_generations.size()==2 && observed->views==views_before_loss &&
+        observed->created==1 && observed->closed==1,
+        "generation recovery added a second coalesce turn or failed to close its execution observer");
+    const auto &before=observed->completed_generations.front(),&after=observed->completed_generations.back();
+    const auto replacement=std::find_if(after.source->statistics.selected.begin(),after.source->statistics.selected.end(),
+        [&](const auto &id){return id.stage_id==removed_producer->stage_id && id.task_id==removed_producer->task_id;});
+    check(after.source->generation>before.source->generation && after.bucket_bytes!=before.bucket_bytes &&
+        replacement!=after.source->statistics.selected.end() && replacement->attempt_id==1,
+        "fresh MapStats did not describe the actual repaired selected generation");
+    const auto original=std::find_if(built.execution.query.stages.begin(),built.execution.query.stages.end(),
+        [&](const auto &stage){return stage.id==built.execution.query.result_stage;});
+    check(original!=built.execution.query.stages.end() && original->tasks.size()==4,
+        "recovery mutated original replayable reducer definition");
+    std::cout<<"NATIVE_AQE_GENERATION_RECOVERY fetch_failed=1 map_attempt=1 reducer_attempt=1 generations="
+        <<before.source->generation<<"->"<<after.source->generation<<" numeric_turns="<<observed->views<<'\n';
+}
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
@@ -328,7 +474,8 @@ int main() {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }));
-        auto root=util::ThreadContext::bind_root();Directory directory;run(directory);directory.success=true;
+        auto root=util::ThreadContext::bind_root();Directory directory;run(directory);
+        generation_recovery(directory);directory.success=true;
         std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }
