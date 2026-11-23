@@ -255,7 +255,10 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false) {
     auto bad=static_cast<const ExecutionPlan &>(compiled.query);
     for(auto &stage:bad.stages)if(stage.id==bad.result_stage)stage.tasks[0].inputs[0].shuffle->map_end=2;
     rejects([&]{validate_plan(bad);});
-    rejects([&]{session->execute_plan(std::make_shared<c::Repartition>(1,false,logical))->to_rdd();});
+    // Source/PF Coalesce is now supported. A Coalesce over a Shuffle remains
+    // outside that domain; retain a negative test for that actual boundary.
+    rejects([&]{session->execute_plan(std::make_shared<c::Repartition>(1,false,
+        std::make_shared<c::Repartition>(1,true,logical)))->to_rdd();});
     auto literal_key=std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{
         std::make_shared<c::Literal>(d::Value::BIGINT(1))},logical,2);
     rejects([&]{session->execute_plan(literal_key)->to_rdd();});

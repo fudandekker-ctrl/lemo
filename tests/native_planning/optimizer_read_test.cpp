@@ -148,8 +148,15 @@ void coalesce_profile(Fixture &f) {
         validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
         const auto result = optimizer.execute(plan);
         const auto actual = std::dynamic_pointer_cast<const c::Repartition>(result);
-        check(actual && !actual->shuffle() && actual->num_partitions() == count && same_output(actual, input),
-            "default Optimizer must retain narrow Coalesce count and actual output");
+        check(actual && !actual->shuffle() && actual->num_partitions() == count,
+            "default Optimizer must retain narrow Coalesce count");
+        // FinishAnalysis removes the raw SubqueryAlias qualifier. Preserve
+        // every other actual attribute field, including identity and metadata.
+        const auto before = input->output(), after = actual->output();
+        check(before.size() == after.size(), "default Coalesce optimization changed output width");
+        for (size_t i = 0; i < before.size(); ++i)
+            check(before[i]->with_qualifier({})->fast_equals(*after[i]->with_qualifier({})),
+                "default Coalesce optimization changed actual output beyond alias qualification");
         validate_native_optimizer_read_plan(*f.connection, result, c::OptimizerReadPhase::After);
         const auto upper = std::make_shared<c::Project>(c::Project::ProjectList{plan->output()[0]}, plan);
         for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
