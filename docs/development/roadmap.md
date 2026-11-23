@@ -392,3 +392,5 @@ PG ranking[收尾文档检查](../../runs/test-runner/20261124-native-pg-ranking
 下一partitioned ranking Hash主干已应用codec/RDD/EP/Session兼容实现，尚未构建/验证/独立审查：已核到必须合并actual Sort+Window native computation、精确cut HashShuffle，避免原Task verifier拒绝HashWindow Narrow；codec须双端认证inner/outer Order而非强填Hash。PP/RDD/tuple/bucket/hash authority及已有format8/55边界归[原RDD owner](../reference/rdd-core.md#native-hash-window-rdd)。不新增wire/Stage/权威、不启用format61或Window AQE策略，当前闭合批次计数仍1。
 
 Hash完整三包已静态整合，source/types/Task authority仍归原owner；拟网络原22/86加Hash12/86=34执行172selected，实际逐bucket远程下载/receipt/顺序/空bucket/多groups碰撞与externalShuffle证明待集中验证，不计闭合批次。修正modules导航遗留global已验证状态，保新Hash待验边界。
+
+Hash codec的旧generic global ORDER边界另补现有native_partitioned_window内专门双Worker严格序回归（默认Range不改），来源及actual owner的先选后编码/cut边界归[原owner](../reference/rdd-core.md#native-hash-window-rdd)。本批产品prepared、source3d8b6a1f完整19文件独立静态审查未发现可操作问题，但任何新增运行矩阵均未通过；附加测试delta亦待审/运行。

@@ -216,6 +216,53 @@ void verify_composite_window_execution(const fs::path &root,WorkerServer &first,
             std::cout<<"PASS Window routing: first-key nonempty=1, tuple nonempty=7, rows=1024"<<std::endl;
         }
     }
+    {
+        // The same public SQL ORDER BY must remain globally ordered above a
+        // partitioned Window, even though the Window codec can qualify an
+        // internal Order->Window body. Keep the default distributed Range path.
+        auto query=test::scan_query_fixture("window_tuple",tables.at("window_tuple"));
+        const auto country=test::query_column(query,1,"country"),user=test::query_column(query,1,"user_id"),
+            seq=test::query_column(query,1,"seq"),amount=test::query_column(query,1,"amount");
+        NativeQueryWindow call;call.function="rank";call.type={TypeKind::BigInt};
+        call.partitions={country,user};call.order={{seq,true,true}};
+        query.native_blocks.front().windows={call};
+        BoundExpression reference{ExpressionKind::Scalar,call.type,true};
+        reference.name="__cspark_native_window";reference.integer=1;
+        const auto ranking=std::make_shared<const BoundExpression>(reference);
+        auto outputs=query.native_blocks.front().projections;outputs.push_back({"n",ranking});
+        test::query_outputs(query,outputs);
+        query.native_blocks.front().order={{ranking,true,false},{user,false,false},{seq,true,false},{amount,false,false}};
+        auto plan=compile_native_query(query,tables,7);
+        const auto proof=expand_native_execution_regions_for_validation(plan);
+        const auto window=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage) {
+            return stage.native_fragment && stage.native_fragment->format_version==55 &&
+                stage.native_fragment->partitioning.scope==NativePartitionScope::HashWindow;
+        });
+        const auto ordered=std::find_if(proof.stages.begin(),proof.stages.end(),[](const auto &stage) {
+            return stage.native_fragment && stage.native_fragment->range &&
+                stage.native_fragment->range->role==NativeRangeRole::Sort;
+        });
+        check(window!=proof.stages.end() && window->tasks.size()==7 && window->native_fragment->partitioning.keys.size()==2,
+            "global SQL order replaced the actual complete tuple HashWindow producer");
+        check(ordered!=proof.stages.end() && ordered->id!=window->id && ordered->tasks.size()==7 &&
+            ordered->native_fragment->partitioning.scope==NativePartitionScope::RangeSort &&
+            ordered->native_fragment->range->output_keys.size()==4,
+            "SQL root ORDER BY lost its separate globally ranged ordering computation");
+        bool ranged=false;
+        for(const auto &stage:proof.stages)for(const auto &exchange:stage.exchanges)
+            ranged=ranged || (exchange.kind==ExchangeKind::Range && exchange.buckets==7);
+        check(ranged,"global ordering above HashWindow bypassed its original Range exchange");
+        test::RegisteredCoordinator coordinator(root/"window-tuple-global-order",{first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(plan);
+        const auto actual=rows(db,"SELECT * FROM read_parquet("+sql_string(result.string())+")");
+        const auto expected=rows(db,"SELECT *,rank() OVER (PARTITION BY country,user_id ORDER BY seq DESC NULLS FIRST "
+            "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) n FROM "+source+
+            " ORDER BY n DESC NULLS LAST,user_id ASC NULLS LAST,seq DESC NULLS LAST,amount ASC NULLS LAST");
+        // country is the literal 'CN' in the unchanged source fixture. All
+        // remaining ties are identical public rows from the two file copies.
+        // In particular, do not std::sort either result: Hash-bucket order must fail.
+        check(actual==expected,"partitioned ranking Window changed SQL root global row ordering");
+    }
 }
 
 void verify_small_file_packing_execution(const fs::path &root,WorkerServer &first,WorkerServer &second,DuckDBExecutor &db) {
