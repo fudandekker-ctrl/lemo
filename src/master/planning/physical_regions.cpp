@@ -1,4 +1,5 @@
 #include "physical_compilation.hpp"
+#include "cspark/common/startup_trace.hpp"
 #include <algorithm>
 #include <tuple>
 
@@ -12,11 +13,36 @@ void validate_computation_graph(const PhysicalComputationPlan &plan) {
     std::map<uint32_t, std::set<uint32_t>> partitions, parents, children;
     for (const auto &record : plan.computations) {
         require(record.id && records.emplace(record.id, &record).second, "duplicate/zero computation identity");
+        require(record.request.identity == plan.identity && record.request.session == plan.session,
+            "computation request belongs to another physical compilation");
+        const auto &request = record.request;
+        if (request.selected_node)
+            require(request.selected_node->kind() == request.kind, "selected snapshot kind differs from request");
+        // These are the core compiler's actual typed Spec reads. Public graph
+        // callers do not inherit the old physical builder's nonnull guarantee.
+        switch (request.kind) {
+        case PhysicalNodeKind::Generator:
+            require(dynamic_cast<const GeneratorNode *>(request.selected_node.get()), "Generator requires its selected Spec");
+            break;
+        case PhysicalNodeKind::Limit:
+            require(dynamic_cast<const LimitNode *>(request.selected_node.get()), "Limit requires its selected Spec");
+            break;
+        case PhysicalNodeKind::PartitionLocal:
+            require(dynamic_cast<const PartitionLocalNode *>(request.selected_node.get()), "PartitionLocal requires its selected Spec");
+            break;
+        case PhysicalNodeKind::ClosedSubquery:
+            require(dynamic_cast<const ClosedSubqueryNode *>(request.selected_node.get()), "ClosedSubquery requires its selected Spec");
+            break;
+        default:
+            break;
+        }
         require(!record.partitions.empty(), "computation has no partitions");
         for (const auto &part : record.partitions)
             require(partitions[record.id].insert(part.id).second, "duplicate computation partition");
     }
     require(records.count(plan.execution.result_stage), "missing result computation");
+    for (const auto &trace : plan.traces)
+        require(records.count(trace.stage), "trace names a missing computation");
     for (const auto &record : plan.computations) for (const auto &part : record.partitions) {
         std::set<uint32_t> ports, covered;
         for (const auto &port : part.input_ports) {
@@ -49,7 +75,18 @@ void validate_computation_graph(const PhysicalComputationPlan &plan) {
 }
 ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
                                           const PreparedPhysicalPlan &prepared) {
-    require(result.identity == prepared.plan().identity() && result.session == prepared.plan().session(),
+    ExecutionRegionProofs proofs;
+    proofs.identity = prepared.plan().identity();
+    proofs.session = prepared.plan().session();
+    proofs.native_evaluation_dependencies = prepared.plan().native_evaluation_dependencies();
+    for (const auto &entry : prepared.plan().nodes())
+        if (entry.second->kind() == PhysicalNodeKind::SharedBoundary)
+            proofs.shared_boundaries.insert(entry.first);
+    return plan_execution_regions(std::move(result), proofs);
+}
+ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
+                                          const ExecutionRegionProofs &proofs) {
+    require(result.identity == proofs.identity && result.session == proofs.session,
         "computation plan belongs to another physical compilation");
     validate_computation_graph(result);
     const auto &original = result;
@@ -115,15 +152,15 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
     // assembly, against the narrow, inlined region selected above.
     std::map<NodeId,std::set<uint32_t>> native_computations;
     for (const auto &trace : original.traces) native_computations[trace.node].insert(trace.stage);
-    for (const auto &dependency : prepared.plan().native_evaluation_dependencies()) {
+    for (const auto &dependency : proofs.native_evaluation_dependencies) {
         const auto a = native_computations.find(dependency.producer);
         const auto b = native_computations.find(dependency.consumer);
         if (a == native_computations.end() || b == native_computations.end() ||
             a->second.size() != 1 || b->second.size() != 1 ||
             owner(*a->second.begin()) != owner(*b->second.begin()))
             throw EvaluationBoundaryUnavailable("checked native computation would cross a materialization boundary");
-        if (prepared.plan().node(dependency.producer).kind() == PhysicalNodeKind::SharedBoundary ||
-            prepared.plan().node(dependency.consumer).kind() == PhysicalNodeKind::SharedBoundary)
+        if (proofs.shared_boundaries.count(dependency.producer) ||
+            proofs.shared_boundaries.count(dependency.consumer))
             throw EvaluationBoundaryUnavailable("checked native computation would become a materialized CTE");
     }
     ExecutionRegionPlan selected(std::move(result));
@@ -438,6 +475,29 @@ LoweringResult expand_execution_tasks(CompiledExecutionPlan compiled) {
             stage.tasks.push_back(std::move(task));
         }
         result.execution.stages.push_back(std::move(stage));
+    }
+    return result;
+}
+
+LoweringResult lower_execution_regions(PhysicalComputationPlan computations,
+        const ExecutionRegionProofs &proofs, const NativeFragmentFactory &factory) {
+    require(bool(factory), "missing native fragment factory");
+    auto selected = [&] {
+        StartupTrace timing("master", "stages.region_select");
+        return plan_execution_regions(std::move(computations), proofs);
+    }();
+    auto compiled = [&] {
+        StartupTrace timing("master", "stages.region_compile");
+        return compile_execution_regions(std::move(selected), factory);
+    }();
+    auto result = [&] {
+        StartupTrace timing("master", "stages.task_expand");
+        return expand_execution_tasks(std::move(compiled));
+    }();
+    PlanValidationReuse validation_reuse;
+    {
+        StartupTrace timing("master", "stages.plan_validate");
+        (void)validate_plan_reusing(result.execution, nullptr, result.validation, validation_reuse);
     }
     return result;
 }

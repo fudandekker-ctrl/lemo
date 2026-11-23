@@ -128,11 +128,15 @@ void verify_execution_region_planning(const TableCatalog &tables) {
     graph.session = prepared.plan().session();
     graph.execution.result_stage = 2;
     c::PhysicalComputation parent; parent.id = 1;
+    parent.request.identity = graph.identity; parent.request.session = graph.session;
+    parent.request.kind = p::PhysicalNodeKind::Empty;
     for (uint32_t id : {10U, 20U}) {
         c::ComputationPartition partition; partition.id = id;
         parent.partitions.push_back(std::move(partition));
     }
     c::PhysicalComputation child; child.id = 2;
+    child.request.identity = graph.identity; child.request.session = graph.session;
+    child.request.kind = p::PhysicalNodeKind::Empty;
     for (uint32_t id : {20U, 10U}) {
         c::ComputationPartition partition;
         partition.id = static_cast<uint32_t>(child.partitions.size());
@@ -169,6 +173,29 @@ void verify_execution_region_planning(const TableCatalog &tables) {
     auto selected = c::plan_execution_regions(graph, prepared);
     check(selected.owner(1) == 2 && selected.groups().size() == 1,
         "one-to-one permuted partitions did not form one execution region");
+    c::ExecutionRegionProofs proofs;
+    proofs.identity = graph.identity; proofs.session = graph.session;
+    auto direct = c::plan_execution_regions(graph, proofs);
+    check(direct.groups() == selected.groups() && direct.owner(1) == selected.owner(1),
+        "proof selector diverged from Prepared adapter");
+    const p::NodeId producer_node(901), consumer_node(902);
+    auto dependent = graph;
+    dependent.traces.push_back({producer_node, 1});
+    dependent.traces.push_back({consumer_node, 2});
+    proofs.native_evaluation_dependencies.push_back({producer_node, consumer_node});
+    check(c::plan_execution_regions(dependent, proofs).groups().size() == 1,
+        "proof selector rejected an inlined native evaluation dependency");
+    proofs.shared_boundaries.insert(producer_node);
+    bool shared_rejected = false;
+    try { (void)c::plan_execution_regions(dependent, proofs); }
+    catch (const p::EvaluationBoundaryUnavailable &) { shared_rejected = true; }
+    check(shared_rejected, "proof selector lost the shared-boundary evaluation refusal");
+    proofs.shared_boundaries.clear();
+    dependent.traces.clear();
+    bool missing_trace = false;
+    try { (void)c::plan_execution_regions(dependent, proofs); }
+    catch (const p::EvaluationBoundaryUnavailable &) { missing_trace = true; }
+    check(missing_trace, "proof selector accepted an unproved native evaluation dependency");
     graph.computations[1].partitions[1].inputs[0].producer->task_id = 20;
     check(c::plan_execution_regions(graph, prepared).groups().size() == 2,
         "duplicated parent evaluation crossed the execution region boundary");

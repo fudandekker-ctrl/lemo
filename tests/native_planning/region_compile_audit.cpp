@@ -2,6 +2,8 @@
 #include "../native_query_fixture.hpp"
 #include "cspark/native_planning/physical.hpp"
 #include "cspark/master/planning.hpp"
+#include "cspark/master/execution_regions.hpp"
+#include "cspark/plan/comparison.hpp"
 #include "../../src/master/planning/physical_compilation.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <algorithm>
@@ -105,6 +107,86 @@ void audit(const fs::path &directory) {
             namespace c=p::compilation;
             const auto source_request=std::find_if(requests.begin(),requests.end(),[](const auto &r){return bool(r.source);});
             check(source_request!=requests.end(),"singleton fixture has no source");
+            // Exercise the public assembly facade using the already checked
+            // singleton contract. No strategy selection occurs in this path.
+            const auto &original_stage=lowered.execution.stages.at(0);
+            check(lowered.execution.stages.size()==1 && original_stage.native_fragment &&
+                original_stage.native_fragment->sources.size()==1,"public assembly fixture is not a singleton scan");
+            c::PhysicalComputationPlan public_graph;
+            public_graph.identity=lowered.identity;public_graph.session=lowered.session;
+            public_graph.result=lowered.result;
+            public_graph.execution.snapshots=lowered.execution.snapshots;
+            public_graph.execution.strategy_reason="public sealed scan audit";
+            public_graph.execution.partition_count=lowered.execution.partition_count;
+            public_graph.execution.partition_rule=lowered.execution.partition_rule;
+            public_graph.execution.result_stage=71;
+            public_graph.execution.result_port=lowered.execution.result_port;
+            c::PhysicalComputation record;record.id=71;record.request=*source_request;
+            record.request.output_schema=original_stage.native_fragment->output_schema;
+            for(const auto &task:original_stage.tasks) {
+                c::ComputationPartition partition;
+                partition.id=task.id;partition.inputs=task.inputs;
+                partition.input_ports=task.input_ports;
+                for(auto &port:partition.input_ports)port.port=0;
+                partition.output_ports=task.output_ports;partition.partition_id=task.partition_id;
+                record.partitions.push_back(std::move(partition));
+            }
+            public_graph.computations.push_back(std::move(record));
+            c::ExecutionRegionProofs proofs;
+            proofs.identity=public_graph.identity;proofs.session=public_graph.session;
+            unsigned public_calls=0;
+            const p::NativeFragmentFactory public_factory=[&](const p::FragmentRequest &) {
+                ++public_calls;
+                return p::EncodedPhysicalFragment{*original_stage.native_fragment,
+                    {{0,original_stage.native_fragment->sources.front().port}},original_stage.checked_computations.at(0)};
+            };
+            const auto assembled=c::lower_execution_regions(public_graph,proofs,public_factory);
+            auto expected_execution = lowered.execution;
+            // This graph starts with one already sealed computation, unlike
+            // the original pre-fusion PP. Its diagnostic must describe zero
+            // newly inlined computations; every execution field stays equal.
+            expected_execution.strategy_reason = "public sealed scan audit / execution-regions internal=0";
+            check(public_calls==1 && assembled.validation &&
+                plan_comparison_detail::Comparison::same(assembled.execution,expected_execution),
+                "public region assembly changed singleton execution or omitted final validation");
+            for(unsigned invalid=0;invalid<7;++invalid) {
+                auto foreign=public_graph;auto wrong_proofs=proofs;
+                if(invalid==0)++foreign.identity.revision;
+                else if(invalid==1)foreign.session=p::SessionId(foreign.session.value+1);
+                else if(invalid==2)++foreign.computations.front().request.identity.revision;
+                else if(invalid==3)foreign.computations.front().request.session=p::SessionId(foreign.session.value+1);
+                else if(invalid==4)++wrong_proofs.identity.revision;
+                else if(invalid==5)wrong_proofs.session=p::SessionId(foreign.session.value+1);
+                else foreign.traces.push_back({p::NodeId(901),999});
+                bool rejected=false;
+                try {(void)c::lower_execution_regions(std::move(foreign),wrong_proofs,public_factory);}
+                catch(const p::InvalidPhysicalPlan &) {rejected=true;}
+                check(rejected && public_calls==1,"public assembly encoded a foreign graph/request/proof or dangling trace");
+            }
+            for (auto kind : {p::PhysicalNodeKind::Generator, p::PhysicalNodeKind::Limit,
+                    p::PhysicalNodeKind::PartitionLocal, p::PhysicalNodeKind::ClosedSubquery}) {
+                for (bool missing_spec : {false, true}) {
+                    auto invalid = public_graph;
+                    auto &request = invalid.computations.front().request;
+                    request.kind = kind;
+                    if (missing_spec) request.selected_node.reset();
+                    // The unchanged real Source snapshot is the wrong class.
+                    bool rejected = false;
+                    try { (void)c::lower_execution_regions(std::move(invalid), proofs, public_factory); }
+                    catch (const p::InvalidPhysicalPlan &) { rejected = true; }
+                    check(rejected && public_calls == 1, "public assembly invoked factory with a missing/wrong core typed Spec");
+                }
+            }
+            auto missing_evaluation=proofs;
+            missing_evaluation.native_evaluation_dependencies.push_back({p::NodeId(901),p::NodeId(902)});
+            bool missing_domain=false;
+            try {(void)c::lower_execution_regions(public_graph,missing_evaluation,public_factory);}
+            catch(const p::EvaluationBoundaryUnavailable &) {missing_domain=true;}
+            check(missing_domain && public_calls==1,"public assembly encoded an unproved native evaluation domain");
+            bool missing_factory=false;
+            try {(void)c::lower_execution_regions(public_graph,proofs,{});}
+            catch(const p::InvalidPhysicalPlan &) {missing_factory=true;}
+            check(missing_factory,"public assembly accepted a missing native factory");
             auto encoded=encode_native_region(*session,*source_request);
             NativeExecutionRegionNode node{71,encoded.fragment,{}};
             for(const auto &port:encoded.ports)node.inputs.push_back({port.native_port,0,port.native_port,{}});
