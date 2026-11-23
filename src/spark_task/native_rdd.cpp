@@ -295,7 +295,10 @@ void collect_correspondence(const std::shared_ptr<const NativeBatchRDD> &rdd, co
     }
     if (const auto window=dynamic_cast<const NativeWindowRDD *>(rdd.get())) {
         window->validate();
-        result.push_back({node->children().at(0),window->parent()});return;
+        if(window->window_binding()->hash_binding())
+            collect_correspondence(window->parent(),node->children().at(0),result,leaves_only);
+        else result.push_back({node->children().at(0),window->parent()});
+        return;
     }
     if (const auto topk=dynamic_cast<const NativeTakeOrderedRDD *>(rdd.get())) {
         result.push_back({node->children().at(0),topk->parent()});return;
@@ -1206,8 +1209,8 @@ const NativeWindowRDD *native_window_input(const NativeBatchRDD &root) {
     if(!window_rdd)return nullptr;
     window_rdd->validate();
     const auto parts=window_rdd->partitions();
-    require(parts->size()==1 && parts->front()->index()==0,
-        "native Window consumer requires its complete actual Single partition");
+    require(!parts->empty() && parts->size()==size_t(window_rdd->get_num_partitions()),
+        "native Window consumer requires its complete actual partition domain");
     for(const auto narrow:prefix) {
         const auto node=narrow->region();const auto &parent=narrow->parent();
         require((bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) ||
@@ -1439,7 +1442,16 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     const auto window=dynamic_cast<const NativeWindowRDD *>(&rdd);
     if(window) {
         window->validate();
-        require(selection.inputs.size()==1 && selection.inputs[0].owner==window->parent() &&
+        if(window->window_binding()->hash_binding()) {
+            const auto sorted=std::dynamic_pointer_cast<const NativeNarrowRDD>(window->parent());
+            const auto shuffle=sorted?std::dynamic_pointer_cast<const NativeShuffledRDD>(sorted->parent()):nullptr;
+            require(shuffle && selection.inputs.size()==1 && selection.inputs[0].owner==shuffle &&
+                selection.inputs[0].boundary==rdd.region()->children().at(0)->children().at(0) &&
+                selection.inputs[0].role==NativeRDDRegionInputRole::Boundary && selection.inputs[0].storage_schema &&
+                *selection.inputs[0].storage_schema==shuffle->input_schema() &&
+                shuffle->input_schema()==window->window_binding()->input_layout()->storage_schema(),
+                "native Window requires its actual complete Hash Shuffle cutoff");
+        } else require(selection.inputs.size()==1 && selection.inputs[0].owner==window->parent() &&
             selection.inputs[0].boundary==rdd.region()->children().at(0) &&
             selection.inputs[0].role==NativeRDDRegionInputRole::Boundary && selection.inputs[0].storage_schema &&
             *selection.inputs[0].storage_schema==window->window_binding()->input_layout()->storage_schema(),
@@ -1727,11 +1739,29 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     require(!local_limits || global_limits || (!any_join && !global_sort),
         "selected local Limit requires its actual preceding computed cutoff");
     const bool local_pipeline=!window && !global_limits && !global_sort && !any_join && (local_sort || local_limits || ordered_local);
-    auto fragment=local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
+    const auto window_hash=window?window->window_binding()->hash_binding():nullptr;
+    auto fragment=window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
+        local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
         composite_join ? serialize_native_composite_join_fragment(connection,plan) : serialize_native_fragment(connection,plan);
-    if(window)require(fragment.window && !fragment.window_frames && !fragment.composition && fragment.partitioning &&
-        fragment.partitioning->scope==NativePartitionScope::Single,
-        "native Window fragment differs from its qualified complete Single capability");
+    if(window) {
+        require(fragment.window && !fragment.window_frames && !fragment.composition && fragment.partitioning,
+            "native Window fragment differs from its qualified complete capability");
+        if(window_hash) {
+            require(fragment.partitioning->scope==NativePartitionScope::HashWindow &&
+                fragment.partitioning->keys.size()==window_hash->input_ordinals().size() && sources.size()==1,
+                "native Window fragment lost its complete Hash partition tuple");
+            const auto &contract=window_hash->hash().physical_contract();
+            require(contract.key_types.size()==window_hash->input_ordinals().size(),
+                "native Window Hash family lost its exact tuple types");
+            for(size_t i=0;i<window_hash->input_ordinals().size();++i) {
+                const auto ordinal=window_hash->input_ordinals()[i];const auto &key=fragment.partitioning->keys[i];
+                require(key.port==sources[0].port && key.field==ordinal && ordinal<sources[0].schema.size() &&
+                    decode_duckdb_type(sources[0].schema[ordinal].type).EqualsIncludingCollation(contract.key_types[i]),
+                    "native Window codec partition key differs from its actual Hash occurrence/family");
+            }
+        } else require(fragment.partitioning->scope==NativePartitionScope::Single,
+            "native Window fragment differs from its qualified complete Single capability");
+    }
     // Ordinary local Partial phases precede the actual Hash writer. Their
     // grouping fields do not prove an inherited bucket layout. Keep the
     // native PartialAggregate capability without claiming retained Hash lineage.
@@ -1766,9 +1796,11 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
         return std::make_shared<InputlessNativeTaskIterator>(task_services,std::move(inner));
     }
     if(const auto window=native_window_input(*this)) {
-        require(window->partitions()->front().get()==&partition && partition.index()==0 && context->partition_id()==0,
+        const auto parts=window->partitions();
+        require(partition.index()>=0 && size_t(partition.index())<parts->size() &&
+            parts->at(size_t(partition.index())).get()==&partition && context->partition_id()==partition.index(),
             "native Window compute received a foreign partition/TaskContext");
-        throw std::logic_error("native Window compute requires actual selected Single Shuffle IO; use Worker EP execution");
+        throw std::logic_error("native Window compute requires actual selected Shuffle IO; use Worker EP execution");
     }
     if(const auto coalesced=native_coalesced_input(*this)) {
         (void)coalesced->actual_partition(partition);

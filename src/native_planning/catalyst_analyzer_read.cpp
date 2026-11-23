@@ -188,20 +188,38 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         require(consumer->children().size()==1,"native Window consumer has invalid unary arity");
         consumer=consumer->children()[0];
     }
-    if (node.is_streaming() || !node.partition_spec().empty() || node.window_expressions().empty() || node.order_spec().empty())
-        unsupported("native read Window requires its global bound-ranking domain");
+    if (node.is_streaming() || node.window_expressions().empty() || node.order_spec().empty())
+        unsupported("native read Window requires its bound-ranking domain");
+    const bool partitioned=!node.partition_spec().empty();
     auto leaf=node.child();
+    const auto hash_input=[&](const LP &input) {
+        const auto hash=std::dynamic_pointer_cast<const c::RepartitionByExpression>(input);
+        require(hash && hash->shuffle() && hash->num_partitions()>0 &&
+            bool(std::dynamic_pointer_cast<const c::HashPartitioning>(hash->partitioning())) &&
+            hash->partition_expressions().size()==node.partition_spec().size(),
+            "native Window explicit partitioned input requires its actual Hash tuple");
+        for(size_t i=0;i<node.partition_spec().size();++i)
+            require(hash->partition_expressions()[i]->fast_equals(*node.partition_spec()[i]),
+                "native Window explicit Hash input differs from its actual partition tuple");
+        return hash;
+    };
     if (const auto sort=std::dynamic_pointer_cast<const c::Sort>(leaf)) {
-        if(sort->global()) unsupported("native read Window input requires a local Sort after its Single input");
+        if(sort->global()) unsupported("native read Window input requires a local Sort");
         leaf=sort->child();
-        const auto single=std::dynamic_pointer_cast<const c::Repartition>(leaf);
-        if(!single || !single->shuffle() || single->num_partitions()!=1)
-            unsupported("native read Window explicit input Sort requires its actual count-one Shuffle");
+        if(partitioned) (void)hash_input(leaf);
+        else {
+            const auto single=std::dynamic_pointer_cast<const c::Repartition>(leaf);
+            if(!single || !single->shuffle() || single->num_partitions()!=1)
+                unsupported("native read Window explicit input Sort requires its actual count-one Shuffle");
+        }
     }
     if (const auto shuffle=std::dynamic_pointer_cast<const c::Repartition>(leaf)) {
-        if(!shuffle->shuffle() || shuffle->num_partitions()!=1)
+        if(partitioned || !shuffle->shuffle() || shuffle->num_partitions()!=1)
             unsupported("native read Window input requires its actual count-one Shuffle");
         leaf=shuffle->child();
+    } else if(std::dynamic_pointer_cast<const c::RepartitionByExpression>(leaf)) {
+        if(!partitioned) unsupported("global native Window cannot consume an explicit Hash input");
+        leaf=hash_input(leaf)->child();
     }
     while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
         for(const auto &expression:leaf->expressions())
@@ -221,12 +239,20 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         if(!named || !identities.insert(named->expr_id()).second)
             unsupported("native read Window requires unique actual input/result ExprIds");
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
+    for(const auto &partition:node.partition_spec()) {
+        if(!std::dynamic_pointer_cast<const c::AttributeReference>(partition))
+            unsupported("native Window requires actual direct partition attributes");
+        check_expression(partition,input,compiler,connection);
+    }
     for(const auto &order:node.order_spec()) check_expression(order,input,compiler,connection);
     for(const auto &named:node.window_expressions()) {
         const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
         const auto expression=alias?std::dynamic_pointer_cast<const c::WindowExpression>(alias->child()):nullptr;
-        if(!expression || !expression->window_spec()->partition_spec().empty())
-            unsupported("native read Window requires named global native ranking expressions");
+        if(!expression || expression->window_spec()->partition_spec().size()!=node.partition_spec().size())
+            unsupported("native read Window requires named native ranking expressions with the actual partition tuple");
+        for(size_t i=0;i<node.partition_spec().size();++i)
+            require(expression->window_spec()->partition_spec()[i]->fast_equals(*node.partition_spec()[i]),
+                "native Window expression partition tuple differs from its actual node");
         const auto &orders=expression->window_spec()->order_spec();
         require(orders.size()==node.order_spec().size(),"native Window expression ORDER differs from its actual node");
         for(size_t i=0;i<orders.size();++i)

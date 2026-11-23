@@ -119,7 +119,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             require(e::exchange::ValidateRequirements::validate_node(*window),
                 "Native Task Window has unmet complete-input or ordering requirements");
             auto child=compile(window->child());
-            auto native=compile_native_global_window(connection,*window,std::move(child),allocate());
+            auto native=compile_native_window(connection,*window,std::move(child),allocate());
             validate_layout(*node,*native);return native;
         }
         const auto *project=dynamic_cast<const e::ProjectExec *>(node.get());

@@ -68,17 +68,29 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                     throw UnsupportedQueryExecutionPath("native Window consumer has invalid unary arity");
                 consumer=consumer->children()[0];
             }
-            if(!window_node->partition_spec().empty() || window_node->window_expressions().empty() ||
-                window_node->order_spec().empty() || !exchange::ValidateRequirements::validate_node(*node) ||
-                !std::dynamic_pointer_cast<const c::SinglePartition>(window_node->child()->output_partitioning()))
-                throw UnsupportedQueryExecutionPath("native Window requires its global actual Single domain");
+            const bool partitioned=!window_node->partition_spec().empty();
+            if(window_node->window_expressions().empty() || window_node->order_spec().empty() ||
+                !exchange::ValidateRequirements::validate_node(*node) ||
+                (!partitioned && !std::dynamic_pointer_cast<const c::SinglePartition>(window_node->child()->output_partitioning())))
+                throw UnsupportedQueryExecutionPath("native Window requires its actual complete Single or Hash domain");
+            for(const auto &partition:window_node->partition_spec())
+                if(!std::dynamic_pointer_cast<const c::AttributeReference>(partition))
+                    throw UnsupportedQueryExecutionPath("native Window requires actual direct partition attributes");
             auto input=window_node->child();
             if(const auto sorted=std::dynamic_pointer_cast<const SortExec>(input)) {
-                if(sorted->global())throw UnsupportedQueryExecutionPath("native Window input Sort must be local to Single");
+                if(sorted->global())throw UnsupportedQueryExecutionPath("native Window input Sort must be local");
                 input=sorted->child();
             } else throw UnsupportedQueryExecutionPath("native Window requires its actual qualified Sort input");
             const auto gathered=std::dynamic_pointer_cast<const exchange::ShuffleExchangeExec>(input);
-            if(!gathered || !std::dynamic_pointer_cast<const c::SinglePartition>(gathered->output_partitioning()))
+            if(!gathered)throw UnsupportedQueryExecutionPath("native Window requires its actual Shuffle input");
+            if(partitioned) {
+                const auto hash=std::dynamic_pointer_cast<const c::HashPartitioning>(gathered->output_partitioning());
+                if(!hash || hash->num_partitions()<=0 || hash->expressions().size()!=window_node->partition_spec().size())
+                    throw UnsupportedQueryExecutionPath("native Window requires its actual complete Hash Shuffle tuple");
+                for(size_t i=0;i<hash->expressions().size();++i)
+                    if(!hash->expressions()[i]->fast_equals(*window_node->partition_spec()[i]))
+                        throw UnsupportedQueryExecutionPath("native Window Hash tuple differs from its actual partition specification");
+            } else if(!std::dynamic_pointer_cast<const c::SinglePartition>(gathered->output_partitioning()))
                 throw UnsupportedQueryExecutionPath("native Window requires its actual Single Shuffle input");
             auto leaf=gathered->child();
             while(std::dynamic_pointer_cast<const ProjectExec>(leaf) || std::dynamic_pointer_cast<const FilterExec>(leaf)) {
@@ -94,11 +106,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 const auto function=expression?std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression->window_function()):nullptr;
                 const auto spec=expression?expression->window_spec():nullptr;
                 const auto frame=spec?std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(spec->frame_specification()):nullptr;
-                if(!function || !function->binding_matches_input() || !spec->partition_spec().empty() || !frame ||
+                if(!function || !function->binding_matches_input() || spec->partition_spec().size()!=window_node->partition_spec().size() || !frame ||
                     !(frame->frame_type()==c::RowFrame) || !std::dynamic_pointer_cast<const c::UnboundedPreceding>(frame->lower()) ||
                     !std::dynamic_pointer_cast<const c::CurrentRow>(frame->upper()) ||
                     spec->order_spec().size()!=window_node->order_spec().size())
                     throw UnsupportedQueryExecutionPath("native Window requires actual bound ranking and required ROWS frame");
+                for(size_t i=0;i<spec->partition_spec().size();++i)
+                    if(!spec->partition_spec()[i]->fast_equals(*window_node->partition_spec()[i]))
+                        throw UnsupportedQueryExecutionPath("native Window expression partition tuple differs from its actual node");
                 for(size_t i=0;i<spec->order_spec().size();++i)
                     if(!spec->order_spec()[i]->fast_equals(*window_node->order_spec()[i]))
                         throw UnsupportedQueryExecutionPath("native Window expression ORDER differs from its actual node");

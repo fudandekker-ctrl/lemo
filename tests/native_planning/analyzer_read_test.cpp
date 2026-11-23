@@ -87,7 +87,37 @@ public:
 private:
     const d::LogicalType type_{d::LogicalType::BIGINT};
 };
+void hash_window_profile(d::Connection &connection) {
+    const auto input=read_query(connection);const auto prototype=ranking_window(connection,input);
+    const auto alias=std::dynamic_pointer_cast<const c::Alias>(prototype->window_expressions().front());
+    const auto expression=std::dynamic_pointer_cast<const c::WindowExpression>(alias->child());
+    const auto make=[&](c::Expression::Children partitions,const LP &child) {
+        auto spec=std::make_shared<c::WindowSpecDefinition>(partitions,prototype->order_spec(),expression->window_spec()->frame_specification());
+        return std::make_shared<c::Window>(c::Window::WindowExpressions{std::make_shared<c::Alias>(
+            std::make_shared<c::WindowExpression>(expression->window_function(),spec),"hash_rank")},partitions,prototype->order_spec(),child);
+    };
+    for(bool tuple:{false,true}) {
+        c::Expression::Children partitions{input->output()[0]};if(tuple)partitions.push_back(input->output()[1]);
+        auto hash=std::make_shared<c::RepartitionByExpression>(partitions,input,4);
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input->output()));
+        c::SortOrder::Ordering orders;
+        for(const auto &key:partitions)orders.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(key,c::SortDirection::ascending())));
+        orders.insert(orders.end(),prototype->order_spec().begin(),prototype->order_spec().end());
+        const auto typed=make(partitions,std::make_shared<c::Sort>(orders,false,hash));
+        const auto upper=std::make_shared<c::Project>(c::Project::ProjectList{typed->output().back()},typed);
+        validate_native_analyzer_read_plan(connection,typed);validate_native_analyzer_read_plan(connection,upper);
+        check(!typed->analyzed() && !upper->analyzed(),"Hash Window proof impersonated Analyzer authority");
+        auto wrong=partitions;wrong[0]=input->output()[1];
+        rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
+            make(partitions,std::make_shared<c::RepartitionByExpression>(wrong,input,4)));});
+        rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,
+            make({std::make_shared<c::Literal>(d::Value::BIGINT(1))},input));});
+        rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,
+            make(partitions,std::make_shared<c::Repartition>(1,true,input)));});
+    }
+}
 void window_profile(d::Connection &connection) {
+    hash_window_profile(connection);
     const auto input=read_query(connection);
     const auto window=ranking_window(connection,input);
     validate_native_analyzer_read_plan(connection,window);
@@ -114,7 +144,7 @@ void window_profile(d::Connection &connection) {
         std::make_shared<c::WindowExpression>(c::Literal::true_literal(),analyzed->window_spec()),"not_a_window")},
         c::Expression::Children{},window->order_spec(),input);
     rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,invalid);});
-    rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,input,true));});
+    validate_native_analyzer_read_plan(connection,ranking_window(connection,input,true));
     rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,input,false,true));});
     rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,ranking_window(connection,input,false,false,true));});
     const auto group_limit=std::make_shared<c::WindowGroupLimit>(c::Expression::Children{},window->order_spec(),

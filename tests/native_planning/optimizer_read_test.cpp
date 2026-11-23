@@ -132,7 +132,35 @@ std::shared_ptr<const c::Window> ranking_window(d::Connection &connection,const 
     return std::make_shared<c::Window>(c::Window::WindowExpressions{std::make_shared<c::Alias>(expression,"ranking")},
         partitions,c::SortOrder::Ordering{order},input);
 }
+void hash_window_profile(Fixture &f) {
+    const auto input=f.scan();const auto prototype=ranking_window(*f.connection,input);
+    const auto alias=std::dynamic_pointer_cast<const c::Alias>(prototype->window_expressions().front());
+    const auto expression=std::dynamic_pointer_cast<const c::WindowExpression>(alias->child());
+    const auto make=[&](c::Expression::Children partitions,const LP &child) {
+        auto spec=std::make_shared<c::WindowSpecDefinition>(partitions,prototype->order_spec(),expression->window_spec()->frame_specification());
+        return std::make_shared<c::Window>(c::Window::WindowExpressions{std::make_shared<c::Alias>(
+            std::make_shared<c::WindowExpression>(expression->window_function(),spec),"hash_rank")},partitions,prototype->order_spec(),child);
+    };
+    for(bool tuple:{false,true}) {
+        c::Expression::Children partitions{input->output()[0]};if(tuple)partitions.push_back(input->output()[1]);
+        const auto typed=make(partitions,std::make_shared<c::RepartitionByExpression>(partitions,input,4));
+        const auto upper=std::make_shared<c::Project>(c::Project::ProjectList{typed->output().back()},typed);
+        validate_native_optimizer_read_plan(*f.connection,upper,c::OptimizerReadPhase::Before);
+        e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,f.settings());
+        const auto optimized=optimizer.execute(upper);
+        validate_native_optimizer_read_plan(*f.connection,optimized,c::OptimizerReadPhase::After);
+        check(f.splits==0,"Hash Window optimizer proof discovered source partitions");
+        for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
+            auto wrong=partitions;wrong[0]=input->output()[1];
+            rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
+                make(partitions,std::make_shared<c::RepartitionByExpression>(wrong,input,4)),phase);});
+            rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,
+                make({std::make_shared<c::Literal>(d::Value::BIGINT(1))},input),phase);});
+        }
+    }
+}
 void window_profile(Fixture &f) {
+    hash_window_profile(f);
     const auto input=f.scan();
     const auto window=ranking_window(*f.connection,input);
     const auto raw_alias=std::make_shared<c::SubqueryAlias>("window_alias",window);
@@ -147,7 +175,13 @@ void window_profile(Fixture &f) {
     const auto group_limit=std::make_shared<c::WindowGroupLimit>(c::Expression::Children{},window->order_spec(),expression->window_function(),2,input);
     for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
         rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,group_limit,phase);});
-        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,input,true),phase);});
+        // After proof consumes the actual FinishAnalysis child; the raw
+        // fixture scan still contains its original SubqueryAlias qualifier.
+        const auto phase_input=phase==c::OptimizerReadPhase::Before?input:actual->children().at(0);
+        validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,phase_input,true),phase);
+        if(phase==c::OptimizerReadPhase::After)
+            rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,
+                ranking_window(*f.connection,input,true),phase);});
         rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,input,false,false,true),phase);});
         const auto phase_window=phase==c::OptimizerReadPhase::Before?window:
             std::dynamic_pointer_cast<const c::Window>(actual);
@@ -158,8 +192,8 @@ void window_profile(Fixture &f) {
                 c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(2)),phase_window)})
             rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,outside,phase);});
         const auto hidden=ranking_window(*f.connection,phase_window->child(),true);
-        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,
-            std::make_shared<c::Project>(c::Project::ProjectList{hidden->output().back()},hidden),phase);});
+        validate_native_optimizer_read_plan(*f.connection,
+            std::make_shared<c::Project>(c::Project::ProjectList{hidden->output().back()},hidden),phase);
         const auto foreign=std::make_shared<c::AttributeReference>("foreign",d::LogicalType::BIGINT,false);
         rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
             std::make_shared<c::Project>(c::Project::ProjectList{foreign},phase_window),phase);});

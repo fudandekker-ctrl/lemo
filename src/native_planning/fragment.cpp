@@ -1025,6 +1025,66 @@ NativePartitionContract ordinary_aggregate_partition(d::LogicalOperator &root) {
     return contract;
 
 }
+bool hash_window_order_wrapper(d::LogicalOperator &op) {
+    if(op.type!=d::LogicalOperatorType::LOGICAL_ORDER_BY || op.children.size()!=1)return false;
+    auto &child=*op.children[0];const auto bindings=child.GetColumnBindings();
+    if(op.GetColumnBindings()!=bindings || op.types.size()!=child.types.size())return false;
+    for(size_t i=0;i<op.types.size();++i)
+        if(!op.types[i].EqualsIncludingCollation(child.types[i]))return false;
+    const auto &orders=op.Cast<d::LogicalOrder>().orders;
+    if(orders.empty())return false;
+    for(const auto &order:orders) {
+        if(!order.expression || order.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return false;
+        const auto &key=order.expression->Cast<d::BoundColumnRefExpression>();
+        const auto found=std::find(bindings.begin(),bindings.end(),key.Binding());
+        if(key.Depth() || found==bindings.end())return false;
+        const auto ordinal=size_t(found-bindings.begin());
+        if(ordinal>=child.types.size() || !key.GetReturnType().EqualsIncludingCollation(child.types[ordinal]))return false;
+    }
+    return true;
+}
+// A Window's native body may restore the complete physical child order above
+// the actual Window. Sorting that body does not create another input domain.
+// Keep this qualification local to Window: an arbitrary Order is neither a
+// row-local source nor a hash proof for any other operator family.
+NativePartitionContract hash_window_partition(d::LogicalOperator &root,bool composite_window_keys) {
+    const auto unwrap=[](d::LogicalOperator &root)->d::LogicalOperator * {
+        auto *node=&root;
+        while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION ||
+                node->type==d::LogicalOperatorType::LOGICAL_FILTER ||
+                node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) {
+            if(node->children.size()!=1 || (node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY &&
+                    !hash_window_order_wrapper(*node)))return nullptr;
+            node=node->children[0].get();
+        }
+        return node;
+    };
+    auto *window=unwrap(root);
+    if(!window || window->type!=d::LogicalOperatorType::LOGICAL_WINDOW || window->children.size()!=1)return {};
+    auto *source=unwrap(*window->children[0]);
+    if(!source || source->type!=d::LogicalOperatorType::LOGICAL_GET || !source->children.empty())return {};
+    std::vector<uint32_t> ports;
+    // This one Window computation owns its actual input Sort as well as its
+    // output-order restoration. Only here may the proven source path include
+    // unary Order/P/F; default row-local qualification stays unchanged.
+    if(!row_local(*window->children[0],ports,true) || ports.size()!=1)return {};
+    // The existing native owner proves compatible complete Window partitions,
+    // legal key types and real immediate-child ordinals. Do not infer from sort
+    // keys, final projected columns, or a previously declared wire contract.
+    const auto demand=native_distribution_requirements(*window,1,false,false,composite_window_keys).front().children[0];
+    if(demand.kind!=NativeDistributionKind::Hash || !demand.key_field)return {};
+    const auto fields=composite_window_keys?demand.key_fields:std::vector<uint32_t>{*demand.key_field};
+    if(fields.empty())return {};
+    const auto bindings=window->children[0]->GetColumnBindings();
+    NativePartitionContract result{NativePartitionScope::HashWindow,{}};
+    for(auto field:fields) {
+        if(field>=bindings.size())return {};
+        const auto key=source_key(*window->children[0],bindings[field],true);
+        if(!key || key->port!=ports.front())return {};
+        result.keys.push_back(*key);
+    }
+    return result;
+}
 NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false,bool composite_join_keys=false,bool composite_window_keys=false,bool composite_distinct_keys=false,bool composite_set_keys=false,bool composite_aggregate=false) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
@@ -1033,6 +1093,8 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
         return {NativePartitionScope::UnionLocal, {}};
     if (composition_graph(root) && GroupedUnionProof{}.prove(root))
         return {NativePartitionScope::GroupedUnionLocal, {}};
+    const auto window=hash_window_partition(root,composite_window_keys);
+    if(window.scope==NativePartitionScope::HashWindow)return window;
     auto *op = &root;bool filtered=false;
     while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER) &&
         op->children.size() == 1) {filtered=filtered || op->type==d::LogicalOperatorType::LOGICAL_FILTER;op = op->children[0].get();}
@@ -1052,19 +1114,6 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
         }
         if(keys.front().port==keys[keys.size()/2].port)return {};
         return {NativePartitionScope::HashSet,std::move(keys)};
-    }
-    if(op->type==d::LogicalOperatorType::LOGICAL_WINDOW && op->children.size()==1) {
-        ports.clear();
-        if(!row_local(*op->children[0],ports) || ports.size()!=1)return {};
-        const auto demand=native_distribution_requirements(*op,1,false,false,composite_window_keys).front().children[0];
-        if(demand.kind!=NativeDistributionKind::Hash || !demand.key_field)return {};
-        NativePartitionContract result{NativePartitionScope::HashWindow,{}};
-        const auto fields=composite_window_keys?demand.key_fields:std::vector<uint32_t>{*demand.key_field};
-        for(auto field:fields) {
-            const auto key=source_key(*op->children[0],op->children[0]->GetColumnBindings().at(field));
-            if(!key)return {};result.keys.push_back(*key);
-        }
-        return result;
     }
     const bool partial=native_partial_aggregate(*op) && !filtered;
     if(partial && composite_aggregate) {

@@ -5,6 +5,10 @@
 #include "cspark/cli/native_read_planning.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_ranking_window.hpp"
+#include "cspark/native_planning/task.hpp"
+#include "cspark/common/fingerprint.hpp"
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
 #include "cspark/execution/window/window_exec.hpp"
 #include "cspark/spark_task/native_window_rdd.hpp"
 #include "cspark/execution/exchange/validate_requirements.hpp"
@@ -403,6 +407,302 @@ Rows rows(d::Connection &connection,const std::string &sql) {
     }
     return output;
 }
+enum class HashUpper { None, Keep, Drop, Multi, Empty };
+struct HashCase {
+    Kind kind=Kind::Rank;bool tuple=false,descending=false,nulls_first=true,stronger=false;
+    HashUpper upper=HashUpper::None;uint32_t buckets=4;
+};
+struct HashBuilt {
+    NativeRDDExecution execution;
+    std::weak_ptr<NativeReadSession> session;
+    std::weak_ptr<NativePlanningRuntime> runtime;
+    std::weak_ptr<const NativeFixedInput> source;
+    HashCase scenario;
+};
+c::LogicalPlan::Ptr hash_upper(d::Connection &connection,const c::LogicalPlan::Ptr &window,HashUpper upper) {
+    if(upper==HashUpper::None)return window;
+    const auto project=[](const c::LogicalPlan::Ptr &child,const std::vector<size_t> &slots,
+            const std::vector<std::string> &names)->c::LogicalPlan::Ptr {
+        c::Project::ProjectList output;const auto input=child->output();
+        for(size_t i=0;i<slots.size();++i)output.push_back(std::make_shared<c::Alias>(input.at(slots[i]),names.at(i)));
+        return std::make_shared<c::Project>(std::move(output),child);
+    };
+    const auto predicate=[&](const c::LogicalPlan::Ptr &child,size_t slot,bool empty)->c::LogicalPlan::Ptr {
+        const auto input=child->output();
+        c::Expression::Ptr condition=std::make_shared<c::IsNotNull>(input.at(slot));
+        if(empty)condition=CatalystExpressionCompiler(connection,c::AttributeSeq(input)).bind_comparison(
+            std::make_shared<c::EqualTo>(input.at(slot),std::make_shared<c::Literal>(d::Value::BIGINT(0))));
+        return std::make_shared<c::Filter>(condition,child);
+    };
+    if(upper==HashUpper::Keep)return project(window,{0,1,2,3},{"kept_grp","kept_key","kept_value","kept_ranking"});
+    if(upper==HashUpper::Drop)return project(window,{3,3},{"duplicate","duplicate"});
+    if(upper==HashUpper::Empty)return predicate(window,3,true);
+    auto lower=predicate(window,1,false);
+    auto middle=project(lower,{2,3,0,1},{"payload","ranking","grp","key"});
+    auto filtered=predicate(middle,0,false);
+    return project(filtered,{1,0},{"ranking","payload"});
+}
+std::string hash_order(const HashCase &scenario,bool full=false) {
+    std::string order="key "+std::string(scenario.descending?"DESC":"ASC")+
+        (scenario.nulls_first?" NULLS FIRST":" NULLS LAST");
+    if(scenario.kind==Kind::RowNumber || scenario.kind==Kind::All || (full && scenario.stronger))
+        order+=",value ASC NULLS LAST";
+    return order;
+}
+std::string hash_oracle(const std::string &source,const HashCase &scenario,std::optional<uint32_t> bucket={},bool sorted=false) {
+    const auto partition=std::string("grp")+(scenario.tuple?",value":"");
+    std::string select="grp,key,value";
+    const auto kinds=scenario.kind==Kind::All?std::vector<Kind>{Kind::RowNumber,Kind::Rank,Kind::DenseRank}:std::vector<Kind>{scenario.kind};
+    for(auto kind:kinds) {
+        const auto fn=kind==Kind::RowNumber?"row_number":kind==Kind::Rank?"rank":"dense_rank";
+        const auto name=kind==Kind::RowNumber?"rn":kind==Kind::Rank?"ranking":"dense";
+        select+=","+std::string(fn)+"() OVER (PARTITION BY "+partition+" ORDER BY "+hash_order(scenario)+
+            " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS "+name;
+    }
+    const auto first=scenario.kind==Kind::RowNumber || scenario.kind==Kind::All?"rn":scenario.kind==Kind::Rank?"ranking":"dense";
+    std::string base="SELECT "+select+" FROM "+source;
+    if(bucket)base+=" WHERE hash("+partition+")%"+std::to_string(scenario.buckets)+"="+std::to_string(*bucket);
+    std::string result="SELECT * FROM ("+base+") w";
+    if(scenario.upper==HashUpper::Drop)result="SELECT "+std::string(first)+","+first+" FROM ("+base+") w";
+    if(scenario.upper==HashUpper::Multi)result="SELECT "+std::string(first)+",value FROM ("+base+") w WHERE key IS NOT NULL AND value IS NOT NULL";
+    if(scenario.upper==HashUpper::Empty)result+=" WHERE "+std::string(first)+"=0";
+    if(sorted)result+=" ORDER BY grp ASC NULLS FIRST"+std::string(scenario.tuple?",value ASC NULLS FIRST":"")+","+hash_order(scenario,true);
+    return result;
+}
+void hash_native_shape(d::Connection &connection,const NativeTaskFragment &fragment) {
+    const auto restored=restore_native_task_plan(connection,fragment);
+    auto *node=restored.root.get();unsigned before=0,after=0,windows=0;bool seen=false;
+    while(node) {
+        if(node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) {if(seen)++after;else ++before;}
+        if(node->type==d::LogicalOperatorType::LOGICAL_WINDOW) {++windows;seen=true;}
+        check(node->children.size()<=1,"Hash Window kernel acquired an unrelated multi-input graph");
+        node=node->children.empty()?nullptr:node->children[0].get();
+    }
+    check(windows==1 && before==1 && after==1,
+        "Hash Window native body must retain actual inner Sort, Window, and full outer restore Order");
+}
+HashBuilt compile_hash(const TableDefinition &fixed,const HashCase &scenario) {
+    auto runtime=std::make_shared<NativePlanningRuntime>();auto connection=std::make_shared<d::Connection>(runtime->database());
+    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(runtime,context);
+    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    conf->set_conf_string("spark.sql.shuffle.partitions",std::to_string(scenario.buckets));
+    if(scenario.upper==HashUpper::Multi)configure_upper(conf,Upper::Multi);
+    if(scenario.upper==HashUpper::Empty)configure_upper(conf,Upper::Empty);
+    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
+        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+        NativeReadCachePolicy::DisabledRegistration,{});
+    auto query=test::scan_query_fixture("hash_orders",fixed);
+    auto splits=std::make_shared<std::atomic<int>>(0);
+    auto provider=make_native_fixed_read_builder({{"hash_orders",fixed}},[splits](p::SourcePartitionDomain domain) {
+        ++*splits;return p::fixed_source_domain_partitions(domain);
+    });
+    auto input=build_catalyst_query(*connection,query,provider);const auto attributes=input->output();
+    CatalystExpressionCompiler compiler(*connection,c::AttributeSeq(attributes));
+    c::Expression::Children partitions{attributes[0]};if(scenario.tuple)partitions.push_back(attributes[2]);
+    c::SortOrder::Ordering orders{compiler.bind_order(std::make_shared<c::SortOrder>(attributes[1],
+        scenario.descending?c::SortDirection::descending():c::SortDirection::ascending(),
+        scenario.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()))};
+    if(scenario.kind==Kind::RowNumber || scenario.kind==Kind::All)
+        orders.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(attributes[2],c::SortDirection::ascending(),c::NullOrdering::nulls_last())));
+    if(scenario.stronger) {
+        c::SortOrder::Ordering full;
+        for(const auto &key:partitions)full.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(key,c::SortDirection::ascending(),c::NullOrdering::nulls_first())));
+        full.insert(full.end(),orders.begin(),orders.end());
+        full.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(attributes[2],c::SortDirection::ascending(),c::NullOrdering::nulls_last())));
+        input=std::make_shared<c::Sort>(full,false,std::make_shared<c::RepartitionByExpression>(partitions,input,int32_t(scenario.buckets)));
+    }
+    auto frame=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
+    auto specification=std::make_shared<c::WindowSpecDefinition>(partitions,orders,frame);
+    c::Expression::Children internal;for(const auto &order:orders)internal.push_back(order->child());
+    c::Window::WindowExpressions windows;
+    for(auto kind:scenario.kind==Kind::All?std::vector<Kind>{Kind::RowNumber,Kind::Rank,Kind::DenseRank}:std::vector<Kind>{scenario.kind}) {
+        const auto name=kind==Kind::RowNumber?"rn":kind==Kind::Rank?"ranking":"dense";
+        windows.push_back(std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(function(*connection,kind,internal),specification),name));
+    }
+    const auto logical_window=std::make_shared<c::Window>(windows,partitions,orders,input);
+    auto logical=hash_upper(*connection,logical_window,scenario.upper);
+    const auto qe=session->execute_plan(logical);
+    const auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    const auto root=wrapper?std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd):nullptr;
+    check(root && native_window_input(*root),"Hash Window did not use its actual Window/upper RDD chain");
+    const auto *window=native_window_input(*root);window->validate();
+    std::string upper_shape;bool refined=false;const NativeBatchRDD *cursor=root.get();
+    while(cursor!=window) {
+        const auto narrow=dynamic_cast<const NativeNarrowRDD *>(cursor);
+        check(bool(narrow),"Hash Window upper consumer is not an actual narrow P/F");
+        const auto project=std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region());
+        const auto filter=std::dynamic_pointer_cast<const e::FilterExec>(narrow->region());
+        check(project || filter,"Hash Window upper contains another operator family");
+        upper_shape+=project?'P':'F';
+        if(filter) {const auto input=filter->child()->output(),output=filter->output();
+            for(size_t i=0;i<input.size();++i)refined|=input[i]->nullable() && !output[i]->nullable();}
+        cursor=narrow->parent().get();
+    }
+    const std::string expected_shape=scenario.upper==HashUpper::None?"":scenario.upper==HashUpper::Multi?"PFPF":
+        scenario.upper==HashUpper::Empty?"F":"P";
+    check(upper_shape==expected_shape,"Hash Window actual upper P/F shape changed");
+    if(scenario.upper==HashUpper::Multi)check(refined,"Hash Window actual upper Filters lost nullable refinement");
+    const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(window->parent());
+    const auto shuffle=sorted?std::dynamic_pointer_cast<NativeShuffledRDD>(sorted->parent()):nullptr;
+    const auto actual=std::dynamic_pointer_cast<const e::window::WindowExec>(window->region());
+    check(shuffle && shuffle->hash_binding() && window->window_binding()->hash_binding()==shuffle->hash_binding() &&
+        actual && actual->partition_spec().size()==(scenario.tuple?2U:1U) &&
+        e::exchange::ValidateRequirements::validate_node(*actual) && !window->partitioner() &&
+        window->get_num_partitions()==int32_t(scenario.buckets),
+        "Hash Window changed actual binding, prepared tuple/domain, or Spark RDD partitioner semantics");
+    if(scenario.stronger)check(actual->output_ordering().size()==partitions.size()+orders.size()+1,
+        "Hash Window lost its stronger actual child ordering outside PARTITION BY and Window ORDER");
+    const auto task_inputs=window->task_inputs();
+    check(task_inputs.size()==1 && task_inputs[0].owner==shuffle &&
+        task_inputs[0].boundary==actual->child()->children()[0] &&
+        window->window_binding()->input_layout()->owner()==window->parent(),
+        "Hash Window confused full Sort input layout with actual Shuffle Task cutoff");
+    for(uint32_t i=0;i<scenario.buckets;++i)
+        check(window->partitions()->at(i)==window->parent()->partitions()->at(i),"Hash Window changed bucket partition identity");
+    auto source=shuffle->parent();while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(source))source=narrow->parent();
+    const auto fixed_source=std::dynamic_pointer_cast<NativeDataSourceRDD>(source);
+    check(fixed_source && fixed_source->get_num_partitions()==3 && *splits==1,"Hash Window changed its fixed three-map source domain");
+    auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(420),0},p::SessionId(421));
+    const PlanStage *maps=nullptr,*final=nullptr;
+    for(const auto &stage:execution.query.stages)if(stage.id==execution.query.result_stage)final=&stage;else maps=&stage;
+    check(execution.query.validation && execution.query.stages.size()==2 && maps && final && maps->tasks.size()==3 &&
+        final->tasks.size()==scenario.buckets && maps->exchanges.size()==1 &&
+        maps->exchanges[0].kind==ExchangeKind::Hash && maps->exchanges[0].buckets==scenario.buckets && final->shuffle_reads.empty(),
+        "Hash Window changed original Hash Shuffle/Stage/Task domain or enabled unqualified coalescing");
+    const auto expected_fields=[&] {std::vector<uint32_t> result;for(auto ordinal:shuffle->hash_binding()->input_ordinals())result.push_back(shuffle->input_schema().at(ordinal).id);return result;}();
+    check(maps->exchanges[0].hash_fields()==expected_fields,"Hash Window EP key tuple differs from original native Hash binding");
+    for(const auto &task:final->tasks) {
+        check(task.id<scenario.buckets && task.partition_id==task.id && task.input_ports.size()==1 &&
+            task.input_ports[0].kind==PartitionReadKind::Shuffle && task.input_ports[0].exchange==maps->exchanges[0].id,
+            "Hash Window Task does not use its explicit original Shuffle bucket read");
+        std::set<uint32_t> covered;
+        for(auto index:task.input_ports[0].inputs) {
+            const auto &read=task.inputs.at(index);check(read.producer && read.producer->stage_id==maps->id &&
+                read.producer->partition==task.id,"Hash Window read changed producer or bucket identity");
+            if(read.shuffle) {
+                check(read.shuffle->map_begin==0 && read.shuffle->map_end==3 && read.shuffle->bucket_end==task.id+1,"Hash Window read acquired a partial or multi-bucket domain");
+                for(uint32_t map=read.shuffle->map_begin;map<read.shuffle->map_end;++map)covered.insert(map);
+            } else covered.insert(read.producer->task_id);
+        }
+        check(covered.size()==3 && *covered.begin()==0 && *covered.rbegin()==2,"Hash Window bucket read lost a selected source map");
+        const auto &fragment=plan_native_fragment(*final,task);NativeTaskFragment common;
+        if(is_native_region(fragment)) {
+            size_t found=0;
+            for(const auto &node:decode_native_region(fragment).nodes)if(node.fragment.window) {
+                ++found;common=node.fragment;
+                check(node.inputs.size()==1 && node.inputs[0].node==0 && node.inputs[0].external==task.input_ports[0].port,
+                    "HashWindow native region input is internal Sort/Narrow instead of external Shuffle");
+            }
+            check(found==1,"Hash Window region lost its unique common computation");
+        } else common=fragment;
+        check(common.window && !common.window_frames && !common.composition && common.output_lineage.empty() &&
+            common.format_version==(scenario.tuple?55U:8U) &&
+            common.partitioning.scope==NativePartitionScope::HashWindow &&
+            common.partitioning.keys.size()==partitions.size() && common.output_schema==native_rdd_task_output_schema(*window),
+            "Hash Window lost its complete common schema or existing input-demand codec");
+        for(size_t i=0;i<common.partitioning.keys.size();++i)
+            check(common.partitioning.keys[i].field==expected_fields[i],"Hash Window native key tuple differs from actual Shuffle fields");
+        hash_native_shape(*connection,common);
+        if(scenario.upper!=HashUpper::None)
+            check(!native_output_fragment(fragment,execution.query.result_port).window,
+                "Hash Window upper output substituted its projection into common Window body");
+    }
+    const auto output=root->region()->output();
+    check(execution.output_expr_ids.size()==output.size(),"Hash Window final layout lost actual root identity");
+    for(size_t i=0;i<output.size();++i)check(execution.output_expr_ids[i]==output[i]->expr_id() &&
+        execution.public_schema.fields[i].name==output[i]->name() &&
+        execution.public_schema.fields[i].data_type.EqualsIncludingCollation(output[i]->data_type()) &&
+        execution.public_schema.fields[i].nullable==output[i]->nullable(),"Hash Window final public metadata differs from actual root");
+    return {std::move(execution),session,runtime,fixed_source->input(),scenario};
+}
+void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &first,const Endpoint &second) {
+    const auto a=directory.path/"hash-a.parquet",b=directory.path/"hash-b.parquet";
+    // Four actual groups (three BIGINTs and NULL) force a collision at two
+    // buckets and empty buckets at eight. Observe both downloaded outputs;
+    // no assumption about which integer hashes to a specific bucket is needed.
+    const auto groups="(SELECT i::BIGINT AS grp FROM range(3) t(i))";
+    const auto data="SELECT grp,key,value FROM "+groups+" g CROSS JOIN (VALUES (NULL::BIGINT,7::BIGINT),(1,10),(1,20),(2,NULL),(2,20),(2,20)) v(key,value) UNION ALL SELECT NULL::BIGINT,1::BIGINT,10::BIGINT";
+    oracle.query("COPY ("+data+") TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY ("+data+") TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    const auto fixed=discover_parquet_table({a,b,a});
+    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    const std::vector<HashCase> cases{
+        {Kind::RowNumber},{Kind::Rank,false,true,false,true},{Kind::DenseRank,true,false,false},
+        {Kind::All,true,true,true},{Kind::Rank,false,false,true,true,HashUpper::Keep},
+        {Kind::All,false,false,true,false,HashUpper::Drop},
+        {Kind::Rank,true,false,true,false,HashUpper::Multi},
+        {Kind::Rank,false,false,true,false,HashUpper::Empty},
+        {Kind::Rank,false,false,true,true,HashUpper::None,8},
+        {Kind::Rank,false,false,true,false,HashUpper::None,2}};
+    std::vector<HashBuilt> plans;std::vector<std::string> artifacts;
+    for(const auto &scenario:cases) {
+        plans.push_back(compile_hash(fixed,scenario));const auto &built=plans.back();
+        check(built.session.expired() && built.runtime.expired() && built.source.expired(),"Hash Window artifact retained compilation owners");
+        artifacts.push_back(encode_plan(built.execution.query,"hash-window-replay"));
+    }
+    d::DuckDB database(nullptr);d::Connection reference(database);size_t hash_selected=0;
+    for(size_t run=0;run<plans.size()+2;++run) {
+        const auto index=run<plans.size()?run:run==plans.size()?size_t(3):size_t(6);
+        const auto &built=plans[index];const auto &scenario=built.scenario;
+        test::RegisteredCoordinator coordinator(directory.path/("hash-run-"+std::to_string(run)),{first,second});
+        const auto result=coordinator.execute_result(built.execution.query,QueryResultDelivery::RemotePartitions);
+        check(result.remote_files.size()==scenario.buckets,"Hash Window omitted an empty bucket result file");
+        std::set<uint32_t> buckets;size_t actual_empty=0;bool observed_multiple_groups=false;
+        for(const auto &file:result.remote_files) {
+            check(file.identity.stage_id==built.execution.query.result_stage && buckets.insert(file.identity.task_id).second,
+                "Hash Window selected duplicate or foreign bucket output");
+            const auto path=directory.path/("hash-result-"+std::to_string(run)+"-"+std::to_string(file.identity.task_id)+".parquet");
+            NetworkClient(file.owner,30000).download(file.key,file.bytes,path);
+            const auto downloaded=fingerprint_local_file(path);
+            check(downloaded.bytes==file.bytes && downloaded.sha256==file.sha256,
+                "Hash Window downloaded partition differs from the selected immutable result receipt");
+            const auto actual="SELECT * FROM read_parquet("+sql_string(path.string())+")";
+            const auto &final=*std::find_if(built.execution.query.stages.begin(),built.execution.query.stages.end(),
+                [&](const auto &stage){return stage.id==built.execution.query.result_stage;});
+            const auto &task=*std::find_if(final.tasks.begin(),final.tasks.end(),[&](const auto &part){return part.id==file.identity.task_id;});
+            const auto frozen_schema=native_output_fragment(plan_native_fragment(final,task),built.execution.query.result_port).output_schema;
+            const auto actual_schema=discover_parquet_table({path}).schema;
+            check(actual_schema.size()==frozen_schema.size(),"Hash Window downloaded storage schema width differs from frozen artifact");
+            for(size_t column=0;column<actual_schema.size();++column)
+                check(actual_schema[column].name==frozen_schema[column].name && actual_schema[column].type==frozen_schema[column].type,
+                    "Hash Window downloaded storage column/type differs from actual frozen schema");
+            // Parquet reader nullability is not the native public non-NULL
+            // proof. Public metadata was checked separately against root PP.
+            if(scenario.upper==HashUpper::None)
+                observed_multiple_groups|=oracle.query("SELECT DISTINCT "+sql_identifier(actual_schema[0].name)+" FROM read_parquet("+
+                    sql_string(path.string())+")").rows>1;
+            const auto expected=hash_oracle(source,scenario,file.identity.task_id);
+            check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows==0,
+                "Hash Window bucket changed NULL groups, cross-map peers, duplicate rows or independent ranking result bag");
+            if(oracle.query(actual).rows==0)++actual_empty;
+            if(scenario.stronger && (scenario.upper==HashUpper::None || scenario.upper==HashUpper::Keep))
+                check(rows(reference,actual)==rows(reference,hash_oracle(source,scenario,file.identity.task_id,true)),
+                    "Hash Window did not restore complete stronger ordering within its actual bucket");
+            NetworkClient(file.owner,30000).release_result(file.incarnation,file.key);
+        }
+        check(buckets.size()==scenario.buckets && *buckets.begin()==0 && *buckets.rbegin()==scenario.buckets-1,
+            "Hash Window runtime lost a complete bucket domain");
+        if(!scenario.tuple && scenario.buckets==8)
+            check(actual_empty>0,"Hash Window fixture did not observe its actual empty bucket");
+        if(!scenario.tuple && scenario.buckets==2)
+            check(observed_multiple_groups,"Hash Window fixture did not observe several actual groups in one downloaded bucket");
+        if(scenario.upper==HashUpper::Empty)check(actual_empty==scenario.buckets,"Hash Window empty upper predicate synthesized rows");
+        std::map<uint32_t,std::set<uint32_t>> selected;size_t attempts=0;
+        for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {++attempts;selected[attempt.identity.stage_id].insert(attempt.identity.task_id);}
+        size_t total=0;for(const auto &stage:built.execution.query.stages) {
+            check(selected[stage.id].size()==stage.tasks.size(),"Hash Window selected Task domain differs from frozen artifact");
+            for(const auto &task:stage.tasks)check(selected[stage.id].count(task.id)==1,"Hash Window actual selected Task identity changed");
+            total+=stage.tasks.size();
+        }
+        check(attempts==total && total==3+scenario.buckets && selected.size()==2,"Hash Window acquired another Stage/Task or duplicate selected Attempt");
+        hash_selected+=attempts;
+        check(encode_plan(built.execution.query,"hash-window-replay")==artifacts[index],"Hash Window execution mutated its frozen replayable artifact");
+    }
+    check(plans.size()==10 && plans.size()+2==12 && hash_selected==86,
+        "Hash Window independent 10 cases + 2 replays / 86 selected domain changed");
+}
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
@@ -492,6 +792,7 @@ void run(const Directory &directory) {
     }
     check(plans.size()+2==14 && upper_plans.size()+2==8 && upper_selected==32 && selected+upper_selected==86,
         "Window original14/54 plus upper8/32 execution matrix changed");
+    run_hash(directory,oracle,first.endpoint(),second.endpoint());
 }
 }
 int main() {

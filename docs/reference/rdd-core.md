@@ -797,7 +797,7 @@ EP在同一Source region保存嵌入的actual Coalesced owner，上下两侧仅�
 <a id="native-window-rdd"></a>
 ### global Window 的真实 RDD 与原生 Task 交接
 
-当前兼容实现已接入正式源码，**[最终产品构建](../../runs/dev-prepare/20261124-native-window-key-occurrence/report.json)通过，限定运行及独立修订复审完成**。首域为global Window（空partitionSpec）、已由实际query连接绑定的row_number/rank/dense_rank及required ROWS UNBOUNDED PRECEDING/CURRENT ROW frame；输入限原正分区fixed Source/确定性P/F→实际Single Shuffle→已资格Sort。该已验证首批以Window为实际根；后继确定性P/F消费者按[独立增量](#native-window-consumers)记录当前状态，不开放HashWindow、WindowGroupLimit或其它父族。零行正分区域沿原真实输入，不以零partition或假Single替代。
+当前兼容实现已接入正式源码，**[最终产品构建](../../runs/dev-prepare/20261124-native-window-key-occurrence/report.json)通过，限定运行及独立修订复审完成**。首域为global Window（空partitionSpec）、已由实际query连接绑定的row_number/rank/dense_rank及required ROWS UNBOUNDED PRECEDING/CURRENT ROW frame；输入限原正分区fixed Source/确定性P/F→实际Single Shuffle→已资格Sort。该已验证首批以Window为实际根；后继确定性P/F消费者按[独立增量](#native-window-consumers)记录当前状态，Hash兼容增量按[后继合同](#native-hash-window-rdd)记录状态，WindowGroupLimit或其它父族仍拒绝。零行正分区域沿原真实输入，不以零partition或假Single替代。
 
 [NativeWindowRDD/Binding](../../include/cspark/spark_task/native_window_rdd.hpp)保存actual Window clone及完整actual Sort-parent输出layout，重证同context/services、Single一分区、原Shuffle handle与正source域、真实OneToOne依赖和父分区。WindowExec.do_execute沿原typedbackend返回该RDD；函数、frame、order和native builtin snapshot在实际compile连接重证，input/result ExprIds须唯一、排序键是actual直接属性。普通metadata clone不拷回执行缓存；binding不保存窗口计数或另建任务/输出状态。
 
@@ -837,3 +837,20 @@ EP为共同Window保留完整child+ranking输出，上层用原PartitionLocal/Lo
 d36bf9eb完整13文件独立固定源码快照审查未发现可操作问题；20970a0b完整4文件fixture/docs复审确认frame指针构建P1，71d353bf完整3文件复审确认闭合；5ce8b41d完整3文件RowLocal断言及50fc4c12完整3文件Filter输出断言修订复审未发现新增可操作问题，均未自行运行测试。源码隔离不代表机器隔离；最终报告终态由主线程核实。PG新入口、未解析upper引用、Hash/其它Window families与取消恢复未由本批证明，原失败日志/报告保留。
 
 后继[PG global ranking入口](planning-kernel.md#native-pg-ranking-window)已按现typed Window/PF接缝接入并完成限定真实PG验收；该证据由ingress owner独立承接，不倒推本节更早typed网络已覆盖PG或任意未解析upper引用。
+
+<a id="native-hash-window-rdd"></a>
+### partitioned ranking Window 的 Hash 主干衔接（待验证）
+
+当前codec/RDD/EP/Session兼容实现已应用，尚未构建、运行或独立审查；既有global/typed P/F/PG global验收不认证本域。首范围为原正fixed Source/PF→实际完整direct tuple Hash Shuffle→local Sort→三种native ranking Window→deterministic upper P/F，canonical ROWS不变；不开放Join、coalesced/split read、其它frame/function、PG PARTITION BY或新的复用策略。沿原ClusteredDistribution/EnsureRequirements选择实际Hash，不增加Gather、Stage或hash/output状态权威。
+
+必要native图为恢复完整child排序的outer Order→Window→actual inner Sort→真实HashShuffle cutoff。固定DuckDB partitioned PhysicalWindow::SourceOrder为NO_ORDER，不能只在PP声明排序。现Task verifier把NativeRegion展开为虚拟Stage，HashWindow keyed输入要求真实Shuffle（typed_execution.cpp:474–548/1047–1075）；若照global路径在独立Sort片段后切Window，runtime输入会成为未被允许的Narrow，EP父Hash ValueId也不能代替该证明。因此Hash专属一个native Window computation编译actual Sort+Window+outer恢复Order，精确cut到final root clone内Sort.child及actual HashShuffle owner；EP直接使用原map producer/Shuffle read。原Sort PP/RDD/binding保留并在native compiler严格验证/执行，Single原路径与Window上方common cut不变，不改Task validator或打开Narrow例外。
+
+Binding拟仅增加指向actual Shuffle immutable NativeHashShuffleBinding的只读getter；input_layout仍真实Sort owner，另核相同完整Hash输入schema/tuple顺序/ordinal/family/buckets及每bucket OneToOne、实际parent partition对象。Window不透传RDD::partitioner：固定Spark WindowExec.scala:108/110、MapPartitionsWithEvaluatorRDD与RDD.scala:912–919/MapPartitionsRDD.scala:47分别保持父partitions而未保存partitioner；PP HashPartitioning传递、RDD分区域与native hash能力须分开认证。upper helper沿已认证完整bucket域拓展，重复ExprId unsafe nullable强化保护不变。
+
+Codec双端只在精确actual Window图中认证Order保持完整schema/type/column bindings及direct keys；其single-source input通过原row_local/source_key的ordered_source显式资格，defaultfalse及其它family不改，原actual Window demand及完整tuple/source字段继续原位重证。无资格图保守Single，伪造Hash metadata仍拒绝；不强填Hash，不把泛型Order改rowlocal/Any。codec contract仅输入scope/port/field tuple，不携bucket/seed，不能宣称它证明外部HashContract；该权威仍在实际RDD Binding、EP及原Task覆盖校验。已有singlekey format8/Task14、tuple55/66满足首域，最高64/81保持；本批不启用输出lineage61/Task72。EP Window可沿actual child保可证Hash、无output ordering，upper删key保守降Unknown。
+
+待集中验证包括双Order Window实际图跨DB codec恢复及伪造tuple/source/schema/wrapper反例、生产ParquetOutputWriter真实hash路由后的逐bucket native结果/强尾顺序、真实Session双Worker的完整map覆盖/空bucket/多个groups同bucket/tuple/NULL/upper/replay，以及HashWindow native-region input必须external Shuffle而不是internal Sort。原单机计算、状态/内存/spill仍归DuckDB；性能、Hash故障/AQE/跨query复用不由静态核查证明。
+
+[Hash codec源包](../../runs/spark-porting-source/native-hash-window-codec-next/manifest.json)与[RDD源包](../../runs/spark-porting-source/native-hash-window-rdd-next/manifest.json)已应用，patch SHA256分别10edf7d690682b5a70911b8a3924646d350273b270469316c9b697c1bd6fbde1、56e02bb1104deff7ce9bb8f8654c0f94a92e8e2f0af8dd79e6481606150555ec；清单保留打包时草稿状态。RDD partition key沿固定BindReferences身份机制允许FinishAnalysis留下的旧qualifier，仍核actual ordinal/name/type/metadata/annotations及保守nullable，六个Hash UT构造相应旧qualified keys/真实unqualified input反例，尚未运行。
+
+[EP/Session源包](../../runs/spark-porting-source/native-hash-window-session-ep-next/manifest.json)已应用，patch SHA256 bb27596ad4e5d88978ac7b0bf61695778eda2a8a63abdde3010bbe96315b79ca；原22执行/86selected矩阵保持，新增Hash10场景+2重放拟12执行/86selected，合计34/172尚未运行。Hash网络按actual RemotePartitions下载每bucket最终结果，核bytes/SHA、完整storage schema、独立袋oracle、single partition的grp/key/value三列真实强尾顺序；2bucket观察多个实际groups同bucket，8bucket观察真实空文件，保3map全覆盖/selected身份/immutable制品。原After SubqueryAlias guard保留，新增After正例仅喂真实Optimizer输出。coalescible资格仍严格FinalAggregate，不顺带开放Window AQE；默认adaptive-on额外场景未新增，单独标未验。

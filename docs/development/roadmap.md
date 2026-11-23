@@ -388,3 +388,7 @@ Window upper修复后精确三份失败fixture核无活动引用已回收24576B�
 PG ranking成功fixture由正式wrapper清理停止后的data/modules；主线程核无活动引用后回收11份Parquet与临时password共53248B，保acceptance/原报告/日志/配置，[清理回执](../../runs/cleanup/20261124-native-pg-ranking-window-fixture/report.json)。
 
 PG ranking[收尾文档检查](../../runs/test-runner/20261124-native-pg-ranking-window-closure-documentation/report.json)通过；当前实现/验证/独立复审均按限定范围闭合，未推送。
+
+下一partitioned ranking Hash主干已应用codec/RDD/EP/Session兼容实现，尚未构建/验证/独立审查：已核到必须合并actual Sort+Window native computation、精确cut HashShuffle，避免原Task verifier拒绝HashWindow Narrow；codec须双端认证inner/outer Order而非强填Hash。PP/RDD/tuple/bucket/hash authority及已有format8/55边界归[原RDD owner](../reference/rdd-core.md#native-hash-window-rdd)。不新增wire/Stage/权威、不启用format61或Window AQE策略，当前闭合批次计数仍1。
+
+Hash完整三包已静态整合，source/types/Task authority仍归原owner；拟网络原22/86加Hash12/86=34执行172selected，实际逐bucket远程下载/receipt/顺序/空bucket/多groups碰撞与externalShuffle证明待集中验证，不计闭合批次。修正modules导航遗留global已验证状态，保新Hash待验边界。

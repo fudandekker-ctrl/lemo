@@ -17,6 +17,7 @@
 #include "cspark/rdd/dynamic_variable.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/executor/native_plan.hpp"
+#include "cspark/executor/output_writer.hpp"
 #include "cspark/table/parquet.hpp"
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
@@ -60,7 +61,7 @@ private:
 };
 class Context final : public TaskContextImpl {
 public:
-    Context() : TaskContextImpl(1,0,0,701,0,1,{},std::make_shared<LocalProperties>(),{},{},1) {}
+    explicit Context(int32_t partition=0,int32_t partitions=1) : TaskContextImpl(1,0,partition,701,0,partitions,{},std::make_shared<LocalProperties>(),{},{},1) {}
     std::vector<std::shared_ptr<metrics::source::Source>> get_metrics_sources(const std::string &) const override {
         throw std::logic_error("no metric provider in Window metadata fixture");
     }
@@ -133,6 +134,41 @@ Built build(const TableDefinition &fixed,const std::shared_ptr<Services> &servic
     check(bool(rdd),"actual WindowExec did not delegate to NativeWindowRDD");
     return {std::move(plan),std::move(rdd),std::move(splits)};
 }
+Built build_hash(const TableDefinition &fixed,const std::shared_ptr<Services> &services,
+        c::RankingWindowKind kind,bool composite) {
+    auto splits=std::make_shared<std::atomic<int>>(0);auto source=scan(fixed,splits);
+    auto session=services->open_compile_session();
+    CatalystExpressionCompiler compiler(session->connection(),c::AttributeSeq(source->output()));
+    const auto attrs=source->output();check(attrs.size()==4,"Hash Window fixture requires four actual columns");
+    check(attrs[0]->qualifier().empty() && attrs[1]->qualifier().empty(),
+        "Hash Window fixture must use actual unqualified source output");
+    // Model FinishAnalysis: bound partition/Hash keys retain the removed
+    // SubqueryAlias qualifier while the real fixed-source output has none.
+    const auto partition_attribute=[&](size_t i) {return attrs[i]->with_qualifier({"removed_hash_alias"});};
+    c::Expression::Children partition{partition_attribute(0)};if(composite)partition.push_back(partition_attribute(1));
+    const auto order=[&](size_t i) {return compiler.bind_order(std::make_shared<c::SortOrder>(
+        i==0 || (composite && i==1)?partition_attribute(i):attrs[i],
+        c::SortDirection::ascending(),c::NullOrdering::nulls_first()));};
+    c::SortOrder::Ordering full{order(0)};if(composite)full.push_back(order(1));
+    full.push_back(order(2));full.push_back(order(3));if(!composite)full.push_back(order(1));
+    c::SortOrder::Ordering orders{order(2)};
+    if(kind==c::RankingWindowKind::RowNumber) {orders.push_back(order(3));if(!composite)orders.push_back(order(1));}
+    c::Expression::Children internal;for(const auto &key:orders)internal.push_back(key->child());
+    std::shared_ptr<const c::RankingWindowFunction> raw;
+    if(kind==c::RankingWindowKind::RowNumber)raw=std::make_shared<c::RowNumber>();
+    else if(kind==c::RankingWindowKind::Rank)raw=std::make_shared<c::Rank>(internal);
+    else raw=std::make_shared<c::DenseRank>(internal);
+    const auto function=bind_native_ranking_window(session->connection(),raw);
+    auto spec=std::make_shared<c::WindowSpecDefinition>(partition,orders,
+        std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>()));
+    auto alias=std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(function,spec),"ranking");
+    auto exchange=std::make_shared<e::exchange::ShuffleExchangeExec>(std::make_shared<c::HashPartitioning>(partition,9),source);
+    auto sorted=std::make_shared<e::SortExec>(full,false,exchange);
+    auto plan=std::make_shared<e::window::WindowExec>(e::window::WindowExec::NamedList{alias},partition,orders,sorted);
+    plan->bind_rdd_backend(std::make_shared<NativeSparkPlanRDDBackend>(services));
+    auto rdd=std::dynamic_pointer_cast<NativeWindowRDD>(plan->execute());check(bool(rdd),"Hash Window lost actual RDD");
+    return {std::move(plan),std::move(rdd),std::move(splits)};
+}
 using Rows=std::vector<std::string>;
 Rows rows(d::QueryResult &result) {
     if (result.HasError()) result.ThrowError();
@@ -147,7 +183,7 @@ Rows rows(d::QueryResult &result) {
     }
     return output;
 }
-void native_shape(d::LogicalOperator &root) {
+void native_shape(d::LogicalOperator &root,size_t order_width=2) {
     bool restored=false,window=false;
     const auto contains_window=[&](const auto &self,d::LogicalOperator &node)->bool {
         if (node.type==d::LogicalOperatorType::LOGICAL_WINDOW) return true;
@@ -158,7 +194,7 @@ void native_shape(d::LogicalOperator &root) {
         if (node.type==d::LogicalOperatorType::LOGICAL_ORDER_BY && node.children.size()==1 &&
             contains_window(contains_window,*node.children[0])) {
             restored=true;
-            check(node.Cast<d::LogicalOrder>().orders.size()==2,"Window dropped stronger trailing child ordering");
+            check(node.Cast<d::LogicalOrder>().orders.size()==order_width,"Window dropped stronger trailing child ordering");
         }
         window|=node.type==d::LogicalOperatorType::LOGICAL_WINDOW;
         for (auto &child : node.children) self(self,*child);
@@ -290,6 +326,171 @@ void consumers(const TableDefinition &fixed,const fs::path &directory,const std:
     check(!escaped_owner.expired(),"upper Window output layout lost actual root");
     escaped.output_layout.reset();
     check(escaped_owner.expired(),"pure upper Window fragment retained released planning owner");
+}
+void hash_windows(const fs::path &directory) {
+    const auto file=directory/"hash-source.parquet";
+    DuckDBExecutor router((directory/"hash-router").string());
+    router.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT,2::BIGINT,9::BIGINT),"
+        "(1,10,2,1),(1,10,1,NULL),(1,11,2,5),(1,11,2,5),(NULL,10,0,7),(NULL,10,0,6),"
+        "(2,NULL,1,3),(2,NULL,1,2),(2,NULL,NULL,1))t(g1,g2,key,payload)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const auto fixed=discover_parquet_table({file});
+    auto host=std::make_shared<NativeSparkContext>([]{return util::CallSite{"Hash Window unit","actual complete buckets"};},
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(host);auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
+    d::DuckDB database(nullptr);d::Connection oracle(database);
+    size_t scenario=0;
+    for(const bool composite:{false,true})for(const auto kind:{c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank}) {
+        auto built=build_hash(fixed,services,kind,composite);const auto window=built.rdd;
+        const auto sort=std::dynamic_pointer_cast<NativeNarrowRDD>(window->parent());
+        const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(sort->parent());
+        const auto binding=window->window_binding()->hash_binding();
+        const auto ordinals=composite?std::vector<uint32_t>{0,1}:std::vector<uint32_t>{0};
+        check(binding && binding==shuffle->hash_binding() && binding->input_ordinals()==ordinals &&
+            binding->hash().physical_contract().algorithm=="duckdb_hash" &&
+            binding->hash().physical_contract().bucket_mapping=="unsigned_hash_modulo" &&
+            binding->hash().physical_contract().key_types.size()==ordinals.size() && !window->partitioner() && *built.splits==1,
+            "Hash Window replaced its unique actual native hash owner/family");
+        const auto parts=window->partitions();check(parts->size()==9 && *parts==*sort->partitions() && *parts==*shuffle->partitions(),
+            "Hash Window changed complete ordinary bucket partition objects");
+        const auto dependency=std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(window->dependencies()->front());
+        for(int32_t i=0;i<9;++i) {
+            const auto actual=std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(size_t(i)));
+            const auto spec=std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(actual->spec());
+            check(actual && actual->index()==i && actual->spec()==shuffle->partition_specs()[size_t(i)] &&
+                spec->start_reducer_index==i && spec->end_reducer_index==i+1 &&
+                dependency && dependency->rdd()==sort && dependency->get_parents(i)==std::vector<int32_t>{i},
+                "Hash Window lost actual complete bucket/OneToOne mapping");
+            const auto before=services->compilations;auto context=std::make_shared<Context>(i,9);
+            rejects([&]{window->compute(*actual,*context);},"use Worker EP execution");
+            check(services->compilations==before,"Hash Window direct compute opened compiler/executor");
+            NativeShuffledRDDPartition foreign(i,actual->spec());
+            rejects([&]{window->compute(foreign,*context);},"foreign partition/TaskContext");
+            if(i) {
+                auto wrong_context=std::make_shared<Context>(0,9);
+                rejects([&]{window->compute(*actual,*wrong_context);},"foreign partition/TaskContext");
+            }
+        }
+        auto compiled=compile_native_rdd_region(*window);const auto checked=compiled.computation;
+        check(checked->fragment().window && !checked->fragment().window_frames && !checked->fragment().composition &&
+            checked->fragment().partitioning.scope==NativePartitionScope::HashWindow &&
+            checked->fragment().partitioning.keys.size()==ordinals.size() && checked->fragment().format_version==(composite?55:8) &&
+            compiled.output_layout->owner()==window && compiled.output_layout->storage_schema().size()==5,
+            "Hash Window lost original scalar/composite native codec or actual common layout");
+        // Task inputs are the actual declared typed compilation cut. Hash body
+        // includes its real Sort, so HashWindow reads the original Shuffle;
+        // it never asks the Task validator to trust a keyed Narrow edge.
+        const auto inputs=window->task_inputs();check(inputs.size()==1 && inputs[0].owner==shuffle &&
+            inputs[0].boundary==window->region()->children()[0]->children()[0],
+            "Hash Window did not bind its actual complete Hash Shuffle cutoff");
+        const NativeRDDRegionSelection selection{window,{{inputs[0].boundary,shuffle,
+            shuffle->input_schema(),NativeRDDRegionInputRole::Boundary}}};
+        auto wrong=selection;wrong.inputs[0].storage_schema->pop_back();
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete Hash Shuffle cutoff");
+        wrong=selection;wrong.inputs[0].role=NativeRDDRegionInputRole::OrderedLocalInput;
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete Hash Shuffle cutoff");
+        wrong=selection;wrong.inputs[0].owner=sort;wrong.inputs[0].boundary=window->region()->children()[0];
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete Hash Shuffle cutoff");
+        wrong=selection;wrong.inputs[0].boundary=inputs[0].boundary->clone();
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete Hash Shuffle cutoff");
+        auto other=build_hash(fixed,services,kind,composite);
+        wrong=selection;wrong.inputs[0].owner=std::dynamic_pointer_cast<NativeNarrowRDD>(other.rdd->parent())->parent();
+        rejects([&]{compile_native_rdd_region(wrong);},"actual complete Hash Shuffle cutoff");
+        auto foreign_services=std::make_shared<Services>(host);
+        auto foreign_backend=std::make_shared<NativeSparkPlanRDDBackend>(foreign_services);
+        rejects([&]{foreign_backend->window(built.plan,window->parent());},"actual same-query child");
+        check(foreign_services->compilations==0,"foreign Hash Window parent opened compiler");
+        rejects([&]{window->window_binding()->validate(*other.plan,*window->parent());},"immutable actual plan/parent");
+        rejects([&]{NativeShuffledRDDPartition bad(0,std::make_shared<e::CoalescedPartitionSpec>(0,2));},
+            "ordinary CoalescedPartitionSpec");
+        if(composite) {
+            auto reversed_partition=built.plan->partition_spec();std::reverse(reversed_partition.begin(),reversed_partition.end());
+            auto reversed_orders=std::dynamic_pointer_cast<const e::SortExec>(window->parent()->region())->sort_order();
+            std::swap(reversed_orders[0],reversed_orders[1]);
+            auto reversed_sort=std::make_shared<e::SortExec>(reversed_orders,false,shuffle->region());
+            auto reversed_parent=backend->sort(reversed_sort,shuffle);
+            const auto alias=std::dynamic_pointer_cast<const c::Alias>(built.plan->window_expressions()[0]);
+            const auto expression=std::dynamic_pointer_cast<const c::WindowExpression>(alias->child());
+            auto reversed_spec=std::make_shared<c::WindowSpecDefinition>(reversed_partition,built.plan->order_spec(),
+                expression->window_spec()->frame_specification());
+            auto reversed_window=std::make_shared<e::window::WindowExec>(e::window::WindowExec::NamedList{
+                std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(expression->window_function(),reversed_spec),"reversed")},
+                reversed_partition,built.plan->order_spec(),reversed_sort);
+            const auto before=services->compilations;
+            rejects([&]{backend->window(reversed_window,reversed_parent);},"exact Hash input occurrence");
+            check(services->compilations==before,"wrong ordered Hash tuple opened Window compiler");
+        }
+        auto restored=restore_native_task_plan(oracle,checked->fragment());native_shape(*restored.root,4);
+        size_t actual_orders=0;
+        const auto count_orders=[&](const auto &self,const d::LogicalOperator &node)->void {
+            actual_orders+=node.type==d::LogicalOperatorType::LOGICAL_ORDER_BY;
+            for(const auto &child:node.children)self(self,*child);
+        };
+        count_orders(count_orders,*restored.root);
+        check(actual_orders==2,"Hash Window body lost actual inner Sort or complete outer restoration");
+        auto projected_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
+            std::make_shared<c::Alias>(window->region()->output()[4],"rank_only")},window->region());
+        auto projected=std::dynamic_pointer_cast<NativeBatchRDD>(backend->project(projected_node,window));
+        auto filtered_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(projected_node->output()[0]),projected_node);
+        auto filtered=std::dynamic_pointer_cast<NativeBatchRDD>(backend->filter(filtered_node,projected));
+        auto upper=compile_native_rdd_region(window_consumer_selection(filtered,window));
+        check(native_window_input(*filtered)==window.get() && *filtered->partitions()==*parts &&
+            upper.output_layout->owner()==filtered && upper.computation->fragment().sources[0].schema.size()==5,
+            "Hash Window upper P/F lost complete real bucket domain/common schema");
+        const auto before_upper=services->compilations;auto upper_context=std::make_shared<Context>(8,9);
+        rejects([&]{filtered->compute(*parts->at(8),*upper_context);},"use Worker EP execution");
+        check(services->compilations==before_upper,"upper Hash Window direct compute opened compiler/executor");
+        // Route with the production native writer's actual Hash/CombineHash and
+        // unsigned modulo implementation; never guess bucket IDs from SQL.
+        std::vector<fs::path> routes;for(int32_t i=0;i<9;++i)
+            routes.push_back(directory/("hash-"+std::to_string(scenario)+"-"+std::to_string(i)+".parquet"));
+        std::vector<size_t> hash_columns(ordinals.begin(),ordinals.end());
+        ParquetOutputWriter writer(router,shuffle->input_schema(),routes,{},false,false,PartitionWriteMode::Immediate,hash_columns);
+        router.query("SELECT g1,g2,key,payload FROM read_parquet("+sql_string(file.string())+")",[&](duckdb_data_chunk chunk) {
+            writer.append(chunk);return true;
+        });
+        const auto written=writer.finish();check(written.size()==9,"Hash writer changed bucket count");
+        const std::string a="__native_rdd_slot_1",b="__native_rdd_slot_2",k="__native_rdd_slot_3",v="__native_rdd_slot_4";
+        const auto full=a+" ASC NULLS FIRST,"+(composite?b+" ASC NULLS FIRST,":"")+k+" ASC NULLS FIRST,"+
+            v+" ASC NULLS FIRST"+(composite?"":","+b+" ASC NULLS FIRST");
+        Rows observed;size_t empty=0;uint64_t routed_rows=0;
+        for(size_t i=0;i<written.size();++i) {
+            routed_rows+=written[i].rows;empty+=written[i].rows==0;
+            NativeFileInput native_input;native_input.port=compiled.source_port;native_input.locations={routes[i].string()};
+            auto executor=std::make_shared<DuckDBExecutor>((directory/("hash-worker-"+std::to_string(scenario)+"-"+std::to_string(i))).string());
+            DuckDBPlan native{[checked,native_input](d::Connection &connection) {
+                return restore_native_task(connection,checked->fragment(),{native_input},{},checked);
+            }};
+            auto stream=NativeQueryStream::open(executor,native);Rows actual_keys;
+            while(auto chunk=stream->fetch())for(d::idx_t row=0;row<chunk->size();++row) {
+                std::string text;
+                for(d::idx_t column=0;column<chunk->ColumnCount();++column) {
+                    if(column)text+='|';const auto value=chunk->GetValue(column,row);text+=value.IsNull()?"NULL":value.ToString();
+                    if(column==3)actual_keys.push_back(text);
+                }
+                observed.push_back(std::move(text));
+            }
+            auto keys=oracle.Query("SELECT * FROM read_parquet("+sql_string(routes[i].string())+") ORDER BY "+full);
+            check(actual_keys==rows(*keys),"partitioned Window failed to restore complete stronger bucket ordering");
+        }
+        check(routed_rows==10 && empty>0 && parts->size()==9,"empty native Hash bucket erased its actual positive domain");
+        const auto function=kind==c::RankingWindowKind::RowNumber?"row_number":kind==c::RankingWindowKind::Rank?"rank":"dense_rank";
+        const auto order=std::string("key ASC NULLS FIRST")+(kind==c::RankingWindowKind::RowNumber?
+            ",payload ASC NULLS FIRST"+std::string(composite?"":",g2 ASC NULLS FIRST"):"");
+        auto result=oracle.Query("SELECT g1,g2,key,payload,"+std::string(function)+"() OVER (PARTITION BY g1"+
+            (composite?",g2":"")+" ORDER BY "+order+") FROM read_parquet("+sql_string(file.string())+")");
+        auto expected=rows(*result);std::sort(observed.begin(),observed.end());std::sort(expected.begin(),expected.end());
+        check(observed==expected,"Hash Window native bucket bag differs from independent full-input partition ranking");
+        ++scenario;
+    }
+    check(scenario==6,"Hash Window scalar/tuple ranking matrix changed");
+    std::weak_ptr<NativeWindowRDD> escaped_owner;NativeRDDCompiledRegion escaped;
+    {
+        auto temporary=build_hash(fixed,services,c::RankingWindowKind::DenseRank,true);
+        escaped_owner=temporary.rdd;escaped=compile_native_rdd_region(*temporary.rdd);
+    }
+    check(!escaped_owner.expired(),"Hash Window layout lost actual root planning owner");
+    escaped.output_layout.reset();
+    check(escaped_owner.expired(),"pure Hash Window computation retained released planning owner");
 }
 void exercise(const TableDefinition &fixed,const fs::path &directory) {
     auto host=std::make_shared<NativeSparkContext>([]{return util::CallSite{"Window unit","actual global ranking input"};},
@@ -437,7 +638,7 @@ int main() {
         DuckDBExecutor writer((directory/"writer").string());const auto a=directory/"a.parquet",b=directory/"b.parquet";
         writer.query("COPY (SELECT * FROM (VALUES (2::BIGINT,10::BIGINT),(NULL,20),(1,NULL),(2,30),(2,10))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
         writer.query("COPY (SELECT * FROM (VALUES (0::BIGINT,0::BIGINT),(3,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
-        exercise(discover_parquet_table({a,b}),directory);fs::remove_all(directory);
+        exercise(discover_parquet_table({a,b}),directory);hash_windows(directory);fs::remove_all(directory);
         std::cout<<"Native Window real Single/OneToOne/ranking/ordering/cutoff contracts passed\n";return 0;
     } catch (const std::exception &error) {
         std::cerr<<error.what()<<" fixture retained: "<<directory<<'\n';return 1;

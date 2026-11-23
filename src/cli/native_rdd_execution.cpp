@@ -61,6 +61,21 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
     for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
+// The Hash domain comes from the Window's original immutable binding. The
+// actual Task input identifies the prepared Shuffle cut; it is not inferred
+// from PP Hash values or a runtime Narrow-lineage exemption.
+std::shared_ptr<NativeShuffledRDD> window_hash_reader(const std::shared_ptr<NativeWindowRDD> &window) {
+    if(!window || !window->window_binding()->hash_binding())return {};
+    window->validate();
+    const auto inputs=window->task_inputs();
+    const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(window->parent());
+    const auto reader=sorted?std::dynamic_pointer_cast<NativeShuffledRDD>(sorted->parent()):nullptr;
+    require(reader && inputs.size()==1 && inputs[0].owner==reader &&
+        inputs[0].boundary==window->region()->children().at(0)->children().at(0) &&
+        reader->hash_binding()==window->window_binding()->hash_binding(),
+        "native Hash Window lost its actual prepared Shuffle Task cutoff");
+    return reader;
+}
 struct Region {
     std::shared_ptr<NativeBatchRDD> root, boundary;
     std::shared_ptr<NativeCoalescedRDD> coalesced;
@@ -260,7 +275,7 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                 if(std::dynamic_pointer_cast<const e::SortExec>(physical) ||
                     std::dynamic_pointer_cast<const e::BaseLimitExec>(physical))break;
                 // A qualified Window consumer retains its actual PP ordering,
-                // but WindowNode only publishes Single. Compile the complete P/F
+                // but WindowNode only publishes distribution. Compile the complete P/F
                 // chain over its real Window cut without inventing EP input order.
                 if(boundary==current && !native_window_input(*current) &&
                     native_ordered_local_input_mapping(*narrow)) {region.steps.push_back(physical);break;}
@@ -320,10 +335,13 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                 "native Window EP requires its actual deterministic Project/Filter root chain");
             window->validate();one_to_one(window,window->parent());
             const auto actual=std::dynamic_pointer_cast<const e::window::WindowExec>(physical);
-            require(actual && window->window_binding() && actual->partition_spec().empty() &&
+            require(actual && window->window_binding(),"native Window EP lost its actual binding");
+            const auto hash_reader=window_hash_reader(window);
+            if(hash_reader)validate_shuffle(hash_reader);
+            require(hash_reader || (actual->partition_spec().empty() &&
                 bool(std::dynamic_pointer_cast<const c::SinglePartition>(actual->child()->output_partitioning())) &&
-                window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1,
-                "native Window EP requires its actual complete Single parent");
+                window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1),
+                "native Window EP requires its actual complete Single or ordinary Hash parent");
             window->window_binding()->validate(*actual,*window->parent());
             require(window->window_binding()->input_layout()->owner().get()==window->parent().get(),
                 "native Window EP input layout belongs to another RDD");
@@ -334,7 +352,10 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                 gray.erase({scope,window.get()});path.pop_back();region.parents={scoped_visit(window)};
             } else {
                 require(region.steps.empty(),"native Window root acquired unrelated local steps");
-                region.parents={scoped_visit(window->parent())};
+                // Hash Window compiles its actual Sort inside the same native
+                // computation, so its runtime input is the original explicit
+                // Shuffle bucket. Single keeps the original immediate Sort cut.
+                region.parents={scoped_visit(hash_reader?hash_reader->parent():window->parent())};
             }
         } else if (const auto united=std::dynamic_pointer_cast<NativeUnionRDD>(boundary)) {
             require((current==root || (current==united && native_union_input(*root)==united.get())) &&
@@ -558,6 +579,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     };
     for (const auto &region:lineage) {
         record_hash(std::dynamic_pointer_cast<NativeShuffledRDD>(region.boundary));
+        if(const auto window=std::dynamic_pointer_cast<NativeWindowRDD>(region.boundary))
+            record_hash(window_hash_reader(window));
         if(const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary))
             if(aggregate->phase_binding()->phase()==c::AggregateMode::Final)
                 record_hash(std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent()));
@@ -582,11 +605,10 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             "native Sort key preparation/storage family is outside the qualified direct scalar domain");
         return *ordinal;
     };
-    for(const auto &region:lineage) {
-        const auto sort=std::dynamic_pointer_cast<const e::SortExec>(region.boundary->region());
-        if(!sort || region.root!=region.boundary) continue;
+    const auto record_sort=[&](const std::shared_ptr<NativeNarrowRDD> &owner) {
+        const auto sort=std::dynamic_pointer_cast<const e::SortExec>(owner->region());
+        require(bool(sort),"native Sort facts require their actual owner");
         require(!sort->sort_order().empty() && sort->test_spill_frequency()<=0,"native Sort requires ordering without Spark test-spill hooks");
-        const auto owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
         const auto parent=owner->parent();const auto certificate=owner->sort_binding();
         require(bool(certificate),"native Sort requires its actual native binding certificate");
         certificate->validate(*sort,parent->region()->output(),native_rdd_task_output_schema(*parent));
@@ -598,6 +620,12 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             const auto fact=order_columns.emplace(attribute->expr_id(),OrderFact{attribute->data_type(),native_physical::comparison(attribute->data_type())});
             require(fact.second || fact.first->second.type.EqualsIncludingCollation(attribute->data_type()),"native Sort key ExprId has conflicting native order type");
         }
+    };
+    for(const auto &region:lineage) {
+        if(std::dynamic_pointer_cast<const e::SortExec>(region.boundary->region()) && region.root==region.boundary)
+            record_sort(std::dynamic_pointer_cast<NativeNarrowRDD>(region.root));
+        if(const auto window=std::dynamic_pointer_cast<NativeWindowRDD>(region.boundary); window_hash_reader(window))
+            record_sort(std::dynamic_pointer_cast<NativeNarrowRDD>(window->parent()));
     }
     // TopK order facts come from its actual sealed phase, never a fake SortExec
     // or a same-name/type match. Candidate and Final bind the full child layout.
@@ -905,6 +933,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool limit_body=limit && region.root==region.boundary;
         const auto window=std::dynamic_pointer_cast<NativeWindowRDD>(region.boundary);
         const bool window_body=window && region.root==window;
+        const auto window_reader=window_body?window_hash_reader(window):nullptr;
         const bool window_after_cutoff=window && !window_body;
         const auto local_owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
         const auto local_mapping=local_owner && !window_after_cutoff?native_ordered_local_input_mapping(*local_owner):
@@ -1133,7 +1162,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             } else {
                 const auto &parent=outputs.at(region.parents.at(0));
                 if(shuffle) require(parent.schema==shuffle->input_schema(),"native Shuffle input schema drifted");
-                const auto domain=(window_body || collect_final || topk_final) ? p::ConsumptionDomain::Complete : final_aggregate ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
+                const auto domain=window_reader?p::ConsumptionDomain::CoPartitioned:(window_body || collect_final || topk_final) ? p::ConsumptionDomain::Complete : final_aggregate ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
@@ -1144,17 +1173,35 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 const auto &parent=outputs.at(region.parents.at(0));
                 const auto &input=description.inputs.front();
                 const auto &input_layout=*binding.input_layout();
-                require(region.parents.size()==1 && parent.layout->owner().get()==window->parent().get() &&
+                require(region.parents.size()==1 &&
+                    parent.layout->owner().get()==(window_reader?window_reader->parent().get():window->parent().get()) &&
                     parent.schema==input_layout.storage_schema() &&
                     same_attributes(parent.layout->business_attributes(),input_layout.business_attributes()) &&
-                    input.domain==p::ConsumptionDomain::Complete && actual.partition_spec().empty(),
-                    "native Window lost its actual complete Single input layout");
+                    (window_reader ? input.domain==p::ConsumptionDomain::CoPartitioned :
+                        (input.domain==p::ConsumptionDomain::Complete && actual.partition_spec().empty())),
+                    "native Window lost its actual complete prepared input layout");
                 p::WindowSpec spec;
                 spec.functions={session,p::RegionId(next_region++)};description.regions.push_back(spec.functions);
                 spec.mode=p::WindowFrameMode::Rows;
                 spec.start.kind=p::FrameBoundary::UnboundedPreceding;
                 spec.end.kind=p::FrameBoundary::CurrentRow;
                 const auto &attributes=input_layout.business_attributes();const c::AttributeSeq scope(attributes);
+                if(window_reader) {
+                    const auto &hash=*binding.hash_binding();
+                    spec.hash=hash.hash().physical_contract();spec.buckets=uint32_t(window->get_num_partitions());
+                    require(hash.input_ordinals().size()==actual.partition_spec().size() &&
+                        spec.buckets==uint32_t(window_reader->get_num_partitions()),
+                        "native Hash Window changed its complete tuple or bucket domain");
+                    for(size_t i=0;i<actual.partition_spec().size();++i) {
+                        const auto key=std::dynamic_pointer_cast<const c::AttributeReference>(actual.partition_spec()[i]);
+                        const auto ordinal=hash.input_ordinals()[i];
+                        require(key && ordinal<attributes.size() && hash.matches_key(i,*key) &&
+                            input_layout.business_to_storage().at(ordinal)==ordinal,
+                            "native Hash Window partition key differs from its original input occurrence");
+                        spec.partition_keys.push_back({input.producer,ordinal,input.columns.at(ordinal).value});
+                        request.partition_keys.push_back({0,ordinal});
+                    }
+                }
                 for(const auto &order:actual.order_spec()) {
                     const auto key=std::dynamic_pointer_cast<const c::AttributeReference>(order->child());
                     require(bool(key),"native Window ordering requires its actual bound AttributeReference");
@@ -1170,9 +1217,11 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                         order->null_ordering().is_nulls_first(),fact->second.comparison});
                 }
                 require(!spec.order.empty(),"native ranking Window requires its complete analyzed ORDER specification");
-                request.inputs[0].ordering=spec.order;
-                // WindowNode deliberately publishes a conservative Single-only
-                // output property. The actual native body restores the PP's
+                // The Hash computation contains the real Sort; its external
+                // input promises bucket completeness, not materialized order.
+                if(!window_reader)request.inputs[0].ordering=spec.order;
+                // WindowNode publishes conservative distribution-only
+                // output properties. The actual native body restores the PP's
                 // complete child ordering. Row-local consumers do not demand
                 // an unproved EP ordering fact or weaken the actual PP.
                 request.kind=p::PhysicalNodeKind::Window;
@@ -1360,7 +1409,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             if(join_body) {
                 shuffle_read(part,0,join->left(),region.parents[0],bucket);
                 shuffle_read(part,1,join->right(),region.parents[1],bucket);
-            } else if(final_aggregate) shuffle_read(part,0,aggregate_shuffle,region.parents[0],bucket);
+            } else if(window_reader) shuffle_read(part,0,window_reader,region.parents[0],bucket);
+            else if(final_aggregate) shuffle_read(part,0,aggregate_shuffle,region.parents[0],bucket);
             else if(topk_shuffle) shuffle_read(part,0,topk_shuffle,region.parents[0],bucket);
             else if(shuffle) shuffle_read(part,0,shuffle,region.parents[0],bucket);
             else {
@@ -1379,7 +1429,9 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         else if(window_body) {
             require(window->window_binding()->input_layout()->storage_schema()==outputs.at(region.parents[0]).schema,
                 "native Window computed cutoff schema drifted from its original child");
-            selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],window->parent(),
+            const auto inputs=window->task_inputs();
+            require(inputs.size()==1,"native Window lost its one actual Task input");
+            selection=NativeRDDRegionSelection{region.root,{{inputs[0].boundary,inputs[0].owner,
                 outputs.at(region.parents[0]).schema}}};
         } else if(aggregate_body) {
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],aggregate->parent(),outputs.at(region.parents[0]).schema,

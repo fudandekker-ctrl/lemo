@@ -39,6 +39,8 @@
 #include <duckdb/planner/expression/window_range_info.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_explain.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_limit.hpp>
 #include <filesystem>
 #include <unistd.h>
 #include <algorithm>
@@ -1057,6 +1059,155 @@ void window_lineage_contracts() {
     fails([&]{attach_native_window_lineage(fragment,only_window);},"Window lineage");
 }
 
+// The typed Window body owns both its actual input Sort and its complete
+// output-order restoration. No generic Order-to-row-local inference is needed.
+d::LogicalOperator &ordered_window_body(d::LogicalOperator &root) {
+    auto *node=&root;size_t orders=0;
+    while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION ||
+            node->type==d::LogicalOperatorType::LOGICAL_FILTER || node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) {
+        require(node->children.size()==1,"ordered Window wrapper lost unary arity");
+        if(node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) {
+            ++orders;
+            require(node->GetColumnBindings()==node->children[0]->GetColumnBindings() &&
+                node->types==node->children[0]->types,"Window Order changed its full input layout");
+        }
+        node=node->children[0].get();
+    }
+    require(orders>0 && node->type==d::LogicalOperatorType::LOGICAL_WINDOW && node->children.size()==1,
+        "codec fixture lost real Order/P/F above Window");
+    return *node;
+}
+void add_codec_order(d::unique_ptr<d::LogicalOperator> &child) {
+    const auto bindings=child->GetColumnBindings();d::vector<d::BoundOrderByNode> keys;
+    require(!bindings.empty() && bindings.size()==child->types.size(),"codec Order fixture requires complete actual bindings");
+    for(size_t i=0;i<bindings.size();++i)
+        keys.emplace_back(d::OrderType::ASCENDING,d::OrderByNullType::NULLS_FIRST,
+            d::make_uniq<d::BoundColumnRefExpression>(child->types[i],bindings[i]));
+    auto ordered=d::make_uniq<d::LogicalOrder>(std::move(keys));ordered->children.push_back(std::move(child));
+    ordered->ResolveOperatorTypes();child=std::move(ordered);
+}
+void ordered_hash_window_contracts() {
+    using namespace cspark;
+    d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
+    apply_native_optimizer_options(d::DBConfig::GetConfig(*owner.context),{});
+    NativeTaskSource source{1,"ordered-hash-window",{{7,"k",{},true},{9,"v",{},true},{11,"payload",{},true}}};
+    register_native_fragment_source(owner,native_source_definition(source));
+    const auto make=[&](const std::string &partitions,const std::string &function) {
+        auto plan=plan_native_query(owner,parse(owner,"SELECT k,v,payload,n FROM (SELECT k,v,payload,"+function+
+            "() OVER (PARTITION BY "+partitions+" ORDER BY v DESC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) n FROM "+
+            native_source_function(1)+"()) w WHERE n>1 ORDER BY k ASC NULLS FIRST,v DESC NULLS FIRST,payload ASC NULLS LAST"));
+        auto &window=ordered_window_body(*plan.root);
+        // Use the exact immediate-child bindings, as the real Window body
+        // compiler does. Keep required partition/order keys first and append
+        // every payload occurrence as a stronger tail.
+        const auto &function_expression=window.expressions.front()->Cast<d::BoundWindowExpression>();
+        d::vector<d::BoundOrderByNode> keys;
+        for(const auto &partition:function_expression.Partitions())
+            keys.emplace_back(d::OrderType::ASCENDING,d::OrderByNullType::NULLS_FIRST,partition->Copy());
+        for(const auto &order:function_expression.OrderBy())keys.push_back(order.Copy());
+        const auto bindings=window.children[0]->GetColumnBindings();
+        for(size_t i=0;i<bindings.size();++i)
+            keys.emplace_back(d::OrderType::ASCENDING,d::OrderByNullType::NULLS_LAST,
+                d::make_uniq<d::BoundColumnRefExpression>(window.children[0]->types[i],bindings[i]));
+        auto sorted=d::make_uniq<d::LogicalOrder>(std::move(keys));sorted->children.push_back(std::move(window.children[0]));
+        sorted->ResolveOperatorTypes();window.children[0]=std::move(sorted);plan.root->ResolveOperatorTypes();
+        return plan;
+    };
+    const auto schema=[](const NativeLogicalPlan &plan,const NativeFragment &fragment) {
+        auto output=native_intermediate_schema(plan.types);
+        for(size_t i=0;i<output.size();++i)output[i].name=fragment.names[i];
+        return output;
+    };
+    for(const auto &function:std::vector<std::string>{"row_number","rank","dense_rank"})
+        for(const auto &tuple:std::vector<std::pair<std::string,std::vector<uint32_t>>>{{"k",{0}},{"v,k",{1,0}},{"k,k,v",{0,0,1}}}) {
+            auto plan=make(tuple.first,function);const bool composite=tuple.second.size()>1;
+            const auto fragment=composite?serialize_native_composite_window_fragment(owner,plan):serialize_native_fragment(owner,plan);
+            require(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::HashWindow &&
+                fragment.partitioning->keys.size()==tuple.second.size(),"ordered Window lost its actual complete routing tuple");
+            for(size_t i=0;i<tuple.second.size();++i)
+                require(fragment.partitioning->keys[i]==NativeHashKey{1,tuple.second[i]},
+                    "ordered Window inferred a key from outer Sort/output rather than its actual Window input");
+            const auto task=native_task_fragment(fragment,{source},schema(plan,fragment));
+            require(task.format_version==(composite?55u:8u) && native_task_protocol(task)==(composite?66u:14u) &&
+                task.window && !task.window_frames && !task.composition && !task.state_codec && task.output_lineage.empty(),
+                "ordered ranking Window changed original codec flags or acquired another family/lineage protocol");
+            for(size_t i=0;i<tuple.second.size();++i)
+                require(task.partitioning.keys[i]==NativeHashKey{1,source.schema[tuple.second[i]].id},
+                    "ordered Window confused source ordinals with Task field identities");
+            const auto wire=encode_native_task_fragment(task);
+            require(encode_native_task_fragment(decode_native_task_fragment(wire))==wire,"ordered Window wire roundtrip changed");
+            auto restored=restore_native_task_plan(receiver,decode_native_task_fragment(wire));
+            auto &actual=ordered_window_body(*restored.root);
+            require(actual.children[0]->type==d::LogicalOperatorType::LOGICAL_ORDER_BY &&
+                actual.children[0]->GetColumnBindings()==actual.children[0]->children[0]->GetColumnBindings() &&
+                actual.children[0]->types==actual.children[0]->children[0]->types && restored.types==plan.types,
+                "cross-DB restore lost actual inner Sort/full layout or output-order restoration");
+            const auto requirements=native_distribution_requirements(*restored.root,3,false,false,composite);
+            bool hash=false,conservative_order=false;
+            for(const auto &entry:requirements) {
+                auto *op=restored.root.get();for(auto side:entry.path)op=op->children[side].get();
+                if(op->type==d::LogicalOperatorType::LOGICAL_WINDOW)
+                    hash=entry.children[0].kind==NativeDistributionKind::Hash &&
+                        (!composite || entry.children[0].key_fields.size()==tuple.second.size());
+                if(op->type==d::LogicalOperatorType::LOGICAL_ORDER_BY)
+                    conservative_order=conservative_order || entry.children[0].kind==NativeDistributionKind::Single;
+            }
+            require(hash && conservative_order,"Window codec weakened generic Order demands instead of qualifying the actual Window");
+            auto wrong=task;wrong.partitioning.keys.front().field=11;
+            fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+            wrong=task;wrong.partitioning.keys.front().port=99;
+            fails([&]{validate_native_task_fragment(wrong);},"native partition source");
+            wrong=task;wrong.output_schema.back().type={TypeKind::Varchar};
+            fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native I/O output schema mismatch");
+            wrong=task;wrong.sources[0].schema[0].type={TypeKind::Varchar};
+            fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native fragment source schema mismatch");
+            if(composite) {
+                wrong=task;std::swap(wrong.partitioning.keys.front(),wrong.partitioning.keys.back());
+                fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");
+                wrong=task;wrong.partitioning.keys.resize(1);
+                fails([&]{validate_native_task_fragment(wrong);},"composite Window requires");
+            } else {
+                wrong=task;wrong.partitioning={NativePartitionScope::RowLocal,{}};
+                fails([&]{validate_native_task_fragment(wrong);},"window graph requires complete Single or HashWindow domain");
+                // Single is an intentionally legal conservative domain.
+                wrong=task;wrong.partitioning={NativePartitionScope::Single,{}};
+                (void)restore_native_task_plan(receiver,wrong);
+            }
+        }
+    for(int invalid_wrapper=0;invalid_wrapper<3;++invalid_wrapper) {
+        auto plan=make("k","rank");
+        if(invalid_wrapper==1) {
+            auto &window=ordered_window_body(*plan.root);
+            window.children[0]->Cast<d::LogicalOrder>().orders.front().expression=
+                d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1));
+        } else if(invalid_wrapper==2) {
+            add_codec_order(plan.root);
+            plan.root->Cast<d::LogicalOrder>().orders.front().expression=
+                d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1));
+        } else {
+            auto limited=d::make_uniq<d::LogicalLimit>(d::BoundLimitNode::ConstantValue(5),d::BoundLimitNode::ConstantValue(0));
+            limited->children.push_back(std::move(plan.root));limited->ResolveOperatorTypes();plan.root=std::move(limited);
+            add_codec_order(plan.root); // Order -> Limit -> ... -> Window is outside the exact wrappers.
+        }
+        plan.root->ResolveOperatorTypes();const auto fragment=serialize_native_fragment(owner,plan);
+        require(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single,
+            "unsupported Window wrapper manufactured a Hash domain");
+        auto task=native_task_fragment(fragment,{source},schema(plan,fragment));
+        (void)restore_native_task_plan(receiver,task);
+        task.partitioning={NativePartitionScope::HashWindow,{{1,7}}};
+        fails([&]{(void)restore_native_task_plan(receiver,task);},"partition contract mismatch");
+    }
+    auto global=plan_native_query(owner,parse(owner,"SELECT row_number() OVER (ORDER BY v) n FROM "+native_source_function(1)+"() ORDER BY n"));
+    const auto complete=serialize_native_fragment(owner,global);
+    require(complete.window && complete.partitioning && complete.partitioning->scope==NativePartitionScope::Single &&
+        complete.partitioning->keys.empty(),"global ordered Window lost its original complete Single domain");
+    (void)restore_native_task_plan(receiver,native_task_fragment(complete,{source},schema(global,complete)));
+    auto plain_order=plan_native_query(owner,parse(owner,"SELECT k,v,payload FROM "+native_source_function(1)+"() ORDER BY k"));
+    const auto conservative=serialize_native_fragment(owner,plain_order);
+    require(!conservative.window && conservative.partitioning && conservative.partitioning->scope==NativePartitionScope::Single,
+        "Window qualification generalized an unrelated Order to row-local");
+}
+
 void composite_window_contracts() {
     using namespace cspark;
     d::DuckDB database(nullptr),remote(nullptr);d::Connection owner(database),receiver(remote);
@@ -1431,6 +1582,7 @@ int main() {
         composite_aggregate_lineage_contracts();
         codec_lineage_contracts();
         composite_window_contracts();
+        ordered_hash_window_contracts();
         window_lineage_contracts();
         dedup_lineage_contracts();
         composite_distinct_contracts();
