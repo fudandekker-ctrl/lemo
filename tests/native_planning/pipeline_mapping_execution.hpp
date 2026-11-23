@@ -246,7 +246,7 @@ void verify_composite_window_execution(const fs::path &root,WorkerServer &first,
             "global SQL order replaced the actual complete tuple HashWindow producer");
         check(ordered!=proof.stages.end() && ordered->id!=window->id && ordered->tasks.size()==7 &&
             ordered->native_fragment->partitioning.scope==NativePartitionScope::RangeSort &&
-            ordered->native_fragment->range->output_keys.size()==4,
+            ordered->native_fragment->range->keys.size()==4 && ordered->native_fragment->range->output_keys.empty(),
             "SQL root ORDER BY lost its separate globally ranged ordering computation");
         bool ranged=false;
         for(const auto &stage:proof.stages)for(const auto &exchange:stage.exchanges)

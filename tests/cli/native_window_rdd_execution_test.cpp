@@ -490,9 +490,13 @@ HashBuilt compile_hash(const TableDefinition &fixed,const HashCase &scenario) {
     conf->set_conf_string("spark.sql.shuffle.partitions",std::to_string(scenario.buckets));
     if(scenario.upper==HashUpper::Multi)configure_upper(conf,Upper::Multi);
     if(scenario.upper==HashUpper::Empty)configure_upper(conf,Upper::Empty);
+    NativeReadSessionOptions options;
+    options.planner.join_selection.join_selection.num_shuffle_partitions=int32_t(scenario.buckets);
+    options.preparations.requirements.num_shuffle_partitions=int32_t(scenario.buckets);
+    options.preparations.requirements.default_num_shuffle_partitions=int32_t(scenario.buckets);
     auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
         std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
-        NativeReadCachePolicy::DisabledRegistration,{});
+        NativeReadCachePolicy::DisabledRegistration,options);
     auto query=test::scan_query_fixture("hash_orders",fixed);
     auto splits=std::make_shared<std::atomic<int>>(0);
     auto provider=make_native_fixed_read_builder({{"hash_orders",fixed}},[splits](p::SourcePartitionDomain domain) {

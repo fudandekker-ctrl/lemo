@@ -1160,7 +1160,7 @@ void ordered_hash_window_contracts() {
             wrong=task;wrong.output_schema.back().type={TypeKind::Varchar};
             fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native I/O output schema mismatch");
             wrong=task;wrong.sources[0].schema[0].type={TypeKind::Varchar};
-            fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native fragment source schema mismatch");
+            fails([&]{(void)restore_native_task_plan(receiver,wrong);},"native I/O source schema mismatch");
             if(composite) {
                 wrong=task;std::swap(wrong.partitioning.keys.front(),wrong.partitioning.keys.back());
                 fails([&]{(void)restore_native_task_plan(receiver,wrong);},"partition contract mismatch");

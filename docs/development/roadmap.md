@@ -396,3 +396,5 @@ Hash完整三包已静态整合，source/types/Task authority仍归原owner；�
 Hash codec的旧generic global ORDER边界另补现有native_partitioned_window内专门双Worker严格序回归（默认Range不改），来源及actual owner的先选后编码/cut边界归[原owner](../reference/rdd-core.md#native-hash-window-rdd)。本批产品prepared、source3d8b6a1f完整19文件独立静态审查未发现可操作问题，但任何新增运行矩阵均未通过；附加测试delta亦待审/运行。
 
 Hash首次14main集中准备因新增网络fixture C++ literal/char*拼接编译错误停止（results为空），已只修std::string；产品未改、尚无新增场景运行证据。独立58b55991复审发现的Range预选/Complete后备链文档P3同步修正，来源与报告归[owner](../reference/rdd-core.md#native-hash-window-rdd)。
+
+Hash string-fixture集中报告11项main及documentation通过；native_fragment_codec、native_window_rdd_execution、native_partitioned_window三项失败。仅修夹具：schema拒绝沿native I/O既有诊断、Hash Session显式传原typed shuffle/preparations分区选项（只改SQLConf未改变默认200）、terminal Range核实际range.keys四键且无Offset/GlobalRank后继时output_keys为空。产品未改；Hash unit六矩阵已通过，新增Hash网络/组合全局序尚未通过，拟只补三项失败检查，闭合批数仍1。报告见[集中运行](../../runs/test-runner/20261124-native-hash-window-string-fixture/report.json)。
