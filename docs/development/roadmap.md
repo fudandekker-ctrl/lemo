@@ -317,3 +317,6 @@ Sort批[文档检查](../../runs/test-runner/20261123-native-sort-documentation/
 
 
 第5批控制点有限复核：主线程与独立代理按28行状态/依赖/阻塞及近期RDD、SparkPlan、Session、AQE owner核一致性，修正Hash路由、静态Exchange、SHJ/Sort/RDD/Worker已接却仍泛称未接的摘要，旧Scan/Planner报告补历史限定；保留PG证据仅窄读、完整Session/其它算子/families、取消恢复、AQE主体与规划图寿命尚缺。state输入是内部编译接缝，未升级为Aggregate RDD/Worker。28行仍来源核对1、移植中27；未重读全部上游源码或重新认证历史制品/报告，无完整模块/集成闭合。下一控制点仍按里程碑或累计5个完整批触发。
+
+
+2026-11-23 原生聚合state凭证：低层private Definition owner签发完整计算/状态语义身份，高层桥接组合既有carrier/codec并以实际function/state恢复复验，单向高→低静态依赖按模块owner记录；不改Catalyst虚接口、wire、phase/分布选择或计算权威。合同见[表达式owner](../reference/catalyst-expressions.md#native-aggregate-state-binding)。[最终新单项](../../runs/test-runner/20261123-native-aggregate-state-binding-r3/report.json)通过，原聚合定义/phase/input与模块四项按[同批r2](../../runs/test-runner/20261123-native-aggregate-state-binding-r2/report.json)复用；首轮模块链接与新夹具空标量annotations预期已修订。独立审查待补，暂不计完整批次；Aggregate RDD/EP/Session仍未集成，HUGEINT公开结果恢复及其它输出类型资格归[原结果owner](../reference/result-storage.md#原生私有载体与公开结果类型)，SMJ codec仍待确认。

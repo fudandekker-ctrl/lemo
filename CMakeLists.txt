@@ -159,11 +159,11 @@ target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}"
 target_link_libraries(cspark_executor PUBLIC cspark_duckdb_types "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(cspark_executor PRIVATE cspark_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
-cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/analysis.cpp src/native_planning/logical.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp
+cspark_module(cspark_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/aggregate_state_binding.cpp src/native_planning/analysis.cpp src/native_planning/logical.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp
     src/native_planning/rank.cpp src/native_planning/range_sample.cpp src/native_planning/scan_preparation.cpp src/native_planning/filter_proof.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
   src/native_planning/physical_range.cpp src/native_planning/physical_aggregate.cpp src/native_planning/physical_closed.cpp src/native_planning/physical_shared.cpp src/native_planning/physical_window.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
 target_include_directories(cspark_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
-target_link_libraries(cspark_duckdb_planning PUBLIC cspark_native_source cspark_plan cspark_duckdb_semantics "${DUCKDB_LIBRARY}" Threads::Threads)
+target_link_libraries(cspark_duckdb_planning PUBLIC cspark_native_source cspark_plan cspark_duckdb_semantics cspark_catalyst_duckdb "${DUCKDB_LIBRARY}" Threads::Threads)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/s3_result.cpp src/storage/hdfs_writer.cpp src/storage/hdfs_filesystem.cpp src/storage/hdfs_read_backend.cpp src/storage/hdfs_native_backend.cpp)
 target_link_libraries(cspark_storage PUBLIC cspark_executor PRIVATE cspark_storage_base)
 set(CSPARK_HDFS_WRITER_ROOT "" CACHE PATH "Pinned HDFS extension writer bridge")
@@ -1057,6 +1057,10 @@ if(BUILD_TESTING)
   target_link_libraries(spark_planner_test PRIVATE cspark_spark_execution)
   add_test(NAME spark_planner COMMAND spark_planner_test)
   set_tests_properties(spark_planner PROPERTIES TIMEOUT 30)
+  add_executable(native_aggregate_state_binding_test tests/duckdb/native_aggregate_state_binding_test.cpp)
+  target_link_libraries(native_aggregate_state_binding_test PRIVATE cspark_duckdb_planning cspark_spark_execution)
+  add_test(NAME native_aggregate_state_binding COMMAND native_aggregate_state_binding_test)
+  set_tests_properties(native_aggregate_state_binding PROPERTIES TIMEOUT 60)
   add_executable(catalyst_native_aggregate_test tests/duckdb/native_aggregate_function_test.cpp)
   target_link_libraries(catalyst_native_aggregate_test PRIVATE cspark_catalyst_duckdb cspark_spark_execution)
   add_test(NAME catalyst_native_aggregate COMMAND catalyst_native_aggregate_test)

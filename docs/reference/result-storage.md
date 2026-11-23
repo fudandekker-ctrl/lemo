@@ -38,6 +38,12 @@ Coordinator 的私有 `ResultRetentionBatch` 使用完成回调、取消通知�
 
 成功结果期限、稳定根、所有者身份及恢复范围统一见[Master 生命周期合同](../design/master.md#result-storage-modes)。准备期短租约不替代成功结果的持久保留期限；查询级续租不能让恢复前退役的旧代拒绝有效新结果，并发上传窗口不能保证任意长阻塞下的续租时限。
 
+## 原生私有载体与公开结果类型
+
+Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-input)可以把HUGEINT中间列存为UUID carrier，并用完整native metadata恢复；这不等于公开结果已有相同恢复合同。当前[ParquetResultStream](../../src/executor/result_stream.cpp)按ResultDescriptor Schema直接read_parquet并核对类型，QueryService从选中末端stage输出取得result_schema，未按native IO metadata把UUID恢复为HUGEINT。不能将native RDD编译旁路的public_schema当作客户端实际消费的类型。
+
+受限Spark聚合后继因此须在最终公开输出资格处拒绝需要private carrier转换的类型，中间state仍沿原codec；不能偷偷cast SUM或把UUID作为整数结果交付。HUGEINT完整公开结果支持留本owner后续：应由原ResultDescriptor/stream扩展明确native逻辑类型、载体、metadata复验与错误/取消交接，核对PG Describe/结果类型及恢复；必要公共协议变化另行讨论。该待办尚未实现，不扩展为现有旧链全部SUM行为结论，也不因本地batch state测试关闭。
+
 ## 验证入口与限制
 
 结果发布、消费、保留及重开由 `result_retention`、`worker_output_contract`、`worker_result_store`、`result_cursor`、`hdfs_result_contract`、`s3_write`、`hdfs_transport` 及 PG 对应入口分层覆盖。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。

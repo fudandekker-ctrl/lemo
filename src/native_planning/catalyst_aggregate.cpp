@@ -6,6 +6,9 @@
 #include "cspark/native_planning/catalyst_callable.hpp"
 #include "cspark/catalyst/expressions/apply_function_expression.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/common/serializer/binary_serializer.hpp>
+#include <duckdb/common/serializer/memory_stream.hpp>
+#include <type_traits>
 namespace cspark {
 namespace {
 namespace d = duckdb; namespace c = catalyst;
@@ -57,6 +60,9 @@ public:
             facts_.order_dependency == d::AggregateOrderDependent::NOT_ORDER_DEPENDENT;
     }
     NativeCountRole count_role() const { return count_role_; }
+    const NativeExpressionSnapshot &function_snapshot() const { return function_; }
+    const NativeExpressionSnapshot &state_snapshot() const { return state_; }
+    const NativeAggregateProperties &facts() const { return facts_; }
     std::vector<c::TreePattern> node_patterns() const override {
         return count_role_ == NativeCountRole::Arguments ? std::vector<c::TreePattern>{c::TreePattern::COUNT} : std::vector<c::TreePattern>{};
     }
@@ -92,6 +98,84 @@ private:
     const NativeExpressionSnapshot function_, state_;
     const NativeCountRole count_role_;
 };
+// Exact compiler metadata identity. Length-prefixes and hex preserve binary
+// snapshots/values; this is never a row codec or a Task protocol representation.
+void identity_field(std::string &out,const std::string &value) {
+    out+=std::to_string(value.size());out+=':';out+=value;
+}
+std::string identity_hex(const std::string &bytes) {
+    static constexpr char digits[]="0123456789abcdef";
+    std::string out;out.reserve(bytes.size()*2);
+    for(unsigned char byte:bytes) {out+=digits[byte>>4];out+=digits[byte&15];}
+    return out;
+}
+template<class T> void identity_native(std::string &out,const T &value) {
+    d::MemoryStream stream;d::BinarySerializer::Serialize(value,stream);
+    identity_field(out,identity_hex(std::string(reinterpret_cast<const char *>(stream.GetData()),stream.GetPosition())));
+}
+void identity_number(std::string &out,int64_t value) { identity_field(out,std::to_string(value)); }
+void identity_metadata(std::string &,const c::Metadata &);
+void identity_metadata_value(std::string &out,const c::MetadataValue &entry) {
+    identity_number(out,int64_t(entry.value.index()));
+    std::visit([&](const auto &value) {
+        using T=std::decay_t<decltype(value)>;
+        if constexpr(std::is_same_v<T,std::monostate>) {}
+        else if constexpr(std::is_same_v<T,c::Metadata>) identity_metadata(out,value);
+        else if constexpr(std::is_same_v<T,bool>) identity_native(out,d::Value::BOOLEAN(value));
+        else if constexpr(std::is_same_v<T,int64_t>) identity_native(out,d::Value::BIGINT(value));
+        else if constexpr(std::is_same_v<T,double>) identity_native(out,d::Value::DOUBLE(value));
+        else if constexpr(std::is_same_v<T,std::string>) identity_field(out,identity_hex(value));
+        else {
+            identity_number(out,int64_t(value.size()));
+            for(const auto &item:value) {
+                typename T::value_type copy=item;
+                identity_metadata_value(out,c::MetadataValue{c::MetadataValue::Value(std::move(copy))});
+            }
+        }
+    },entry.value);
+}
+void identity_metadata(std::string &out,const c::Metadata &metadata) {
+    identity_number(out,int64_t(metadata.entries().size()));
+    for(const auto &entry:metadata.entries()) {identity_field(out,identity_hex(entry.first));identity_metadata_value(out,entry.second);}
+}
+void identity_annotations(std::string &out,const c::TypeAnnotationsPtr &annotations) {
+    identity_number(out,bool(annotations));if(!annotations)return;
+    identity_native(out,annotations->data_type());
+    identity_number(out,bool(annotations->contains_null()));
+    if(annotations->contains_null())identity_number(out,*annotations->contains_null());
+    identity_number(out,int64_t(annotations->fields().size()));
+    for(const auto &field:annotations->fields()) {
+        identity_field(out,identity_hex(field.name));identity_native(out,field.data_type);identity_number(out,field.nullable);
+        identity_metadata(out,field.metadata);identity_annotations(out,field.type_annotations);
+    }
+    identity_number(out,int64_t(annotations->children().size()));
+    for(const auto &child:annotations->children())identity_annotations(out,child);
+}
+void identity_properties(std::string &out,const NativeExpressionProperties &properties) {
+    identity_native(out,properties.type);identity_number(out,properties.foldable);identity_number(out,properties.consistent);
+    identity_number(out,properties.volatile_expression);identity_number(out,properties.can_throw);
+}
+void identity_snapshot(std::string &out,const NativeExpressionSnapshot &snapshot) {
+    identity_number(out,snapshot.version);identity_field(out,identity_hex(snapshot.build));
+    identity_number(out,snapshot.dialect_compatibility_mode);identity_properties(out,snapshot.properties);
+    identity_field(out,identity_hex(snapshot.payload));
+}
+std::string definition_identity(const Definition &definition) {
+    std::string out="native-aggregate-state-identity:1:";
+    identity_snapshot(out,definition.function_snapshot());identity_snapshot(out,definition.state_snapshot());
+    identity_field(out,identity_hex(definition.name()));identity_number(out,int64_t(definition.count_role()));
+    identity_number(out,int64_t(definition.argument_types().size()));
+    for(const auto &argument:definition.argument_types()) {identity_native(out,argument.native_type);identity_annotations(out,argument.annotations);}
+    identity_native(out,definition.result_type().native_type);identity_annotations(out,definition.result_type().annotations);
+    identity_number(out,definition.nullable());const auto value=definition.default_result();identity_number(out,bool(value));
+    if(value) {identity_native(out,value->value());identity_annotations(out,value->type_annotations());}
+    const auto &facts=definition.facts();identity_properties(out,facts.expression);
+    identity_number(out,int64_t(facts.argument_types.size()));for(const auto &type:facts.argument_types)identity_native(out,type);
+    identity_number(out,int64_t(facts.stability));identity_number(out,int64_t(facts.declared_errors));
+    identity_number(out,int64_t(facts.order_dependency));identity_number(out,int64_t(facts.distinct_dependency));
+    identity_number(out,facts.has_combine);identity_number(out,facts.distinct);identity_number(out,facts.has_filter);identity_number(out,facts.has_order_by);
+    return out;
+}
 enum class ResultPolicy { PreserveArgument, PreserveFirstOfTwo, Count, BoundType };
 std::shared_ptr<const c::NativeAggregateFunction> bind_function(d::Connection &connection, c::Expression::Children children,
     const std::string &name, ResultPolicy policy) {
@@ -130,6 +214,16 @@ std::shared_ptr<const c::NativeAggregateFunction> bind_function(d::Connection &c
         std::move(default_result), facts, std::move(snapshot), std::move(state_snapshot), count_role);
     return std::make_shared<c::NativeAggregateFunction>(std::move(children), std::move(definition));
 }
+}
+std::string native_aggregate_definition_identity(d::Connection &connection,const c::NativeAggregateFunction &function) {
+    if(!function.binding_matches_input())throw std::invalid_argument("Native aggregate state arguments require rebinding");
+    const auto definition=std::dynamic_pointer_cast<const Definition>(function.definition());
+    if(!definition)throw std::invalid_argument("Unported native aggregate state definition provider");
+    // The private semantic owner authenticates both snapshots and environment.
+    // A caller-supplied virtual metadata interface cannot mint this identity.
+    (void)definition->restore(connection,false);
+    (void)definition->restore(connection,true);
+    return definition_identity(*definition);
 }
 NativeCountRole native_count_role(const catalyst::AggregateFunction &function) {
     const auto *native = dynamic_cast<const catalyst::NativeAggregateFunction *>(&function);

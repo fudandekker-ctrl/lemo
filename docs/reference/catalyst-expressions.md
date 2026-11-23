@@ -641,6 +641,15 @@ Sum 的 nullable=true/defaultResult=None；结果类型由 DuckDB 实际绑定�
 
 该测试还以真实 Max/First/EqualTo bindings 消费 RewriteDistinctAggregates，并交给 PhysicalAggregation；另以真实 DISTINCT Count/Sum 和普通 CountStar 验证规则用原生 defaultResult 构造 Coalesce 并恢复非 NULL 输出；不再为这些新增函数使用聚合元数据替身。仍未执行完整 DISTINCT 重写树、生产 Optimizer 默认批次、SparkPlan 聚合 Task backend 或跨 Worker Shuffle/恢复。没有迁入 Spark JVM eval、UnsafeRow、AggregateCodegenSupport 或类型提升表；支持的具体入口与运行证据不能外推为全部原生类型或 UDAF 已支持。
 
+<a id="native-aggregate-state-binding"></a>
+### 原生聚合状态的不可变资格
+
+[NativeAggregateStateBinding](../../include/cspark/native_planning/aggregate_state_binding.hpp)由高层原生规划桥接的`qualify_native_aggregate_state`私有factory签发，低层原Definition owner通过`native_aggregate_definition_identity`签发并复验完整语义身份，只接受输入绑定有效的实际private Definition。资格时沿原restore恢复function/state，核真实combine与native state/carrier能力；getter导出原引擎版本、完整函数身份、参数、state/carrier与既有`CSPARK_NATIVE_IO_1`构建身份。封装强持实际Definition（其原owner继续拥有完整快照/facts）及受检身份/实际原生facts，不持Connection、函数指针、活状态或求值callback。
+
+完整身份沿原native serialized type的hex模式表达编译元数据，保留snapshot version/build/dialect/properties及二进制payload，并包含原Definition的CountRole、参数/结果/默认值及annotations/metadata、NULL与native aggregate facts；不以name、ToString或hash摘要代替。`equals/revalidate`仍使用实际Definition完整等价和原restore；导出字符串不能取代实际Task环境复验。元数据身份不是新Task wire或row/value codec；不改变Catalyst虚接口、网络协议、phase选择或状态计算器。
+
+固定依据为同节Spark buffer/state合同及已核DuckDB v2.0.0导出状态、FunctionSerializer/原snapshot严格恢复和native boundary owner。该凭证只证明状态身份与恢复能力；顺序依赖、phase/offset、grouping/分布及输入域须由实际消费者另验，不能凭持有凭证就允许任意分区合并。[native_aggregate_state_binding_test](../../tests/duckdb/native_aggregate_state_binding_test.cpp)定义重复资格、Count/CountStar同carrier差异、参数/嵌套field metadata身份、外来definition与过期参数拒绝、真实collation/方言漂移、原Connection销毁后新DB复验及throwing参数不求值。[新凭证最终单项](../../runs/test-runner/20261123-native-aggregate-state-binding-r3/report.json)通过，复用[五项选择中的其余四项](../../runs/test-runner/20261123-native-aggregate-state-binding-r2/report.json)。首轮链接暴露低层调用上层state helper，已按现模块owner拆分为语义身份签发与高层carrier/codec组合；标量native_empty注释即nullptr的夹具预期按原模型修正，实际结构field metadata/unknown注释反例保留。独立固定快照审查待补；未接Aggregate RDD、EP或Worker。
+
 <a id="apply-function-expression"></a>
 ## ApplyFunctionExpression 与原生标量定义
 

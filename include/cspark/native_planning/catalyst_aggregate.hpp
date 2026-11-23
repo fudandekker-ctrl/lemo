@@ -3,6 +3,10 @@
 #include "cspark/duckdb/expression_definition.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark {
+// Exact definition identity is issued only by the actual private native owner.
+// Restores function and exported state in this environment; no IO codec role.
+std::string native_aggregate_definition_identity(
+    duckdb::Connection &, const catalyst::NativeAggregateFunction &);
 // These builtins are type-driven. This is not a generic constant-dependent
 // UDAF binder. DuckDB retains all binding casts, derived keys and bind data.
 // Count bindings evaluate a native empty-input plan: borrow an exclusive idle
