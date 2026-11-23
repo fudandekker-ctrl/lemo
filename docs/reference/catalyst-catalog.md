@@ -372,3 +372,13 @@ Optimizer排除配置已按固定SQLConf.scala:330–337/5760增加public option
 CachePolicy 必须显式选择 DisabledRegistration：此 Session 不提供注册入口，严格 read proof 排除 cache/subquery producer，因此逐片缓存查找均 miss，保留原 normalized 对象。固定源没有显式 empty-registry 快路径；这里是限定无注册/无递归 producer 域的适配，不宣称完整 CacheManager 或中间结果复用。batch checker 真正检查 streaming 标记并执行限定 read proof；尚无永久 WatermarkDeduplicate 类，不按名称模拟。normalization 可为源合法的空注册列表，非 identity rule；diagnostics 只委托实际 owner，不冒称完整 SQLExecution/listener 生命周期。
 
 [七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)中新增真实 Session 测试无 QueryExecution 阶段覆盖，执行三分片、重复文件/列及 NULL，并验证嵌套 scope、异常恢复、强 owner、foreign-thread拒绝、cache policy/domain与诊断转交。Context/catalog metadata仍有显式夹具；生产 PG 调用、application Context/request bootstrap、真实目录与诊断供给、RDD→EP/Worker、取消恢复和AQE未验证。前两轮仅构建准备失败（公开类型依赖传递、夹具直接include），第三轮七项通过。
+
+### 应用级固定 native read 规划入口
+
+[NativeReadPlanningApplication](../../include/cspark/cli/native_read_planning.hpp)每应用共享实际 NativePlanningRuntime/NativeSparkContext，request与Task编译各取该同一runtime的独立Connection。内部只实现真实NativeRDDPlanningServices，不携Worker executor/lease回调。显式compile消费PG已绑定NativeQuery，构造永久LP、强制read proof，再经NativeReadSession/原QueryExecution/RDD→EP；没有旧全局planner的异常回退。编译identity沿原唯一atomic allocator的窄公开声明，非新counter。
+
+request未绑定时仅在调用范围内bind_root，已有ThreadContext/属性/SQLConf不重建；应用只用实际传入query SQLConf。取消检查包围绑定/规划/EP，Cancelled不改写；已知能力拒绝映射0A000，AnalysisException保原sqlstate，未知引擎/内部异常不混为能力失败。原调用方仍附MetadataReadScope/ExecutionLifecycle，应用不创建/完成read pin。
+
+BoundCatalog是明确受限角色：元信息/namespace/View/function lookup全部拒绝，默认registry仍缺失；只因strict永久bound-read域排除这些producer才可使用，不提供假database/空builtin成功。诊断真正写现日志并用QueryExecution真实ID，不伪造coordinator query ID；CallSite真正capture native stack/dladdr，有地址无symbol也保留实际来源，不承诺SQL/JVM栈格式。系统设施不可用时明确拒绝。
+
+[本批七项选择](../../runs/test-runner/20261123-native-rdd-ep-entry-r2/report.json)中应用入口测试通过，使用main相同真实SQLConf runtime与原配置、真实NativePlanningRuntime/Context、BoundCatalog/stack/log；覆盖foreign std::thread与已有binding恢复、取消、0A000、分片仅在toRDD消费及公共/存储metadata。测试刻意给不可读取文件名而只编译，证明规划不读数据，不把它写成PG/Worker数据验收；真实Worker数据证据归[RDD→EP合同](spark-plan.md#真实-sqlexecutionrdd--ep)。[日常C++/PG准备](../../runs/dev-prepare/20261123-native-read-ep-entry-r2/report.json)已完成。生产cluster SELECT resolver尚待接入，完整SessionState/Builder、必要其它算子/零域及AQE仍缺。

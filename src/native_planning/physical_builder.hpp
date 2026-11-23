@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/native_planning/physical.hpp"
+#include "cspark/native_planning/compilation_identity.hpp"
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/column_binding_map.hpp>
@@ -20,7 +21,6 @@ bool builtin_count_state_finalize(const duckdb::Expression &,
 bool builtin_integer_narrowing(const duckdb::Expression &);
 bool proven_integral_compression_cast(const duckdb::Expression &);
 bool window_nonnull(const duckdb::BoundWindowExpression &);
-uint64_t compilation_identity();
 NativePlanningOptions binding_options(const PhysicalBuildOptions &);
 void check_materialized_types(const duckdb::vector<duckdb::LogicalType> &);
 duckdb::vector<duckdb::LogicalType> boundary_types(duckdb::LogicalOperator &);

@@ -68,6 +68,7 @@ cspark_label_tests(resource_1
   spark_optimizer
   spark_planner
   spark_query_execution
+  native_read_planning
   spark_query_execution_native
   native_read_session
   spark_physical_preparation_rules

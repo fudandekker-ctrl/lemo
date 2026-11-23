@@ -228,9 +228,9 @@ cspark_module(cspark_transaction src/transaction/internal.cpp src/transaction/fi
 target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-cspark_module(cspark_entry src/cli/native_rdd_execution.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
+cspark_module(cspark_entry src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
   src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
-target_link_libraries(cspark_entry PRIVATE cspark_runtime_filter)
+target_link_libraries(cspark_entry PRIVATE cspark_runtime_filter ${CMAKE_DL_LIBS})
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
 # Public CLI headers expose planning values/native compilation, never role services.
 target_link_libraries(cspark_entry PUBLIC cspark_master_planning cspark_duckdb_planning cspark_sql_configuration cspark_spark_execution
@@ -978,6 +978,10 @@ if(BUILD_TESTING)
   target_link_libraries(catalyst_native_collation_type_casts_test PRIVATE cspark_catalyst_duckdb cspark_catalyst_analysis)
   add_test(NAME catalyst_native_collation_type_casts COMMAND catalyst_native_collation_type_casts_test)
   set_tests_properties(catalyst_native_collation_type_casts PROPERTIES TIMEOUT 60)
+  add_executable(native_read_planning_test tests/cli/native_read_planning_test.cpp)
+  target_link_libraries(native_read_planning_test PRIVATE cspark_entry cspark_test_expression_builders)
+  add_test(NAME native_read_planning COMMAND native_read_planning_test)
+  set_tests_properties(native_read_planning PROPERTIES TIMEOUT 90)
   add_executable(native_rdd_execution_test tests/cli/native_rdd_execution_test.cpp)
   target_link_libraries(native_rdd_execution_test PRIVATE cspark_entry cspark_spark_task cspark_catalyst_ingress cspark_table cspark_storage cspark_worker)
   add_test(NAME native_rdd_execution COMMAND native_rdd_execution_test)
