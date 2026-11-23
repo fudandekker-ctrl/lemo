@@ -135,10 +135,9 @@ void window_profile(d::Connection &connection) {
         validate_native_analyzer_read_plan(connection,consumer);
         check(!consumer->analyzed() && !window->analyzed(),"Window consumer proof impersonated Analyzer authority");
     }
-    const auto raw_upper=std::make_shared<c::Project>(c::Project::ProjectList{default_frame->output().back()},default_frame);
-    validate_native_analyzer_read_plan(connection,raw_upper);
-    check(!raw_expression->resolved() && std::dynamic_pointer_cast<const c::UnspecifiedFrame>(raw_spec->frame_specification()),
-        "upper Window proof filled the actual unresolved frame");
+    // Raw default-frame root coverage remains above. Upper typed ingress must
+    // export actual AttributeReferences, which requires its canonical frame;
+    // Alias::to_attribute does not fabricate identities for unresolved children.
     for(const LP &outside:std::vector<LP>{
             std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(c::Rand::from_seed(1),"random")},window),
             std::make_shared<c::Sort>(window->order_spec(),false,window),

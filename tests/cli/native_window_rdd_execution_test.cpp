@@ -147,11 +147,12 @@ struct Built {
     Case scenario;
     size_t maps=0;
 };
-std::shared_ptr<const c::RankingWindowFunction> function(d::Connection &connection,Kind kind) {
+std::shared_ptr<const c::RankingWindowFunction> function(d::Connection &connection,Kind kind,
+        c::Expression::Children internal_order={}) {
     std::shared_ptr<const c::RankingWindowFunction> raw;
     if(kind==Kind::RowNumber)raw=std::make_shared<c::RowNumber>();
-    else if(kind==Kind::Rank)raw=std::make_shared<c::Rank>();
-    else raw=std::make_shared<c::DenseRank>();
+    else if(kind==Kind::Rank)raw=std::make_shared<c::Rank>(internal_order);
+    else raw=std::make_shared<c::DenseRank>(internal_order);
     return bind_native_ranking_window(connection,raw);
 }
 c::LogicalPlan::Ptr add_upper(d::Connection &connection,const c::LogicalPlan::Ptr &window,Upper upper) {
@@ -213,18 +214,30 @@ Built compile(const TableDefinition &fixed,Case scenario) {
         auto full=orders;full.push_back(binder.bind_order(std::make_shared<c::SortOrder>(attributes[0],direction,nulls)));
         logical=std::make_shared<c::Sort>(full,false,std::make_shared<c::Repartition>(1,true,logical));
     }
-    auto specification=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},orders,std::make_shared<c::UnspecifiedFrame>());
+    // A consumer needs real exported AttributeReferences. Alias::to_attribute
+    // intentionally returns UnresolvedAttribute while its Window frame is raw.
+    // The original root matrix keeps raw frame/Rank ORDER resolution coverage;
+    // typed upper fixtures supply canonical syntax for real exported attributes.
+    c::Expression::Ptr frame=std::make_shared<c::UnspecifiedFrame>();
+    c::Expression::Children internal_order;
+    if(scenario.upper!=Upper::None) {
+        frame=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,
+            std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
+        for(const auto &order:orders)internal_order.push_back(order->child());
+    }
+    auto specification=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},orders,frame);
     c::Window::WindowExpressions windows;
     for(auto kind:scenario.kind==Kind::All?std::vector<Kind>{Kind::RowNumber,Kind::Rank,Kind::DenseRank}:std::vector<Kind>{scenario.kind}) {
         const auto name=kind==Kind::RowNumber?"rn":kind==Kind::Rank?"ranking":"dense";
-        windows.push_back(std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(function(*connection,kind),specification),name));
+        windows.push_back(std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(function(*connection,kind,internal_order),specification),name));
     }
     logical=std::make_shared<c::Window>(windows,c::Expression::Children{},orders,logical);
     logical=add_upper(*connection,logical,scenario.upper);
     const auto qe=session->execute_plan(logical);
     const auto analyzed=actual_logical_window(qe->analyzed(),scenario.upper);
     (void)actual_logical_window(qe->optimized_plan(),scenario.upper);
-    check(analyzed && std::dynamic_pointer_cast<const c::UnspecifiedFrame>(specification->frame_specification()),
+    check(analyzed && specification->frame_specification()==frame &&
+        (scenario.upper==Upper::None?bool(std::dynamic_pointer_cast<const c::UnspecifiedFrame>(frame)):specification->resolved()),
         "read qualification mutated the typed input or Analyzer lost the actual Window root");
     for(const auto &named:analyzed->window_expressions()) {
         const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);

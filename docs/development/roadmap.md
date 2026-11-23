@@ -378,3 +378,5 @@ Window原两次测试源码准备失败、实际Collation缺口/qualifier过严�
 Window[收尾文档检查](../../runs/test-runner/20261124-native-window-closure-documentation/report.json)通过；修复后的四份精确失败fixture核无活动open引用后已回收290,816B，原报告/日志保留，[清理回执](../../runs/cleanup/20261124-native-window-fixtures/report.json)。
 
 后继Window上方确定性P/F兼容实现已接入：共同Window完整schema与上层root输出分开、actual Window cut、原OneToOne/LocalUnary窄融合；跳过该链ordered-local快捷路径而不伪造Window EP排序证书。来源及待验证合同见[原RDD owner](../reference/rdd-core.md#native-window-consumers)。原Session/Analyzer/Optimizer/QE proof同时按actual unary路径拓展，Before原Qualifier/After拒绝保护保留；预计网络原14/54加upper8/32=22执行86selected，尚未构建/运行/独立审查，不计完整批次；原根Window已闭合范围不变。
+
+Window upper产品构建通过；集中12main中10main及documentation通过，新增Analyzer/network夹具错误引用未resolved frame Window的导出属性，触发AttributeSeq qualifier读取拒绝。按固定Alias.toAttribute原语义只修新增typed upper夹具提供canonical frame/内部Rank ORDER，保原14/54 raw解析矩阵，不改产品。两项补验与修订复审待完成，证据及未解析输入边界归[原owner](../reference/rdd-core.md#native-window-consumers)，计数仍4。
