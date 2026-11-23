@@ -662,7 +662,7 @@ Range封存首轮暴露原builtin身份快照只有inclusive generate_series，�
 <a id="native-collect-limit-rdd"></a>
 ## CollectLimit 的真实内部 RDD
 
-2026-11-24 已集成并通过[产品构建](../../runs/dev-prepare/20261124-native-collect-limit-r2/report.json)，聚焦验证/独立审查正收尾。实际CollectLimitExec.do_execute将同一实际节点及child.execute交backend；首域为非空partition/非零业务、真实fixed-source unary链，upper>0且0≤offset≤upper，或upper=-1且offset>0。Single parent直接Final；多个parent partitions的正upper先每part Candidate.take(upper)→原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle的Single Shuffle→Final；offset-only跳过Candidate。Final count=upper-offset/skip=offset，不第二次加offset。保原SpecialLimits/ReturnAnswer选择、上界和sentinel，不合成LocalLimit/GlobalLimit/ShuffleExchange PP。
+2026-11-24 已集成并通过[产品构建](../../runs/dev-prepare/20261124-native-collect-limit-r2/report.json)、聚焦验证及ca109cae固定快照独立静态审查，未发现可操作问题（reviewer未自行运行测试）。实际CollectLimitExec.do_execute将同一实际节点及child.execute交backend；首域为非空partition/非零业务、真实fixed-source unary链，upper>0且0≤offset≤upper，或upper=-1且offset>0。Single parent直接Final；多个parent partitions的正upper先每part Candidate.take(upper)→原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle的Single Shuffle→Final；offset-only跳过Candidate。Final count=upper-offset/skip=offset，不第二次加offset。保原SpecialLimits/ReturnAnswer选择、上界和sentinel，不合成LocalLimit/GlobalLimit/ShuffleExchange PP。
 
 NativeCollectLimitBinding封存actual Collect、Candidate/Final角色、真实parent output layout及规范bounds。每个实际phase RDD通过独立编译分支消费真实parent计算输出；actual Collect.child表示原输入槽，内部parent可能是actual Collect来源的Shuffle，必须由typed phase/origin证明对应，不能递归原PP child或凭同schema替代parent。其它RDD的原physical-child对应规则不放宽。每phase的NativeRDDOutputLayout及borrowed native row-domain proof归实际phase owner，输出业务ExprId/ordinal保持。
 
@@ -670,4 +670,6 @@ EP Candidate用现SliceSpec LocalCandidate/PerPartition及39/40；Final消费真
 
 固定Spark4.0.1 29434ea `limit.scala:48–113`、`SparkStrategies.scala:85–137`、`ShuffleExchangeExec.scala:334–369`与`ShuffledRowRDD.scala`为实际核读依据。源0partition/limit0返回一个partition的空RDD，与普通emptyRDD0part分义；本批尚不开放该分支。多slice Local/Range、Aggregate/Join父域、offset>upper、TopK/Tail、driver executeCollect及完整恢复按原owner后继处理；真实非零partition输入在offset超过实际行数时应产生零行，不混淆为零partition来源。缺省optimizer可能将equal-bound空slice消除成未接的空叶子，直接phase资格不代表该默认Session形状已贯通。
 
-[首11项](../../runs/test-runner/20261124-native-collect-limit/report.json)9通过，含真实Collect网络、原BaseLimit/聚合/普通RDD/QE、策略/物理合同及模块；新Collect unit错误比较partition vector地址、旧Shuffle寿命unit未释放强owner output-layout证明，两项夹具按原实际partition对象/证明寿命合同修订，产品保强owner与weak Shuffle handle，正补验。首轮产品SDK Identifier显式构造编译错误已修，不冒称测试失败或通过。
+[首11项](../../runs/test-runner/20261124-native-collect-limit/report.json)9通过，含真实Collect网络、原BaseLimit/聚合/普通RDD/QE、策略/物理合同及模块；新Collect unit错误比较partition vector地址、旧Shuffle寿命unit未释放强owner output-layout证明，两项夹具按原实际partition对象/证明寿命合同修订，产品保强owner与weak Shuffle handle，在[两项补验](../../runs/test-runner/20261124-native-collect-limit-r2/report.json)均通过。首轮产品SDK Identifier显式构造编译错误已修，不冒称测试失败或通过。
+
+网络覆盖21个默认Session场景加同EP重放一次，共22次执行/43个selected Tasks：single的14场景各真实1Stage/1Task，multi的7场景各真实2Stage/3map+1reducer，重放首个single。含两种Limit/Offset次序、offset-only及超过实际行数、重复公开标签、NULL/重复行、optional rules关闭，Session/runtime/fixed-source owner释放后再执行。有序single核独立DuckDB精确slice行袋，不宣称Collect新增公开ordering；unordered核计数及输入袋包含。首11项其余9项有效证据复用，未重跑最终11项全量，也未新增取消/输出丢失/恢复运行实证。旧root Collect拒绝由本独立网络正例接替，旧Shuffle生命周期测试增验强证明持有期间存活、释放全部layout后dependency/handle无环。
