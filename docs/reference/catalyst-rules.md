@@ -2053,6 +2053,14 @@ C++适配：`ExposesMetadataColumnsBase`提供同一源trait的通用多态识�
 <a id="optimizer-framework"></a>
 ## Optimizer：批次控制、必要规则保护与计划校验
 
+### 显式排除与原默认规则装配
+
+原Operator序列已按固定Optimizer.scala的53个位置接入真实规则工厂；尚未移植的OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、UnwrapCastInBinaryComparison、OptimizeCsvJsonExprs只在原`spark.sql.optimizer.excludedRules`显式给出精确源身份时不构造，未排除仍明确拒绝。DecimalAggregates和原四条Object规则同样逐项处理，形成空批次时沿原空批次过滤；没有默认删规则、identity占位或异常吞并。此处是架构装配与可选规则覆盖的分离，不代表完整默认Optimizer已闭合。
+
+排除解析及不可排除保护使用同一原合同；在batches装配开始捕获本轮有效排除，线程局部RAII作用域覆盖扩展及递归装配，退出及异常恢复原上下文。Operator前后两轮复用同一规则对象序列，扩展仍位于原尾位置。显式排除的真实规则不因缺少其专属语义服务而在构造时阻塞；未排除的真实服务错误照常传播。必需降低不因此变为可选：ReplaceExceptWithFilter及其它non-excludable合同保留，当前完整Replace Operators和默认链仍有拒绝。
+
+本包实际核读固定Optimizer.scala原列表/非排除/空批次机制和OptimizerRuleExclusionSuite.scala全文，新增原列表顺序/双轮共享/逐缺项恢复/真实布尔改写/服务错误/保护/动态配置与异常恢复断言。当前为已编码待集中编译验证状态，不引用旧测试报告代替本包结果。正式Session能力供给、FinishAnalysis真实服务、Analyzer和SparkOptimizer其它默认组仍待接通，周边策略的排除不能绕过分析及优化后可执行性检查。
+
 [永久接口](../../include/cspark/catalyst/optimizer/optimizer.hpp)及[实现](../../src/catalyst/optimizer/optimizer.cpp)对应固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:49–517` 类主体。已读该范围、`OptimizerRuleExclusionSuite.scala` 全文、`OptimizerSuite.scala:40–110`、`OptimizerStructuralIntegrityCheckerSuite.scala:40–94`、`SparkStringUtils.stringToSeq` 和当前RuleExecutor/LogicalPlanIntegrity调用链。以下区分已移植的控制机制与未装配的默认规则链；未运行Spark JVM。
 
 | 源合同 | 当前C++ |

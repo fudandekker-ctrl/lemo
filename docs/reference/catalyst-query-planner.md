@@ -8,7 +8,7 @@
 
 [query_planner.hpp](../../include/cspark/catalyst/planning/query_planner.hpp)为永久模板，归 cspark_catalyst_plans。GenericStrategy 的 PhysicalPlan 仍约束为 TreeNode<PhysicalPlan> 家族，公开 apply(LogicalPlan) → 严格候选序列，保留 protected plan_later 抽象；不适用时返回空序列。QueryPlanner 公开 strategies/plan，保留 collect_placeholders/prune_plans 两个抽象覆盖点，接收正式 LogicalPlan，不调用 DuckDB 全局 Planner 或旧物理图策略。
 
-[SparkPlan/PlanLater 与 SparkPlanner 公共路径](spark-plan.md#sparkstrategyplanlater-与-sparkplanner-公共路径)已消费这些模板，完成真实占位收集/替换及逻辑链接；[Aggregation 批处理策略](spark-plan.md#aggregation-strategy)已有提取/编排交接，[JoinSelection](spark-plan.md#join-selection)已接入源选型消费者；固定 SparkPlanner 的会话、默认策略编排、pruneFilterProject 和其余具体策略仍未接入。泛型参数与测试策略不替代这些生产策略；不得把候选框架接通当成完整物理规划器完成。
+[SparkPlan/PlanLater 与 SparkPlanner 公共路径](spark-plan.md#sparkstrategyplanlater-与-sparkplanner-公共路径)已消费这些模板，完成真实占位收集/替换及逻辑链接；[Aggregation 批处理策略](spark-plan.md#aggregation-strategy)已有提取/编排交接，[JoinSelection](spark-plan.md#join-selection)已接入源选型消费者；SparkPlanner已实现六项已迁策略的固定相对顺序、原扩展优先级及pruneFilterProject，尚待本批集中编译验证；生产会话、Scan/AQE等策略和完整默认链仍未接入。泛型参数与测试策略不替代这些生产策略；不得把候选框架接通当成完整物理规划器完成。
 
 ## 候选和占位消费
 
@@ -18,7 +18,7 @@ plan 先取得策略序列，通过单次消费迭代器依次调用各策略。
 
 固定源码的 childPlans 是单次消费 Iterator。同一 child cursor 不会为每个上游候选重放；多个占位的多备选组合因而不是完整笛卡尔积。源码 TODO 提及后续计划空间搜索，不能据此自行补成另一套搜索算法，也不能将注释里的“当前主要返回一个计划”硬编码为只保留首候选。C++ 按实际方法保留可返回的候选及原消费顺序。
 
-prune_plans 在占位展开迭代器上工作，框架不发明成本排序或默认裁剪规则。固定 SparkPlanner 的该钩子已迁入并返回输入 iterator；类仍等待会话与默认策略清单，不能据此登记全部完成。最后必须 hasNext 检查首个保留候选是否可用；map 中的最终占位替换仍延迟到 next，不得用缓冲 producer 提前执行映射。没有计划时常开地抛出内部逻辑错误，不能改成会在 NDEBUG 下跳过求值的 C++ assert。策略/占位递归/裁剪中的异常原样传播，不因后面还有一个候选就吞掉当前失败，或转交旧 Planner/Single Task。
+prune_plans 在占位展开迭代器上工作，框架不发明成本排序或默认裁剪规则。固定 SparkPlanner 的该钩子已迁入并返回输入 iterator；已迁默认策略清单已有实际装配，生产会话和完整策略域仍待接入，不能据此登记全部完成。最后必须 hasNext 检查首个保留候选是否可用；map 中的最终占位替换仍延迟到 next，不得用缓冲 producer 提前执行映射。没有计划时常开地抛出内部逻辑错误，不能改成会在 NDEBUG 下跳过求值的 C++ assert。策略/占位递归/裁剪中的异常原样传播，不因后面还有一个候选就吞掉当前失败，或转交旧 Planner/Single Task。
 
 ## Iterator 与 C++ 生命周期
 

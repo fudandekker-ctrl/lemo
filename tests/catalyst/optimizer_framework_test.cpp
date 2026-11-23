@@ -28,6 +28,7 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_value_window.hpp"
 #include "planner_conf_fixture.hpp"
 #include <iostream>
 #include <type_traits>
@@ -72,6 +73,14 @@ class BatchProbe final : public Optimizer {
 public:
     explicit BatchProbe(OptimizerSettings s = {}) : Optimizer(nullptr, std::move(s)) {}
     using Optimizer::finish_analysis_batch;
+    using Optimizer::operator_optimization_rule_set;
+    using Optimizer::operator_optimization_batches;
+    using Optimizer::decimal_optimizations_batch;
+    using Optimizer::object_expressions_optimization_batch;
+    using Optimizer::replace_operators_batch;
+    using Optimizer::excluded_rules_for_assembly;
+    RuleList extension_rules;
+    RuleList extended_operator_optimization_rules() const override { return extension_rules; }
     using Optimizer::local_relation_early_batch;
     using Optimizer::aggregate_batch;
     using Optimizer::check_cartesian_products_batch;
@@ -202,6 +211,198 @@ void native_batch_assembly() {
     bool incomplete = false;
     try { probe.execute(row()); } catch (const UnsupportedOptimizerPath &) { incomplete = true; }
     check(incomplete, "available native services cannot turn incomplete default into partial optimizer");
+}
+void explicit_native_assembly_exclusions() {
+    const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
+    const std::string key = "spark.sql.optimizer.excludedRules";
+    const auto conf = cspark::sql::internal::SQLConf::get();
+    const std::vector<std::string> missing{"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
+        "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs"};
+    const auto configure = [&](const std::vector<std::string> &names) {
+        std::string text = " , ";
+        for (const auto &name : names) text += prefix + name + ", ";
+        conf->set_conf_string(key, text);
+    };
+    const auto refuses = [](const std::function<void()> &body, const std::string &feature) {
+        try { body(); }
+        catch (const UnsupportedOptimizerPath &error) {
+            check(std::string(error.what()).find(feature) != std::string::npos, "refusal names the actual unavailable rule");
+            return;
+        }
+        throw std::runtime_error("unavailable implementation accepted without explicit exclusion");
+    };
+    duckdb::DuckDB database(nullptr);
+    auto connection = std::make_shared<duckdb::Connection>(database);
+    auto native = std::make_shared<OptimizerServices>();
+    native->constant_evaluator = [connection](const Expression::Ptr &e) {
+        return ConstantEvaluation::evaluated(cspark::CatalystExpressionCompiler(*connection, AttributeSeq({})).evaluate_constant(e));
+    };
+    native->eliminate_outer_join.evaluate = native->constant_evaluator;
+    native->scalar_subqueries.evaluator = native->constant_evaluator;
+    native->window_functions = cspark::make_native_window_functions_backend(connection);
+    OptimizerSettings settings; settings.services = native;
+    BatchProbe optimizer(settings);
+    refuses([&] { optimizer.operator_optimization_rule_set(); }, "OptimizeRand");
+    for (const auto &required : missing) {
+        auto excluded = missing;
+        excluded.erase(std::remove(excluded.begin(), excluded.end(), required), excluded.end());
+        configure(excluded);
+        refuses([&] { optimizer.operator_optimization_rule_set(); }, required);
+    }
+    configure(missing);
+    const auto operators = optimizer.operator_optimization_rule_set();
+    const std::vector<std::string> source_order{
+        "PushProjectionThroughUnion",
+        "PushProjectionThroughLimit",
+        "ReorderJoin",
+        "EliminateOuterJoin",
+        "PushDownPredicates",
+        "PushDownLeftSemiAntiJoin",
+        "PushLeftSemiLeftAntiThroughJoin",
+        "OptimizeJoinCondition",
+        "LimitPushDown",
+        "LimitPushDownThroughWindow",
+        "ColumnPruning",
+        "GenerateOptimization",
+        "CollapseRepartition",
+        "CollapseProject",
+        "OptimizeWindowFunctions",
+        "CollapseWindow",
+        "EliminateOffsets",
+        "EliminateLimits",
+        "CombineUnions",
+        "OptimizeRepartition",
+        "EliminateWindowPartitions",
+        "TransposeWindow",
+        "NullPropagation",
+        "RewriteNonCorrelatedExists",
+        "NullDownPropagation",
+        "ConstantPropagation",
+        "FoldablePropagation",
+        "OptimizeIn",
+        "OptimizeRand",
+        "ConstantFolding",
+        "EliminateAggregateFilter",
+        "ReorderAssociativeOperator",
+        "LikeSimplification",
+        "BooleanSimplification",
+        "SimplifyConditionals",
+        "PushFoldableIntoBranches",
+        "SimplifyBinaryComparison",
+        "ReplaceNullWithFalseInPredicate",
+        "PruneFilters",
+        "SimplifyCasts",
+        "SimplifyCaseConversionExpressions",
+        "RewriteCorrelatedScalarSubquery",
+        "RewriteLateralSubquery",
+        "EliminateSerialization",
+        "RemoveRedundantAliases",
+        "RemoveRedundantAggregates",
+        "UnwrapCastInBinaryComparison",
+        "RemoveNoopOperators",
+        "OptimizeUpdateFields",
+        "SimplifyExtractValueOps",
+        "OptimizeCsvJsonExprs",
+        "CombineConcats",
+        "PushdownPredicatesAndPruneColumnsForCTEDef",
+    };
+    std::vector<std::string> expected;
+    for (const auto &name : source_order)
+        if (std::find(missing.begin(), missing.end(), name) == missing.end()) expected.push_back(prefix + name);
+    check(operators.size() == expected.size(), "only the five explicitly excluded source rules are absent");
+    for (size_t i = 0; i < expected.size(); ++i)
+        check(operators[i] && operators[i]->rule_name() == expected[i], "actual Operator order matches fixed Spark");
+    const auto batches = optimizer.operator_optimization_batches();
+    check(batches.size() == 4 && batches[0].name == "Operator Optimization before Inferring Filters" &&
+        batches[2].name == "Operator Optimization after Inferring Filters" && batches[0].rules == batches[2].rules,
+        "both fixed-point rounds share concrete rule objects in source order");
+    check(batches[0].strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
+        batches[1].strategy.kind == Optimizer::Strategy::Kind::Once, "Operator and Infer Filters strategies retained");
+    int extension_calls = 0;
+    auto extension = std::make_shared<TraceRule>("native.assembly.extension", extension_calls);
+    optimizer.extension_rules.push_back(extension);
+    const auto extended = optimizer.operator_optimization_batches();
+    check(extended[0].rules.back() == extension && extended[2].rules == extended[0].rules,
+        "source extension remains after native built-ins and is shared across both rounds");
+    auto boolean = std::make_shared<And>(std::make_shared<Literal>(duckdb::Value::BOOLEAN(true)),
+        std::make_shared<Literal>(duckdb::Value::BOOLEAN(false)));
+    CustomOptimizer actual({extended[0], extended[2]}, settings);
+    auto optimized = std::dynamic_pointer_cast<const Project>(actual.execute(project(boolean)));
+    check(bool(optimized), "real Operator batches preserve the result projection");
+    auto value = std::dynamic_pointer_cast<const Literal>(
+        std::dynamic_pointer_cast<const Alias>(optimized->project_list().at(0))->child());
+    check(value && value->value() == duckdb::Value::BOOLEAN(false) && extension_calls >= 2,
+        "real native rules simplify the boolean plan and execute both extension rounds");
+    auto protected_exclusions = missing;
+    protected_exclusions.insert(protected_exclusions.end(), {"RewriteCorrelatedScalarSubquery", "RewriteLateralSubquery"});
+    configure(protected_exclusions);
+    check(optimizer.operator_optimization_rule_set().size() == operators.size(), "protected lowering cannot avoid construction");
+    auto no_scalar = std::make_shared<OptimizerServices>(*native); no_scalar->scalar_subqueries.evaluator = {};
+    OptimizerSettings required_service; required_service.services = no_scalar;
+    bool required_rejected = false;
+    try { BatchProbe(required_service).operator_optimization_rule_set(); }
+    catch (const std::invalid_argument &error) {
+        required_rejected = std::string(error.what()).find("scalar rewrite requires native constant evaluator") != std::string::npos;
+    }
+    check(required_rejected, "protected lowering still requires its real service despite exclusion request");
+    configure({"DecimalAggregates"});
+    check(optimizer.decimal_optimizations_batch().rules.empty(), "excluded Decimal group contains no placeholder");
+    conf->unset_conf(key);
+    refuses([&] { optimizer.decimal_optimizations_batch(); }, "DecimalAggregates");
+    const std::vector<std::string> objects{"EliminateMapObjects", "CombineTypedFilters", "ObjectSerializerPruning", "ReassignLambdaVariableID"};
+    configure(objects);
+    check(optimizer.object_expressions_optimization_batch().rules.empty(), "four Object exclusions permit empty group");
+    for (const auto &required : objects) {
+        auto excluded = objects;
+        excluded.erase(std::remove(excluded.begin(), excluded.end(), required), excluded.end());
+        configure(excluded);
+        refuses([&] { optimizer.object_expressions_optimization_batch(); }, required);
+    }
+    configure({"ReplaceExceptWithFilter"});
+    refuses([&] { optimizer.replace_operators_batch(); }, "ReplaceExceptWithFilter");
+    check(!optimizer.excluded_rules_for_assembly().count(prefix + "ReplaceExceptWithFilter"), "required missing lowering remains protected");
+    auto no_window = std::make_shared<OptimizerServices>(*native); no_window->window_functions.reset();
+    OptimizerSettings absent; absent.services = no_window; BatchProbe missing_backend(absent);
+    auto excluded_window = missing; excluded_window.push_back("OptimizeWindowFunctions"); configure(excluded_window);
+    check(missing_backend.operator_optimization_rule_set().size() == operators.size() - 1,
+        "explicit exclusion precedes optional native backend construction");
+    configure(missing);
+    bool missing_service = false;
+    try { missing_backend.operator_optimization_rule_set(); }
+    catch (const std::invalid_argument &error) { missing_service = std::string(error.what()).find("native window backend") != std::string::npos; }
+    check(missing_service, "native construction errors are not swallowed as inapplicability");
+    conf->unset_conf(key);
+    refuses([&] { optimizer.operator_optimization_rule_set(); }, "OptimizeRand");
+}
+class AssemblySnapshotProbe final : public Optimizer {
+public:
+    AssemblySnapshotProbe() : Optimizer(nullptr) {}
+    mutable bool fail = false;
+    std::vector<Batch> default_batches() const override {
+        conf()->unset_conf("spark.sql.optimizer.excludedRules");
+        if (fail) throw std::runtime_error("assembly snapshot probe");
+        return {decimal_optimizations_batch()};
+    }
+    using Optimizer::batches;
+    using Optimizer::decimal_optimizations_batch;
+};
+void assembly_exclusion_snapshot() {
+    const auto conf = cspark::sql::internal::SQLConf::get();
+    const std::string key = "spark.sql.optimizer.excludedRules";
+    const std::string rule = "org.apache.spark.sql.catalyst.optimizer.DecimalAggregates";
+    AssemblySnapshotProbe probe;
+    conf->set_conf_string(key, rule);
+    check(probe.batches().at(0).rules.empty(), "assembly freezes exclusions despite collaborator config changes");
+    bool rejected = false;
+    try { probe.batches(); } catch (const UnsupportedOptimizerPath &) { rejected = true; }
+    check(rejected, "next assembly reads new configuration");
+    conf->set_conf_string(key, rule); probe.fail = true;
+    try { probe.batches(); } catch (const std::runtime_error &error) {
+        check(std::string(error.what()) == "assembly snapshot probe", "assembly failure retains its error");
+    }
+    rejected = false;
+    try { probe.decimal_optimizations_batch(); } catch (const UnsupportedOptimizerPath &) { rejected = true; }
+    check(rejected, "failed assembly restores exclusion scope before independent construction");
 }
 void exclusion_and_flattening() {
     static_assert(std::is_abstract_v<Optimizer>);
@@ -399,6 +600,7 @@ int main() {
         cspark::test::initialize_planner_conf();
         using Conf = cspark::sql::internal::SQLConf;
         for (const auto scenario : {inherited_configuration_scope, native_batch_assembly,
+                 explicit_native_assembly_exclusions, assembly_exclusion_snapshot,
                  exclusion_and_flattening, real_rule_and_validation, iterations_and_once, cte_stats}) {
             Conf::with_existing_conf(std::make_shared<Conf>(), scenario);
         }

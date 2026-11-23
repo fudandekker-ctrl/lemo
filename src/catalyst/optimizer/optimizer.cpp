@@ -46,31 +46,60 @@ std::vector<std::string> Optimizer::non_excludable_rules() const {
         prefix + "RewritePredicateSubquery", prefix + "NormalizeFloatingNumbers",
         prefix + "ReplaceUpdateFieldsExpression", prefix + "RewriteLateralSubquery", prefix + "Optimizer$OptimizeSubqueries"};
 }
+namespace {
+std::vector<std::string> parse_excluded_rules(const std::optional<std::string> &configured) {
+    std::vector<std::string> result;
+    if (!configured) return result;
+    size_t start = 0;
+    while (start <= configured->size()) {
+        auto end = configured->find(',', start);
+        if (end == std::string::npos) end = configured->size();
+        size_t first = start, last = end;
+        while (first < last && static_cast<unsigned char>((*configured)[first]) <= 0x20) ++first;
+        while (last > first && static_cast<unsigned char>((*configured)[last - 1]) <= 0x20) --last;
+        if (first != last) result.push_back(configured->substr(first, last - first));
+        if (end == configured->size()) break;
+        start = end + 1;
+    }
+    return result;
+}
+// Batch construction can invoke extension hooks or recursively optimize a
+// subquery. Keep the effective exclusion snapshot local to this assembly and
+// thread; never retain it in the query object or read a later SQLConf midway.
+using AssemblyExclusions = std::pair<const Optimizer *, std::set<std::string>>;
+thread_local std::vector<AssemblyExclusions> assembly_exclusions;
+class AssemblyExclusionScope {
+public:
+    AssemblyExclusionScope(const Optimizer *owner, const std::vector<std::string> &rules) {
+        assembly_exclusions.emplace_back(owner, std::set<std::string>(rules.begin(), rules.end()));
+    }
+    AssemblyExclusionScope(const AssemblyExclusionScope &) = delete;
+    AssemblyExclusionScope &operator=(const AssemblyExclusionScope &) = delete;
+    ~AssemblyExclusionScope() { assembly_exclusions.pop_back(); }
+};
+}
+std::set<std::string> Optimizer::excluded_rules_for_assembly() const {
+    for (auto item = assembly_exclusions.rbegin(); item != assembly_exclusions.rend(); ++item)
+        if (item->first == this) return item->second;
+    const auto configured = parse_excluded_rules(conf()->optimizer_excluded_rules());
+    if (configured.empty()) return {};
+    const auto protected_rules = non_excludable_rules();
+    std::set<std::string> result;
+    for (const auto &rule : configured)
+        if (std::find(protected_rules.begin(), protected_rules.end(), rule) == protected_rules.end()) result.insert(rule);
+    return result;
+}
 std::vector<Optimizer::Batch> Optimizer::batches() const {
     // SparkStringUtils.stringToSeq: split comma, trim, drop empty entries.
     std::vector<std::string> excluded;
-    const auto configured_exclusions = conf()->optimizer_excluded_rules();
-    if (configured_exclusions) {
-        const auto &text = *configured_exclusions;
-        size_t start = 0;
-        while (start <= text.size()) {
-            auto end = text.find(',', start); if (end == std::string::npos) end = text.size();
-            const auto part = text.substr(start, end - start);
-            size_t first = 0, last = part.size();
-            while (first < last && static_cast<unsigned char>(part[first]) <= 0x20) ++first;
-            while (last > first && static_cast<unsigned char>(part[last - 1]) <= 0x20) --last;
-            if (first != last) {
-                const auto rule = part.substr(first, last - first);
-                const auto protected_rules = non_excludable_rules();
-                if (std::find(protected_rules.begin(), protected_rules.end(), rule) != protected_rules.end()) {
-                    if (configuration_.log_sink) configuration_.log_sink(PlanChangeLogLevel::Warn,
-                        "Optimization rule '" + rule + "' was not excluded from the optimizer because this rule is a non-excludable rule.");
-                } else excluded.push_back(rule);
-            }
-            if (end == text.size()) break;
-            start = end + 1;
-        }
+    for (const auto &rule : parse_excluded_rules(conf()->optimizer_excluded_rules())) {
+        const auto protected_rules = non_excludable_rules();
+        if (std::find(protected_rules.begin(), protected_rules.end(), rule) != protected_rules.end()) {
+            if (configuration_.log_sink) configuration_.log_sink(PlanChangeLogLevel::Warn,
+                "Optimization rule '" + rule + "' was not excluded from the optimizer because this rule is a non-excludable rule.");
+        } else excluded.push_back(rule);
     }
+    AssemblyExclusionScope scope(this, excluded);
     auto defaults = default_batches();
     if (excluded.empty()) return defaults;
     std::vector<Batch> result;

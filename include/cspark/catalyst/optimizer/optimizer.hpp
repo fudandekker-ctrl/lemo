@@ -104,6 +104,9 @@ protected:
     RuleList operator_optimization_rule_set() const;
     std::vector<Batch> operator_optimization_batches() const;
     const OptimizerServices &services() const;
+    // Construction-time native adaptation of the same excludedRules contract.
+    // Only explicitly excluded, non-protected rules may avoid construction.
+    std::set<std::string> excluded_rules_for_assembly() const;
     bool prevent_constant_folding_for_count_bug() const { return configuration_.prevent_constant_folding_for_count_bug; }
     std::vector<Batch> batches() const final;
     std::string name() const override { return "org.apache.spark.sql.catalyst.optimizer.Optimizer"; }

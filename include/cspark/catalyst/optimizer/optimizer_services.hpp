@@ -34,10 +34,40 @@
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/analysis/cast_support.hpp"
 #include "cspark/catalyst/plans/alias_aware_output_expression.hpp"
+#include "cspark/catalyst/optimizer/update_fields.hpp"
+#include "cspark/catalyst/optimizer/reorder_join.hpp"
+#include "cspark/catalyst/optimizer/eliminate_outer_join.hpp"
+#include "cspark/catalyst/optimizer/push_down_left_semi_anti_join.hpp"
+#include "cspark/catalyst/optimizer/optimize_join_condition.hpp"
+#include "cspark/catalyst/optimizer/eliminate_offsets.hpp"
+#include "cspark/catalyst/optimizer/null_propagation.hpp"
+#include "cspark/catalyst/optimizer/optimize_in.hpp"
+#include "cspark/catalyst/optimizer/eliminate_aggregate_filter.hpp"
+#include "cspark/catalyst/optimizer/prune_filters.hpp"
+#include "cspark/catalyst/optimizer/simplify_casts.hpp"
+#include "cspark/catalyst/optimizer/simplify_case_conversion_expressions.hpp"
+#include "cspark/catalyst/optimizer/combine_concats.hpp"
+#include "cspark/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
 namespace cspark::catalyst {
 // Query-owned native collaborators and SQLConf snapshots for the original
 // default batches. No caller-supplied replacement rule lists.
 struct OptimizerServices {
+    OptimizeUpdateFields::Binder update_fields_binder;
+    ReorderJoinOptions reorder_join;
+    EliminateOuterJoinOptions eliminate_outer_join;
+    LeftSemiAntiPushDownOptions semi_anti_push_down;
+    OptimizeJoinCondition::EqualityFactory join_condition_equality;
+    EliminateOffsetsOptions eliminate_offsets;
+    NullPropagation::Bindings null_propagation;
+    NullPropagation::Options null_propagation_options;
+    OptimizeIn::Bindings optimize_in;
+    int32_t in_set_conversion_threshold = 10;
+    EliminateAggregateFilter::EmptyEvaluator empty_aggregate;
+    PruneFiltersOptions prune_filters;
+    SimplifyCasts::Bindings simplify_casts;
+    SimplifyCaseConversionExpressions::Qualification case_conversion;
+    CombineConcats::Bindings combine_concats;
+    ScalarSubqueryRewriteOptions scalar_subqueries;
     LikeSimplificationBindings like_simplification;
     NormalizeFloatingNumbersBindings normalize_floating_numbers;
     FinishAnalysisServices finish_analysis;

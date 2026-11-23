@@ -39,6 +39,44 @@
 #include "cspark/catalyst/optimizer/column_pruning.hpp"
 #include "cspark/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
 #include "cspark/catalyst/optimizer/pull_out_nested_data_outer_ref_expressions.hpp"
+#include "cspark/catalyst/optimizer/push_projection_through_union.hpp"
+#include "cspark/catalyst/optimizer/push_projection_through_limit.hpp"
+#include "cspark/catalyst/optimizer/reorder_join.hpp"
+#include "cspark/catalyst/optimizer/eliminate_outer_join.hpp"
+#include "cspark/catalyst/optimizer/push_down_left_semi_anti_join.hpp"
+#include "cspark/catalyst/optimizer/optimize_join_condition.hpp"
+#include "cspark/catalyst/optimizer/limit_push_down_through_window.hpp"
+#include "cspark/catalyst/optimizer/generate_optimization.hpp"
+#include "cspark/catalyst/optimizer/collapse_repartition.hpp"
+#include "cspark/catalyst/optimizer/optimize_window_functions.hpp"
+#include "cspark/catalyst/optimizer/collapse_window.hpp"
+#include "cspark/catalyst/optimizer/eliminate_offsets.hpp"
+#include "cspark/catalyst/optimizer/eliminate_limits.hpp"
+#include "cspark/catalyst/optimizer/optimize_repartition.hpp"
+#include "cspark/catalyst/optimizer/eliminate_window_partitions.hpp"
+#include "cspark/catalyst/optimizer/transpose_window.hpp"
+#include "cspark/catalyst/optimizer/null_propagation.hpp"
+#include "cspark/catalyst/optimizer/rewrite_non_correlated_exists.hpp"
+#include "cspark/catalyst/optimizer/null_down_propagation.hpp"
+#include "cspark/catalyst/optimizer/constant_propagation.hpp"
+#include "cspark/catalyst/optimizer/foldable_propagation.hpp"
+#include "cspark/catalyst/optimizer/optimize_in.hpp"
+#include "cspark/catalyst/optimizer/constant_folding.hpp"
+#include "cspark/catalyst/optimizer/eliminate_aggregate_filter.hpp"
+#include "cspark/catalyst/optimizer/like_simplification.hpp"
+#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
+#include "cspark/catalyst/optimizer/simplify_conditionals.hpp"
+#include "cspark/catalyst/optimizer/push_foldable_into_branches.hpp"
+#include "cspark/catalyst/optimizer/simplify_binary_comparison.hpp"
+#include "cspark/catalyst/optimizer/replace_null_with_false_in_predicate.hpp"
+#include "cspark/catalyst/optimizer/prune_filters.hpp"
+#include "cspark/catalyst/optimizer/simplify_casts.hpp"
+#include "cspark/catalyst/optimizer/simplify_case_conversion_expressions.hpp"
+#include "cspark/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
+#include "cspark/catalyst/optimizer/rewrite_lateral_subquery.hpp"
+#include "cspark/catalyst/optimizer/remove_redundant_aggregates.hpp"
+#include "cspark/catalyst/optimizer/simplify_extract_value_ops.hpp"
+#include "cspark/catalyst/optimizer/combine_concats.hpp"
 namespace cspark::catalyst {
 const OptimizerServices &Optimizer::services() const {
     if (!configuration_.services) throw UnsupportedOptimizerPath("default batches require query-owned OptimizerServices");
@@ -119,8 +157,70 @@ Optimizer::Batch Optimizer::local_relation_batch() const {
 // Missing complete source groups refuse assembly. They are never rules which
 // execute and return their input, and are not configurable replacement slots.
 Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
-    throw UnsupportedOptimizerPath("Operator Optimization: complete Optimizer.scala:99-158 rule sequence unavailable");
+    const auto excluded = excluded_rules_for_assembly();
+    const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
+    // Missing optional implementations remain unavailable unless the caller
+    // explicitly excludes their exact source identities. Never install stubs.
+    for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
+             "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs"}) {
+        if (!excluded.count(prefix + name))
+            throw UnsupportedOptimizerPath(std::string("Operator Optimization: ") + name + " unavailable");
+    }
+    RuleList result;
+    const auto append = [&](const char *name, const std::function<std::shared_ptr<const Rule<LogicalPlan>>()> &build) {
+        if (!excluded.count(prefix + name)) result.push_back(build());
+    };
+    append("PushProjectionThroughUnion", [&] { return std::make_shared<PushProjectionThroughUnion>(); });
+    append("PushProjectionThroughLimit", [&] { return std::make_shared<PushProjectionThroughLimit>(); });
+    append("ReorderJoin", [&] { return std::make_shared<ReorderJoin>(services().reorder_join); });
+    append("EliminateOuterJoin", [&] { return std::make_shared<EliminateOuterJoin>(services().eliminate_outer_join); });
+    append("PushDownPredicates", [&] { return std::make_shared<PushDownPredicates>(services().predicate_comparisons); });
+    append("PushDownLeftSemiAntiJoin", [&] { return std::make_shared<PushDownLeftSemiAntiJoin>(services().semi_anti_push_down); });
+    append("PushLeftSemiLeftAntiThroughJoin", [&] { return std::make_shared<PushLeftSemiLeftAntiThroughJoin>(); });
+    append("OptimizeJoinCondition", [&] { return std::make_shared<OptimizeJoinCondition>(services().join_condition_equality); });
+    append("LimitPushDown", [&] { return std::make_shared<LimitPushDown>(services().limit_push_down); });
+    append("LimitPushDownThroughWindow", [&] { return std::make_shared<LimitPushDownThroughWindow>(services().window_group_limit.top_k_sort_fallback_threshold); });
+    append("ColumnPruning", [&] { return std::make_shared<ColumnPruning>(services().column_pruning); });
+    append("GenerateOptimization", [&] { return std::make_shared<GenerateOptimization>(); });
+    append("CollapseRepartition", [&] { return std::make_shared<CollapseRepartition>(); });
+    append("CollapseProject", [&] { return std::make_shared<CollapseProject>(services().collapse_project); });
+    append("OptimizeWindowFunctions", [&] { return std::make_shared<OptimizeWindowFunctions>(services().window_functions); });
+    append("CollapseWindow", [&] { return std::make_shared<CollapseWindow>(); });
+    append("EliminateOffsets", [&] { return std::make_shared<EliminateOffsets>(services().eliminate_offsets); });
+    append("EliminateLimits", [&] { return std::make_shared<EliminateLimits>(EliminateLimitsOptions{services().constant_evaluator, services().bind_least}); });
+    append("CombineUnions", [&] { return std::make_shared<CombineUnions>(services().collapse_project); });
+    append("OptimizeRepartition", [&] { return std::make_shared<OptimizeRepartition>(); });
+    append("EliminateWindowPartitions", [&] { return std::make_shared<EliminateWindowPartitions>(); });
+    append("TransposeWindow", [&] { return std::make_shared<TransposeWindow>(services().alias_projection); });
+    append("NullPropagation", [&] { return std::make_shared<NullPropagation>(services().cast, services().null_propagation, services().null_propagation_options); });
+    append("RewriteNonCorrelatedExists", [&] { return std::make_shared<RewriteNonCorrelatedExists>(); });
+    append("NullDownPropagation", [&] { return std::make_shared<NullDownPropagation>(); });
+    append("ConstantPropagation", [&] { return std::make_shared<ConstantPropagation>(); });
+    append("FoldablePropagation", [&] { return std::make_shared<FoldablePropagation>(); });
+    append("OptimizeIn", [&] { return std::make_shared<OptimizeIn>(services().in_set_conversion_threshold, services().optimize_in); });
+    append("ConstantFolding", [&] { return std::make_shared<ConstantFolding>(services().constant_evaluator, prevent_constant_folding_for_count_bug()); });
+    append("EliminateAggregateFilter", [&] { return std::make_shared<EliminateAggregateFilter>(services().empty_aggregate); });
+    append("LikeSimplification", [&] { return std::make_shared<LikeSimplification>(services().like_simplification); });
+    append("BooleanSimplification", [&] { return std::make_shared<BooleanSimplification>(services().predicate_comparisons); });
+    append("SimplifyConditionals", [&] { return std::make_shared<SimplifyConditionals>(services().collapse_project.null_safe_equality); });
+    append("PushFoldableIntoBranches", [&] { return std::make_shared<PushFoldableIntoBranches>(); });
+    append("SimplifyBinaryComparison", [&] { return std::make_shared<SimplifyBinaryComparison>(); });
+    append("ReplaceNullWithFalseInPredicate", [&] { return std::make_shared<ReplaceNullWithFalseInPredicate>(); });
+    append("PruneFilters", [&] { return std::make_shared<PruneFilters>(services().prune_filters); });
+    append("SimplifyCasts", [&] { return std::make_shared<SimplifyCasts>(services().simplify_casts); });
+    append("SimplifyCaseConversionExpressions", [&] { return std::make_shared<SimplifyCaseConversionExpressions>(services().case_conversion); });
+    append("RewriteCorrelatedScalarSubquery", [&] { return std::make_shared<RewriteCorrelatedScalarSubquery>(services().scalar_subqueries); });
+    append("RewriteLateralSubquery", [&] { return std::make_shared<RewriteLateralSubquery>(services().decorrelation.domain); });
+    append("RemoveRedundantAliases", [&] { return std::make_shared<RemoveRedundantAliases>(services().exclude_subquery_refs_from_remove_redundant_aliases); });
+    append("RemoveRedundantAggregates", [&] { return std::make_shared<RemoveRedundantAggregates>(services().distinct_keys, services().alias_projection); });
+    append("RemoveNoopOperators", [&] { return std::make_shared<RemoveNoopOperators>(); });
+    append("OptimizeUpdateFields", [&] { return std::make_shared<OptimizeUpdateFields>(services().update_fields_binder); });
+    append("SimplifyExtractValueOps", [&] { return std::make_shared<SimplifyExtractValueOps>(services().collapse_project.equality, services().collapse_project.map_keys); });
+    append("CombineConcats", [&] { return std::make_shared<CombineConcats>(services().combine_concats); });
+    append("PushdownPredicatesAndPruneColumnsForCTEDef", [&] { return std::make_shared<PushdownPredicatesAndPruneColumnsForCTEDef>(services().collapse_project); });
+    return result;
 }
+
 Optimizer::Batch Optimizer::pullup_correlated_expressions_batch() const {
     const auto &native = services();
     OptimizeOneRowRelationSubqueryOptions one_row{native.optimize_one_row_relation_subquery,
@@ -157,10 +257,18 @@ Optimizer::Batch Optimizer::eliminate_sorts_batch() const {
         std::make_shared<RemoveRedundantSorts>(services().partition_expression_options)}};
 }
 Optimizer::Batch Optimizer::decimal_optimizations_batch() const {
-    throw UnsupportedOptimizerPath("Decimal Optimizations: DecimalAggregates native qualification unavailable");
+    const auto excluded = excluded_rules_for_assembly();
+    if (!excluded.count("org.apache.spark.sql.catalyst.optimizer.DecimalAggregates"))
+        throw UnsupportedOptimizerPath("Decimal Optimizations: DecimalAggregates native qualification unavailable");
+    return {"Decimal Optimizations", optimizer_fixed_point(), {}};
 }
 Optimizer::Batch Optimizer::object_expressions_optimization_batch() const {
-    throw UnsupportedOptimizerPath("Object Expressions Optimization: original four-rule group unavailable");
+    const auto excluded = excluded_rules_for_assembly();
+    for (const auto *name : {"EliminateMapObjects", "CombineTypedFilters", "ObjectSerializerPruning", "ReassignLambdaVariableID"}) {
+        if (!excluded.count(std::string("org.apache.spark.sql.catalyst.optimizer.") + name))
+            throw UnsupportedOptimizerPath(std::string("Object Expressions Optimization: ") + name + " unavailable");
+    }
+    return {"Object Expressions Optimization", optimizer_fixed_point(), {}};
 }
 Optimizer::Batch Optimizer::optimize_one_row_plan_batch() const {
     return {"Optimize One Row Plan", optimizer_fixed_point(), {std::make_shared<OptimizeOneRowPlan>()}};
