@@ -97,7 +97,7 @@ C++ 用模板基类表达源 trait 的线性组合：默认 PartitioningPreservi
 
 预检递归普通树、表达式及inner children，拒绝PlanLater、逻辑/物理子查询、streaming、未承接的JVM/Python/DPP、QueryStage/reused及未知内部节点；固定扫描叶子的具体来源/Task provider由后续lowering核验。后检只证明必要分布和排序满足，不证明输入覆盖、Task可执行或生产调度。这里没有冒称迁移PlanSubqueries/InsertAdaptiveSparkPlan或JVM代码生成，普通计算继续由完整DuckDB Task承担。默认QueryExecution::preparations仍保持未完成拒绝；真实Session消费及生产链是后续接续义务。
 
-[专属测试](../../tests/execution/native_preparations_test.cpp)覆盖固定顺序、关闭可选项仍有Range Shuffle、Join共分区/local Sort、Limit的Single Shuffle后排序补偿及上述拒绝边界。实际核读固定六规则及对应suite相关段落；本批代码和测试已实现，编译与集中验证待完成，不把历史单规则报告当作本批组合通过。
+[专属测试](../../tests/execution/native_preparations_test.cpp)覆盖固定顺序、关闭可选项仍有Range Shuffle、Join共分区/local Sort、Limit的Single Shuffle后排序补偿及上述拒绝边界。实际核读固定六规则及对应suite相关段落；本批专属组合及相邻规则/Planner/QueryExecution/模块共七项已通过[集中检查](../../runs/test-runner/20261123-trunk-assembly-r2/report.json)，该报告另有历史证据缺失导致的documentation失败。独立审查发现的streaming Range防线漏检已补实际字段门禁及正反例；不把本批结果外推为生产接线完成。
 
 ## SparkStrategy、PlanLater 与 SparkPlanner 公共路径
 
@@ -113,7 +113,7 @@ SparkPlanner现可由不可变`SparkPlannerSettings`、typed `SparkPlannerBacken
 
 `prune_filter_project`按固定SparkPlanner.scala:87–114保留原project/filter引用集合、reduceLeftOption(And)顺序及列裁剪：纯属性覆盖过滤引用时沿原投影列顺序扫描；其余扫描完整引用集合并保留Project，Alias不可悄悄改变公开输出身份。ScanBuilder是本helper的扫描节点构造协作者，不负责优化、Task或数据读取。原`numPartitions`由快照提供；正式SQLConf映射仍属于后续Session装配。
 
-这是已迁策略域的装配，尚未安装LogicalQueryStage、V2/文件/内存扫描、Python/Script等源角色；没有空占位策略，无法规划的输入明确拒绝。生产Session、Scan及完整默认链仍待真实接入，不以测试构造的Planner或本地ScanBuilder宣称完成。新增装配/helper断言已编码，尚未编译和执行；本批集中验证后登记实际报告。
+这是已迁策略域的装配，尚未安装LogicalQueryStage、V2/文件/内存扫描、Python/Script等源角色；没有空占位策略，无法规划的输入明确拒绝。生产Session、Scan及完整默认链仍待真实接入，不以测试构造的Planner或本地ScanBuilder宣称完成。新增装配/helper已通过[本批七项C++/模块检查](../../runs/test-runner/20261123-trunk-assembly-r2/report.json)；同报告documentation因新worktree未带入历史证据单独失败，未将其记为全绿。独立固定源码审查未发现Planner代码缺陷，旧文档同步问题已修正。
 
 [spark_planner](../../tests/execution/spark_planner_test.cpp)使用测试策略子类和拒绝数据 compute 的真实 SparkPlan 夹具，消费上述真实公共路径：ReturnAnswer 委托、PlanLater 表达式/孩子边界、相等与身份、root/重复占位收集、不可执行拒绝、递归 Project/Filter/OneRow LP 替换、next 时逻辑链接与子树边界、候选策略延迟/顺序、不支持子计划及策略错误传播、共享 planner 的 cursor 生命周期。固定 QueryPlanner.scala 与 SparkPlanner/SparkStrategies 入口决定这些断言；检索固定 PlannerSuite 没有找到专门的 planLater/collectPlaceholders 独立测试，不冒称移植完整 PlannerSuite。该段历史验证未执行真实SQL、原生Task、默认策略集合、生产入口或上游JVM suites；新增已迁策略集合的测试与待验证状态见上段。
 

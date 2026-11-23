@@ -2061,7 +2061,7 @@ C++适配：`ExposesMetadataColumnsBase`提供同一源trait的通用多态识�
 
 后两条候选的原错误反例及待定资格仍归原节，本包仅保持其未合格状态，未擅自修复或批准guard；显式排除七项后可构造46条真实规则。
 
-本包实际核读固定Optimizer.scala原列表/非排除/空批次机制和OptimizerRuleExclusionSuite.scala全文，新增原列表顺序/双轮共享/逐缺项恢复/真实布尔改写/服务错误/保护/动态配置与异常恢复断言。当前为已编码待集中编译验证状态，不引用旧测试报告代替本包结果。正式Session能力供给、FinishAnalysis真实服务、Analyzer和SparkOptimizer其它默认组仍待接通，周边策略的排除不能绕过分析及优化后可执行性检查。
+本包实际核读固定Optimizer.scala原列表/非排除/空批次机制和OptimizerRuleExclusionSuite.scala全文，新增原列表顺序/双轮共享/逐缺项恢复/真实布尔改写/服务错误/保护/动态配置与异常恢复断言。修订后的装配及相邻六项共七项C++/模块检查通过[本批报告](../../runs/test-runner/20261123-trunk-assembly-r2/report.json)；同报告documentation因新worktree历史证据缺项失败。首轮新夹具非虚方法override编译失败未进入产品断言，不复用首轮作为绿测。独立审查所指出的未资格规则接纳已修订并复审；候选本身的语义资格仍未闭合。正式Session能力供给、FinishAnalysis真实服务、Analyzer和SparkOptimizer其它默认组仍待接通，周边策略的排除不能绕过分析及优化后可执行性检查。
 
 [永久接口](../../include/cspark/catalyst/optimizer/optimizer.hpp)及[实现](../../src/catalyst/optimizer/optimizer.cpp)对应固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `Optimizer.scala:49–517` 类主体。已读该范围、`OptimizerRuleExclusionSuite.scala` 全文、`OptimizerSuite.scala:40–110`、`OptimizerStructuralIntegrityCheckerSuite.scala:40–94`、`SparkStringUtils.stringToSeq` 和当前RuleExecutor/LogicalPlanIntegrity调用链。以下区分已移植的控制机制与未装配的默认规则链；未运行Spark JVM。
 
