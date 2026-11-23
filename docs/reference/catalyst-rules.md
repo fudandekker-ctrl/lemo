@@ -1,6 +1,6 @@
 # Catalyst 规则执行移植
 
-本页维护通用 RuleExecutor、指标和查询级跟踪的实际合同。[固定移植清单](spark-porting.md#rules)维护上游定位，[框架设计](../design/planning/spark-framework.md)维护长期职责。通用执行器与多个实际逻辑规则已在独立测试中消费；Analyzer、完整 Optimizer 批次、SQLConf 接缝与生产规划入口仍待接入。
+本页维护通用 RuleExecutor、指标和查询级跟踪的实际合同。[固定移植清单](spark-porting.md#rules)维护上游定位，[框架设计](../design/planning/spark-framework.md)维护长期职责。通用执行器与多个实际逻辑规则已在独立测试中消费；Analyzer/Optimizer基类和Resolver后处理已有内部消费者；完整默认批次、正式SQLConf供给与生产规划入口仍待接通。
 
 ## 固定来源和对应
 
@@ -295,7 +295,7 @@ Rule 和 Executor 显式提供 canonical 名称，替代 JVM 类名反射；Rule
 
 RuleExecutorSettings 是每次执行读取的配置快照，映射 SQLConf 的 testing/full/lightweight 和日志设置；其生产配置适配待 query-context 模块统一接入，不建立另一套进程全局 SQLConf。PlanChangeLogger 通过带级别的 sink 输出 C++ 诊断，替代 JVM Logging/MDC；计划对照保留左右变化展示，空 sink 不输出。日志文本排版和哈希不承担跨进程身份或协议兼容。
 
-Tracker 的 LogicalPlan 回调使用正式类的前置声明，待 QueryPlan/LogicalPlan 模块实现后直接接入，不用旧 variant LP 或 AnyTreeNode 替代其类型。当前回调次数测试用空引用观察通知次数，不能证明已分析计划的实际传递。top-K 用 partial_sort 替代 BoundedPriorityQueue，返回范围和按耗时降序合同相同，不承诺相同耗时的顺序。
+Tracker 的 LogicalPlan 回调使用正式永久类型，不用旧 variant LP 或 AnyTreeNode 替代。通用rules_test的空引用夹具只验证通知次数；[QueryExecution实际LP交接](#rule-executor-core-contracts)另核成功时已分析计划身份、失败时原计划身份及相应phase边界，仍不代表默认生产规划链接通。top-K 用 partial_sort 替代 BoundedPriorityQueue，返回范围和按耗时降序合同相同，不承诺相同耗时的顺序。
 
 ## 验证与未完成边界
 
@@ -306,6 +306,23 @@ Tracker 的 LogicalPlan 回调使用正式类的前置声明，待 QueryPlan/Log
 - 覆盖 Tracker 嵌套/线程隔离、阶段合并、失败阶段、规则累计、top-K、回调次数；增加日志过滤、全局指标并发累计和快照差值。
 
 这些是 C++ 规划机制合同测试。未执行 Spark JVM suite，未证明 DuckDB 语义绑定、真实 LP/PP 规则批次、可选优化开关、PG 入口或 AQE 运行时行为。Analyzer/Optimizer 必要规则与可排除规则的名单及批次组织须继续按其固定源码迁移，不能把通用执行器通过替代为优化器完成。
+
+
+<a id="rule-executor-core-contracts"></a>
+### RuleExecutor核心错误与失败顺序
+
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本批逐项核对Rule、RuleExecutor/PlanChangeLogger、RuleIdCollection、QueryExecutionMetering、QueryPlanningTracker及两个对应suite、QueryExecutionErrors；[八份固定源码/测试与逐文件摘要](../../runs/spark-porting-source/rule-executor-contracts-20261123/manifest.json)。原RuleExecutor.scala:209–318执行序列与当前C++相符；固定registry的154个名称/顺序、134个生产及20个测试登记经独立只读核对，并由主线程复核，不额外增加名字或对子规则伪造ID。未运行上游JVM suite。
+
+本批补齐两项原结构化错误：
+
+- Once整批重跑不幂等时，用原PlanValidationError保留QueryExecutionErrors.scala:1492–1499的`_LEGACY_ERROR_TEMP_2172`、`batchName`及side-by-side `plan`。复用现有对照生成器，不拼成两棵树的无结构文本。仍只在testing且批次未排除时检查，探测重跑不计正式metrics/Tracker。
+- RuleId缺失时，[RuleIdNotFoundError](../../include/cspark/catalyst/rules/rule_id_error.hpp)保留同源:1502–1507的`RULE_ID_NOT_FOUND`/`ruleName`。保留既有C++invalid_argument父类和消息，Rule的call_once仍延迟到首次读取ID，异常不将失败缓存成unknown；测试专用ID仍按显式testing registry准入。错误头只由实际抛出/捕获方包含，不改变RuleId/TreeNode依赖或登记表。
+
+[rules_test](../../tests/catalyst/rules_test.cpp)新增完整顺序断言：有效改写计数→日志→full/light校验→总调用和Tracker→后续规则；验证失败保留有效计数、不登记成功调用/Tracker、不执行后续规则并恢复外层TLS。另核Once成功/失败探测均不累计正式调用、排除只作用目标batch、结构化参数与左右计划、未登记ID延迟失败/重复访问、生产/测试登记分离。主要expected来自固定RuleExecutor/RuleIdCollection/QueryExecutionErrors，不以当前actual或单次绿测定语义。[QueryExecution测试](../../tests/execution/query_execution_test.cpp)补实际成功/失败LP指针身份回调，沿既有阶段服务/缓存/失败夹具消费QueryPlanningTracker；Analyzer/Resolver/Optimizer继续使用实际基类，测试配置的规则/Session不能冒充完整默认装配。
+
+[本批八项聚焦](../../runs/test-runner/20261123-rule-executor-contracts-final/report.json)范围为rules、trees/ID pruning、TypeCoercionRule、AnalysisContext动态入口、Optimizer框架、Resolver后处理、QueryExecution及模块边界，结果以具名report为准。源码机制核对包含独立只读审计；本批最终差异由作者核对，按开发批次节奏未新增独立交付review，不声称完成额外review或整个模块认证。
+
+**仍待完成，非重复台账：** 正式SQLConf→RuleExecutorSettings及日志配置供给/会话装配归[query-context owner](catalyst-catalog.md)，完整默认Analyzer/Optimizer内容归本页对应节；核心执行器不以空规则或默认子集解除拒绝。通用模块的完整公开接口/组合及最终源码证据仍需里程碑核证，不能仅凭本批八项将状态升级为模块闭合。展示类非阻塞待办为QueryExecutionMetering.dump中仅有效调用而尚未累计total-time的名字可见性（源按timeMap列行，当前聚合map可列出该名字）、四个独立total getter的原API对应及更多日志边界；全局快照差值可包含其它线程，与每查询Tracker隔离合同分开。这些最终范围须按原机制补齐/核证，不能因推迟而删除；没有在本批扩展为生产多机或AQE验证。
 
 
 ## 首个逻辑规则：EliminateResolvedHint

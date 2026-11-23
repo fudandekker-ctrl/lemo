@@ -873,3 +873,5 @@ StackCoercion/StackTypeCoercion归 `cspark_catalyst_analysis`，沿原TypeCoerci
 `AnsiStringPromotionTypeCoercion/AnsiPromoteStrings`归analysis；外部type-only与operator-context服务归既有native type bridge，`native_binary_arithmetic_input_types`复用arithmetic原intrinsic binder提供参数事实，不改变真正执行/恢复资格，也不新增Task阶段。共享probe服务继续由conditional/IN/函数参数等消费者使用。[原合同/公开接口/剩余节点及验证](catalyst-rules.md#ansi-string-promotion-type-coercion)由原owner维护。
 
 [StringLiteralTypeCoercion/StringLiteralCoercion](../../include/cspark/catalyst/analysis/string_literal_type_coercion.hpp)归既有cspark_catalyst_analysis，拥有原匹配、分析期求值时机和Literal替换；[native查询服务](../../include/cspark/native_planning/catalyst_type_coercion.hpp)仍归cspark_catalyst_duckdb，消费原生Cast/常量求值及错误分类，LP不保存连接。未新增库或反向依赖；[资格/待办/验证](catalyst-rules.md#string-literal-type-coercion)只在原owner维护。
+
+[RuleIdNotFoundError](../../include/cspark/catalyst/rules/rule_id_error.hpp)归既有cspark_catalyst基础模块，仅为源规则登记失败的结构化异常；RuleId/TreeNode不反向包含错误头。Once错误复用现有RuleExecutor的PlanValidationError和对照生成器，不新增库或协议；[核心错误、消费者与待办](catalyst-rules.md#rule-executor-core-contracts)在原owner维护。

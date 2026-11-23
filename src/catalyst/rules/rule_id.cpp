@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/rules/rule_id.hpp"
+#include "cspark/catalyst/rules/rule_id_error.hpp"
 #include <array>
 
 namespace cspark::catalyst {
@@ -183,6 +184,6 @@ static_assert(all_count <= RuleId::capacity, "fixed upstream rule registry excee
 size_t RuleIdCollection::size() const noexcept { return include_test_rules_ ? all_count : production_count; }
 RuleId RuleIdCollection::get_rule_id(const std::string &name) const {
     for (size_t index = 0; index < size(); ++index) if (name == names[index]) return RuleId(static_cast<int>(index));
-    throw std::invalid_argument("Catalyst RuleId not registered: " + name);
+    throw RuleIdNotFoundError(name);
 }
 } // namespace cspark::catalyst

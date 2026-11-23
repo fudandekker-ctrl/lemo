@@ -69,6 +69,7 @@ public:
         emit(out.str());
     }
 private:
+    template<class> friend class RuleExecutor;
     static bool selected(const std::optional<std::set<std::string>> &filter, const std::string &name) {
         return !filter || filter->count(name);
     }
@@ -197,8 +198,12 @@ private:
     static void check_batch_idempotence(const Batch &batch, const Ptr &plan) {
         auto after = plan;
         for (const auto &rule : batch.rules) { after = rule->apply(after); require_plan(after); }
-        if (!plan->fast_equals(*after))
-            throw std::runtime_error("Once strategy idempotence is broken for batch " + batch.name + "\n" + plan->tree_string() + after->tree_string());
+        if (!plan->fast_equals(*after)) {
+            auto comparison = PlanChangeLogger<TreeType>::side_by_side(plan, after);
+            if (!comparison.empty() && comparison.back() == '\n') comparison.pop_back();
+            throw PlanValidationError("_LEGACY_ERROR_TEMP_2172", {{"batchName", batch.name}, {"plan", comparison}},
+                "Once strategy idempotence is broken for batch " + batch.name + "\n" + comparison);
+        }
     }
 };
 } // namespace cspark::catalyst

@@ -170,10 +170,12 @@ public:
 class Events final : public c::QueryPlanningTrackerCallback {
 public:
     int successes = 0, failures = 0, ready = 0;
-    void analyzed(c::QueryPlanningTracker &tracker, const LP &) override {
+    LP last_analyzed, last_failed;
+    void analyzed(c::QueryPlanningTracker &tracker, const LP &plan) override {
+        last_analyzed = plan;
         ++successes; check(tracker.phases().count(c::QueryPlanningTracker::analysis), "analysis callback follows successful phase");
     }
-    void analysis_failed(c::QueryPlanningTracker &, const LP &) override { ++failures; }
+    void analysis_failed(c::QueryPlanningTracker &, const LP &plan) override { last_failed = plan; ++failures; }
     void ready_for_execution(c::QueryPlanningTracker &tracker) override {
         ++ready; check(tracker.phases().size() == 3, "ordinary ready follows analysis optimization and planning");
     }
@@ -218,6 +220,7 @@ void phases_and_clones() {
     Query query(session, logical(), tracker, e::CommandExecutionMode::All, e::ShuffleCleanupMode::DoNotCleanup, settings);
     check(session->analysis->calls == 0 && tracker->phases().empty(), "construction does not evaluate phases");
     auto analyzed = query.analyzed(); check(analyzed == query.logical(), "analysis receives original plan identity");
+    check(events->last_analyzed == analyzed && events->successes == 1 && !events->last_failed, "tracker callback receives actual analyzed LP identity after successful phase");
     auto cached = query.with_cached_data(); auto optimized = query.optimized_plan();
     check(analyzed != cached && cached != optimized && optimized->analyzed(), "each logical stage clones and retains analysis state");
     analyzed->set_tag_value(stage_tag, std::string("analyzed"));
@@ -305,6 +308,7 @@ void cached_failures() {
     session->analysis->fail = false;
     rejects<c::AnalysisException>([&] { query.assert_analyzed(); });
     check(session->analysis->calls == 1 && events->failures == 1 && events->successes == 0 &&
+        events->last_failed == query.logical() && !events->last_analyzed &&
         session->analysis_errors == 2 && tracker->phases().empty() && session->active == 0,
         "analysis failure cached, event per assert, no phase success or leaked active scope");
     auto normalize_session = std::make_shared<Session>(); normalize_session->fail_normalization = true;

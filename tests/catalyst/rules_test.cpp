@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/rules/rule_executor.hpp"
+#include "cspark/catalyst/rules/rule_id_error.hpp"
 #include <iostream>
 #include <thread>
 
@@ -147,6 +148,106 @@ void validation_contracts() {
     check(!QueryPlanningTracker::get() && tracker.rules().empty() && Executor::get_current_metrics().num_runs == 0,
         "rule exception must propagate/restore tracker without counting success");
 }
+void ordered_failure_and_success_contracts() {
+    auto &meter = QueryExecutionMetering::global();
+    TestExecutor executor;
+    executor.configuration.full_validation = true;
+    QueryPlanningTracker tracker, outer;
+    std::vector<std::string> events;
+    bool ran_later = false;
+    executor.configuration.plan_change_log.sink = [&](auto, const std::string &message) {
+        if (message.find("Applying Rule") == std::string::npos) return;
+        events.push_back("log");
+        check(meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker.rules().empty(),
+            "effective meter precedes logging, successful invocation and tracker follow validation");
+    };
+    executor.full = [&](const Ptr &before, const Ptr &after) -> std::optional<std::string> {
+        if (before == after) { events.push_back("initial"); return {}; }
+        events.push_back("validate");
+        check(meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker.rules().empty(),
+            "failed validation sees effective-only counters");
+        return "invalid replacement";
+    };
+    auto change = std::make_shared<Change>("ordered", [&](const Ptr &) { events.push_back("apply"); return number(0); });
+    auto later = std::make_shared<Change>("later", [&](const Ptr &node) { ran_later = true; return node; });
+    executor.sequence = {{"validation-failure", Executor::fixed_point(1), {change, later}}};
+    meter.reset_metrics();
+    QueryPlanningTracker::with_tracker(outer, [&] {
+        try { executor.execute_and_track(number(1), tracker); throw std::logic_error("missing validation failure"); }
+        catch (const PlanValidationError &error) {
+            check(error.error_class() == "PLAN_VALIDATION_FAILED_RULE_IN_BATCH" && error.parameters().at("rule") == "ordered" &&
+                error.parameters().at("batch") == "validation-failure" && error.parameters().at("reason") == "invalid replacement", "validation error retains source fields");
+        }
+        check(QueryPlanningTracker::get() == &outer, "validation failure restores previous tracker");
+    });
+    check(events == std::vector<std::string>{"initial", "apply", "log", "validate"} && !ran_later &&
+        meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker.rules().empty() && outer.rules().empty(),
+        "failed validation retains effective counters and aborts batch before success/next rule");
+    meter.reset_metrics(); events.clear(); executor.configuration.full_validation = false;
+    executor.light = [&](const Ptr &, const Ptr &) -> std::optional<std::string> { events.push_back("light"); return {}; };
+    later = std::make_shared<Change>("later", [&](const Ptr &node) {
+        events.push_back("later");
+        check(meter.get_metrics().num_runs == 1 && tracker.rules().at("ordered").num_invocations == 1 &&
+            tracker.rules().at("ordered").num_effective_invocations == 1, "successful meter and tracker publish before next rule");
+        return node;
+    });
+    executor.sequence = {{"success", Executor::fixed_point(1), {change, later}}};
+    check(value(executor.execute_and_track(number(1), tracker)) == 0 &&
+        events == std::vector<std::string>{"apply", "log", "light", "later"} && meter.get_metrics().num_runs == 2, "success ordering and unchanged-result invocation");
+}
+void once_recheck_accounting() {
+    TestExecutor executor; executor.configuration.testing = true;
+    QueryPlanningTracker tracker;
+    int calls = 0;
+    auto rule = std::make_shared<Change>("once-accounting", [&](const Ptr &) {
+        ++calls;
+        check(Executor::get_current_metrics().num_runs == (calls == 1 ? 0 : 1), "idempotence probe does not enter successful counters");
+        check((calls == 1 && tracker.rules().empty()) || (calls == 2 && tracker.rules().at("once-accounting").num_invocations == 1),
+            "idempotence probe observes only first official tracker call");
+        return number(0);
+    });
+    executor.sequence = {{"checked", Executor::once, {rule}}}; Executor::reset_metrics();
+    check(value(executor.execute_and_track(number(1), tracker)) == 0 && calls == 2 &&
+        Executor::get_current_metrics().num_runs == 1 && tracker.rules().at("once-accounting").num_invocations == 1, "successful Once replay is not an official invocation");
+    int skipped = 0, checked = 0;
+    auto excluded = std::make_shared<Change>("excluded", [&](const Ptr &node) { ++skipped; return node; });
+    auto changing = std::make_shared<Change>("non-idempotent", [&](const Ptr &node) { ++checked; return number(value(node) - 1); });
+    executor.exclusions = {"excluded"};
+    executor.sequence = {{"excluded", Executor::once, {excluded}}, {"still-checked", Executor::once, {changing}}};
+    Executor::reset_metrics(); QueryPlanningTracker failure_tracker;
+    try { executor.execute_and_track(number(10), failure_tracker); throw std::logic_error("missing Once failure"); }
+    catch (const PlanValidationError &error) {
+        const auto &plan = error.parameters().at("plan");
+        check(error.error_class() == "_LEGACY_ERROR_TEMP_2172" && error.parameters().at("batchName") == "still-checked" &&
+            plan.find("Number 9") != std::string::npos && plan.find("Number 8") != std::string::npos && plan.front() == '!', "source Once error includes batch and side-by-side plans");
+    }
+    check(skipped == 1 && checked == 2 && Executor::get_current_metrics().num_runs == 2 &&
+        failure_tracker.rules().at("non-idempotent").num_invocations == 1 && !QueryPlanningTracker::get(), "Once exclusion is local and failed probe restores scope without counting replay");
+}
+class RuleIdProbe final : public Rule<Node> {
+public:
+    explicit RuleIdProbe(std::string name, bool testing = false) : Rule(std::move(name), testing) {}
+    Ptr apply(const Ptr &plan) const override { return plan; }
+    RuleId id() const { return rule_id(); }
+};
+void rule_id_errors_and_laziness() {
+    RuleIdProbe missing("unregistered-rule"); auto input = number(1);
+    check(missing.apply(input) == input, "constructing and applying a rule need not read its ID");
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        try { missing.id(); throw std::logic_error("missing RuleId error"); }
+        catch (const RuleIdNotFoundError &error) {
+            check(error.error_class() == "RULE_ID_NOT_FOUND" && error.parameters().at("ruleName") == "unregistered-rule" &&
+                std::string(error.what()).find("RuleId not registered") != std::string::npos, "lazy missing rule identity and repeat failure");
+        }
+    }
+    RuleIdProbe known("org.apache.spark.sql.catalyst.analysis.Analyzer$AddMetadataColumns");
+    check(known.id().value() == 0 && known.id().value() == 0, "known rule uses stable pinned ID on repeat access");
+    RuleIdProbe test_only("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$StringLiteralCoercion");
+    try { test_only.id(); throw std::logic_error("production accepted test-only ID"); }
+    catch (const RuleIdNotFoundError &error) { check(error.parameters().at("ruleName") == test_only.rule_name(), "production registry retains test-only rejection"); }
+    RuleIdProbe enabled(test_only.rule_name(), true);
+    check(enabled.id().known(), "explicit source testing registry admits test-only rule");
+}
 class Callback final : public QueryPlanningTrackerCallback {
 public:
     int failed = 0, analyzed_count = 0, ready = 0;
@@ -211,6 +312,6 @@ void tracking_and_logging_contracts() {
 }
 } // namespace
 int main() {
-    try { strategy_contracts(); validation_contracts(); tracking_and_logging_contracts(); std::cout << "Catalyst rules contracts passed\n"; return 0; }
+    try { strategy_contracts(); validation_contracts(); ordered_failure_and_success_contracts(); once_recheck_accounting(); rule_id_errors_and_laziness(); tracking_and_logging_contracts(); std::cout << "Catalyst rules contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
