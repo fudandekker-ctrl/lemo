@@ -276,7 +276,7 @@ bind input 明确拒绝，Deserialize 在缺少自定义 codec 时可能重新�
 <a id="72-查询描述与执行片段的边界"></a>
 ### 查询描述与执行片段的边界
 
-NativeQuery 表达前端交接语义，SourceBinding 固定来源，原生片段表达 Task 内计算。三者各自校验身份和版本，不相互替代。生产只保留一个正常查询编译链路，不经第二套关系图重建 DuckDB 语义，也不以解析 SQL 作为失败后备。Worker-local factory 只持有局部上下文，不直接序列化对象或运行句柄。
+NativeQuery 表达前端交接语义，SourceBinding 固定来源，原生片段表达 Task 内计算。三者各自校验身份和版本，不相互替代。每次明确选择的查询请求只走一条规划链，不经第二套关系图重建语义或以另一planner/解析SQL作为失败后备；迁移期显式spark与默认旧链的适用范围见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。Worker-local factory 只持有局部上下文，不直接序列化对象或运行句柄。
 
 ## 规划实例与共享身份
 
@@ -355,7 +355,7 @@ Worker 的 [native_plan.cpp](../../src/executor/native_plan.cpp) 通过 `Logical
 <a id="catalyst-query-ingress"></a>
 ## PG owned描述直接进入永久Catalyst LP
 
-[build_catalyst_query](../../include/cspark/native_planning/catalyst_query.hpp)及[实现](../../src/native_planning/catalyst_query.cpp)归独立backend adapter库cspark_catalyst_ingress：消费PG现有NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造cspark::logical::Plan或DuckDB全局LogicalOperator。当前生产入口尚未切换；owned_logical选项仍指旧小LP，不能把同名迁移开关当本入口。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
+[build_catalyst_query](../../include/cspark/native_planning/catalyst_query.hpp)及[实现](../../src/native_planning/catalyst_query.cpp)归独立backend adapter库cspark_catalyst_ingress：消费PG现有NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造cspark::logical::Plan或DuckDB全局LogicalOperator。默认生产入口保留旧链；显式coordinator --planning-engine spark已消费此入口并完成限定read真实PG/Worker验证，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。owned_logical仍指旧小LP，不能把旧开关当本入口。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`依据：已核读basicLogicalOperators.scala的Project/Filter/Join/SubqueryAlias合同、LogicalPlanSuite的真实节点遍历/流标记、DataSourceV2Relation.scala:43–65及Table.java:43–85。此处是PG适配，未移植Spark parser；AstBuilder的查询结果/关系包装入口仅作分层参照，不宣称已搬完整parser或其suite。复用已有永久节点及DuckDB类型/比较绑定，不另造operator树。
 

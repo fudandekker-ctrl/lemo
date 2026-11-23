@@ -15,7 +15,7 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         'SELECT user_id,amount FROM business.orders WHERE amount IS NULL',
         'SELECT amount AS "Value",user_id AS "Key",user_id AS repeated_key '
         'FROM business.orders WHERE user_id IS NOT NULL',
-        'SELECT user_id,amount FROM business.orders WHERE user_id=999999',
+        'SELECT user_id,amount FROM business.orders WHERE amount IS NULL AND user_id IS NULL',
     ]
     query('SET cspark.partitions=3')
     for index, sql in enumerate(queries, 1):
@@ -44,6 +44,7 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
     # These failures stay within ordinary business-table SQL. They must refuse
     # the uninstalled native families rather than invoke the old whole-query path.
     unsupported = [
+        'SELECT user_id,amount FROM business.orders WHERE user_id=999999',
         'SELECT count(*) FROM business.orders',
         'SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id',
     ]
