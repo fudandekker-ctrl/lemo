@@ -26,12 +26,13 @@ struct EventBackend : test::control::AsyncBackend {
 struct Fixture {
     std::shared_ptr<SchedulingSignal> changes=std::make_shared<SchedulingSignal>();
     std::atomic<bool> cancelled{false};
-    std::atomic<unsigned> selected{0};
+    std::atomic<unsigned> selected{0}, control_events{0};
     std::unique_ptr<TaskSchedulerImpl> owner=std::make_unique<TaskSchedulerImpl>();
     std::shared_ptr<TaskSchedulerQuery> query;
     EventBackend *remote=nullptr;
     Fixture(std::string name,NetworkOptions options={},bool no_capacity=false,
-            std::function<bool(const std::function<void()> &)> select={}, StageOutputTracker *outputs=nullptr) {
+            std::function<bool(const std::function<void()> &)> select={}, StageOutputTracker *outputs=nullptr,
+            std::function<void(const RemoteAttempt &)> event={}) {
         SchedulingHooks hooks;
         hooks.subscribe_changes=[source=changes](auto wake){return source->subscribe(std::move(wake));};
         NetworkSchedulingCallbacks callbacks;
@@ -40,7 +41,10 @@ struct Fixture {
         callbacks.subscribe_execution=hooks.subscribe_changes;
         callbacks.submit_fenced=[](const auto &action){action();};
         callbacks.select_fenced=std::move(select);
-        callbacks.event=[](const auto &){};
+        callbacks.event=[this,event=std::move(event)](const auto &attempt){
+            if(TaskSchedulerImpl::is_current_scheduler_thread())++control_events;
+            if(event)event(attempt);
+        };
         callbacks.read_result=[](const auto &,const auto &,const auto &){return std::vector<std::string>{std::string(64,'a')};};
         callbacks.confirm_result=[this,outputs](const auto &,const auto &worker,const auto &result,const auto &hashes){
             return PreparedTaskResult{[this,outputs,worker,result,hashes]{
@@ -71,6 +75,37 @@ struct Fixture {
         return reply.get();
     }
 };
+void control_thread_observation() {
+    check(!TaskSchedulerImpl::is_current_scheduler_thread(), "ordinary caller is not a scheduler control thread");
+    {
+        Fixture f("event-thread-observation");
+        f.submit("event-thread-observation");await_event([&]{return f.remote->submits==1;});
+        f.complete("event-thread-observation");
+        auto reply=std::async(std::launch::async,[&]{
+            check(!TaskSchedulerImpl::is_current_scheduler_thread(), "DAG waiter is not the scheduler control thread");
+            return f.query->wait_events();
+        });
+        check(f.result(reply).size()==1 && f.control_events>0, "actual scheduler event callbacks observe the control scope");
+    }
+    check(!TaskSchedulerImpl::is_current_scheduler_thread(), "scheduler shutdown cannot contaminate caller TLS");
+    {
+        std::atomic<bool> fail{true}, observed{false};
+        Fixture f("event-thread-failure",{},false,{},nullptr,[&](const RemoteAttempt &){
+            if(fail.exchange(false)) {
+                observed=TaskSchedulerImpl::is_current_scheduler_thread();
+                throw std::runtime_error("scheduler observation callback failure");
+            }
+        });
+        f.submit("event-thread-failure");
+        auto reply=std::async(std::launch::async,[&]{
+            try { f.query->wait_events(); }
+            catch(const std::runtime_error &error) { return std::string(error.what())=="scheduler observation callback failure"; }
+            return false;
+        });
+        check(f.result(reply) && observed, "query callback failure is observed inside the actual scheduler scope");
+    }
+    check(!TaskSchedulerImpl::is_current_scheduler_thread(), "exceptional query cleanup preserves caller thread identity");
+}
 void completion_and_quiet() {
     Fixture f("event-completion");f.submit("event-completion");await_event([&]{return f.remote->submits==1;});
     std::this_thread::sleep_for(40ms);const auto before=f.remote->refreshes.load();
@@ -134,18 +169,30 @@ void deadlines() {
         check(f.result(reply) && f.remote->reads==0 && f.selected==0,"deadline required polling or changed failure semantics");
     }
 }
-void lineage_exhaustion() {
+void lineage_retry_identity() {
     NetworkOptions options;options.max_attempts=1;
     Fixture f("event-lineage",options);f.submit("event-lineage");await_event([&]{return f.remote->submits==1;});
     f.complete("event-lineage");auto first=std::async(std::launch::async,[&]{return f.query->wait_events();});
-    check(f.result(first).size()==1,"lineage fixture did not complete original attempt");f.query->acknowledge_events();
+    const auto completed=f.result(first);
+    check(completed.size()==1 && completed[0].kind==TaskSetEventKind::Completed &&
+        completed[0].execution.round==1 && completed[0].results.size()==1 &&
+        completed[0].results[0].identity.attempt_id==0,"lineage fixture did not complete the original identity");
+    f.query->acknowledge_events();
     f.query->submit_tasks({1,2},{simulated_task("event-lineage",1,0)});
+    await_event([&]{return f.remote->submits==2;});
     auto second=std::async(std::launch::async,[&]{return f.query->wait_events();});
-    const auto failed=f.result(second);
-    check(failed.size()==1 && failed[0].kind==TaskSetEventKind::Failed &&
-        failed[0].detail=="attempt limit reached during lineage recovery" && f.remote->submits==1,
-        "offer-time lineage failure did not reach the DAG without polling");
+    f.complete("event-lineage"); // A late terminal notice from the successful old round.
+    check(second.wait_for(30ms)==std::future_status::timeout && f.selected==1,
+        "old Attempt notice completed or selected output in the replacement Stage round");
+    f.owner->status_updates(f.remote->nodes[0].descriptor(),{{2,{"event-lineage",1,0,1},"succeeded"}});
+    const auto recovered=f.result(second);
+    check(recovered.size()==1 && recovered[0].kind==TaskSetEventKind::Completed &&
+        recovered[0].execution.round==2 && recovered[0].task_set!=completed[0].task_set &&
+        recovered[0].results.size()==1 && recovered[0].results[0].identity.attempt_id==1 &&
+        f.remote->submits==2 && f.selected==2,
+        "successful prior round consumed new failure budget or replacement output reused old Attempt identity");
 }
+
 void optional_dag_deadline() {
     for(bool moving:{false,true}) {
         const std::string name=moving?"event-optional-bounded":"event-optional-deadline";
@@ -193,12 +240,13 @@ void registry_notifications() {
 }
 }
 void scheduler_event_contracts() {
+    std::cerr<<"events: control thread observation\n";control_thread_observation();
     std::cerr<<"events: completion/quiet\n";completion_and_quiet();
     std::cerr<<"events: cancellation/stop\n";cancellation_and_stop();
     std::cerr<<"events: capacity/query-lock\n";resource_and_lock();
     std::cerr<<"events: selection-lock\n";selection_lock();
     std::cerr<<"events: deadlines\n";deadlines();
-    std::cerr<<"events: lineage failure\n";lineage_exhaustion();
+    std::cerr<<"events: lineage retry identity\n";lineage_retry_identity();
     std::cerr<<"events: optional DAG deadline\n";optional_dag_deadline();
     std::cerr<<"events: registry\n";registry_notifications();
     std::cout<<"PASS scheduler events: quiet completion early-notice cancel stop capacity query-lock selection-lock deadlines registry\n";

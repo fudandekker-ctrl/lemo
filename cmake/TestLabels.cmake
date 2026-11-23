@@ -65,6 +65,7 @@ cspark_label_tests(ut
   sql_api_conf_ansi_false
   sql_api_conf_ansi_uppercase_false
   sql_conf_scope
+  native_planner_conf_runtime
   sql_conf
   config_reader
   config_builder
@@ -629,6 +630,7 @@ cspark_label_tests(plan
   sql_api_conf_ansi_false
   sql_api_conf_ansi_uppercase_false
   sql_conf_scope
+  native_planner_conf_runtime
   sql_conf
   config_reader
   config_builder

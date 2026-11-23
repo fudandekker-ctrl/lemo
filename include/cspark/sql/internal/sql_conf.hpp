@@ -23,6 +23,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <thread>
 namespace cspark::sql::internal {
 namespace config = cspark::internal::config;
 class UnsupportedSQLConfPath : public std::logic_error {
@@ -55,6 +56,20 @@ public:
     static void set_runtime(std::shared_ptr<const SQLConfRuntime>);
     // Host observation, without initializing the SQLConf companion recursively.
     static std::optional<bool> testing_mode();
+    // Ownable withExistingConf frame. Construct and destroy on the same thread;
+    // query activation may own it, but it never creates a second config stack.
+    class ExistingScope {
+    public:
+        explicit ExistingScope(Ptr);
+        ~ExistingScope() noexcept;
+        ExistingScope(const ExistingScope &) = delete;
+        ExistingScope &operator=(const ExistingScope &) = delete;
+        ExistingScope(ExistingScope &&) = delete;
+        ExistingScope &operator=(ExistingScope &&) = delete;
+    private:
+        Ptr previous_;
+        const std::thread::id thread_ = std::this_thread::get_id();
+    };
     template<class F> static decltype(auto) with_existing_conf(Ptr conf, F &&action) {
         ExistingScope scope(std::move(conf));
         return std::forward<F>(action)();
@@ -126,15 +141,6 @@ protected:
     virtual Entries raw_snapshot() const;
     virtual const config::ConfigReader &config_reader() const;
 private:
-    class ExistingScope {
-    public:
-        explicit ExistingScope(Ptr);
-        ~ExistingScope();
-        ExistingScope(const ExistingScope &) = delete;
-        ExistingScope &operator=(const ExistingScope &) = delete;
-    private:
-        Ptr previous_;
-    };
     static thread_local Ptr existing_conf_;
     struct Settings {
         std::recursive_mutex mutex;

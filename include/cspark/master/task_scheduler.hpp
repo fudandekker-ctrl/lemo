@@ -190,6 +190,9 @@ class TaskSchedulerImpl {
 public:
     explicit TaskSchedulerImpl(DispatchPipelineLimits limits = {});
     ~TaskSchedulerImpl();
+    // Observes the actual master control-thread scope; no thread registry,
+    // task state or lifetime ownership is created by this query.
+    static bool is_current_scheduler_thread() noexcept;
     std::shared_ptr<TaskSchedulerQuery> create_query(std::string query,
         NetworkOptions options, SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});

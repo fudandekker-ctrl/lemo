@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <iostream>
 #include <thread>
+#include <type_traits>
 namespace {
 using namespace cspark::sql::internal;
 namespace c = cspark::internal::config;
@@ -219,6 +220,43 @@ protected:
         SQLConf::set_conf_with_check(key, value);
     }
 };
+void ownable_existing_scopes() {
+    static_assert(!std::is_copy_constructible_v<SQLConf::ExistingScope> && !std::is_move_constructible_v<SQLConf::ExistingScope>);
+    static_assert(!std::is_copy_assignable_v<SQLConf::ExistingScope> && !std::is_move_assignable_v<SQLConf::ExistingScope>);
+    const auto prior = SQLConf::get();
+    auto outer = std::make_shared<SQLConf>();
+    auto inner = std::make_shared<SQLConf>();
+    {
+        auto scope = std::make_unique<SQLConf::ExistingScope>(outer);
+        check(SQLConf::get() == outer, "owned existing scope exposes the exact query SQLConf");
+        rejects([&] {
+            SQLConf::ExistingScope nested(inner);
+            check(SQLConf::get() == inner, "owned and lexical scopes compose on the same TLS stack");
+            throw std::runtime_error("owned scope body");
+        }, "owned scope body");
+        check(SQLConf::get() == outer, "throwing inner scope restores the exact outer configuration");
+        SQLConf::with_existing_conf(nullptr, [&] { check(SQLConf::get() == prior, "null lexical scope temporarily clears an owned frame"); });
+        check(SQLConf::get() == outer, "null lexical scope restores the owned frame");
+        std::exception_ptr error;
+        std::thread other([&] {
+            try {
+                check(SQLConf::get() != outer, "ownable scope is not inherited by an unrelated thread");
+                SQLConf::ExistingScope nested(inner);
+                check(SQLConf::get() == inner, "another thread owns its independent existing scope");
+            } catch (...) { error = std::current_exception(); }
+        });
+        other.join();if(error)std::rethrow_exception(error);
+        check(SQLConf::get() == outer, "other-thread activation cannot replace caller TLS");
+    }
+    check(SQLConf::get() == prior, "destroying an owned frame restores the original configuration");
+    std::weak_ptr<SQLConf> weak;
+    {
+        auto retained = std::make_shared<SQLConf>();weak = retained;
+        SQLConf::ExistingScope scope(retained);retained.reset();
+        check(!weak.expired() && SQLConf::get() == weak.lock(), "active TLS retains the actual configuration owner");
+    }
+    check(weak.expired(), "scope exit releases the query configuration without a cycle");
+}
 void helper_contracts() {
     Helper helper;
     auto conf = std::make_shared<SQLConf>();
@@ -255,7 +293,7 @@ void helper_contracts() {
 }
 }
 int main() {
-    try { task_contracts(); readonly_batch_monitor(); scope_and_host_contracts(std::make_shared<Runtime>()); helper_contracts(); }
+    try { task_contracts(); readonly_batch_monitor(); scope_and_host_contracts(std::make_shared<Runtime>()); ownable_existing_scopes(); helper_contracts(); }
     catch (const std::exception &error) { cspark::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

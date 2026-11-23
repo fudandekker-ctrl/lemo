@@ -1,4 +1,5 @@
 #include "cspark/common/log_record.hpp"
+#include "cspark/cli/query_planning.hpp"
 #include "cspark/cli/internal_execution.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/task_execution.hpp"
@@ -57,6 +58,10 @@ std::unique_ptr<cspark::FileIO> read_file_io(const std::string &storage) {
 
 int main(int argc, char **argv) {
     try {
+        // Native process properties use exact environment keys. This is not a
+        // JVM system-property loader or a default SQL Session/namespace.
+        cspark::install_native_planning_sql_conf_runtime(cspark::internal::config::SystemProvider(
+            [](const std::string &key) { return cspark::internal::config::EnvProvider{}.get(key); }));
         if (argc >= 2 && (std::string(argv[1]) == "resume-write" ||
                           std::string(argv[1]) == "reclaim-local" ||
                           std::string(argv[1]) == "reclaim-s3"))

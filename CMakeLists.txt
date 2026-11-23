@@ -233,7 +233,7 @@ cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.
 target_link_libraries(cspark_entry PRIVATE cspark_runtime_filter)
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
 # Public CLI headers expose planning values/native compilation, never role services.
-target_link_libraries(cspark_entry PUBLIC cspark_master_planning cspark_duckdb_planning
+target_link_libraries(cspark_entry PUBLIC cspark_master_planning cspark_duckdb_planning cspark_sql_configuration
   PRIVATE cspark_physical_optimizer cspark_master cspark_transaction cspark_metadata_client cspark_worker)
 add_executable(cspark src/cli/main.cpp src/cli/cluster.cpp)
 target_link_libraries(cspark PRIVATE cspark_entry cspark_worker)
@@ -835,6 +835,10 @@ if(BUILD_TESTING)
   set_tests_properties(sql_api_conf sql_api_conf_sql_first sql_api_conf_concurrent sql_api_conf_reentrant_bootstrap sql_api_conf_module_failure sql_api_conf_ansi_false sql_api_conf_ansi_uppercase_false PROPERTIES TIMEOUT 30)
   set_tests_properties(sql_api_conf_ansi_false PROPERTIES ENVIRONMENT "SPARK_ANSI_SQL_MODE=false")
   set_tests_properties(sql_api_conf_ansi_uppercase_false PROPERTIES ENVIRONMENT "SPARK_ANSI_SQL_MODE=FALSE")
+  add_executable(native_planner_conf_runtime_test tests/cli/planner_conf_runtime_test.cpp)
+  target_link_libraries(native_planner_conf_runtime_test PRIVATE cspark_entry)
+  add_test(NAME native_planner_conf_runtime COMMAND native_planner_conf_runtime_test)
+  set_tests_properties(native_planner_conf_runtime PROPERTIES TIMEOUT 30)
   add_executable(sql_conf_scope_test tests/configuration/sql_conf_scope_test.cpp)
   target_link_libraries(sql_conf_scope_test PRIVATE cspark_sql_configuration cspark_catalyst)
   add_test(NAME sql_conf_scope COMMAND sql_conf_scope_test)

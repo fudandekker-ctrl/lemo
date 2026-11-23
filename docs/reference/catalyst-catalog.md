@@ -262,7 +262,7 @@ Streaming 在入口明确拒绝；实际存在的临时View也明确拒绝尚未
 | 固定结构 / 已核源码 | 当前结构 | 必须保留的合同与必要适配 |
 |---|---|---|
 | SQLConf.scala:61–139 / companion SQL entry与static keys | ConfigEntryNode已有全局通用registry；本批SQLConf新增独立SQL注册身份与static keys | SQL registry独立分类、身份比较、写锁与copy-on-write发布；buildConf的onCreate登记、buildStaticConf先登记static再SQL entry。不复制第二套默认值，不把所有Spark配置误判为SQL可修改项；非static合并与SparkConf显式导入区分 |
-| SQLConf.scala:146–241 / get、withExistingConf、fallback、getter | 本批getter/作用域已有；scheduler线程观察接口已定义，真实宿主未接 | TaskContext存在时existingConf优先，否则每次新建ReadOnlySQLConf；普通线程existingConf优先，否则动态会话getter。fallback每线程独立；existing scope异常/嵌套均恢复；scheduler event线程缺existing时testing拒绝、非testing按源getter。不能按executor进程身份判断，也不能静默使用一次捕获的session |
+| SQLConf.scala:146–241 / get、withExistingConf、fallback、getter | 本批getter/作用域已有；scheduler线程观察和真实进程属性宿主已接，完整活动Session getter仍缺 | TaskContext存在时existingConf优先，否则每次新建ReadOnlySQLConf；普通线程existingConf优先，否则动态会话getter。fallback每线程独立；existing scope异常/嵌套均恢复；scheduler event线程缺existing时testing拒绝、非testing按源getter。不能按executor进程身份判断，也不能静默使用一次捕获的session |
 | SQLConf.scala:5745–5754,6610–6693 / settings、reader、set/get | ConfigProvider/ConfigReader/typed Entry与Builder已有；本批已有SQLConf实例及四类读取 | 同步可变settings及live reader；未知用户键可保存；string setter只校验SQL注册项，typed setter校验对象身份并按原stringConverter写入。四种get重载分开，详见下文 |
 | SQLConf.scala:6695–6821 / 枚举、移除/弃用、复制 | 原配置模块没有SQL专属这些角色 | 显式getAllConfs为拥有快照；getAllDefinedConfs先加载StaticSQLConf/可选Hive再显示公开entry定义；removed禁止非原默认值、deprecated告警，不能静默绕过。clone独立settings、按string setter重建；static限制不能擅自下沉成所有setter统一禁写 |
 | ReadOnlySQLConf.scala:31–67 / TaskContextConfigProvider | 本批ReadOnlySQLConf/TaskContextConfigProvider已消费真实TaskContext与同一LocalProperties | settings引用原Task属性身份；provider每次live lookup，不能用snapshot替代。set/unset/clear与clone/copy分别明确拒绝；C++必须保证配置/provider不悬空借用已结束的TaskContext，不能复制属性来掩盖生命周期缺口 |
@@ -297,7 +297,7 @@ Streaming 在入口明确拒绝；实际存在的临时View也明确拒绝尚未
 
 | 原owner后续项 | 影响与退出条件 |
 |---|---|
-| query-context / API、真实session/scheduler getter与RDD交接 | 本批Task只读/get/withExistingConf/SQLConfHelper限定合同已验证；SqlApiConf同步已实现；真实活动session/停服fallback与scheduler线程观察绑定仍缺；[SQLExecutionRDD限定交接](spark-plan.md#sql-execution-rdd)本批已接；完整生产组合仍缺。已有host fixture不是这些生产消费者，不判query-context闭合 |
+| query-context / API、真实session/scheduler getter与RDD交接 | 本批Task只读/get/withExistingConf/SQLConfHelper限定合同已验证；SqlApiConf同步已实现；真实活动session/停服fallback仍缺；scheduler控制线程观察已由生产runtime消费；[SQLExecutionRDD限定交接](spark-plan.md#sql-execution-rdd)本批已接；完整生产组合仍缺。已有host fixture不是这些生产消费者，不判query-context闭合 |
 | configuration / NULL与非字符串copy重载 | 当前typed setter遇stringConverter返回缺值时明确拒绝；原允许的NULL typed值、null settings、任意Any.toString copy重载未覆盖。普通空字符串支持；补齐时保持存在性与缺值区别，不把None转换成空串 |
 | query-context / static枚举与redaction | getAllDefinedConfs的Static/Hive加载、公开定义显示及完整redactOptions尚未提供；需保留源加载/失败与显示defaultDefinition区别，未提供函数不冒称有效枚举/脱敏。metadata静态源字段已核，不等于所有typed SQL声明已迁入 |
 | query-context / 诊断、声明与生产组合 | 当前missing-key以out_of_range保留SQL_CONF_NOT_FOUND文本，removed以invalid_argument保留键/版本/说明；原structured异常资源/SQLState、测试用RemovedConfig非法版本构造及全声明/便捷getter仍待补。先接必要真实消费者，不能用这些细节拖住其它基础模块，也不能从最终目标删除 |
@@ -319,7 +319,7 @@ SQLConf.get现已有真实获取分支，但缺非Task宿主时明确拒绝，�
 
 [本批最终聚焦](../../runs/test-runner/20261123-sqlconf-scope-final4/report.json)为sql_conf_scope、sql_conf、task_context、task_core、thread_context、module_boundaries共6项；[日常准备](../../runs/dev-prepare/20261123-sqlconf-scope/report.json)prepared，属于后续helper限定修订前的准备证据。初始scope测试因预期异常文本与实际拒绝文本不同而失败，修订断言后通过；最终又补conf override与静态get区别的源断言。收尾自审修正Readonly批量set错锁base settings的差异，新增有界并发写入/校验回调的实际Task属性monitor断言，thread_context仅作线程框架回归；直接属性/clone消费者另选spark_context_properties补验。测试包括真实Context/provider实时读取、跨TLS存活/最后释放、未拥有Context拒绝、只读各出口、两种线程配置、scope异常、scheduler/testing短路、fixture动态会话停止、getter重入/析构重入、helper重复键/设置中失败/返回所有权/finally错误覆盖。原TaskContext与Task取消/回链夹具也按当前头文件重建并通过；[SparkContext属性/clone直接消费者补验](../../runs/test-runner/20261123-sqlconf-scope-properties/report.json)单独填补LocalProperties helper交接证据，未重复前述6项；未运行真实Worker/SQLExecutionRDD/PG、并发生产会话/停服或JVM cluster suite。
 
-SQLExecutionRDD/QueryExecution.to_rdd本批已按当前SQLConf原语完成[创建时捕获与父iterator scope](spark-plan.md#sql-execution-rdd)限定交接，详细合同/测试只归该owner。此项不闭合SQLConf API或真实Session/scheduler宿主，也不证明配置经Task codec跨实例传播。
+SQLExecutionRDD/QueryExecution.to_rdd本批已按当前SQLConf原语完成[创建时捕获与父iterator scope](spark-plan.md#sql-execution-rdd)限定交接，详细合同/测试只归该owner。此项不闭合SQLConf API或真实Session；生产scheduler宿主接入见下方native host，也不证明配置经Task codec跨实例传播。
 
 
 ### SQL API 配置层次与 typed 声明
@@ -356,3 +356,9 @@ Analyzer/Optimizer迭代配置的前置声明已按固定SQLConf.scala:243–248
 迭代配置的接线时机已核明：固定Analyzer.scala:348–352和Optimizer.scala:71–74的fixedPoint均在组装批次时读取当前conf，Optimizer.scala:482起每次batches还读取排除配置。不能仅在Analyzer/Optimizer构造时把两个getter拷入现有maximum_iterations就宣称完成：同一会话分析器跨查询会观察后续配置变化。后续公共接缝须保留每次execute/批次构造的查询配置作用域，并同时供给RuleExecutor设置；尚未装配的默认规则组继续明确拒绝。typed getter可独立补齐，动态fixedPoint消费者及相关验证现已补入；完整默认配置/会话装配仍未完成。
 
 Optimizer排除配置已按固定SQLConf.scala:330–337/5760增加public optional string声明与直接getter；原CSV解释仍由Optimizer拥有，每次batches读取当前作用域配置，不在SQLConf中解析或缓存。真实消费者与本批验证见[规则owner](catalyst-rules.md#optimizer-framework)，不代表正式会话安装完成。
+
+### 可拥有的 SQLConf scope 与真实 native host
+
+`SQLConf::ExistingScope`公开原同一TLS机制为不可复制/移动的RAII类型，保存/异常恢复原配置，null临时清除语义保持；构造/析构必须同线程，跨线程销毁fail-fast。没有新配置栈或Session getter。生产`install_native_planning_sql_conf_runtime`由entry组合required SystemProvider、现有SparkEnvUtils的实际testing观察及TaskSchedulerImpl唯一控制线程只读TLS观察；main在路由前显式以EnvProvider exact key提供真实进程属性。缺source/读取异常透传，不用恒false runtime。嵌入消费者也须在SQLConf首次加载前显式安装。
+
+该前置包不创建active/default Session、namespace、identity cache或另一scheduler。`QueryExecutionSession.activate`的真实Session组合、PG会话配置来源与完整目录依赖仍待接；运行验证以[迁移路线图](../development/roadmap.md#spark-trunk-priority)具名报告为准。

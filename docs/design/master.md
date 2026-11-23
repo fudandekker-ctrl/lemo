@@ -351,7 +351,7 @@ Task 查找从逐份线性扫描改为有序映射查找，索引构造及空间
 
 Stage 执行轮次由 DAGScheduler 的查询内存 Stage 记录分配并原样关联 TaskSet 及其完成/失败事件；单个 Task 的 Attempt 编号跨轮次保持单调。失效 TaskSet 即使仍有在途任务，也不能选择迟到输出或完成新轮次；资源只有确认终止后释放，无法确认时保留占用可能性。旧轮次只退役自身 TaskSet 与在途 Attempt，pending 摘要按 Stage 轮次核对，不能删除新轮次的就绪资格。节点重启/注册代次围栏与 Stage 轮次围栏共同生效，不互相替代。
 
-错误是否重试、是否计入任务失败次数和兼容性总 Attempt 上限分别表达；TaskFailure 的 Execution 类别仍按永久 TaskError 处理，Fetch 保持依赖修复，Infrastructure 保持 Attempt 丢失处理；可选引擎诊断仅用于观测，不按原生错误码或诊断文本推断可恢复性。取消或终态停止新的接纳、派发与重试，所有在途处理遵守同一取消围栏。
+错误是否重试与是否计入任务失败次数分别表达；Attempt身份沿查询单调分配，仅受身份溢出保护，成功旧Stage轮次不消耗新轮次的失败预算；同TaskSet实际尝试和累计失败仍受现有max_attempts保护，成功选中后清除失败计数；TaskFailure 的 Execution 类别仍按永久 TaskError 处理，Fetch 保持依赖修复，Infrastructure 保持 Attempt 丢失处理；可选引擎诊断仅用于观测，不按原生错误码或诊断文本推断可恢复性。取消或终态停止新的接纳、派发与重试，所有在途处理遵守同一取消围栏。
 
 ## 任务分配
 

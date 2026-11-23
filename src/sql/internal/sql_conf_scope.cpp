@@ -18,6 +18,7 @@
 #include "cspark/sql/internal/sql_conf.hpp"
 #include "cspark/sql/internal/sql_conf_module.hpp"
 #include "cspark/sql/internal/read_only_sql_conf.hpp"
+#include <exception>
 namespace cspark::sql::internal {
 namespace {
 struct ScopeRuntime {
@@ -29,7 +30,11 @@ ScopeRuntime &runtime() { static ScopeRuntime value; return value; }
 }
 thread_local SQLConf::Ptr SQLConf::existing_conf_;
 SQLConf::ExistingScope::ExistingScope(Ptr conf) : previous_(std::move(existing_conf_)) { existing_conf_ = std::move(conf); }
-SQLConf::ExistingScope::~ExistingScope() { existing_conf_ = std::move(previous_); }
+SQLConf::ExistingScope::~ExistingScope() noexcept {
+    // Restoring another thread's TLS would silently corrupt both scopes.
+    if (thread_ != std::this_thread::get_id()) std::terminate();
+    existing_conf_ = std::move(previous_);
+}
 SQLConf::Ptr SQLConf::get_fallback_conf() { (void)SQLConfModule::get(); thread_local auto conf = std::make_shared<SQLConf>(); return conf; }
 void SQLConf::set_sql_conf_getter(Getter getter) {
     if (!getter) throw std::invalid_argument("SQLConf getter must not be empty");

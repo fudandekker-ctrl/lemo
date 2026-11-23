@@ -8,6 +8,23 @@
 #include <sstream>
 
 namespace cspark {
+namespace {
+thread_local const TaskSchedulerImpl *active_scheduler_control = nullptr;
+class SchedulerControlThreadScope {
+public:
+    explicit SchedulerControlThreadScope(const TaskSchedulerImpl *owner)
+        : previous_(active_scheduler_control) { active_scheduler_control = owner; }
+    ~SchedulerControlThreadScope() { active_scheduler_control = previous_; }
+    SchedulerControlThreadScope(const SchedulerControlThreadScope &) = delete;
+    SchedulerControlThreadScope &operator=(const SchedulerControlThreadScope &) = delete;
+private:
+    const TaskSchedulerImpl *previous_;
+};
+}
+bool TaskSchedulerImpl::is_current_scheduler_thread() noexcept {
+    return active_scheduler_control != nullptr;
+}
+
 // Per-resource-domain, per-host-round derived lookup. Candidate identities never
 // change within a round; occupied counts remain mutable and Registry still reserves.
 struct SharedResourceOffers {
@@ -676,6 +693,7 @@ void TaskSchedulerImpl::status_updates(const SchedulingWorker &worker,const std:
     if(accepted)signal_->notify();
 }
 void TaskSchedulerImpl::run() {
+    SchedulerControlThreadScope observed_thread(this);
     using Clock = std::chrono::steady_clock;
     auto seen = uint64_t(0);
     auto next = Clock::time_point::max();
