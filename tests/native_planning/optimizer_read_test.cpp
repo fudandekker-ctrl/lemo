@@ -19,9 +19,12 @@
 #include "cspark/catalyst/analysis/function_registry.hpp"
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/native_planning/catalyst_local_relation.hpp"
 #include "cspark/native_planning/fixed_scan.hpp"
 #include "cspark/execution/spark_optimizer.hpp"
+#include "cspark/execution/spark_planner.hpp"
+#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/catalog/catalog_manager.hpp"
@@ -39,6 +42,13 @@ namespace e = execution;
 namespace d = duckdb;
 using LP = c::LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+template<class Left, class Right> bool same_output(const std::shared_ptr<Left> &left, const std::shared_ptr<Right> &right) {
+    const auto a = left->output(), b = right->output();
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!a[i] || !b[i] || !a[i]->fast_equals(*b[i])) return false;
+    return true;
+}
 template<class Error, class F> void rejects(F action) {
     try { action(); } catch (const Error &) { return; }
     throw std::runtime_error("native optimizer expected refusal was not preserved");
@@ -155,6 +165,43 @@ void original_default_chain(Fixture &f) {
     auto literal = std::make_shared<c::Literal>(d::Value::BIGINT(7));
     validate_native_optimizer_read_plan(*f.connection, optimizer.execute(project(literal, std::make_shared<c::OneRowRelation>())),
         c::OptimizerReadPhase::After);
+}
+void count_one_shuffle_profile(Fixture &f) {
+    const auto source = f.scan();
+    const auto projected = std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(source->output()[1], "same"),
+        std::make_shared<c::Alias>(source->output()[1], "same"), source->output()[0]}, source);
+    const auto input = std::make_shared<c::Repartition>(1, true,
+        std::make_shared<c::Repartition>(1, true, projected));
+    validate_native_optimizer_read_plan(*f.connection, input, c::OptimizerReadPhase::Before);
+    e::SparkOptimizer optimizer(f.manager, f.session, f.extensions, f.settings());
+    const auto optimized = optimizer.execute(input);
+    const auto repartition = std::dynamic_pointer_cast<const c::Repartition>(optimized);
+    check(repartition && repartition->num_partitions() == 1 && repartition->shuffle() &&
+        !std::dynamic_pointer_cast<const c::Repartition>(repartition->child()),
+        "original default CollapseRepartition must retain only the outer count-one Shuffle");
+    check(same_output(optimized, input), "default optimization preserves original child Schema/ExprIds");
+    validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+    e::SparkPlannerSettings settings;
+    settings.join_selection.join_selection.num_shuffle_partitions = 2;
+    e::SparkPlannerBackend backend; backend.hint_error_handler = f.hints;
+    const auto planner = std::make_shared<e::SparkPlanner>(settings, backend, f.extensions);
+    const auto physical = planner->plan(optimized).next();
+    const auto exchange = std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(physical);
+    check(exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::REPARTITION_BY_NUM &&
+        std::dynamic_pointer_cast<const c::SinglePartition>(exchange->output_partitioning()) &&
+        same_output(exchange, optimized),
+        "original seven-strategy Planner must produce a genuine SinglePartition ShuffleExchange");
+    for (const auto &child : std::vector<LP>{source, repartition->child()}) {
+        for (const auto &outside : std::vector<LP>{std::make_shared<c::Repartition>(2, true, child),
+                std::make_shared<c::Repartition>(1, false, child), std::make_shared<c::Repartition>(2, false, child),
+                std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, child, 1)}) {
+            for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
+                rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, outside, phase); });
+            rejects<c::UnsupportedOptimizerPath>([&] { optimizer.execute(outside); });
+        }
+    }
+    check(f.splits == 0, "profile/optimizer/Planner must not invoke partition planning or source reading");
 }
 class Escape final : public c::Rule<c::LogicalPlan> {
 public:
@@ -300,7 +347,7 @@ int main() {
         for (const bool ansi : {false, true}) {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); count_one_shuffle_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); factory_contract(fixture);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";

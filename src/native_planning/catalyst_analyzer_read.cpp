@@ -97,9 +97,22 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             require(node->children().empty() && node->output().empty(), "OneRowRelation must have its original empty layout");
             return;
         }
-        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Join>(*node)))
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Repartition>(*node) || exact<c::Join>(*node)))
             unsupported("native read analysis logical node family is not yet supported");
+        if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
+            // This is the existing permanent count-one Shuffle producer, not
+            // Coalesce/RoundRobin or expression-based repartition qualification.
+            if (repartition->num_partitions() != 1 || !repartition->shuffle())
+                unsupported("native read analysis only supports Repartition(1, shuffle=true)");
+        }
         for (const auto &child : node->children()) visit(child);
+        if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
+            const auto output = repartition->output(), input = repartition->child()->output();
+            require(output.size() == input.size(), "native read Repartition changed its child output width");
+            for (size_t i = 0; i < output.size(); ++i)
+                require(output[i] && input[i] && output[i]->fast_equals(*input[i]),
+                    "native read Repartition changed its child output attributes");
+        }
         Attributes visible;
         for (const auto &child : node->children()) {
             const auto fields = child->output();

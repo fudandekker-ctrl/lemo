@@ -85,9 +85,9 @@
 4. 优先复用有效证据，不为填表、日期、计数或百分比重跑测试；代码仍按完整行为批次聚焦验证，只有改动/失败/新风险/仓库要求才扩大。文档按现有入口检查；不把进度维护变成额外引擎回归或自动 nightly。
 5. 开发与本地提交按完整改动批次组织，可连续推进多轮相关实现，在适当边界集中验证、必要审查、更新文档并提交；不要求逐规则或逐对话提交，也不为创建提交重跑已有有效检查。强耦合的历史积累可作阶段提交，必须标注已有证据及未完成、未验证范围；提交不等于交付或模块闭合。普通编译/夹具错误在批次内修正，不因此反复扩大回归或中断；真实语义/生命周期问题继续按原合同处理。默认不推送远端。
 
-**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（真实PG限定read及Shuffle声明host第5批收尾，28行状态/依赖/owner有限复核）**；自该控制点后已收尾完整批次数：**0**。前一控制点后真实RDD→EP、应用级read入口、显式coordinator/真实PG read链、native carrier/窄注册及声明host共5个行为批次；夹具/诊断/资格修订计原批。28行仍来源核对1、移植中27，无整模块/整集成闭合，不报告总百分比。
+**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（真实PG限定read及Shuffle声明host第5批收尾，28行状态/依赖/owner有限复核）**；自该控制点后已收尾完整批次数：**1**。前一控制点后真实RDD→EP、应用级read入口、显式coordinator/真实PG read链、native carrier/窄注册及声明host共5个行为批次；夹具/诊断/资格修订计原批。28行仍来源核对1、移植中27，无整模块/整集成闭合，不报告总百分比。
 
-主线程与独立代理有限复核总表/近期owner：限定read已有真实SQLConf/Session/Context/request bootstrap、PG→网络Stage/Worker与结果；不再泛称这些完全未接。qualified四查询11/3/9/0行、各3Task、5s RPC配置及500ms失败/trace、跨整数宽度/Join/Agg拒绝与默认旧链边界均保留。carrier/声明host不等于真实wide dependency或Shuffle；source-free零域、完整Session、其它算子、恢复/AQE仍缺。7dc63030预算/资格补审无finding；carrier/host固定快照审查待完成。未重读全部上游/报告，不重新认证历史制品/全模块语义或未测环境；下一次复核仍按里程碑或累计5批触发。
+主线程与独立代理有限复核总表/近期owner：限定read已有真实SQLConf/Session/Context/request bootstrap、PG→网络Stage/Worker与结果；不再泛称这些完全未接。qualified四查询11/3/9/0行、各3Task、5s RPC配置及500ms失败/trace、跨整数宽度/Join/Agg拒绝与默认旧链边界均保留。carrier/声明host不等于真实wide dependency或Shuffle；source-free零域、完整Session、其它算子、恢复/AQE仍缺。7dc63030预算/资格补审无finding；carrier/host已于80f5435b固定快照完成独立静态审查，未发现可操作问题；未据此重新执行或认证原测试。未重读全部上游/报告，不重新认证历史制品/全模块语义或未测环境；下一次复核仍按里程碑或累计5批触发。
 
 
 ### 下一核心里程碑、关键路径与工作量估计
@@ -294,3 +294,7 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 2026-11-23 [native carrier/窄Shuffle注册](../reference/rdd-core.md#native-carrier-与窄-shuffle-注册能力)已复用原ShuffleDependency单体状态机，保原pair API/default/异常顺序且不引入IO或输出账本；[五项聚焦](../../runs/test-runner/20261123-native-shuffle-foundation/report.json)通过。Native host与真正wide RDD/多Stage尚未接，不能以注册控制证明Shuffle已迁完。
 
 2026-11-23 [Native Context Shuffle声明host](../reference/rdd-core.md#native-context-的-shuffle-声明宿主)已接原ID/注册生命周期，无map/IO/输出账本；[四项通过及旧Context文字失配](../../runs/test-runner/20261123-native-shuffle-host/report.json)后[Context补验](../../runs/test-runner/20261123-native-shuffle-host-context-r2/report.json)通过。生产尚未启用host，真实ShuffledRowRDD/宽域EP仍是下一主干。
+
+2026-11-23 真实Single/Gather行为批：原Analyzer/Optimizer限定Repartition(1,true)已沿默认Planner/安全准备进入真实SQLExecutionRDD；NativeShuffledRDD保留原typed宽依赖、声明handle和Coalesced元数据，RDD→EP按真实宽边界生成map/reducer并复用原Stage/Worker。两Worker实际执行、重放、bare Exchange、重复/NULL/独立DuckDB结果与3map→1reducer域在[11项集中检查](../../runs/test-runner/20261123-native-gather-lineage-r2/report.json)通过对应10项；旧Scan缺backend错误文字断言修正后[单项补验](../../runs/test-runner/20261123-native-gather-scan-r3/report.json)通过；本批固定快照独立审查待做。合同归[SparkPlan](../reference/spark-plan.md#真实-sqlexecutionrdd--ep)与[RDD](../reference/rdd-core.md#native-single-shuffled-rdd)。生产应用尚未启用host，PG宽域/Hash等families/source-free零域/完整Session/AQE及恢复仍未闭合；28行状态不升级。
+
+本批[文档检查](../../runs/test-runner/20261123-native-gather-documentation/report.json)通过：193篇、0错误；2条历史过程措辞提示核对为既有固定源/验证范围说明，未把静态检查写成源码语义认证。代码检查复用本批10项与Scan单项补验，不为提交重跑。

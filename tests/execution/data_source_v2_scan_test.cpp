@@ -192,7 +192,7 @@ void ordinary_lazy_values_and_copy() {
     }));
     check(renamed && renamed->output()[0]->name() == "renamed" && renamed->output()[0]->expr_id() == scan->output()[0]->expr_id(),
         "copy changes names without rebinding ids or enforcing scan field names");
-    rejects([&] { scan->execute(); }, "distributed native Task input backend");
+    rejects([&] { scan->execute(); }, "SparkPlan native RDD backend unavailable");
     rejects([&] { scan->execute_columnar(); }, "distributed native Task input backend");
     auto empty_state = std::make_shared<State>(); empty_state->empty = true;
     auto empty = build_scan(empty_state);

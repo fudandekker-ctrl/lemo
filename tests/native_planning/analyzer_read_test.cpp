@@ -19,6 +19,7 @@
 #include "cspark/native_planning/catalyst_analyzer_settings.hpp"
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_type_coercion.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
@@ -38,6 +39,13 @@ namespace c = cspark::catalyst;
 namespace d = duckdb;
 using LP = c::LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+template<class Left, class Right> bool same_output(const std::shared_ptr<Left> &left, const std::shared_ptr<Right> &right) {
+    const auto a = left->output(), b = right->output();
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!a[i] || !b[i] || !a[i]->fast_equals(*b[i])) return false;
+    return true;
+}
 template<class Error, class F> void rejects(F action) {
     try { action(); } catch (const Error &) { return; }
     throw std::runtime_error("required native read analysis error was not preserved");
@@ -54,11 +62,22 @@ void native_domain(d::Connection &connection) {
     auto plan = read_query(connection);
     validate_native_analyzer_read_plan(connection, plan);
     check(!plan->analyzed(), "native capability validation never marks analyzed");
+    const auto shuffled = std::make_shared<c::Repartition>(1, true, plan);
+    validate_native_analyzer_read_plan(connection, shuffled);
+    check(same_output(shuffled, plan) && !shuffled->analyzed(),
+        "count-one Shuffle proof preserves child Schema/ExprIds without marking analyzed");
+    for (const auto &outside : std::vector<LP>{std::make_shared<c::Repartition>(2, true, plan),
+            std::make_shared<c::Repartition>(1, false, plan), std::make_shared<c::Repartition>(2, false, plan),
+            std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{}, plan, 1)})
+        rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, outside); });
     auto project = std::dynamic_pointer_cast<const c::Project>(plan);
     auto input = project->child();
     auto foreign = std::make_shared<c::AttributeReference>("key", d::LogicalType::BIGINT, false);
     auto escaped = std::make_shared<c::Project>(c::Project::ProjectList{foreign}, input);
     rejects<std::invalid_argument>([&] { validate_native_analyzer_read_plan(connection, escaped); });
+    rejects<std::invalid_argument>([&] {
+        validate_native_analyzer_read_plan(connection, std::make_shared<c::Repartition>(1, true, escaped));
+    });
     auto unknown = std::make_shared<c::Project>(c::Project::ProjectList{
         std::make_shared<c::Alias>(c::UnresolvedAttribute::quoted("key"), "unresolved")}, input);
     rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, unknown); });

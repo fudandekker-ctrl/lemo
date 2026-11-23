@@ -1,8 +1,10 @@
 #pragma once
 #include <memory>
+#include <stdexcept>
 namespace duckdb { class DataChunk; }
 namespace cspark::rdd { template<class T> class RDD; }
 namespace cspark::execution {
+namespace exchange { class ShuffleExchangeExec; }
 class ProjectExec;
 class FilterExec;
 namespace datasources::v2 { class BatchScanExec; }
@@ -16,6 +18,9 @@ public:
     virtual ~SparkPlanRDDBackend() = default;
     virtual BatchRDDPtr data_source(std::shared_ptr<const datasources::v2::BatchScanExec>) const = 0;
     virtual BatchRDDPtr project(std::shared_ptr<const ProjectExec>, BatchRDDPtr parent) const = 0;
+    virtual BatchRDDPtr shuffle_exchange(std::shared_ptr<const exchange::ShuffleExchangeExec>, BatchRDDPtr) const {
+        throw std::logic_error("ShuffleExchange requires the Stage/Task Shuffle backend");
+    }
     virtual BatchRDDPtr filter(std::shared_ptr<const FilterExec>, BatchRDDPtr parent) const = 0;
 };
 } // namespace cspark::execution

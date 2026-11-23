@@ -20,6 +20,7 @@
 #include "cspark/execution/spark_planner.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
+#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/lazy_expression.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
@@ -39,13 +40,15 @@ QueryExecution::LogicalPtr require_logical(QueryExecution::LogicalPtr plan) {
     if (!plan) throw std::logic_error("QueryExecution collaborator returned null logical plan");
     return plan;
 }
-void require_native_narrow_rdd_plan(const SparkPlan::Ptr &root) {
+void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     auto node = root;
     for (;;) {
         if (std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(node)) return;
-        if ((!std::dynamic_pointer_cast<const ProjectExec>(node) && !std::dynamic_pointer_cast<const FilterExec>(node)) ||
+        const auto shuffle = std::dynamic_pointer_cast<const exchange::ShuffleExchangeExec>(node);
+        const bool single = shuffle && std::dynamic_pointer_cast<const c::SinglePartition>(shuffle->output_partitioning());
+        if ((!std::dynamic_pointer_cast<const ProjectExec>(node) && !std::dynamic_pointer_cast<const FilterExec>(node) && !single) ||
                 node->children().size() != 1)
-            throw UnsupportedQueryExecutionPath("native RDD profile supports only Scan/Filter/Project: " + node->node_name());
+            throw UnsupportedQueryExecutionPath("native RDD profile supports only Scan/Filter/Project/Single Shuffle: " + node->node_name());
         node = node->children()[0];
     }
 }
@@ -128,7 +131,7 @@ QueryExecution::QueryExecution(std::shared_ptr<const QueryExecutionSession> sess
               // this is execution construction, not another planning phase.
               auto active = session_->activate();
               if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
-              require_native_narrow_rdd_plan(plan);
+              require_native_rdd_plan(plan);
               plan->bind_rdd_backend(require(profile.backend, "native RDD backend unavailable"));
               auto parent = plan->execute();
               auto conf = require(session_->sql_conf(), "SQLConf unavailable");

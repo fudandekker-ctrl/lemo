@@ -76,6 +76,7 @@ cspark_label_tests(resource_1
   spark_native_preparations
   spark_data_source_v2_scan
   spark_native_scan
+  native_shuffled_rdd
   spark_query_stage
   spark_special_limits
   spark_window_planning
@@ -455,6 +456,7 @@ cspark_label_tests(resource_2
   shuffle_materialization typed_execution shared_shuffle worker_resources
 )
 cspark_label_tests(resource_4
+  native_gather_rdd_execution
   pg_iceberg_tpcds_nightly_partition
   topn_offset_cost
   external_catalog hdfs_scan iceberg_scan network_cluster s3_scan

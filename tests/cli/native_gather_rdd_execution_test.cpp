@@ -1,0 +1,225 @@
+#include <cstdlib>
+#include <unistd.h>
+#include "../registered_cluster_fixture.hpp"
+#include "../native_query_fixture.hpp"
+#include "cspark/cli/native_read_planning.hpp"
+#include "cspark/cli/query_planning.hpp"
+#include "cspark/execution/experimental_methods.hpp"
+#include "cspark/execution/sql_execution_rdd.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/rdd/coalesced_partitioner.hpp"
+#include "cspark/rdd/dynamic_variable.hpp"
+#include "cspark/worker/server.hpp"
+#include "cspark/worker/client.hpp"
+#include "cspark/table/parquet.hpp"
+#include "cspark/executor/executor.hpp"
+#include <algorithm>
+#include <atomic>
+#include <iostream>
+namespace {
+using namespace cspark;
+namespace c = catalyst;
+namespace e = execution;
+namespace p = physical;
+namespace d = duckdb;
+namespace fs = std::filesystem;
+void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
+template<class F> void rejects(F action) {
+    try { action(); } catch (const std::exception &) { return; }
+    throw std::runtime_error("expected unsupported/invalid Gather boundary to reject");
+}
+struct Directory {
+    fs::path path; bool success=false;
+    Directory() {
+        auto text=(fs::temp_directory_path()/"cspark-gather-rdd-ep-XXXXXX").string();
+        if(!mkdtemp(text.data())) throw std::runtime_error("Gather fixture directory");path=text;
+    }
+    ~Directory() {
+        if(success){std::error_code error;fs::remove_all(path,error);}
+        else std::cerr<<"Gather fixture retained: "<<path<<'\n';
+    }
+};
+// Real query runtime, each helper owns a distinct binding connection. No Task
+// executor/lease provider is installed on this Master compilation path.
+class Compile final : public NativeRDDCompileSession {
+public:
+    explicit Compile(std::shared_ptr<NativePlanningRuntime> runtime)
+        : runtime_(std::move(runtime)), connection_(runtime_->database()) {}
+    d::Connection &connection() override { return connection_; }
+private:
+    const std::shared_ptr<NativePlanningRuntime> runtime_;
+    d::Connection connection_;
+};
+class Services final : public NativeRDDPlanningServices {
+public:
+    Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
+        : runtime_(std::move(runtime)), context_(std::move(context)) {}
+    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
+    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
+        ++compilations;return std::make_unique<Compile>(runtime_);
+    }
+    mutable int compilations=0;
+private:
+    const std::shared_ptr<NativePlanningRuntime> runtime_;
+    const std::shared_ptr<NativeSparkContext> context_;
+};
+class Hints final : public c::HintErrorHandler {
+public:
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
+    void hint_overridden(const c::HintInfo &) override { fail(); }
+private:
+    [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("Gather fixture has no hints"); }
+};
+void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
+    std::string excluded;
+    for(const auto *name:{"OptimizeRand","ReorderAssociativeOperator","EliminateSerialization",
+        "UnwrapCastInBinaryComparison","OptimizeCsvJsonExprs","NullPropagation","PushFoldableIntoBranches"}) {
+        if(!excluded.empty())excluded+=',';
+        excluded+=std::string("org.apache.spark.sql.catalyst.optimizer.")+name;
+    }
+    conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
+}
+struct Built {
+    NativeRDDExecution execution;
+    std::weak_ptr<NativeReadSession> session;
+    std::weak_ptr<NativePlanningRuntime> runtime;
+    std::weak_ptr<const NativeFixedInput> source;
+};
+Built compile(const TableDefinition &fixed,bool outer_project) {
+    auto runtime=std::make_shared<NativePlanningRuntime>();
+    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(runtime,context);
+    auto connection=std::make_shared<d::Connection>(runtime->database());
+    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    auto catalog=make_bound_native_read_catalog();
+    NativeReadSessionOptions options;
+    auto session=NativeReadSession::create(connection,catalog,std::make_shared<Hints>(),conf,
+        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+        NativeReadCachePolicy::DisabledRegistration,options);
+    auto query=test::scan_query_fixture("orders",fixed);
+    query.native_blocks[0].filter=comparison_expression(">",test::query_column(query,1,"key"),integer_expression(0));
+    test::query_outputs(query,{{"value",test::query_column(query,1,"value")},
+        {"key",test::query_column(query,1,"key")}});
+    auto splits=std::make_shared<std::atomic<int>>(0);
+    auto provider=make_native_fixed_read_builder({{"orders",fixed}},[splits](p::SourcePartitionDomain domain) {
+        ++*splits;return p::fixed_source_domain_partitions(domain);
+    });
+    auto logical=build_catalyst_query(*connection,query,provider);
+    c::LogicalPlan::Ptr wide=std::make_shared<c::Repartition>(1,true,logical);
+    if(outer_project) {
+        auto attrs=wide->output();
+        wide=std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(attrs[0],"duplicate"),std::make_shared<c::Alias>(attrs[1],"duplicate"),
+            std::make_shared<c::Alias>(attrs[1],"duplicate")},wide);
+    }
+    auto qe=session->execute_plan(wide);
+    auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    check(bool(wrapper),"original QueryExecution did not return SQLExecutionRDD");
+    auto native=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    check(bool(native),"QueryExecution has no real native RDD root");
+    auto shuffle=dynamic_cast<const NativeShuffledRDD *>(&native->boundary_rdd());
+    check(shuffle && shuffle->parent() && shuffle->get_num_partitions()==1 &&
+        shuffle->partition_specs().size()==1,"native root did not retain a single true wide boundary");
+    e::require_single_coalesced_spec(*shuffle->partition_specs()[0]);
+    shuffle->handle()->validate(shuffle->dependency());
+    check(shuffle->dependency()->rdd()==shuffle->parent() && shuffle->dependencies()->size()==1 &&
+        shuffle->dependencies()->at(0).get()==shuffle->dependency().get() &&
+        bool(std::dynamic_pointer_cast<const rdd::ConstantPartitioner>(shuffle->dependency()->partitioner())),
+        "Gather lost actual typed wide dependency/ConstantPartitioner identity");
+    check(bool(std::dynamic_pointer_cast<const rdd::CoalescedPartitioner>(shuffle->partitioner())),
+        "Gather RDD lost CoalescedPartitioner metadata");
+    rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
+    const auto &source=shuffle->parent()->source_rdd();
+    check(source.get_num_partitions()==3 && *splits==1,"toRDD did not consume exactly three original source occurrences once");
+    check(shuffle->input_schema()==native_rdd_task_output_schema(*shuffle->parent()),"Gather input schema drifted from producer output");
+    const Schema storage=outer_project?Schema{{101,"pg_value",{},true},{109,"pg_key_a",{},true},{111,"pg_key_b",{},true}}:
+        Schema{{101,"pg_value",{},true},{109,"pg_key",{},true}};
+    auto compiled=lower_native_rdd_execution(wrapper,{p::PlanId(80),0},p::SessionId(81),storage);
+    check(services->compilations==2 && *splits==1,"two native regions were recompiled or source was resplit");
+    check(compiled.query.validation && validate_plan(compiled.query).size()==2 && compiled.query.stages.size()==2,
+        "Gather adapter did not return original formally validated two-stage EP");
+    check(compiled.public_schema.fields.size()==storage.size() && compiled.output_expr_ids.size()==storage.size(),
+        "Gather result metadata lost output ordinals");
+    if(outer_project)check(compiled.public_schema.fields[0].name=="duplicate" &&
+        compiled.public_schema.fields[1].name=="duplicate" && compiled.public_schema.fields[2].name=="duplicate",
+        "public repeated labels were replaced by Task storage labels");
+    const PlanStage *producer=nullptr,*reducer=nullptr;
+    for(const auto &stage:compiled.query.stages) {
+        if(stage.id==compiled.query.result_stage)reducer=&stage;else producer=&stage;
+    }
+    check(producer && reducer && producer->tasks.size()==3 && reducer->tasks.size()==1 &&
+        producer->exchanges.size()==1 && producer->exchanges[0].kind==ExchangeKind::Gather &&
+        producer->exchanges[0].buckets==1,"real Gather changed source/map/reducer topology");
+    check(reducer->native_fragment && reducer->native_fragment->output_schema==storage &&
+        producer->native_fragment && producer->native_fragment->output_schema==shuffle->input_schema(),
+        "producer/reducer compilation used different sealed input/output schemas");
+    const auto &task=reducer->tasks.front();
+    check(task.input_ports.size()==1 && task.input_ports[0].kind==PartitionReadKind::Gather &&
+        task.input_ports[0].exchange==producer->exchanges[0].id && task.inputs.size()==1,
+        "Gather was expanded into ordinary materialized operator inputs");
+    const auto &input=task.inputs[0];
+    check(input.producer && input.shuffle && input.uri.empty() && !input.empty &&
+        input.producer->stage_id==producer->id && input.producer->port==producer->exchanges[0].port &&
+        input.producer->task_id==producer->tasks.front().id && input.producer->partition==0 &&
+        *input.shuffle==SharedShuffleRead{0,3,1},"Gather does not cover the full original three-map domain");
+    for(const auto &map:producer->tasks) {
+        check(!map.inputs.empty() && map.input_ports.size()==1,"map source port was lost");
+        for(const auto &file:map.inputs)check(!file.producer && !file.shuffle,"ordinary Filter/Project was materialized");
+    }
+    auto bad=static_cast<const ExecutionPlan &>(compiled.query);
+    for(auto &stage:bad.stages)if(stage.id==bad.result_stage)stage.tasks[0].inputs[0].shuffle->map_end=2;
+    rejects([&]{validate_plan(bad);});
+    rejects([&]{session->execute_plan(std::make_shared<c::Repartition>(1,false,logical))->to_rdd();});
+    auto hash=std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{logical->output()[0]},logical,2);
+    rejects([&]{session->execute_plan(hash)->to_rdd();});
+    return {std::move(compiled),session,runtime,source.input()};
+}
+void run(const Directory &directory) {
+    DuckDBExecutor oracle((directory.path/"oracle").string());
+    auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(1,NULL),(2,20),(2,20))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,20::BIGINT),(3,30),(NULL,40))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"gather-source",11,"hdfs://nn/gather-11.json",42};
+    auto compiled=compile(fixed,true);
+    check(compiled.session.expired() && compiled.runtime.expired() && compiled.source.expired(),
+        "encoded EP retained Session/runtime/source owner instead of Task value bytes");
+    auto bare=compile(fixed,false);
+    check(bare.session.expired() && bare.runtime.expired() && bare.source.expired(),"bare Exchange EP retained planner owners");
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
+    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    for(unsigned iteration=0;iteration<3;++iteration) {
+        const bool bare_exchange=iteration==2;
+        const auto &plan=bare_exchange?bare.execution.query:compiled.execution.query;
+        test::RegisteredCoordinator coordinator(directory.path/("query-"+std::to_string(iteration)),workers);
+        auto output=coordinator.execute(plan);
+        auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        auto expected="SELECT value,key"+std::string(bare_exchange?"":",key")+" FROM "+source+" WHERE key>0";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "actual network Gather/replay changed NULL values, duplicate-file multiplicity or projection ordinals");
+        unsigned selected=0;
+        for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
+        check(selected==4,"original Worker dispatch did not select three maps and one reducer");
+    }
+}
+}
+int main() {
+    try {
+        install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
+            return internal::config::EnvProvider{}.get(key);
+        }));
+        auto binding=util::ThreadContext::bind_root();
+        Directory directory;run(directory);directory.success=true;
+        std::cout<<"Native QueryExecution Gather EP and two-Worker network replay passed\n";return 0;
+    } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
+}

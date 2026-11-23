@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include <typeinfo>
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 
 namespace cspark::execution::exchange {
 namespace c = catalyst;
@@ -105,6 +106,9 @@ SparkPlan::JsonFields ShuffleExchangeExec::json_fields() const {
     return fields;
 }
 SparkPlan::BatchRDDPtr ShuffleExchangeExec::do_execute() const {
-    throw std::logic_error("ShuffleExchange requires the Stage/Task Shuffle backend");
+    auto backend = rdd_backend();
+    auto result = backend->shuffle_exchange(std::dynamic_pointer_cast<const ShuffleExchangeExec>(self()), child()->execute());
+    if (!result) throw std::logic_error("ShuffleExchange RDD backend returned null");
+    return result;
 }
 } // namespace cspark::execution::exchange

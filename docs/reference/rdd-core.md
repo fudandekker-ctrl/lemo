@@ -523,7 +523,7 @@ NativeSparkContext 本批[七项聚焦](../../runs/test-runner/20261123-native-s
 
 ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该能力并保reader/writer/resolver等合同。SparkContext默认shuffle_registration仍取原env/manager，错误与顺序不变；只在原initialize注册位置消费窄角色，id→register→parent partitions→push→cleaner/driver仍同一个代码体，不增加注册表、输出选择、codec或另一状态机。C++模板实例需重编译，不承诺旧二进制ABI；wire不变。
 
-固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。[本批五项](../../runs/test-runner/20261123-native-shuffle-foundation/report.json)通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context实际host、ShuffledRowRDD、宽域EP/真实Shuffle与恢复仍待接。
+固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。[本批五项](../../runs/test-runner/20261123-native-shuffle-foundation/report.json)通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context声明宿主见下节；后继限定Single/Gather RDD与EP实现见[SinglePartition接缝](#native-single-shuffled-rdd)。该foundation报告不证明后继执行、真实Shuffle或恢复。
 
 ### Native Context 的 Shuffle 声明宿主
 
@@ -533,4 +533,16 @@ NativeShuffleHostOptions显式选择实际push配置、NoExternalDriverRegistrat
 
 注册发生在parent partitions之前；后继partitions/push/cleaner/driver失败仍消费ID、不复用、不新增unregister补偿。host本身不初始化外部driver、不提前登记运行布局；外部副作用归注入owner。源码依据固定Spark4.0.1 Context AtomicInteger/cleaner可选、BaseShuffleHandle、SortShuffleManager.registerShuffle、SPI及LocalDisk类和ShuffleDriverComponentsSuite；weak ownership/窄hook是C++适配，不移入JVM服务。
 
-[本批五项](../../runs/test-runner/20261123-native-shuffle-host/report.json)中host、原注册/writer及模块4项通过；旧Context只因拒绝诊断文字更新未匹配，修订断言后[原Context补验](../../runs/test-runner/20261123-native-shuffle-host-context-r2/report.json)通过。覆盖nativecarrier、跨Context/id/重复publishedhandle拒绝、弱寿命、push提前拒绝、实际driver/cleaner次序与失败ID消费。尚未由生产应用启用该host，ShuffledRowRDD/宽域EP/真实Shuffle及恢复仍待接，不能将声明能力称为IO能力。
+[本批五项](../../runs/test-runner/20261123-native-shuffle-host/report.json)中host、原注册/writer及模块4项通过；旧Context只因拒绝诊断文字更新未匹配，修订断言后[原Context补验](../../runs/test-runner/20261123-native-shuffle-host-context-r2/report.json)通过。覆盖nativecarrier、跨Context/id/重复publishedhandle拒绝、弱寿命、push提前拒绝、实际driver/cleaner次序与失败ID消费。尚未由生产应用启用该host；后继限定Single/Gather RDD与EP实现见下节，其当前验证仍在进行，不能将声明能力称为IO能力或完整Shuffle迁移。
+
+
+<a id="native-single-shuffled-rdd"></a>
+### SinglePartition 的 native shuffled RDD 接缝
+
+[NativeShuffledRDD](../../include/cspark/spark_task/native_rdd.hpp)与[实现](../../src/spark_task/native_rdd.cpp)沿原SparkPlan backend消费已选的 `ShuffleExchangeExec(SinglePartition)`，只接同Context、同服务、同物理child的真实native父RDD。宽依赖是实际 `ShuffleDependency<int32_t, DataChunk, void, DataChunk>`，typed/erased父身份一致，取得并校验同一已发布NativeShuffleHandle；使用原ConstantPartitioner。serializer、writer processor明确传入空角色，不取默认JVM IO能力；无key ordering、aggregator或map-side combine，不把空角色解释为可执行codec。
+
+RDD保存一个原 `CoalescedPartitionSpec(0,1)`、index 0的真实分区，以及 `CoalescedPartitioner(parent,{0})`。固定Spark4.0.1 `ShuffledRowRDD.scala:33–42,82–106,147–165`的spec/partitioner/依赖与分区构造、`ShuffleExchangeExec.scala:368,399`的SinglePartition→ConstantPartitioner及原identity路径已核读。采用其依赖和partition描述；DataChunk carrier、声明host及交原Worker EP是本项目适配，不迁入JVM逐行配key、Spark reader/writer或新的IO服务。输入Schema在构造时封存为实际父Task的storage输出，后继native编译及EP引用同一封存合同；完整交接归[SQLExecutionRDD→EP owner](spark-plan.md#真实-sqlexecutionrdd--ep)。
+
+`get_preferred_locations`缺真实MapOutputTracker时明确拒绝；Shuffle边界的本地 `RDD.compute`同样明确要求实际local Shuffle IO，当前不安装。声明对象不维护Attempt、选中输出、位置或runtime布局；实际发布、读取、重试与清理仍沿原Stage/Task/Shuffle权威。生产应用尚未启用NativeShuffleHost，现PG实证仍为窄读；Hash/RoundRobin/其它partition spec、宽域恢复、AQE、source-free零分区及完整Session仍缺。
+
+本增量的[日常构建](../../runs/dev-prepare/20261123-native-gather-lineage-r3/report.json)完成；[11项集中检查](../../runs/test-runner/20261123-native-gather-lineage-r2/report.json)对应10项通过，剩余旧Scan缺backend错误文字断言修正后[单项补验](../../runs/test-runner/20261123-native-gather-scan-r3/report.json)通过。新单测证明typed宽依赖/handle/spec/封存Schema和未安装IO的明确拒绝；真实双Worker测试证明3map→1reducer、NULL/重复输出、独立DuckDB结果及EP重放。它不证明Hash、AQE或生产宽域已闭合；本批固定快照独立审查尚待完成。

@@ -141,9 +141,22 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         if (exact<c::SubqueryAlias>(*node) && phase == c::OptimizerReadPhase::After)
             unsupported("native read optimizer left a SubqueryAlias after FinishAnalysis");
-        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node)))
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Repartition>(*node)))
             unsupported("native read optimizer logical node family is not supported");
+        if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
+            // This is the existing permanent count-one Shuffle producer, not
+            // Coalesce/RoundRobin or expression-based repartition qualification.
+            if (repartition->num_partitions() != 1 || !repartition->shuffle())
+                unsupported("native read optimizer only supports Repartition(1, shuffle=true)");
+        }
         for (const auto &child : node->children()) visit(child);
+        if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
+            const auto output = repartition->output(), input = repartition->child()->output();
+            require(output.size() == input.size(), "native read Repartition changed its child output width");
+            for (size_t i = 0; i < output.size(); ++i)
+                require(output[i] && input[i] && output[i]->fast_equals(*input[i]),
+                    "native read Repartition changed its child output attributes");
+        }
         Attributes visible;
         for (const auto &child : node->children()) {
             const auto fields = child->output();

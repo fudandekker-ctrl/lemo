@@ -1,5 +1,7 @@
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/spark_task/scan.hpp"
+#include "cspark/spark_task/input.hpp"
+#include "cspark/rdd/coalesced_partitioner.hpp"
 #include "cspark/spark_task/region.hpp"
 #include "cspark/native_planning/fixed_input.hpp"
 #include "cspark/native_planning/fragment.hpp"
@@ -17,11 +19,12 @@ namespace c = catalyst;
 namespace d = duckdb;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
-std::shared_ptr<const e::datasources::v2::BatchScanExec> find_scan_boundary(const e::SparkPlan::Ptr &root) {
+e::SparkPlan::Ptr find_input_boundary(const e::SparkPlan::Ptr &root) {
     require(bool(root), "native RDD requires a detached physical region");
     auto node = root;
     for (;;) {
-        if (auto scan = std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(node)) return scan;
+        if (std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(node) ||
+            std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(node)) return node;
         require(bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)),
             "native RDD supports only the prepared Scan/Project/Filter narrow region");
         require(node->children().size() == 1, "native narrow region requires exactly one parent");
@@ -62,8 +65,13 @@ private:
 NativeBatchRDD::NativeBatchRDD(std::shared_ptr<SparkContext> context, Dependencies dependencies,
         e::SparkPlan::Ptr detached, std::shared_ptr<const NativeRDDPlanningServices> services)
     : rdd::RDD<d::DataChunk>(std::move(context), std::move(dependencies)), region_(std::move(detached)),
-      boundary_(find_scan_boundary(region_)), services_(std::move(services)) {
+      boundary_(find_input_boundary(region_)), services_(std::move(services)) {
     require(bool(services_), "native RDD requires its real planning services");
+}
+std::shared_ptr<const e::datasources::v2::BatchScanExec> NativeBatchRDD::scan_boundary() const {
+    auto scan = std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(boundary_);
+    if (!scan) throw std::logic_error("Shuffle boundary has no Scan boundary");
+    return scan;
 }
 NativeDataSourceRDD::NativeDataSourceRDD(std::shared_ptr<SparkContext> context, e::SparkPlan::Ptr detached,
         c::Batch::Partitions inputs, std::shared_ptr<const NativeRDDPlanningServices> services)
@@ -97,10 +105,35 @@ NativeNarrowRDD::NativeNarrowRDD(std::shared_ptr<NativeBatchRDD> parent, e::Spar
         (bool(std::dynamic_pointer_cast<const e::ProjectExec>(region())) || bool(std::dynamic_pointer_cast<const e::FilterExec>(region()))),
         "native narrow RDD requires its Project/Filter region");
     require(this->services() == parent_->services(), "native narrow parent belongs to different Task services");
-    require(scan_boundary()->scan() == parent_->scan_boundary()->scan() &&
+    require(input_boundary()->fast_equals(*parent_->input_boundary()) &&
+        same_attributes(input_boundary()->output(), parent_->input_boundary()->output()) &&
         region()->children()[0]->fast_equals(*parent_->region()) &&
         same_attributes(region()->children()[0]->output(), parent_->region()->output()),
         "native narrow RDD parent does not match the planned physical input");
+}
+NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent, e::SparkPlan::Ptr detached,
+        std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services)
+    : NativeBatchRDD(parent ? parent->context() : nullptr, {dependency}, std::move(detached), std::move(services)),
+      parent_(std::move(parent)), dependency_(std::move(dependency)),
+      handle_(dependency_ ? std::dynamic_pointer_cast<const NativeShuffleHandle>(dependency_->shuffle_handle()) : nullptr),
+      input_schema_(native_rdd_task_output_schema(*parent_)),
+      specs_{std::make_shared<e::CoalescedPartitionSpec>(0,1)},
+      partitioner_(std::make_shared<rdd::CoalescedPartitioner>(dependency_->partitioner(), std::vector<int32_t>{0})) {
+    require(bool(handle_), "native Gather requires its actual NativeShuffleHandle");
+    handle_->validate(dependency_);
+    require(dependency_->rdd() == parent_ && this->services() == parent_->services(), "native Gather parent identity differs");
+    require(bool(std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(region())) &&
+        region()->children().size() == 1 && region()->children()[0]->fast_equals(*parent_->region()) &&
+        same_attributes(region()->output(),parent_->region()->output()), "native Gather physical child differs");
+    // Sealed positional input schema is exactly the producer Task output schema.
+    (void)native_rdd_task_output_schema(*parent_, input_schema_);
+    partitions_.push_back(std::make_shared<NativeShuffledRDDPartition>(0,specs_[0]));
+}
+const NativeDataSourceRDD &NativeShuffledRDD::source_rdd() const {
+    throw std::logic_error("Shuffle boundary has no fixed source RDD");
+}
+std::vector<std::string> NativeShuffledRDD::get_preferred_locations(const rdd::Partition &) const {
+    throw std::logic_error("native Shuffle preferred locations require actual MapOutputTracker");
 }
 Schema native_rdd_task_output_schema(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
     const auto attributes = rdd.region()->output();
@@ -121,17 +154,30 @@ Schema native_rdd_task_output_schema(const NativeBatchRDD &rdd, const std::optio
     return output;
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
-    const auto &source = rdd.source_rdd();
+    const auto &boundary = rdd.boundary_rdd();
     auto compilation = rdd.services()->open_compile_session();
     require(bool(compilation), "native RDD compile session unavailable");
     auto &connection = compilation->connection();
     auto binder = d::Binder::CreateBinder(*connection.context);
-    NativeTaskSource input{1, source.input()->table_name(), source.input()->definition().schema};
+    NativeTaskSource input;
+    input.port = 1;
+    const auto *source = dynamic_cast<const NativeDataSourceRDD *>(&boundary);
+    const auto *shuffle = dynamic_cast<const NativeShuffledRDD *>(&boundary);
+    require(bool(source) != bool(shuffle), "native compilation requires its real Source or Shuffle boundary RDD");
+    if (source) {
+        input.identity = source->input()->table_name();
+        input.schema = source->input()->definition().schema;
+    } else {
+        shuffle->handle()->validate(shuffle->dependency());
+        input.identity = "__native_shuffle_input";
+        input.schema = shuffle->input_schema();
+    }
     NativeTaskRegionOptions options; options.allocate_index = [&] { return binder->GenerateTableIndex(); };
     NativeLogicalPlan plan;
-    plan.root = compile_native_task_region(connection, rdd.region(), {{rdd.scan_boundary(),
+    plan.root = compile_native_task_region(connection, rdd.region(), {{rdd.input_boundary(),
         [&](d::Connection &target, const NativeTaskIndexAllocator &) {
-            return compile_native_scan_input(target, *rdd.scan_boundary(), input, *binder, source.output_to_source_column());
+            if (source) return compile_native_scan_input(target, *source->scan_boundary(), input, *binder, source->output_to_source_column());
+            return compile_native_boundary_input(target, rdd.input_boundary()->output(), input, *binder);
         }}}, options);
     plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
     auto output = native_rdd_task_output_schema(rdd, storage_schema);
@@ -145,6 +191,8 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
     catch (const std::bad_weak_ptr &) { throw std::invalid_argument("native RDD compute requires a shared TaskContext"); }
     context->kill_task_if_interrupted();
     require(!context->is_completed(), "native RDD cannot compute in a completed TaskContext");
+    if (dynamic_cast<const NativeShuffledRDD *>(&boundary_rdd()))
+        throw std::logic_error("native Shuffle RDD compute requires actual local Shuffle IO; use Worker EP execution");
     const auto &source = source_rdd();
     const auto partitions = source.partitions();
     require(partition.index() >= 0 && size_t(partition.index()) < partitions->size() &&
@@ -192,7 +240,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::data_source(
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e::SparkPlan::Ptr &node, BatchRDDPtr parent) const {
     auto native = std::dynamic_pointer_cast<NativeBatchRDD>(parent);
-    require(bool(node) && bool(native) && native->services() == services_ && native->context() == context_,
+    require(bool(node) && bool(native) &&
+        (dynamic_cast<NativeDataSourceRDD *>(native.get()) || dynamic_cast<NativeNarrowRDD *>(native.get()) ||
+         dynamic_cast<NativeShuffledRDD *>(native.get())) && native->services() == services_ && native->context() == context_,
         "native narrow backend requires its real same-query parent RDD");
     return std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(std::move(native), node->clone(), services_));
 }
@@ -201,5 +251,24 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::project(std::s
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::filter(std::shared_ptr<const e::FilterExec> node, BatchRDDPtr parent) const {
     return narrow(std::move(node), std::move(parent));
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchange(
+        std::shared_ptr<const e::exchange::ShuffleExchangeExec> node, BatchRDDPtr parent) const {
+    auto native = std::dynamic_pointer_cast<NativeBatchRDD>(parent);
+    require(bool(node) && bool(native) &&
+        (dynamic_cast<NativeDataSourceRDD *>(native.get()) || dynamic_cast<NativeNarrowRDD *>(native.get()) ||
+         dynamic_cast<NativeShuffledRDD *>(native.get())) && native->services() == services_ && native->context() == context_,
+        "native Gather requires its actual same-query parent RDD");
+    require(bool(std::dynamic_pointer_cast<const c::SinglePartition>(node->output_partitioning())),
+        "native Shuffle currently requires SinglePartition; other Shuffle families are not installed");
+    require(node->child()->fast_equals(*native->region()) && same_attributes(node->output(),native->region()->output()),
+        "native Gather parent does not match physical input");
+    (void)native_rdd_task_output_schema(*native); // qualify the producer storage layout before registration
+    NativeBatchShuffleDependency::Options roles;
+    roles.serializer = std::shared_ptr<serializer::Serializer>{};
+    roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
+    // Explicit absent native IO roles are declarations, not fake serializers.
+    auto dependency = NativeBatchShuffleDependency::create(native, std::make_shared<rdd::ConstantPartitioner>(), roles);
+    return std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(native,node->clone(),std::move(dependency),services_));
 }
 } // namespace cspark
