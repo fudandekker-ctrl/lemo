@@ -10,6 +10,10 @@
 #include "cspark/master/query_service.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/cli/query_planning.hpp"
+#include "cspark/cli/native_read_planning.hpp"
+#include "cspark/execution/experimental_methods.hpp"
+#include "cspark/catalyst/plans/logical/hints.hpp"
+#include "cspark/native_planning/compilation_identity.hpp"
 #include "cspark/plan/native_query.hpp"
 #include "cspark/native_planning/query.hpp"
 #include "cspark/native_planning/optimizer.hpp"
@@ -29,6 +33,7 @@
 #include <duckdb/common/types/uuid.hpp>
 #include <duckdb/common/types/value.hpp>
 #include <set>
+#include <any>
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/storage/storage.hpp"
 #include <algorithm>
@@ -48,6 +53,22 @@
 
 namespace {
 namespace fs=std::filesystem;
+enum class PlanningEngine { DuckDB, Spark };
+// The initial bound read profile has no Hint producer. Unexpected diagnostics
+// reject that unsupported metadata domain rather than supply a no-op handler.
+class BoundReadHintErrorHandler final : public cspark::catalyst::HintErrorHandler {
+public:
+    void hint_not_recognized(const std::string &, const std::vector<cspark::catalyst::Expression::Ptr> &) override { reject(); }
+    void hint_relations_not_found(const std::string &, const std::vector<std::any> &,
+        const std::set<std::vector<std::string>> &) override { reject(); }
+    void join_not_found_for_join_hint(const cspark::catalyst::HintInfo &) override { reject(); }
+    void join_hint_not_supported(const cspark::catalyst::HintInfo &, const std::string &) override { reject(); }
+    void hint_overridden(const cspark::catalyst::HintInfo &) override { reject(); }
+private:
+    [[noreturn]] static void reject() {
+        throw cspark::ClusterQueryError("0A000", "Spark native bound read does not provide hint resolution");
+    }
+};
 volatile std::sig_atomic_t stopped=0;
 void stop(int) { stopped=1; }
 void wait_for_stop() {
@@ -645,10 +666,12 @@ bool run_cluster_cli(int argc,char **argv) {
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
         (void)cspark::query_result_storage_root();
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--non-equi-broadcast-max-rows N] [--aqe on|off] [--aqe-rule NAME=on|off] [--aqe-non-equi-target-pairs N] [--result-retain-concurrency 1..4] [--task-result-metadata on|off] [--task-definition-reuse on|off] [--broadcast-metadata-reuse on|off] [--auto-rewrite-enabled on|off] [--auto-rewrite SOURCE,PRINCIPAL] [--auto-rewrite-resource-percent N] [--auto-rewrite-target-bytes N] [--auto-rewrite-bytes-per-second N] [--auto-rewrite-min-files N] [--auto-rewrite-interval-ms MS]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --shared-table NAME=FILE | --object-table NAME=URI | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--planning-engine spark|duckdb] [--managed-namespace PG_SCHEMA=CATALOG.NAMESPACE] [--join-strategy auto|shuffle|broadcast-right] [--exchange-reuse on|off] [--reuse-hash-partitioning on|off] [--auto-broadcast on|off] [--auto-broadcast-threshold-bytes N] [--non-equi-broadcast-max-rows N] [--aqe on|off] [--aqe-rule NAME=on|off] [--aqe-non-equi-target-pairs N] [--result-retain-concurrency 1..4] [--task-result-metadata on|off] [--task-definition-reuse on|off] [--broadcast-metadata-reuse on|off] [--auto-rewrite-enabled on|off] [--auto-rewrite SOURCE,PRINCIPAL] [--auto-rewrite-resource-percent N] [--auto-rewrite-target-bytes N] [--auto-rewrite-bytes-per-second N] [--auto-rewrite-min-files N] [--auto-rewrite-interval-ms MS]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;int member_lease_ms=60000;
         cspark::NativeOptimizerOptions native_optimizer;
+        PlanningEngine planning_engine = PlanningEngine::DuckDB;
+        bool planning_engine_set = false;
         cspark::JoinStrategy strategy=cspark::JoinStrategy::Auto;bool strategy_set=false;bool auto_broadcast=true;bool reuse_hash_partitioning=true;bool exchange_reuse=true;bool state_aggregates=true;
         int64_t auto_broadcast_threshold_bytes=10*1024*1024;
         uint64_t non_equi_broadcast_max_rows=cspark::NativePlanningOptions{}.non_equi_broadcast_max_rows;
@@ -662,6 +685,12 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
+            else if (option == "--planning-engine") {
+                require(!planning_engine_set && (value == "spark" || value == "duckdb"),
+                    "--planning-engine requires spark|duckdb and may occur once");
+                planning_engine_set = true;
+                planning_engine = value == "spark" ? PlanningEngine::Spark : PlanningEngine::DuckDB;
+            }
             else if (option == "--auto-rewrite-enabled") {
                 require(value == "on" || value == "off","--auto-rewrite-enabled requires on|off");
                 auto_rewrite.enabled = value == "on";
@@ -1028,15 +1057,23 @@ bool run_cluster_cli(int argc,char **argv) {
                 },check_cancelled);
             };
         auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
+        std::shared_ptr<cspark::NativeReadPlanningApplication> spark_read_application;
+        if (planning_engine == PlanningEngine::Spark) {
+            auto context = std::make_shared<cspark::NativeSparkContext>(cspark::native_read_stack_call_site_capture());
+            spark_read_application = std::make_shared<cspark::NativeReadPlanningApplication>(planning_runtime, context,
+                cspark::make_bound_native_read_catalog(), std::make_shared<BoundReadHintErrorHandler>(),
+                std::make_shared<cspark::sql::ExperimentalMethods>(), cspark::make_native_read_log_diagnostics());
+        }
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
-        const auto lower_with_scope = [read_manager,planning_runtime,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled,
+        const auto lower_with_scope = [read_manager,planning_runtime,spark_read_application,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled,
             std::optional<cspark::MetadataIntegerEquality> delete_equality,
-            const std::vector<std::string> &rewrite_files, bool master_scan) {
+            const std::vector<std::string> &rewrite_files, bool master_scan, PlanningEngine engine) {
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<cspark::MetadataReadScope>{};
                 try {
                 cspark::PartitionFileSelectors selectors;
                 auto fixed=[&] { cspark::StartupTrace timing("master","query.fixed_sources");
-                    return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,&selectors); }();
+                    return fixed_sources(plan,principal,SourceAccess::Read,check_cancelled,scope,delete_equality,master_scan,
+                        engine == PlanningEngine::Spark ? nullptr : &selectors); }();
                 if (!rewrite_files.empty()) {
                     auto &input = fixed.begin()->second;
                     const std::set<std::string> paths(rewrite_files.begin(), rewrite_files.end());
@@ -1060,13 +1097,68 @@ bool run_cluster_cli(int argc,char **argv) {
                 native_options.auto_broadcast_threshold_bytes=auto_broadcast_threshold_bytes;
                 native_options.non_equi_broadcast_max_rows=non_equi_broadcast_max_rows;
                 check_cancelled();
-                auto compiled=cspark::compile_native_query(plan,fixed,partitions,native_options);
+                auto compiled = [&]() -> cspark::CompiledQuery {
+                    if (engine == PlanningEngine::DuckDB)
+                        return cspark::compile_native_query(plan, fixed, partitions, native_options);
+                    if (!spark_read_application)
+                        throw cspark::ClusterQueryError("0A000", "Spark read planning application is unavailable");
+                    if (delete_equality || !rewrite_files.empty())
+                        throw cspark::ClusterQueryError("0A000", "Spark planning engine is limited to read SELECT requests");
+                    if (native_options.source_layout)
+                        throw cspark::ClusterQueryError("0A000", "Spark read planning does not accept a source layout callback");
+                    cspark::validate_native_query(plan);
+                    require(partitions > 0 && partitions <= 4096,
+                        "Spark read partition count must be 1..4096");
+                    auto query_conf = std::make_shared<cspark::sql::internal::SQLConf>();
+                    // Explicit coordinator entry policy for the qualified conservative
+                    // native optimizer chain. Neither factory nor fallback mutates it.
+                    std::string excluded;
+                    for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
+                            "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"}) {
+                        if (!excluded.empty()) excluded += ',';
+                        excluded += std::string("org.apache.spark.sql.catalyst.optimizer.") + name;
+                    }
+                    query_conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+                    cspark::NativeReadSessionOptions session_options;
+                    const auto count = static_cast<int32_t>(partitions);
+                    session_options.planner.join_selection.join_selection.num_shuffle_partitions = count;
+                    session_options.preparations.requirements.num_shuffle_partitions = count;
+                    session_options.preparations.requirements.default_num_shuffle_partitions = count;
+                    session_options.preparations.adaptive_execution = false;
+                    session_options.preparations.exchange_reuse = false;
+                    session_options.preparations.subquery_reuse = false;
+                    const auto row_groups = native_options.source_row_group_splitting;
+                    const auto packing = native_options.source_small_file_packing;
+                    const auto target_bytes = native_options.source_partition_bytes;
+                    const auto open_cost = native_options.source_file_open_cost_bytes;
+                    cspark::physical::SourceDomainSplitProvider source_split =
+                        [row_groups, packing, target_bytes, open_cost, partitions](cspark::physical::SourcePartitionDomain domain) {
+                            auto result = row_groups ? cspark::physical::parquet_source_domain_partitions(domain, target_bytes) :
+                                cspark::physical::fixed_source_domain_partitions(domain);
+                            if (packing) result = cspark::physical::pack_source_domain_partitions(domain, std::move(result),
+                                target_bytes, open_cost, partitions);
+                            return result;
+                        };
+                    const cspark::physical::PlanIdentity identity{
+                        cspark::physical::PlanId(cspark::native_physical::compilation_identity()), 0};
+                    const cspark::physical::SessionId session{cspark::native_physical::compilation_identity()};
+                    // Keep each fixed TableDefinition, including parquet_read_schema,
+                    // intact. Input layout validation remains owned by the native adapter.
+                    auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(query_conf),
+                        std::move(session_options), std::move(source_split), identity, session, check_cancelled,
+                        plan.native_blocks.at(plan.native_root - 1).output_schema);
+                    return std::move(lowered.query);
+                }();
                 compiled.lifecycle=scope;return compiled;
                 } catch(...) {if(scope)try {scope->finish(false);}catch(...) {}throw;}
             };
-        const auto lower = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
+        const auto lower_duckdb = [lower_with_scope,master_iceberg_scan](const auto &query, uint32_t partitions, const std::string &principal,
             const cspark::PlanningCheck &check_cancelled) {
-            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan);
+            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan,PlanningEngine::DuckDB);
+        };
+        const auto lower = [lower_with_scope,master_iceberg_scan,planning_engine](const auto &query, uint32_t partitions, const std::string &principal,
+            const cspark::PlanningCheck &check_cancelled) {
+            return lower_with_scope(query, partitions, principal, check_cancelled, std::nullopt, {},master_iceberg_scan,planning_engine);
         };
         cspark::ClusterQueryService service(bind,advertise,argv[3],execution_options,member_lease_ms,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
@@ -1074,7 +1166,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{},SourceAccess::Describe)));
                 return bindings;
             },std::move(source_catalogs),
-            [lower,lower_with_scope,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
+            [lower_duckdb,lower_with_scope,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse,transaction_cleanup,iceberg_metadata,metadata_writes,internal_target]
             (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation,bool pg_receipt,const cspark::PlanningCheck &check_cancelled) {
                 check_cancelled();authorize(principal);cspark::validate_statement(statement);
                 const auto &target=*statement.insert_target;
@@ -1144,7 +1236,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     };
                     check_cancelled();
                     auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,
-                        principal, check_cancelled, delete_equality, statement.rewrite_files,false);
+                        principal, check_cancelled, delete_equality, statement.rewrite_files,false,PlanningEngine::DuckDB);
                     const auto lifecycle=plan.lifecycle;
                     try {
                     cspark::plan_table_output(plan, base.schema, statement.cow_update);
@@ -1254,7 +1346,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 check_cancelled();
                 cspark::InternalTableFormat{}.plan(base,cspark::LocalFileIO{});
                 check_cancelled();
-                auto plan=lower(statement.query,partitions,principal,check_cancelled);
+                auto plan=lower_duckdb(statement.query,partitions,principal,check_cancelled);
                 check_cancelled();
                 cspark::append_internal_table_sink(plan,base.schema);
                 return cspark::PreparedClusterWrite{std::move(plan),

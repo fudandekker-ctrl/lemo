@@ -286,3 +286,5 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 2026-11-23 [真实SQLExecutionRDD→EP](../reference/spark-plan.md#真实-sqlexecutionrdd--ep)已接原Stage装配与正式validation，并由原Worker直接执行/重放；[七项选择六通过](../../runs/test-runner/20261123-native-rdd-ep-entry-r2/report.json)及[新EP最终聚焦](../../runs/test-runner/20261123-native-rdd-ep-entry-r4/report.json)覆盖本批，普通夹具修订没有扩大产品范围。生产PG/网络Stage调度/AQE仍未闭合；source-free零域尚需原runtime/结果合同，不能伪造单Task。
 
 2026-11-23 [应用级固定read入口](../reference/catalyst-catalog.md#应用级固定-native-read-规划入口)已实际组合runtime/Context、原PG-bound NativeQuery永久LP及Session/QE/RDD→EP；[本批选择](../../runs/test-runner/20261123-native-rdd-ep-entry-r2/report.json)中应用测试通过，未读源文件。cluster SELECT尚未调用该入口；不登记生产PG/Worker网络整链闭合。
+
+2026-11-23 显式coordinator `--planning-engine spark` 读入口及原PG resident `spark-read` case已实现，[C++/PG构建](../../runs/dev-prepare/20261123-spark-read-cluster-entry/report.json)完成；[真实PG检查](../../runs/test-runner/20261123-pg-spark-read/report.json)仍在运行，未计完整收尾批次。默认旧链不变，写/维护路径显式保原入口；新SELECT未知域不回退。该阶段提交不是集成闭合，待实际结果/隔离审查及文档检查收尾。
