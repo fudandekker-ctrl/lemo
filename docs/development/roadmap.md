@@ -398,3 +398,9 @@ Hash三份已修fixture核无活动引用后回收87995B Parquet，保原报告/
 PG正式wrapper停止并清理data/modules，核无open后回收11份Parquet及临时password逻辑13368B/分配53248B，保本次acceptance/日志/配置/报告，[清理回执](../../runs/cleanup/20261124-native-pg-hash-ranking-window-fixture/report.json)。下一步转向原Stage/ActiveJob与现唯一DAG终态/结果交付核心接缝取证，不继续扩Window函数策略；涉及核心职责或公共寿命合同的调整须先讨论，未纳入已实现状态。
 
 PG Hash[收尾文档检查](../../runs/test-runner/20261124-native-pg-hash-ranking-window-closure-documentation/report.json)通过；独立review已只读核实际PG终态/acceptance/产品摘要一致，未重跑测试。
+
+核心接缝取证已转向[native Result Job提案](../reference/spark-scheduler.md#native-result-job-handoff)：现selected manifest/Stage Completed之后仍可能因最终结果download/hold失败补算，不能提前源Job cleanup。显式native Stage输入（建议）与保真实RDD两种适配未选定；已核AQE最终4→1后在原prepare/install完成且首次begin前按同一current snapshot延迟具体化ResultJob，dense outputId不混Task anchor；publication提交后锁外结算listener、失败不逆转既有输出终态的边界待确认。未写实现、未升级状态或计完整批。唯一DAG/OutputTracker/Attempt权威不变，核心接口讨论后再实施。
+
+ResultJob提案独立语义复审核到AQE“原子安装”措辞过强，已按标准Master设计修为同串行回合依次安装、异常可见已完成步骤但禁止继续执行；不为proposal增强生产安装保证或扩实现。
+
+B必要provider影响已只读界定：真实host配置/default ResourceProfile来源及metrics registration context不能填假值；完整manager若使用才需真实bus/system provider，不自动扩整个资源或application runtime。原Stage/Info工厂、entry编译附件及master图owner为最小三层，当前已读依赖闭包无回环；仍待方案确认、未实现。

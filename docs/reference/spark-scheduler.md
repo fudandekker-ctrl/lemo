@@ -74,6 +74,32 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 **Task主链路的另一个适配边界：** Task.scala全文已核读。run:95–169包含blockManager.registerTask、TaskContext建立、InputFileBlockHolder、plugin及memoryStore解卷内存清理；这些不能通过复制Spark单机内存管理器来实现。Task-local资源仍归DuckDB，serializedTaskMetrics/native codec、MetricsSystem来源和引擎完成/取消清理须给出实际适配后再启用run。TaskContext.scala:164–191的runTaskWithListeners还要求原错误身份及suppressed listener错误同时交付；现有C++exception_ptr不能附加任意JVM Throwable字段，需沿现有ListenerError合同确定完整错误交接，不允许静默吞掉suppressed错误或让清理错误遮盖原失败。该核查没有新增Task空实现、provider或执行路径。
 
 
+<a id="native-result-job-handoff"></a>
+### Native Result Job 接缝提案（待讨论，未实施）
+
+本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；以下Stage输入和成功交接是尚未采纳的核心接口适配。
+
+当前实际链为NativeReadPlanningApplication::compile→lower_native_rdd_execution→原selector→CompiledQuery→NetworkCoordinator栈内cspark::DAGScheduler。CompiledQuery没有完整RDD图/源Stage映射；源scheduler::Stage/ResultStage/ShuffleMapStage/ActiveJob只有节点/测试消费者，其DAGScheduler friend没有生产宿主。不能将现DAG改名当作原DAGScheduler已经移植，也不能建立第二份Attempt/物化/恢复权威。
+
+关键差异是结果成功边界：现Coordinator在最后TaskSet选中manifest、OutputTracker commit且Stage Completed之后，还会prepare_result_files/download/retain；获取失败仍沿dag.output_lost补算。固定DAGScheduler.scala:1963–2000的Result完成则更新finished(outputId)，最后一项先cleanup/JobEnd再listener.taskSucceeded；3102–3109的map Job先listener.taskSucceeded(stats)后cleanup。这两种源通知顺序不能混用，manifest selected也不能直接当本项目Result Job已成功。候选方案保原Stage完成及输出权威，下载/retain成功还只表示已准备结果，只有原terminal publication围栏提交交付对象后才结算Result Job；receipt按原query/snapshot/Stage round/selected Attempt认证。listener在terminal_mutex外调用，其异常作为action/listener结果交付，不能撤销已发布execution结果或触发重算。固定源同样区分JobEnd与后续listener/JobWaiter resultHandler失败（DAGScheduler.scala:1993–2001、JobWaiter.scala:63–76）；本适配须明确保留哪一层错误，不吞异常，也不把它混为输出状态。发布后的消费故障继续归原结果服务，未发布的获取失败继续归原DAG恢复。
+
+源运行时RDD读用于依赖/Shuffle边界、分区/任务序列化、locality/cache、determinism/barrier/profile和StageInfo/metrics。当前受支持静态native域，前三项的静态部分已有fixed EP/native Task基体/selector，未发现必须重读完整RDD才能派发的事实；缓存/checkpoint/Barrier等未支持域不能填默认值伪装。当前源Stage类的强RDD字段与StageInfo工厂属于具体接口约束，不等于必须延长私有planning DB寿命的证明。
+
+| 待选适配 | 收益与影响 | 必须保留的事实 |
+|---|---|---|
+| A：运行期持有真实RDD | 少改源Stage工厂，但改变当前编译owner可早释放的合同；需审真实region/services/规划图退出，不能预判无环 | 原对象身份、真实依赖/profile/partition、所有持有根及释放围栏；不将整图随语句结束强制清除 |
+| B：显式native Stage输入合同（建议方向） | 编译时从actual RDD导出真实静态描述，运行持不可变native描述；须适配源Stage/StageInfo工厂/方法，明确与原RDD执行对象的差异 | 原Shuffle身份到EP exchange/producer Stage/port、Result outputId到当前Task/partition的显式映射；profile/determinism来自实际输入，选中输出/generation/缺失与AQE任务域仍从现权威读取 |
+
+B不能造一个冒充原RDD的快照，不能仅补孤立登记helper，不能给Stage或Job复制一个执行状态机。初始EP也不能永远充当当前域：既有AQE真实4→1已由native_aqe_rdd_execution的selected Attempt证明，而源ActiveJob.num_partitions/finished及Stage任务数固定。当前DAGScheduler::submit_ready在同一TaskSchedulerQuery状态锁下先callbacks.prepare，核验candidate/Task bases资格，沿commit_revision→dag.replace_unstarted_tasks→输出/布局→DAG/current snapshot在同一串行回合依次安装；全部成功后才从同一current plan建立domain/factory，最后begin/submit_tasks。安装异常按[原设计](../design/master.md)允许诊断看到已完成步骤，但不继续执行，沿原查询失败/排空出口处理，不宣称事务原子性。候选注册点为首次begin前、同一串行回合内，从与Task factory相同的current snapshot构造具体native ResultStage/ActiveJob；round==0/Waiting/无task_set的原限制在begin后封定域，不新建“冻结有效性”状态。准备/安装/factory失败不发布对象，submit失败走同一query失败/排空出口。
+
+这是“延迟具体化Result Job”的native适配：最初map准备/执行仍归现query/DAG，不宣称源ActiveJob从query最初提交时已承载全查询。coalesce可保旧Task anchor形成[0,3]等不连续ID，因此finished只按当前输出声明顺序的dense outputId索引，独立映射current Task ID及完整execution partition/ranges，原partition_id仅作provenance。补算保持已冻结编号、替换合法Attempt/generation；Source Stage attempt/StageInfo仅观察原DAG round，不成为第二个轮次分配器。现NativeShuffleQueryStageBinding提供部分真实Shuffle→最终EP身份认证办法，不能当作全部Stage映射已存在。
+
+必要provider已只读核清：现NativeSparkContext尚无resource_profile_manager安装，不能据get_resource_profile()为空就填profile ID 0。现ResourceProfile::get_or_create_default_profile可从真实SparkConf构造默认对象并赋源默认身份；首域可限定非Barrier/无custom profile，但须先接清真实host配置来源、进程级首次默认profile配置的权威，不能逐query清缓存。若选择通过完整ResourceProfileManager取值，非空LiveListenerBus、真实SystemProvider及启动/退出才是对应必要依赖，不能用mock bus或未绑定lookup；不因此自动迁整个application bus。TaskMetrics::register_with_context/AccumulatorContext可复用，现NativeSparkContext的已安装Shuffle host可提供真实cleaner角色（显式空cleaner合法）；这只证明注册，Worker指标采集仍缺。StageInfo初始metrics=null合法，不用假指标填补。当前已读CMake闭包未发现master→scheduler_core回环，实施仍须核实际头暴露和模块检查。
+
+无论A/B，图根不能继续仅靠execute栈局部析构，因为异常时先离栈、后进入外层cleanup/detach。候选由原query owner持有至关闭图访问准入和TaskSchedulerQuery::detach真正排空后，再解除所有仍登记Job的原finalStage回链；不清外部Job.finalStage/Stage.parents/RDD，不停共享TaskScheduler。现晚到通知只持inbox/身份的证明不能覆盖新增捕获Stage/Job的闭包，新增边须逐项围栏。取消请求、dag.abort或future ready不等于排空。
+
+待确认范围须成批覆盖正常执行、结果download/hold失败后补算且编号稳定、真实AQE4→1及非连续Task ID、prepare/install/factory/submit失败不留回链、begin后拒绝改域、no-kill后正常完成、取消/异常实际排空、publication与listener异常竞态（含重入取消）、两类listener源顺序、共享登记不误删另一Job、外部保留旧Stage/Job时原回链解除和最后有效根释放。应用级submitMapStage/共享Job宿主本批尚无生产消费者；不拿登记算法UT冒充已接。固定源登记/cleanup/stop/no-kill及共享suite依据归前节，未运行新增测试。方案选择与核心接口变更讨论后才能实施。
+
 <a id="event-loop"></a>
 ## EventLoop：源派发与 native 退出围栏
 
