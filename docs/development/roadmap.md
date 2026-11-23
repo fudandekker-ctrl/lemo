@@ -252,3 +252,8 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 ### 本地收尾与恢复边界
 
 按用户要求，完成当前构造器批次后停止开启工作包。已验证代码与未验证WIP分开本地提交；未推送。后续恢复顺序：先核WIP与当前基线，再注册/集中验证generic LIST/MAP；核generic STRUCT见证及Aggregation组合的真实输出/缺失生产DISTINCT域证明，再讨论必要适配；继续原完整递归、Operator五规则/三缺失组、默认服务/规划/执行/AQE路径。WIP不是已交付能力，不改变原目标和验收条件。
+
+
+收尾基线：已验证构造器批次提交 **`ddd3d984`**；当前工作分支 `codex/worktree-20261118` 保留已验证实现。未集成源码全部保存到独立本地分支 **`codex/spark-migration-wip-20261123`**，WIP提交 **`6971196f`**（父提交ddd3d984），没有切换或推送。WIP只含4个源码差异：generic LIST/MAP Rule及专属测试、generic STRUCT观察性资格测试、Aggregation normalize组合测试；未注册CMake、未编译、未执行，可能仍有编译/语义问题，不能视为完成或直接发布。
+
+恢复时先看 `git show --stat 6971196f`，逐包审查/接入、注册范围匹配测试后验证；不要将WIP整体等同已验收。generic STRUCT仍没有已批准的新guard；Grouping ±0/signbit输出合同尚未实测决定，DISTINCT缺生产PreparedByPlanner证明仍拒绝。原构造器隔离副本已由ddd3d984覆盖，4份未验稿已逐字节核对WIP Git对象后回收，共回收本次暂存源码116453 bytes；必要测试报告、固定上游来源、依赖与现用构建保留。所有代理在用户收尾指令后冻结，没有开启新工作包；本长期目标暂停，范围与验收条件不变。
