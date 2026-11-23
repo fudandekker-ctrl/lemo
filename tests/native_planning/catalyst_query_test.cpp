@@ -1,5 +1,6 @@
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "../native_query_fixture.hpp"
@@ -64,6 +65,111 @@ void joins(d::Connection &connection) {
     auto lhs_scan=std::dynamic_pointer_cast<const c::DataSourceV2Relation>(lhs_alias->child()),rhs_scan=std::dynamic_pointer_cast<const c::DataSourceV2Relation>(rhs_alias->child());
     auto lhs_table=std::dynamic_pointer_cast<const NativeQueryTable>(lhs_scan->table()),rhs_table=std::dynamic_pointer_cast<const NativeQueryTable>(rhs_scan->table());
     check(lhs_table->relation().id==rhs_table->relation().id && lhs_alias->output()[0]->expr_id()!=rhs_alias->output()[0]->expr_id(),"same global source used twice still has distinct local occurrence identities");
+}
+// PG exports canonical instructions only after its actual OID/namespace admission.
+// These fixtures exercise the owned instruction adapter, not that PG admission.
+void aggregates(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::Integer},true}};
+    auto query=test::scan_query_fixture("aggregate_source",TableDefinition({},schema));
+    auto &block=query.native_blocks[0];block.aggregation=true;
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    block.filter=comparison_expression(">",key,integer_expression(-10));
+    block.aggregates={{"count",{TypeKind::BigInt},{value},false,{}},
+                      {"count_star",{TypeKind::BigInt},{},false,{}}};
+    const auto count=test::aggregate_reference({TypeKind::BigInt},1,false);
+    const auto star=test::aggregate_reference({TypeKind::BigInt},2,false);
+    test::query_outputs(query,{{"values",count},{"rows",star},{"again",count}});
+    auto project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query));
+    auto aggregate=std::dynamic_pointer_cast<const c::Aggregate>(project->child());
+    check(aggregate && aggregate->resolved() && aggregate->grouping_expressions().empty() &&
+        aggregate->aggregate_expressions().size()==2 && aggregate->child()->node_name()=="Filter",
+        "global ingress retains real Aggregate/Filter and both occurrence slots");
+    const auto function_at=[](const std::shared_ptr<const c::Aggregate> &node,size_t slot) {
+        auto alias=std::dynamic_pointer_cast<const c::Alias>(node->aggregate_expressions().at(slot));
+        auto expression=std::dynamic_pointer_cast<const c::AggregateExpression>(alias->child());
+        check(bool(expression),"aggregate slot is an actual AggregateExpression");
+        return std::dynamic_pointer_cast<const c::NativeAggregateFunction>(expression->aggregate_function());
+    };
+    const auto native_count=function_at(aggregate,0),native_star=function_at(aggregate,1);
+    check(native_count && native_star && native_count_role(*native_count)==NativeCountRole::Arguments &&
+        native_count_role(*native_star)==NativeCountRole::Star && native_count->children().size()==1 &&
+        native_star->children().empty() && !native_count->nullable() && !native_star->nullable(),
+        "Count and CountStar are qualified fixed native implementations with distinct NULL policy");
+    auto first=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[0]);
+    auto again=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[2]);
+    check(first->child()->fast_equals(*again->child()) && first->expr_id()!=again->expr_id() &&
+        project->output()[0]->name()=="values" && project->output()[2]->name()=="again",
+        "repeated slots share the actual aggregate identity but public aliases remain distinct");
+    auto grouped=query;grouped.native_blocks[0].groups={key};
+    test::query_outputs(grouped,{{"group_key",key},{"rows",star}});
+    auto grouped_project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,grouped));
+    auto grouped_aggregate=std::dynamic_pointer_cast<const c::Aggregate>(grouped_project->child());
+    auto group=std::dynamic_pointer_cast<const c::AttributeReference>(grouped_aggregate->grouping_expressions()[0]);
+    auto selected=std::dynamic_pointer_cast<const c::Alias>(grouped_project->project_list()[0]);
+    check(group && selected->child()->references().contains(*group) &&
+        group->expr_id()==grouped_aggregate->child()->output()[0]->expr_id(),
+        "group output keeps the actual source occurrence identity");
+    auto grouped_star=grouped;grouped_star.native_blocks[0].aggregates.erase(grouped_star.native_blocks[0].aggregates.begin());
+    test::query_outputs(grouped_star,{{"rows",count}});
+    check(build_catalyst_query(connection,grouped_star)->resolved(),"single actual group permits COUNTSTAR-only even if group is not public");
+    auto integer_group=query;integer_group.native_blocks[0].groups={value};
+    check(build_catalyst_query(connection,integer_group)->resolved(),"INTEGER grouping attribute is supported");
+    auto bad=query;test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::BigInt},3)}});
+    rejects([&]{build_catalyst_query(connection,bad);},"aggregate");
+    bad=query;bad.native_blocks[0].aggregates[0].type={TypeKind::Integer};
+    test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::Integer},1)}});
+    rejects([&]{build_catalyst_query(connection,bad);},"count return type");
+    bad=query;test::query_outputs(bad,{{"escaped",key},{"count",count}});
+    rejects([&]{build_catalyst_query(connection,bad);},"escapes its input scope");
+    bad=grouped;test::query_outputs(bad,{{"escaped",value},{"count",count}});
+    rejects([&]{build_catalyst_query(connection,bad);},"escapes its input scope");
+    bad=query;bad.native_blocks[0].aggregates[0].function="sum";
+    rejects([&]{build_catalyst_query(connection,bad);},"canonical fixed COUNT");
+    bad=query;bad.native_blocks[0].aggregates[0].function="business.count";
+    rejects([&]{build_catalyst_query(connection,bad);},"");
+    bad=query;bad.native_blocks[0].aggregates[0].arguments={integer_expression(1)};
+    rejects([&]{build_catalyst_query(connection,bad);},"actual attribute");
+    bad=query;bad.native_blocks[0].aggregates[0].arguments={};
+    rejects([&]{build_catalyst_query(connection,bad);},"");
+    bad=query;bad.native_blocks[0].aggregates[1].arguments={value};
+    rejects([&]{build_catalyst_query(connection,bad);},"");
+    bad=query;bad.native_blocks[0].aggregates[0].distinct=true;
+    rejects([&]{build_catalyst_query(connection,bad);},"DISTINCT/FILTER");
+    bad=query;bad.native_blocks[0].aggregates[0].filter=block.filter;
+    rejects([&]{build_catalyst_query(connection,bad);},"DISTINCT/FILTER");
+    bad=query;test::query_outputs(bad,{{"rows",star}});
+    rejects([&]{build_catalyst_query(connection,bad);},"zero-column row-domain");
+    // An unused COUNT(v) descriptor must not disguise a zero-reference plan:
+    // default ColumnPruning removes it when only the star slot is public.
+    bad=query;bad.native_blocks[0].aggregates={block.aggregates[1]};test::query_outputs(bad,{{"rows",count}});
+    rejects([&]{build_catalyst_query(connection,bad);},"zero-column row-domain");
+    bad=query;bad.native_blocks[0].inputs.clear();bad.native_blocks[0].joins.clear();bad.native_blocks[0].join_root=0;
+    rejects([&]{build_catalyst_query(connection,bad);},"");
+    bad=query;bad.native_blocks[0].groups={key,value};
+    rejects([&]{build_catalyst_query(connection,bad);},"single grouping key");
+    bad=query;test::query_outputs(bad,{{"constant",integer_expression(1)}});
+    rejects([&]{build_catalyst_query(connection,bad);},"group attribute or aggregate slot");
+    bad=query;bad.native_blocks[0].output_schema[0].name="wrong";
+    rejects([&]{build_catalyst_query(connection,bad);},"");
+    bad=query;auto foreign=std::make_shared<BoundExpression>(*value);foreign->column_id=999;
+    bad.native_blocks[0].aggregates[0].arguments={foreign};
+    rejects([&]{build_catalyst_query(connection,bad);},"column");
+    bad=query;auto wrong_slot=std::make_shared<BoundExpression>(*count);wrong_slot->relation_id=1;
+    test::query_outputs(bad,{{"bad",wrong_slot}});
+    rejects([&]{build_catalyst_query(connection,bad);},"slot");
+    bad=grouped;test::query_outputs(bad,{{"key_only",key}});
+    rejects([&]{build_catalyst_query(connection,bad);},"referenced COUNT slot");
+    TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
+    auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].aggregation=true;
+    joined.native_blocks[0].aggregates={{"count",{TypeKind::BigInt},{test::query_column(joined,1,"v")},false,{}}};
+    test::query_outputs(joined,{{"rows",count}});
+    rejects([&]{build_catalyst_query(connection,joined);},"one fixed input");
+    auto repeated=query;repeated.native_blocks[0].aggregates.push_back(block.aggregates[0]);
+    test::query_outputs(repeated,{{"first",count},{"second",test::aggregate_reference({TypeKind::BigInt},3,false)}});
+    auto repeated_project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,repeated));
+    auto repeated_aggregate=std::dynamic_pointer_cast<const c::Aggregate>(repeated_project->child());
+    check(repeated_aggregate->output()[0]->expr_id()!=repeated_aggregate->output()[2]->expr_id(),
+        "equal aggregate instructions remain distinct incoming occurrence slots");
 }
 // Deliberately metadata-only scan fixtures: no reader, file discovery or Task.
 struct ReadTrace {
@@ -168,6 +274,6 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database);scan_filter_project(connection);joins(connection);read_provider(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database);scan_filter_project(connection);joins(connection);aggregates(connection);read_provider(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

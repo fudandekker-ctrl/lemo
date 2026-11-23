@@ -1,5 +1,6 @@
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
@@ -22,8 +23,15 @@ public:
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
         require(query.native_blocks.size()==1 && query.native_root==1,"Catalyst ingress query blocks are not yet supported");
         const auto &block=query.native_blocks[0];
-        require(block.kind==NativeQueryKind::Select && !block.aggregation && !block.having && block.groups.empty() && block.aggregates.empty() && block.grouping_sets.empty() && !block.distinct && block.distinct_on.empty() && block.windows.empty() && block.subqueries.empty() && !block.project_set && block.order.empty() && !block.has_slice && !block.with_ties && !block.materialized && block.parent==0,
+        require(block.kind==NativeQueryKind::Select && !block.having && block.grouping_sets.empty() && !block.distinct && block.distinct_on.empty() && block.windows.empty() && block.subqueries.empty() && !block.project_set && block.order.empty() && !block.has_slice && !block.with_ties && !block.materialized && block.parent==0,
             "Catalyst ingress relational shape is not yet supported");
+        require(block.aggregation || (block.groups.empty() && block.aggregates.empty()),
+            "Catalyst ingress aggregate descriptors require an Aggregate scope");
+        if (block.aggregation) {
+            require(block.inputs.size()==1 && block.groups.size()<=1 && !block.aggregates.empty() &&
+                (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 && block.joins[0].source==1 && !block.joins[0].condition)),
+                "Catalyst ingress Aggregate requires one fixed input and global or single grouping key");
+        }
         const auto *relations=bound_relations(query);require(relations,"Catalyst ingress fixed relations are missing");
         std::map<uint32_t,const BoundRelation *> definitions;
         for (const auto &relation:*relations) require(definitions.emplace(relation.id,&relation).second,"Catalyst ingress duplicate relation ID");
@@ -64,17 +72,68 @@ public:
             require(nodes.count(block.join_root) && used.at(block.join_root).size()==inputs.size(),"Catalyst ingress join root does not cover all inputs");root=nodes.at(block.join_root);
         }
         if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=std::make_shared<c::Filter>(filter,root); }
+        if (block.aggregation) root=aggregate(block,root);
         std::vector<std::shared_ptr<const c::NamedExpression>> projections;
         require(block.projections.size()==block.output_schema.size(),"Catalyst ingress output arity mismatch");
         for (size_t i=0;i<block.projections.size();++i) {
-            const auto &projection=block.projections[i];auto value=scalar(projection.expression,root->output());
+            const auto &projection=block.projections[i];
+            if (block.aggregation) require(projection.expression && (projection.expression->kind==ExpressionKind::Column ||
+                (projection.expression->kind==ExpressionKind::Scalar && projection.expression->name=="__cspark_native_aggregate")),
+                "Catalyst ingress Aggregate output requires a group attribute or aggregate slot");
+            auto value=scalar(projection.expression,root->output());
             require(value->data_type().EqualsIncludingCollation(decode_duckdb_type(block.output_schema[i].type)),"Catalyst ingress expression type disagrees with PG output");
             require(projection.name==block.output_schema[i].name,"Catalyst ingress output name mismatch");
             projections.push_back(std::make_shared<c::Alias>(value,projection.name));
         }
+        if (block.aggregation) require(!used_aggregate_slots_.empty(),
+            "Catalyst ingress Aggregate output requires a referenced COUNT slot");
+        if (block.aggregation && block.groups.empty()) {
+            bool value_reference=false;
+            for (auto slot:used_aggregate_slots_) value_reference=value_reference || aggregate_value_arguments_.at(slot-1);
+            require(value_reference,"Catalyst ingress global COUNTSTAR-only native zero-column row-domain is not yet connected");
+        }
         return std::make_shared<c::Project>(std::move(projections),root);
     }
 private:
+    c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
+        const auto input=child->output();
+        c::LogicalPlan::Expressions groups;
+        c::Aggregate::AggregateList outputs;
+        for (const auto &group:block.groups) {
+            require(group && group->kind==ExpressionKind::Column && group->children.empty(),
+                "Catalyst ingress Aggregate grouping key requires an actual attribute");
+            auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(group,input));
+            require(attribute && (attribute->data_type()==d::LogicalType::BIGINT || attribute->data_type()==d::LogicalType::INTEGER),
+                "Catalyst ingress Aggregate grouping key requires INTEGER or BIGINT");
+            groups.push_back(attribute);outputs.push_back(attribute);
+        }
+        // PG has already admitted the function OID/namespace. The wire carries
+        // canonical builtin instructions, not an independently verifiable OID.
+        // These native adapters additionally qualify the fixed kernel identity.
+        for (const auto &call:block.aggregates) {
+            require(!call.distinct && !call.filter,"Catalyst ingress Aggregate DISTINCT/FILTER is not yet supported");
+            std::shared_ptr<const c::NativeAggregateFunction> function;
+            if (call.function=="count") {
+                require(call.arguments.size()==1 && call.arguments[0] && call.arguments[0]->kind==ExpressionKind::Column &&
+                    call.arguments[0]->children.empty(),"Catalyst ingress COUNT requires one actual attribute argument");
+                auto argument=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(call.arguments[0],input));
+                require(bool(argument),"Catalyst ingress COUNT requires an actual attribute argument");
+                function=bind_native_count(connection_,argument);
+            } else {
+                require(call.function=="count_star" && call.arguments.empty(),
+                    "Catalyst ingress Aggregate requires a canonical fixed COUNT instruction");
+                function=bind_native_count_star(connection_);
+            }
+            require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
+                "Catalyst ingress Aggregate result type disagrees with PG descriptor");
+            auto alias=std::make_shared<c::Alias>(function->to_aggregate_expression(),
+                "__native_aggregate_"+std::to_string(aggregate_slots_.size()+1));
+            aggregate_slots_.push_back(alias->to_attribute());
+            aggregate_value_arguments_.push_back(!call.arguments.empty());
+            outputs.push_back(std::move(alias));
+        }
+        return std::make_shared<c::Aggregate>(std::move(groups),std::move(outputs),child);
+    }
     c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible) {
         auto result=scalar_value(value,visible);
         require(result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress scalar type disagrees with PG descriptor");
@@ -82,6 +141,15 @@ private:
     }
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible) {
         require(bool(value),"Catalyst ingress missing expression");
+        if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_aggregate") {
+            require(value->children.empty() && !value->relation_id && !value->column_id && value->integer>0 &&
+                uint64_t(value->integer)<=aggregate_slots_.size(),"Catalyst ingress aggregate slot is outside its scope");
+            const auto slot=size_t(value->integer);const auto &attribute=aggregate_slots_.at(slot-1);
+            for (const auto &candidate:visible) if (candidate->expr_id()==attribute->expr_id()) {
+                used_aggregate_slots_.insert(slot);return candidate;
+            }
+            throw std::invalid_argument("Catalyst ingress aggregate slot escapes its input scope");
+        }
         if (value->kind==ExpressionKind::Column) {
             const auto found=attributes_.find({value->relation_id,value->column_id});require(found!=attributes_.end(),"Catalyst ingress column ID is missing");
             for (const auto &attribute:visible) if (attribute->expr_id()==found->second->expr_id()) {
@@ -115,6 +183,9 @@ private:
     d::Connection &connection_;
     const NativeQueryTable::ReadBuilder read_builder_;
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
+    c::LogicalPlan::Attributes aggregate_slots_;
+    std::vector<bool> aggregate_value_arguments_;
+    std::set<size_t> used_aggregate_slots_;
 };
 }
 NativeQueryTable::NativeQueryTable(BoundRelation relation, ReadBuilder read_builder)

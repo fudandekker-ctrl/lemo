@@ -41,11 +41,49 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         assert wire.startswith('CSPARK_NATIVE_QUERY '), wire[:100]
         evidence.append({'sql': sql, 'rows': len(observed), 'public_columns': 3 if 'repeated_key' in sql else 2,
                          'tasks': counts, 'distributed_plan': physical})
+    aggregate_queries = [
+        ('SELECT count(amount) AS nonnull_count,count(*) AS row_count FROM business.orders', False, 2),
+        ('SELECT user_id,count(amount) AS nonnull_count,count(*) AS row_count '
+         'FROM business.orders GROUP BY user_id', True, 3),
+        ('SELECT count(amount) AS nonnull_count,count(*) AS row_count FROM business.orders '
+         'WHERE amount IS NULL AND user_id IS NULL', False, 2),
+        ('SELECT user_id,count(amount) AS nonnull_count,count(*) AS row_count FROM business.orders '
+         'WHERE amount IS NULL AND user_id IS NULL GROUP BY user_id', True, 3),
+        ('SELECT count(amount) AS duplicate,count(*) AS duplicate,count(amount) AS duplicate '
+         'FROM business.orders', False, 3),
+        ('SELECT user_id,count(*) AS row_count FROM business.orders GROUP BY user_id', True, 2),
+    ]
+    for index, (sql, grouped, columns) in enumerate(aggregate_queries, 1):
+        reference = db.execute(sql.replace('business.orders', scan)).fetchall()
+        expected = [[None if value is None else str(value) for value in row] for row in reference]
+        observed, errors, description, _ = client.query(sql)
+        assert not errors, (sql, errors)
+        assert Counter(map(tuple, observed)) == Counter(map(tuple, expected)), (sql, observed, expected)
+        assert description and struct.unpack('!H', description[:2])[0] == columns, description
+        if 'AS duplicate' in sql:
+            assert description.count(b'duplicate\0') == 3, description
+        if 'WHERE amount IS NULL AND user_id IS NULL' in sql:
+            assert observed == ([] if grouped else [['0', '0']]), (sql, observed)
+        explained = json.loads(query('EXPLAIN (FORMAT JSON) ' + sql)[0][0])[0]
+        assert explained['Planning Path'] == 'native' and explained['Fallback'].startswith('disabled'), explained
+        physical = explained['Distributed Plan']
+        assert 'Spark SQLExecutionRDD' in physical, physical
+        counts, sources = task_counts(physical), source_stages(physical)
+        assert len(counts) == 2 and len(sources) == 1, physical
+        assert sum(counts[stage] for stage in sources) == 3, physical
+        assert sum(value for stage, value in counts.items() if stage not in sources) == (3 if grouped else 1), physical
+        print(f'SPARK_AGGREGATE_PLAN case={index} rows={len(observed)}\n{physical}', flush=True)
+        wire = query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')[0][0]
+        assert wire.startswith('CSPARK_NATIVE_QUERY '), wire[:100]
+        evidence.append({'sql': sql, 'rows': len(observed), 'public_columns': columns, 'tasks': counts,
+                         'distributed_plan': physical, 'aggregate': True, 'grouped': grouped})
     # These failures stay within ordinary business-table SQL. They must refuse
     # the uninstalled native families rather than invoke the old whole-query path.
     unsupported = [
         'SELECT user_id,amount FROM business.orders WHERE user_id=999999',
         'SELECT count(*) FROM business.orders',
+        'SELECT count(1) FROM business.orders',
+        'SELECT sum(amount) FROM business.orders',
         'SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id',
     ]
     for sql in unsupported:
@@ -59,5 +97,5 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         'queries': evidence, 'rejected_sqlstate': '0A000', 'rejected_queries': unsupported,
         'scope': 'PG wire -> NativeQuery -> native Spark application -> actual RDD -> validated EP -> original Worker',
     }, indent=2) + '\n')
-    print('PASS explicit Spark PG read profile: real Scan/Filter/Project, NULL/duplicate/empty-result, '
-          'three source partitions, public labels and unsupported-family refusal', flush=True)
+    print('PASS explicit Spark PG read profile: real Scan/Filter/Project and ordinary COUNT Aggregate, '
+          'NULL/duplicate/empty-result, actual map/reducer domains, public labels and unsupported-family refusal', flush=True)

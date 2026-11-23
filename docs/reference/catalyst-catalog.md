@@ -395,3 +395,12 @@ NativeReadSession现为真实Inner SHJ装配强持同Connection的hash资格服�
 
 
 NativeReadSession的原Aggregation现在有实际强Connection的factory与按真实native grouping/hash资格运行的normalize_key：uniform普通Partial/Final构造受检HashAggregateExec，保原七策略/AggUtils/默认阶段。真正状态身份与Task/EP证明见[聚合owner](spark-plan.md#普通两阶段聚合的-rddep-交接)；缺失能力仍明确拒绝，未使用无条件identity/provider，未增加Session阶段override。这项限定C++LP/Worker证据不代表PG Aggregate adapter或完整SessionState已接。
+
+
+### PG COUNT 到原两阶段聚合的交接
+
+[永久LP适配器](../../src/native_planning/catalyst_query.cpp)现在消费单个固定输入的普通COUNT描述：全局或一个实际INTEGER/BIGINT分组属性，COUNT的实际属性参数及无参数count_star指令；可有已支持WHERE，公开输出为分组属性/聚合occurrence槽。构造真实Aggregate/AggregateExpression/native函数定义，再交同一NativeReadSession默认阶段。1-based聚合槽按实际作用域与类型取原属性，重复调用或公开别名不按名称合并；未分组源属性不能逃逸到结果。
+
+函数来源仍由[原PG Aggref适配](../../src/frontend/pg/plan_adapter.c)核实际aggfnoid、pg_catalog namespace、ordinary kind/split/level及原ACL/cache依赖；NativeQuery只携canonical指令，不携可独立复核OID。永久LP适配器再经原native COUNT binder资格固定kernel，不能把指令字符串当OID证明，未扩展UDF/类型对齐或PG前端。DISTINCT/FILTER/HAVING、Join+Aggregate、复合分组、复杂参数/公开标量和其它函数仍拒绝。全局COUNTSTAR-only、COUNT(literal)尚缺原ColumnPruning后真实零列行域；未使用的COUNT(v)描述不能掩盖公开输出实际不再引用v的情况。分组COUNTSTAR-only保留真实group引用，可进入既有主干。
+
+[六项C++聚焦](../../runs/test-runner/20261123-pg-native-count-cpp/report.json)与[真实PG spark-read](../../runs/test-runner/20261123-pg-native-count/report.json)通过；原四条窄读保留，新增六条聚合与独立DuckDB行袋比较：global/grouped COUNT(v)+COUNTSTAR、过滤后空global/grouped、重复公开列名和grouped COUNTSTAR-only，结果行数依次1/4/1/0/1/4。每条Explain证实实际2Stage、3map及global1/grouped3reducers；空global为一行两个0，空grouped无行。原跨宽度比较、无hint Join及当前global COUNTSTAR/COUNT(1)/SUM拒绝后原窄读仍可继续。原5s RPC配置与默认500ms限制不变；[逐查询证据](../../runs/pg-resident-czlw0g2q/spark-read-acceptance.json)与[正式夹具清理记录](../../runs/pg-resident-czlw0g2q/frontend/fixture-cleanup.json)保留。不据此升级完整Aggregate/SessionState；独立固定快照审查待补。
