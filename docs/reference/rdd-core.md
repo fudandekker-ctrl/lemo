@@ -625,3 +625,13 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 
 有序P/F的直接引用资格共用`native_ordered_local_input_mapping`：核实际parent/可见ExprId、完整type/annotations/nullable及完整排序键保留。已资格节点分别形成真实单步computation，直接Alias继承整个父PhysicalColumn/ValueId并传播原比较事实；重复值槽仍有各自公开ExprId和ordinal。显式`OrderedLocalInput`只在该实际immediate parent、schema与资格一致时恢复native LogicalOrder并使用原39/40，不因为看见parent ordering就改变普通P/F codec。丢键/复杂键、metadata改变及nullable refinement不借此授予排序事实；原same_value/same_column、单步和wire检查保持。旧桥接`physical.cpp:853–919,2991–3004`及固定Spark `basicPhysicalOperators.scala:42–48,236` / `AliasAwareOutputExpression.scala:70–80,106–120`为该交接依据；未调用旧全局关系规划器。
+
+
+<a id="native-local-table-rdd"></a>
+## 自然单 slice 的本地集合 RDD
+
+2026-11-24 已集成，产品构建通过；聚焦验证及独立审查待完成。真实LocalTableScanExec经typed backend建立NativeLocalTableRDD，按固定Spark 4.0.1 `LocalTableScanExec.scala:54–67`保留非空集合的`min(rows,leafNodeDefaultParallelism)`；首批仅此值自然等于1，分区对象为实际index0/offset0/countN。P由query-owned Planner settings交接，不从Worker数量或Shuffle分区数推导；PP保持源UnknownPartitioning，不能用已知RDD分片数改写原分布保证。
+
+叶子复用既有NativeLocalRelationData及`compile_native_local_table_scan`，按native batch复制本次真实slice到目标连接。内部绑定按实际Local PP定位，不注册外部NativeTaskSource、文件URI、SourceId或dummy input。native collection沿DuckDB原生LogicalColumnDataGet序列化恢复；本地compute沿原NativeTaskIterator/TaskContext取消及完成清理，零外部文件输入且不请求lease。规划服务不能冒充Task executor。
+
+Session Analyzer仅允许真实native-owned LocalRelation，Optimizer沿原LocalRelation证明；QE保持物理结构门禁、backend重核真实data/类型/分片域。首批只处理独立非空非零业务leaf，空集合零partition、零字段OneRow、多slice、上方Narrow/Shuffle/聚合组合及PG ingress不因此开放。EP采用已有Values Independent角色、template_rows=N及唯一真实Task，不增加协议、Stage类型或输出选择权威。原生局部计算及collection存储仍归DuckDB，原JVM UnsafeRow/driver收集及SQL metrics不移植为C++行实现。

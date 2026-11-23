@@ -126,7 +126,7 @@ void planning_and_slices() {
     rejects([&] { cspark::compile_native_local_table_scan(target,*scan,9,0,d::TableIndex(100)); },"slice");
     rejects([&] { cspark::compile_native_local_table_scan(target,*scan,8,1,d::TableIndex(100)); },"slice");
     rejects([&] { cspark::compile_native_local_table_scan(target,*scan,1,std::numeric_limits<uint64_t>::max(),d::TableIndex(100)); },"slice");
-    rejects([&] { scan->execute(); },"distributed native collection");
+    rejects([&] { scan->execute(); },"native RDD backend unavailable");
     auto unknown = std::make_shared<UnknownData>(d::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::VARCHAR});
     e::LocalTableScanExec unknown_scan(output,unknown);
     rejects([&] { cspark::compile_native_local_table_scan(target,unknown_scan,0,0,d::TableIndex(100)); },"unported LocalRelation data provider");

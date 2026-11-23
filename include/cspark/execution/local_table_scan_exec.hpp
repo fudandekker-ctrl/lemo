@@ -19,11 +19,14 @@
 #include "cspark/execution/spark_plan.hpp"
 #include "cspark/execution/stream_source_aware_spark_plan.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include <optional>
 namespace cspark::execution {
 class LocalTableScanExec final : public LeafExecNode, public StreamSourceAwareSparkPlan {
 public:
     LocalTableScanExec(Attributes output, std::shared_ptr<const catalyst::LocalRelationData> rows = {},
-                       std::shared_ptr<catalyst::SparkDataStream> stream = {});
+                       std::shared_ptr<catalyst::SparkDataStream> stream = {},
+                       std::optional<int32_t> leaf_node_default_parallelism = {});
+    const std::optional<int32_t> &leaf_node_default_parallelism() const { return leaf_node_default_parallelism_; }
     Attributes output() const override { return output_; }
     const std::shared_ptr<const catalyst::LocalRelationData> &rows() const { return rows_; }
     std::shared_ptr<catalyst::SparkDataStream> get_stream() const override { return stream_; }
@@ -41,6 +44,7 @@ protected:
     Ptr do_canonicalize() const override;
     BatchRDDPtr do_execute() const override;
 private:
+    const std::optional<int32_t> leaf_node_default_parallelism_;
     const Attributes output_;
     const std::shared_ptr<const catalyst::LocalRelationData> rows_;
     const std::shared_ptr<catalyst::SparkDataStream> stream_;

@@ -218,7 +218,7 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     if (const auto empty = std::dynamic_pointer_cast<const c::EmptyRelation>(plan))
         return {std::make_shared<EmptyRelationExec>(empty->logical())};
     if (const auto local = std::dynamic_pointer_cast<const c::LocalRelation>(plan))
-        return {std::make_shared<LocalTableScanExec>(local->output(), local->data(), local->get_stream())};
+        return {std::make_shared<LocalTableScanExec>(local->output(), local->data(), local->get_stream(), leaf_node_default_parallelism_)};
     // SparkStrategies.scala:1017-1031: match composite shapes before their
     // individual nodes, retaining the local reduction before AllTuples.
     if (const auto offset = std::dynamic_pointer_cast<const c::Offset>(plan)) {

@@ -1,6 +1,8 @@
 #pragma once
 #include "cspark/spark_task/unary.hpp"
 #include "cspark/native_planning/row_domain_binding.hpp"
+#include "cspark/execution/local_table_scan_exec.hpp"
+#include "cspark/duckdb/local_relation_data.hpp"
 #include "cspark/spark_task/aggregate.hpp"
 #include "cspark/native_planning/aggregate_state_binding.hpp"
 #include "cspark/execution/spark_plan_rdd_backend.hpp"
@@ -137,6 +139,41 @@ private:
     const std::vector<execution::SparkPlan::Ptr> boundaries_;
 
     const std::shared_ptr<const NativeRDDPlanningServices> services_;
+};
+// The actual Spark local collection slice, not a file source or external port.
+class NativeLocalTableRDDPartition final : public rdd::Partition {
+public:
+    explicit NativeLocalTableRDDPartition(uint64_t count) : count_(count) {
+        if (!count_) throw std::invalid_argument("native LocalTableScan requires a nonempty slice");
+    }
+    int32_t index() const override { return 0; }
+    uint64_t offset() const { return 0; }
+    uint64_t count() const { return count_; }
+private:
+    const uint64_t count_;
+};
+class NativeLocalTableRDD final : public NativeBatchRDD {
+public:
+    const NativeBatchRDD &boundary_rdd() const override { return *this; }
+    const NativeDataSourceRDD &source_rdd() const override;
+    const std::shared_ptr<const execution::LocalTableScanExec> &scan() const { return scan_; }
+    const std::shared_ptr<const NativeLocalRelationData> &native_data() const { return data_; }
+    uint64_t slice_offset() const { return 0; }
+    uint64_t slice_count() const { return count_; }
+    int32_t leaf_node_default_parallelism() const { return parallelism_; }
+    std::string formatted_class_name() const override { return "NativeLocalTableRDD"; }
+protected:
+    Partitions get_partitions() const override { return partitions_; }
+    std::vector<std::string> get_preferred_locations(const rdd::Partition &) const override { return {}; }
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeLocalTableRDD(std::shared_ptr<SparkContext>, execution::SparkPlan::Ptr,
+        std::shared_ptr<const NativeRDDPlanningServices>);
+    const std::shared_ptr<const execution::LocalTableScanExec> scan_;
+    const std::shared_ptr<const NativeLocalRelationData> data_;
+    const uint64_t count_;
+    const int32_t parallelism_;
+    Partitions partitions_;
 };
 class NativeSourceRDDPartition final : public rdd::Partition {
 public:
@@ -368,6 +405,7 @@ private:
 class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
 public:
     explicit NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices>);
+    BatchRDDPtr local_table_scan(std::shared_ptr<const execution::LocalTableScanExec>) const override;
     BatchRDDPtr data_source(std::shared_ptr<const execution::datasources::v2::BatchScanExec>) const override;
     BatchRDDPtr project(std::shared_ptr<const execution::ProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr filter(std::shared_ptr<const execution::FilterExec>, BatchRDDPtr) const override;

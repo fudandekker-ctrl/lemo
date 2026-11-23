@@ -639,8 +639,8 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 | 主干合同 | 采用与必要适配 |
 |---|---|
 | LocalRelation四字段 | output/data/isStreaming/stream按源保留，StreamSourceAwareLogicalPlan提供withStream/getStream；newInstance、字段复制及结构身份携带stream。ConvertToLocalRelation三处重建也保留该字段，按源2258–2281闭合消费者。stream是原类型的C++前置声明，未实现connector/offset或流式执行，不用bool替代它 |
-| PP及BasicOperators | LocalRelation直接转LocalTableScanExec(output,data,stream)。PP是叶子，字段复制/表达式遍历/身份保持output和data，默认Unknown分布/空排序；按源canonicalization清除stream身份，非canonical描述保留它。types/rowCount来自既有LocalRelationData，不引入C++值结构 |
-| 源本地RDD和driver动作 | 源非空数据按min(rowCount,leafNodeDefaultParallelism)切片并parallelize，空数据emptyRDD；executeCollect/Take/Tail及metrics也有原路径。本批尚未移植其分布式RDD、driver动作和指标，doExecute明确拒绝；不能以一个Task读完整集合代替原机制 |
+| PP及BasicOperators | LocalRelation直接转LocalTableScanExec(output,data,stream,leaf_node_default_parallelism)，最后一项来自实际query-owned Planner settings并随复制/结构身份保留，缺失不猜默认值。PP是叶子，字段复制/表达式遍历/身份保持output和data，默认Unknown分布/空排序；按源canonicalization清除stream身份，非canonical描述保留它。types/rowCount来自既有LocalRelationData，不引入C++值结构 |
+| 源本地RDD和driver动作 | 源非空数据按min(rowCount,leafNodeDefaultParallelism)切片并parallelize，空数据emptyRDD；executeCollect/Take/Tail及metrics也有原路径。非空、非零业务且实际min(rows,P)=1的自然单slice正接入真实RDD/EP（本批尚未验证）；多slice、emptyRDD、driver动作及指标仍未迁入，不强制降为单分区 |
 | Task输入切片 | compile_native_local_table_scan必须显式接收offset/count，合法域是offset≤total且count≤total−offset；无默认全量范围。Stage/Task owner通过既有NativeTaskInputBinding选择该物理对象的输入，使用Task共享TableIndex分配器，不新增分区选择权威 |
 | DuckDB原生扫描 | 复用既有NativeLocalRelationData，按native batch切片并交给目标连接拥有的ColumnDataCollection/LogicalColumnDataGet；只在已存在的本地集合输入边界拥有原生数据。普通Project/Filter/LocalLimit等继续接同一棵原生树，不在普通算子间导出/导入或物化，不提取Value、不写C++行循环或通用codec |
 | 类型、来源及stream拒绝 | PP沿既有resolved/native输出资格校验；未知LocalRelationData后端及非空stream拒绝，不生成Gather或整查询fallback。任务编译不能借当前接口隐式承担流式Source职责 |
@@ -649,7 +649,7 @@ DuckDB侧实际核读固定2.0.0的`LogicalColumnDataGet`、`plan_column_data_ge
 
 | 所属模块 / 待办或真正阻塞 | 影响及完成条件 |
 |---|---|
-| RDD/StageTask / collection分区展开 | 当前真正分布式入口阻塞：需按固定LocalTableScanExec及ParallelCollectionRDD机制建立分区、每个Task只接其切片，并对齐leafNodeDefaultParallelism、空集合、尝试/重算和取消生命周期；当前显式provider场景不证明这些已实现 |
+| RDD/StageTask / collection分区展开 | 自然单slice正在独立接入，尚未验证；多slice需沿固定LocalTableScanExec及ParallelCollectionRDD机制展开真实分片，空集合须保零partition；driver动作和完整恢复仍待补，既有显式provider测试不证明这些已实现 |
 | execution / driver收集与指标 | 原executeCollect/Take/Tail、inputRDD和metrics尚未迁入，不能按单Task slice结果代替driver动作；按原机制适配原生批次并验证后闭合 |
 | spark_task/DuckDB / 零列扫描细节 | 固定LogicalColumnDataGet构造含非空types断言；当前明确拒绝零列输入，不增加虚假列或丢失行数。后续扩展原生扫描以保留零列行数，并验收空/非空及下游COUNT；此细节不阻塞已有非零列切片接口 |
 | connector/streaming / source角色 | 原stream字段/aware trait已保留，SparkDataStream行为和非空stream域未迁入或运行验证；批处理Task明确拒绝，类型域细节不阻塞当前批处理扫描接口 |
@@ -931,7 +931,7 @@ RDD→EP按[真实owner layout](rdd-core.md#native-zero-column-row-domain)构造
 <a id="source-free-zero-partition-boundary"></a>
 ### 无源叶子与零分区的当前边界
 
-固定Spark `LocalTableScanExec.scala`对空集合返回真实emptyRDD（零partition），非空使用`min(rows,leafNodeDefaultParallelism)`；`EmptyRDD.scala`没有可compute分区，`EmptyRelationExec`亦沿emptyRDD。OneRow是一个真实零字段tuple，不能成为其他空输入的默认行。现local/empty native compiler及NativeLocalRelationData/原生collection序列化已有局部资格，生产leaf do_execute、真实native RDD与EP叶子尚未交接；中间Project(empty)仍有三个真实map的COUNTSTAR证据不等于零partition/零map已接。
+固定Spark `LocalTableScanExec.scala`对空集合返回真实emptyRDD（零partition），非空使用`min(rows,leafNodeDefaultParallelism)`；`EmptyRDD.scala`没有可compute分区，`EmptyRelationExec`亦沿emptyRDD。OneRow是一个真实零字段tuple，不能成为其他空输入的默认行。现local/empty native compiler及NativeLocalRelationData/原生collection序列化已有局部资格，非空自然单slice正接入生产leaf do_execute、真实native RDD与EP叶子（尚在验证）；中间Project(empty)仍有三个真实map的COUNTSTAR证据不等于零partition/零map已接。
 
 现EP computation与Stage要求非空分区/Task，无源独立求值角色要求`{0}`，不能强制多slice LocalTableScan单分区。Shuffle map声明要求非空，并用实际首map构造producer锚；直接删除非空检查会丢真实身份且越界。Partial零partition→Single/Gather一个Final reducer的源语义需要无map/无Attempt的空域证明与真实sealed schema；Final仍须交DuckDB计算空组COUNT=0。
 

@@ -1,5 +1,7 @@
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/spark_task/scan.hpp"
+#include "cspark/spark_task/local_table_scan.hpp"
+#include "cspark/native_planning/catalyst_local_relation.hpp"
 #include "cspark/spark_task/input.hpp"
 #include "cspark/native_planning/state.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
@@ -18,6 +20,7 @@
 #include "cspark/execution/exchange/validate_requirements.hpp"
 #include <unordered_set>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
@@ -38,6 +41,9 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
     require(bool(root), "native RDD requires a detached physical region");
     std::vector<e::SparkPlan::Ptr> result;
     const auto visit = [&](const auto &self, const e::SparkPlan::Ptr &node) -> void {
+        if (std::dynamic_pointer_cast<const e::LocalTableScanExec>(node)) {
+            require(node->children().empty(), "native LocalTableScan must remain a leaf");return;
+        }
         if (std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(node) ||
             std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(node)) { result.push_back(node); return; }
         const auto aggregate=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node);
@@ -130,6 +136,7 @@ void collect_correspondence(const std::shared_ptr<const NativeBatchRDD> &rdd, co
     require(rdd && node && node->fast_equals(*rdd->region()) && same_attributes(node->output(),rdd->region()->output()),
         "native region boundary does not match its actual RDD/physical child identity");
     if (!leaves_only) result.push_back({node,rdd});
+    if (dynamic_cast<const NativeLocalTableRDD *>(rdd.get())) return;
     if (dynamic_cast<const NativeDataSourceRDD *>(rdd.get()) || dynamic_cast<const NativeShuffledRDD *>(rdd.get())) {
         if (leaves_only) result.push_back({node,rdd});return;
     }
@@ -262,6 +269,61 @@ std::shared_ptr<const e::datasources::v2::BatchScanExec> NativeBatchRDD::scan_bo
     auto scan = std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(input_boundary());
     if (!scan) throw std::logic_error("Shuffle boundary has no Scan boundary");
     return scan;
+}
+namespace {
+std::shared_ptr<const NativeLocalRelationData> qualified_local_data(const std::shared_ptr<const e::LocalTableScanExec> &scan) {
+    require(scan && !scan->get_stream(), "native LocalTableScan requires a batch leaf");
+    require(!scan->output().empty(), "native LocalTableScan zero-column leaf is not supported");
+    require(scan->rows() && scan->row_count()>0, "native LocalTableScan empty/zero-partition domain is not supported");
+    const auto data=native_local_relation_data(*scan->rows());
+    const auto parallelism=scan->leaf_node_default_parallelism();
+    require(parallelism && *parallelism>0, "native LocalTableScan requires query-owned leafNodeDefaultParallelism");
+    require(std::min<uint64_t>(data->row_count(),uint64_t(*parallelism))==1,
+        "native LocalTableScan multiple slices are not yet supported");
+    require(data->types().size()==scan->output().size() && data->row_count()==scan->row_count(),
+        "native LocalTableScan collection schema/cardinality differs");
+    require(data->types().size()<=10000 && data->row_count()<=10000/data->types().size(),
+        "native LocalTableScan collection exceeds native fragment cell budget");
+    const auto output=scan->output();
+    std::vector<size_t> nonnull;
+    for(size_t i=0;i<output.size();++i) {
+        const auto annotations=output[i]->type_annotations();
+        require(!annotations || (annotations->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
+            annotations->fields().empty() && annotations->children().empty() && !annotations->contains_null()),
+            "native LocalTableScan nested annotations require an owned collection proof");
+        if(!output[i]->nullable())nonnull.push_back(i);
+    }
+    // Collection types carry no top-level NOT NULL contract. Ask DuckDB's
+    // native vector validity kernel to prove the actual immutable snapshot;
+    // do not extract or evaluate individual values in C++.
+    if(!nonnull.empty())data->for_each_chunk([&](const d::DataChunk &chunk) {
+        for(auto column:nonnull)require(!d::VectorOperations::HasNull(chunk.data[column]),
+            "native LocalTableScan non-null output declaration contains NULL data");
+    });
+    return data;
+}
+class LocalNativeTaskIterator final : public Iterator<d::DataChunk> {
+public:
+    LocalNativeTaskIterator(std::shared_ptr<const NativeRDDTaskServices> services,
+        std::shared_ptr<task_backend::NativeTaskIterator> inner)
+        : services_(std::move(services)), inner_(std::move(inner)) {}
+    bool has_next() override { return inner_->has_next(); }
+    std::shared_ptr<d::DataChunk> next() override { return inner_->next(); }
+private:
+    // State/stream must close before the real services owner is released.
+    const std::shared_ptr<const NativeRDDTaskServices> services_;
+    const std::shared_ptr<task_backend::NativeTaskIterator> inner_;
+};
+}
+NativeLocalTableRDD::NativeLocalTableRDD(std::shared_ptr<SparkContext> context,e::SparkPlan::Ptr detached,
+        std::shared_ptr<const NativeRDDPlanningServices> services)
+    : NativeBatchRDD(std::move(context),{},std::move(detached),std::move(services)),
+      scan_(std::dynamic_pointer_cast<const e::LocalTableScanExec>(region())), data_(qualified_local_data(scan_)),
+      count_(data_->row_count()), parallelism_(*scan_->leaf_node_default_parallelism()) {
+    partitions_.push_back(std::make_shared<NativeLocalTableRDDPartition>(count_));
+}
+const NativeDataSourceRDD &NativeLocalTableRDD::source_rdd() const {
+    throw std::logic_error("native LocalTableScan owns an inline collection, not a fixed file source");
 }
 NativeDataSourceRDD::NativeDataSourceRDD(std::shared_ptr<SparkContext> context, e::SparkPlan::Ptr detached,
         c::Batch::Partitions inputs, std::shared_ptr<const NativeRDDPlanningServices> services)
@@ -525,7 +587,8 @@ std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_m
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema) {
-    require(selection.root && !selection.inputs.empty() && selection.inputs.size()<=128,
+    const auto local=std::dynamic_pointer_cast<const NativeLocalTableRDD>(selection.root);
+    require(selection.root && (local ? selection.inputs.empty() : !selection.inputs.empty()) && selection.inputs.size()<=128,
         "native region selection requires its actual root and declared cutoffs");
     const auto &rdd=*selection.root;
     const bool ordered_local=std::any_of(selection.inputs.begin(),selection.inputs.end(),[](const auto &input) {
@@ -708,6 +771,16 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
             return native;
         }});
     }
+    if (local) {
+        const auto scan=local->scan();const auto count=local->slice_count();
+        require(local->region()==scan && scan->rows() && native_local_relation_data(*scan->rows())==local->native_data() &&
+            count==scan->row_count() && count>0 && local->leaf_node_default_parallelism()>0 &&
+            std::min<uint64_t>(count,uint64_t(local->leaf_node_default_parallelism()))==1,
+            "native LocalTableScan internal leaf facts differ from its actual owner");
+        bindings.push_back({scan,[scan,count](d::Connection &target,const NativeTaskIndexAllocator &allocate) {
+            return compile_native_local_table_scan(target,*scan,0,count,allocate());
+        }});
+    }
     NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
     NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region(),bindings,options);
     auto output_layout=std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(rdd,storage_schema));
@@ -757,6 +830,25 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
     catch (const std::bad_weak_ptr &) { throw std::invalid_argument("native RDD compute requires a shared TaskContext"); }
     context->kill_task_if_interrupted();
     require(!context->is_completed(), "native RDD cannot compute in a completed TaskContext");
+    if (const auto *local=dynamic_cast<const NativeLocalTableRDD *>(this)) {
+        const auto parts=local->partitions();
+        require(parts->size()==1 && parts->front().get()==&partition && partition.index()==0 && context->partition_id()==0,
+            "native LocalTableScan compute received a foreign partition/TaskContext");
+        const auto task_services=std::dynamic_pointer_cast<const NativeRDDTaskServices>(services_);
+        require(bool(task_services), "native LocalTableScan compute requires actual task-local execution services");
+        auto compiled=compile_native_rdd_region(*this);auto checked=std::move(compiled.computation);
+        require(compiled.ports.empty() && compiled.source_port==0 && checked->fragment().sources.empty(),
+            "native LocalTableScan computation fabricated external inputs");
+        auto unique_executor=task_services->create_executor(*context);
+        require(bool(unique_executor), "native LocalTableScan Task executor unavailable");
+        auto executor=std::shared_ptr<DuckDBExecutor>(std::move(unique_executor));
+        DuckDBPlan native{[checked](d::Connection &worker) {
+            return restore_native_task(worker,checked->fragment(),{}, {},checked);
+        }};
+        context->add_task_completion_listener([task_services](TaskContext &) {});
+        auto inner=task_backend::NativeTaskIterator::open(std::move(executor),native,std::move(context));
+        return std::make_shared<LocalNativeTaskIterator>(task_services,std::move(inner));
+    }
     const auto inputs=task_inputs();
     if (inputs.size()!=1 || dynamic_cast<const NativeShuffledRDD *>(inputs.front().owner.get()))
         throw std::logic_error("native Shuffle RDD compute requires actual local Shuffle IO; use Worker EP execution");
@@ -931,6 +1023,10 @@ NativeAggregateRDD::NativeAggregateRDD(std::shared_ptr<NativeBatchRDD> parent,e:
 NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices> services)
     : services_(std::move(services)), context_(services_ ? services_->spark_context() : nullptr) {
     require(bool(services_) && bool(context_), "native RDD backend requires real planning services and SparkContext");
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::local_table_scan(std::shared_ptr<const e::LocalTableScanExec> node) const {
+    require(bool(node), "native LocalTableScan backend requires its actual physical node");
+    return std::shared_ptr<NativeLocalTableRDD>(new NativeLocalTableRDD(context_,node->clone(),services_));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::data_source(
         std::shared_ptr<const e::datasources::v2::BatchScanExec> scan) const {

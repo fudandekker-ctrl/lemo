@@ -2,6 +2,7 @@
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/sort_exec.hpp"
+#include "cspark/execution/local_table_scan_exec.hpp"
 #include "cspark/execution/limit.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/native_planning/aggregate_state_binding.hpp"
@@ -204,7 +205,21 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
         require(physical->fast_equals(*boundary->region()) && same_attributes(physical->output(),boundary->region()->output()),
             "native region boundary differs from real RDD");
         std::reverse(region.steps.begin(),region.steps.end());
-        if (const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(boundary)) {
+        if (const auto local=std::dynamic_pointer_cast<NativeLocalTableRDD>(boundary)) {
+            require(current==root && current==boundary && region.steps.empty() && region.parents.empty() &&
+                local->scan().get()==physical.get() && local->dependencies()->empty(),
+                "native LocalTableScan EP supports only its actual independent root leaf");
+            const auto count=local->slice_count();const auto parallelism=local->leaf_node_default_parallelism();
+            require(local->native_data() && !physical->output().empty() && !local->scan()->get_stream() &&
+                count>0 && local->slice_offset()==0 && count==local->native_data()->row_count() &&
+                count==local->scan()->row_count() && parallelism>0 && std::min<uint64_t>(count,uint64_t(parallelism))==1,
+                "native LocalTableScan EP requires its nonempty native-owned single slice");
+            const auto parts=local->partitions();
+            require(parts->size()==1 && local->get_num_partitions()==1,"native LocalTableScan EP partition count differs");
+            const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->front());
+            require(part && part->index()==0 && part->offset()==0 && part->count()==count,
+                "native LocalTableScan EP partition differs from its actual full slice");
+        } else if (const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(boundary)) {
             require(source->dependencies()->empty(),"native Source has unexpected dependencies");
         } else if (const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(boundary)) {
             validate_shuffle(shuffle);region.parents={visit(shuffle->parent())};
@@ -518,6 +533,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     for(size_t ordinal=0;ordinal<lineage.size();++ordinal) {
         const auto &region=lineage[ordinal];
         const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(region.boundary);
+        const auto local_table=std::dynamic_pointer_cast<NativeLocalTableRDD>(region.boundary);
         const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(region.boundary);
         const auto join=std::dynamic_pointer_cast<NativeJoinRDD>(region.boundary);
         const bool join_body=join && region.root==join;
@@ -568,7 +584,12 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             fragment.schema=schema;fragment.source_columns=external.columns;fragment.bindings=input.bindings;
             request.inputs.push_back(std::move(fragment));external_outputs.emplace(producer,external);
         };
-        if(source && region.steps.empty()) {
+        if(local_table) {
+            const p::RegionRef expression{session,p::RegionId(next_region++)};description.regions.push_back(expression);
+            request.kind=p::PhysicalNodeKind::Values;
+            request.selected_node=std::make_shared<p::ValuesNode>(description,
+                p::ValuesSpec{expression,p::SeedMode::Independent,local_table->slice_count()});
+        } else if(source && region.steps.empty()) {
             request.kind=p::PhysicalNodeKind::Source;request.source=p::SourceId(next_source++);
             request.selected_node=std::make_shared<p::SourceNode>(description,p::SourceSpec{*request.source});
         } else {
@@ -718,7 +739,11 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         };
         request.selected_node->validate(validation);
         pc::PhysicalComputation computation;computation.id=next_computation++;computation.request=request;
-        if(source) {
+        if(local_table) {
+            pc::ComputationPartition part;part.id=0;part.partition_id=0;
+            part.output_ports={{0,OutputLayout::Single,1,0,0}};
+            computation.partitions.push_back(std::move(part));
+        } else if(source) {
             const auto splits=source_splits(*source);
             const p::SourcePartitionDomain domain(source->input()->ranges(),source->input()->definition().empty_source);
             if(source->input()->definition().snapshot) graph.execution.snapshots.push_back(*source->input()->definition().snapshot);
@@ -792,6 +817,9 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 compiled.output_layout->business_to_storage()==encoding.layout->business_to_storage() &&
                 compiled.output_layout->row_carrier_ordinal()==encoding.layout->row_carrier_ordinal(),
                 "native encoder changed the authenticated owner/output layout");
+            if(encoding.kind==p::PhysicalNodeKind::Values)
+                require(compiled.ports.empty() && compiled.source_port==0 && compiled.computation->fragment().sources.empty(),
+                    "native LocalTableScan Values acquired a fictitious external input");
             std::vector<p::FragmentPortBinding> ports;
             for(const auto &port:compiled.ports) ports.push_back({port.physical_port,port.native_port});
             return p::EncodedPhysicalFragment{compiled.computation->fragment(),std::move(ports),compiled.computation};

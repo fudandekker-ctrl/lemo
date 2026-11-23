@@ -335,3 +335,6 @@ Sort批[文档检查](../../runs/test-runner/20261123-native-sort-documentation/
 
 
 2026-11-24 BaseLimit独立审查修订：b6cc6058有一项P2直接Alias排序证明交接缺口，已由[默认Session反例](../../runs/test-runner/20261123-native-limit-alias-regression/report.json)复现；沿原ordered-local/actual OneToOne机制完成修订；[九项集中](../../runs/test-runner/20261124-native-limit-alias-fix/report.json)及[duplicate Alias收尾](../../runs/test-runner/20261124-native-limit-alias-duplicates-r2/report.json)通过，13场景＋重放/56selected，2d15eb87固定快照独立复审确认原P2关闭、未发现新增可操作问题（未自行运行测试）；BaseLimit计第5个完整批次并完成上述有限复核。先前网络绿测的外层全列Sort掩盖该组合，未将其作为无finding证据。28行有限复核已修正PG COUNT/普通Aggregate/零列行域当前消费者，保source-free零分区/零map与完整AQE/Session阻塞；完整模块仍来源核对1/移植中27，不报告总百分比。
+
+
+2026-11-24 自然单slice LocalTableScan行为批正在集成/验证：保实际query-owned leaf并行度及源UnknownPartitioning，只有min(N,P)=1的非空非零业务集合进入真实NativeLocalTableRDD→既有Values Independent→原Stage/Task/Worker；无假Source/lease/额外协议。原native collection及本地取消/完成清理复用，实际非NULL声明由DuckDB validity核验，无数据证明的nested annotations拒绝。合同及源码依据归[RDD](../reference/rdd-core.md#native-local-table-rdd)/[SparkPlan](../reference/spark-plan.md#localtablescan永久叶子与原生task切片)。尚未验证/审查，不增加完整批次计数；多slice、emptyRDD/零map、OneRow、上方组合、PG入口和完整AQE/Session仍缺，28行不升级。

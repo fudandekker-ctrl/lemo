@@ -24,6 +24,7 @@
 #include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
 #include "cspark/execution/sort_exec.hpp"
 #include "cspark/execution/limit.hpp"
+#include "cspark/execution/local_table_scan_exec.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/lazy_expression.hpp"
@@ -50,6 +51,22 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
         if (std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(node)) return;
+        if(const auto local=std::dynamic_pointer_cast<const LocalTableScanExec>(node)) {
+            // PP keeps its source UnknownPartitioning. This admission only
+            // recognizes the original natural min(N,P)=1 RDD branch; native
+            // data identity is revalidated by the semantic owner and backend.
+            if(local->get_stream())throw UnsupportedQueryExecutionPath("native LocalTableScan streaming source is unsupported");
+            if(local->output().empty())throw UnsupportedQueryExecutionPath("native LocalTableScan zero-column output is not yet supported");
+            const auto count=local->row_count();
+            if(!local->rows() || !count)throw UnsupportedQueryExecutionPath("native LocalTableScan empty/zero-partition input is not yet supported");
+            const auto parallelism=local->leaf_node_default_parallelism();
+            if(!parallelism)throw UnsupportedQueryExecutionPath("native LocalTableScan requires leafNodeDefaultParallelism");
+            if(*parallelism<=0)throw UnsupportedQueryExecutionPath("native LocalTableScan leafNodeDefaultParallelism must be positive");
+            if(std::min<uint64_t>(count,uint64_t(*parallelism))!=1)
+                throw UnsupportedQueryExecutionPath("native LocalTableScan multiple slices are not yet supported");
+            if(!node->children().empty())throw UnsupportedQueryExecutionPath("native LocalTableScan must retain its actual leaf shape");
+            return;
+        }
         if (const auto join = std::dynamic_pointer_cast<const joins::ShuffledHashJoinExec>(node)) {
             if (!join->is_skew_join() && std::dynamic_pointer_cast<const c::Inner>(join->join_type()) &&
                     node->children().size() == 2) {

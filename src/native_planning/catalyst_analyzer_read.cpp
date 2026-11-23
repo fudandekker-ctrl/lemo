@@ -19,6 +19,7 @@
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "cspark/native_planning/catalyst_local_relation.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
@@ -128,6 +129,24 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             // Leaf expressions declare output slots. They are not references to
             // an empty input scope and must not be compiled as executable input.
             return;
+        }
+        if (exact<c::LocalRelation>(*node)) {
+            const auto local=std::dynamic_pointer_cast<const c::LocalRelation>(node);
+            require(!local->is_streaming() && !local->get_stream(),"native read LocalRelation has a streaming source");
+            const auto output=local->output();
+            for(const auto &attribute:output)
+                require(attribute && exact<c::AttributeReference>(*attribute),"LocalRelation output is not an AttributeReference");
+            if(local->data()) {
+                // The semantic owner recognizes its actual native buffers.
+                // Qualification reads descriptions, never decodes/evaluates rows.
+                const auto data=native_local_relation_data(*local->data());
+                require(data->types().size()==output.size() && data->row_count()==local->data()->row_count(),
+                    "native LocalRelation data layout/count mismatch");
+                for(size_t i=0;i<output.size();++i)
+                    require(data->types()[i].EqualsIncludingCollation(output[i]->data_type()),
+                        "native LocalRelation data type differs from output declaration");
+            }
+            return; // These expressions declare leaf slots, not input references.
         }
         if (exact<c::OneRowRelation>(*node)) {
             require(node->children().empty() && node->output().empty(), "OneRowRelation must have its original empty layout");

@@ -8,6 +8,7 @@ namespace exchange { class ShuffleExchangeExec; }
 namespace joins { class ShuffledHashJoinExec; }
 namespace aggregate { class HashAggregateExec; }
 class ProjectExec;
+class LocalTableScanExec;
 class FilterExec;
 class SortExec;
 class BaseLimitExec;
@@ -20,6 +21,9 @@ class SparkPlanRDDBackend {
 public:
     using BatchRDDPtr = std::shared_ptr<rdd::RDD<duckdb::DataChunk>>;
     virtual ~SparkPlanRDDBackend() = default;
+    virtual BatchRDDPtr local_table_scan(std::shared_ptr<const LocalTableScanExec>) const {
+        throw std::logic_error("LocalTableScan requires the actual native collection RDD backend");
+    }
     virtual BatchRDDPtr data_source(std::shared_ptr<const datasources::v2::BatchScanExec>) const = 0;
     virtual BatchRDDPtr project(std::shared_ptr<const ProjectExec>, BatchRDDPtr parent) const = 0;
     virtual BatchRDDPtr shuffle_exchange(std::shared_ptr<const exchange::ShuffleExchangeExec>, BatchRDDPtr) const {

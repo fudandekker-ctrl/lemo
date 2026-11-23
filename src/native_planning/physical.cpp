@@ -53,6 +53,7 @@
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
+#include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/planner/operator/logical_distinct.hpp>
 #include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
@@ -2800,7 +2801,29 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                      (private_aggregate_family(*body.root) || aggregate_demand_closure(*body.root)));break;
             case p::PhysicalNodeKind::PartialAggregate: case p::PhysicalNodeKind::MergeAggregate: case p::PhysicalNodeKind::FinalAggregate: supported = true; break;
             case p::PhysicalNodeKind::TopN: supported = actual == d::LogicalOperatorType::LOGICAL_TOP_N; break;
-            case p::PhysicalNodeKind::Values: supported = actual == d::LogicalOperatorType::LOGICAL_EXPRESSION_GET; break;
+            case p::PhysicalNodeKind::Values: {
+                supported = actual == d::LogicalOperatorType::LOGICAL_EXPRESSION_GET;
+                if(actual==d::LogicalOperatorType::LOGICAL_CHUNK_GET) {
+                    const auto *selected=request.selected_node?dynamic_cast<const p::ValuesNode *>(request.selected_node.get()):nullptr;
+                    require(selected,"constant collection Values snapshot is missing");
+                    const auto &spec=selected->parameters();const auto &values=body.root->Cast<d::LogicalColumnDataGet>();
+                    require(spec.seed==p::SeedMode::Independent && request.inputs.empty() && body.root->children.empty() &&
+                        values.collection && !values.chunk_types.empty() && values.collection->Types()==values.chunk_types &&
+                        values.collection->Count()==spec.template_rows && spec.template_rows>0 &&
+                        values.chunk_types.size()==request.node.outputs.front().columns.size() &&
+                        values.GetColumnIds().size()==values.chunk_types.size(),
+                        "constant collection does not match its exact independent Values contract");
+                    for(size_t i=0;i<values.chunk_types.size();++i) {
+                        require(values.GetColumnIds()[i]==i,"constant collection Values requires its complete identity column slots");
+                        require(values.chunk_types[i].EqualsIncludingCollation(request.node.outputs.front().columns[i].type),
+                            "constant collection Values type differs from its actual output slot");
+                    }
+                    // The original native fragment validator/collection codec
+                    // owns the shared cell budget and persisted payload checks.
+                    supported=true;
+                }
+                break;
+            }
             case p::PhysicalNodeKind::Generator: supported = actual == d::LogicalOperatorType::LOGICAL_GET && native_generator_graph(*body.root); break;
             case p::PhysicalNodeKind::Distinct: case p::PhysicalNodeKind::OrderedDistinct: supported = actual == d::LogicalOperatorType::LOGICAL_DISTINCT; break;
             case p::PhysicalNodeKind::Window: supported = actual == d::LogicalOperatorType::LOGICAL_WINDOW; break;
