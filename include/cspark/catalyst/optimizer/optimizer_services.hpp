@@ -18,6 +18,7 @@
 #pragma once
 #include "cspark/catalyst/optimizer/finish_analysis.hpp"
 #include "cspark/catalyst/optimizer/like_simplification.hpp"
+#include "cspark/catalyst/optimizer/normalize_floating_numbers.hpp"
 #include "cspark/catalyst/optimizer/infer_window_group_limit.hpp"
 #include "cspark/catalyst/optimizer/optimize_window_functions.hpp"
 #include "cspark/catalyst/optimizer/eliminate_limits.hpp"
@@ -38,6 +39,7 @@ namespace cspark::catalyst {
 // default batches. No caller-supplied replacement rule lists.
 struct OptimizerServices {
     LikeSimplificationBindings like_simplification;
+    NormalizeFloatingNumbersBindings normalize_floating_numbers;
     FinishAnalysisServices finish_analysis;
     RewriteWithExpressionOptions with_expression;
     CollapseProjectOptions collapse_project;

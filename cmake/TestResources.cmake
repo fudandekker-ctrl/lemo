@@ -137,6 +137,7 @@ cspark_label_tests(resource_1
   catalyst_reorder_associative_qualification
   catalyst_constraint_expressions
   catalyst_normalize_nan_and_zero
+  catalyst_normalize_floating_numbers
   catalyst_date_days
   catalyst_datetime_coercion
   catalyst_implicit_type_coercion

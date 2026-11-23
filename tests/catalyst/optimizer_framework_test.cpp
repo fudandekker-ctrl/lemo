@@ -81,13 +81,12 @@ public:
             union_batch(), local_relation_early_batch(), pullup_correlated_expressions_batch(), subquery_batch(), aggregate_batch(),
             clean_up_temporary_cte_info_batch(), update_cte_relation_stats_batch(),
             join_reorder_batch(), eliminate_sorts_batch(), distinct_aggregate_rewrite_batch(), local_relation_batch(),
-            check_cartesian_products_batch(), replace_update_fields_expression_batch(), rewrite_subquery_batch(), infer_filters_batch(), push_extra_predicate_through_join_batch(), optimize_one_row_plan_batch()};
+            check_cartesian_products_batch(), replace_update_fields_expression_batch(), rewrite_subquery_batch(), infer_filters_batch(), push_extra_predicate_through_join_batch(), optimize_one_row_plan_batch(), normalize_floating_numbers_batch()};
     }
     void check_missing() const {
         const std::vector<Factory> missing{&BatchProbe::replace_operators_batch,
             &BatchProbe::decimal_optimizations_batch,
-            &BatchProbe::object_expressions_optimization_batch,
-            &BatchProbe::normalize_floating_numbers_batch};
+            &BatchProbe::object_expressions_optimization_batch};
         for (const auto factory : missing) {
             bool rejected = false;
             try { (this->*factory)(); } catch (const UnsupportedOptimizerPath &) { rejected = true; }
@@ -161,13 +160,16 @@ void native_batch_assembly() {
     const std::vector<std::string> names{"Rewrite With expression", "Eliminate Distinct", "Inline CTE",
         "Union", "LocalRelation early", "Pullup Correlated Expressions", "Subquery", "Aggregate", "Clean Up Temporary CTE Info",
         "Update CTE Relation Stats", "Join Reorder", "Eliminate Sorts", "Distinct Aggregate Rewrite", "LocalRelation",
-        "Check Cartesian Products", "ReplaceUpdateFieldsExpression", "RewriteSubquery", "Infer Filters", "Push extra predicate through join", "Optimize One Row Plan"};
-    const std::vector<size_t> sizes{1, 1, 1, 3, 3, 3, 2, 2, 1, 1, 1, 2, 1, 3, 1, 1, 7, 2, 2, 1};
+        "Check Cartesian Products", "ReplaceUpdateFieldsExpression", "RewriteSubquery", "Infer Filters", "Push extra predicate through join", "Optimize One Row Plan", "NormalizeFloatingNumbers"};
+    const std::vector<size_t> sizes{1, 1, 1, 3, 3, 3, 2, 2, 1, 1, 1, 2, 1, 3, 1, 1, 7, 2, 2, 1, 1};
     check(groups.size() == names.size() && sizes.size() == names.size(), "complete available group expectations");
     for (size_t i = 0; i < groups.size(); ++i) {
         check(groups[i].name == names[i] && groups[i].rules.size() == sizes[i], "original available batch names and group sizes");
         for (const auto &rule : groups[i].rules) check(bool(rule), "assembled groups contain actual rules");
     }
+    check(groups.back().strategy.kind == Optimizer::Strategy::Kind::Once &&
+        groups.back().rules[0]->rule_name() == "org.apache.spark.sql.catalyst.optimizer.NormalizeFloatingNumbers",
+        "native floating normalization retains its original Once group and concrete rule");
     check(groups[10].strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
         groups[10].strategy.max_iterations == 1, "CBO batch is FixedPoint(1), not Once");
     check(groups[7].strategy.max_iterations == 9 && groups[7].strategy.max_iterations_setting ==

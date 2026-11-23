@@ -176,6 +176,6 @@ Optimizer::Batch Optimizer::rewrite_subquery_batch() const {
         std::make_shared<RemoveNoopOperators>()}};
 }
 Optimizer::Batch Optimizer::normalize_floating_numbers_batch() const {
-    throw UnsupportedOptimizerPath("NormalizeFloatingNumbers: native equality/hash qualification unavailable");
+    return {"NormalizeFloatingNumbers", once, {std::make_shared<NormalizeFloatingNumbers>(services().normalize_floating_numbers)}};
 }
 } // namespace cspark::catalyst
