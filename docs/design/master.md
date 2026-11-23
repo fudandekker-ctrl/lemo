@@ -584,3 +584,5 @@ Worker 结果 RPC 客户端将受检的解码批次以独占可修改对象交�
 ## 观测与执行裁决
 
 诊断由实际状态所有者在有效转换后产生，不改变 Query、Stage、Attempt、输出选择、取消或恢复裁决。异步日志接纳不等于持久落盘，队列拒收、写入失败或崩溃可能丢失诊断；不能用日志存在或缺失代替运行状态与退出确认。字段、预算、身份、事件覆盖及去重统一见[运行观测参考](../reference/runtime-observability.md#运行事件日志格式)。
+
+成功旧Stage轮次不按单调Attempt编号消耗新轮次失败预算：固定Spark4.0.1 TaskSetManager.scala:125–126/1065–1075、TaskSetManagerSuite:518–538及DAGScheduler.scala:1737–1739/2064–2068/2886–2890已核读。本项目保留query内task_failures_ ledger适配，并非Spark每manager数组的逐字段复制；本批只同步落后于9e232449的事件fixture与文字，不改变生产计数或恢复策略。

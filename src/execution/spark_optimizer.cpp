@@ -16,12 +16,22 @@
  */
 // Fixed Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/spark_optimizer.hpp"
+#include <algorithm>
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
 #include "cspark/catalyst/optimizer/push_down_predicates.hpp"
 #include "cspark/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
 #include "cspark/catalyst/optimizer/limit_push_down_through_window.hpp"
 #include "cspark/catalyst/optimizer/constant_folding.hpp"
 #include "cspark/catalyst/optimizer/limit_push_down.hpp"
+#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
+#include "cspark/catalyst/optimizer/prune_filters.hpp"
+#include "cspark/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
+#include "cspark/catalyst/optimizer/check_cartesian_products.hpp"
+#include "cspark/catalyst/optimizer/column_pruning.hpp"
+#include "cspark/catalyst/optimizer/push_predicate_through_non_join.hpp"
+#include "cspark/catalyst/optimizer/push_projection_through_limit.hpp"
+#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
+#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 namespace cspark::execution {
 SparkOptimizer::SparkOptimizer(std::shared_ptr<catalyst::CatalogManager> manager,
     std::shared_ptr<catalyst::SessionCatalog> catalog, std::shared_ptr<sql::ExperimentalMethods> experimental,
@@ -31,9 +41,15 @@ SparkOptimizer::SparkOptimizer(std::shared_ptr<catalyst::CatalogManager> manager
     if (!experimental_methods_) throw std::invalid_argument("SparkOptimizer requires ExperimentalMethods");
 }
 SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
+    if (has_read_profile()) {
+        // Exact read proof excludes V1 files, row-level operations, writes,
+        // variant extraction and scans implementing report-partition/order.
+        return {std::make_shared<datasources::v2::V2ScanRelationPushDown>()};
+    }
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: SchemaPruning, GroupBasedRowLevelOperationScanPlanning, V1Writes, V2ScanRelationPushDown, V2ScanPartitioningAndOrdering, V2Writes, PruneFileSourcePartitions, PushVariantIntoScan are not assembled");
 }
 SparkOptimizer::RuleList SparkOptimizer::pre_cbo_rules() const {
+    if (has_read_profile()) return {}; // No DeleteFromTable producer.
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Pre CBO Rules: OptimizeMetadataOnlyDeleteFromTable is not ported");
 }
 std::vector<SparkOptimizer::Batch> SparkOptimizer::default_batches() const {
@@ -48,6 +64,11 @@ std::vector<SparkOptimizer::Batch> SparkOptimizer::default_batches() const {
         post_hoc_optimization_batches(), extract_python_udfs_batch(),
         infer_window_group_limit_batch(), user_provided_optimizers_batch(),
         replace_cte_with_repartition_batch()});
+    // Match the source empty-group filtering after removing only proven
+    // inapplicable, unported rules. No executable identity group is installed.
+    if (has_read_profile())
+        result.erase(std::remove_if(result.begin(), result.end(),
+            [](const Batch &batch) { return batch.rules.empty(); }), result.end());
     return result;
 }
 std::vector<std::string> SparkOptimizer::non_excludable_rules() const {
@@ -66,15 +87,20 @@ std::vector<std::string> SparkOptimizer::non_excludable_rules() const {
     return result;
 }
 SparkOptimizer::Batch SparkOptimizer::optimize_metadata_only_query_batch() const {
+    if (has_read_profile()) return {"Optimize Metadata Only Query", once, {}}; // No V1 aggregate.
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Optimize Metadata Only Query: OptimizeMetadataOnlyQuery requires SessionCatalog integration");
 }
 SparkOptimizer::Batch SparkOptimizer::partition_pruning_batch() const {
+    if (has_read_profile()) return {"PartitionPruning", once, {}}; // No Join/dynamic pruning/row-level operation.
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer PartitionPruning: PartitionPruning and RowLevelOperationRuntimeGroupFiltering(OptimizeSubqueries) are not ported");
 }
 SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
+    if (has_read_profile()) return {"InjectRuntimeFilter", fixed_point(1), {}}; // No Join.
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer InjectRuntimeFilter/FixedPoint(1): InjectRuntimeFilter is not ported");
 }
 SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
+    if (has_read_profile()) return {"MergeScalarSubqueries", once,
+        {std::make_shared<catalyst::RewriteDistinctAggregates>(services().distinct_aggregates)}};
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer MergeScalarSubqueries: MergeScalarSubqueries is not ported; RewriteDistinctAggregates alone is not this batch");
 }
 SparkOptimizer::Batch SparkOptimizer::pushdown_partition_pruning_filters_batch() const {
@@ -82,9 +108,19 @@ SparkOptimizer::Batch SparkOptimizer::pushdown_partition_pruning_filters_batch()
         {std::make_shared<catalyst::PushDownPredicates>(services().predicate_comparisons)}};
 }
 SparkOptimizer::Batch SparkOptimizer::cleanup_partition_pruning_filters_batch() const {
+    if (has_read_profile()) return {"Cleanup filters that cannot be pushed down", once, {
+        std::make_shared<catalyst::BooleanSimplification>(services().predicate_comparisons),
+        std::make_shared<catalyst::PruneFilters>(services().prune_filters)}};
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Cleanup filters that cannot be pushed down: CleanupDynamicPruningFilters is not ported; BooleanSimplification/PruneFilters alone are not this batch");
 }
 SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
+    if (has_read_profile()) return {"Extract Python UDFs", once, {
+        std::make_shared<catalyst::CheckCartesianProducts>(services().cross_join_enabled),
+        std::make_shared<catalyst::ColumnPruning>(services().column_pruning),
+        std::make_shared<catalyst::LimitPushDown>(services().limit_push_down),
+        std::make_shared<catalyst::PushPredicateThroughNonJoin>(services().predicate_comparisons),
+        std::make_shared<catalyst::PushProjectionThroughLimit>(),
+        std::make_shared<catalyst::RemoveNoopOperators>()}};
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Extract Python UDFs: full ExtractPythonUDFFromJoinCondition, CheckCartesianProducts, ExtractPythonUDFFromAggregate, ExtractGroupingPythonUDFFromAggregate, ExtractPythonUDFs, ExtractPythonUDTFs, ColumnPruning, LimitPushDown, PushPredicateThroughNonJoin, PushProjectionThroughLimit, RemoveNoopOperators is not assembled");
 }
 SparkOptimizer::Batch SparkOptimizer::infer_window_group_limit_batch() const {

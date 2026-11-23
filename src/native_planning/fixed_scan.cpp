@@ -37,11 +37,13 @@ class NativeFixedScan final : public c::Scan {
 public:
     NativeFixedScan(std::shared_ptr<const NativeFixedInput> input, c::PlanSchema schema,
             p::SourceDomainSplitProvider split)
-        : schema_(std::move(schema)), batch_(std::make_shared<NativeFixedBatch>(std::move(input), std::move(split))) {}
+        : input_(std::move(input)), schema_(std::move(schema)), batch_(std::make_shared<NativeFixedBatch>(input_, std::move(split))) {}
+    const std::shared_ptr<const NativeFixedInput> &input() const { return input_; }
     c::PlanSchema read_schema() const override { return schema_; }
     std::string description() const override { return "NativeFixedScan"; }
     c::Batch::Ptr to_batch() const override { return batch_; }
 private:
+    const std::shared_ptr<const NativeFixedInput> input_;
     const c::PlanSchema schema_;
     const c::Batch::Ptr batch_;
 };
@@ -56,6 +58,14 @@ private:
     const c::PlanSchema schema_;
     const p::SourceDomainSplitProvider split_;
 };
+}
+void validate_native_fixed_scan(const c::Scan &scan, const BoundRelation &relation) {
+    const auto *native = dynamic_cast<const NativeFixedScan *>(&scan);
+    if (!native || native->input()->table_name() != relation.table)
+        throw c::UnsupportedScanPath("native optimizer requires its actual fixed-source Scan");
+    // Reuse the original schema/snapshot/source check. The immutable input
+    // retains the authoritative catalog; no second source signature policy.
+    native_query_detail::require_fixed_native_source(relation, *native->input()->fixed_);
 }
 NativeQueryTable::ReadBuilder make_native_fixed_read_builder(TableCatalog fixed, p::SourceDomainSplitProvider split) {
     if (!split) throw std::invalid_argument("native fixed source requires a split provider");

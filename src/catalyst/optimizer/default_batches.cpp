@@ -16,6 +16,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
+#include "cspark/catalyst/optimizer/replace_operators.hpp"
+#include "cspark/catalyst/optimizer/replace_distinct_with_aggregate.hpp"
 #include "cspark/catalyst/optimizer/eliminate_distinct.hpp"
 #include "cspark/catalyst/optimizer/inline_cte.hpp"
 #include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
@@ -238,7 +240,19 @@ Optimizer::Batch Optimizer::subquery_batch() const {
         std::make_shared<OptimizeOneRowRelationSubquery>(one_row)}};
 }
 Optimizer::Batch Optimizer::replace_operators_batch() const {
-    throw UnsupportedOptimizerPath("Replace Operators: ReplaceExceptWithFilter unavailable");
+    if (!has_read_profile()) throw UnsupportedOptimizerPath("Replace Operators: ReplaceExceptWithFilter unavailable");
+    // The mandatory native pre/post proof excludes all set-operation producers.
+    // Keep the six real migrated rules in source order; the missing
+    // ReplaceExceptWithFilter has no producer in that exact domain.
+    const auto backend = services().set_operations;
+    if (!backend) throw UnsupportedOptimizerPath("Replace Operators requires native set-operation backend");
+    return {"Replace Operators", optimizer_fixed_point(), {
+        std::make_shared<RewriteExceptAll>(backend),
+        std::make_shared<RewriteIntersectAll>(backend),
+        std::make_shared<ReplaceIntersectWithSemiJoin>(backend),
+        std::make_shared<ReplaceExceptWithAntiJoin>(backend),
+        std::make_shared<ReplaceDistinctWithAggregate>(),
+        std::make_shared<ReplaceDeduplicateWithAggregate>(backend)}};
 }
 Optimizer::Batch Optimizer::infer_filters_batch() const {
     const auto &native = services();
@@ -258,14 +272,14 @@ Optimizer::Batch Optimizer::eliminate_sorts_batch() const {
 }
 Optimizer::Batch Optimizer::decimal_optimizations_batch() const {
     const auto excluded = excluded_rules_for_assembly();
-    if (!excluded.count("org.apache.spark.sql.catalyst.optimizer.DecimalAggregates"))
+    if (!has_read_profile() && !excluded.count("org.apache.spark.sql.catalyst.optimizer.DecimalAggregates"))
         throw UnsupportedOptimizerPath("Decimal Optimizations: DecimalAggregates native qualification unavailable");
     return {"Decimal Optimizations", optimizer_fixed_point(), {}};
 }
 Optimizer::Batch Optimizer::object_expressions_optimization_batch() const {
     const auto excluded = excluded_rules_for_assembly();
     for (const auto *name : {"EliminateMapObjects", "CombineTypedFilters", "ObjectSerializerPruning", "ReassignLambdaVariableID"}) {
-        if (!excluded.count(std::string("org.apache.spark.sql.catalyst.optimizer.") + name))
+        if (!has_read_profile() && !excluded.count(std::string("org.apache.spark.sql.catalyst.optimizer.") + name))
             throw UnsupportedOptimizerPath(std::string("Object Expressions Optimization: ") + name + " unavailable");
     }
     return {"Object Expressions Optimization", optimizer_fixed_point(), {}};

@@ -1,0 +1,160 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/native_planning/catalyst_optimizer_read.hpp"
+#include "cspark/native_planning/fixed_scan.hpp"
+#include "cspark/native_planning/catalyst_local_relation.hpp"
+#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "cspark/native_planning/catalyst_query.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include <typeinfo>
+namespace cspark {
+namespace {
+namespace c = catalyst;
+using LP = c::LogicalPlan::Ptr;
+using Expr = c::Expression::Ptr;
+using Attributes = c::LogicalPlan::Attributes;
+template<class T, class Node> bool exact(const Node &node) { return typeid(node) == typeid(T); }
+[[noreturn]] void unsupported(const char *feature) { throw c::UnsupportedOptimizerPath(feature); }
+void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
+void check_attribute(const c::AttributeReference &attribute, const Attributes &visible) {
+    bool found = false;
+    for (const auto &candidate : visible) if (candidate->expr_id() == attribute.expr_id()) {
+        found = true;
+        require(candidate->data_type().EqualsIncludingCollation(attribute.data_type()) &&
+            c::same_type_annotations(candidate->type_annotations(), attribute.type_annotations()) &&
+            (!candidate->nullable() || attribute.nullable()),
+            "native optimizer attribute type/nullability differs from its input identity");
+    }
+    require(found, "native optimizer attribute escapes its input scope");
+}
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler) {
+    require(bool(expression), "null native optimizer expression");
+    if (exact<c::AttributeReference>(*expression)) {
+        check_attribute(static_cast<const c::AttributeReference &>(*expression), visible);
+    } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
+        exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::If>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
+        // Permanent PG/native inputs plus the real optimizer boolean closure.
+    } else if (exact<c::EqualTo>(*expression) || exact<c::EqualNullSafe>(*expression) || exact<c::LessThan>(*expression) ||
+        exact<c::LessThanOrEqual>(*expression) || exact<c::GreaterThan>(*expression) ||
+        exact<c::GreaterThanOrEqual>(*expression)) {
+        const auto comparison = std::dynamic_pointer_cast<const c::BinaryComparison>(expression);
+        require(comparison->binding_matches_input() && comparison->left()->data_type().EqualsIncludingCollation(
+            comparison->right()->data_type()), "native optimizer comparison is not bound to identical operand types");
+        const auto rebound = compiler.bind_comparison(comparison);
+        require(rebound->native_binding() && comparison->native_binding() &&
+            *rebound->native_binding() == *comparison->native_binding(),
+            "native optimizer comparison binding differs from the actual backend");
+    } else unsupported("native read optimizer expression family is not yet supported");
+    // Validate descendants explicitly: a resolved parent must not hide a UDF,
+    // object expression, subquery, Cast, or stale reference inside its children.
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler);
+    require(expression->resolved(), "native optimizer expression is unresolved");
+    require(!expression->check_input_data_types().is_failure(), "native optimizer expression input type mismatch");
+}
+void check_source(const std::shared_ptr<const c::DataSourceV2Relation> &relation) {
+    const auto source = std::dynamic_pointer_cast<const NativeQueryTable>(relation->table());
+    if (!source) unsupported("native read optimizer requires an owned PG fixed-source table");
+    const auto schema = source->schema(); const auto output = relation->output();
+    require(schema.fields.size() == output.size(), "native source declaration width differs from fixed Schema");
+    for (size_t i = 0; i < output.size(); ++i) {
+        require(output[i] && exact<c::AttributeReference>(*output[i]), "native source output is not an AttributeReference");
+        const auto &field = schema.fields[i];
+        require(output[i]->data_type().EqualsIncludingCollation(field.data_type) &&
+            c::same_type_annotations(output[i]->type_annotations(), field.type_annotations) &&
+            output[i]->metadata() == field.metadata && (!field.nullable || output[i]->nullable()),
+            "native source declaration differs from fixed Schema type/metadata");
+    }
+}
+} // namespace
+void validate_native_optimizer_read_plan(duckdb::Connection &connection, const LP &plan, c::OptimizerReadPhase phase) {
+    require(bool(plan), "null native read optimizer input");
+    if (const auto invalid = c::LogicalPlanIntegrity::validate_expr_id_uniqueness(plan))
+        throw std::invalid_argument(*invalid);
+    std::function<void(const LP &)> visit;
+    visit = [&](const LP &node) {
+        require(bool(node), "null native read optimizer node");
+        require(!node->is_streaming(), "native read optimizer does not accept streaming plans");
+        if (exact<c::DataSourceV2Relation>(*node)) {
+            if (phase == c::OptimizerReadPhase::After)
+                unsupported("native read optimizer left an unprepared DataSourceV2Relation");
+            const auto raw = std::dynamic_pointer_cast<const c::DataSourceV2Relation>(node);
+            check_source(raw);
+            require(raw->table()->capabilities().count(c::TableCapability::BATCH_READ),
+                "native read optimizer requires an actual fixed read builder");
+            return;
+        }
+        if (exact<c::DataSourceV2ScanRelation>(*node)) {
+            const auto scan = std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(node);
+            check_source(scan->relation());
+            const auto table = std::dynamic_pointer_cast<const NativeQueryTable>(scan->relation()->table());
+            validate_native_fixed_scan(*scan->scan(), table->relation());
+            c::validate_scan_output(*scan->scan(), scan->output());
+            require((!scan->key_grouped_partitioning() || scan->key_grouped_partitioning()->empty()) &&
+                (!scan->ordering() || scan->ordering()->empty()), "native read optimizer scan reporting is unsupported");
+            const auto original = scan->relation()->output(), output = scan->output();
+            require(output.size() == original.size(), "native conservative scan changed source output width");
+            for (size_t i = 0; i < output.size(); ++i)
+                require(output[i]->expr_id() == original[i]->expr_id(), "native conservative scan changed source output identity");
+            return;
+        }
+        if (exact<c::LocalRelation>(*node)) {
+            const auto local = std::dynamic_pointer_cast<const c::LocalRelation>(node);
+            require(!local->get_stream(), "native read LocalRelation has a streaming source");
+            for (const auto &attribute : local->output())
+                require(attribute && exact<c::AttributeReference>(*attribute), "LocalRelation output is not an AttributeReference");
+            if (local->data()) {
+                // Recognize only existing native owned buffers. No decoding,
+                // source scan or evaluator is needed to validate this leaf.
+                const auto data = native_local_relation_data(*local->data());
+                const auto output = local->output();
+                require(data->types().size() == output.size() && data->row_count() == local->data()->row_count(),
+                    "native LocalRelation data layout/count mismatch");
+                for (size_t i = 0; i < output.size(); ++i)
+                    require(data->types()[i].EqualsIncludingCollation(output[i]->data_type()),
+                        "native LocalRelation data type differs from output declaration");
+            }
+            return; // Output declares slots; it is not an empty-input reference.
+        }
+        if (exact<c::OneRowRelation>(*node)) {
+            require(node->children().empty() && node->output().empty(), "OneRowRelation must have its original empty layout");
+            return;
+        }
+        if (exact<c::SubqueryAlias>(*node) && phase == c::OptimizerReadPhase::After)
+            unsupported("native read optimizer left a SubqueryAlias after FinishAnalysis");
+        if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node)))
+            unsupported("native read optimizer logical node family is not supported");
+        for (const auto &child : node->children()) visit(child);
+        Attributes visible;
+        for (const auto &child : node->children()) {
+            const auto fields = child->output();
+            visible.insert(visible.end(), fields.begin(), fields.end());
+        }
+        CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+        for (const auto &expression : node->expressions()) {
+            check_expression(expression, visible, compiler);
+            (void)compiler.compile(expression);
+        }
+    };
+    visit(plan);
+}
+} // namespace cspark

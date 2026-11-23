@@ -29,6 +29,7 @@ class UnsupportedOptimizerPath : public std::runtime_error {
 public:
     explicit UnsupportedOptimizerPath(const std::string &feature) : std::runtime_error("Unsupported optimizer path: " + feature) {}
 };
+enum class OptimizerReadPhase { Before, After };
 struct OptimizerSettings {
     std::shared_ptr<const OptimizerServices> services;
     bool prevent_constant_folding_for_count_bug = true;
@@ -36,6 +37,10 @@ struct OptimizerSettings {
     RuleExecutorSettings rule_executor;
     ExprUtils::GroupingTypeCheck grouping_type_check;
     std::function<void(PlanChangeLogLevel, const std::string &)> log_sink;
+    // Native adapter capability proof, independent of optional plan validation.
+    // Its presence enables only the first exact read domain, never a caller
+    // replacement rule sequence. Missing proof retains general-path refusal.
+    std::function<void(const LogicalPlan::Ptr &, OptimizerReadPhase)> validate_read_plan;
 };
 // Optimizer.scala:49-517. The permanent framework, separate from coverage of
 // default batches and their concrete rules. No reduced default optimizer.
@@ -44,6 +49,7 @@ public:
     explicit Optimizer(std::shared_ptr<CatalogManager> catalog, OptimizerSettings configuration = {})
         : catalog_manager_(std::move(catalog)), configuration_(std::move(configuration)) {}
     virtual ~Optimizer() = 0;
+    Ptr execute(const Ptr &) const override;
     using RuleList = std::vector<std::shared_ptr<const Rule<LogicalPlan>>>;
     using NestedBatch = std::variant<Batch, std::vector<Batch>>;
     static std::vector<Batch> flatten_batches(const std::vector<NestedBatch> &);
@@ -104,6 +110,7 @@ protected:
     RuleList operator_optimization_rule_set() const;
     std::vector<Batch> operator_optimization_batches() const;
     const OptimizerServices &services() const;
+    bool has_read_profile() const { return bool(configuration_.validate_read_plan); }
     // Construction-time native adaptation of the same excludedRules contract.
     // Only explicitly excluded, non-protected rules may avoid construction.
     std::set<std::string> excluded_rules_for_assembly() const;

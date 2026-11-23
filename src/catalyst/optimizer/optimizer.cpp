@@ -19,6 +19,14 @@
 #include "cspark/catalyst/plans/logical/subquery.hpp"
 namespace cspark::catalyst {
 Optimizer::~Optimizer() = default;
+Optimizer::Ptr Optimizer::execute(const Ptr &plan) const {
+    if (configuration_.validate_read_plan)
+        configuration_.validate_read_plan(plan, OptimizerReadPhase::Before);
+    const auto result = RuleExecutor<LogicalPlan>::execute(plan);
+    if (configuration_.validate_read_plan)
+        configuration_.validate_read_plan(result, OptimizerReadPhase::After);
+    return result;
+}
 std::vector<Optimizer::Batch> Optimizer::flatten_batches(const std::vector<NestedBatch> &nested) {
     std::vector<Batch> result;
     for (const auto &entry : nested) {

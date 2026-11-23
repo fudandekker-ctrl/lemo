@@ -181,10 +181,10 @@ void lineage_retry_identity() {
     f.query->submit_tasks({1,2},{simulated_task("event-lineage",1,0)});
     await_event([&]{return f.remote->submits==2;});
     auto second=std::async(std::launch::async,[&]{return f.query->wait_events();});
-    f.complete("event-lineage"); // A late terminal notice from the successful old round.
+    f.owner->status_updates(f.remote->nodes[0].descriptor(),{{2,{"event-lineage",1,0,0},"succeeded"}}); // Fresh sequence, old Attempt.
     check(second.wait_for(30ms)==std::future_status::timeout && f.selected==1,
         "old Attempt notice completed or selected output in the replacement Stage round");
-    f.owner->status_updates(f.remote->nodes[0].descriptor(),{{2,{"event-lineage",1,0,1},"succeeded"}});
+    f.owner->status_updates(f.remote->nodes[0].descriptor(),{{3,{"event-lineage",1,0,1},"succeeded"}});
     const auto recovered=f.result(second);
     check(recovered.size()==1 && recovered[0].kind==TaskSetEventKind::Completed &&
         recovered[0].execution.round==2 && recovered[0].task_set!=completed[0].task_set &&

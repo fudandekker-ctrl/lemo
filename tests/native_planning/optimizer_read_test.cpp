@@ -1,0 +1,308 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/native_planning/catalyst_optimizer_settings.hpp"
+#include "cspark/catalyst/analysis/function_registry.hpp"
+#include "cspark/native_planning/catalyst_optimizer_read.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_local_relation.hpp"
+#include "cspark/native_planning/fixed_scan.hpp"
+#include "cspark/execution/spark_optimizer.hpp"
+#include "cspark/catalyst/optimizer/optimizer_services.hpp"
+#include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/catalyst/catalog/catalog_manager.hpp"
+#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
+#include "../native_query_fixture.hpp"
+#include <algorithm>
+#include <iostream>
+namespace {
+using namespace cspark;
+namespace c = catalyst;
+namespace e = execution;
+namespace d = duckdb;
+using LP = c::LogicalPlan::Ptr;
+void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+template<class Error, class F> void rejects(F action) {
+    try { action(); } catch (const Error &) { return; }
+    throw std::runtime_error("native optimizer expected refusal was not preserved");
+}
+void configure_exclusions(const std::shared_ptr<sql::internal::SQLConf> &conf) {
+    std::string excluded;
+    for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
+            "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"}) {
+        if (!excluded.empty()) excluded += ",";
+        excluded += std::string("org.apache.spark.sql.catalyst.optimizer.") + name;
+    }
+    conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+}
+// Metadata collaborators only. No view/catalog lookup is fabricated by the
+// read query, and no testing Analyzer stage or checker replaces the real one.
+class Session final : public c::SessionCatalog {
+public:
+    Session() : SessionCatalog(std::make_shared<c::SimpleFunctionRegistry>()) {}
+    std::string get_current_database() const override { return "default"; }
+    void set_current_database(const std::string &) override { throw std::logic_error("not used"); }
+    void set_current_database_with_name_check(const std::string &, const std::function<void(const std::string &)> &) override { throw std::logic_error("not used"); }
+};
+class Plugin final : public c::CatalogPlugin {
+public:
+    void initialize(std::string, c::CaseInsensitiveStringMap) override { throw std::logic_error("not used"); }
+    std::string name() const override { return "spark_catalog"; }
+};
+class Handler final : public c::HintErrorHandler {
+public:
+    void hint_not_recognized(const std::string &, const std::vector<c::Expression::Ptr> &) override { throw std::logic_error("unexpected hint"); }
+    void hint_relations_not_found(const std::string &, const std::vector<std::any> &, const std::set<std::vector<std::string>> &) override { throw std::logic_error("unexpected hint"); }
+    void join_not_found_for_join_hint(const c::HintInfo &) override { throw std::logic_error("unexpected hint"); }
+    void join_hint_not_supported(const c::HintInfo &, const std::string &) override { throw std::logic_error("unexpected hint"); }
+    void hint_overridden(const c::HintInfo &) override { throw std::logic_error("unexpected hint"); }
+};
+struct Fixture {
+    std::shared_ptr<d::Connection> connection;
+    std::shared_ptr<Session> session = std::make_shared<Session>();
+    std::shared_ptr<c::CatalogManager> manager = std::make_shared<c::CatalogManager>(std::make_shared<Plugin>(), session);
+    std::shared_ptr<Handler> hints = std::make_shared<Handler>();
+    std::shared_ptr<sql::internal::SQLConf> conf;
+    std::shared_ptr<sql::ExperimentalMethods> extensions = std::make_shared<sql::ExperimentalMethods>();
+    int splits = 0;
+    explicit Fixture(d::DuckDB &database) : connection(std::make_shared<d::Connection>(database)), conf(test::initialize_planner_conf()) {
+        configure_exclusions(conf);
+    }
+    c::OptimizerSettings settings() { return make_native_read_optimizer_settings(connection, manager, hints, conf); }
+    LP scan() {
+        Schema schema{{7,"key",{TypeKind::BigInt},false}, {31,"optional",{TypeKind::Varchar},true},
+            {42,"flag",{TypeKind::Boolean},true}};
+        TableDefinition fixed({"must_not_open.parquet"}, schema);
+        fixed.snapshot = SourceSnapshot{"read-optimizer-fixture", 3, "hdfs://metadata/snapshot-3.json", 42};
+        auto query = test::scan_query_fixture("fixed_table", fixed);
+        auto provider = make_native_fixed_read_builder(TableCatalog{{"fixed_table", fixed}}, [this](physical::SourcePartitionDomain) {
+            ++splits;
+            throw std::runtime_error("optimizer must never plan source partitions");
+            return std::vector<physical::PhysicalSourcePartition>{};
+        });
+        auto projected = std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(*connection, query, provider));
+        return projected->child();
+    }
+};
+LP project(c::Expression::Ptr expression, const LP &input) {
+    return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(std::move(expression), "result")}, input);
+}
+void original_default_chain(Fixture &f) {
+    auto settings = f.settings();
+    e::SparkOptimizer optimizer(f.manager, f.session, f.extensions, settings);
+    const auto batches = optimizer.default_batches();
+    std::vector<std::string> actual;
+    for (const auto &batch : batches) { check(!batch.rules.empty(), "no executable identity/empty group"); actual.push_back(batch.name); }
+    const std::vector<std::string> expected{
+        "Finish Analysis", "Rewrite With expression", "Eliminate Distinct", "Inline CTE", "Union", "LocalRelation early",
+        "Pullup Correlated Expressions", "Subquery", "Replace Operators", "Aggregate",
+        "Operator Optimization before Inferring Filters", "Infer Filters", "Operator Optimization after Inferring Filters",
+        "Push extra predicate through join", "Clean Up Temporary CTE Info", "Early Filter and Projection Push-Down",
+        "Update CTE Relation Stats", "Join Reorder", "Eliminate Sorts", "Distinct Aggregate Rewrite", "LocalRelation",
+        "Optimize One Row Plan", "Check Cartesian Products", "RewriteSubquery", "NormalizeFloatingNumbers",
+        "ReplaceUpdateFieldsExpression", "MergeScalarSubqueries", "Pushdown Filters from PartitionPruning",
+        "Cleanup filters that cannot be pushed down", "Extract Python UDFs", "Infer window group limit", "Replace CTE with Repartition"};
+    check(actual == expected, "original nonempty default groups retain complete source order");
+    const auto scan_batch = std::find(actual.begin(), actual.end(), "Early Filter and Projection Push-Down") - actual.begin();
+    check(batches[scan_batch].strategy.kind == e::SparkOptimizer::Strategy::Kind::Once &&
+        batches[scan_batch].rules.size() == 1 && batches[scan_batch].rules[0]->rule_name() ==
+        "org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown", "real Scan rule remains in original Once position");
+    check(batches[10].strategy.kind == e::SparkOptimizer::Strategy::Kind::FixedPoint &&
+        batches[10].rules == batches[12].rules, "two original Operator fixed-point rounds share concrete rules");
+    auto source = f.scan();
+    auto key = source->output()[0];
+    auto bound = CatalystExpressionCompiler(*f.connection, c::AttributeSeq(source->output())).bind_comparison(
+        std::make_shared<c::GreaterThan>(key, std::make_shared<c::Literal>(d::Value::BIGINT(2))));
+    auto filtered = std::make_shared<c::Filter>(bound, source);
+    auto input = std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(filtered->output()[1], "same"),
+        std::make_shared<c::Alias>(filtered->output()[1], "same"), filtered->output()[0]}, filtered);
+    const auto optimized = optimizer.execute(input);
+    check(!optimized->exists([](const LP &node) { return bool(std::dynamic_pointer_cast<const c::DataSourceV2Relation>(node)) ||
+        bool(std::dynamic_pointer_cast<const c::SubqueryAlias>(node)); }), "real FinishAnalysis and V2 scan preparation consumed raw inputs");
+    check(optimized->exists([](const LP &node) { return bool(std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(node)); }),
+        "default chain actually produced permanent ScanRelation");
+    check(optimized->output().size() == 3 && optimized->output()[0]->expr_id() == input->output()[0]->expr_id() &&
+        optimized->output()[1]->expr_id() == input->output()[1]->expr_id(), "duplicate alias names retain distinct ExprIds and original output order");
+    check(f.splits == 0, "optimizer performed no partition planning or source reading");
+    // Re-optimization is legal on the real closure and does not create builders
+    // for already prepared scans or invent a new logical stage.
+    validate_native_optimizer_read_plan(*f.connection, optimizer.execute(optimized), c::OptimizerReadPhase::After);
+    for (const auto &condition : {c::Literal::true_literal(), c::Literal::false_literal(),
+            std::make_shared<const c::Literal>(d::Value(d::LogicalType::BOOLEAN))}) {
+        auto value = optimizer.execute(std::make_shared<c::Filter>(condition, f.scan()));
+        if (condition == c::Literal::true_literal())
+            check(std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(value) != nullptr, "true Filter removed by actual optimizer");
+        else check(std::dynamic_pointer_cast<const c::LocalRelation>(value) != nullptr, "false/NULL Filter becomes legal empty LocalRelation");
+    }
+    auto literal = std::make_shared<c::Literal>(d::Value::BIGINT(7));
+    validate_native_optimizer_read_plan(*f.connection, optimizer.execute(project(literal, std::make_shared<c::OneRowRelation>())),
+        c::OptimizerReadPhase::After);
+}
+class Escape final : public c::Rule<c::LogicalPlan> {
+public:
+    Escape() : Rule("NativeOptimizerOutsideReadProbe") {}
+    Ptr apply(const Ptr &plan) const override {
+        if (std::dynamic_pointer_cast<const c::Distinct>(plan)) return plan;
+        return std::make_shared<c::Distinct>(plan);
+    }
+};
+void closure_and_guards(Fixture &f) {
+    auto source = f.scan();
+    auto flag = source->output()[2];
+    auto equality = CatalystExpressionCompiler(*f.connection, c::AttributeSeq(source->output())).bind_equality(
+        std::make_shared<c::EqualNullSafe>(flag, c::Literal::false_literal()));
+    auto expression = std::make_shared<c::If>(std::make_shared<c::Not>(flag), equality, c::Literal::true_literal());
+    auto plan = project(expression, source);
+    validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
+    auto settings = f.settings();
+    // Capability proof must remain active with every optional rule/test check disabled.
+    settings.rule_executor.testing = false;
+    settings.rule_executor.full_validation = false;
+    settings.rule_executor.lightweight_validation = false;
+    settings.rule_executor.lightweight_validation_provider = {};
+    e::SparkOptimizer optimizer(f.manager, f.session, f.extensions, settings);
+    validate_native_optimizer_read_plan(*f.connection, optimizer.execute(plan), c::OptimizerReadPhase::After);
+    auto wrong = std::make_shared<sql::internal::SQLConf>();
+    sql::internal::SQLConf::with_existing_conf(wrong, [&] { rejects<c::UnsupportedOptimizerPath>([&] { optimizer.execute(plan); }); });
+    for (const auto &change : std::vector<std::pair<std::string,std::string>>{
+            {"spark.sql.caseSensitive", "true"}, {"spark.sql.ansi.enabled", f.conf->ansi_enabled() ? "false" : "true"}}) {
+        const auto prior = f.conf->get_conf_string(change.first);
+        f.conf->set_conf_string(change.first, change.second);
+        rejects<c::UnsupportedOptimizerPath>([&] { optimizer.execute(plan); });
+        if (prior) f.conf->set_conf_string(change.first, *prior); else f.conf->unset_conf(change.first);
+    }
+    rejects<c::UnsupportedOptimizerPath>([&] { optimizer.execute(std::make_shared<c::Distinct>(plan)); });
+    auto escaped = project(std::make_shared<c::AttributeReference>("foreign", d::LogicalType::BOOLEAN), source);
+    rejects<std::invalid_argument>([&] { optimizer.execute(escaped); });
+    auto stale = *equality->native_binding(); stale.can_throw = !stale.can_throw;
+    rejects<std::invalid_argument>([&] { optimizer.execute(project(equality->with_native_binding(stale), source)); });
+    // Actual extension executes through ExperimentalMethods in the original
+    // user batch; post-proof refuses its unsupported output.
+    f.extensions->set_extra_optimizations({std::make_shared<Escape>()});
+    rejects<c::UnsupportedOptimizerPath>([&] { optimizer.execute(plan); });
+    f.extensions->set_extra_optimizations({});
+    // Explicit exclusion of another optional rule retains a correct conservative
+    // plan and all required preparation/proof stages.
+    auto excluded = f.conf->get_conf_string("spark.sql.optimizer.excludedRules");
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *excluded + ",org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
+    validate_native_optimizer_read_plan(*f.connection, optimizer.execute(plan), c::OptimizerReadPhase::After);
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *excluded);
+    rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, source, c::OptimizerReadPhase::After); });
+}
+class ForeignScan final : public c::Scan {
+public:
+    explicit ForeignScan(c::PlanSchema schema) : schema_(std::move(schema)) {}
+    c::PlanSchema read_schema() const override { return schema_; }
+    std::string description() const override { return "NativeFixedScan"; }
+    c::Batch::Ptr to_batch() const override { throw std::logic_error("identity check must not request a Batch"); }
+private:
+    const c::PlanSchema schema_;
+};
+void fixed_scan_identity(Fixture &f) {
+    auto source = f.scan();
+    const auto raw = std::dynamic_pointer_cast<const c::DataSourceV2Relation>(
+        std::dynamic_pointer_cast<const c::SubqueryAlias>(source)->child());
+    const auto table = std::dynamic_pointer_cast<const NativeQueryTable>(raw->table());
+    auto built = table->new_scan_builder(raw->options())->build();
+    validate_native_fixed_scan(*built, table->relation());
+    auto other = table->relation(); other.table = "foreign";
+    rejects<c::UnsupportedScanPath>([&] { validate_native_fixed_scan(*built, other); });
+    auto stale = table->relation(); stale.definition.schema[0].nullable = !stale.definition.schema[0].nullable;
+    rejects<std::invalid_argument>([&] { validate_native_fixed_scan(*built, stale); });
+    auto stale_snapshot = table->relation(); ++stale_snapshot.definition.snapshot->snapshot_id;
+    rejects<std::invalid_argument>([&] { validate_native_fixed_scan(*built, stale_snapshot); });
+    auto foreign = std::make_shared<ForeignScan>(built->read_schema());
+    rejects<c::UnsupportedScanPath>([&] { validate_native_fixed_scan(*foreign, table->relation()); });
+    auto foreign_plan = std::make_shared<c::DataSourceV2ScanRelation>(raw, foreign, raw->output());
+    rejects<c::UnsupportedScanPath>([&] {
+        validate_native_optimizer_read_plan(*f.connection, foreign_plan, c::OptimizerReadPhase::After);
+    });
+    check(f.splits == 0, "native Scan proof never invokes partition policy");
+}
+std::shared_ptr<const c::LocalRelationData> native_data(const std::shared_ptr<d::Connection> &connection, const std::string &sql) {
+    auto result = connection->Query(sql);
+    if (result->HasError()) throw std::runtime_error(result->GetError());
+    const auto types = result->GetTypes();
+    std::vector<d::unique_ptr<d::DataChunk>> chunks;
+    while (auto chunk = result->Fetch()) chunks.push_back(std::move(chunk));
+    std::vector<std::reference_wrapper<d::DataChunk>> refs;
+    for (auto &chunk : chunks) refs.push_back(*chunk);
+    return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(connection, types, refs));
+}
+void real_local_relation(Fixture &f) {
+    auto attribute = std::make_shared<c::AttributeReference>("k", d::LogicalType::BIGINT, false);
+    auto input = std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{attribute},
+        native_data(f.connection, "SELECT i::BIGINT FROM range(3) t(i)"));
+    auto comparison = CatalystExpressionCompiler(*f.connection, c::AttributeSeq(input->output())).bind_comparison(
+        std::make_shared<c::GreaterThan>(attribute, std::make_shared<c::Literal>(d::Value::BIGINT(1))));
+    auto filtered = std::make_shared<c::Filter>(comparison, input);
+    auto plan = std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(attribute, "same"), std::make_shared<c::Alias>(attribute, "same")}, filtered);
+    e::SparkOptimizer optimizer(f.manager, f.session, f.extensions, f.settings());
+    auto result = std::dynamic_pointer_cast<const c::LocalRelation>(optimizer.execute(plan));
+    check(result && result->data() && result->data()->row_count() == 1 && result->output().size() == 2 &&
+        result->data()->equals(*native_data(f.connection, "SELECT 2::BIGINT, 2::BIGINT")),
+        "original LocalRelation groups consume native buffers and preserve duplicate projection values");
+}
+void factory_contract(Fixture &f) {
+    rejects<std::invalid_argument>([&] { make_native_read_optimizer_settings({}, f.manager, f.hints, f.conf); });
+    const auto configured = f.conf->get_all_confs();
+    auto settings = f.settings();
+    check(f.conf->get_all_confs() == configured, "factory never implicitly edits SQLConf exclusions");
+    f.conf->unset_conf("spark.sql.optimizer.excludedRules");
+    rejects<c::UnsupportedOptimizerPath>([&] { f.settings(); });
+    configure_exclusions(f.conf);
+    std::weak_ptr<d::Connection> weak;
+    c::ConstantEvaluator retained;
+    d::DuckDB temporary(nullptr);
+    {
+        auto owner = std::make_shared<d::Connection>(temporary); weak = owner;
+        auto independent = make_native_read_optimizer_settings(owner, f.manager, f.hints, f.conf);
+        retained = independent.services->constant_evaluator;
+    }
+    check(!weak.expired(), "retained optimizer helper independently owns its native connection");
+    auto result = retained(std::make_shared<c::Literal>(d::Value::BIGINT(11)));
+    check(result.value() && result.value()->GetValue<int64_t>() == 11, "retained provider performs real native folding");
+    retained = {}; check(weak.expired(), "no hidden owner cycle remains after helper release");
+    std::function<void(const LP &, c::OptimizerReadPhase)> retained_proof;
+    {
+        auto owner = std::make_shared<d::Connection>(temporary); weak = owner;
+        auto independent = make_native_read_optimizer_settings(owner, f.manager, f.hints, f.conf);
+        retained_proof = independent.validate_read_plan;
+    }
+    check(!weak.expired(), "standalone mandatory proof owns connection without service side-slot");
+    retained_proof(std::make_shared<c::OneRowRelation>(), c::OptimizerReadPhase::Before);
+    retained_proof = {};
+    check(weak.expired(), "proof releases connection when its last typed callback is dropped");
+}
+} // namespace
+int main() {
+    try {
+        d::DuckDB database(nullptr);
+        for (const bool ansi : {false, true}) {
+            Fixture fixture(database);
+            fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
+            original_default_chain(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            real_local_relation(fixture); factory_contract(fixture);
+        }
+        std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";
+    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}

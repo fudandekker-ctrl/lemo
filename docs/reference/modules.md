@@ -883,3 +883,5 @@ StackCoercion/StackTypeCoercion归 `cspark_catalyst_analysis`，沿原TypeCoerci
 [rule_executor_settings.cpp](../../src/catalyst/rules/rule_executor_settings.cpp)归既有cspark_catalyst，单向消费SQLConf typed声明/原宿主事实；SQL内部配置不反向依赖Catalyst。轻量校验provider属于查询执行入口配置，不进入LP或Task数据面。[metering](../../include/cspark/catalyst/rules/query_execution_metering.hpp)仍持有唯一计数与presence，不新增库/协议；详细合同见[规则owner](catalyst-rules.md#rule-executor-sql-conf)。
 
 Native read Analyzer settings factory位于cspark_catalyst_ingress，显式单向消费cspark_sql_configuration公共低层配置，并与同一CatalogManager/Connection组合；native_planning的允许include边增加sql，不允许反向依赖execution或服务。fixed Scan builder在同库消费独立cspark_native_source纯基础库的固定源检查与source domain策略；旧cspark_duckdb_planning共同依赖该库，ingress仍禁止依赖整个旧规划桥；没有catalyst/execution→native的反向边。
+
+Native read Optimizer factory复用configuration::ConfigHelpers解析现显式排除配置，native_planning允许直接消费configuration纯低层头；cspark_catalyst_ingress显式依赖cspark_configuration。没有新增配置registry/配置副本，不允许反向依赖execution。SparkOptimizer原执行层调用已迁V2策略，native proof/factory不包含execution头。

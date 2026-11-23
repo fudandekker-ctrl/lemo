@@ -44,6 +44,7 @@ cspark_label_tests(ut
   native_fixed_source_contract
   native_fixed_scan_contract
   native_analyzer_settings
+  native_optimizer_read
   native_analyzer_read
   stage_metadata
   stage_core
@@ -609,6 +610,7 @@ cspark_label_tests(plan
   native_fixed_source_contract
   native_fixed_scan_contract
   native_analyzer_settings
+  native_optimizer_read
   native_analyzer_read
   stage_metadata
   stage_core

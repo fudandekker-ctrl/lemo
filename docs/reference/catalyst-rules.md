@@ -3273,20 +3273,33 @@ Task FILTER求值/条件参数规范化的完整适配后续归本节及[原nati
 
 
 <a id="spark-optimizer"></a>
+<a id="native-read-optimizer"></a>
+## Native read 原 Optimizer 装配
+
+[typed settings工厂](../../include/cspark/native_planning/catalyst_optimizer_settings.hpp)和[能力证明](../../src/native_planning/catalyst_optimizer_read.cpp)供同一Optimizer/SparkOptimizer/RuleExecutor消费；不覆盖default_batches，不把caller规则向量当默认序列。原execute前后常开证明，独立于可选testing/lightweight/full检查；proof要求同一SQLConf scope、case/ANSI快照及显式排除配置，helpers各自保留真实Connection。首域为固定Scan/Project/Filter/OneRow/SubqueryAlias与真实优化输出闭包ScanRelation/LocalRelation/Not/EqualNullSafe/If；Join/Aggregate/DDL/UDF/Cast等当前拒绝。前态可含raw relation/alias，后态必须已由原FinishAnalysis与原位置V2规则消除；不以resolved/analyzed证明能力。
+
+调用方仍必须显式排除原七项：OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、UnwrapCastInBinaryComparison、OptimizeCsvJsonExprs、NullPropagation、PushFoldableIntoBranches。factory不暗改SQLConf，不改变两个未资格规则的错误域或增加未批准guard。原Optional排除及不可排除保护仍归Optimizer；额外关闭ConstantFolding保留合法保守计划。general域缺完整规则时仍拒绝。
+
+在该精确proof域，Replace Operators保留六条已迁真实规则，仅排除没有producer的ReplaceExceptWithFilter；Decimal/Object组没有producer的未迁项按源空组过滤，不安装identity规则。两轮Operator仍共享真实46规则；FinishAnalysis、LocalRelation、Infer Filters及后续实际适用规则照原顺序执行。Spark原Early Filter and Projection Push-Down/Once位置安装真实无pushdown的V2ScanRelationPushDown，其它V1/write/dynamic-pruning/Python等未迁项由严格域证明排除；cleanup真实BooleanSimplification/PruneFilters、Extract Python后半六规则保留。32个非空源组是本限定profile的观察，不是完整Spark功能完成分母。
+
+固定Spark4.0.1 `Optimizer.scala:98–275`、`SparkOptimizer.scala`、`V2ScanRelationPushDown.scala`、`V2ScanPartitioningAndOrdering.scala`及OptimizerSuite/BooleanSimplificationSuite/PruneFiltersSuite已核读。固定DuckDB服务通过原native helper供给；CurrentTime仍在FinishAnalysis原apply时机capture并读取真实TimeZone，不填UTC/假快照。Scan proof使用实际NativeFixedScan RTTI及固定schema/snapshot owner，不信description字符串、不触发Batch或分片。LocalRelation仅认已有native owned buffer及类型/行数，不造行codec。
+
+[本批七项报告](../../runs/test-runner/20261123-native-read-optimizer-r2/report.json)覆盖原SparkOptimizer直接实例、32组顺序、两轮共享/Once扫描位置、boolean/NULL/If闭包、真实LocalRelation结果、显式关闭folding、原入口拒绝及scope/配置/连接生命周期；也覆盖配置宿主fixture的fresh-sequence旧Attempt隔离。首轮[准备失败](../../runs/test-runner/20261123-native-read-optimizer/report.json)为新fixture缺include，未运行产品断言。没有生产Session/PG/Stage/AQE贯通证明。
+
 ## SparkOptimizer：执行层原批次与实验扩展
 
 固定Spark 4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；已核读 `SparkOptimizer.scala`、`ExperimentalMethods.scala`、`BaseSessionStateBuilder.scala`、`SessionState.scala`全文及下列测试断言，[精确来源/摘要/blob](../../runs/spark-porting-source/session-state-20261123/manifest.json)与固定完整Git tree核对。此层归`cspark_spark_execution`，不是Catalyst Optimizer的别名；[永久接口](../../include/cspark/execution/spark_optimizer.hpp)/[实现](../../src/execution/spark_optimizer.cpp)继承原Optimizer，由它唯一负责排除、非排除、规则执行和校验，不增加另一个优化权威。SessionStateBuilder的真实默认装配尚未移植。
 
 | 固定结构 | 当前永久合同与消费者 | 剩余必要依赖 |
 |---|---|---|
-| earlyScanPushDownRules / preCBORules | 原虚方法已覆盖；默认明确拒绝，不能继承父类空Seq掩盖core层缺口 | SchemaPruning、GroupBasedRowLevelOperationScanPlanning、V1Writes、V2ScanRelationPushDown、V2ScanPartitioningAndOrdering、V2Writes、PruneFileSourcePartitions、PushVariantIntoScan；preCBO的OptimizeMetadataOnlyDeleteFromTable |
+| earlyScanPushDownRules / preCBORules | 原虚方法已覆盖；native read profile在原位置装真实V2规则，非read默认仍拒绝 | SchemaPruning、GroupBasedRowLevelOperationScanPlanning、V1Writes、V2ScanRelationPushDown、V2ScanPartitioningAndOrdering、V2Writes、PruneFileSourcePartitions、PushVariantIntoScan；preCBO的OptimizeMetadataOnlyDeleteFromTable |
 | defaultBatches / flattenBatches | 源顺序：preOptimizationBatches→完整父批次→Optimize Metadata Only Query→PartitionPruning→InjectRuntimeFilter→MergeScalarSubqueries→Pushdown Filters from PartitionPruning→Cleanup filters that cannot be pushed down→postHocOptimizationBatches→Extract Python UDFs→Infer window group limit→User Provided Optimizers→Replace CTE with Repartition。未齐时不返回部分可执行列表 | 父Operator Optimization等仍拒绝；core必要组及各自规则未齐。保护不是移植完成，也不能因排除某规则而跳过必要装配 |
 | preOptimizationBatches / postHocOptimizationBatches | 沿源定义两个virtual扩展，默认Nil合法；前者在FinishAnalysis之前，后者在Extract Python UDFs/窗口/用户规则之前 | 没有新增“替换父批次”或caller供应规则表接缝；未来SessionStateBuilder沿源使用这些原接口 |
 | nonExcludableRules | 父原清单后追加源9个完整ruleName；ExtractPythonUDFFromJoinCondition属于catalyst.optimizer，另外三个Python规则属于execution.python；规则排除仍由父唯一处理 | 九个追加规则当前大多尚未实现，名称保护不等于规则已安装；ExtractPythonUDTFs/V1Writes不擅自加为不可排除 |
 | Pushdown Filters from PartitionPruning | 完整原FixedPoint批次使用真实PushDownPredicates和同一OptimizerServices谓词比较配置，[实际夹具](../../tests/execution/spark_optimizer_test.cpp)经RuleExecutor将Filter下推Project | 尚无真实PartitionPruning producer，不冒称数据源分区裁剪/扫描闭合 |
 | User Provided Optimizers / ExperimentalMethods | 完整原FixedPoint批次每次装配读取当前extraOptimizations；真实RemoveNoopOperators、排除机制及空列表由同一RuleExecutor消费 | 默认其它批次未齐，测试仅用源允许的defaultBatches子类覆盖选择上述完整原组，不作为生产默认回退 |
 
-[ExperimentalMethods接口](../../include/cspark/execution/experimental_methods.hpp)/[实现](../../src/execution/experimental_methods.cpp)保留源`sql.ExperimentalMethods`命名空间与两项独立volatile Seq，但文件及链接归SQL execution组合层，不能让低层SQL configuration反向依赖Catalyst/物理策略。C++用拥有的不可变shared序列发布，clone复制序列容器且共享原Rule/Strategy对象身份，保留顺序/重复项；后续列表替换互不影响，不是规则对象深拷贝、两字段联合原子快照或规则内部线程安全保证。发布交换后在锁外释放旧拥有引用。extraStrategies尚未接完整SparkPlanner默认列表，留原[Planner owner](spark-plan.md)。
+[ExperimentalMethods接口](../../include/cspark/execution/experimental_methods.hpp)/[实现](../../src/execution/experimental_methods.cpp)保留源`sql.ExperimentalMethods`命名空间与两项独立volatile Seq，但文件及链接归SQL execution组合层，不能让低层SQL configuration反向依赖Catalyst/物理策略。C++用拥有的不可变shared序列发布，clone复制序列容器且共享原Rule/Strategy对象身份，保留顺序/重复项；后续列表替换互不影响，不是规则对象深拷贝、两字段联合原子快照或规则内部线程安全保证。发布交换后在锁外释放旧拥有引用。extraStrategies已按原优先级接入七项已迁默认策略，完整其他策略族与生产Session仍留[Planner owner](spark-plan.md)。
 
 上游测试实际对应：`SessionStateSuite.scala:104–132`验证holder分离、extraOptimizations继承及双向替换独立，未断言策略深拷贝/并发；`classic/SQLContextSuite.scala:80–84`仅断言配置的用户规则出现在optimizer.batches，不声称它验证了多次替换执行；`OptimizerRuleExclusionSuite.scala:31–55,83–115`使用SimpleTestOptimizer/自定义Optimizer，并非SparkOptimizer九项追加清单专项。固定归档的Scala测试检索未找到pre/postOptimization hook或完整SparkOptimizer批次序列的直接断言；这不等于无间接覆盖，未运行JVM suite。
 

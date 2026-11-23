@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/optimizer/finish_analysis.hpp"
+#include "cspark/catalyst/plans/logical/set_operation_backend.hpp"
 #include "cspark/catalyst/optimizer/like_simplification.hpp"
 #include "cspark/catalyst/optimizer/normalize_floating_numbers.hpp"
 #include "cspark/catalyst/optimizer/infer_window_group_limit.hpp"
@@ -99,5 +100,6 @@ struct OptimizerServices {
     InferWindowGroupLimitOptions window_group_limit;
     ConstantEvaluator constant_evaluator;
     EliminateLimitsOptions::LeastBinder bind_least;
+    std::shared_ptr<const SetOperationBackend> set_operations;
 };
 } // namespace cspark::catalyst

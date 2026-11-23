@@ -12,6 +12,7 @@ public:
     const TableDefinition &definition() const { return fixed_->at(table_name_); }
     const std::vector<physical::SourceRange> &ranges() const { return ranges_; }
 private:
+    friend void validate_native_fixed_scan(const catalyst::Scan &, const BoundRelation &);
     friend NativeQueryTable::ReadBuilder make_native_fixed_read_builder(
         TableCatalog, physical::SourceDomainSplitProvider);
     NativeFixedInput(std::shared_ptr<const TableCatalog>, std::string);
@@ -31,6 +32,9 @@ private:
     const std::shared_ptr<const NativeFixedInput> input_;
     const physical::PhysicalSourcePartition partition_;
 };
+// Validate exact native Scan ownership against its authoritative fixed catalog.
+// Metadata-only: no to_batch, split policy, source refresh or reader invocation.
+void validate_native_fixed_scan(const catalyst::Scan &, const BoundRelation &);
 // Take ownership of a query's pinned catalog. This is an ordinary fixed batch
 // read adapter, not a resolver/read pin or a query planner. Every callback call
 // creates a fresh builder; its Scan/Batch/partitions retain all required facts.
