@@ -39,6 +39,8 @@ void JoinSelection::check_hint_build_side(bool hint_only, const std::optional<c:
         // actually needs a diagnostic. Internal ExistenceJoin has no SQL name.
         auto sql = type->sql();
         std::transform(sql.begin(), sql.end(), sql.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (!hint_error_handler_)
+            throw std::invalid_argument("JoinSelection requires a hint diagnostic handler for an invalid build-side hint");
         hint_error_handler_->join_hint_not_supported(info, std::string("build ") + build + " for " + sql + " join");
     };
     if (broadcast) {
@@ -50,16 +52,17 @@ void JoinSelection::check_hint_build_side(bool hint_only, const std::optional<c:
     }
 }
 void JoinSelection::check_hint_non_equi_join(const c::JoinHint &hint) const {
-    if (hint_to_shuffle_hash_join(hint) || hint_to_prefer_shuffle_hash_join(hint) || hint_to_sort_merge_join(hint))
+    if (hint_to_shuffle_hash_join(hint) || hint_to_prefer_shuffle_hash_join(hint) || hint_to_sort_merge_join(hint)) {
+        if (!hint_error_handler_)
+            throw std::invalid_argument("JoinSelection requires a hint diagnostic handler for a non-equi hint");
         hint_error_handler_->join_hint_not_supported(hint.left_hint ? *hint.left_hint : *hint.right_hint, "no equi-join keys");
+    }
 }
 JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) const {
     const auto join = std::dynamic_pointer_cast<const c::Join>(plan);
     if (!join) return {};
-    // Source match branches read Join services only for an actual Join. Missing
-    // capabilities reject here; they never silently choose another strategy.
-    if (!default_literal_ || !hash_key_support_ || !orderable_keys_ || !hint_error_handler_)
-        throw std::invalid_argument("JoinSelection requires native type providers and a hint diagnostic handler");
+    // Native collaborators are consumed only by the corresponding source
+    // branch: ordinary equi SHJ needs no NULL-safe default or sort-order probe.
     const auto &options = config_.join_selection;
     const auto &type = join->join_type();
     const auto &hint = join->hint();
@@ -83,7 +86,10 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
                 *side, keys->other_condition, plan_later(left), plan_later(right), false, config_.require_all_cluster_keys);
         };
         auto sort_merge = [&]() -> PhysicalPtr {
-            if (dynamic_cast<const c::LeftSingle *>(type.get()) || !orderable_keys_(keys->left_keys)) return {};
+            if (dynamic_cast<const c::LeftSingle *>(type.get())) return {};
+            if (!orderable_keys_)
+                throw std::invalid_argument("JoinSelection requires native orderability for SortMergeJoin");
+            if (!orderable_keys_(keys->left_keys)) return {};
             return std::make_shared<joins::SortMergeJoinExec>(keys->left_keys, keys->right_keys, type,
                 keys->other_condition, plan_later(left), plan_later(right), false, config_.require_all_cluster_keys);
         };

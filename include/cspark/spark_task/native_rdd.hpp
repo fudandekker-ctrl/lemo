@@ -8,6 +8,7 @@
 #include <limits>
 #include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "cspark/execution/shuffle_partition_spec.hpp"
+#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
 #include "cspark/rdd/shuffle_dependency.hpp"
 #include "cspark/rdd/native_shuffle_host.hpp"
 namespace duckdb { class Connection; }
@@ -51,21 +52,41 @@ public:
 };
 class NativeBatchRDD;
 class TaskComputationBase;
+struct NativeRDDTaskPortBinding { uint32_t physical_port = 0, native_port = 0; };
+// Temporary strong owners: never store a self entry on its RDD.
+struct NativeRDDTaskInput {
+    execution::SparkPlan::Ptr boundary;
+    std::shared_ptr<const NativeBatchRDD> owner;
+};
+struct NativeRDDRegionInput {
+    execution::SparkPlan::Ptr boundary;
+    std::shared_ptr<const NativeBatchRDD> owner;
+    // Source/Shuffle overrides must equal their fixed/sealed input schema.
+    // A true Join cutoff may use its EP-selected complete storage output schema.
+    std::optional<Schema> storage_schema;
+};
+struct NativeRDDRegionSelection {
+    std::shared_ptr<const NativeBatchRDD> root;
+    std::vector<NativeRDDRegionInput> inputs;
+};
 struct NativeRDDCompiledRegion {
     std::shared_ptr<const TaskComputationBase> computation;
-    uint32_t source_port = 0;
+    uint32_t source_port = 0; // Single-input compatibility only; zero for multi-input.
+    std::vector<NativeRDDTaskPortBinding> ports;
 };
 // Pure synchronous whole-region compilation. Opens only the mandatory binding
 // session; never requests partitions, opens input leases, executes or caches.
 Schema native_rdd_task_output_schema(const NativeBatchRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
 class NativeDataSourceRDD;
 // Genuine RDD metadata and execution, not an alias to PhysicalRDDGraph. The
 // region is a detached clone so SparkPlan's cached RDD cannot retain itself.
 class NativeBatchRDD : public rdd::RDD<duckdb::DataChunk> {
 public:
     const execution::SparkPlan::Ptr &region() const { return region_; }
-    const execution::SparkPlan::Ptr &input_boundary() const { return boundary_; }
+    const execution::SparkPlan::Ptr &input_boundary() const;
+    std::vector<NativeRDDTaskInput> task_inputs() const;
     std::shared_ptr<const execution::datasources::v2::BatchScanExec> scan_boundary() const;
     virtual const NativeBatchRDD &boundary_rdd() const = 0;
     const std::shared_ptr<const NativeRDDPlanningServices> &services() const { return services_; }
@@ -77,7 +98,8 @@ protected:
         execution::SparkPlan::Ptr detached, std::shared_ptr<const NativeRDDPlanningServices>);
 private:
     const execution::SparkPlan::Ptr region_;
-    const execution::SparkPlan::Ptr boundary_;
+    const std::vector<execution::SparkPlan::Ptr> boundaries_;
+
     const std::shared_ptr<const NativeRDDPlanningServices> services_;
 };
 class NativeSourceRDDPartition final : public rdd::Partition {
@@ -134,6 +156,7 @@ public:
     const std::vector<uint32_t> &input_ordinals() const { return input_ordinals_; }
     const std::vector<catalyst::ExprId> &key_expr_ids() const { return key_expr_ids_; }
     void validate(const catalyst::HashPartitioning &, const execution::SparkPlan::Attributes &, const Schema &) const;
+    bool matches_key(size_t, const catalyst::AttributeReference &) const;
 private:
     friend class NativeSparkPlanRDDBackend;
     NativeHashShuffleBinding(const catalyst::HashPartitioning &, execution::SparkPlan::Attributes, Schema);
@@ -173,6 +196,35 @@ private:
     const rdd::Partitioner::Ptr partitioner_;
     Partitions partitions_;
 };
+class NativeJoinRDDPartition final : public rdd::Partition {
+public:
+    NativeJoinRDDPartition(int32_t index, std::shared_ptr<const rdd::Partition> left,
+        std::shared_ptr<const rdd::Partition> right);
+    int32_t index() const override { return index_; }
+    const std::shared_ptr<const rdd::Partition> &left() const { return left_; }
+    const std::shared_ptr<const rdd::Partition> &right() const { return right_; }
+private:
+    const int32_t index_;
+    const std::shared_ptr<const rdd::Partition> left_, right_;
+};
+// Source SHJ zipPartitions control semantics; native DuckDB compiles the whole
+// selected two-input region. No callback evaluates Join rows or child iterators.
+class NativeJoinRDD final : public NativeBatchRDD {
+public:
+    const std::shared_ptr<NativeShuffledRDD> &left() const { return left_; }
+    const std::shared_ptr<NativeShuffledRDD> &right() const { return right_; }
+    const NativeBatchRDD &boundary_rdd() const override;
+    const NativeDataSourceRDD &source_rdd() const override;
+    std::string formatted_class_name() const override { return "NativeJoinRDD"; }
+protected:
+    Partitions get_partitions() const override;
+    std::vector<std::string> get_preferred_locations(const rdd::Partition &) const override;
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeJoinRDD(std::shared_ptr<NativeShuffledRDD>, std::shared_ptr<NativeShuffledRDD>,
+        execution::SparkPlan::Ptr, std::shared_ptr<const NativeRDDPlanningServices>);
+    const std::shared_ptr<NativeShuffledRDD> left_, right_;
+};
 class NativeNarrowRDD final : public NativeBatchRDD {
 public:
     const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
@@ -194,6 +246,7 @@ public:
     BatchRDDPtr project(std::shared_ptr<const execution::ProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr filter(std::shared_ptr<const execution::FilterExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffle_exchange(std::shared_ptr<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;
+    BatchRDDPtr shuffled_hash_join(std::shared_ptr<const execution::joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
 private:
     BatchRDDPtr narrow(const execution::SparkPlan::Ptr &, BatchRDDPtr) const;
     const std::shared_ptr<const NativeRDDPlanningServices> services_;

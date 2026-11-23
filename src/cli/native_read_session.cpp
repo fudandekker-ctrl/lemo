@@ -19,6 +19,10 @@
 #include "cspark/native_planning/catalyst_analyzer_settings.hpp"
 #include "cspark/native_planning/catalyst_optimizer_settings.hpp"
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/distribution.hpp"
+#include "cspark/duckdb/semantic.hpp"
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include "cspark/execution/spark_optimizer.hpp"
 #include "cspark/catalyst/catalog/catalog_manager.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
@@ -64,9 +68,39 @@ c::AnalyzerSettings analyzer_settings(const std::shared_ptr<duckdb::Connection> 
     };
     return make_native_read_analyzer_settings(connection, catalog, hints, conf, std::move(names));
 }
-e::SparkPlannerBackend planner_backend(const std::shared_ptr<c::HintErrorHandler> &hints) {
+e::SparkPlannerBackend planner_backend(const std::shared_ptr<duckdb::Connection> &connection,
+        const std::shared_ptr<c::HintErrorHandler> &hints) {
     e::SparkPlannerBackend backend;
     backend.hint_error_handler = hints;
+    backend.hash_key_support = [connection](const c::Expression::Ptr &expression) {
+        const auto attribute = std::dynamic_pointer_cast<const c::AttributeReference>(expression);
+        if (!attribute || !attribute->resolved() || !attribute->deterministic()) return false;
+        const auto type = attribute->data_type();
+        const auto annotations = attribute->type_annotations();
+        // The existing native type eligibility intersected with the currently
+        // installed scalar Shuffle domain; no new type policy is introduced.
+        if (!native_join_hash_type(type, true) || type.HasAlias() ||
+            type.id() == duckdb::LogicalTypeId::UUID || type.id() == duckdb::LogicalTypeId::TIMESTAMP_TZ ||
+            (annotations && (!annotations->fields().empty() || !annotations->children().empty() || annotations->contains_null())))
+            return false;
+        CatalystExpressionCompiler compiler(*connection, c::AttributeSeq({}));
+        const auto equality = compiler.bind_equality(std::make_shared<c::EqualTo>(attribute, attribute));
+        const auto &facts = equality->native_binding();
+        if (!facts || !facts->consistent || facts->volatile_expression || facts->can_throw)
+            throw std::invalid_argument("native Join hash equality binding is inconsistent or observable");
+        // A session default collation may transform even a plain VARCHAR.
+        // Binary scalar routing cannot advertise that transformed key as raw.
+        auto grouped = prepare_native_grouping_key(*connection,
+            duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
+        const auto *reference = dynamic_cast<const duckdb::BoundReferenceExpression *>(grouped.key.get());
+        if (grouped.requires_representative) return false;
+        if (!facts->non_null_inputs_produce_non_null || !reference || reference->Index() != 0 ||
+            !reference->GetReturnType().EqualsIncludingCollation(type))
+            throw std::invalid_argument("native Join hash preparation changed its scalar slot/type");
+        return true;
+    };
+    // NULL-safe key defaults and SortMerge orderability are not installed.
+    // Their actual source consumers reject if such a branch is attempted.
     return backend;
 }
 class SessionActivation final : public e::QueryExecutionSession::ActiveScope {
@@ -116,7 +150,7 @@ NativeReadSession::NativeReadSession(std::shared_ptr<duckdb::Connection> connect
       analyzer_(std::make_shared<ReadAnalyzer>(catalog_, analyzer_settings(connection_, catalog_, hints_, query_conf_))),
       optimizer_(std::make_shared<e::SparkOptimizer>(catalog_, catalog_->v1_session_catalog, experimental_,
           make_native_read_optimizer_settings(connection_, catalog_, hints_, query_conf_))),
-      planner_(std::make_shared<e::SparkPlanner>(options_.planner, planner_backend(hints_), experimental_)),
+      planner_(std::make_shared<e::SparkPlanner>(options_.planner, planner_backend(connection_, hints_), experimental_)),
       rdd_backend_(std::make_shared<NativeSparkPlanRDDBackend>(planning_services_)) {}
 std::shared_ptr<const NativeReadSession> NativeReadSession::active_session() {
     if (!util::ThreadContext::is_bound()) return {};

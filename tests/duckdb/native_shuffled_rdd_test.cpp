@@ -107,6 +107,14 @@ void exercise_hash(const TableDefinition &fixed) {
         check(part->index()==i && spec->start_reducer_index==i && spec->end_reducer_index==i+1 &&
             coalesced->get_partition(std::any(i))==i,"Hash reader is not the original ordinary reducer spec");
     }
+    // Original FinishAnalysis may leave a removed SubqueryAlias qualifier on
+    // references. Binding must retain identity/type/metadata, not qualifier text.
+    c::HashPartitioning qualified({attrs[0]->with_qualifier({"removed_alias"}),attrs[1],attrs[0]},4);
+    binding->validate(qualified,attrs,wide->input_schema());
+    check(binding->matches_key(0,*std::dynamic_pointer_cast<const c::AttributeReference>(qualified.expressions()[0])),
+        "legal removed qualifier changed the sealed key occurrence");
+    c::HashPartitioning conservative({attrs[0]->with_nullability(true),attrs[1],attrs[0]},4);
+    binding->validate(conservative,attrs,wide->input_schema());
     auto changed_schema=wide->input_schema();changed_schema[1].nullable=false;
     rejects([&] { binding->validate(*hash,attrs,changed_schema); },"schema/partition count");
     auto other_attrs=attrs;other_attrs[0]=attrs[0]->with_expr_id(c::ExprId::new_expr_id());

@@ -85,7 +85,7 @@
 4. 优先复用有效证据，不为填表、日期、计数或百分比重跑测试；代码仍按完整行为批次聚焦验证，只有改动/失败/新风险/仓库要求才扩大。文档按现有入口检查；不把进度维护变成额外引擎回归或自动 nightly。
 5. 开发与本地提交按完整改动批次组织，可连续推进多轮相关实现，在适当边界集中验证、必要审查、更新文档并提交；不要求逐规则或逐对话提交，也不为创建提交重跑已有有效检查。强耦合的历史积累可作阶段提交，必须标注已有证据及未完成、未验证范围；提交不等于交付或模块闭合。普通编译/夹具错误在批次内修正，不因此反复扩大回归或中断；真实语义/生命周期问题继续按原合同处理。默认不推送远端。
 
-**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（真实PG限定read及Shuffle声明host第5批收尾，28行状态/依赖/owner有限复核）**；自该控制点后已收尾完整批次数：**2**。前一控制点后真实RDD→EP、应用级read入口、显式coordinator/真实PG read链、native carrier/窄注册及声明host共5个行为批次；夹具/诊断/资格修订计原批。28行仍来源核对1、移植中27，无整模块/整集成闭合，不报告总百分比。
+**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（真实PG限定read及Shuffle声明host第5批收尾，28行状态/依赖/owner有限复核）**；自该控制点后已收尾完整批次数：**3**。前一控制点后真实RDD→EP、应用级read入口、显式coordinator/真实PG read链、native carrier/窄注册及声明host共5个行为批次；夹具/诊断/资格修订计原批。28行仍来源核对1、移植中27，无整模块/整集成闭合，不报告总百分比。
 
 主线程与独立代理有限复核总表/近期owner：限定read已有真实SQLConf/Session/Context/request bootstrap、PG→网络Stage/Worker与结果；不再泛称这些完全未接。qualified四查询11/3/9/0行、各3Task、5s RPC配置及500ms失败/trace、跨整数宽度/Join/Agg拒绝与默认旧链边界均保留。carrier/声明host不等于真实wide dependency或Shuffle；source-free零域、完整Session、其它算子、恢复/AQE仍缺。7dc63030预算/资格补审无finding；carrier/host已于80f5435b固定快照完成独立静态审查，未发现可操作问题；未据此重新执行或认证原测试。未重读全部上游/报告，不重新认证历史制品/全模块语义或未测环境；下一次复核仍按里程碑或累计5批触发。
 
@@ -299,6 +299,10 @@ LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。
 
 本批[文档检查](../../runs/test-runner/20261123-native-gather-documentation/report.json)通过：193篇、0错误；2条历史过程措辞提示核对为既有固定源/验证范围说明，未把静态检查写成源码语义认证。代码检查复用本批10项与Scan单项补验，不为提交重跑。
 
-2026-11-23 普通Hash行为批：限定原RepartitionByExpression→默认Planner/准备→真实NativeShuffledRDD→原Hash writer/逐bucket compact读→双Worker执行及EP重放，3map/16reducers/19selected，复合重复nullable键与空桶已实测。证据为[原11项中的9项](../../runs/test-runner/20261123-native-hash-lineage/report.json)及[受影响四项补验](../../runs/test-runner/20261123-native-hash-lineage-r2/report.json)；两项失败分别修正模块归属与测试误固定优化前Alias身份，不放宽数据断言。Hash family/比较归NativeHashContract原生规划owner，不改guard/新依赖/IO权威；合同见[RDD](../reference/rdd-core.md#native-single-shuffled-rdd)及[SparkPlan](../reference/spark-plan.md#真实-sqlexecutionrdd--ep)。固定快照独立审查待做；生产应用host/PG宽域、双输入Join RDD、其它算子与families/source-free零域/完整Session/AQE仍缺，28行不升级。
+2026-11-23 普通Hash行为批：限定原RepartitionByExpression→默认Planner/准备→真实NativeShuffledRDD→原Hash writer/逐bucket compact读→双Worker执行及EP重放，3map/16reducers/19selected，复合重复nullable键与空桶已实测。证据为[原11项中的9项](../../runs/test-runner/20261123-native-hash-lineage/report.json)及[受影响四项补验](../../runs/test-runner/20261123-native-hash-lineage-r2/report.json)；两项失败分别修正模块归属与测试误固定优化前Alias身份，不放宽数据断言。Hash family/比较归NativeHashContract原生规划owner，不改guard/新依赖/IO权威；合同见[RDD](../reference/rdd-core.md#native-single-shuffled-rdd)及[SparkPlan](../reference/spark-plan.md#真实-sqlexecutionrdd--ep)。a5ca095d固定快照独立静态审查未发现可操作问题（未重跑测试；全标量类型/多Hash组合/恢复未覆盖）；生产应用host/PG宽域、双输入Join RDD、其它算子与families/source-free零域/完整Session/AQE仍缺，28行不升级。
 
 Hash批[文档检查](../../runs/test-runner/20261123-native-hash-documentation/report.json)通过（193篇、0错误；2条原历史措辞提示仍为所述源与验证边界），不为本地提交重复引擎验证。
+
+2026-11-23 普通Inner SHJ行为批：真实NativeJoinRDD双OneToOne/zip、多叶owner严格cutoff编译、DAG→原JoinSpec+Local region融合；两Hash reader直接同JoinTask消费，实际3Stage/5map+4reducer/9selected，projection/bare Join/EP重放与独立DuckDB NULL/袋结果通过。原[13项中的11项](../../runs/test-runner/20261123-native-shuffled-join-lineage/report.json)、[Optimizer修订通过](../../runs/test-runner/20261123-native-shuffled-join-lineage-r2/report.json)与[受影响四项终态](../../runs/test-runner/20261123-native-shuffled-join-lineage-r4/report.json)按实际边界复用；中间[诊断](../../runs/test-runner/20261123-native-shuffled-join-binding-diagnostic/report.json)确认键引用nullable保守/Filter输入非NULL，按原BindReferences规范，同时保实际输入封存，非仅放宽schema。Session只装真实native Hash资格、其它服务按消费位置读取，生产Context启原声明host；[PG read补验](../../runs/test-runner/20261123-native-shuffled-join-pg-read/report.json)通过，fixture按正式入口清理。合同归[RDD](../reference/rdd-core.md#native-inner-shuffled-join-rdd)、[SparkPlan](../reference/spark-plan.md#真实-inner-shuffledhashjoin-与多输入-task)与[Session](../reference/catalyst-catalog.md#nativereadsession-的真实角色组合)。固定快照独立审查待做；无hint PG Join、BHJ/SMJ/Sort、其它算子/nullable安全默认值、source-free零域、完整Session/AQE/宽域恢复及未测复合/空输入组合仍缺。28行不升级，不按单测数报完成百分比。
+
+本批[文档检查](../../runs/test-runner/20261123-native-shuffled-join-documentation/report.json)通过；代码验证复用上述实际报告，未因提交重跑。

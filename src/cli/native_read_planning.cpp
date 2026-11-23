@@ -184,7 +184,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
             check_cancelled();
             auto connection = std::make_shared<duckdb::Connection>(runtime_->database());
             auto logical = build_catalyst_query(*connection, query, make_native_fixed_read_builder(std::move(fixed), std::move(split)));
-            // Exclude Join/Aggregate/unrepresented families before Session or
+            // Exclude unqualified logical families before Session or
             // catalog consumers run; preserve the actual compiler/proof roles.
             validate_native_optimizer_read_plan(*connection, logical, c::OptimizerReadPhase::Before);
             check_cancelled();

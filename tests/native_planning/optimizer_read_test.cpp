@@ -221,6 +221,35 @@ void count_one_shuffle_profile(Fixture &f) {
             rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, outside, phase); });
     check(f.splits == 0, "profile/optimizer/Planner must not invoke partition planning or source reading");
 }
+void inner_join_profile(Fixture &f) {
+    const auto left=f.scan(), right=f.scan();
+    auto visible=left->output();const auto fields=right->output();visible.insert(visible.end(),fields.begin(),fields.end());
+    const auto equality=CatalystExpressionCompiler(*f.connection,c::AttributeSeq(visible)).bind_equality(
+        std::make_shared<c::EqualTo>(left->output()[0],right->output()[0]));
+    const auto inner=std::make_shared<c::Join>(left,right,std::make_shared<c::Inner>(),equality,
+        c::JoinHint{{},c::HintInfo{c::SHUFFLE_HASH}});
+    validate_native_optimizer_read_plan(*f.connection,inner,c::OptimizerReadPhase::Before);
+    e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,f.settings());
+    const auto optimized=optimizer.execute(inner);
+    validate_native_optimizer_read_plan(*f.connection,optimized,c::OptimizerReadPhase::After);
+    const auto before=inner->output(), after=optimized->output();
+    check(before.size()==after.size(),"Inner Join output width changed");
+    // FinishAnalysis removes SubqueryAlias qualifiers, as in the original
+    // Spark rule. Output identity/type/metadata and occurrence remain exact.
+    for(size_t i=0;i<before.size();++i)
+        check(before[i]->with_qualifier({})->fast_equals(*after[i]->with_qualifier({})),
+            "Inner Join output identity/type/metadata changed beyond alias qualification");
+    check(optimized->exists([](const LP &node) {
+        const auto join=std::dynamic_pointer_cast<const c::Join>(node);
+        return join && bool(std::dynamic_pointer_cast<const c::Inner>(join->join_type())) && !join->hint().is_empty();
+    }),"default Optimizer lost ordinary Inner Join output or permanent strategy hint");
+    const auto outer=std::make_shared<c::Join>(left,right,std::make_shared<c::LeftOuter>(),equality);
+    for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After})
+        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,outer,phase);});
+    rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
+        std::make_shared<c::Join>(left,left,std::make_shared<c::Inner>(),equality),c::OptimizerReadPhase::Before);});
+    check(f.splits==0,"Inner Join optimizer qualification read or split source data");
+}
 class Escape final : public c::Rule<c::LogicalPlan> {
 public:
     Escape() : Rule("NativeOptimizerOutsideReadProbe") {}
@@ -365,7 +394,7 @@ int main() {
         for (const bool ansi : {false, true}) {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); count_one_shuffle_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); factory_contract(fixture);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";

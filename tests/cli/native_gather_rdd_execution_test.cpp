@@ -10,6 +10,7 @@
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/struct_field.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/rdd/coalesced_partitioner.hpp"
@@ -260,6 +261,121 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false) {
     rejects([&]{session->execute_plan(std::make_shared<c::Repartition>(2,true,logical))->to_rdd();});
     return {std::move(compiled),session,runtime,source.input()};
 }
+Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected) {
+    auto runtime=std::make_shared<NativePlanningRuntime>();
+    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(runtime,context);
+    auto connection=std::make_shared<d::Connection>(runtime->database());
+    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    conf->set_conf_string("spark.sql.shuffle.partitions","4");
+    NativeReadSessionOptions options;
+    options.planner.join_selection.join_selection.num_shuffle_partitions=4;
+    options.preparations.requirements.num_shuffle_partitions=4;
+    options.preparations.requirements.default_num_shuffle_partitions=4;
+    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
+        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+        NativeReadCachePolicy::DisabledRegistration,options);
+    auto query=test::scan_query_fixture("left",left);
+    TableDefinition bound({},right.schema);bound.snapshot=right.snapshot;
+    query.relational->relations.push_back({2,"right","r",bound});
+    auto &block=query.native_blocks[0];block.inputs.push_back({2,0,"r",right.schema});
+    block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+    block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",
+        test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
+    block.join_root=3;
+    test::query_outputs(query,{{"left_value",test::query_column(query,1,"value")},
+        {"right_value",test::query_column(query,2,"value")},{"left_key",test::query_column(query,1,"key")}});
+    auto splits=std::make_shared<std::atomic<int>>(0);
+    auto provider=make_native_fixed_read_builder({{"left",left},{"right",right}},[splits](p::SourcePartitionDomain domain) {
+        ++*splits;return p::fixed_source_domain_partitions(domain);
+    });
+    auto logical=build_catalyst_query(*connection,query,provider);
+    // This is the original permanent hint consumed by JoinSelection. No phase
+    // or strategy override and no testing.forceApply control is installed.
+    logical=logical->transform_up([](const c::LogicalPlan::Ptr &node) -> c::LogicalPlan::Ptr {
+        if(const auto join=std::dynamic_pointer_cast<const c::Join>(node))
+            return std::make_shared<c::Join>(join->left(),join->right(),join->join_type(),join->condition(),
+                c::JoinHint{{},c::HintInfo{c::SHUFFLE_HASH}});
+        return node;
+    });
+    if(!projected)logical=std::dynamic_pointer_cast<const c::Project>(logical)->child();
+    else {
+        const auto output=logical->output();
+        logical=std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(output[0],"duplicate"),std::make_shared<c::Alias>(output[1],"duplicate"),
+            std::make_shared<c::Alias>(output[2],"duplicate")},logical);
+    }
+    auto qe=session->execute_plan(logical);
+    auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    check(bool(wrapper),"Join did not pass through original QueryExecution/SQLExecutionRDD");
+    auto native=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    check(native && native->get_num_partitions()==4 && *splits==2,"Join changed true source/reducer domains");
+    rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
+    auto compiled=lower_native_rdd_execution(wrapper,{p::PlanId(90),0},p::SessionId(91));
+    check(compiled.query.validation && validate_plan(compiled.query).size()==3 && compiled.query.stages.size()==3,
+        "Join readers/local projection acquired extra materialization stages");
+    check(services->compilations==(projected?4:3),"Join/local selected computations were recompiled or duplicated");
+    const PlanStage *join_stage=nullptr;std::map<uint32_t,const PlanStage *> maps;
+    for(const auto &stage:compiled.query.stages) {
+        if(stage.id==compiled.query.result_stage)join_stage=&stage;
+        else maps.emplace(stage.id,&stage);
+    }
+    check(join_stage && maps.size()==2 && join_stage->tasks.size()==4,"Join is not two map stages and one reducer stage");
+    std::vector<size_t> sizes;
+    for(const auto &entry:maps) {
+        const auto &map=*entry.second;sizes.push_back(map.tasks.size());
+        check(map.exchanges.size()==1 && map.exchanges[0].kind==ExchangeKind::Hash && map.exchanges[0].buckets==4,
+            "Join input lost actual Hash exchange");
+    }
+    std::sort(sizes.begin(),sizes.end());check(sizes==std::vector<size_t>{2,3},"Join source occurrence bag was resplit");
+    for(const auto &task:join_stage->tasks) {
+        check(task.inputs.size()==2 && task.input_ports.size()==2,"Join Task does not consume two real native inputs");
+        for(size_t port=0;port<2;++port) {
+            const auto &input=task.inputs[port];const auto &binding=task.input_ports[port];
+            check(input.producer && input.shuffle && input.uri.empty() && binding.kind==PartitionReadKind::Shuffle &&
+                binding.inputs==std::vector<uint32_t>{uint32_t(port)},"Join reader was replaced with ordinary materialization");
+            const auto map=maps.find(input.producer->stage_id);
+            check(map!=maps.end() && binding.exchange==map->second->exchanges[0].id &&
+                input.shuffle->map_begin==0 && input.shuffle->map_end==map->second->tasks.size() &&
+                task.partition_id && input.producer->partition==*task.partition_id && input.shuffle->bucket_end==*task.partition_id+1,
+                "Join reader lost complete map domain or corresponding reducer bucket");
+        }
+    }
+    if(projected)for(const auto &field:compiled.public_schema.fields)
+        check(field.name=="duplicate","Join public result labels were replaced by private Task names");
+    return {std::move(compiled),session,runtime,{}};
+}
+void run_join(const Directory &directory) {
+    DuckDBExecutor oracle((directory.path/"oracle").string());
+    const auto a=directory.path/"left-a.parquet",b=directory.path/"left-b.parquet";
+    const auto cfile=directory.path/"right-a.parquet",dfile=directory.path/"right-b.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(1,NULL),(2,20),(2,20))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,25::BIGINT),(3,30),(NULL,40))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,99::BIGINT),(1,NULL),(2,200),(2,200))t(key,value)) TO "+sql_string(cfile.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,250::BIGINT),(4,400))t(key,value)) TO "+sql_string(dfile.string())+" (FORMAT PARQUET)");
+    const auto left=discover_parquet_table({a,b,a}),right=discover_parquet_table({cfile,dfile});
+    const auto projected=compile_join(left,right,true),bare=compile_join(left,right,false);
+    check(projected.session.expired() && projected.runtime.expired() && bare.session.expired() && bare.runtime.expired(),
+        "Join EP retained compilation owners");
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    const auto l="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    const auto r="read_parquet(["+sql_string(cfile.string())+","+sql_string(dfile.string())+"])";
+    for(unsigned iteration=0;iteration<3;++iteration) {
+        const bool no_project=iteration==2;
+        test::RegisteredCoordinator coordinator(directory.path/("join-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
+        const auto output=coordinator.execute(no_project?bare.execution.query:projected.execution.query);
+        const auto expected=std::string("SELECT ")+(no_project?"l.key,l.value,r.key,r.value":"l.value,r.value,l.key")+
+            " FROM "+l+" l JOIN "+r+" r ON l.key=r.key";
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "network shuffled Join/replay changed NULL keys, duplicate multiplicities or projection ordinals");
+        unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
+        check(selected==9,"Join did not dispatch exactly five maps and four two-input reducer Tasks");
+    }
+}
 void run(const Directory &directory,bool hash) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
@@ -300,8 +416,9 @@ int main(int argc,char **argv) {
         }));
         auto binding=util::ThreadContext::bind_root();
         const bool hash=argc==2 && std::string(argv[1])=="--hash";
-        if(argc!=1 && !hash)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash]");
-        Directory directory;run(directory,hash);directory.success=true;
-        std::cout<<"Native QueryExecution "<<(hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
+        const bool join=argc==2 && std::string(argv[1])=="--join";
+        if(argc!=1 && !hash && !join)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--join]");
+        Directory directory;if(join)run_join(directory);else run(directory,hash);directory.success=true;
+        std::cout<<"Native QueryExecution "<<(join?"ShuffledJoin":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

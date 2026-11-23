@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 #include "cspark/catalyst/plans/expression_fields.hpp"
 #include "cspark/catalyst/expressions/expression_set.hpp"
 #include <algorithm>
@@ -85,7 +86,16 @@ SparkPlan::JsonFields ShuffledHashJoinExec::json_fields() const {
     return fields;
 }
 SparkPlan::BatchRDDPtr ShuffledHashJoinExec::do_execute() const {
-    throw std::logic_error("ShuffledHashJoinExec requires the complete DuckDB Task join backend");
+    auto backend = rdd_backend();
+    // Source evaluates streamedPlan.execute before buildPlan.execute, including
+    // failure order. Logical left/right ports remain fixed in the native Task.
+    BatchRDDPtr left_rdd, right_rdd;
+    if (build_side() == c::BuildLeft) { right_rdd = right()->execute(); left_rdd = left()->execute(); }
+    else { left_rdd = left()->execute(); right_rdd = right()->execute(); }
+    auto result = backend->shuffled_hash_join(std::dynamic_pointer_cast<const ShuffledHashJoinExec>(self()),
+        std::move(left_rdd), std::move(right_rdd));
+    if (!result) throw std::logic_error("ShuffledHashJoin RDD backend returned null");
+    return result;
 }
 c::SortOrder::Ordering ShuffledHashJoinExec::output_ordering() const {
     if (dynamic_cast<const c::FullOuter *>(type_.get()) ||

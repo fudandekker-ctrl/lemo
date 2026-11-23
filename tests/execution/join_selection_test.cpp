@@ -15,9 +15,9 @@ namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace j=e::joins;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception &){return;}throw std::runtime_error("expected provider failure");}
-template<class F> void rejects_missing_provider(F action) {
-    try { action(); } catch (const std::invalid_argument &error) {
-        if (std::string(error.what()).find("JoinSelection requires native type providers") != std::string::npos) return;
+template<class F> void rejects_missing_provider(F action,const std::string &capability) {
+    try { action(); } catch (const std::logic_error &error) {
+        if (std::string(error.what()).find(capability) != std::string::npos) return;
         throw;
     }
     throw std::runtime_error("actual Join did not reject a missing native collaborator");
@@ -205,23 +205,39 @@ void null_aware_and_errors(){
     auto hinted=as<j::BroadcastHashJoinExec>(select(disabled,f.join(std::make_shared<c::Inner>(),rh(c::BROADCAST))));
     check(hinted->build_side()==c::BuildRight,"chosen single-side explicit hint never reads statistics");
     rejects([&]{select(disabled,f.join());});
-    e::JoinSelection missing(config, {}, support, orderable, h);
-    check(missing.apply(f.left).empty(), "missing Join provider is irrelevant to a non-Join");
-    rejects_missing_provider([&] { select(missing, f.join()); });
+    f.left->fail=false;f.right->fail=false;
+    const auto shuffled=f.join(std::make_shared<c::Inner>(),rh(c::SHUFFLE_HASH));
+    e::JoinSelection minimal(config, {}, support, {}, {});
+    check(minimal.apply(f.left).empty(), "missing unrelated Join providers leave a leaf unconsumed");
+    as<j::ShuffledHashJoinExec>(select(minimal,shuffled));
+    // Ordinary equi SHJ does not need a NULL-safe literal, SMJ orderability, or
+    // a diagnostic handler when the actual hint/build side is valid.
+    auto null_safe=std::make_shared<c::EqualNullSafe>(f.left->output()[0],f.right->output()[0],binding());
+    auto null_safe_join=std::make_shared<c::Join>(f.left,f.right,std::make_shared<c::Inner>(),null_safe,rh(c::SHUFFLE_HASH));
+    rejects_missing_provider([&] { select(minimal,null_safe_join); },"default Literal factory");
+    rejects_missing_provider([&] { select(minimal,f.join()); },"native orderability");
+    auto invalid_hint=f.join(std::make_shared<c::LeftOuter>(),lh(c::BROADCAST));
+    rejects_missing_provider([&] { select(minimal,invalid_hint); },"hint diagnostic handler");
+    auto non_equi=std::make_shared<c::Join>(f.left,f.right,std::make_shared<c::Inner>(),f.residual,rh(c::SHUFFLE_HASH));
+    rejects_missing_provider([&] { select(minimal,non_equi); },"hint diagnostic handler");
     e::JoinSelection absent(config, {}, {}, {}, {});
-    check(absent.apply(f.left).empty(), "all missing Join providers leave unrelated leaves unconsumed");
-    auto unrelated = std::make_shared<c::Project>(c::Project::ProjectList{}, f.left);
-    check(absent.apply(unrelated).empty(), "all missing Join providers leave unrelated Project unconsumed");
-    rejects_missing_provider([&] { select(absent, f.join()); });
-    for (int missing_provider = 0; missing_provider != 4; ++missing_provider) {
-        auto literal = missing_provider == 0 ? c::ExtractEquiJoinKeys::DefaultLiteralFactory{} : defaults;
-        auto hash = missing_provider == 1 ? c::JoinSelectionHelper::HashKeySupport{} : support;
-        auto ordered = missing_provider == 2 ? e::JoinSelection::OrderableKeys{} : orderable;
-        auto handler = missing_provider == 3 ? std::shared_ptr<c::HintErrorHandler>{} : h;
-        e::JoinSelection partial(config, literal, hash, ordered, handler);
-        check(partial.apply(unrelated).empty(), "each missing capability preserves non-Join rejection");
-        rejects_missing_provider([&] { select(partial, f.join()); });
-    }
+    auto unrelated=std::make_shared<c::Project>(c::Project::ProjectList{},f.left);
+    check(absent.apply(f.left).empty() && absent.apply(unrelated).empty(),
+        "all missing Join providers leave unrelated leaves/Projects unconsumed");
+    rejects_missing_provider([&] { select(absent,shuffled); },"hash/equality support provider");
+    // Verify consumed defaults retain the original left/right source ordering
+    // and expanded key pairs; they are not a type-independent placeholder.
+    int literal_calls=0;
+    auto actual_defaults=[&](const c::Expression::Ptr &key) { ++literal_calls;return defaults(key); };
+    e::JoinSelection null_safe_supported(config,actual_defaults,support,{},{});
+    auto expanded=as<j::ShuffledHashJoinExec>(select(null_safe_supported,null_safe_join));
+    check(literal_calls==2 && expanded->left_keys().size()==2 && expanded->right_keys().size()==2,
+        "NULL-safe extraction consumes two real typed defaults before SHJ selection");
+    auto failed_order=[](const c::Expression::Children &)->bool { throw std::runtime_error("native ordering failure"); };
+    e::JoinSelection order_failure(config,{},support,failed_order,h);
+    as<j::ShuffledHashJoinExec>(select(order_failure,shuffled));
+    rejects([&] { select(order_failure,f.join()); });
+
 }
 void internal_join_hint_diagnostic_laziness(){
     Fixture f;auto h=std::make_shared<Handler>();e::JoinSelectionConfig config;config.join_selection.auto_broadcast_join_threshold=-1;

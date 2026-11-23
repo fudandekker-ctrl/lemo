@@ -1059,7 +1059,8 @@ bool run_cluster_cli(int argc,char **argv) {
         auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
         std::shared_ptr<cspark::NativeReadPlanningApplication> spark_read_application;
         if (planning_engine == PlanningEngine::Spark) {
-            auto context = std::make_shared<cspark::NativeSparkContext>(cspark::native_read_stack_call_site_capture());
+            auto context = std::make_shared<cspark::NativeSparkContext>(cspark::native_read_stack_call_site_capture(),
+                cspark::NativeShuffleHostOptions(false, cspark::NoExternalDriverRegistration{}, {}));
             spark_read_application = std::make_shared<cspark::NativeReadPlanningApplication>(planning_runtime, context,
                 cspark::make_bound_native_read_catalog(), std::make_shared<BoundReadHintErrorHandler>(),
                 std::make_shared<cspark::sql::ExperimentalMethods>(), cspark::make_native_read_log_diagnostics());

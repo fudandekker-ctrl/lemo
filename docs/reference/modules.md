@@ -892,7 +892,7 @@ SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatc
 
 `cli/native_read_session.hpp/.cpp` 归 `cspark_entry`，只组合 [NativeReadSession角色](catalyst-catalog.md#nativereadsession-的真实角色组合)。公开头文件暴露纯execution值，PUBLIC依赖cspark_spark_execution；Task与ingress服务在实现中以PRIVATE依赖组合，不让execution/rdd反向依赖entry。`rdd/native_spark_context` 与 `inheritable_local_properties` 归cspark_rdd，沿原ThreadContext且无引擎/服务依赖；合同归 [Context属性owner](rdd-core.md#context-properties)。
 
-`cli/native_rdd_execution` 归cspark_entry，只消费真实SQLExecutionRDD/Source-Narrow lineage并装配原master computation图；`spark_task/native_rdd` 同一compile helper复用Task信封，不依赖entry/master。SQLExecutionRDD的captured配置scope归纯execution；合同见 [真实RDD到EP](spark-plan.md#真实-sqlexecutionrdd--ep)。Planning/Task services分层保留Master编译与Worker计算边界。
+`cli/native_rdd_execution` 归cspark_entry，只消费真实SQLExecutionRDD与Source/Narrow/Shuffle/Inner-Join依赖DAG并装配原master computation图；`spark_task/native_rdd`同一compile helper校验真实cutoff owner并绑定单/多输入Task信封，自有port映射不依赖plan/entry/master。Hash家族与比较事实归`native_planning/NativeHashContract`，CLI只在EP组装时导出只读物理描述。SQLExecutionRDD的captured配置scope归纯execution；合同见 [真实RDD到EP](spark-plan.md#真实-sqlexecutionrdd--ep)。Planning/Task services分层保留Master编译与Worker计算边界。
 
 `cli/native_read_planning` 归cspark_entry，应用级组合既有native runtime、真实Context/受限Catalog与Session/QE/RDD到EP；PRIVATE链接系统`${CMAKE_DL_LIBS}`仅支持实际stack诊断，不引入新引擎。`native_planning/compilation_identity.hpp`只公开原唯一allocator声明，原builder沿同一函数，不另建运行ID权威。合同归[应用级入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。
 

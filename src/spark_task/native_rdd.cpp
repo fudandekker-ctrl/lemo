@@ -9,6 +9,8 @@
 #include "cspark/task_backend/native_iterator.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/rdd/dependency.hpp"
+#include "cspark/execution/exchange/validate_requirements.hpp"
+#include <unordered_set>
 #include <duckdb/main/client_context.hpp>
 #include "cspark/native_planning/hash_contract.hpp"
 #include "cspark/duckdb/types.hpp"
@@ -23,17 +25,20 @@ namespace c = catalyst;
 namespace d = duckdb;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
-e::SparkPlan::Ptr find_input_boundary(const e::SparkPlan::Ptr &root) {
+std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &root) {
     require(bool(root), "native RDD requires a detached physical region");
-    auto node = root;
-    for (;;) {
+    std::vector<e::SparkPlan::Ptr> result;
+    const auto visit = [&](const auto &self, const e::SparkPlan::Ptr &node) -> void {
         if (std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(node) ||
-            std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(node)) return node;
-        require(bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)),
-            "native RDD supports only the prepared Scan/Project/Filter narrow region");
-        require(node->children().size() == 1, "native narrow region requires exactly one parent");
-        node = node->children()[0];
-    }
+            std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(node)) { result.push_back(node); return; }
+        const auto join = std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node);
+        require(bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) ||
+            (join && dynamic_cast<const c::Inner *>(join->join_type().get()) && !join->is_skew_join()),
+            "native RDD supports only prepared Scan/Project/Filter/Inner ShuffledHashJoin regions");
+        require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
+        for (const auto &child : node->children()) self(self,child);
+    };
+    visit(visit,root);return result;
 }
 rdd::RDDNode::Dependencies parent_dependency(const std::shared_ptr<NativeBatchRDD> &parent) {
     require(bool(parent), "native narrow RDD requires its real parent");
@@ -42,9 +47,17 @@ rdd::RDDNode::Dependencies parent_dependency(const std::shared_ptr<NativeBatchRD
 bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right) {
     if (left.size() != right.size()) return false;
     for (size_t i = 0; i < left.size(); ++i)
-        if (left[i]->expr_id() != right[i]->expr_id() || left[i]->nullable() != right[i]->nullable() ||
-            !left[i]->data_type().EqualsIncludingCollation(right[i]->data_type())) return false;
+        if (!left[i]->fast_equals(*right[i])) return false;
     return true;
+}
+bool same_key_reference(const c::Attribute &reference, const c::Attribute &input) {
+    // FinishAnalysis removes SubqueryAlias nodes without rewriting reference
+    // qualifiers. BindReferences resolves by ExprId, never qualifier text.
+    // BindReferences takes nullability from the actual input; a conservative
+    // nullable reference remains legal after InferFilters strengthens its input.
+    // Reject an unsound non-NULL reference and seal actual input facts separately.
+    if (input.nullable() && !reference.nullable()) return false;
+    return reference.with_qualifier({})->with_nullability(input.nullable())->fast_equals(*input.with_qualifier({}));
 }
 std::vector<uint32_t> hash_ordinals(const c::HashPartitioning &partitioning,
         const e::SparkPlan::Attributes &input, const Schema &schema) {
@@ -57,7 +70,7 @@ std::vector<uint32_t> hash_ordinals(const c::HashPartitioning &partitioning,
         const auto key=std::dynamic_pointer_cast<const c::AttributeReference>(expression);
         require(key && key->deterministic(),"native Hash requires deterministic AttributeReference keys");
         const auto ordinal=attributes.index_of(key->expr_id());
-        require(ordinal>=0 && input[size_t(ordinal)]->fast_equals(*key),"native Hash key does not match its actual input occurrence");
+        require(ordinal>=0 && same_key_reference(*key,*input[size_t(ordinal)]),"native Hash key does not match its actual input occurrence");
         const auto &attribute=input[size_t(ordinal)];const auto type=attribute->data_type();
         switch(type.id()) {
         case d::LogicalTypeId::BOOLEAN: case d::LogicalTypeId::TINYINT: case d::LogicalTypeId::SMALLINT:
@@ -97,6 +110,72 @@ std::vector<std::shared_ptr<const e::ShufflePartitionSpec>> ordinary_specs(int32
 std::vector<int32_t> ordinary_starts(size_t count) {
     std::vector<int32_t> starts(count);std::iota(starts.begin(),starts.end(),0);return starts;
 }
+using Correspondence = std::vector<NativeRDDTaskInput>;
+std::shared_ptr<const NativeBatchRDD> shared_owner(const NativeBatchRDD &rdd) {
+    auto owner=std::dynamic_pointer_cast<const NativeBatchRDD>(rdd.shared_from_this());
+    require(bool(owner), "native compilation requires the actual shared RDD owner");return owner;
+}
+void collect_correspondence(const std::shared_ptr<const NativeBatchRDD> &rdd, const e::SparkPlan::Ptr &node,
+        Correspondence &result, bool leaves_only) {
+    require(rdd && node && node->fast_equals(*rdd->region()) && same_attributes(node->output(),rdd->region()->output()),
+        "native region boundary does not match its actual RDD/physical child identity");
+    if (!leaves_only) result.push_back({node,rdd});
+    if (dynamic_cast<const NativeDataSourceRDD *>(rdd.get()) || dynamic_cast<const NativeShuffledRDD *>(rdd.get())) {
+        if (leaves_only) result.push_back({node,rdd});return;
+    }
+    if (const auto *narrow=dynamic_cast<const NativeNarrowRDD *>(rdd.get())) {
+        require(node->children().size()==1,"native narrow physical child arity differs");
+        collect_correspondence(narrow->parent(),node->children()[0],result,leaves_only);return;
+    }
+    if (const auto *join=dynamic_cast<const NativeJoinRDD *>(rdd.get())) {
+        require(node->children().size()==2,"native Join physical child arity differs");
+        collect_correspondence(join->left(),node->children()[0],result,leaves_only);
+        collect_correspondence(join->right(),node->children()[1],result,leaves_only);return;
+    }
+    throw std::invalid_argument("native region contains an unknown RDD role");
+}
+void qualify_join(const e::joins::ShuffledHashJoinExec &join,
+        const std::shared_ptr<NativeShuffledRDD> &left, const std::shared_ptr<NativeShuffledRDD> &right) {
+    require(left && right && left->context()==right->context() && left->services()==right->services(),
+        "native Join requires its actual same-query shuffled parents");
+    require(dynamic_cast<const c::Inner *>(join.join_type().get()) && !join.is_skew_join(),
+        "native Join RDD currently requires ordinary Inner ShuffledHashJoin");
+    require(join.left()->fast_equals(*left->region()) && join.right()->fast_equals(*right->region()) &&
+        same_attributes(join.left()->output(),left->region()->output()) && same_attributes(join.right()->output(),right->region()->output()),
+        "native Join parents differ from its actual physical children");
+    require(e::exchange::ValidateRequirements::validate_node(join), "native Join has unmet physical requirements");
+    require(left->hash_binding() && right->hash_binding() &&
+        left->hash_binding()->hash().equals(right->hash_binding()->hash()),
+        "native Join requires the same qualified native Hash family on both inputs");
+    const auto validate_side = [&](const std::shared_ptr<NativeShuffledRDD> &shuffle,const e::SparkPlan::Expressions &keys) {
+        const auto physical=std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
+        const auto hash=physical ? std::dynamic_pointer_cast<const c::HashPartitioning>(physical->output_partitioning()) : nullptr;
+        require(hash && shuffle->hash_binding(), "native Join requires its real Hash Exchange");
+        shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
+        shuffle->handle()->validate(shuffle->dependency());
+        require(dynamic_cast<const rdd::PartitionIdPassthrough *>(shuffle->dependency()->partitioner().get()) &&
+            shuffle->handle()->num_partitions()==hash->num_partitions(), "native Join Shuffle declaration differs from Hash partitioner");
+        require(keys.size()==shuffle->hash_binding()->key_expr_ids().size(), "native Join requires exact complete ordered Hash key pairs");
+        for (size_t i=0;i<keys.size();++i) {
+            const auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(keys[i]);
+            require(attribute && attribute->expr_id()==shuffle->hash_binding()->key_expr_ids()[i] &&
+                shuffle->hash_binding()->matches_key(i,*attribute),
+                "native Join key differs from its exact Hash input occurrence");
+        }
+        const auto parts=shuffle->partitions();
+        require(parts->size()==size_t(hash->num_partitions()) && parts->size()==shuffle->partition_specs().size(),
+            "native Join requires the complete ordinary reducer domain");
+        for(size_t i=0;i<parts->size();++i) {
+            const auto part=std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(i));
+            const auto spec=part ? std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec()) : nullptr;
+            require(part && spec && part->spec()==shuffle->partition_specs()[i] && part->index()==int32_t(i) &&
+                spec->start_reducer_index==int32_t(i) && spec->end_reducer_index==int32_t(i+1),
+                "native Join requires matching ordinary bucket indices");
+        }
+    };
+    validate_side(left,join.left_keys());validate_side(right,join.right_keys());
+    require(left->get_num_partitions()==right->get_num_partitions(), "native Join cannot zip unequal partition counts");
+}
 // Typed ownership only: this neither selects inputs nor owns Task state.
 struct InputLifetime {
     std::shared_ptr<const NativeRDDTaskServices> services;
@@ -120,11 +199,18 @@ private:
 NativeBatchRDD::NativeBatchRDD(std::shared_ptr<SparkContext> context, Dependencies dependencies,
         e::SparkPlan::Ptr detached, std::shared_ptr<const NativeRDDPlanningServices> services)
     : rdd::RDD<d::DataChunk>(std::move(context), std::move(dependencies)), region_(std::move(detached)),
-      boundary_(find_input_boundary(region_)), services_(std::move(services)) {
+      boundaries_(find_input_boundaries(region_)), services_(std::move(services)) {
     require(bool(services_), "native RDD requires its real planning services");
 }
+const e::SparkPlan::Ptr &NativeBatchRDD::input_boundary() const {
+    if(boundaries_.size()!=1)throw std::logic_error("multi-input native region has no singular input boundary");
+    return boundaries_.front();
+}
+std::vector<NativeRDDTaskInput> NativeBatchRDD::task_inputs() const {
+    Correspondence result;collect_correspondence(shared_owner(*this),region_,result,true);return result;
+}
 std::shared_ptr<const e::datasources::v2::BatchScanExec> NativeBatchRDD::scan_boundary() const {
-    auto scan = std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(boundary_);
+    auto scan = std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(input_boundary());
     if (!scan) throw std::logic_error("Shuffle boundary has no Scan boundary");
     return scan;
 }
@@ -160,9 +246,7 @@ NativeNarrowRDD::NativeNarrowRDD(std::shared_ptr<NativeBatchRDD> parent, e::Spar
         (bool(std::dynamic_pointer_cast<const e::ProjectExec>(region())) || bool(std::dynamic_pointer_cast<const e::FilterExec>(region()))),
         "native narrow RDD requires its Project/Filter region");
     require(this->services() == parent_->services(), "native narrow parent belongs to different Task services");
-    require(input_boundary()->fast_equals(*parent_->input_boundary()) &&
-        same_attributes(input_boundary()->output(), parent_->input_boundary()->output()) &&
-        region()->children()[0]->fast_equals(*parent_->region()) &&
+    require(region()->children()[0]->fast_equals(*parent_->region()) &&
         same_attributes(region()->children()[0]->output(), parent_->region()->output()),
         "native narrow RDD parent does not match the planned physical input");
 }
@@ -180,6 +264,10 @@ void NativeHashShuffleBinding::validate(const c::HashPartitioning &partitioning,
     NativeHashShuffleBinding expected(partitioning,input,schema);
     require(input_ordinals_==expected.input_ordinals_ && key_expr_ids_==expected.key_expr_ids_ &&
         hash_.equals(expected.hash_),"native Hash binding keys/family differ from sealed contract");
+}
+bool NativeHashShuffleBinding::matches_key(size_t index, const c::AttributeReference &reference) const {
+    return index<input_ordinals_.size() && reference.expr_id()==key_expr_ids_[index] &&
+        same_key_reference(reference,*input_.at(input_ordinals_[index]));
 }
 NativeShuffledRDD::NativeShuffledRDD(std::shared_ptr<NativeBatchRDD> parent, e::SparkPlan::Ptr detached,
         std::shared_ptr<NativeBatchShuffleDependency> dependency, std::shared_ptr<const NativeRDDPlanningServices> services,
@@ -216,6 +304,31 @@ const NativeDataSourceRDD &NativeShuffledRDD::source_rdd() const {
 std::vector<std::string> NativeShuffledRDD::get_preferred_locations(const rdd::Partition &) const {
     throw std::logic_error("native Shuffle preferred locations require actual MapOutputTracker");
 }
+NativeJoinRDDPartition::NativeJoinRDDPartition(int32_t index, std::shared_ptr<const rdd::Partition> left,
+        std::shared_ptr<const rdd::Partition> right) : index_(index), left_(std::move(left)), right_(std::move(right)) {
+    require(index_>=0 && left_ && right_ && left_->index()==index_ && right_->index()==index_,
+        "native Join zipped partition differs from its actual parents");
+}
+NativeJoinRDD::NativeJoinRDD(std::shared_ptr<NativeShuffledRDD> left, std::shared_ptr<NativeShuffledRDD> right,
+        e::SparkPlan::Ptr detached, std::shared_ptr<const NativeRDDPlanningServices> services)
+    : NativeBatchRDD(left->context(), {std::make_shared<rdd::OneToOneDependency<d::DataChunk>>(left),
+        std::make_shared<rdd::OneToOneDependency<d::DataChunk>>(right)},std::move(detached),std::move(services)),
+      left_(std::move(left)), right_(std::move(right)) {
+    const auto join=std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(region());
+    require(bool(join), "native Join RDD requires its actual ShuffledHashJoin region");qualify_join(*join,left_,right_);
+}
+NativeBatchRDD::Partitions NativeJoinRDD::get_partitions() const {
+    const auto left=left_->partitions(),right=right_->partitions();
+    require(left->size()==right->size(),"native Join cannot zip unequal partition counts");
+    Partitions result;
+    for(size_t i=0;i<left->size();++i)result.push_back(std::make_shared<NativeJoinRDDPartition>(int32_t(i),left->at(i),right->at(i)));
+    return result;
+}
+const NativeBatchRDD &NativeJoinRDD::boundary_rdd() const { throw std::logic_error("multi-input native Join has no singular boundary RDD"); }
+const NativeDataSourceRDD &NativeJoinRDD::source_rdd() const { throw std::logic_error("multi-input native Join has no singular source RDD"); }
+std::vector<std::string> NativeJoinRDD::get_preferred_locations(const rdd::Partition &) const {
+    throw std::logic_error("native Join preferred locations require actual Shuffle MapOutputTracker");
+}
 Schema native_rdd_task_output_schema(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
     const auto attributes = rdd.region()->output();
     if (storage_schema) {
@@ -235,36 +348,79 @@ Schema native_rdd_task_output_schema(const NativeBatchRDD &rdd, const std::optio
     return output;
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, const std::optional<Schema> &storage_schema) {
-    const auto &boundary = rdd.boundary_rdd();
-    auto compilation = rdd.services()->open_compile_session();
-    require(bool(compilation), "native RDD compile session unavailable");
-    auto &connection = compilation->connection();
-    auto binder = d::Binder::CreateBinder(*connection.context);
-    NativeTaskSource input;
-    input.port = 1;
-    const auto *source = dynamic_cast<const NativeDataSourceRDD *>(&boundary);
-    const auto *shuffle = dynamic_cast<const NativeShuffledRDD *>(&boundary);
-    require(bool(source) != bool(shuffle), "native compilation requires its real Source or Shuffle boundary RDD");
-    if (source) {
-        input.identity = source->input()->table_name();
-        input.schema = source->input()->definition().schema;
-    } else {
-        shuffle->handle()->validate(shuffle->dependency());
-        input.identity = "__native_shuffle_input";
-        input.schema = shuffle->input_schema();
+    NativeRDDRegionSelection selection;selection.root=shared_owner(rdd);
+    for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,{}});
+    return compile_native_rdd_region(selection,storage_schema);
+}
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    require(selection.root && !selection.inputs.empty() && selection.inputs.size()<=128,
+        "native region selection requires its actual root and declared cutoffs");
+    const auto &rdd=*selection.root;
+    Correspondence allowed;collect_correspondence(selection.root,rdd.region(),allowed,false);
+    std::unordered_set<const e::SparkPlan *> cutoffs;
+    std::vector<NativeTaskSource> sources;
+    std::vector<std::vector<uint32_t>> mappings;
+    for (size_t i=0;i<selection.inputs.size();++i) {
+        const auto &input=selection.inputs[i];
+        require(input.owner && input.boundary && cutoffs.insert(input.boundary.get()).second,
+            "native region selection requires distinct physical cutoff identities");
+        const auto occurrence=std::find_if(allowed.begin(),allowed.end(),[&](const auto &candidate) {
+            return candidate.owner==input.owner && candidate.boundary==input.boundary;
+        });
+        require(occurrence!=allowed.end(), "native region cutoff is not the actual owner/physical child occurrence");
+        require(input.owner->context()==rdd.context() && input.owner->services()==rdd.services(),
+            "native region cutoff belongs to another query context/services");
+        NativeTaskSource native;native.port=uint32_t(i+1);
+        std::vector<uint32_t> mapping;
+        if (const auto source=dynamic_cast<const NativeDataSourceRDD *>(input.owner.get())) {
+            native.identity=source->input()->table_name();native.schema=source->input()->definition().schema;
+            mapping=source->output_to_source_column();
+            require(!input.storage_schema || *input.storage_schema==native.schema,
+                "native source cutoff cannot replace its fixed schema");
+        } else if (const auto shuffle=dynamic_cast<const NativeShuffledRDD *>(input.owner.get())) {
+            shuffle->handle()->validate(shuffle->dependency());
+            native.identity="__native_shuffle_input";native.schema=shuffle->input_schema();
+            require(!input.storage_schema || *input.storage_schema==native.schema,
+                "native Shuffle cutoff cannot replace its sealed schema");
+        } else {
+            require(input.owner.get()!=selection.root.get(), "native computed region cannot replace itself with an input proxy");
+            native.identity="__native_rdd_region_input";
+            native.schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
+        }
+        validate_storage_schema(native.schema);sources.push_back(std::move(native));mappings.push_back(std::move(mapping));
     }
-    NativeTaskRegionOptions options; options.allocate_index = [&] { return binder->GenerateTableIndex(); };
-    NativeLogicalPlan plan;
-    plan.root = compile_native_task_region(connection, rdd.region(), {{rdd.input_boundary(),
-        [&](d::Connection &target, const NativeTaskIndexAllocator &) {
-            if (source) return compile_native_scan_input(target, *source->scan_boundary(), input, *binder, source->output_to_source_column());
-            return compile_native_boundary_input(target, rdd.input_boundary()->output(), input, *binder);
-        }}}, options);
-    plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
-    auto output = native_rdd_task_output_schema(rdd, storage_schema);
-    for (const auto &field : output) plan.names.emplace_back(field.name);
-    auto checked = finalize_native_task_fragment(serialize_native_fragment(connection, plan), {input}, std::move(output));
-    return {std::move(checked), input.port};
+    auto compilation=rdd.services()->open_compile_session();
+    require(bool(compilation),"native RDD compile session unavailable");
+    auto &connection=compilation->connection();
+    auto binder=d::Binder::CreateBinder(*connection.context);
+    std::vector<NativeTaskInputBinding> bindings;
+    for(size_t i=0;i<selection.inputs.size();++i) {
+        const auto input=selection.inputs[i];const auto source=sources[i];const auto mapping=mappings[i];
+        bindings.push_back({input.boundary,[&,input,source,mapping](d::Connection &target,const NativeTaskIndexAllocator &) {
+            if (const auto scan=std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(input.boundary))
+                return compile_native_scan_input(target,*scan,source,*binder,mapping);
+            return compile_native_boundary_input(target,input.boundary->output(),source,*binder,mapping);
+        }});
+    }
+    NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+    NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region(),bindings,options);
+    plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    auto output=native_rdd_task_output_schema(rdd,storage_schema);
+    for(const auto &field:output)plan.names.emplace_back(field.name);
+    bool composite_join=false;
+    const auto inspect=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
+        if(cutoffs.count(node.get()))return;
+        if(const auto join=std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node))
+            composite_join|=join->left_keys().size()>1;
+        for(const auto &child:node->children())self(self,child);
+    };
+    inspect(inspect,rdd.region());
+    auto fragment=composite_join ? serialize_native_composite_join_fragment(connection,plan) : serialize_native_fragment(connection,plan);
+    auto checked=finalize_native_task_fragment(fragment,sources,std::move(output));
+    std::vector<NativeRDDTaskPortBinding> ports;
+    for(size_t i=0;i<sources.size();++i)ports.push_back({uint32_t(i),sources[i].port});
+    return {std::move(checked),sources.size()==1?sources.front().port:0,std::move(ports)};
 }
 NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partition, TaskContext &task) const {
     std::shared_ptr<TaskContext> context;
@@ -272,7 +428,8 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
     catch (const std::bad_weak_ptr &) { throw std::invalid_argument("native RDD compute requires a shared TaskContext"); }
     context->kill_task_if_interrupted();
     require(!context->is_completed(), "native RDD cannot compute in a completed TaskContext");
-    if (dynamic_cast<const NativeShuffledRDD *>(&boundary_rdd()))
+    const auto inputs=task_inputs();
+    if (inputs.size()!=1 || dynamic_cast<const NativeShuffledRDD *>(inputs.front().owner.get()))
         throw std::logic_error("native Shuffle RDD compute requires actual local Shuffle IO; use Worker EP execution");
     const auto &source = source_rdd();
     const auto partitions = source.partitions();
@@ -323,7 +480,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
     auto native = std::dynamic_pointer_cast<NativeBatchRDD>(parent);
     require(bool(node) && bool(native) &&
         (dynamic_cast<NativeDataSourceRDD *>(native.get()) || dynamic_cast<NativeNarrowRDD *>(native.get()) ||
-         dynamic_cast<NativeShuffledRDD *>(native.get())) && native->services() == services_ && native->context() == context_,
+         dynamic_cast<NativeShuffledRDD *>(native.get()) || dynamic_cast<NativeJoinRDD *>(native.get())) && native->services() == services_ && native->context() == context_,
         "native narrow backend requires its real same-query parent RDD");
     return std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(std::move(native), node->clone(), services_));
 }
@@ -338,7 +495,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     auto native = std::dynamic_pointer_cast<NativeBatchRDD>(parent);
     require(bool(node) && bool(native) &&
         (dynamic_cast<NativeDataSourceRDD *>(native.get()) || dynamic_cast<NativeNarrowRDD *>(native.get()) ||
-         dynamic_cast<NativeShuffledRDD *>(native.get())) && native->services() == services_ && native->context() == context_,
+         dynamic_cast<NativeShuffledRDD *>(native.get()) || dynamic_cast<NativeJoinRDD *>(native.get())) && native->services() == services_ && native->context() == context_,
         "native Gather requires its actual same-query parent RDD");
     const auto single=std::dynamic_pointer_cast<const c::SinglePartition>(node->output_partitioning());
     const auto hash=std::dynamic_pointer_cast<const c::HashPartitioning>(node->output_partitioning());
@@ -356,5 +513,13 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
         rdd::Partitioner::Ptr(std::make_shared<rdd::ConstantPartitioner>());
     auto dependency = NativeBatchShuffleDependency::create(native, std::move(partitioner), roles);
     return std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(native,node->clone(),std::move(dependency),services_,std::move(binding)));
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffled_hash_join(
+        std::shared_ptr<const e::joins::ShuffledHashJoinExec> node, BatchRDDPtr left, BatchRDDPtr right) const {
+    auto l=std::dynamic_pointer_cast<NativeShuffledRDD>(left),r=std::dynamic_pointer_cast<NativeShuffledRDD>(right);
+    require(node && l && r && l->context()==context_ && r->context()==context_ &&
+        l->services()==services_ && r->services()==services_, "native Join backend requires actual same-query Hash Shuffle RDDs");
+    qualify_join(*node,l,r);
+    return std::shared_ptr<NativeJoinRDD>(new NativeJoinRDD(std::move(l),std::move(r),node->clone(),services_));
 }
 } // namespace cspark

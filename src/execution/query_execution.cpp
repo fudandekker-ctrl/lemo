@@ -21,6 +21,7 @@
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
 #include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
+#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/lazy_expression.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
@@ -42,9 +43,16 @@ QueryExecution::LogicalPtr require_logical(QueryExecution::LogicalPtr plan) {
     return plan;
 }
 void require_native_rdd_plan(const SparkPlan::Ptr &root) {
-    auto node = root;
-    for (;;) {
+    std::function<void(const SparkPlan::Ptr &)> visit;
+    visit = [&](const SparkPlan::Ptr &node) {
+        if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
         if (std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(node)) return;
+        if (const auto join = std::dynamic_pointer_cast<const joins::ShuffledHashJoinExec>(node)) {
+            if (!join->is_skew_join() && std::dynamic_pointer_cast<const c::Inner>(join->join_type()) &&
+                    node->children().size() == 2) {
+                visit(node->children()[0]); visit(node->children()[1]); return;
+            }
+        }
         const auto shuffle = std::dynamic_pointer_cast<const exchange::ShuffleExchangeExec>(node);
         const bool single = shuffle && std::dynamic_pointer_cast<const c::SinglePartition>(shuffle->output_partitioning());
         const auto hash = shuffle ? std::dynamic_pointer_cast<const c::HashPartitioning>(shuffle->output_partitioning()) : nullptr;
@@ -52,11 +60,13 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             !hash->expressions().empty() && std::all_of(hash->expressions().begin(), hash->expressions().end(), [](const auto &key) {
                 return bool(std::dynamic_pointer_cast<const c::AttributeReference>(key)) && key->deterministic();
             });
-        if ((!std::dynamic_pointer_cast<const ProjectExec>(node) && !std::dynamic_pointer_cast<const FilterExec>(node) && !single && !native_hash) ||
-                node->children().size() != 1)
-            throw UnsupportedQueryExecutionPath("native RDD profile supports only Scan/Filter/Project/Single or qualified Hash Shuffle: " + node->node_name());
-        node = node->children()[0];
-    }
+        if ((std::dynamic_pointer_cast<const ProjectExec>(node) || std::dynamic_pointer_cast<const FilterExec>(node) || single || native_hash) &&
+                node->children().size() == 1) {
+            visit(node->children()[0]); return;
+        }
+        throw UnsupportedQueryExecutionPath("native RDD physical operator is not qualified: " + node->node_name());
+    };
+    visit(root);
 }
 }
 QueryExecution::QueryExecution(std::shared_ptr<const QueryExecutionSession> session, LogicalPtr logical,
