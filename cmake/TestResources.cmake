@@ -155,6 +155,7 @@ cspark_label_tests(resource_1
   catalyst_round
   catalyst_string_predicate
   catalyst_like_family_native
+  catalyst_like_simplification_qualification
   catalyst_string_unary
   catalyst_update_fields
   catalyst_simplify_extract_value_ops
@@ -164,6 +165,7 @@ cspark_label_tests(resource_1
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions
   catalyst_optimize_one_row_plan
+  catalyst_like_simplification
   catalyst_ranking_window_functions
   catalyst_replace_null_predicate
   catalyst_push_extra_predicate_join

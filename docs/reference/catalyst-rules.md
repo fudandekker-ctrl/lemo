@@ -2113,7 +2113,7 @@ Operator Optimization的未迁规则（固定源99–158，当前完整include/s
 
 ```text
 OptimizeRand,
-ReorderAssociativeOperator, LikeSimplification,
+ReorderAssociativeOperator,
 EliminateSerialization,
 UnwrapCastInBinaryComparison,
 OptimizeCsvJsonExprs
@@ -2123,9 +2123,9 @@ OptimizeCsvJsonExprs
 
 [PushFoldableIntoBranches候选的右侧求值资格](#push-foldable-into-branches)尚未闭合，补入真实规则反例后测试失败，另待最小适配决定；不因已有类而视为已迁完。
 
-[Like永久节点前置](catalyst-expressions.md#like-family)已实现规划描述，native执行及完整LikeSimplification仍缺，不能从未迁规则名单删除。
+[Like永久节点前置](catalyst-expressions.md#like-family)已实现规划描述，限定native执行已接；[完整LikeSimplification及已核资格反例](#like-simplification-qualification)已按获批资格迁入当前native域；其余域/完整默认组装仍未闭合，剩余待办归该节。
 
-这6项及已迁规则的剩余必要分支归optimizer规则覆盖；影响为完整默认operator组尚不可装配。各项完成条件是对应固定object的机制、native资格和直接场景闭合后，在原位置接入真实规则，而非填入返回原计划的占位。单项内部非阻塞函数/类型分支仍可按其owner明确拒绝并留待办；不以这些细节全部完成作为QueryExecution等下一主干结构迁移的前提。默认生产切换的完整性门禁不因此降低。
+这5项及已迁规则的剩余必要分支归optimizer规则覆盖；影响为完整默认operator组尚不可装配。各项完成条件是对应固定object的机制、native资格和直接场景闭合后，在原位置接入真实规则，而非填入返回原计划的占位。单项内部非阻塞函数/类型分支仍可按其owner明确拒绝并留待办；不以这些细节全部完成作为QueryExecution等下一主干结构迁移的前提。默认生产切换的完整性门禁不因此降低。
 
 
 [聚焦测试](../../tests/catalyst/optimizer_framework_test.cpp)覆盖跨batch排除/必需规则Warn保留/未知与重复名称/自定义不可排除规则、typed flatten、完整与轻量校验、真实BooleanSimplification开关及DuckDB grouping能力交接，CTE定义链/子查询/根跳过/每次map隔离。测试中的TraceRule只验证调度合同，不代表FinishAnalysis或其他缺失核心规则已实现。
@@ -3833,3 +3833,30 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 真实消费者为原`default_batches.optimize_one_row_plan_batch`，按固定Optimizer.scala:258保持当前optimizer_fixed_point与单一真实规则，不降低完整默认链门禁。专属测试复用原suite的ReplaceDistinctWithAggregate→EliminateSorts→OptimizeOneRowPlan组合和NativeLocalRelationEvaluator，验证生成Project的原生值/空/NULL/计算表达式。聚合所有mode、DISTINCT/filter/resultId与输出身份当前只验证结构/复制；未验证DISTINCT原生聚合执行，也未证明失败排序/分组表达式的全域错误等价。完整Task/MPP/AQE尚未接入；其它Decimal/Object/operator组仍拒绝。
 
 本批由子代理实现独立规则/专属测试，主线程提供typed配置/原默认组/注册并逐文件核对固定源；独立代理审查生产与测试合同，未发现可操作问题；生产/测试对象审阅时固定，文档另核，不宣称环境隔离。[首轮准备报告](../../runs/test-runner/20261123-optimize-one-row-plan-final/report.json)未执行测试，新夹具缺IsNotNull头已修正；[集中十项](../../runs/test-runner/20261123-optimize-one-row-plan-final-r2/report.json)九通过、新测试的streaming新身份断言失败；原因是with_new_children对结构相同child返回旧节点，携带原negative-cache，按原树合同改为显式新建Aggregate。[最终新测试补验](../../runs/test-runner/20261123-optimize-one-row-plan-final-r3/report.json)通过；仅夹具改变，已重建r2源码指纹并核未变执行器/API制品摘要，复用其余九项而未重跑。最终十个所选检查具备通过证据，不把r2整份报告写成通过，原PushFoldable已知失败也不因此消失。未以局部实现宣称模块闭合。非阻塞类型/额外函数及上述未验证域留本owner，不新增公共执行阶段或Task内物化。
+
+<a id="like-simplification-qualification"></a>
+## LikeSimplification：原五分支、四Multi与获批原生资格
+
+固定Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的`optimizer/expressions.scala:751–837`和完整`LikeSimplificationSuite.scala`已实际读取；当前Like/四Multi及native接缝由[表达式owner](catalyst-expressions.md#like-family)拥有。本节拥有该规则的机制、反例、适配决定与剩余合同；**完整Rule已按获批资格实现并有真实内部消费，完整Operator默认组仍拒绝**，不以直接构造source replacement的测试充当规则消费者。
+
+必要源合同已核：QueryPlan.transformAllExpressionsWithPruning按LIKE_FAMLIY及原RuleId遍历，跳过子查询内部计划；普通Like只匹配字符串Literal，NULL在escape检查前直接BOOLEAN NULL；非NULL先跳过含当前escapeChar的模式，再按prefix%、%suffix、prefix%suffix、%infix%、纯文字/空串五分支整串匹配。单独%、%%、_或多余%不自动变常量。Multi只在CollapseProject.isCheap(child)时分割，replacement/remaining分别保序、保重复，NULL与不可简化模式留原族；replacement为空原对象不变。四具体类按ALL/ANY、逐pattern NOT及PredicateHelper原两两自底向上balanced配对重建，非普通左折叠；残留with_new_patterns会使旧native definition失效，必须重新绑定并保具体类/输入/模式序列。
+
+[真实资格测试](../../tests/duckdb/like_simplification_qualification_test.cpp)显式构造固定源replacement，使用真实绑定、SparkPlanner/EnsureRequirements、完整NativeTaskRegion、LogicalOperator binary往返及DuckDB执行。正常域的五分支、空Equal、最小长度重叠/BMP中文、四Multi的NULL/escape/underscore残留、无残留及六replacement平衡组合均对照原式；单Like另对照独立DuckDB SQL，不实现C++ LIKE或行值长度oracle。原源INTEGER阈值仅以相同数值提升为native Length实际BIGINT以满足精确同型比较，不把UTF16计数改为UTF8字节数。
+
+| 已核触发 / 独立依据 | 实际观察与边界 |
+|---|---|
+| prefix=`😀`、suffix=`x`，固定源Java String.length给阈值2+1=3；原Length对字符计数 | 独立SQL确认`😀x LIKE 😀%x`为true、Length为2；完整native Task原式TRUE、源replacement FALSE。是当前源单规则形状在DuckDB上的反例，不宣称Spark默认流水线缺陷 |
+| 真实volatile原生函数首次返回ab、其余返回zz，输入七行，源普通Like前后缀分支不检查cheap/deterministic | 经过ApplyFunctionExpression、compiler与完整Task，原`a%b`调用7次且首行TRUE；源三处输入replacement调用21次且全FALSE。测试按固定ExtensionLoader机制在本fixture独立system catalog注册唯一probe，不冒充生产UDF支持；没有用C++ matcher模拟结果 |
+| 确定但可抛错的VARCHAR→BIGINT→VARCHAR输入，模式为typed VARCHAR NULL | direct native executor原式conversion-error、替换NULL；最终Task XML也实际记录原式conversion-error、替换NULL。测试的Task分支仅观察并分类error或NULL，没有将该分支写成所有引擎配置下固定错误合同；本次实际结果以最终XML为准 |
+
+**最小适配已获用户批准并实施：** 保留原遍历/五分支顺序、Multi cheap-child/balanced重建和UTF16阈值；NULL消除及输入复制/拆分分支暂仅接纳确定且不抛错输入，prefixsuffix另要求模式无补充平面字符；其余明确拒绝并留本节补完整资格，而非改计数、偷偷跳规则/旧链或安装不安全候选。用户已接受“限定资格与明确拒绝”；公共Bindings/Services由主线程负责，完整规则和专属测试按独立文件并行实现并已集中验证。此处完成的是原规则机制和已限定native域，不是全类型/所有错误资格或默认Optimizer。与既有已批准的其它规则保护无关，不重复请求它们的批准。
+
+必要服务沿已有query-owned接口：原Like/Multi validator复核native provider/环境，StringPredicate/Length、精确同型comparison与残留Multi binder复用。主线程另核固定DuckDB `FunctionBinder::BindScalarFunction(schema,name):805–812`实际固定system catalog；普通用户catalog同名函数覆盖不能从schema/name形式推断可达，因此不将未经证实的shadow风险升级为新binder重写依赖。probe初始注册memory后不可被该binder发现，已只在测试改用固定`ExtensionLoader::RegisterFunction`的GetSystemCatalog/GetSystemTransaction/CreateFunction路径；[来源](../../runs/spark-porting-source/like-family-20261123/duckdb/manifest.json)逐字节对固定归档核对。更强实际callback篡改/全BindingEnvironment证明仍未认证，不据此声称所有第三方函数环境安全。
+
+首次三份准备报告均未执行测试（[r1](../../runs/test-runner/20261123-like-qualification-final/report.json)、[r2](../../runs/test-runner/20261123-like-qualification-final-r2/report.json)、[r3](../../runs/test-runner/20261123-like-qualification-final-r3/report.json)）：新夹具完整头及protected helper访问已在测试修正，不扩大生产API；[r4两项](../../runs/test-runner/20261123-like-qualification-final-r4/report.json)中module_boundaries通过，资格测试在最后probe catalog注册处失败。修订仅新测试，后续[最终新测试](../../runs/test-runner/20261123-like-qualification-final-r5/report.json)通过，[实际stdout/XML](../../runs/test-runner/20261123-like-qualification-final-r5/main-results.xml)保留NULL分类和7→21计数；module检查复用r4，不把失败报告写成整份通过。独立审查补核了测试源码、固定注册机制与实际报告，无剩余可操作问题；共享checkout独立上下文，非机器隔离。
+
+[永久接口](../../include/cspark/catalyst/optimizer/like_simplification.hpp)与[实现](../../src/catalyst/optimizer/like_simplification.cpp)保持上述source机制。LikeSimplificationBindings只承接query-owned source validator、三类primitive和残留Multi binder，进入现有OptimizerServices.like_simplification；不接收替代RuleList，不新增计算器/全局配置。NoMatch/空集合/全NULL/无replacement不访问服务；实际改写先校验原native提供者/环境，生成节点必须同具体类型、相同输入与参数、resolved且原生绑定有效；错误factory和真实binder错误明确拒绝/透传。UTF16仅处理构造模式元信息，非法/不完整UTF8与超出source Int界限明确拒绝，不实现行值匹配；更多nativeLength返回类型不复制类型转换表，当前精确BIGINT之外拒绝。
+
+[真实规则测试](../../tests/catalyst/like_simplification_test.cpp)使用源Like Simplification Once；现有Optimizer通过query-owned Services实际消费该Rule，动态optional排除保留合法原式，完整默认仍抛UnsupportedOptimizerPath。五分支、空Equal/BMP阈值/前缀等安全非BMP、四Multi的残留刷新/NULL/duplicate、六叶原两两树形及逐项NOT、批准资格拒绝、NoCheap/NoMatch不误拒、bad source/factory拒绝、ExprId/Origin/tag和不进入ScalarSubquery内部计划均有实际断言；before/after经完整native Task与binary往返对照。[三项最终集中报告](../../runs/test-runner/20261123-like-simplification-final/report.json)通过（新Rule、真实Optimizer框架、module_boundaries），最终源码/制品指纹已核；既有资格r5是改写前取证基线，不拼为当前完整默认链通过。独立代理完整审查生产、测试及边界，未发现剩余可操作问题，文档收尾另核；共享checkout独立上下文，不是机器/源码隔离。
+
+剩余必要合同：当前限定Rule已迁，原默认Operator仍缺OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、UnwrapCastInBinaryComparison、OptimizeCsvJsonExprs五条及其它组、正式服务供给/完整默认组合。非法残留模式全部短路/错误域、更多collation/escape及其它类型、原生primitive篡改注入和其它运行配置仍未核证；额外类型/重载可暂缓且明确拒绝，原规则身份/机制/错误与求值次数资格不能当作非阻塞细节跳过。尚无可靠完整Optimizer批次/时间区间，本轮是原OP2必要资格依赖的展开，不扩大原功能范围或改变剩余分母。

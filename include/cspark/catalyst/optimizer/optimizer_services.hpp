@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/optimizer/finish_analysis.hpp"
+#include "cspark/catalyst/optimizer/like_simplification.hpp"
 #include "cspark/catalyst/optimizer/infer_window_group_limit.hpp"
 #include "cspark/catalyst/optimizer/optimize_window_functions.hpp"
 #include "cspark/catalyst/optimizer/eliminate_limits.hpp"
@@ -36,6 +37,7 @@ namespace cspark::catalyst {
 // Query-owned native collaborators and SQLConf snapshots for the original
 // default batches. No caller-supplied replacement rule lists.
 struct OptimizerServices {
+    LikeSimplificationBindings like_simplification;
     FinishAnalysisServices finish_analysis;
     RewriteWithExpressionOptions with_expression;
     CollapseProjectOptions collapse_project;
