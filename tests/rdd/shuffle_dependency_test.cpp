@@ -247,6 +247,13 @@ void failures() {
         rejects([&] { Dep::create(parent,partitioner(),explicit_roles()); },"requires its shuffle manager");
         check(*context->events==std::vector<std::string>{"id"},"default registration retains missing-manager failure order");
     }
+    {
+        auto context=std::make_shared<Context>();auto parent=std::make_shared<Parent>(context);
+        context->driver.reset();
+        rejects([&] { Dep::create(parent,partitioner(),explicit_roles()); },"requires its driver components");
+        check(*context->events==std::vector<std::string>{"id","manager","partitions","push config","cleaner"},
+            "default driver registration hook preserves original null-driver failure timing");
+    }
     auto context=std::make_shared<Context>();auto parent=std::make_shared<Parent>(context);
     context->manager->wrong_id=true;rejects([&] { Dep::create(parent,partitioner(),explicit_roles()); },"invalid registration handle");
     context->events->clear();rejects([&] { Dep::create(parent,partitioner()); },"default shuffle serializer");

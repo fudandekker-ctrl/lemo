@@ -897,3 +897,5 @@ SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatc
 `cli/native_read_planning` 归cspark_entry，应用级组合既有native runtime、真实Context/受限Catalog与Session/QE/RDD到EP；PRIVATE链接系统`${CMAKE_DL_LIBS}`仅支持实际stack诊断，不引入新引擎。`native_planning/compilation_identity.hpp`只公开原唯一allocator声明，原builder沿同一函数，不另建运行ID权威。合同归[应用级入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。
 
 `rdd/shuffle_dependency` 的native Carrier参数与 `ShuffleRegistration` / `SparkContext::shuffle_registration` 仍归cspark_rdd标准库核心；不新增DuckDB头或服务依赖，完整ShuffleManager IO角色保留。合同及源码差异见[RDD注册owner](rdd-core.md#native-carrier-与窄-shuffle-注册能力)。
+
+`rdd/native_shuffle_host` 与native Context宿主均归cspark_rdd标准库核心；私有typed identity/weak dependency只描述原注册，不含引擎、codec、执行布局或输出权威。source optional driver hook与完整driver能力分开，见[声明host合同](rdd-core.md#native-context-的-shuffle-声明宿主)。

@@ -2,9 +2,61 @@
 // SparkContext.scala:378-385,799-803,2451-2456,2887-2890; Utils.scala:2996-3003.
 #include "cspark/rdd/native_spark_context.hpp"
 #include <stdexcept>
+#include "cspark/rdd/shuffle_dependency.hpp"
 namespace cspark {
+class NativeShuffleRegistration final : public shuffle::ShuffleRegistration {
+public:
+    explicit NativeShuffleRegistration(std::shared_ptr<const NativeShuffleHandle::Identity> identity)
+        : identity_(std::move(identity)) {}
+    std::shared_ptr<shuffle::ShuffleHandle> register_shuffle(int32_t id,
+        const std::shared_ptr<const rdd::ShuffleDependencyNode> &dependency) override {
+        if (!dependency || !dependency->shuffle_rdd() || !dependency->partitioner() ||
+            dependency->shuffle_id()!=id || dependency->shuffle_handle())
+            throw std::invalid_argument("Native Shuffle registration requires matching unpublished dependency");
+        const auto context=std::dynamic_pointer_cast<NativeSparkContext>(dependency->shuffle_rdd()->context());
+        if (!context || context->shuffle_identity_!=identity_ || context->shuffle_registration_.get()!=this)
+            throw std::invalid_argument("Native Shuffle registration belongs to another Context");
+        return std::shared_ptr<NativeShuffleHandle>(new NativeShuffleHandle(id,identity_,dependency));
+    }
+private:
+    const std::shared_ptr<const NativeShuffleHandle::Identity> identity_;
+};
 NativeSparkContext::NativeSparkContext(CallSiteCapture capture) : capture_(std::move(capture)) {
     if (!capture_) throw std::invalid_argument("NativeSparkContext requires actual call-site capture");
+}
+NativeSparkContext::NativeSparkContext(CallSiteCapture capture, NativeShuffleHostOptions options)
+    : shuffle_host_(std::move(options)), shuffle_identity_(std::make_shared<NativeShuffleHandle::Identity>()),
+      shuffle_registration_(std::make_shared<NativeShuffleRegistration>(shuffle_identity_)), capture_(std::move(capture)) {
+    if (!capture_) throw std::invalid_argument("NativeSparkContext requires actual call-site capture");
+}
+int32_t NativeSparkContext::new_shuffle_id() {
+    if (!shuffle_host_) throw std::logic_error("NativeSparkContext Shuffle declaration host is not connected");
+    return next_shuffle_id_.fetch_add(1,std::memory_order_relaxed);
+}
+std::shared_ptr<shuffle::ShuffleRegistration> NativeSparkContext::shuffle_registration() const {
+    if (!shuffle_host_) throw std::logic_error("NativeSparkContext Shuffle declaration host is not connected");
+    return shuffle_registration_;
+}
+std::shared_ptr<ContextCleaner> NativeSparkContext::cleaner() const {
+    if (!shuffle_host_) throw std::logic_error("NativeSparkContext Shuffle declaration host is not connected");
+    return shuffle_host_->cleaner;
+}
+bool NativeSparkContext::push_based_shuffle_enabled() const {
+    if (!shuffle_host_) throw std::logic_error("NativeSparkContext Shuffle declaration host is not connected");
+    return shuffle_host_->push_based_shuffle_enabled;
+}
+std::shared_ptr<shuffle::api::ShuffleDriverComponents> NativeSparkContext::shuffle_driver_components() const {
+    if (!shuffle_host_) throw std::logic_error("NativeSparkContext Shuffle declaration host is not connected");
+    const auto external=std::get_if<ExternalShuffleDriver>(&shuffle_host_->driver_registration);
+    if (!external) throw std::logic_error("Native Shuffle declaration has no full driver components");
+    return external->driver;
+}
+void NativeSparkContext::register_shuffle_driver(int32_t id) const {
+    if (!shuffle_host_) throw std::logic_error("NativeSparkContext Shuffle declaration host is not connected");
+    // ShuffleDriverComponents.java:55 permits absent external registration.
+    // This does not supply initialize/remove/cleanup or reliable storage.
+    if (std::holds_alternative<NoExternalDriverRegistration>(shuffle_host_->driver_registration)) return;
+    SparkContext::register_shuffle_driver(id);
 }
 int32_t NativeSparkContext::new_rdd_id() {
     return next_rdd_id_.fetch_add(1, std::memory_order_relaxed);

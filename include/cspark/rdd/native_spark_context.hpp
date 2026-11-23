@@ -3,25 +3,41 @@
 #pragma once
 #include "cspark/rdd/rdd_base.hpp"
 #include "cspark/rdd/inheritable_local_properties.hpp"
+#include "cspark/rdd/native_shuffle_host.hpp"
 #include <atomic>
+#include <optional>
 #include <functional>
 namespace cspark {
 // Native application host for RDD construction. The application shares this
 // Context across queries. It supplies actual origin/stack capture and binds the
 // real request thread using ThreadContext; foreign threads are not auto-bound.
-// This host owns neither cluster shutdown nor persistent/shuffle/environment
-// services: inherited unsupported operations continue to reject explicitly.
+// The optional Shuffle host owns declarations only, never runtime layouts or
+// selected outputs. Cluster shutdown, persistence and full environment remain
+// explicitly unsupported.
 class NativeSparkContext final : public SparkContext {
 public:
     using CallSiteCapture = std::function<util::CallSite()>;
     explicit NativeSparkContext(CallSiteCapture);
+    NativeSparkContext(CallSiteCapture, NativeShuffleHostOptions);
+    int32_t new_shuffle_id() override;
+    std::shared_ptr<shuffle::ShuffleRegistration> shuffle_registration() const override;
+    std::shared_ptr<ContextCleaner> cleaner() const override;
+    std::shared_ptr<shuffle::api::ShuffleDriverComponents> shuffle_driver_components() const override;
+    void register_shuffle_driver(int32_t) const override;
+    bool push_based_shuffle_enabled() const override;
     int32_t new_rdd_id() override;
     std::shared_ptr<LocalProperties> get_local_properties() const override;
     void set_local_properties(std::shared_ptr<LocalProperties>) override;
 protected:
     util::CallSite capture_call_site() const override;
 private:
+    friend class NativeShuffleRegistration;
+    friend class NativeShuffleHandle;
     std::atomic<int32_t> next_rdd_id_{0};
+    std::atomic<int32_t> next_shuffle_id_{0};
+    const std::optional<NativeShuffleHostOptions> shuffle_host_;
+    const std::shared_ptr<const NativeShuffleHandle::Identity> shuffle_identity_;
+    const std::shared_ptr<shuffle::ShuffleRegistration> shuffle_registration_;
     util::InheritableLocalProperties properties_;
     // Called on the constructing RDD's thread, only when a source override is
     // absent. Captures must own their state and support concurrent callers.

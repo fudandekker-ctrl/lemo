@@ -30,6 +30,11 @@ std::shared_ptr<shuffle::ShuffleRegistration> SparkContext::shuffle_registration
     if (!environment) throw std::logic_error("ShuffleDependency requires its registration environment");
     return environment->shuffle_manager();
 }
+void SparkContext::register_shuffle_driver(int32_t shuffle_id) const {
+    auto driver=shuffle_driver_components();
+    if (!driver) throw std::logic_error("ShuffleDependency requires its driver components");
+    driver->register_shuffle(shuffle_id);
+}
 void SparkContext::stop_in_new_thread() {
     auto self=shared_from_this();
     util::NativeDaemonThread thread("stop-spark-context",[self=std::move(self)] {

@@ -87,6 +87,8 @@ public:
     virtual std::shared_ptr<shuffle::api::ShuffleDriverComponents> shuffle_driver_components() const {
         throw std::logic_error("SparkContext shuffle driver components are not connected");
     }
+    // Source optional driver registration hook, separable from full driver IO.
+    virtual void register_shuffle_driver(int32_t shuffle_id) const;
     virtual bool push_based_shuffle_enabled() const {
         throw std::logic_error("SparkContext push-shuffle configuration is not connected");
     }

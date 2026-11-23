@@ -40,6 +40,7 @@ cspark_label_tests(ut
   rdd_provenance
   spark_context_properties
   native_spark_context
+  native_shuffle_host
   rdd_info_factory
   catalyst_query_ingress
   native_fixed_source_contract
@@ -611,6 +612,7 @@ cspark_label_tests(plan
   rdd_provenance
   spark_context_properties
   native_spark_context
+  native_shuffle_host
   rdd_info_factory
   catalyst_query_ingress
   native_fixed_source_contract

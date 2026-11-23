@@ -304,7 +304,7 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 [InheritableLocalProperties](../../include/cspark/rdd/inheritable_local_properties.hpp)复用原 ThreadContext Key/Slot，每 Context 一个私有 typed key；独立 root 首次访问创建独立属性，显式 set/null 保留身份和值。capture 在父线程冻结属性，bind 为每个 consumer 再 clone，因此同一不可变 snapshot 可交多个子线程而不共享可变 Properties。普通 DynamicVariable key 无 clone hook，原引用身份不变。clone/初始化先完成再发布；失败不安装半个 binding，已有父值保持。NativeDaemonThread 仍在构造时 capture，实际子线程 bind，孙线程继承其直接父线程。
 
-这对应固定 SparkContext.scala:378–385/799–803/2451–2456/2887–2890、Utils.scala:2996–3003，及 SparkContextSuite.scala:592–618 的继承边界。C++ snapshot 重用需 capture+bind 两次 clone，属于语言适配；不声称 std::thread 自动继承或 JVM 栈采集已实现。真实 production Context 共享、request thread bootstrap 与 CallSite owner 接线仍待入口组合；JSON/withScope仍归[原待办](#rdd-provenance)。
+这对应固定 SparkContext.scala:378–385/799–803/2451–2456/2887–2890、Utils.scala:2996–3003，及 SparkContextSuite.scala:592–618 的继承边界。C++ snapshot 重用需 capture+bind 两次 clone，属于语言适配；不声称 std::thread 自动继承或 JVM 栈采集已实现。限定read已有真实application Context共享、request bootstrap与native stack owner，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)；完整应用生命周期/其它域仍待组合；JSON/withScope仍归[原待办](#rdd-provenance)。
 
 [context_properties_test](../../tests/rdd/context_properties_test.cpp)验证源key缺失/空/删除、独立clone跨线程交接、helper读取当前安装绑定而不缓存旧对象、null get/clone与非法写、双override绕过失败capture、单override、一次惰性采集及求值顺序、原错误身份和缺宿主拒绝。夹具只为helpers提供属性对象及明确来源，不实现生产ThreadLocal provider；跨线程clone测试不冒称跑通源自动继承用例。TaskContext和TaskMetrics沿已有聚焦入口验证该属性类型移动未改变其共享身份/注册合同。
 
@@ -515,7 +515,7 @@ TaskContext为[SQLConf只读配置](catalyst-catalog.md#sqlconf-core-port-map)�
 
 LocalProperties的原Java Properties monitor按[SQLConf批量set合同](catalyst-catalog.md#sqlconf-core-port-map)提供with_lock桥，逐项访问与批量scope共用可重入锁，保证校验回调期间同线程属性读取及其它线程排他；不是新增属性副本或执行/取消权威。
 
-NativeSparkContext 本批[七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)覆盖实际 RDD 构造、四线程128个ID、独立Context、惰性CallSite错误身份、父子/兄弟/孙线程及snapshot多次绑定、null和真实bad_alloc后可重试；同时复验原ThreadContext、Context helpers、SQLConf scope和模块边界。生产来源采集与request bootstrap仍未安装。
+NativeSparkContext 本批[七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)覆盖实际 RDD 构造、四线程128个ID、独立Context、惰性CallSite错误身份、父子/兄弟/孙线程及snapshot多次绑定、null和真实bad_alloc后可重试；同时复验原ThreadContext、Context helpers、SQLConf scope和模块边界。限定read生产采集/request bootstrap已由[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)承接；该历史七项本身不证明PG。
 
 ### Native carrier 与窄 Shuffle 注册能力
 
@@ -524,3 +524,13 @@ NativeSparkContext 本批[七项聚焦](../../runs/test-runner/20261123-native-s
 ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该能力并保reader/writer/resolver等合同。SparkContext默认shuffle_registration仍取原env/manager，错误与顺序不变；只在原initialize注册位置消费窄角色，id→register→parent partitions→push→cleaner/driver仍同一个代码体，不增加注册表、输出选择、codec或另一状态机。C++模板实例需重编译，不承诺旧二进制ABI；wire不变。
 
 固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。[本批五项](../../runs/test-runner/20261123-native-shuffle-foundation/report.json)通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context实际host、ShuffledRowRDD、宽域EP/真实Shuffle与恢复仍待接。
+
+### Native Context 的 Shuffle 声明宿主
+
+NativeShuffleHostOptions显式选择实际push配置、NoExternalDriverRegistration或真实ExternalShuffleDriver，以及可空cleaner。原capture-only Context无host，Shuffle能力继续拒绝。新host只分配原per-Context atomic Shuffle ID，并持私有identity token及无map registrar；NativeShuffleHandle不可复制，只保存不可变partitioner/分区数快照、token与weak dependency，校验真实Context/id/未发布注册与发布后dependency。不会持父Context形成环，不维护Attempt/location/有效输出/runtime layout。
+
+原注册末尾提为SparkContext::register_shuffle_driver，缺省仍获取原driver、按原空检查并调用原register_shuffle。Native NoExternal分支仅采用固定ShuffleDriverComponents.java optional register hook的空语义，不提供完整driver getter或冒称initialize/remove/可靠存储。实际LocalDiskShuffleDriverComponents初始化需真实BlockManagerMaster，remove需真实删除owner，未将其替换为全部空成功。真正storage/执行生命周期仍归原EP运行时。
+
+注册发生在parent partitions之前；后继partitions/push/cleaner/driver失败仍消费ID、不复用、不新增unregister补偿。host本身不初始化外部driver、不提前登记运行布局；外部副作用归注入owner。源码依据固定Spark4.0.1 Context AtomicInteger/cleaner可选、BaseShuffleHandle、SortShuffleManager.registerShuffle、SPI及LocalDisk类和ShuffleDriverComponentsSuite；weak ownership/窄hook是C++适配，不移入JVM服务。
+
+[本批五项](../../runs/test-runner/20261123-native-shuffle-host/report.json)中host、原注册/writer及模块4项通过；旧Context只因拒绝诊断文字更新未匹配，修订断言后[原Context补验](../../runs/test-runner/20261123-native-shuffle-host-context-r2/report.json)通过。覆盖nativecarrier、跨Context/id/重复publishedhandle拒绝、弱寿命、push提前拒绝、实际driver/cleaner次序与失败ID消费。尚未由生产应用启用该host，ShuffledRowRDD/宽域EP/真实Shuffle及恢复仍待接，不能将声明能力称为IO能力。

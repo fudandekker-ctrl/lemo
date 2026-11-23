@@ -175,7 +175,7 @@ void context_ids_and_provenance() {
     rejects([&] { context->stop(); }, "stop lifecycle is not connected");
     rejects([&] { (void)context->env(); }, "environment is not connected");
     rejects([&] { context->persist_rdd(first); }, "persistence registration is not connected");
-    rejects([&] { (void)context->new_shuffle_id(); }, "shuffle ID allocation is not connected");
+    rejects([&] { (void)context->new_shuffle_id(); }, "Shuffle declaration host is not connected");
 }
 void allocation_failure_boundaries() {
     auto root = u::ThreadContext::bind_root();

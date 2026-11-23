@@ -158,9 +158,7 @@ private:
         if (context->push_based_shuffle_enabled())
             throw std::logic_error("Push-based ShuffleDependency is not supported by the native backend yet");
         if (auto cleaner=context->cleaner()) cleaner->register_shuffle_for_cleanup(self);
-        auto driver=context->shuffle_driver_components();
-        if (!driver) throw std::logic_error("ShuffleDependency requires its driver components");
-        driver->register_shuffle(shuffle_id_);
+        context->register_shuffle_driver(shuffle_id_);
     }
     const std::shared_ptr<RDD<Carrier>> parent_;
     const Partitioner::Ptr partitioner_;
