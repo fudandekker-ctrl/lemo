@@ -8,6 +8,7 @@
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/cli/query_planning.hpp"
 #include "cspark/master/planning.hpp"
+#include "cspark/master/materialization.hpp"
 #include "cspark/execution/experimental_methods.hpp"
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
@@ -101,12 +102,46 @@ struct Case {
     bool sql_enabled=true, sql_coalesce=true, network_enabled=true, network_coalesce=true;
     bool explicit_number=false, parallelism_first=false, final_stage=true;
 };
+struct Observation {
+    size_t created=0, closed=0, views=0;
+    std::vector<std::shared_ptr<const ExecutionPlanSnapshot>> definitions;
+    std::vector<AdaptiveShuffleStatistics> consumed;
+};
+class RecordingObserver final : public AdaptiveMaterializationObserver {
+public:
+    RecordingObserver(std::unique_ptr<AdaptiveMaterializationObserver> next,std::shared_ptr<Observation> observed,
+        std::shared_ptr<const ExecutionPlanSnapshot> definition)
+        : next_(std::move(next)),observed_(std::move(observed)) {
+        ++observed_->created;observed_->definitions.push_back(std::move(definition));
+    }
+    void completed(uint32_t stage,std::shared_ptr<const Materialization> source) override {
+        next_->completed(stage,std::move(source));
+    }
+    void invalidated(const TaskIdentity &id,const std::string &detail) override { next_->invalidated(id,detail); }
+    std::optional<AdaptiveShuffleStatistics> shuffle_statistics(std::shared_ptr<const Materialization> current,uint32_t port) override {
+        auto result=next_->shuffle_statistics(current,port);
+        if(result) {
+            check(result->source==current && result->port==port && result->bucket_bytes && result->bucket_bytes->size()==4,
+                "native consumer lost actual current selected snapshot/port/buckets");
+            for(size_t bucket=0;bucket<result->bucket_bytes->size();++bucket)
+                check(result->bucket_bytes->at(bucket)==current->statistics.port_partitions.at({port,uint32_t(bucket)}).stored_bytes,
+                    "native consumer used unrelated MapStats bytes");
+            ++observed_->views;observed_->consumed.push_back(*result);
+        }
+        return result;
+    }
+    void close(std::exception_ptr error) override { next_->close(error);++observed_->closed; }
+private:
+    std::unique_ptr<AdaptiveMaterializationObserver> next_;
+    std::shared_ptr<Observation> observed_;
+};
 struct Built {
     NativeRDDExecution execution;
     std::weak_ptr<NativeReadSession> session;
     std::weak_ptr<NativePlanningRuntime> runtime;
     std::weak_ptr<const NativeFixedInput> source;
     Case scenario;
+    std::shared_ptr<Observation> observed;
 };
 Built compile(const TableDefinition &fixed,Case scenario) {
     auto runtime=std::make_shared<NativePlanningRuntime>();
@@ -185,7 +220,17 @@ Built compile(const TableDefinition &fixed,Case scenario) {
     }
     const auto source_rdd=std::dynamic_pointer_cast<NativeDataSourceRDD>(source_owner);
     check(source_rdd && source_rdd->get_num_partitions()==3,"native AQE lost its actual fixed source owner");
-    return {std::move(execution),session,runtime,source_rdd->input(),scenario};
+    auto observed=std::make_shared<Observation>();
+    if(execution.query.adaptive->materialization_observer) {
+        auto adaptive=std::make_shared<AdaptivePhysicalPlan>(*execution.query.adaptive);
+        const auto factory=adaptive->materialization_observer;
+        adaptive->materialization_observer=[factory,observed](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
+            auto next=factory(definition);
+            return std::make_unique<RecordingObserver>(std::move(next),observed,std::move(definition));
+        };
+        execution.query.adaptive=std::move(adaptive);
+    }
+    return {std::move(execution),session,runtime,source_rdd->input(),scenario,std::move(observed)};
 }
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
@@ -199,15 +244,19 @@ void run(const Directory &directory) {
     std::vector<Built> plans;
     for(const auto &scenario:cases) {
         plans.push_back(compile(fixed,scenario));
-        check(plans.back().session.expired() && plans.back().runtime.expired() && plans.back().source.expired(),
-            "native AQE attachment retained planning Session/runtime/source owners");
+        const bool retained=bool(plans.back().execution.query.adaptive->materialization_observer);
+        check(plans.back().session.expired(),"native AQE retained a planning Session");
+        check(plans.back().runtime.expired()==!retained && plans.back().source.expired()==!retained,
+            "native AQE actual PP/runtime/input lifetime differs from compiled factory ownership");
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    size_t selected_total=0;
     for(size_t iteration=0;iteration<plans.size()+1;++iteration) {
         const auto &built=plans[iteration%plans.size()];const auto &scenario=built.scenario;
         NetworkOptions options;options.aqe_enabled=scenario.network_enabled;options.aqe_rules.coalesce=scenario.network_coalesce;
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()},options);
+        const auto views_before=built.observed->views;
         const auto result=coordinator.execute(built.execution.query);
         const auto expected=scenario.explicit_number?"SELECT key,value FROM "+source:
             "SELECT key,count(value),count(*) FROM "+source+" GROUP BY key";
@@ -221,6 +270,9 @@ void run(const Directory &directory) {
             if(attempt.identity.stage_id==built.execution.query.result_stage)++reducers;else ++maps;
         }
         check(maps==3 && reducers==(optimized?1U:4U),"native AQE on/off did not retain expected actual selected domain");
+        selected_total+=maps+reducers;
+        if(optimized)check(built.observed->views>views_before,"native coalescing skipped actual concrete-stage MapStats consumer");
+        check(built.observed->closed==built.observed->created,"query left an observer open after outputs release");
         const auto original=std::find_if(built.execution.query.stages.begin(),built.execution.query.stages.end(),
             [&](const auto &stage){return stage.id==built.execution.query.result_stage;});
         check(original!=built.execution.query.stages.end() && original->tasks.size()==4,
@@ -228,6 +280,47 @@ void run(const Directory &directory) {
         std::cout<<"NATIVE_AQE sql="<<scenario.sql_enabled<<" rule="<<scenario.sql_coalesce<<" network="<<scenario.network_enabled
             <<" network_rule="<<scenario.network_coalesce<<" final_stage="<<scenario.final_stage<<" explicit="<<scenario.explicit_number<<" selected="<<maps<<'+'<<reducers<<'\n';
     }
+    check(selected_total==54,"native AQE 8 cases plus replay changed 54 selected Attempts");
+    const auto observed=plans.front().observed;
+    check(observed->created==2 && observed->definitions.size()==2 && !observed->consumed.empty(),
+        "replayed artifact did not create independent per-execution observers");
+    check(observed->definitions[0]->query()!=observed->definitions[1]->query(),"query replay reused execution identity");
+    const auto selected_source=observed->consumed.front().source;
+    const auto port=observed->consumed.front().port;
+    const auto replay=std::find_if(observed->consumed.begin(),observed->consumed.end(),
+        [&](const auto &view){return view.source->statistics.query_id!=selected_source->statistics.query_id;});
+    check(replay!=observed->consumed.end() && replay->bucket_bytes!=observed->consumed.front().bucket_bytes,
+        "query replay shared mutable Shuffle runtime/cells");
+    // Metadata-only boundary probes use an actual completed selected snapshot
+    // captured above. No fabricated PP or synthetic positive completion source.
+    auto factory=plans.front().execution.query.adaptive->materialization_observer;
+    auto host=factory(observed->definitions.front());
+    host->completed(selected_source->statistics.stage_id,selected_source);
+    host->completed(selected_source->statistics.stage_id,selected_source); // duplicate is idempotent
+    const auto duplicate=host->shuffle_statistics(selected_source,port);
+    check(duplicate && *duplicate->bucket_bytes==*observed->consumed.front().bucket_bytes,"duplicate changed concrete-stage MapStats");
+    auto foreign=std::make_shared<Materialization>(*selected_source);foreign->statistics.query_id+="-foreign";
+    rejects([&]{host->shuffle_statistics(foreign,port);});
+    auto stale=std::make_shared<Materialization>(*selected_source);stale->generation=selected_source->generation-1;
+    rejects([&]{host->shuffle_statistics(stale,port);});
+    host->invalidated(selected_source->statistics.selected.front(),"selected producer invalidated");
+    rejects([&]{host->shuffle_statistics(selected_source,port);});
+    host->close({});host.reset();
+    auto pending=factory(observed->definitions.front());
+    pending->close(std::make_exception_ptr(std::runtime_error("query cancelled before Shuffle completion")));
+    rejects([&]{pending->completed(selected_source->statistics.stage_id,selected_source);});
+    rejects([&]{pending->shuffle_statistics(selected_source,port);});
+    pending.reset();
+    // Factory local is a deliberate final PP root until it leaves this scope.
+    std::vector<std::weak_ptr<const NativeFixedInput>> inputs;
+    std::vector<std::weak_ptr<NativePlanningRuntime>> runtimes;
+    for(const auto &plan:plans){inputs.push_back(plan.source);runtimes.push_back(plan.runtime);}
+    plans.clear();
+    // The first artifact's copied factory still retains its actual PP here;
+    // all other artifacts must release their retained metadata/runtime roots.
+    for(size_t i=1;i<inputs.size();++i)check(inputs[i].expired() && runtimes[i].expired(),"released native artifact leaked PP/runtime/input");
+    factory={};
+    check(inputs.front().expired() && runtimes.front().expired(),"last query/factory root leaked actual PP/runtime/input");
 }
 }
 int main() {

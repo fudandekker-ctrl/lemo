@@ -121,7 +121,7 @@ std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &s
 }
 
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &producer, const Materialization *secondary, uint64_t target_bytes, std::string *reason, const ValidatedAdaptivePlan *validated, uint32_t parallelism, uint64_t minimum_bytes) {
+    const Materialization &producer, const Materialization *secondary, uint64_t target_bytes, std::string *reason, const ValidatedAdaptivePlan *validated, uint32_t parallelism, uint64_t minimum_bytes, const AdaptiveShuffleStatistics *statistics) {
     if(validated)require(validated->matches(plan,producer.statistics.query_id),"adaptive input differs from validated state");
     else validate_plan(plan);
     auto skip = [&](const char *value) -> std::optional<AdaptiveResultPlan> { if (reason) *reason = value; return {}; };
@@ -148,6 +148,21 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
         require(checked.selected == source->statistics.selected && encode_stage_statistics(checked) == encode_stage_statistics(source->statistics),
             "adaptive statistics differ from complete selected blocks");
     }
+    if (statistics) {
+        require(statistics->source && statistics->source.get() == &producer && statistics->bucket_bytes,
+            "foreign/null adaptive query-stage statistics");
+        const auto &bytes = *statistics->bucket_bytes;
+        require(!bytes.empty(), "empty adaptive query-stage statistics");
+        size_t buckets = 0;
+        for (const auto &partition : producer.statistics.port_partitions) {
+            if (partition.first.first != statistics->port) continue;
+            require(partition.first.second < bytes.size() &&
+                bytes[partition.first.second] == partition.second.stored_bytes,
+                "adaptive query-stage bucket statistics differ from selected source");
+            ++buckets;
+        }
+        require(buckets == bytes.size(), "adaptive query-stage bucket domain differs");
+    }
     const PlanShuffleDomains domains(plan);
     std::map<uint32_t, const Materialization *> materializations{{producer.statistics.stage_id, &producer}};
     if (secondary) materializations.emplace(secondary->statistics.stage_id, secondary);
@@ -158,12 +173,17 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
             "missing adaptive block");
         return uint64_t{0};
     };
+    bool observed_input = false;
     std::map<std::pair<uint32_t,uint32_t>,std::vector<uint64_t>> prefixes;
     const auto read_bytes = [&](const PlanInput &input) {
         uint64_t bytes = 0;
         const auto add_bytes = [&](uint64_t value) {require(value<=UINT64_MAX-bytes,"adaptive byte count overflow");bytes+=value;};
         const auto &ref = *input.producer;
-        if (!input.shuffle) {add_bytes(block_bytes(ref));return bytes;}
+        if (!input.shuffle) {
+            require(!statistics || ref.stage_id != producer.statistics.stage_id || ref.port != statistics->port,
+                "query-stage statistics require a complete shared Shuffle read");
+            add_bytes(block_bytes(ref));return bytes;
+        }
         const auto &domain = domains.check(input); const auto &read = *input.shuffle;
         if (!read.map_begin && read.map_end == domain.maps->size()) {
             const auto key = std::make_pair(ref.stage_id,ref.port);
@@ -172,13 +192,20 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
                 std::vector<uint64_t> prefix{0};
                 const auto &stats = materializations.at(ref.stage_id)->statistics;
                 for (uint32_t bucket=0;bucket<domain.buckets;++bucket) {
-                    const auto value=stats.port_partitions.at({ref.port,bucket}).stored_bytes;
+                    const bool observed = statistics && ref.stage_id == producer.statistics.stage_id && ref.port == statistics->port;
+                    observed_input |= observed;
+                    if (observed) require(statistics->bucket_bytes->size() == domain.buckets,
+                        "adaptive query-stage read bucket domain differs");
+                    const auto value = observed ? statistics->bucket_bytes->at(bucket) :
+                        stats.port_partitions.at({ref.port,bucket}).stored_bytes;
                     require(value<=UINT64_MAX-prefix.back(),"adaptive bucket prefix overflow");prefix.push_back(prefix.back()+value);
                 }
                 found=prefixes.emplace(key,std::move(prefix)).first;
             }
             return found->second.at(read.bucket_end)-found->second.at(ref.partition);
         }
+        require(!statistics || ref.stage_id != producer.statistics.stage_id || ref.port != statistics->port,
+            "query-stage statistics require complete map domain");
         domains.for_each_block(input,[&](const auto &block) {add_bytes(block_bytes(block));});
         return bytes;
     };
@@ -225,6 +252,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
         group_bytes.push_back(total);
         groups.push_back({index, std::move(bytes)});
     }
+    require(!statistics || groups.empty() || observed_input, "query-stage statistics do not match selected read input");
     const auto targets = coalesce_shuffle_targets(group_bytes,target_bytes,minimum_bytes,parallelism);
     for (size_t index = 0; index < groups.size(); ++index) {
         auto &read = reads[groups[index].index];
@@ -311,13 +339,14 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
 
 std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options,
-    AdaptiveDecisionDiagnostic *diagnostic, const ValidatedAdaptivePlan *validated) {
+    AdaptiveDecisionDiagnostic *diagnostic, const ValidatedAdaptivePlan *validated,
+    const AdaptiveShuffleStatistics *statistics) {
     AdaptiveDecisionDiagnostic local; auto &trace = diagnostic ? *diagnostic : local;
     trace.stage = stage; trace.paired = right; trace.coalesce_reason.clear();
     trace.coalesce = options.coalesce ? AdaptiveCandidateResult::NotReached : AdaptiveCandidateResult::Disabled;
     if (!options.coalesce) return {};
     auto decision = coalesce_shuffle_reads(plan, stage, left, right, options.target_bytes,
-        &trace.coalesce_reason,validated,options.coalesce_parallelism,options.coalesce_min_bytes);
+        &trace.coalesce_reason,validated,options.coalesce_parallelism,options.coalesce_min_bytes,statistics);
     trace.coalesce = decision ? AdaptiveCandidateResult::Selected : AdaptiveCandidateResult::NoCandidate;
     if(trace.coalesce_reason.empty())
         trace.coalesce_reason=decision?"candidate":"no-compatible-reduction";

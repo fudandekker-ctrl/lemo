@@ -228,7 +228,7 @@ cspark_module(cspark_transaction src/transaction/internal.cpp src/transaction/fi
 target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-cspark_module(cspark_entry src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
+cspark_module(cspark_entry src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_aqe_observer.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
   src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
 target_link_libraries(cspark_entry PRIVATE cspark_runtime_filter ${CMAKE_DL_LIBS})
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")

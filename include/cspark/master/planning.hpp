@@ -3,6 +3,7 @@
 #include "cspark/plan/logical.hpp"
 #include "cspark/master/materialization.hpp"
 #include <set>
+#include <exception>
 #include "cspark/plan/physical_lowering.hpp"
 #include "cspark/master/adaptive_options.hpp"
 
@@ -21,6 +22,24 @@ std::vector<uint32_t> coalesce_group_parallelism(const std::vector<uint64_t> &gr
 std::vector<uint64_t> coalesce_shuffle_targets(const std::vector<uint64_t> &group_bytes,
     uint64_t advisory_bytes, uint64_t minimum_bytes, uint32_t parallelism);
 
+// Borrowed numeric view produced by the concrete query-stage observer. The
+// actual current selected snapshot remains the only validity authority.
+struct AdaptiveShuffleStatistics {
+    std::shared_ptr<const Materialization> source;
+    uint32_t port = 0;
+    std::shared_ptr<const std::vector<uint64_t>> bucket_bytes;
+};
+// Calls are serialized, synchronous, nonblocking and nonreentrant. Notifications
+// are hints; consumers must request statistics from a fresh current snapshot.
+class AdaptiveMaterializationObserver {
+public:
+    virtual ~AdaptiveMaterializationObserver() = default;
+    virtual void completed(uint32_t stage, std::shared_ptr<const Materialization>) = 0;
+    virtual void invalidated(const TaskIdentity &, const std::string &) = 0;
+    virtual std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
+        std::shared_ptr<const Materialization> current, uint32_t port) = 0;
+    virtual void close(std::exception_ptr error) = 0;
+};
 struct AdaptiveSourceBinding {
     uint32_t stage = 0;
     uint64_t generation = 0;
@@ -59,12 +78,13 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, 
     const Materialization &, const Materialization *secondary = nullptr,
     uint64_t target_bytes = 64ULL * 1024 * 1024, std::string *reason = nullptr,
     const ValidatedAdaptivePlan *validated = nullptr, uint32_t parallelism = 1,
-    uint64_t minimum_bytes = 1024 * 1024);
+    uint64_t minimum_bytes = 1024 * 1024, const AdaptiveShuffleStatistics *statistics = nullptr);
 // Select current Shuffle read coalescing; the caller fences unstarted tasks
 // and installs the validated revision in memory.
 std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {},
-    AdaptiveDecisionDiagnostic *diagnostic = nullptr, const ValidatedAdaptivePlan *validated = nullptr);
+    AdaptiveDecisionDiagnostic *diagnostic = nullptr, const ValidatedAdaptivePlan *validated = nullptr,
+    const AdaptiveShuffleStatistics *statistics = nullptr);
 // Frozen physical contracts and native regions outlive lowering. There is no
 // selected-output state here; every candidate consumes fresh live materializations.
 struct AdaptivePhysicalRegion {
@@ -99,6 +119,9 @@ struct AdaptivePhysicalPlan {
     // Absent for existing compiler paths. A present policy is closed to its
     // registered read domains and cannot enable other adaptive rule families.
     std::optional<AdaptiveShuffleReadPolicy> shuffle_read_policy;
+    // Immutable factory only: compiled-query replay creates a fresh host/cells.
+    std::function<std::unique_ptr<AdaptiveMaterializationObserver>(
+        std::shared_ptr<const ExecutionPlanSnapshot>)> materialization_observer;
 };
 std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &,
     const ExecutionPlan &, uint32_t, const Materialization &, const Materialization &,

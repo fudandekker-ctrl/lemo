@@ -18,6 +18,8 @@
 #pragma once
 #include "cspark/execution/spark_plan.hpp"
 #include "cspark/catalyst/plans/logical/statistics.hpp"
+#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
+#include "cspark/rdd/map_output_statistics.hpp"
 #include <future>
 namespace cspark::execution::adaptive {
 class AdaptiveSparkPlanExec;
@@ -94,5 +96,52 @@ protected:
     const Ptr &canonicalized_plan() const { return canonicalized_; }
 private:
     const Ptr canonicalized_;
+};
+
+// Per-execution bridge to the original Shuffle job/output owner. Submission
+// must be idempotent and nonblocking: repeated calls for the same actual
+// Exchange return the same future, including from a serialized completion turn.
+// The fixed future payload is MapStatsPtr, including a typed null shared_ptr.
+// This role does not select Attempts, choose generations or install plans.
+class ShuffleExchangeRuntime {
+public:
+    using ShufflePtr = std::shared_ptr<const exchange::ShuffleExchangeLike>;
+    using MapStatsPtr = std::shared_ptr<const ::cspark::MapOutputStatistics>;
+    virtual ~ShuffleExchangeRuntime() = default;
+    virtual QueryStageExec::MaterializationFuture submit_shuffle_job(const ShufflePtr &) = 0;
+    virtual void cancel_shuffle_job(const ShufflePtr &, const std::string &) = 0;
+    virtual catalyst::Statistics runtime_statistics(const ShufflePtr &) const = 0;
+};
+class ShuffleQueryStageCompletion;
+// QueryStageExec.scala:195-235. Runtime is execution-local, not mutable state
+// bound to the replayable physical Exchange or the compiled artifact.
+class ShuffleQueryStageExec final : public ExchangeQueryStageExec {
+public:
+    using MapStatsPtr = ShuffleExchangeRuntime::MapStatsPtr;
+    ShuffleQueryStageExec(int32_t id, Ptr plan, Ptr canonicalized,
+        std::shared_ptr<ShuffleExchangeRuntime> runtime);
+    const ShuffleExchangeRuntime::ShufflePtr &shuffle() const { return shuffle_; }
+    const std::shared_ptr<ShuffleExchangeRuntime> &runtime() const { return runtime_; }
+    std::optional<int64_t> advisory_partition_size() const { return shuffle_->advisory_partition_size(); }
+    MapStatsPtr map_stats() const;
+    catalyst::Statistics get_runtime_statistics() const override;
+    std::shared_ptr<const ExchangeQueryStageExec> new_reuse_instance(int32_t, Attributes) const override;
+    std::string node_name() const override { return "ShuffleQueryStage"; }
+protected:
+    MaterializationFuture do_materialize() const override;
+    void do_cancel(const std::string &) const override;
+    Ptr copy_with_children(Children) const override;
+private:
+    friend class ShuffleQueryStageCompletion;
+    const ShuffleExchangeRuntime::ShufflePtr shuffle_;
+    const std::shared_ptr<ShuffleExchangeRuntime> runtime_;
+};
+// Only the serialized event owner invokes these typed notifications. Success
+// rechecks the already-armed job's exact future payload; future readiness alone
+// never publishes a stage fact or authorizes an output generation.
+class ShuffleQueryStageCompletion final {
+public:
+    static void success(const ShuffleQueryStageExec &, ShuffleQueryStageExec::MapStatsPtr);
+    static void failure(const ShuffleQueryStageExec &, std::exception_ptr);
 };
 } // namespace cspark::execution::adaptive

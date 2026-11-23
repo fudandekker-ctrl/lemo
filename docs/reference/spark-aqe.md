@@ -12,11 +12,11 @@
 | `LogicalQueryStage.scala:38–85` / execution.adaptive.LogicalQueryStage | [接口](../../include/cspark/execution/adaptive/logical_query_stage.hpp)、[实现](../../src/execution/adaptive/logical_query_stage.cpp)为正式LP叶：持有原LP及PP、复用物理运行统计、全局聚合空输入修正、maxRows及materialized/direct判定；Repartition额外保留REPARTITION_OPERATION pattern |
 | 源`QueryPlan[_]`存在类型 | [QueryPlanNode](../../include/cspark/catalyst/plans/query_plan.hpp)是同一个QueryPlan对象的C++类型视图，as_tree_node返回其原对象；不是第二套树、转换副本或执行器。所有LP/PP继续使用同一QueryPlan模板，Catalyst不反向包含SparkPlan |
 
-materialize只调用do_materialize并交回有效shared_future，不加once flag，不自行写result/error。具体Exchange拥有提交/取消机制；源AdaptiveSparkPlanExec.scala:309–342的future回调投递事件，事件循环消费后才写完成事实，同步提交异常也由该owner记录。当前该事件循环未移植，默认生产不能使用本组件提交作业。
+materialize只调用do_materialize并交回有效shared_future，不加once flag，不自行写result/error。具体Exchange拥有提交/取消机制；源AdaptiveSparkPlanExec.scala:309–342的future回调投递事件，事件循环消费后才写完成事实，同步提交异常也由该owner记录。完整Spark事件循环尚未移植；当前受限Shuffle适配沿既有DAG串行完成回调显式发布，见[原生observer](#native-shuffle-query-stage-observer)，不另行提交map作业。
 
 结果存在与结果payload为null严格区分：None表示尚未物化，Some(null)仍表示完成。C++使用optional<any>及独立原子引用表达；读取引用得到拥有寿命的只读快照，不拷贝payload，保存的应是原生/运行所有者提供的opaque handle，未添加任何行/值编码。shared_ptr原子操作可能有实现内部短锁，未声称机器级lock-free。
 
-reuse必须共享原result/error引用，不复制完成值形成第二个事实；普通clone则按源构造行为重建transient引用，保留non-child plan。两者有不同合同。Exchange基类仅定义真实抽象接口，实际Shuffle/Broadcast的ReusedExchange输出重映射及引用共享仍待具体类接入；本地测试的reuse夹具只验证相同output布局下的共享引用，不能代替完整复用验收。
+reuse必须共享原result/error引用，不复制完成值形成第二个事实；普通clone则按源构造行为重建transient引用，保留non-child plan。两者有不同合同。Exchange基类保留抽象接口；具体Shuffle类已接actual ReusedExchange输出重映射及共享引用，新增测试断言尚待运行。Broadcast及完整生产reuse执行仍待接入；旧抽象reuse夹具不能代替这些验收。
 
 输出、分区/排序、supportsRowBased/supportsColumnar与三类执行入口委托内部plan；cleanup先处理plan再调用原SparkPlan清理。没有在普通遍历中展开内部plan，也不因Stage边界增加DuckDB导入、导出或物化。collect/take/tail/iterator及源专用generateTreeString展示仍待其原模块接入，不用inner_children将内部plan伪装成可遍历孩子。
 
@@ -36,7 +36,7 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 
 沿CompiledQuery.adaptive→QueryExecutionDefinition.adaptive交付不可变pure-value policy，master不依赖Spark类。参数/许可read domains与opaque ExecutionPlanValidation绑定；定义匹配由proof所属plan模块直接核原header、唯一stage集合和完整stage定义，不通过缓存命中计数或重复序列化推测身份。groups改变后先用原验证入口重建有效proof，再冻结policy；初始接纳核定义一次，合法revision/FetchFailed不拿旧task vector冒充当前有效性。Network/AQE rule/SQLConf任一关闭均为禁止条件，不能互相重新开启；旧DuckDB路径无此新policy时保持原机制。
 
-原Coordinator继续唯一prepare_revision→Worker admission→commit_revision→DAG/OutputTracker安装，selected/generation/失效仍归原owner。本批只接已有连续coalesce算法的真实候选入口，不创建第二控制器、QueryStage future、LP重规划或新wire；候选不合格/拒绝时保持合法静态计划。后继真实completed→ShuffleQueryStage stats消费可沿原DAG observer适配，但不得把本批当具体QueryStage或完整Spark AQE已经迁移；LogicalQueryStage回链及规划图寿命仍按下一节待决合同。
+原Coordinator继续唯一prepare_revision→Worker admission→commit_revision→DAG/OutputTracker安装，selected/generation/失效仍归原owner。首read-policy批只接已有连续coalesce算法的真实候选入口，未创建第二控制器、QueryStage future、LP重规划或新wire；候选不合格/拒绝时保持合法静态计划。后继真实completed→ShuffleQueryStage stats消费现已接入、待验证，见[observer合同](#native-shuffle-query-stage-observer)；首read-policy运行证据不认证该后继实现。LogicalQueryStage回链及规划图寿命仍按下一节待决合同。
 
 实际核读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的SQLConf.scala:745–841/5909/5918、CoalesceShufflePartitions.scala:30–154、ShufflePartitionsUtil目标公式、ShuffleExchangeExec Origin约束，以及AdaptiveSparkPlanExec/QueryStageExec的物化/失败/取消段。production minimum可大于advisory，保源target=max(minimum,min(advisory,ceil(total/minPartitions)))，不误套testing-only夹取。deprecated minPartitionNum等首域尚未支持策略须显式拒绝或保守静态，不假装完整配置一致。未运行JVM suites。拟验证eligible on减少reducers而全袋不变，Network/规则/各SQLConf off、显式分区数/不合格域静态、重复执行及旧admission/selected/generation保护；首批实现/运行证据与未覆盖范围见本节下方。
 
@@ -46,7 +46,26 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 
 本批[产品构建](../../runs/dev-prepare/20261124-native-aqe-read-policy/report.json)通过；[首17项集中检查](../../runs/test-runner/20261124-native-aqe-read-policy/report.json)中15项执行检查及documentation通过，新AQE网络、原静态聚合13执行/64selected、配置/opaqueproof/typed执行、旧AQE/非等值及Shuffle物化均通过。唯一失败master_control_recovery因旧successful_round_resets_failures夹具缺当前调度接口必需prepare_task回调，在新AQE接线前已有同一缺项；补原make_remote_task_snapshot回调、保全部恢复断言后，[单项恢复补验](../../runs/test-runner/20261124-native-aqe-recovery-fixture/report.json)通过。产品源码未因此改变；未变15项执行按首轮范围复用，不声称首轮或最终整仓一次全绿。75a9c65c完整21文件独立固定快照审查未发现可操作问题（未自行运行测试），6ba3b622完整3文件delta独立复审未发现可操作问题，已只读核对实际report终态（未自行运行测试）。
 
-保留证据缺口：新policy路径未直接故障注入Worker admission拒绝、安装异常或FetchFailed，相关既有检查不扩成新路径的实证。两种parallelismFirst在小数据均为1 reducer，不直接证明数值效果差异；minimum>advisory、per-Exchange advisory静态、显式minPartitionNum拒绝未在本网络矩阵覆盖。字节按本项目实际存储/传输口径，不声称与Spark UnsafeRow逐值相等；QueryStage完成/statistics adapter与真正LP重规划仍未接。
+保留证据缺口：新policy路径未直接故障注入Worker admission拒绝、安装异常或FetchFailed，相关既有检查不扩成新路径的实证。两种parallelismFirst在小数据均为1 reducer，不直接证明数值效果差异；minimum>advisory、per-Exchange advisory静态、显式minPartitionNum拒绝未在本网络矩阵覆盖。字节按本项目实际存储/传输口径，不声称与Spark UnsafeRow逐值相等；后继QueryStage完成/statistics adapter已接入、待验证，真正LP重规划仍未接。
+
+<a id="native-shuffle-query-stage-observer"></a>
+## 原生 ShuffleQueryStage 完成与数值消费
+
+**当前实现已接入，[本批产品构建](../../runs/dev-prepare/20261124-native-aqe-query-stage/report.json)通过，运行和独立审查尚待完成。** 本节不复用首read-policy报告来认证新增observer。资格仍沿上一节的终端grouped Final/actual ENSURE_REQUIREMENTS Hash域，不扩大到Broadcast、多输入或完整AQE重规划。
+
+[ShuffleQueryStageExec](../../include/cspark/execution/adaptive/query_stage_exec.hpp)保留actual ShuffleExchangeLike，或actual ReusedExchangeExec内的同一个Shuffle，冻结canonical plan；submit/cancel/runtime statistics委托每次执行私有的ShuffleExchangeRuntime，不把future装回可重放PP。materialize不加once flag，runtime负责同一job的非阻塞幂等提交；typed completion host只接受该runtime已ready的同一MapStats共享payload，拒绝pending、错类型、foreign payload和失败后的迟到成功。相同成功/失败重复通知幂等；ordinary clone重建完成cells，reuse共享原result/error并使用真实ReusedExchange输出映射。typed null与pending不同，但原生入口仍只接正map域，未启用零map完成。
+
+[MapOutputStatistics](../../include/cspark/rdd/map_output_statistics.hpp)为低层不可变metadata，保留源shuffle ID和各reducer字节向量，以native uint64_t表达既有无符号计数；不包含行数据或selected权限。固定依据为Spark `QueryStageExec.scala:195–235`、`MapOutputStatistics.scala`、`ShuffleExchangeExec.scala:49–150`及`AdaptiveSparkPlanExec.scala:309–347`的显式完成发布；相关SPARK-30291/47148测试来源已核读，未运行JVM suites。C++保留现有shared_future<any>基类接口，具体Shuffle严格限定MapStatsPtr类型；未声称移植完整Spark事件循环。
+
+[入口factory与host](../../src/cli/native_aqe_observer.cpp)从实际NativeShuffledRDD携带原Exchange与native ShuffleHandle.shuffle_id，再按最终EP的ExchangeId核唯一producer Stage、port、bucket映射。CompiledQuery只保留不可变factory和实际PP metadata；每次Coordinator.execute新建host/cells，generation更新建立新Submission/Stage，不覆盖旧promise。原DAG完成回调在既有完整selected物化发布后同步通知；回调在调度串行状态保护下运行，必须非阻塞、不可重入，不调用scheduler、网络、取消或另起map作业。
+
+失效通知只是提示。每次候选从原OutputTracker重新取得current共享snapshot，host核query/plan/stage/selected manifests/generation及完整bucket统计，从具体stage.map_stats取出向量。master的pure AdaptiveShuffleStatistics借用该同一snapshot及MapStats向量，原coalesce数值内核再次核完整bucket值和输入域，用向量实际计算prefix/read字节及连续边界；不复制Materialization来替换统计，也不另建输出事实。首observer消费者只接受完整map域SharedShuffleRead，matching port的显式逐map或partial-map读明确拒绝；无observer的旧路径保持原支持域。
+
+runtime statistics的rowCount来自Shuffle实际写出行数，Partial聚合时为Partial输出，不能冒用Scan输入行数。close在原outputs释放前结算pending/error cells并释放当前snapshot；取消/FetchFailed/Attempt选择、generation有效性和修订安装仍由原查询/DAG/OutputTracker仲裁。当前adapter独立map-stage cancel明确不支持；query owner继续拥有真实取消，不能把此接口或单元夹具当作任意stage取消、网络恢复已经迁移。
+
+factory保留真实Exchange→backend→planning services→NativePlanningRuntime及NativeFixedInput的metadata寿命，直到最后CompiledQuery/复制factory/query根释放；Session可先释放。编译资格关闭、未安装factory的制品沿原早释放合同；仅执行时Network/rule关闭并不删除制品的factory，不能据此要求runtime/input提前析构。Host→generation→Stage→Submission单向拥有，Submission不回持Stage/Host，future只持MapStats；不清backend、不伪造PP来缩短寿命。本批没有LogicalQueryStage backlink/AdaptiveExecutionContext或新的图回收模型。
+
+新增断言待集中验证：具体stage的pending/typed-null/foreign/重复/clone/reuse/取消委托与逃逸future寿命；typed_execution的真实数值边界及foreign/stale/value/domain拒绝；原8网络场景+首次重放共9执行/54selected、actual consumer spy、执行间cells/MapStats隔离、真实selected snapshot的重复/foreign/stale/invalidation/close(error)/late边界，以及末根释放。新generation的真实网络FetchFailed、Worker故障取消/admission/安装失败尚未直接注入，不能由静态代码或负面probe计作验证通过。
 
 <a id="planning-graph-lifetime"></a>
 ## 规划图生命周期：已核实约束与待决适配
@@ -186,13 +205,13 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 
 既有DAGScheduler拥有Stage运行状态/round/TaskSet，OutputTracker拥有Attempt选择和失效，Materialization发布完整selected输出后的generation与不可变ready快照。AQE阶段的result/error是规划阶段消费的完成通知，不是另一套Task/Attempt/generation或当前输出有效性账本。
 
-后续Exchange→future adapter必须委托既有提交/选中输出能力，future成功只能投影已有owner确认的完整物化句柄；不能通过QueryStageReference.set自行宣告数据已经可用。generation/round不匹配、FetchFailed/取消、输出失效与释放仍由既有owner仲裁。当前只有抽象接口与独立夹具，没有把运行事实复制到生产路径。
+后续Exchange→future adapter必须委托既有提交/选中输出能力，future成功只能投影已有owner确认的完整物化句柄；不能通过QueryStageReference.set自行宣告数据已经可用。generation/round不匹配、FetchFailed/取消、输出失效与释放仍由既有owner仲裁。受限Shuffle observer已沿原完成回调投影运行事实，尚待本批验证，见[observer合同](#native-shuffle-query-stage-observer)；不增加第二份有效性账本。
 
 实际核读既有`master/materialization.hpp`、`master/query/materialization.cpp`中selected验证/发布，以及`master/dag_scheduler.hpp`、`master/query/dag_scheduler.cpp`中round与TaskSet匹配；未据此宣称旧runtime已完整满足固定Spark机制。完整调用链及失效/取消/恢复专项仍待后续交接验证。
 
 | 所属模块 / 待办或阻塞 | 影响与完成条件 |
 |---|---|
-| execution/exchange / Shuffle、Broadcast QueryStage具体类 | 当前ExchangeLike只有规划职责，缺原submit/cancel/completion future、shuffle/map stats及runtime statistics接口。先按固定Exchange源合同委托已有runtime，保留取消与迟到提交互斥，再实现两个具体stage及reuse输出映射/共享完成引用；未完成不允许生产实例化 |
+| execution/exchange / Shuffle、Broadcast QueryStage具体类 | 具体ShuffleQueryStage及execution-local runtime/typed completion、actual reuse映射和原生完成observer已接入待验证，见[合同](#native-shuffle-query-stage-observer)。独立map-stage取消明确不支持；完整失败/恢复、Broadcast stage及其runtime仍待接入，不能由本批验收替代 |
 | adaptive / AdaptiveExecutionContext | 已定位原定义在AdaptiveSparkPlanExec.scala:949–964，而非独立文件：session/qe、subqueryCache、canonical exchange stageCache、shuffleIds。尚未实施；须保留跨子查询共享reuse与生命周期，不能创建另一套执行状态表 |
 | adaptive / AdaptiveSparkPlanExec与插入规则 | 事件队列、成功/失败发布、Broadcast优先启动、逻辑stage替换、重规划/安装、失败取消仍未迁入；固定InsertAdaptiveSparkPlan源码已核读入口及资格，但未以抽象stage验收这些机制。按原模块完成后才能放行默认preparations/AQE |
 | adaptive / TableCache、ResultQueryStage | 本批未实现这两类；保留其独立lazy缓存与结果线程上下文/完成异常解包职责，不借Exchange基类模拟。先核对runtime/RDD及结果所有者再接入与验证 |
@@ -205,6 +224,6 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 
 [spark_query_stage](../../tests/execution/query_stage_test.cpp)使用明确的抽象stage/物理plan夹具，覆盖stage id多态、叶边界、重复materialize委托但不自动发布、Some(null)、共享结果/错误引用、runtime统计裁剪与属性保留、不拷贝payload的快照读取、执行/清理委托、clone与reuse区别、同步失败留给事件owner、并发完整值发布，以及typed LP/PP视图、未完成生命周期回链的原子拒绝、统计回退/缓存失效、两类全局Aggregate、collectFirst与任一物化区别、未知/超大行数和repartition pattern。Hash类型资格字段仅作统计元信息夹具，不用于原生计算。
 
-源码测试依据来自AdaptiveQueryExecSuite中的SPARK-30291（同步物化异常）、SPARK-47148（取消后不迟到提交Shuffle）、SPARK-33933（Broadcast先启动）、SPARK-42778（supportsRowBased）、SPARK-44040（全局聚合空输入）、SPARK-49979（失败计划再次collect仍失败）及Result/TableCache相关测试。当前只迁入本页声明的抽象接口/统计行为，后续集成行为仅核读，未运行JVM suite或冒称已在C++复现。跨Worker、实际异步Shuffle/Broadcast、AQE重规划、取消和失效重算均未验证。
+源码测试依据来自AdaptiveQueryExecSuite中的SPARK-30291（同步物化异常）、SPARK-47148（取消后不迟到提交Shuffle）、SPARK-33933（Broadcast先启动）、SPARK-42778（supportsRowBased）、SPARK-44040（全局聚合空输入）、SPARK-49979（失败计划再次collect仍失败）及Result/TableCache相关测试。旧报告只验证本页声明的抽象接口/统计行为；新增具体Shuffle/observer与网络断言已接入待验证，见上节，未运行JVM suite。实际异步Broadcast、AQE重规划、真实网络取消和失效重算仍未验证。
 
 固定Spark Stage/ActiveJob另有运行回链，正常DAGScheduler cleanup会解除，但停服/onError不能由该证据推定同样闭合。具体源码、共享map反例及待确认的终态适配归[运行Stage/Job唯一owner](spark-scheduler.md#runtime-job-lifetime)。规划图本页门槛继续保留；运行环既不能随意weak化，也不默认要求由PlanningHeap管理。当前C++未建立该运行图，不以元数据析构样例放行。

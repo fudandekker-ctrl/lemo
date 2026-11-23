@@ -55,7 +55,8 @@ AdaptivePlanState::AdaptivePlanState(std::shared_ptr<const ExecutionPlanSnapshot
 std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_revision(const ExecutionPlan &current,
     uint32_t stage, const Materialization &source, const Materialization *secondary,
     const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
-    const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit) const {
+    const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit,
+    const AdaptiveShuffleStatistics *statistics) const {
     if(diagnostic)*diagnostic={};
     if(revisions_>=64) {
         if(diagnostic)diagnostic->outcome="revision-count-limit";
@@ -67,7 +68,7 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_re
     const auto secondary_evidence=secondary?materialization_evidence(*secondary):std::string{};
     require(proof.matches(current,source.statistics.query_id),"adaptive current plan differs from live state");
     auto decision=physical && secondary ? replan_physical_stage(*physical,current,stage,source,*secondary,options,&proof,diagnostic) : std::nullopt;
-    if(!decision)decision=select_adaptive_plan(current,stage,source,secondary,options,diagnostic,&proof);
+    if(!decision)decision=select_adaptive_plan(current,stage,source,secondary,options,diagnostic,&proof,statistics);
 
     if(!decision)return {};
     require(decision->snapshot && decision->snapshot->query()==query_, "missing candidate snapshot");

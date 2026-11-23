@@ -1,4 +1,5 @@
 #include "cspark/cli/native_rdd_execution.hpp"
+#include "cspark/cli/native_aqe_observer.hpp"
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/sort_exec.hpp"
@@ -803,6 +804,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     std::unordered_map<const NativeShuffledRDD *,uint32_t> exchanges;
     std::map<uint32_t,e::exchange::ShuffleOrigin> shuffle_origins;
     std::set<uint32_t> coalescible_exchanges;
+    std::map<uint32_t,NativeShuffleQueryStageBinding> actual_shuffle_bindings;
     uint64_t task_count=0;
     const auto attach_exchange=[&](const std::shared_ptr<NativeShuffledRDD> &shuffle,size_t parent)->uint32_t {
         if(const auto found=exchanges.find(shuffle.get());found!=exchanges.end()) return found->second;
@@ -827,6 +829,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 require(actual->shuffle_origin()==e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS && bool(hash),
                     "native AQE Exchange qualification changed during lowering");
                 coalescible_exchanges.insert(id);
+                actual_shuffle_bindings.emplace(id,NativeShuffleQueryStageBinding{
+                    actual,shuffle->handle()->shuffle_id(),id,0,0,buckets});
             }
         }
         exchanges.emplace(shuffle.get(),id);return id;
@@ -1376,6 +1380,25 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         stage.shuffle_reads=analysis.groups;
         read_policy.groups.emplace(stage.id,stage.shuffle_reads);
     }
+    // Resolve the producer from the final lowered EP, rather than assuming its
+    // Stage id equals a pre-lowering computation id. Retain PP metadata only
+    // for domains actually attached to this query's native coalescing policy.
+    std::vector<NativeShuffleQueryStageBinding> observer_bindings;
+    std::set<uint32_t> observed_exchanges;
+    for(const auto &domain:read_policy.groups)for(const auto &group:domain.second)for(const auto &input:group.inputs) {
+        if(!observed_exchanges.insert(input.exchange).second)continue;
+        const auto found=actual_shuffle_bindings.find(input.exchange);
+        require(found!=actual_shuffle_bindings.end(),"native AQE read domain lost its actual Exchange");
+        auto binding=found->second;size_t owners=0;
+        for(const auto &producer:lowered.execution.stages)for(const auto &exchange:producer.exchanges)
+            if(exchange.id==input.exchange) {
+                require(exchange.kind==ExchangeKind::Hash && exchange.buckets==binding.buckets,
+                    "native AQE actual Exchange differs from lowered EP");
+                binding.producer_stage=producer.id;binding.output_port=exchange.port;++owners;
+            }
+        require(owners==1,"native AQE actual Exchange has ambiguous EP ownership");
+        observer_bindings.push_back(std::move(binding));
+    }
     CompiledQuery query(std::move(lowered.execution));
     // Changed read-domain declarations invalidate the old stage fingerprint.
     // Reuse only matching immutable evidence; changed stages revalidate here.
@@ -1384,6 +1407,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     read_policy.definition=query.validation;
     auto adaptive=std::make_shared<AdaptivePhysicalPlan>();
     adaptive->shuffle_read_policy=std::move(read_policy);
+    if(!observer_bindings.empty())adaptive->materialization_observer=
+        make_native_shuffle_query_stage_observer(std::move(observer_bindings));
     validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
     query.adaptive=std::move(adaptive);
     return {std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids)};

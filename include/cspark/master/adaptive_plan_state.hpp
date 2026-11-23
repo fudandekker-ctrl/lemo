@@ -35,7 +35,8 @@ public:
     std::optional<PreparedRevision> prepare_revision(const ExecutionPlan &current,
         uint32_t stage, const Materialization &source, const Materialization *secondary,
         const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
-        const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit) const;
+        const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit,
+        const AdaptiveShuffleStatistics *statistics = nullptr) const;
     // Install on the same serialized control turn. The callback must not
     // prepare or commit another revision. Publication after it returns cannot throw.
     void commit_revision(PreparedRevision prepared,

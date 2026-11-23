@@ -58,6 +58,7 @@ struct NetworkCoordinator::Impl {
     std::shared_ptr<TaskSchedulerImpl> scheduler_owner;
     std::shared_ptr<Diagnostics> diagnostics=std::make_shared<Diagnostics>();
     std::unique_ptr<StageOutputTracker> outputs;
+    std::unique_ptr<AdaptiveMaterializationObserver> materialization_observer;
     ShuffleMetadataRegistry shuffle_metadata;
     fs::path job;
     std::string query = query_token();
@@ -345,6 +346,10 @@ struct NetworkCoordinator::Impl {
         outputs = [&] { StartupTrace timing("master","execution.output_tracker");
             return std::make_unique<StageOutputTracker>(active_plan, query,
             original_sha256, job, scheduling.request_id, scheduling.master_session); }();
+        if (policy_plan && policy_plan->materialization_observer) {
+            materialization_observer = policy_plan->materialization_observer(active_plan);
+            check(bool(materialization_observer), "null adaptive materialization observer");
+        }
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
             const auto found = std::find_if(plan().stages.begin(), plan().stages.end(), [&](const auto &item) { return item.id == id; });
             check(found != plan().stages.end(), "lineage stage missing"); return *found;
@@ -610,6 +615,14 @@ struct NetworkCoordinator::Impl {
         auto dag = [&] { StartupTrace timing("master","execution.dag_create");
             return DAGScheduler(active_plan, *outputs, history); }();
         DAGScheduler::Callbacks dag_callbacks;
+        if (materialization_observer) {
+            dag_callbacks.completed = [&](uint32_t stage) {
+                materialization_observer->completed(stage, outputs->materialization_snapshot(stage));
+            };
+            dag_callbacks.invalidated = [&](const TaskIdentity &identity, const std::string &reason) {
+                materialization_observer->invalidated(identity, reason);
+            };
+        }
         if(preparation)dag_callbacks.optional_preparation=[&](uint32_t stage) {
             return active_plan==preparation_plan?preparation->before_stage(stage,selected_domain):std::optional<OptionalPreparation::Time>{};
         };
@@ -705,6 +718,21 @@ struct NetworkCoordinator::Impl {
             if(!adaptive_state) {
                 adaptive_state.emplace(active_plan);
             }
+            std::optional<AdaptiveShuffleStatistics> observed_statistics;
+            if (materialization_observer) {
+                check(!secondary, "query-stage statistics require a single selected source");
+                const auto current = outputs->materialization_snapshot(materialized->statistics.stage_id);
+                check(current && current.get() == materialized, "adaptive selected source changed");
+                std::set<uint32_t> ports;
+                for (const auto &task : sink.tasks) for (const auto &input : task.inputs)
+                    if (input.producer && input.producer->stage_id == materialized->statistics.stage_id)
+                        ports.insert(input.producer->port);
+                check(ports.size() == 1, "query-stage statistics require one Shuffle port");
+                observed_statistics = materialization_observer->shuffle_statistics(current, *ports.begin());
+                check(observed_statistics.has_value(), "missing current query-stage statistics");
+                check(outputs->materialization_snapshot(materialized->statistics.stage_id) == current,
+                    "adaptive selected source changed during observation");
+            }
             AdaptiveDecisionDiagnostic choice;
             const auto tasks_before = sink.tasks.size();
             const auto log_decision = [&](const char *outcome, size_t tasks_after, size_t revised_stages) noexcept {
@@ -784,7 +812,7 @@ struct NetworkCoordinator::Impl {
                         }
                     }
                     return true;
-                });
+                }, observed_statistics ? &*observed_statistics : nullptr);
 
             if(!prepared) {
                 log_decision(choice.outcome,tasks_before,0);
@@ -894,6 +922,13 @@ struct NetworkCoordinator::Impl {
 
     std::shared_ptr<ExecutionLifecycle> lifecycle;
     TableAttemptObserver table_attempt;
+    void close_materialization_observer(std::exception_ptr error) noexcept {
+        auto observer = std::move(materialization_observer);
+        if (!observer) return;
+        // Observer settlement cannot replace the execution's original outcome.
+        try { observer->close(error); }
+        catch (...) {}
+    }
     void cleanup() noexcept {
         // Resource cleanup cannot change an already published result or query error.
 
@@ -1235,11 +1270,13 @@ fs::path NetworkCoordinator::run(const ExecutionPlan &plan, std::shared_ptr<cons
     try {
         if(impl_->lifecycle)impl_->lifecycle->execution_started();
         const auto result = impl_->execute(plan,std::move(snapshot));
+        impl_->close_materialization_observer(nullptr);
         impl_->cleanup();
 
         return result;
     }
     catch (...) {
+        impl_->close_materialization_observer(std::current_exception());
         std::error_code statistics_error;
         fs::remove(impl_->job / "stage-statistics.txt", statistics_error);
         fs::remove(impl_->job / "stage-statistics.tmp", statistics_error);

@@ -136,6 +136,41 @@ void shuffle_read_contract(const fs::path &root) {
         const auto candidate = coalesce_shuffle_reads(plan,3,source,nullptr,64ULL*1024*1024,nullptr,&proof);
         require(candidate && candidate->snapshot && candidate->task_groups == std::vector<std::vector<uint32_t>>{{0,1,2,3,4}},
             "Shuffle read did not coalesce with original snapshot proof");
+        if (shared) {
+            // Concrete QueryStage numeric view must remain anchored to the actual
+            // selected snapshot; stale metadata cannot become a new authority.
+            const auto selected = std::make_shared<const Materialization>(source);
+            auto bytes = std::make_shared<std::vector<uint64_t>>();
+            for (uint32_t bucket = 0; bucket < 5; ++bucket)
+                bytes->push_back(selected->statistics.port_partitions.at({0,bucket}).stored_bytes);
+            const AdaptiveShuffleStatistics observed{selected,0,bytes};
+            const auto numeric = coalesce_shuffle_reads(plan,3,*selected,nullptr,60,nullptr,&proof,1,1,&observed);
+            const auto expected = coalesce_shuffle_boundaries(*bytes,60,1);
+            require(numeric && numeric->snapshot->plan().stages.back().shuffle_reads.front().boundaries == expected &&
+                expected.size() > 2, "query-stage bucket statistics did not drive contiguous read boundaries");
+            auto invalid_statistics = [&](AdaptiveShuffleStatistics invalid) {
+                bool rejected = false;
+                try { (void)coalesce_shuffle_reads(plan,3,*selected,nullptr,60,nullptr,&proof,1,1,&invalid); }
+                catch (const std::exception &) { rejected = true; }
+                require(rejected, "invalid query-stage statistics reached the numeric consumer");
+            };
+            auto foreign = observed;
+            foreign.source = std::make_shared<const Materialization>(*selected);
+            invalid_statistics(foreign);
+            auto stale = std::make_shared<Materialization>(*selected);
+            ++stale->generation;
+            foreign.source = stale;
+            invalid_statistics(foreign);
+            foreign = observed; foreign.source.reset(); invalid_statistics(foreign);
+            foreign = observed; foreign.bucket_bytes.reset(); invalid_statistics(foreign);
+            foreign = observed; foreign.port = UINT32_MAX; invalid_statistics(foreign);
+            auto incorrect = std::make_shared<std::vector<uint64_t>>(*bytes);
+            ++incorrect->front();
+            foreign = observed; foreign.bucket_bytes = incorrect; invalid_statistics(foreign);
+            incorrect = std::make_shared<std::vector<uint64_t>>(*bytes);
+            incorrect->pop_back();
+            foreign = observed; foreign.bucket_bytes = incorrect; invalid_statistics(foreign);
+        }
         auto revised = candidate->snapshot->plan();
         const auto &read = revised.stages.back().shuffle_reads.front();
         require(read.revision == 1 && read.boundaries == std::vector<uint32_t>({0,5}),

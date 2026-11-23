@@ -28,6 +28,7 @@
 #include <atomic>
 #include <thread>
 #include <type_traits>
+#include <chrono>
 namespace {
 namespace c = cspark::catalyst; namespace e = cspark::execution; namespace aq = e::adaptive;
 using PP = e::SparkPlan::Ptr; using LP = c::LogicalPlan::Ptr;
@@ -141,6 +142,131 @@ void stage_contract() {
     std::thread publisher([&] { for (int i = 0; i < 1000; ++i) slot->set(std::optional<std::any>(i)); });
     for (int i = 0; i < 1000; ++i) if (auto result = slot->get(); result->has_value()) check(std::any_cast<int>(**result) >= 0, "publication retains whole value");
     publisher.join(); check(std::any_cast<int>(**slot->get()) == 999, "atomic reference final publication visible");
+}
+// Only this fixture owns a submission promise. Production uses the original
+// selected-output owner and creates this execution-local role on each run.
+class ShuffleRuntime final : public aq::ShuffleExchangeRuntime {
+public:
+    explicit ShuffleRuntime(ShufflePtr expected) : expected_(std::move(expected)), future_(promise_.get_future().share()) {}
+    aq::QueryStageExec::MaterializationFuture submit_shuffle_job(const ShufflePtr &actual) override {
+        check(actual == expected_, "runtime submission lost actual Exchange identity");
+        ++submissions;
+        if (fail_submit) throw std::runtime_error("actual synchronous shuffle submit failure");
+        if (!started_ && !cancelled_) { started_ = true; ++jobs; }
+        return future_;
+    }
+    void cancel_shuffle_job(const ShufflePtr &actual, const std::string &reason) override {
+        check(actual == expected_, "runtime cancellation lost actual Exchange identity");
+        ++cancellations; cancel_reason = reason;
+        if (!cancelled_) {
+            cancelled_ = true;
+            if (future_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                promise_.set_exception(std::make_exception_ptr(std::runtime_error(reason)));
+        }
+    }
+    c::Statistics runtime_statistics(const ShufflePtr &actual) const override {
+        check(actual == expected_, "runtime statistics lost actual Exchange identity");
+        ++statistics_reads; return c::Statistics(8, c::BigInt(7));
+    }
+    void finish(MapStatsPtr value) { promise_.set_value(std::any(std::move(value))); }
+    void finish_bad_payload() { promise_.set_value(std::any(17)); }
+    int submissions = 0, jobs = 0, cancellations = 0;
+    mutable int statistics_reads = 0;
+    bool fail_submit = false;
+    std::string cancel_reason;
+private:
+    const ShufflePtr expected_;
+    std::promise<std::any> promise_;
+    const aq::QueryStageExec::MaterializationFuture future_;
+    bool started_ = false, cancelled_ = false;
+};
+template<class F> void shuffle_rejects(F action) {
+    bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
+    check(rejected, "invalid ShuffleQueryStage operation did not reject");
+}
+void concrete_shuffle_stage() {
+    auto k = attribute(); auto input = std::make_shared<Input>(e::SparkPlan::Attributes{k});
+    auto shuffle = std::make_shared<e::exchange::ShuffleExchangeExec>(
+        std::make_shared<c::HashPartitioning>(c::Expression::Children{k}, 2), input,
+        e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS, 64);
+    const auto canonical = shuffle->canonicalized();
+    auto runtime = std::make_shared<ShuffleRuntime>(shuffle);
+    auto stage = std::make_shared<aq::ShuffleQueryStageExec>(61, shuffle, canonical, runtime);
+    check(stage->shuffle() == shuffle && stage->plan() == shuffle && stage->children().empty() &&
+        stage->advisory_partition_size() == std::optional<int64_t>(64), "actual concrete shuffle/canonical metadata differs");
+    shuffle_rejects([&] { stage->map_stats(); });
+    auto stats = std::make_shared<const cspark::MapOutputStatistics>(7, std::vector<uint64_t>{3,5});
+    shuffle_rejects([&] { aq::ShuffleQueryStageCompletion::success(*stage, stats); });
+    check(!stage->is_materialized() && runtime->jobs == 1, "pending future was fabricated as published success");
+    stage->materialize(); stage->materialize();
+    check(runtime->jobs == 1 && runtime->submissions >= 3 && !stage->is_materialized(),
+        "concrete stage added a once flag or runtime submitted duplicate jobs");
+    auto replacement = std::make_shared<c::AttributeReference>("other", duckdb::LogicalType::INTEGER);
+    auto reused = std::dynamic_pointer_cast<const aq::ShuffleQueryStageExec>(stage->new_reuse_instance(62, {replacement}));
+    check(reused && reused->shuffle() == shuffle && reused->runtime() == runtime &&
+        reused->output()[0] == replacement && std::dynamic_pointer_cast<const e::exchange::ReusedExchangeExec>(reused->plan()),
+        "reuse must retain actual Shuffle and use actual ReusedExchange output remapping");
+    runtime->finish(stats);
+    check(!stage->is_materialized() && !reused->is_materialized(), "ready future alone published materialization");
+    auto foreign = std::make_shared<const cspark::MapOutputStatistics>(7, std::vector<uint64_t>{3,5});
+    shuffle_rejects([&] { aq::ShuffleQueryStageCompletion::success(*stage, foreign); });
+    check(!stage->is_materialized(), "foreign equal-valued completion was accepted");
+    aq::ShuffleQueryStageCompletion::success(*stage, stats);
+    aq::ShuffleQueryStageCompletion::success(*reused, stats);
+    check(stage->map_stats() == stats && reused->map_stats() == stats && stats->shuffle_id() == 7 &&
+        stats->bytes_by_partition_id() == std::vector<uint64_t>({3,5}), "typed map statistics or reuse cell changed");
+    const auto observed = stage->compute_stats();
+    check(observed && observed->is_runtime && observed->size_in_bytes == 8 && observed->row_count == c::BigInt(7) &&
+        runtime->statistics_reads == 1, "concrete runtime statistics did not delegate");
+    auto clone = std::dynamic_pointer_cast<const aq::ShuffleQueryStageExec>(stage->clone());
+    check(clone && clone->runtime() == runtime && clone->plan() == stage->plan() &&
+        !clone->is_materialized() && !clone->has_failed(), "clone must reset facts while retaining this execution's job role");
+    aq::ShuffleQueryStageCompletion::success(*clone, stats);
+    check(clone->map_stats() == stats, "fresh clone could not consume its shared actual job");
+    shuffle_rejects([&] { aq::ShuffleQueryStageCompletion::failure(*stage, std::make_exception_ptr(std::runtime_error("late"))); });
+    auto null_runtime = std::make_shared<ShuffleRuntime>(shuffle);
+    auto null_stage = std::make_shared<aq::ShuffleQueryStageExec>(63, shuffle, canonical, null_runtime);
+    null_stage->materialize(); null_runtime->finish({}); aq::ShuffleQueryStageCompletion::success(*null_stage, {});
+    check(null_stage->is_materialized() && !null_stage->map_stats(), "Some(typed null) must differ from pending");
+    auto bad_runtime = std::make_shared<ShuffleRuntime>(shuffle);
+    auto bad = std::make_shared<aq::ShuffleQueryStageExec>(64, shuffle, canonical, bad_runtime);
+    bad->materialize(); bad_runtime->finish_bad_payload();
+    shuffle_rejects([&] { aq::ShuffleQueryStageCompletion::success(*bad, {}); });
+    check(!bad->is_materialized(), "untyped future payload became a materialization");
+    auto failed_runtime = std::make_shared<ShuffleRuntime>(shuffle); failed_runtime->fail_submit = true;
+    auto failed = std::make_shared<aq::ShuffleQueryStageExec>(65, shuffle, canonical, failed_runtime);
+    std::exception_ptr failure;
+    try { failed->materialize(); } catch (...) { failure = std::current_exception(); }
+    check(failure && !failed->has_failed(), "synchronous submit failure must remain with event owner");
+    aq::ShuffleQueryStageCompletion::failure(*failed, failure); aq::ShuffleQueryStageCompletion::failure(*failed, failure);
+    failed_runtime->fail_submit = false; failed_runtime->finish(stats);
+    shuffle_rejects([&] { aq::ShuffleQueryStageCompletion::success(*failed, stats); });
+    check(failed->has_failed() && !failed->is_materialized(), "late success revived failed cell");
+    auto cancelled_runtime = std::make_shared<ShuffleRuntime>(shuffle);
+    auto cancelled = std::make_shared<aq::ShuffleQueryStageExec>(66, shuffle, canonical, cancelled_runtime);
+    cancelled->cancel("cancel before submission");
+    check(cancelled_runtime->cancellations == 1 && cancelled_runtime->cancel_reason == "cancel before submission",
+        "concrete cancellation did not delegate its reason");
+    auto cancelled_future = cancelled->materialize();
+    check(cancelled_runtime->jobs == 0, "cancelled runtime started a new job");
+    std::exception_ptr cancelled_error;
+    try { cancelled_future.get(); } catch (...) { cancelled_error = std::current_exception(); }
+    check(bool(cancelled_error) && !cancelled->has_failed(), "cancelled future did not retain event-owner publication boundary");
+    aq::ShuffleQueryStageCompletion::failure(*cancelled, cancelled_error);
+    shuffle_rejects([&] { aq::ShuffleQueryStageCompletion::success(*cancelled, {}); });
+    check(cancelled->has_failed() && !cancelled->is_materialized(), "cancelled stage accepted a late success");
+    shuffle_rejects([&] { std::make_shared<aq::ShuffleQueryStageExec>(67, input, canonical, runtime); });
+    shuffle_rejects([&] { std::make_shared<aq::ShuffleQueryStageExec>(67, shuffle, canonical, nullptr); });
+    check(stage->canonicalized()->fast_equals(*canonical) && input->rows == 0 && input->columns == 0,
+        "concrete metadata stage changed canonical identity or executed input data");
+    std::weak_ptr<ShuffleRuntime> expired_runtime;
+    {
+        auto isolated = std::make_shared<ShuffleRuntime>(shuffle); expired_runtime = isolated;
+        auto second_execution = std::make_shared<aq::ShuffleQueryStageExec>(61, shuffle, canonical, isolated);
+        check(!second_execution->is_materialized() && second_execution->runtime() != runtime,
+            "new execution inherited prior stage facts/runtime");
+    }
+    check(expired_runtime.expired(), "stage/runtime formed an ownership cycle");
 }
 // Reproduce the pinned JVM graph with real LP/PP objects. This test-only raw
 // tag write deliberately bypasses the unqualified-domain production guard;
@@ -265,4 +391,4 @@ void logical_stats() {
     check(clone && clone->logical_plan() == logical && clone->physical_spark_plan() == stage, "logical leaf clone keeps both non-child plans");
 }
 }
-int main() { try { stage_contract(); pinned_back_link_lifetime(); logical_stats(); } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+int main() { try { stage_contract(); concrete_shuffle_stage(); pinned_back_link_lifetime(); logical_stats(); } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
