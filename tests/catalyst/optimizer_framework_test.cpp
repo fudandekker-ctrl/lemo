@@ -216,8 +216,10 @@ void explicit_native_assembly_exclusions() {
     const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
     const std::string key = "spark.sql.optimizer.excludedRules";
     const auto conf = cspark::sql::internal::SQLConf::get();
+    // The two existing candidates are not native-qualified; retaining their
+    // independent tests does not authorize installing them into this consumer.
     const std::vector<std::string> missing{"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
-        "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs"};
+        "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"};
     const auto configure = [&](const std::vector<std::string> &names) {
         std::string text = " , ";
         for (const auto &name : names) text += prefix + name + ", ";
@@ -309,7 +311,7 @@ void explicit_native_assembly_exclusions() {
     std::vector<std::string> expected;
     for (const auto &name : source_order)
         if (std::find(missing.begin(), missing.end(), name) == missing.end()) expected.push_back(prefix + name);
-    check(operators.size() == expected.size(), "only the five explicitly excluded source rules are absent");
+    check(operators.size() == 46 && operators.size() == expected.size(), "only the seven explicitly excluded unavailable or unqualified source rules are absent");
     for (size_t i = 0; i < expected.size(); ++i)
         check(operators[i] && operators[i]->rule_name() == expected[i], "actual Operator order matches fixed Spark");
     const auto batches = optimizer.operator_optimization_batches();

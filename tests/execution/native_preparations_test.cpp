@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/native_preparations.hpp"
+#include "cspark/execution/range_exec.hpp"
 #include "cspark/execution/query_execution.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/spark_strategies.hpp"
@@ -119,7 +120,7 @@ protected:
         return hidden_ == expression.hidden_ && python_ == expression.python_;
     }
     size_t parameter_hash() const override { return python_; }
-    std::vector<c::TreePattern> node_patterns_internal() const override {
+    std::vector<c::TreePattern> node_patterns() const override {
         return python_ ? std::vector<c::TreePattern>{c::TreePattern::PYTHON_UDF} : std::vector<c::TreePattern>{};
     }
 private:
@@ -224,6 +225,12 @@ void join_and_limit_requirements() {
 }
 void capability_failures() {
     auto k = key("k"); auto scan = input({k});
+    auto range = std::make_shared<c::Range>(0, 10, 1, 2);
+    auto batch_range = std::make_shared<e::RangeExec>(range);
+    check(prepare(batch_range) == batch_range, "ordinary Range remains in the native batch preparation domain");
+    auto stream_range = std::make_shared<e::RangeExec>(std::make_shared<c::Range>(
+        0, 10, 1, 2, range->output(), true));
+    rejects([&] { prepare(stream_range); }, "streaming Range");
     rejects([&] { prepare(std::make_shared<e::PlanLater>(scan->logical_link())); }, "PlanLater");
     rejects([&] { prepare(std::make_shared<UnknownUnary>(scan)); }, "no installed preparation contract");
     auto scalar = std::make_shared<c::ScalarSubquery>(scan->logical_link());

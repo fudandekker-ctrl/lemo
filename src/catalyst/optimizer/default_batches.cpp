@@ -159,10 +159,12 @@ Optimizer::Batch Optimizer::local_relation_batch() const {
 Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     const auto excluded = excluded_rules_for_assembly();
     const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
-    // Missing optional implementations remain unavailable unless the caller
-    // explicitly excludes their exact source identities. Never install stubs.
+    // Missing or unqualified optional implementations require explicit exact
+    // exclusions. NullPropagation and PushFoldableIntoBranches have known
+    // native error-domain counterexamples; their candidate rules remain in
+    // their owners pending qualification, never installed by this assembly.
     for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
-             "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs"}) {
+             "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"}) {
         if (!excluded.count(prefix + name))
             throw UnsupportedOptimizerPath(std::string("Operator Optimization: ") + name + " unavailable");
     }
@@ -192,7 +194,6 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("OptimizeRepartition", [&] { return std::make_shared<OptimizeRepartition>(); });
     append("EliminateWindowPartitions", [&] { return std::make_shared<EliminateWindowPartitions>(); });
     append("TransposeWindow", [&] { return std::make_shared<TransposeWindow>(services().alias_projection); });
-    append("NullPropagation", [&] { return std::make_shared<NullPropagation>(services().cast, services().null_propagation, services().null_propagation_options); });
     append("RewriteNonCorrelatedExists", [&] { return std::make_shared<RewriteNonCorrelatedExists>(); });
     append("NullDownPropagation", [&] { return std::make_shared<NullDownPropagation>(); });
     append("ConstantPropagation", [&] { return std::make_shared<ConstantPropagation>(); });
@@ -203,7 +204,6 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("LikeSimplification", [&] { return std::make_shared<LikeSimplification>(services().like_simplification); });
     append("BooleanSimplification", [&] { return std::make_shared<BooleanSimplification>(services().predicate_comparisons); });
     append("SimplifyConditionals", [&] { return std::make_shared<SimplifyConditionals>(services().collapse_project.null_safe_equality); });
-    append("PushFoldableIntoBranches", [&] { return std::make_shared<PushFoldableIntoBranches>(); });
     append("SimplifyBinaryComparison", [&] { return std::make_shared<SimplifyBinaryComparison>(); });
     append("ReplaceNullWithFalseInPredicate", [&] { return std::make_shared<ReplaceNullWithFalseInPredicate>(); });
     append("PruneFilters", [&] { return std::make_shared<PruneFilters>(services().prune_filters); });

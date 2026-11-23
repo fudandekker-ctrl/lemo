@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/native_preparations.hpp"
+#include "cspark/execution/range_exec.hpp"
 #include "cspark/execution/query_execution.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/spark_strategies.hpp"
@@ -112,6 +113,9 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
             if (const auto *stream = dynamic_cast<const StreamSourceAwareSparkPlan *>(node.get());
                     stream && stream->get_stream())
                 throw UnsupportedNativePreparation("streaming source is outside the batch preparation domain");
+            if (const auto *range = dynamic_cast<const RangeExec *>(node.get());
+                    range && range->range()->is_streaming())
+                throw UnsupportedNativePreparation("streaming Range is outside the batch preparation domain");
             if (const auto *hash = dynamic_cast<const aggregate::HashAggregateExec *>(node.get());
                     hash && hash->is_streaming())
                 throw UnsupportedNativePreparation("streaming aggregate is outside the batch preparation domain");
