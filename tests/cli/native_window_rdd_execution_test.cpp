@@ -264,7 +264,7 @@ void run(const Directory &directory) {
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
-    auto runtime=std::make_shared<NativePlanningRuntime>();d::Connection reference(runtime->database());
+    d::DuckDB reference_database(nullptr);d::Connection reference(reference_database);
     size_t selected=0;
     for(size_t iteration=0;iteration<plans.size()+2;++iteration) {
         const auto index=iteration<plans.size()?iteration:iteration==plans.size()?size_t(0):size_t(8);

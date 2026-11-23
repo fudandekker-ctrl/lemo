@@ -376,3 +376,5 @@ Sort批[文档检查](../../runs/test-runner/20261123-native-sort-documentation/
 Window首集中验证在新UT的SDK枚举/完整执行头文件编译错误停止，未执行场景；产品build仍prepared。只修测试枚举/头文件及伪definition临时LogicalType引用，原[失败报告](../../runs/test-runner/20261124-native-window-rdd/report.json)保留；032afc08全23文件独立审查确认该P1而未发现产品缺陷，[SDK补验](../../runs/test-runner/20261124-native-window-rdd-sdk/report.json)又在网络夹具缺必需SessionOptions参数处停止，已只补显式默认参数；两轮均未执行场景。[实际运行轮](../../runs/test-runner/20261124-native-window-rdd-runtime/report.json)12main及documentation通过，新Window网络在默认Analyzer的原CollationTypeCasts未分派RowNumber处失败；后续已按固定源case other补精确Window结构dispatch并认证实际native ranking provider，不提前解析frame/order或关闭必经规则。该产品修订及新增collation单测待集中补验，完整运行/修订复审待完成，不计闭合批次。
 
 Window补验实际通过collation/Analyzer/Optimizer及documentation，网络进一步暴露Window对合法移除SubqueryAlias后的旧键qualifier过严拒绝；已由诊断报告确认，按固定BindReferences和现有键机制只修该额外门禁，保持其余实际属性证明。当前键修订和全链网络仍待验证/复审，来源及报告统一见[原Window owner](../reference/rdd-core.md#native-window-rdd)，不计闭合批次。
+
+Window键修订UT与documentation通过，网络前六场景已实际执行；stronger-order测试误用禁文件访问的planning runtime作Parquet oracle，已只修成独立普通DuckDB。完整14执行/54selected仍待网络补验，未升级批次计数；26b20c6b独立固定4文件复审无可操作问题，原失败证据归[Window owner](../reference/rdd-core.md#native-window-rdd)。
