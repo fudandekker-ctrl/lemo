@@ -55,6 +55,7 @@ public:
         const std::vector<std::string> &selected_uris, std::shared_ptr<DuckDBExecutor>) const = 0;
 };
 class NativeBatchRDD;
+class NativeNarrowRDD;
 // Expected storage layout for one actual RDD owner. It is not native execution
 // qualification: validate_native requires the independently issued lifting proof.
 class NativeRDDOutputLayout final {
@@ -77,6 +78,10 @@ private:
     friend NativeRDDOutputLayout native_rdd_output_layout(const NativeBatchRDD &,const std::optional<Schema> &);
 };
 NativeRDDOutputLayout native_rdd_output_layout(const NativeBatchRDD &,const std::optional<Schema> & = {});
+// Metadata qualification only. Every inherited order key must remain an
+// unchanged direct input occurrence; no native execution proof is issued here.
+std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowRDD &);
+
 class TaskComputationBase;
 struct NativeRDDTaskPortBinding { uint32_t physical_port = 0, native_port = 0; };
 // Temporary strong owners: never store a self entry on its RDD.
@@ -84,7 +89,7 @@ struct NativeRDDTaskInput {
     execution::SparkPlan::Ptr boundary;
     std::shared_ptr<const NativeBatchRDD> owner;
 };
-enum class NativeRDDRegionInputRole { Boundary, SourceComputationOutput };
+enum class NativeRDDRegionInputRole { Boundary, SourceComputationOutput, OrderedLocalInput };
 struct NativeRDDRegionInput {
     execution::SparkPlan::Ptr boundary;
     std::shared_ptr<const NativeBatchRDD> owner;

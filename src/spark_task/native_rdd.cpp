@@ -19,6 +19,8 @@
 #include <unordered_set>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
 #include "cspark/native_planning/hash_contract.hpp"
 #include "cspark/duckdb/types.hpp"
 #include "cspark/catalyst/expressions/bound_attribute.hpp"
@@ -485,11 +487,56 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &rdd, con
     for (const auto &input:rdd.task_inputs()) selection.inputs.push_back({input.boundary,input.owner,{}});
     return compile_native_rdd_region(selection,storage_schema);
 }
+std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowRDD &rdd) {
+    const auto project=std::dynamic_pointer_cast<const e::ProjectExec>(rdd.region());
+    const auto filter=std::dynamic_pointer_cast<const e::FilterExec>(rdd.region());
+    if((!project && !filter) || rdd.region()->output_ordering().empty())return {};
+    require(rdd.parent() && rdd.region()->children().size()==1 &&
+        rdd.region()->children()[0]->fast_equals(*rdd.parent()->region()) &&
+        same_attributes(rdd.region()->children()[0]->output(),rdd.parent()->region()->output()),
+        "ordered local metadata has no actual immediate parent");
+    const auto input=rdd.parent()->region()->output(),output=rdd.region()->output();
+    const auto ordering=rdd.parent()->region()->output_ordering();
+    if(ordering.empty() || output.empty())return {};
+    std::vector<std::optional<uint32_t>> mapping(output.size());
+    for(size_t i=0;i<output.size();++i) {
+        c::Expression::Ptr expression=filter?c::Expression::Ptr(output[i]):c::Expression::Ptr(project->project_list().at(i));
+        while(const auto alias=std::dynamic_pointer_cast<const c::Alias>(expression))expression=alias->child();
+        const auto reference=std::dynamic_pointer_cast<const c::AttributeReference>(expression);
+        if(!reference)continue;
+        const int32_t index=c::AttributeSeq(input).index_of(reference->expr_id());
+        require(index>=0 && size_t(index)<input.size(),"ordered local direct reference has no actual input occurrence");
+        const auto &actual=input[size_t(index)];
+        if(filter && output[i]->nullable()!=actual->nullable())return {};
+        require(same_key_reference(*reference,*actual),"ordered local direct reference differs from its actual input occurrence");
+        const auto normalized=output[i]->with_name(actual->name())->with_expr_id(actual->expr_id())->with_qualifier(actual->qualifier());
+        // Do not change an existing ValueId's nullable or annotation contract.
+        // Filter refinement and metadata-changing aliases retain the old path.
+        if(!normalized->fast_equals(*actual))return {};
+        mapping[i]=uint32_t(index);
+    }
+    for(const auto &order:ordering) {
+        const auto key=std::dynamic_pointer_cast<const c::AttributeReference>(order->child());
+        const int32_t index=key?c::AttributeSeq(input).index_of(key->expr_id()):-1;
+        if(index<0 || !same_key_reference(*key,*input[size_t(index)]) ||
+            std::none_of(mapping.begin(),mapping.end(),[&](const auto &slot){return slot && *slot==uint32_t(index);}))return {};
+    }
+    return mapping;
+}
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema) {
     require(selection.root && !selection.inputs.empty() && selection.inputs.size()<=128,
         "native region selection requires its actual root and declared cutoffs");
     const auto &rdd=*selection.root;
+    const bool ordered_local=std::any_of(selection.inputs.begin(),selection.inputs.end(),[](const auto &input) {
+        return input.role==NativeRDDRegionInputRole::OrderedLocalInput;
+    });
+    if(ordered_local) {
+        const auto narrow=dynamic_cast<const NativeNarrowRDD *>(&rdd);
+        require(narrow && native_ordered_local_input_mapping(*narrow) && selection.inputs.size()==1 &&
+            selection.inputs[0].owner==narrow->parent() && rdd.region()->children()[0]==selection.inputs[0].boundary,
+            "ordered local selection requires its qualified actual immediate parent");
+    }
     Correspondence allowed;collect_correspondence(selection.root,rdd.region(),allowed,false);
     std::unordered_set<const e::SparkPlan *> cutoffs;
     std::vector<NativeTaskSource> sources;
@@ -507,14 +554,16 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
             "native region cutoff belongs to another query context/services");
         NativeTaskSource native;native.port=uint32_t(i+1);
         std::vector<uint32_t> mapping;
-        require(input.role==NativeRDDRegionInputRole::Boundary || input.role==NativeRDDRegionInputRole::SourceComputationOutput,
+        require(input.role==NativeRDDRegionInputRole::Boundary || input.role==NativeRDDRegionInputRole::SourceComputationOutput || input.role==NativeRDDRegionInputRole::OrderedLocalInput,
             "native region input has an unknown boundary role");
-        if (input.role==NativeRDDRegionInputRole::SourceComputationOutput) {
+        if (input.role==NativeRDDRegionInputRole::SourceComputationOutput ||
+            (input.role==NativeRDDRegionInputRole::OrderedLocalInput && dynamic_cast<const NativeDataSourceRDD *>(input.owner.get()))) {
             const auto aggregate=dynamic_cast<const NativeAggregateRDD *>(&rdd);
             const auto narrow=dynamic_cast<const NativeNarrowRDD *>(&rdd);
             const bool selected_parent=(aggregate && aggregate->parent()==input.owner) ||
                 (narrow && (std::dynamic_pointer_cast<const e::SortExec>(rdd.region()) ||
-                    std::dynamic_pointer_cast<const e::BaseLimitExec>(rdd.region())) && narrow->parent()==input.owner);
+                    std::dynamic_pointer_cast<const e::BaseLimitExec>(rdd.region())) && narrow->parent()==input.owner) ||
+                (ordered_local && input.role==NativeRDDRegionInputRole::OrderedLocalInput && narrow && narrow->parent()==input.owner);
             require(dynamic_cast<const NativeDataSourceRDD *>(input.owner.get()) && input.owner.get()!=selection.root.get() &&
                 selected_parent && rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary,
                 "native Source output requires its selected immediate Sort/Aggregate/Limit parent");
@@ -563,6 +612,9 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
             const auto root_narrow=dynamic_cast<const NativeNarrowRDD *>(&rdd);
             const bool immediate_sort_parent=root_sort && root_narrow && root_narrow->parent()==input.owner &&
                 rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
+            const bool immediate_local_parent=input.role==NativeRDDRegionInputRole::OrderedLocalInput && ordered_local && root_narrow &&
+                (std::dynamic_pointer_cast<const e::ProjectExec>(rdd.region()) || std::dynamic_pointer_cast<const e::FilterExec>(rdd.region())) &&
+                root_narrow->parent()==input.owner && rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary;
             bool local_above_sort=false;
             if (std::dynamic_pointer_cast<const e::SortExec>(input.owner->region())) {
                 auto local=rdd.region();
@@ -572,7 +624,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
                 local_above_sort=local==input.boundary;
             }
             require(dynamic_cast<const NativeJoinRDD *>(input.owner.get()) || immediate_sort_parent || local_above_sort ||
-                immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit,
+                immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent,
                 "native computed cutoff is not an actual Join or selected Sort region boundary");
             native.identity="__native_rdd_region_input";
             native.schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
@@ -623,7 +675,37 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
         bindings.push_back({input.boundary,[&,input,source,mapping,projection](d::Connection &target,const NativeTaskIndexAllocator &) {
             if (const auto scan=std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(input.boundary))
                 return compile_native_scan_input(target,*scan,source,*binder,mapping);
-            return compile_native_boundary_input(target,input.boundary->output(),source,*binder,projection);
+            auto native=compile_native_boundary_input(target,input.boundary->output(),source,*binder,projection);
+            if(ordered_local) {
+                // Task proxies do not inherit an input stream's ordering. Like
+                // the original TaskProxy OrderModifier, restore the actual
+                // boundary order before evaluating its one Project/Filter.
+                require(rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary,
+                    "ordered local input must be its actual immediate child");
+                const auto attributes=input.boundary->output();
+                const auto ordering=input.boundary->output_ordering();
+                require(!ordering.empty(),"ordered local computation has no actual input order");
+                CatalystExpressionCompiler compiler(target,c::AttributeSeq(attributes));
+                native->ResolveOperatorTypes();const auto columns=native->GetColumnBindings();
+                d::vector<d::BoundOrderByNode> orders;
+                for(const auto &key:ordering) {
+                    const auto reference=std::dynamic_pointer_cast<const c::AttributeReference>(key->child());
+                    const int32_t index=reference?c::AttributeSeq(attributes).index_of(reference->expr_id()):-1;
+                    require(reference && index>=0 && size_t(index)<attributes.size() && same_key_reference(*reference,*attributes[size_t(index)]),
+                        "ordered local boundary requires an unchanged actual attribute occurrence");
+                    auto bound=compiler.compile_order(*compiler.bind_order(key));
+                    require(bound.expression->GetExpressionClass()==d::ExpressionClass::BOUND_REF,
+                        "ordered local boundary preparation rewrites its direct input slot");
+                    const auto &slot=bound.expression->Cast<d::BoundReferenceExpression>();
+                    require(slot.Index()==uint32_t(index) && slot.GetReturnType().EqualsIncludingCollation(attributes[size_t(index)]->data_type()) &&
+                        size_t(index)<columns.size(),"ordered local boundary key/type differs from its actual input slot");
+                    bound.expression=d::make_uniq<d::BoundColumnRefExpression>(slot.GetReturnType(),columns[size_t(index)]);
+                    orders.push_back(std::move(bound));
+                }
+                auto restored=d::make_uniq<d::LogicalOrder>(std::move(orders));restored->children.push_back(std::move(native));
+                restored->ResolveOperatorTypes();native=std::move(restored);
+            }
+            return native;
         }});
     }
     NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
@@ -658,7 +740,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     require(global_limits || local_limits<=1,"selected local Limit requires an actual preceding Limit cutoff");
     require(!local_limits || global_limits || (!any_join && !global_sort),
         "selected local Limit requires its actual preceding computed cutoff");
-    const bool local_pipeline=!global_limits && !global_sort && !any_join && (local_sort || local_limits);
+    const bool local_pipeline=!global_limits && !global_sort && !any_join && (local_sort || local_limits || ordered_local);
     auto fragment=local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
         composite_join ? serialize_native_composite_join_fragment(connection,plan) : serialize_native_fragment(connection,plan);
     // Ordinary local Partial phases precede the actual Hash writer. Their

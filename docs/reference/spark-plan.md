@@ -936,3 +936,6 @@ RDD→EP按[真实owner layout](rdd-core.md#native-zero-column-row-domain)构造
 现EP computation与Stage要求非空分区/Task，无源独立求值角色要求`{0}`，不能强制多slice LocalTableScan单分区。Shuffle map声明要求非空，并用实际首map构造producer锚；直接删除非空检查会丢真实身份且越界。Partial零partition→Single/Gather一个Final reducer的源语义需要无map/无Attempt的空域证明与真实sealed schema；Final仍须交DuckDB计算空组COUNT=0。
 
 Worker已有typed-empty输入及零external-source fragment，通常不需先增加数据codec；但现无producer的empty输入仅可作为Source，不能把它伪装成Shuffle/Gather。支持真实零域需原RDD/EP/Shuffle/Stage及结果owner共同定义零Task完成、零map dependency资格、父就绪/发布及终端空结果；保留唯一输出/Attempt权威，不造selected Attempt、来源文件、默认行或dummy input。此为已确认缺口与待讨论适配方向，尚未实施，也未审计完整零Task发布/恢复链。非空、自然单slice的local/OneRow可以独立评估，不能因此宣称完整无源/零域已闭合。
+
+
+BaseLimit的b6cc6058固定快照独立审查确认一项P2：实际Sort(k)→Project(k AS renamed,v)→Limit在外层只Sort(v)时，旧EP没有沿直接Alias交接原ordering fact。[真实默认Session回归](../../runs/test-runner/20261123-native-limit-alias-regression/report.json)已准确复现缺失actual Sort fact的拒绝；现有外Sort全部列的场景不能替代该反例。修订沿原ordered Local直接引用/ValueId与native输入恢复机制实现，保原Slice排序需求及codec角色；[九项集中](../../runs/test-runner/20261124-native-limit-alias-fix/report.json)全部通过，另[重复Alias收尾](../../runs/test-runner/20261124-native-limit-alias-duplicates-r2/report.json)通过13场景＋重放/56selected。首个duplicate夹具错误强制选择特定别名，改为允许原AliasAware提供任一已证明等价别名，数值与公开ExprId/ordinal仍严格校验。修订固定快照复审待补，未增加批次计数。

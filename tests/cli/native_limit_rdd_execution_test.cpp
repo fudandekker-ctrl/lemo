@@ -99,7 +99,7 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
 }
 enum class Shape { Local, Global, OffsetOnly };
-struct Case { Shape shape; bool ordered_input; int32_t count,skip; bool projected=false; bool optimizations_off=false; };
+struct Case { Shape shape; bool ordered_input; int32_t count,skip; bool projected=false; bool optimizations_off=false; bool alias_before_limit=false; bool alias_chain=false; bool duplicate_alias=false; };
 struct Built {
     NativeRDDExecution execution;
     std::weak_ptr<NativeReadSession> session;
@@ -125,6 +125,10 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
         conf->set_conf_string("spark.sql.optimizer.excludedRules",
             conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
             ",org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.LimitPushDown");
+    if(scenario.alias_chain)
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+            ",org.apache.spark.sql.catalyst.optimizer.CollapseProject,org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAliases,org.apache.spark.sql.catalyst.optimizer.RemoveNoopOperators");
     auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
         std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
         NativeReadCachePolicy::DisabledRegistration,NativeReadSessionOptions{});
@@ -138,6 +142,18 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
     if(scenario.ordered_input) {
         logical=std::make_shared<c::Repartition>(1,true,logical);
         logical=std::make_shared<c::Sort>(orders(*connection,logical->output(),true),false,logical);
+    }
+    if(scenario.alias_before_limit) {
+        const auto attributes=logical->output();
+        c::Project::ProjectList aliases{std::make_shared<c::Alias>(attributes[0],scenario.alias_chain?"first_alias":"renamed")};
+        if(scenario.duplicate_alias)aliases.push_back(std::make_shared<c::Alias>(attributes[0],"again"));
+        aliases.push_back(attributes[1]);
+        logical=std::make_shared<c::Project>(std::move(aliases),logical);
+        if(scenario.alias_chain) {
+            const auto projected=logical->output();
+            logical=std::make_shared<c::Project>(c::Project::ProjectList{
+                std::make_shared<c::Alias>(projected[0],"renamed"),projected[1]},logical);
+        }
     }
     const auto integer=[](int32_t value) {return std::make_shared<c::Literal>(d::Value::INTEGER(value));};
     if(scenario.shape==Shape::Local) logical=std::make_shared<c::LocalLimit>(integer(scenario.count),logical);
@@ -158,17 +174,29 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
         logical=std::make_shared<c::Repartition>(1,true,logical);
     // A real outer Sort keeps SpecialLimits from choosing root CollectLimit.
     // Nested limits then use the original BasicOperators strategy.
-    if(!collect_root)logical=std::make_shared<c::Sort>(orders(*connection,logical->output(),false),true,logical);
+    if(!collect_root) {
+        const auto output=logical->output();
+        // Sorting only v cannot independently certify the renamed k key. The
+        // Limit must receive its inner Sort fact through actual alias lineage.
+        const auto sorted=scenario.alias_before_limit?c::LogicalPlan::Attributes{output.back()}:output;
+        logical=std::make_shared<c::Sort>(orders(*connection,sorted,false),true,logical);
+    }
     auto qe=session->execute_plan(logical);
     auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
     check(bool(wrapper),"Limit did not use original QueryExecution/SQLExecutionRDD");
     auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);check(bool(root),"Limit native root missing");
-    auto current=root;unsigned local=0,global=0;std::shared_ptr<NativeDataSourceRDD> source;
+    auto current=root;unsigned local=0,global=0;bool alias_order=false,intermediate_alias=false;std::shared_ptr<NativeDataSourceRDD> source;
     while(current) {
         if(auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(current)) {
+            if(const auto project=std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region()))
+                intermediate_alias|=!project->output().empty() && project->output()[0]->name()=="first_alias";
             if(const auto node=std::dynamic_pointer_cast<const e::BaseLimitExec>(narrow->region())) {
                 const auto certificate=narrow->limit_binding();check(bool(certificate),"actual BaseLimit has no certificate");
                 certificate->validate(*node,*narrow->parent());
+                for(const auto &order:certificate->required_input_ordering())
+                    if(const auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(order->child()))
+                        alias_order|=attribute->name()=="renamed" || (scenario.duplicate_alias && attribute->name()=="again");
+
                 check(narrow->get_num_partitions()==narrow->parent()->get_num_partitions() &&
                     narrow->dependencies()->size()==1 && narrow->dependencies()->at(0)->rdd_node()==narrow->parent(),
                     "Limit changed real one-to-one parent/domain");
@@ -184,14 +212,20 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
     }
     check(source && source->get_num_partitions()==3 && *splits==1,"Limit resplit or lost fixed source partitions");
     check(scenario.shape==Shape::Local ? local>0 && global==0 : global>0,"actual selected Limit family missing");
+    if(scenario.alias_before_limit)check(alias_order,"fixture lost the actual renamed Limit input ordering");
+    if(scenario.alias_chain)check(intermediate_alias,"optional-off fixture collapsed the actual alias chain");
     Schema storage{{101,"pg_key",{},true},{109,"pg_value",{},true}};
+    if(scenario.duplicate_alias)storage.insert(storage.begin()+1,{103,"pg_again",{},true});
     auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(150),0},p::SessionId(151),storage);
     check(execution.query.validation && validate_plan(execution.query).size()==2 && execution.query.stages.size()==2,
         "Limit or adjacent Sort created an ordinary-operator materialization");
-    check(execution.public_schema.fields.size()==2 &&
-        execution.public_schema.fields[0].name==(scenario.projected?"duplicate":"key") &&
-        execution.public_schema.fields[1].name==(scenario.projected?"duplicate":"value") && execution.output_expr_ids.size()==2,
+    check(execution.public_schema.fields.size()==(scenario.duplicate_alias?3U:2U) &&
+        execution.public_schema.fields[0].name==(scenario.projected?"duplicate":scenario.alias_before_limit?"renamed":"key") &&
+        execution.public_schema.fields.back().name==(scenario.projected?"duplicate":"value") &&
+        execution.output_expr_ids.size()==execution.public_schema.fields.size(),
         "Limit public attributes were replaced with storage labels");
+    if(scenario.duplicate_alias)check(execution.public_schema.fields[1].name=="again" &&
+        execution.output_expr_ids[0]!=execution.output_expr_ids[1],"duplicate aliases lost distinct public ExprIds/labels");
     for(const auto &stage:execution.query.stages) {
         check(stage.tasks.size()==(stage.id==execution.query.result_stage?1U:3U),"Limit changed selected map/reducer domains");
         if(stage.id!=execution.query.result_stage)check(stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
@@ -220,6 +254,12 @@ void run(const Directory &directory) {
     plans.push_back(compile(fixed,{Shape::Global,true,4,2,false,true}));
     check(plans.back().session.expired() && plans.back().runtime.expired() && plans.back().source.expired(),
         "optional-optimization-off Limit EP retained its planning owners");
+    plans.push_back(compile(fixed,{Shape::Global,true,4,0,false,false,true,false}));
+    plans.push_back(compile(fixed,{Shape::Global,true,4,0,false,false,true,true}));
+    plans.push_back(compile(fixed,{Shape::Global,true,4,0,false,false,true,false,true}));
+    for(size_t i=plans.size()-3;i<plans.size();++i)
+        check(plans[i].session.expired() && plans[i].runtime.expired() && plans[i].source.expired(),
+            "alias-ordered Limit EP retained its planning owners");
     rejects([&]{(void)compile(fixed,{Shape::Global,false,4,0},true);},"not qualified: CollectLimit"); // Root Collect remains outside this packet.
     rejects([&]{(void)compile(fixed,{Shape::Local,false,0,0});},"not qualified: LocalTableScan"); // Original optimizer selects LocalTableScan.
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
@@ -229,6 +269,8 @@ void run(const Directory &directory) {
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
         const auto actual="SELECT pg_key AS key,pg_value AS value FROM read_parquet("+sql_string(result.string())+")";
+        if(scenario.duplicate_alias)check(oracle.query("SELECT * FROM read_parquet("+sql_string(result.string())+
+            ") WHERE pg_key IS DISTINCT FROM pg_again").rows==0,"duplicate alias slots no longer contain the same actual values");
         const auto expected_count=scenario.shape==Shape::Local?uint64_t(scenario.count)*(scenario.ordered_input?1:3):
             scenario.shape==Shape::Global?uint64_t(scenario.count):total-uint64_t(scenario.skip);
         check(oracle.query(actual).rows==expected_count,"Limit row count/offset-only changed");
@@ -236,7 +278,7 @@ void run(const Directory &directory) {
             "Limit produced values or duplicate multiplicities outside the input bag");
         // No unique bag is asserted for unordered multi-partition LIMIT. Its
         // outer Sort still promises this exact final order, including NULLs.
-        const auto order="key DESC NULLS LAST,value DESC NULLS LAST";
+        const std::string order=scenario.alias_before_limit?"value DESC NULLS LAST":"key DESC NULLS LAST,value DESC NULLS LAST";
         check(oracle.query("WITH a AS MATERIALIZED ("+actual+"),e AS (SELECT *,row_number() OVER (ORDER BY "+order+") AS r FROM a),"
             "x AS (SELECT *,row_number() OVER () AS r FROM a) (SELECT * FROM e EXCEPT ALL SELECT * FROM x) "
             "UNION ALL (SELECT * FROM x EXCEPT ALL SELECT * FROM e)").rows==0,"outer Sort lost final Limit row ordering");

@@ -191,9 +191,11 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                      std::dynamic_pointer_cast<const e::SortExec>(physical) || std::dynamic_pointer_cast<const e::BaseLimitExec>(physical)) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
-                // Sort and Limit are actual typed computations, never Project steps.
+                // Only certified ordered P/F needs a one-step property cut.
+                // Ordinary local chains keep their original compilation path.
                 if(std::dynamic_pointer_cast<const e::SortExec>(physical) ||
-                    std::dynamic_pointer_cast<const e::BaseLimitExec>(physical)) break;
+                    std::dynamic_pointer_cast<const e::BaseLimitExec>(physical))break;
+                if(boundary==current && native_ordered_local_input_mapping(*narrow)) {region.steps.push_back(physical);break;}
                 region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
             }
             break;
@@ -222,7 +224,9 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
                 region.parents={visit(shuffle->parent())};
             } else region.parents={visit(aggregate->parent())};
         } else if(std::dynamic_pointer_cast<const e::SortExec>(boundary->region()) ||
-                  std::dynamic_pointer_cast<const e::BaseLimitExec>(boundary->region())) {
+                  std::dynamic_pointer_cast<const e::BaseLimitExec>(boundary->region()) ||
+                  (std::dynamic_pointer_cast<NativeNarrowRDD>(boundary) &&
+                   native_ordered_local_input_mapping(*std::dynamic_pointer_cast<NativeNarrowRDD>(boundary)))) {
             const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(boundary);
             require(bool(narrow),"native Sort/Limit must own its actual narrow RDD");
             if(const auto limit=std::dynamic_pointer_cast<const e::BaseLimitExec>(boundary->region())) {
@@ -362,12 +366,62 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             "native aggregate public result needs an unimplemented Result owner native-value decode");
         (void)encode_duckdb_type(type); // The result descriptor/stream is direct scalar storage.
     }
+    std::unordered_map<c::ExprId,c::ExprId,c::ExprIdHash> direct_aliases;
+    const auto matching_reference=[](const c::Attribute &reference,const c::Attribute &actual) {
+        return (!actual.nullable() || reference.nullable()) &&
+            reference.with_qualifier({})->with_nullability(actual.nullable())->fast_equals(*actual.with_qualifier({}));
+    };
+    for(const auto &region:lineage) {
+        const auto owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
+        if(!owner)continue;
+        const auto mapping=native_ordered_local_input_mapping(*owner);
+        if(!mapping)continue;
+        const auto child=owner->parent()->region()->output(),output=owner->region()->output();
+        for(size_t i=0;i<output.size();++i) {
+            if(!mapping->at(i))continue;
+            const auto &actual=child.at(*mapping->at(i));
+            if(output[i]->expr_id()==actual->expr_id())continue;
+            const auto inserted=direct_aliases.emplace(output[i]->expr_id(),actual->expr_id());
+            require(inserted.second || inserted.first->second==actual->expr_id(),"native Project alias has conflicting actual input occurrences");
+        }
+    }
+    // Hash facts can originate downstream of an Alias; ordering facts normally
+    // originate upstream. Propagate both directions only over proven identity.
+    for(size_t pass=0;pass<=direct_aliases.size();++pass) {
+        bool changed=false;
+        for(const auto &alias:direct_aliases) {
+            for(const auto &edge:{std::make_pair(alias.first,alias.second),std::make_pair(alias.second,alias.first)}) {
+                if(const auto fact=hash_columns.find(edge.first);fact!=hash_columns.end()) {
+                    const auto copy=fact->second;const auto inserted=hash_columns.emplace(edge.second,copy);
+                    require(inserted.second || p::same_hash_contract(inserted.first->second,copy),"native Alias has conflicting Hash comparison facts");changed|=inserted.second;
+                }
+                if(const auto fact=order_columns.find(edge.first);fact!=order_columns.end()) {
+                    const auto copy=fact->second;const auto inserted=order_columns.emplace(edge.second,copy);
+                    require(inserted.second || inserted.first->second.type.EqualsIncludingCollation(copy.type),"native Alias has conflicting Sort comparison facts");changed|=inserted.second;
+                }
+            }
+        }
+        if(!changed)break;
+    }
+    const auto canonical_value=[&](c::ExprId id) {
+        std::unordered_set<c::ExprId,c::ExprIdHash> seen;
+        for(;;) {
+            const auto found=direct_aliases.find(id);if(found==direct_aliases.end())break;
+            require(seen.insert(id).second,"cyclic native direct Alias identity");id=found->second;
+        }
+        return id;
+    };
+    std::unordered_map<c::ExprId,p::PhysicalColumn,c::ExprIdHash> inherited_columns;
     std::unordered_map<c::ExprId,p::ValueId,c::ExprIdHash> values;
     const auto columns = [&](const e::SparkPlan::Attributes &attributes) {
         p::Columns output;
         for (const auto &attribute : attributes) {
-            auto found = values.find(attribute->expr_id());
-            if (found == values.end()) found = values.emplace(attribute->expr_id(),p::ValueId(next_value++)).first;
+            const auto id=canonical_value(attribute->expr_id());
+            if(const auto inherited=inherited_columns.find(id);inherited!=inherited_columns.end()) {
+                output.push_back(inherited->second);continue;
+            }
+            auto found = values.find(id);
+            if (found == values.end()) found = values.emplace(id,p::ValueId(next_value++)).first;
             p::ComparisonSemantics comparison;
             const auto key = hash_columns.find(attribute->expr_id());
             if (key != hash_columns.end()) {
@@ -471,6 +525,10 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool sort_body=sort && region.root==region.boundary;
         const auto limit=std::dynamic_pointer_cast<const e::BaseLimitExec>(region.boundary->region());
         const bool limit_body=limit && region.root==region.boundary;
+        const auto local_owner=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root);
+        const auto local_mapping=local_owner?native_ordered_local_input_mapping(*local_owner):
+            std::optional<std::vector<std::optional<uint32_t>>>{};
+        const bool local_body=region.root==region.boundary && bool(local_mapping);
         const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
         const bool final_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Final;
@@ -482,6 +540,21 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         require(layout->owner().get()==region.root.get() && same_attributes(layout->business_attributes(),region.root->region()->output()),
             "native output layout belongs to another RDD or physical output");
         const auto output_schema=layout->storage_schema();
+        if(local_body) {
+            const auto &parent=outputs.at(region.parents[0]);
+            const auto attributes=region.root->region()->output();
+            for(size_t i=0;i<attributes.size();++i) {
+                if(!local_mapping->at(i))continue;
+                const auto slot=parent.layout->business_to_storage().at(*local_mapping->at(i));
+                const auto &column=parent.output.columns.at(slot);
+                const auto id=canonical_value(attributes[i]->expr_id());
+                const auto inserted=inherited_columns.emplace(id,column);
+                require(inserted.second || (inserted.first->second.value==column.value &&
+                    inserted.first->second.type.EqualsIncludingCollation(column.type) &&
+                    inserted.first->second.nullable==column.nullable && inserted.first->second.role==column.role),
+                    "native direct projection changes the inherited value descriptor");
+            }
+        }
         const p::NodeId node_id(next_node++);
         p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),layout_columns(*layout)}},{},{}};
         p::FragmentRequest request;request.identity=identity;request.session=session;request.output_schema=output_schema;
@@ -569,6 +642,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                     spec.required_order.push_back({{input.producer,ordinal,column.value},
                         !order->direction().is_ascending(),order->null_ordering().is_nulls_first(),fact->second.comparison});
                 }
+                request.inputs[0].ordering=spec.required_order;
                 request.kind=p::PhysicalNodeKind::Limit;request.selected_node=std::make_shared<p::LimitNode>(description,spec);
             } else if(sort_body) {
                 p::OrderSpec spec;spec.scope=sort->global()?p::OrderScope::Global:p::OrderScope::PartitionLocal;
@@ -608,6 +682,28 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 request.kind=p::PhysicalNodeKind::Exchange;request.selected_node=std::make_shared<p::ExchangeNode>(description,spec);
             } else {
                 p::LocalRegionSpec spec;
+                if(local_body && !region.root->region()->output_ordering().empty()) {
+                    const auto parent=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root)->parent();
+                    const auto &input=description.inputs[0];
+                    const auto &parent_layout=*outputs.at(region.parents[0]).layout;
+                    const auto &attributes=parent_layout.business_attributes();
+                    for(const auto &order:parent->region()->output_ordering()) {
+                        const auto reference=std::dynamic_pointer_cast<const c::AttributeReference>(order->child());
+                        require(bool(reference),"ordered native local input requires actual attribute keys");
+                        const auto found=std::find_if(attributes.begin(),attributes.end(),[&](const auto &attribute){return attribute->expr_id()==reference->expr_id();});
+                        require(found!=attributes.end() && matching_reference(*reference,**found),"ordered native local key differs from its actual parent");
+                        const auto ordinal=parent_layout.business_to_storage().at(size_t(found-attributes.begin()));
+                        const auto &column=input.columns.at(ordinal);
+                        if(std::none_of(description.outputs[0].columns.begin(),description.outputs[0].columns.end(),[&](const auto &out){return out.value==column.value;}))break;
+                        const auto fact=order_columns.find(reference->expr_id());
+                        require(fact!=order_columns.end(),"ordered native local input has no actual Sort comparison fact");
+                        spec.input_order.push_back({{input.producer,ordinal,column.value},!order->direction().is_ascending(),
+                            order->null_ordering().is_nulls_first(),fact->second.comparison});
+                    }
+                    require(!spec.input_order.empty(),"ordered native local output lost its complete visible key prefix");
+                    spec.partitioned_order=true;
+                    request.inputs[0].ordering=spec.input_order;
+                }
                 for(const auto &step:region.steps) {
                     const p::RegionRef ref{session,p::RegionId(next_region++)};description.regions.push_back(ref);
                     spec.steps.push_back({std::dynamic_pointer_cast<const e::ProjectExec>(step)?p::LocalStepKind::Project:p::LocalStepKind::Filter,ref});
@@ -654,6 +750,9 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         else if(aggregate_body) {
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],aggregate->parent(),outputs.at(region.parents[0]).schema,
                 std::dynamic_pointer_cast<NativeDataSourceRDD>(aggregate->parent())?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
+        } else if(local_body) {
+            selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],local_owner->parent(),
+                outputs.at(region.parents[0]).schema,NativeRDDRegionInputRole::OrderedLocalInput}}};
         } else if(sort_body || limit_body) {
             const auto parent=std::dynamic_pointer_cast<NativeNarrowRDD>(region.root)->parent();
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema,
@@ -672,6 +771,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     for(size_t i=0;i<result_layout.business_to_storage().size();++i) {
         const auto slot=result_layout.business_to_storage()[i];
         result.columns.push_back(outputs.back().output.columns.at(slot));
+        result.columns.back().name=result_layout.business_attributes().at(i)->name();
         result.bindings.push_back({slot,uint32_t(i),result.columns.back().value});
     }
     graph.result=result;
