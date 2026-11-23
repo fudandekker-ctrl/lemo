@@ -35,6 +35,13 @@ public:
     const Entry<bool> case_sensitive_analysis;
     const Entry<std::string> session_local_time_zone;
     const Entry<bool> streaming_optimize_one_row_plan_enabled;
+    const Entry<int64_t> shuffle_target_postshuffle_input_size;
+    const Entry<bool> adaptive_execution_enabled;
+    const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
+    const Entry<int64_t> advisory_partition_size_in_bytes;
+    const Entry<bool> coalesce_partitions_enabled;
+    const Entry<bool> coalesce_partitions_parallelism_first;
+    const Entry<int64_t> coalesce_partitions_min_partition_size;
     const Entry<bool> ansi_enabled;
     const Entry<bool> enforce_reserved_keywords;
     const Entry<bool> double_quoted_identifiers;

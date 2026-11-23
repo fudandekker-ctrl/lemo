@@ -316,6 +316,16 @@ struct NetworkCoordinator::Impl {
         check(!definition || definition->query() == query,"execution definition belongs to another query");
         auto active_plan = definition ? std::move(definition) : make_plan_snapshot(original_plan, query);
         const auto plan = [&]() -> const ExecutionPlan & { return active_plan->plan(); };
+        const auto policy_plan = physical_plan;
+        const auto *shuffle_policy = policy_plan && policy_plan->shuffle_read_policy
+            ? &*policy_plan->shuffle_read_policy : nullptr;
+        if (shuffle_policy) {
+            // This is mandatory definition/permission validation even when an
+            // optional AQE switch is off. Never compare this original domain
+            // again against a legitimately installed runtime revision.
+            validate_adaptive_shuffle_read_policy(plan(), *shuffle_policy);
+            check(policy_plan->regions.empty(), "adaptive read policy cannot enable Join replanning capabilities");
+        }
         validate_output_action(*active_plan, table_mode);
         if (remote_result) {
             for (const auto &stage : plan().stages)
@@ -607,6 +617,8 @@ struct NetworkCoordinator::Impl {
         std::optional<AdaptivePlanState> adaptive_state;
         dag_callbacks.prepare = [&](uint32_t id) {
             if(!options.aqe_enabled){return;}
+            if(shuffle_policy && (!shuffle_policy->enabled || !shuffle_policy->coalesce ||
+                    !shuffle_policy->groups.count(id))){return;}
             if(table_mode){return;}
             if(!checked_stages.insert(id).second){return;}
             // Independent branches are separate AQE read groups. Each revision
@@ -660,6 +672,7 @@ struct NetworkCoordinator::Impl {
                 auto lock = task_scheduler->lock_state();
                 parallelism = task_scheduler->default_parallelism_locked();
             }
+            if (shuffle_policy && !shuffle_policy->parallelism_first) parallelism = 1;
             std::vector<uint64_t> group_sizes;
             for (const auto &group : source_groups) group_sizes.push_back(source_bytes[group]);
             const auto budgets = coalesce_group_parallelism(group_sizes,parallelism);
@@ -670,6 +683,14 @@ struct NetworkCoordinator::Impl {
                 !sink.tasks[0].inputs[0].producer) {return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             auto adaptive_rules = options.aqe_rules;
+            if (shuffle_policy) {
+                adaptive_rules.coalesce = adaptive_rules.coalesce && shuffle_policy->enabled && shuffle_policy->coalesce;
+                adaptive_rules.broadcast = false;
+                adaptive_rules.skew = false;
+                adaptive_rules.non_equi_split = false;
+                adaptive_rules.target_bytes = shuffle_policy->advisory_bytes;
+                adaptive_rules.coalesce_min_bytes = shuffle_policy->minimum_bytes;
+            }
             adaptive_rules.coalesce_parallelism = group_parallelism;
             if(read_source && read_secondary && physical_plan && physical_plan->regions.count(id)) {
                 materialized=read_source;secondary=read_secondary;

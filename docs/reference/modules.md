@@ -692,6 +692,8 @@ RewritePredicateSubquery 归 cspark_catalyst_optimizer；SubqueryExpression 的 
 
 [AQE阶段与统计桥](spark-aqe.md)：`catalyst/plans/logical/logical_query_stage.hpp`及`plans/query_plan.hpp`的QueryPlanNode视图归原Catalyst plans；`execution/adaptive/query_stage_exec.hpp/.cpp`、`logical_query_stage.hpp/.cpp`归`cspark_spark_execution`。只复用原plans/optimizer/RDD依赖，Catalyst不引用execution，execution不引用master/worker。QueryStage完成通知不接管既有DAGScheduler/OutputTracker/Materialization的round、Attempt、generation及输出有效性；具体Exchange runtime、AQE事件owner与context仍未接线。
 
+首[NativeRDD AQE read-policy](spark-aqe.md#native-rdd-read-coalesce)的typed配置沿原cspark_sql_configuration；实际PP/RDD Origin到query内ExchangeId和冻结权限的组合归cspark_entry。AdaptiveShuffleReadPolicy/初始许可校验沿原cspark_master_planning，Coordinator仍归cspark_master；二者只消费plan纯值，不反向依赖Spark类。execution_plan_matches_validation归cspark_plan的opaque proof owner，只比较已有header/唯一Stage完整定义，不复制或序列化图，也不以缓存统计作身份。既有模块边保持，无新运行依赖、wire或状态权威。
+
 
 [主计划/子查询统一复用](spark-plan.md#reuse-exchange-and-subquery)：`execution/reuse/reuse_exchange_and_subquery.hpp/.cpp`与`execution/reused_subquery_exec.hpp/.cpp`归既有`cspark_spark_execution`。只使用本库Exchange/Subquery角色及原Catalyst树/规则；apply局部canonical表没有增加跨查询runtime状态或依赖边。原生子查询结果收集、默认preparations及AQE生命周期见该owner待办。
 

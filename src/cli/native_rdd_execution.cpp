@@ -16,10 +16,14 @@
 #include "cspark/native_planning/task.hpp"
 #include "cspark/native_planning/hash_contract.hpp"
 #include "cspark/master/execution_regions.hpp"
+#include "cspark/master/planning.hpp"
+#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
+#include "cspark/sql/internal/sql_conf.hpp"
 #include "cspark/plan/source_inputs.hpp"
 #include "cspark/plan/capacity.hpp"
 #include "cspark/rdd/dependency.hpp"
 #include <algorithm>
+#include <set>
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
@@ -452,6 +456,43 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root);
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
+    const auto conf=::cspark::sql::internal::SQLConf::get();
+    AdaptiveShuffleReadPolicy read_policy;
+    read_policy.enabled=conf->adaptive_execution_enabled();
+    read_policy.coalesce=conf->coalesce_shuffle_partitions_enabled();
+    read_policy.parallelism_first=conf->coalesce_partitions_parallelism_first();
+    read_policy.advisory_bytes=uint64_t(conf->advisory_partition_size_in_bytes());
+    read_policy.minimum_bytes=uint64_t(conf->coalesce_partitions_min_partition_size());
+    std::shared_ptr<NativeShuffledRDD> eligible_shuffle;
+    auto candidate_root=root;
+    bool deterministic_prefix=true;
+    while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(candidate_root)) {
+        if(!std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region()) &&
+                !std::dynamic_pointer_cast<const e::FilterExec>(narrow->region()))break;
+        for(const auto &expression:narrow->region()->expressions())
+            deterministic_prefix &= expression && expression->deterministic();
+        candidate_root=narrow->parent();
+    }
+    const auto final=std::dynamic_pointer_cast<NativeAggregateRDD>(candidate_root);
+    if(deterministic_prefix && final) {
+        if(final->phase_binding()->phase()==c::AggregateMode::Final &&
+                !final->phase_binding()->group_input_ordinals().empty()) {
+            const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(final->parent());
+            const auto exchange=shuffle?std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region()):nullptr;
+            // The first closed read domain has no per-Exchange advisory
+            // override. Such overrides retain the original static reader.
+            if(shuffle && shuffle->hash_binding() && exchange &&
+                    exchange->shuffle_origin()==e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
+                    !exchange->advisory_partition_size() && conf->adaptive_apply_final_stage_shuffle_optimizations()) {
+                validate_aggregate(final);eligible_shuffle=shuffle;
+            }
+        }
+    }
+    // Read this unqualified historical override only when the selected reader
+    // actually consumes coalescing policy; unrelated source plans remain legal.
+    if(eligible_shuffle && read_policy.enabled && read_policy.coalesce &&
+            conf->contains("spark.sql.adaptive.coalescePartitions.minPartitionNum"))
+        throw ::cspark::sql::internal::UnsupportedSQLConfPath("native AQE explicit coalesced minimum partition count is not yet qualified");
     const auto lineage = regions(root);
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
@@ -760,6 +801,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     std::map<p::NodeId,Encoding> encodings;
     std::vector<Output> outputs;
     std::unordered_map<const NativeShuffledRDD *,uint32_t> exchanges;
+    std::map<uint32_t,e::exchange::ShuffleOrigin> shuffle_origins;
+    std::set<uint32_t> coalescible_exchanges;
     uint64_t task_count=0;
     const auto attach_exchange=[&](const std::shared_ptr<NativeShuffledRDD> &shuffle,size_t parent)->uint32_t {
         if(const auto found=exchanges.find(shuffle.get());found!=exchanges.end()) return found->second;
@@ -778,6 +821,14 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const auto id=next_exchange++;
         maps.exchanges.emplace_back(id,0,hash?ExchangeKind::Hash:ExchangeKind::Gather,buckets,0,fields);
         for(auto &part:maps.partitions) part.output_ports={{0,hash?OutputLayout::Hash:OutputLayout::Single,buckets,0,0,fields}};
+        if(const auto actual=std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region())) {
+            shuffle_origins.emplace(id,actual->shuffle_origin());
+            if(shuffle==eligible_shuffle) {
+                require(actual->shuffle_origin()==e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS && bool(hash),
+                    "native AQE Exchange qualification changed during lowering");
+                coalescible_exchanges.insert(id);
+            }
+        }
         exchanges.emplace(shuffle.get(),id);return id;
     };
     const auto shuffle_read=[&](pc::ComputationPartition &task,uint32_t port,
@@ -1310,7 +1361,31 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         public_schema.fields.push_back({attribute->name(),attribute->data_type(),attribute->nullable(),attribute->metadata(),attribute->type_annotations()});
         expr_ids.push_back(attribute->expr_id());
     }
-    CompiledQuery query(std::move(lowered.execution)); query.validation = std::move(lowered.validation);
+    // Only the exact real Final/Hash reader above can declare a coalescing
+    // domain. Analysis of an arbitrary source/Join/explicit repartition never
+    // grants permission merely because its Task bytes look similar.
+    if(read_policy.enabled && read_policy.coalesce)for(auto &stage:lowered.execution.stages) {
+        const auto analysis=analyze_physical_shuffle_reads(lowered.execution,stage);
+        if(analysis.groups.size()!=1)continue;
+        const auto &group=analysis.groups.front();
+        if(group.inputs.size()!=1 || group.tasks.size()<2)continue;
+        const auto exchange=group.inputs.front().exchange;
+        const auto origin=shuffle_origins.find(exchange);
+        if(!coalescible_exchanges.count(exchange) || origin==shuffle_origins.end() ||
+                origin->second!=e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS)continue;
+        stage.shuffle_reads=analysis.groups;
+        read_policy.groups.emplace(stage.id,stage.shuffle_reads);
+    }
+    CompiledQuery query(std::move(lowered.execution));
+    // Changed read-domain declarations invalidate the old stage fingerprint.
+    // Reuse only matching immutable evidence; changed stages revalidate here.
+    PlanValidationReuse validation_reuse;
+    validate_plan_reusing(query,lowered.validation,query.validation,validation_reuse);
+    read_policy.definition=query.validation;
+    auto adaptive=std::make_shared<AdaptivePhysicalPlan>();
+    adaptive->shuffle_read_policy=std::move(read_policy);
+    validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
+    query.adaptive=std::move(adaptive);
     return {std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids)};
 }
 } // namespace cspark

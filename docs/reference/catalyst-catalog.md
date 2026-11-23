@@ -438,3 +438,8 @@ QueryExecution 沿 actual UnionExec 的真实 deterministic P/F→BatchScan 树�
 正数 Repartition(shuffle=false) 的限定 read proof 与实际 CoalesceExec→RDD 交接已接入正式源码，**产品构建及限定默认Session网络已通过，独立复审完成**。沿原 Analyzer/Optimizer 前后 proof 和 QueryExecution 的 actual PP proof 接入根 Source/Project/Filter/SubqueryAlias 来源，P/F 必须 deterministic；真实 partition domain、无 locality、同 query/services/context 和 actual dependency/layout 资格归 RDD backend，不用 LP 统计推造实际分区数。原 BasicOperators 已选择 CoalesceExec，不装新 planner 或阶段 override，也不因此开放 shuffle=true 的其它重分区族。
 
 实际分组、请求数与输出域分义、完整 source domain 验证后复用 slices、actual owner/native proof、direct compute 差异及待办统一归[RDD owner](rdd-core.md#native-coalesced-rdd)。根Coalesce默认Session→Worker已通过7场景+重放/8执行/15selected，实际报告见RDD owner，不扩大已有PG spark-read验收范围；上方确定性P/F沿[封闭消费者资格](rdd-core.md#native-coalesced-consumers)支持“根至Coalesce仅经过deterministic P/F”，独立重证actual物理树、输入引用和输出身份，不开放其它上方算子或父族。当前实现与验证证据统一归该RDD owner；保持上方Filter/多层Project时仅关闭具名可选优化，必要proof和preparations不关闭。PG ingress、其它父族、零partition、locality、非确定表达式、完整Session/取消恢复/AQE仍未闭合。
+
+<a id="native-read-aqe-policy"></a>
+### NativeReadSession 到首个 AQE read-policy
+
+NativeRDD lowering沿SQLExecutionRDD捕获的真实SQLConf scope读取typed adaptive/coalesce/final-stage及size/parallelism策略，在编译期冻结为query-local纯值权限；不在SessionOptions另造配置副本，也未启用新的AdaptiveSparkPlanExec默认preparation。actual ShuffleOrigin/ExchangeId和完整read-domain资格、计划proof绑定、原Coordinator安装及当前实现/验证状态统一归[AQE owner](spark-aqe.md#native-rdd-read-coalesce)。现只针对终端普通Hash Final已资格域，未知/混合/显式分区数及未支持策略保持静态或明确拒绝，不等于完整Session/QueryStage/LP重规划已接。

@@ -1523,6 +1523,18 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     for(auto id:proof_order)if(checked->stages.count(id))order.push_back(id);
     require(order.size()==plan.stages.size(),"region proof lost a Stage");return order;
 }
+bool execution_plan_matches_validation(const ExecutionPlan &plan,
+        const std::shared_ptr<const ExecutionPlanValidation> &proof) {
+    if (!proof || !plan_comparison_detail::Comparison::same_header(plan, proof->header) ||
+            plan.stages.size() != proof->stages.size()) return false;
+    std::set<uint32_t> seen;
+    for (const auto &stage : plan.stages) {
+        const auto found = proof->stages.find(stage.id);
+        if (found == proof->stages.end() || !seen.insert(stage.id).second ||
+                !plan_comparison_detail::Comparison::same(stage, found->second->original)) return false;
+    }
+    return true;
+}
 std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
     const std::shared_ptr<const ExecutionPlanValidation> &base,
     std::shared_ptr<const ExecutionPlanValidation> &result, PlanValidationReuse &reuse) {

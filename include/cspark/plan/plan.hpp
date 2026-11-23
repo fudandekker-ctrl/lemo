@@ -186,6 +186,11 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
 // and count exact wire capacity. Lvalue callers retain independent-copy semantics.
 // Runtime admission never encodes/decodes the graph; wire() is explicit export.
 class ExecutionPlanValidation;
+// Compare the owned execution definition against its existing mandatory
+// validation evidence. This issues no proof and does not serialize or validate
+// a changed plan; derived caches are not part of the execution contract.
+bool execution_plan_matches_validation(const ExecutionPlan &,
+    const std::shared_ptr<const ExecutionPlanValidation> &);
 class ExecutionPlanSnapshot;
 std::string describe_plan(const ExecutionPlanSnapshot &plan, size_t max_bytes = max_plan_description_bytes);
 struct PlanValidationReuse {

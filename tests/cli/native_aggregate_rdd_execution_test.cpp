@@ -95,6 +95,8 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
         excluded+=std::string("org.apache.spark.sql.catalyst.optimizer.")+name;
     }
     conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
+    // This fixture proves the original static RDD/task domains; AQE on has its own real-Worker suite.
+    conf->set_conf_string("spark.sql.adaptive.enabled","false");
 }
 struct Built {
     NativeRDDExecution execution;

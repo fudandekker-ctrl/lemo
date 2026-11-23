@@ -22,6 +22,30 @@ public:
     int32_t read_from(const c::ConfigReader &) const override { throw std::runtime_error("unregistered entry was read"); }
     std::optional<std::string> default_value_string() const override { return "0"; }
 };
+void adaptive_query_policy() {
+    SQLConf conf;
+    check(conf.adaptive_execution_enabled() && conf.coalesce_shuffle_partitions_enabled() &&
+        conf.coalesce_partitions_parallelism_first() && conf.adaptive_apply_final_stage_shuffle_optimizations(), "fixed Spark AQE/coalesce defaults");
+    check(conf.advisory_partition_size_in_bytes() == 64LL*1024*1024 &&
+        conf.coalesce_partitions_min_partition_size() == 1024*1024, "fixed native byte policy defaults");
+    conf.set_conf_string("spark.sql.adaptive.shuffle.targetPostShuffleInputSize", "8MB");
+    check(conf.advisory_partition_size_in_bytes() == 8LL*1024*1024, "advisory follows original fallback entry");
+    conf.set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "2MB");
+    check(conf.advisory_partition_size_in_bytes() == 2LL*1024*1024, "explicit advisory overrides fallback");
+    conf.set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize", "4MB");
+    check(conf.coalesce_partitions_min_partition_size() == 4LL*1024*1024,
+        "minimum above advisory remains a valid source policy");
+    for (const auto &key : {"spark.sql.adaptive.enabled", "spark.sql.adaptive.coalescePartitions.enabled",
+            "spark.sql.adaptive.coalescePartitions.parallelismFirst", "spark.sql.adaptive.applyFinalStageShuffleOptimizations"}) conf.set_conf_string(key, "false");
+    check(!conf.adaptive_execution_enabled() && !conf.coalesce_shuffle_partitions_enabled() &&
+        !conf.coalesce_partitions_parallelism_first() && !conf.adaptive_apply_final_stage_shuffle_optimizations(),
+        "independent typed AQE switches");
+    rejects([&] { conf.set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize", "0"); }, "must be positive");
+    rejects([&] { conf.set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "-1"); }, "must be positive");
+    auto copy = conf.clone();
+    conf.set_conf_string("spark.sql.adaptive.enabled", "true");
+    check(!copy->adaptive_execution_enabled(), "query configuration copy preserves frozen flags");
+}
 void registry_and_reads() {
     auto base = SQLConf::build_conf("spark.sql.fixture.base")->int_conf().create_with_default(7);
     auto fallback = SQLConf::build_conf("spark.sql.fixture.fallback")->fallback_conf(base);
@@ -147,7 +171,7 @@ void deprecated_removed_and_concurrency() {
 }
 }
 int main() {
-    try { registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
+    try { adaptive_query_policy(); registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

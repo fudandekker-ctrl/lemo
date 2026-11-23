@@ -74,6 +74,12 @@ public:
         ExistingScope scope(std::move(conf));
         return std::forward<F>(action)();
     }
+    bool adaptive_execution_enabled() const;
+    bool adaptive_apply_final_stage_shuffle_optimizations() const;
+    bool coalesce_shuffle_partitions_enabled() const;
+    bool coalesce_partitions_parallelism_first() const;
+    int64_t advisory_partition_size_in_bytes() const;
+    int64_t coalesce_partitions_min_partition_size() const;
     int32_t analyzer_max_iterations() const;
     int32_t optimizer_max_iterations() const;
     std::optional<std::string> optimizer_excluded_rules() const;
