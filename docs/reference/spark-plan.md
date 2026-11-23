@@ -303,6 +303,18 @@ Partitioning 本身不是 Expression：Hash/Range 按实际 Expression 身份进
 [spark_exchange](../../tests/execution/exchange_test.cpp)覆盖四字段、六种 origin、advisory None/0/4096、Hash/Range 树改写、非表达式描述、目标分区数/键顺序/重复键身份、ReusedExchange 等价、排序隔离及缺失后端拒绝；RangeExchange→global Sort 通过现有 ValidateRequirements 的元信息校验。它不证明真实 Shuffle 数据布局、EnsureRequirements 插入/协调、AQE 或生产 Stage/Task 已闭合。
 
 <a id="ensure-requirements"></a>
+
+<a id="native-expand-codec-decision"></a>
+### Expand 的版本化 native 资格待确认
+
+后继只读取证已确认：现有 Expand 的 DuckDB 本地树可执行，不等于能交给现行 Worker fragment。`spark_task/expand.cpp::compile_native_expand` 已构造 struct_pack/list_value→LogicalUnnest→Projection，真实输入树仅构造一次；但 `native_planning/fragment.cpp::validate_fragment` 的 LOGICAL_UNNEST 目前只接受精确 sampled-Range proof，普通 row_local 只准 Project/Filter→Source。`master/planning/physical_fragment.cpp` 又将 partitioned Generator 严格绑定到 format41/42，而 seeded_generator_contract 只准固定 builtin integer generate_series；不能借用 Generator/Range、伪装 Project 或放松旧 guard。`LocalRegionSpec` 只有 Filter/Project，也不拥有 Expand 的多输出行语义。
+
+建议待确认的最小扩展是：给 actual Expand 原生树增加独立、版本化的资格与恢复校验，保旧codec资格不变；沿真实OneToOne/NarrowRDD保原分区域，EP以真实逐行生成描述消费，不新增Shuffle、物化Stage、数据serde或状态权威。首域只开放actual根Expand、正实际分区域、非零业务输出、Source/确定性P/F及确定性projections；每输出ordinal分配fresh ValueId，不能因ExprId相同而继承原值。Analyzer/Optimizer须只把projections作为输入引用检查，声明output不是输入表达式；复用原类型/表达式插件。具体物理Generator描述及版本号须在确认后按native资格选定，与既有SMJ版本化方案协调，不预占相同版本号。
+
+影响分界：native_planning拥有精确结构/slot/类型/nullable及原生函数身份、serialize/restore proof；plan/master沿typed生成语义校验所选codec，Worker消费对应Task协议；spark_task拥有actual PP/RDD/编译，entry负责原EP组合。必要验证为新格式往返和篡改拒绝、旧格式不越权、默认Session→双Worker原N分区/N Tasks及每输入M行、NULL/重复/空行、同ExprId改值、owners释放/重放，以及条件错误域；无JVM计算内核。保留其它父与上方消费者、零域、完整GroupingSets/DistinctAggregate、恢复/AQE和非确定求值作为后继项。
+
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实际读取ExpandExec.scala全文及RewriteDistinctAggregatesSuite.scala:1–128，搜索未发现ExpandSuite.scala，PlannerSuite仅有不应生成Expand的断言。Spark interpreted逐输入按组执行，codegen可提前计算公共表达式，不能由确定性单条件证明任意求值/异常域等价。未运行JVM suites，也未实施上述公共协议扩展。按[架构演进](../design/README.md#architecture-change-policy)及仓库AGENTS范围规则，先讨论确认该公共native/Task版本边界；其间继续已有codec下的独立组合交接，不将此待确认项当已实现。
+
 ## EnsureRequirements 普通分布与排序准备
 
 [EnsureRequirements](../../include/cspark/execution/exchange/ensure_requirements.hpp)及[实现](../../src/execution/exchange/ensure_requirements.cpp)移植固定 Spark `EnsureRequirements.scala:56–230,740–788` 中当前已表示类型可达的普通路径：自底向上准备 child 分布、协调 Clustered 子集的 ShuffleSpec、补本地 Sort、保留/消除用户 Hash repartition，以及独立根 requiredDistribution。不是先给每个 child 各建一个 Exchange 就停止，也不是复用 ValidateRequirements 的“所有 child 均 Clustered”触发条件；后者是校验规则自己的合同。
