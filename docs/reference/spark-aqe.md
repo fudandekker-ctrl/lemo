@@ -63,9 +63,11 @@ reuse必须共享原result/error引用，不复制完成值形成第二个事实
 
 runtime statistics的rowCount来自Shuffle实际写出行数，Partial聚合时为Partial输出，不能冒用Scan输入行数。close在原outputs释放前结算pending/error cells并释放当前snapshot；取消/FetchFailed/Attempt选择、generation有效性和修订安装仍由原查询/DAG/OutputTracker仲裁。当前adapter独立map-stage cancel明确不支持；query owner继续拥有真实取消，不能把此接口或单元夹具当作任意stage取消、网络恢复已经迁移。
 
-factory保留真实Exchange→backend→planning services→NativePlanningRuntime及NativeFixedInput的metadata寿命，直到最后CompiledQuery/复制factory/query根释放；Session可先释放。编译资格关闭、未安装factory的制品沿原早释放合同；仅执行时Network/rule关闭并不删除制品的factory，不能据此要求runtime/input提前析构。Host→generation→Stage→Submission单向拥有，Submission不回持Stage/Host，future只持MapStats；不清backend、不伪造PP来缩短寿命。本批没有LogicalQueryStage backlink/AdaptiveExecutionContext或新的图回收模型。
+factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其NativeFixedInput元数据，直到最后CompiledQuery/复制factory/query根释放。原backend的shuffle_exchange已以node->clone()创建该region；TreeNode.clone/make_copy构造新SparkPlan，仅复制树及tags，不复制rdd_backend_，因此此链不保留planning services/NativePlanningRuntime，Session与编译runtime仍可先释放。不能从原prepared PP有backend推断每个detached PP也有。编译资格关闭、未安装factory时input亦沿原早释放合同；仅执行时Network/rule关闭仍保留制品factory及input metadata。Host→generation→Stage→Submission单向拥有，Submission不回持Stage/Host，future只持MapStats；不额外绑定backend、不伪造PP。本批没有LogicalQueryStage backlink/AdaptiveExecutionContext或新的图回收模型。
 
 新增断言待集中验证：具体stage的pending/typed-null/foreign/重复/clone/reuse/取消委托与逃逸future寿命；typed_execution的真实数值边界及foreign/stale/value/domain拒绝；原8网络场景+首次重放共9执行/54selected、actual consumer spy、执行间cells/MapStats隔离、真实selected snapshot的重复/foreign/stale/invalidation/close(error)/late边界，以及末根释放。新generation的真实网络FetchFailed、Worker故障取消/admission/安装失败尚未直接注入，不能由静态代码或负面probe计作验证通过。
+
+本批首轮集中检查中7项main及documentation通过，native_aqe_rdd_execution在编译后lifetime断言失败、尚未网络执行：[原报告](../../runs/test-runner/20261124-native-aqe-query-stage/report.json)。[单项诊断](../../runs/test-runner/20261124-native-aqe-query-stage-lifetime-diagnostic/report.json)明确首eligible制品factory=1、runtime_expired=1、input_expired=0；结合上述既有clone调用链，原断言错误地要求编译runtime被保留，现修为runtime应释放而qualified input被保留，产品代码未改。后续补验尚待运行，失败报告保留。
 
 <a id="planning-graph-lifetime"></a>
 ## 规划图生命周期：已核实约束与待决适配

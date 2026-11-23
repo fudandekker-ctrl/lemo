@@ -246,8 +246,8 @@ void run(const Directory &directory) {
         plans.push_back(compile(fixed,scenario));
         const bool retained=bool(plans.back().execution.query.adaptive->materialization_observer);
         check(plans.back().session.expired(),"native AQE retained a planning Session");
-        check(plans.back().runtime.expired()==!retained && plans.back().source.expired()==!retained,
-            "native AQE actual PP/runtime/input lifetime differs from compiled factory ownership");
+        check(plans.back().runtime.expired() && plans.back().source.expired()==!retained,
+            "native AQE detached PP must release compile runtime and retain qualified input metadata");
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
