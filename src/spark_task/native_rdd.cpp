@@ -67,6 +67,16 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
         if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
+void qualify_take_ordered_final_output(const NativeTakeOrderedRDD &rdd) {
+    const auto actual=std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(rdd.region());
+    require(actual && rdd.phase_binding() && rdd.phase_binding()->scope()==NativeTakeOrderedScope::Final,
+        "native TopK computed output requires its actual Final phase");
+    rdd.phase_binding()->validate(*actual,*rdd.parent());
+    const auto layout=native_rdd_output_layout(rdd);
+    layout.validate(rdd,native_rdd_task_output_schema(rdd));
+    require(same_attributes(layout.business_attributes(),actual->output()),
+        "native TopK Final output differs from its actual physical output");
+}
 bool same_key_reference(const c::Attribute &reference, const c::Attribute &input) {
     // FinishAnalysis removes SubqueryAlias nodes without rewriting reference
     // qualifiers. BindReferences resolves by ExprId, never qualifier text.
@@ -1023,8 +1033,20 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
                     local=local->children()[0];
                 local_above_sort=local==input.boundary;
             }
+            bool local_above_topk=false;
+            if(const auto topk=dynamic_cast<const NativeTakeOrderedRDD *>(input.owner.get())) {
+                qualify_take_ordered_final_output(*topk);
+                auto local=rdd.region();
+                while(local!=input.boundary && (std::dynamic_pointer_cast<const e::ProjectExec>(local) ||
+                        std::dynamic_pointer_cast<const e::FilterExec>(local)) && local->children().size()==1)
+                    local=local->children()[0];
+                local_above_topk=local==input.boundary;
+                require(local_above_topk,"native TopK Final cutoff supports actual Project/Filter consumers only");
+                require(rdd.region()->output_ordering().empty() || ordered_local,
+                    "native TopK consumer ordering requires its qualified immediate input");
+            }
             require(dynamic_cast<const NativeJoinRDD *>(input.owner.get()) || immediate_sort_parent || local_above_sort ||
-                immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent,
+                immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk,
                 "native computed cutoff is not an actual Join or selected Sort region boundary");
             native.identity="__native_rdd_region_input";
             native.schema=native_rdd_task_output_schema(*input.owner,input.storage_schema);
@@ -1394,9 +1416,16 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::data_source(
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e::SparkPlan::Ptr &node, BatchRDDPtr parent, std::shared_ptr<const NativeSortBinding> sort_binding, std::shared_ptr<const NativeLimitBinding> limit_binding) const {
     auto native = std::dynamic_pointer_cast<NativeBatchRDD>(parent);
+    const auto topk=dynamic_cast<const NativeTakeOrderedRDD *>(native.get());
+    if(topk) {
+        require(node && (std::dynamic_pointer_cast<const e::ProjectExec>(node) ||
+            std::dynamic_pointer_cast<const e::FilterExec>(node)),
+            "native TopK Final supports actual Project/Filter consumers only");
+        qualify_take_ordered_final_output(*topk);
+    }
     require(bool(node) && bool(native) &&
         (dynamic_cast<NativeDataSourceRDD *>(native.get()) || dynamic_cast<NativeNarrowRDD *>(native.get()) ||
-         dynamic_cast<NativeShuffledRDD *>(native.get()) || dynamic_cast<NativeJoinRDD *>(native.get()) || dynamic_cast<NativeAggregateRDD *>(native.get())) && native->services() == services_ && native->context() == context_,
+         dynamic_cast<NativeShuffledRDD *>(native.get()) || dynamic_cast<NativeJoinRDD *>(native.get()) || dynamic_cast<NativeAggregateRDD *>(native.get()) || topk) && native->services() == services_ && native->context() == context_,
         "native narrow backend requires its real same-query parent RDD");
     return std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(std::move(native), node->clone(), services_,std::move(sort_binding),std::move(limit_binding)));
 }

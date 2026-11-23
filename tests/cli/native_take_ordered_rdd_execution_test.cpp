@@ -27,6 +27,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <unordered_set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -98,10 +99,12 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     }
     conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
 }
+enum class Consumer { None, Filter, Aliases, Chain, DropKeys };
 struct Case {
     int32_t upper,offset;
     bool descending=false,offset_first=false;
     int projection=0;
+    Consumer consumer=Consumer::None;
 };
 struct Built {
     NativeRDDExecution execution;
@@ -118,6 +121,12 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts) {
     auto services=std::make_shared<Services>(runtime,context);
     auto connection=std::make_shared<d::Connection>(runtime->database());
     auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    if(scenario.consumer==Consumer::Chain)
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+            ",org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.LimitPushDown"
+            ",org.apache.spark.sql.catalyst.optimizer.CollapseProject,org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAliases"
+            ",org.apache.spark.sql.catalyst.optimizer.RemoveNoopOperators");
     auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
         std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
         NativeReadCachePolicy::DisabledRegistration,NativeReadSessionOptions{});
@@ -151,10 +160,46 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts) {
         if(scenario.upper>0)logical=c::Limit::apply(integer(scenario.upper),logical);
         if(scenario.offset>0)logical=std::make_shared<c::Offset>(integer(scenario.offset),logical);
     }
+    if(scenario.consumer!=Consumer::None) {
+        // A real Filter remains above the Limit/Offset barrier. Project directly
+        // above Limit may legally move below it and would not test a consumer.
+        logical=std::make_shared<c::Filter>(std::make_shared<c::IsNull>(logical->output()[1]),logical);
+        const auto output=logical->output();
+        if(scenario.consumer==Consumer::Aliases || scenario.consumer==Consumer::Chain) {
+            logical=std::make_shared<c::Project>(c::Project::ProjectList{
+                std::make_shared<c::Alias>(output[1],"duplicate"),std::make_shared<c::Alias>(output[0],"duplicate"),
+                std::make_shared<c::Alias>(output[0],"again")},logical);
+            if(scenario.consumer==Consumer::Chain) {
+                const auto first=logical->output();
+                logical=std::make_shared<c::Project>(c::Project::ProjectList{
+                    std::make_shared<c::Alias>(first[2],"duplicate"),std::make_shared<c::Alias>(first[0],"duplicate"),
+                    std::make_shared<c::Alias>(first[1],"duplicate")},logical);
+            }
+        } else if(scenario.consumer==Consumer::DropKeys) {
+            logical=std::make_shared<c::Project>(c::Project::ProjectList{
+                std::make_shared<c::Alias>(output[1],"payload"),
+                std::make_shared<c::Alias>(std::make_shared<c::IsNull>(output[1]),"nullish")},logical);
+        }
+    }
     auto qe=session->execute_plan(logical);
     const auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
     check(bool(wrapper),"TopK did not use QueryExecution/SQLExecutionRDD");
-    const auto final=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(wrapper->sql_rdd);
+    auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    check(bool(root),"TopK result is not its actual native RDD");
+    std::shared_ptr<NativeBatchRDD> phase=root;size_t consumers=0;
+    while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(phase)) {
+        check(bool(std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region())) ||
+            bool(std::dynamic_pointer_cast<const e::FilterExec>(narrow->region())),"TopK consumer acquired another operator family");
+        ++consumers;phase=narrow->parent();
+    }
+    check(scenario.consumer==Consumer::None?consumers==0:consumers>=
+        (scenario.consumer==Consumer::Chain?3U:scenario.consumer==Consumer::Filter?1U:2U),
+        "actual P/F consumer disappeared below TopK during optional rewriting");
+    if(scenario.consumer==Consumer::DropKeys)check(root->region()->output_ordering().empty(),
+        "dropped first ordering key still advertises a qualified ordering");
+    else if(scenario.consumer!=Consumer::None)check(root->region()->output_ordering().size()==2,
+        "ordered TopK P/F consumer lost the complete visible key ordering");
+    const auto final=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(phase);
     check(final && final->phase_binding()->scope()==NativeTakeOrderedScope::Final,"SpecialLimits did not select actual TopK Final");
     const auto selected=std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(final->region());
     check(selected && selected->limit()==scenario.upper && selected->offset()==scenario.offset && !selected->sort_order().empty(),
@@ -191,16 +236,29 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts) {
     while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(current))current=narrow->parent();
     const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(current);
     check(source && size_t(source->get_num_partitions())==source_parts && *splits==1,"TopK lost/resplit actual fixed source domain");
-    Schema storage{{101,"pg_key",encode_duckdb_storage_type(selected->output()[0]->data_type()),true},
-        {109,"pg_value",encode_duckdb_storage_type(selected->output()[1]->data_type()),true}};
+    const auto root_output=root->region()->output();
+    Schema storage{{101,"pg_key",encode_duckdb_storage_type(root_output[0]->data_type()),true},
+        {109,"pg_value",encode_duckdb_storage_type(root_output[1]->data_type()),true}};
+    if(root_output.size()==3)storage.push_back({117,"pg_extra",encode_duckdb_storage_type(root_output[2]->data_type()),true});
     auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(160),0},p::SessionId(161),storage);
     const auto stages=source_parts>1?2U:1U;
     check(execution.query.validation && validate_plan(execution.query).size()==stages && execution.query.stages.size()==stages,
         "TopK candidate/final acquired ordinary-operator materialization");
-    check(execution.public_schema.fields.size()==2 && execution.output_expr_ids.size()==2 &&
+    if(scenario.consumer==Consumer::None)check(execution.public_schema.fields.size()==2 && execution.output_expr_ids.size()==2 &&
         execution.public_schema.fields[0].name==(scenario.projection?"duplicate":"key") &&
         execution.public_schema.fields[1].name==(scenario.projection?"duplicate":"value") &&
         execution.output_expr_ids[0]!=execution.output_expr_ids[1],"TopK lost public duplicate labels/ExprIds");
+    else {
+        check(execution.public_schema.fields.size()==root_output.size() && execution.output_expr_ids.size()==root_output.size(),
+            "TopK consumer lost its actual public width");
+        std::unordered_set<c::ExprId,c::ExprIdHash> output_ids;
+        for(size_t i=0;i<root_output.size();++i) {
+            check(execution.public_schema.fields[i].name==root_output[i]->name() &&
+                execution.output_expr_ids[i]==root_output[i]->expr_id(),"TopK consumer lost its actual public occurrence");
+            output_ids.insert(root_output[i]->expr_id());
+        }
+        check(output_ids.size()==root_output.size(),"TopK consumer collapsed duplicate-value public ExprIds");
+    }
     for(const auto &stage:execution.query.stages) {
         const bool final_stage=stage.id==execution.query.result_stage;
         check(stage.tasks.size()==(final_stage?1U:source_parts),"TopK changed actual Task domain");
@@ -210,6 +268,21 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts) {
             // The Stage holds a region envelope. Resolve each Task variant's
             // actual output computation through the same port accessor as Worker.
             const auto output=native_output_fragment(plan_native_fragment(stage,task),final_stage?0:stage.exchanges[0].port);
+            if(final_stage && scenario.consumer!=Consumer::None) {
+                std::vector<NativeTaskFragment> topns;
+                const auto collect=[&](const auto &self,const NativeTaskFragment &fragment)->void {
+                    if(fragment.topn)topns.push_back(fragment);
+                    if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)self(self,node.fragment);
+                };
+                collect(collect,plan_native_fragment(stage,task));
+                check(topns.size()==1 && topns[0].topn->role==NativeTopNRole::Global &&
+                    topns[0].topn->limit==uint64_t(scenario.upper-scenario.offset) &&
+                    topns[0].topn->offset==uint64_t(scenario.offset) &&
+                    topns[0].output_schema.size()==selected->output().size(),
+                    "P/F consumer changed the unique actual Global TopN computation");
+                check(output.output_schema==storage,"P/F consumer lost its actual output schema");
+                continue;
+            }
             check(output.topn && output.topn->role==(final_stage?NativeTopNRole::Global:NativeTopNRole::Local) &&
                 output.topn->limit==uint64_t(final_stage?scenario.upper-scenario.offset:scenario.upper) &&
                 output.topn->offset==uint64_t(final_stage?scenario.offset:0),
@@ -231,29 +304,64 @@ void run(const Directory &directory) {
     for(const auto &input:std::vector<std::pair<TableDefinition,size_t>>{{single,1},{multi,3}})
         for(bool descending:{false,true})for(bool offset_first:{false,true})for(int projection:{0,1,2})
             plans.push_back(compile(input.first,{6,2,descending,offset_first,projection},input.second));
+    const auto original_count=plans.size();check(original_count==24,"original TopK matrix changed");
+    for(const auto &input:std::vector<std::pair<TableDefinition,size_t>>{{single,1},{multi,3}})
+        for(const auto &scenario:std::vector<Case>{
+                {9,1,false,true,0,Consumer::Filter},
+                {9,1,true,false,0,Consumer::Aliases},
+                // This direct LimitAndOffset shape remains a TopK candidate
+                // when the optional LimitPushDown rewrite is disabled.
+                {9,1,false,false,0,Consumer::Chain},
+                {9,1,false,false,0,Consumer::DropKeys},
+                {110,100,false,true,0,Consumer::Filter}})
+            try { plans.push_back(compile(input.first,scenario,input.second)); }
+            catch(const std::exception &error) {
+                throw std::runtime_error("TopK consumer construction parts="+std::to_string(input.second)+
+                    " kind="+std::to_string(int(scenario.consumer))+" offset="+std::to_string(scenario.offset)+": "+error.what());
+            }
     for(const auto &built:plans)check(built.session.expired() && built.runtime.expired() && built.source.expired(),
         "TopK EP retained Session/runtime/fixed-source owners");
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
-    for(size_t iteration=0;iteration<plans.size()+1;++iteration) {
-        const auto &built=plans[iteration%plans.size()];const auto scenario=built.scenario;
+    std::vector<size_t> executions;
+    for(size_t index=0;index<plans.size();++index)executions.push_back(index);
+    executions.push_back(0);executions.push_back(original_count); // Replay both original and consumer EPs.
+    for(size_t iteration=0;iteration<executions.size();++iteration) {
+        const auto &built=plans.at(executions[iteration]);const auto scenario=built.scenario;
         const auto all="read_parquet(["+sql_string(a.string())+(built.source_parts>1?","+sql_string(b.string())+","+sql_string(a.string()):"")+"])";
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
-        const auto actual="SELECT pg_key AS x,pg_value AS y FROM read_parquet("+sql_string(result.string())+")";
+        const bool third=scenario.consumer==Consumer::Aliases || scenario.consumer==Consumer::Chain;
+        const auto actual=std::string("SELECT pg_key AS x,pg_value AS y")+(third?",pg_extra AS z":"")+
+            " FROM read_parquet("+sql_string(result.string())+")";
         const auto direction=scenario.descending?" DESC NULLS LAST":" ASC NULLS FIRST";
         const auto ordered="SELECT * FROM "+all+" ORDER BY key"+direction+",value"+direction+
             " LIMIT "+std::to_string(scenario.upper-scenario.offset)+" OFFSET "+std::to_string(scenario.offset);
         const auto projection=scenario.projection==0?"key AS x,value AS y":scenario.projection==1?
             "value AS x,key AS y":"value AS x,(value IS NULL) AS y";
-        const auto expected="SELECT "+std::string(projection)+" FROM ("+ordered+")";
+        std::string expected="SELECT "+std::string(projection)+" FROM ("+ordered+")";
+        if(scenario.consumer!=Consumer::None) {
+            const auto selected=expected;
+            const auto output=scenario.consumer==Consumer::Aliases?"t.y AS x,t.x AS y,t.x AS z":
+                scenario.consumer==Consumer::Chain?"t.x AS x,t.y AS y,t.x AS z":
+                scenario.consumer==Consumer::DropKeys?"t.y AS x,(t.y IS NULL) AS y":"t.x AS x,t.y AS y";
+            expected="SELECT "+std::string(output)+" FROM ("+selected+")t WHERE t.y IS NULL";
+        }
         // row_number() captures the published sequence before any relational
         // comparison. Equal sort ties have identical complete child payloads.
-        check(oracle.query("WITH e AS (SELECT row_number() OVER () AS n,* FROM ("+expected+")),"
-            "a AS (SELECT row_number() OVER () AS n,* FROM ("+actual+")) "
-            "SELECT * FROM e FULL JOIN a USING(n) WHERE e.n IS NULL OR a.n IS NULL OR "
-            "e.x IS DISTINCT FROM a.x OR e.y IS DISTINCT FROM a.y").rows==0,
-            "actual TopK full result/sequence differs from independent DuckDB order/slice/project");
+        if(scenario.consumer==Consumer::DropKeys)
+            check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") "
+                "SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL "
+                "(SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows==0,
+                "TopK consumer without declared ordering changed the exact result bag");
+        else check(oracle.query("WITH e AS (SELECT row_number() OVER () AS n,* FROM ("+expected+")),"
+                "a AS (SELECT row_number() OVER () AS n,* FROM ("+actual+")) "
+                "SELECT * FROM e FULL JOIN a USING(n) WHERE e.n IS NULL OR a.n IS NULL OR "
+                "e.x IS DISTINCT FROM a.x OR e.y IS DISTINCT FROM a.y"+
+                (third?std::string(" OR e.z IS DISTINCT FROM a.z"):std::string{})).rows==0,
+                "actual TopK full result/sequence differs from independent DuckDB order/slice/project");
+        if(scenario.offset==100)check(oracle.query(actual).rows==0,
+            "positive-domain TopK with offset beyond actual rows did not publish an empty result");
         std::map<uint32_t,std::set<uint32_t>> selected;size_t attempts=0;
         for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
             ++attempts;selected[attempt.identity.stage_id].insert(attempt.identity.task_id);

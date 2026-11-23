@@ -271,14 +271,21 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
         } else if (const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(boundary)) {
             validate_shuffle(shuffle);region.parents={visit(shuffle->parent())};
         } else if (const auto topk=std::dynamic_pointer_cast<NativeTakeOrderedRDD>(boundary)) {
-            require(current==boundary && region.steps.empty() &&
-                bool(std::dynamic_pointer_cast<NativeTakeOrderedRDD>(root)),
-                "native TopK EP supports its actual root pipeline phases only");
             one_to_one(topk,topk->parent());
             const auto actual=std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(topk->region());
             require(actual && topk->phase_binding(),"native TopK requires its actual typed phase");
             topk->phase_binding()->validate(*actual,*topk->parent());
-            if(const auto reader=std::dynamic_pointer_cast<NativeShuffledRDD>(topk->parent())) {
+            if(current!=topk) {
+                require(topk->phase_binding()->scope()==NativeTakeOrderedScope::Final,
+                    "native TopK consumers require the actual Final phase");
+                const auto layout=native_rdd_output_layout(*topk);
+                layout.validate(*topk,native_rdd_task_output_schema(*topk));
+                require(same_attributes(layout.business_attributes(),actual->output()),
+                    "native TopK Final cutoff differs from its actual physical output");
+                require(current->region()->output_ordering().empty(),
+                    "native TopK consumer ordering requires a qualified immediate input");
+                gray.erase(topk.get());path.pop_back();region.parents={visit(topk)};
+            } else if(const auto reader=std::dynamic_pointer_cast<NativeShuffledRDD>(topk->parent())) {
                 validate_shuffle(reader);
                 // As with FinalAggregate, the actual Shuffle RDD supplies the
                 // read contract; it is not an extra identity computation between
@@ -673,7 +680,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool aggregate_body=aggregate && region.root==aggregate;
         const bool final_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Final;
         const auto aggregate_shuffle=final_aggregate?std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent()):nullptr;
-        const bool local_after_cutoff=(join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body);
+        const bool local_after_cutoff=(join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=std::make_shared<const NativeRDDOutputLayout>(
             native_rdd_output_layout(*region.root,final?storage_output_schema:std::optional<Schema>{}));
