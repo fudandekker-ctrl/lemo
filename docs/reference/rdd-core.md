@@ -835,3 +835,5 @@ EP为共同Window保留完整child+ranking输出，上层用原PartitionLocal/Lo
 [typed夹具首补准备](../../runs/test-runner/20261124-native-window-consumers-typed-input/report.json)在新网络测试编译处停止、results为空：root修订将frame变量误声明成Expression指针，实际WindowSpecDefinition接口要求WindowFrame指针；已改精确基类指针。该轮未执行场景，不是外部依赖故障或产品运行失败。
 
 [typed-frame补验](../../runs/test-runner/20261124-native-window-consumers-typed-frame/report.json)Analyzer及documentation通过；网络新增upper资格断言将P/F kernel误要求Single capability而失败。原fragment.cpp:1028–1030明确单输入row_local图发布RowLocal，actual Single RDD/1final Task与common Window Single资格分别已有断言；故仅修新断言要求final schema精确一致、P/F为RowLocal且非Window，保common Window完整Single证明，不伪造kernel分布或改产品。网络完整矩阵待再验。
+
+[RowLocal补验](../../runs/test-runner/20261124-native-window-consumers-row-local/report.json)网络在新增nullable断言处失败，仍在全部plans编译阶段未启动Worker；夹具错误要求外层Alias也变nonnullable。原ProjectExec.output按实际Alias.to_attribute发布、FilterExec.output才在其实际输出强化非空（basic_physical_operators.cpp:34/66–78）；保守nullable Alias合法且不应为断言改写PP。新断言改核实际upper Filter输出确有nullable→nonnull强化，最终public metadata仍逐字段对照actual root，重复ExprId unsafe强化负例及完整结果oracle保留。产品未改；完整网络仍待运行通过。

@@ -262,6 +262,7 @@ Built compile(const TableDefinition &fixed,Case scenario) {
     check(bool(root),"Window upper root did not use its real NativeBatchRDD");
     const auto window=native_window_input(*root); // Borrowed from the actual upper lineage.
     check(window && window->get_num_partitions()==1,"Window did not create its actual Single OneToOne RDD");
+    bool actual_filter_refined=false;
     std::string physical_shape;const NativeBatchRDD *cursor=root.get();
     while(cursor!=window) {
         const auto narrow=dynamic_cast<const NativeNarrowRDD *>(cursor);
@@ -271,6 +272,11 @@ Built compile(const TableDefinition &fixed,Case scenario) {
         const auto filter=std::dynamic_pointer_cast<const e::FilterExec>(node);
         check((project || filter) && !narrow->sort_binding() && !narrow->limit_binding(),
             "Window upper actual RDD contains another operator family");
+        if(filter) {
+            const auto input=filter->child()->output(),output=filter->output();
+            for(size_t i=0;i<input.size();++i)
+                actual_filter_refined|=input[i]->nullable() && !output[i]->nullable();
+        }
         physical_shape+=project?'P':'F';cursor=narrow->parent().get();
     }
     check(physical_shape==upper_shape(scenario.upper),"Window upper RDD differs from its actual logical P/F chain");
@@ -301,7 +307,7 @@ Built compile(const TableDefinition &fixed,Case scenario) {
         check(common_output[i]->data_type()==d::LogicalType::BIGINT && !common_output[i]->nullable(),
             "upper P/F changed common native ranking metadata");
     if(scenario.upper==Upper::Multi || scenario.upper==Upper::DenseFilter)
-        check(!root_output[0]->nullable(),"actual upper IsNotNull/alias lost nullable refinement");
+        check(actual_filter_refined,"actual upper IsNotNull Filter lost its nullable refinement");
     auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(320),0},p::SessionId(321));
     check(execution.query.validation && execution.query.stages.size()==2 && execution.public_schema.fields.size()==root_output.size(),
         "Window introduced a stage beyond the original Gather or lost native outputs");

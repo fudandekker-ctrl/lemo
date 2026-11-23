@@ -384,3 +384,5 @@ Window upper产品构建通过；集中12main中10main及documentation通过，�
 Window typed夹具补准备因新测试frame变量基类指针错误停止（results为空），已按现有WindowFrame接口修正，产品未改；原失败报告归[owner](../reference/rdd-core.md#native-window-consumers)，运行证据仍待补齐。
 
 Window upper typed-frame补验Analyzer及documentation通过，网络新断言误混实际Single Task域与P/F kernel的原RowLocal capability；按原serializer只修该期望并保common Window Single与完整final schema断言，产品未改，完整22/86尚未通过。证据归[owner](../reference/rdd-core.md#native-window-consumers)。
+
+Window upper RowLocal补验进一步定位新增fixture误要求外层Alias同步变nonnullable；按原Project/Filter不同output合同，只改断言观察actual Filter强化并保actual root metadata与结果oracle。产品未改、Worker未启动、22/86未验收，证据归[owner](../reference/rdd-core.md#native-window-consumers)。
