@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/spark_task/unary.hpp"
+#include "cspark/execution/range_exec.hpp"
 #include "cspark/native_planning/row_domain_binding.hpp"
 #include "cspark/execution/local_table_scan_exec.hpp"
 #include "cspark/duckdb/local_relation_data.hpp"
@@ -139,6 +140,28 @@ private:
     const std::vector<execution::SparkPlan::Ptr> boundaries_;
 
     const std::shared_ptr<const NativeRDDPlanningServices> services_;
+};
+// First actual Range slice domain: explicit numSlices=1 only. Bounds remain
+// owned by RangeExec and the existing native compiler; no stored row values.
+class NativeRangeRDDPartition final : public rdd::Partition {
+public:
+    int32_t index() const override { return 0; }
+};
+class NativeRangeRDD final : public NativeBatchRDD {
+public:
+    const NativeBatchRDD &boundary_rdd() const override { return *this; }
+    const NativeDataSourceRDD &source_rdd() const override;
+    const std::shared_ptr<const execution::RangeExec> &range() const { return range_; }
+    std::string formatted_class_name() const override { return "NativeRangeRDD"; }
+protected:
+    Partitions get_partitions() const override { return partitions_; }
+    std::vector<std::string> get_preferred_locations(const rdd::Partition &) const override { return {}; }
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeRangeRDD(std::shared_ptr<SparkContext>, execution::SparkPlan::Ptr,
+        std::shared_ptr<const NativeRDDPlanningServices>);
+    const std::shared_ptr<const execution::RangeExec> range_;
+    Partitions partitions_;
 };
 // The actual Spark local collection slice, not a file source or external port.
 class NativeLocalTableRDDPartition final : public rdd::Partition {
@@ -405,6 +428,7 @@ private:
 class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
 public:
     explicit NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices>);
+    BatchRDDPtr range(std::shared_ptr<const execution::RangeExec>) const override;
     BatchRDDPtr local_table_scan(std::shared_ptr<const execution::LocalTableScanExec>) const override;
     BatchRDDPtr data_source(std::shared_ptr<const execution::datasources::v2::BatchScanExec>) const override;
     BatchRDDPtr project(std::shared_ptr<const execution::ProjectExec>, BatchRDDPtr) const override;

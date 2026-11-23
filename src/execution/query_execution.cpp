@@ -25,6 +25,7 @@
 #include "cspark/execution/sort_exec.hpp"
 #include "cspark/execution/limit.hpp"
 #include "cspark/execution/local_table_scan_exec.hpp"
+#include "cspark/execution/range_exec.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/lazy_expression.hpp"
@@ -51,6 +52,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
         if (std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(node)) return;
+        if(const auto range=std::dynamic_pointer_cast<const RangeExec>(node)) {
+            const auto logical=range->range();
+            if(logical && !logical->is_streaming() && logical->num_slices() && *logical->num_slices()==1 &&
+                range->num_slices()==1 && !range->is_empty_range() && range->num_elements()>0 &&
+                node->children().empty() && node->output().size()==1 &&
+                std::dynamic_pointer_cast<const c::SinglePartition>(node->output_partitioning()))return;
+            throw UnsupportedQueryExecutionPath("native Range requires its nonempty batch explicit single-slice leaf");
+        }
         if(const auto local=std::dynamic_pointer_cast<const LocalTableScanExec>(node)) {
             // PP keeps its source UnknownPartitioning. This admission only
             // recognizes the original natural min(N,P)=1 RDD branch; native

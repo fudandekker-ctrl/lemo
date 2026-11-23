@@ -22,6 +22,7 @@
 #include "cspark/native_planning/catalyst_local_relation.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/catalyst/plans/logical/range.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
@@ -147,6 +148,21 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                         "native LocalRelation data type differs from output declaration");
             }
             return; // These expressions declare leaf slots, not input references.
+        }
+        if (exact<c::Range>(*node)) {
+            const auto range=std::dynamic_pointer_cast<const c::Range>(node);
+            require(!range->is_streaming(),"native read Range requires a batch leaf");
+            require(range->num_slices() && *range->num_slices()==1,"native read Range requires explicit numSlices=1");
+            require(range->num_elements()>0 && range->start()!=range->end() &&
+                ((range->start()<range->end())==(range->step()>0)),"native read Range empty/zero-partition domain is not supported");
+            const auto output=range->output();
+            require(node->children().empty() && output.size()==1 && output[0] && exact<c::AttributeReference>(*output[0]) &&
+                output[0]->resolved() && output[0]->data_type()==duckdb::LogicalType::BIGINT,
+                "native read Range requires one resolved BIGINT AttributeReference");
+            const auto annotations=output[0]->type_annotations();
+            require(!annotations || (annotations->data_type()==duckdb::LogicalType::BIGINT && annotations->fields().empty() &&
+                annotations->children().empty() && !annotations->contains_null()),"native read Range output annotations are not qualified");
+            return; // Real leaf fields are not input-scope expression references.
         }
         if (exact<c::OneRowRelation>(*node)) {
             require(node->children().empty() && node->output().empty(), "OneRowRelation must have its original empty layout");

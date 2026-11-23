@@ -9,6 +9,7 @@ namespace joins { class ShuffledHashJoinExec; }
 namespace aggregate { class HashAggregateExec; }
 class ProjectExec;
 class LocalTableScanExec;
+class RangeExec;
 class FilterExec;
 class SortExec;
 class BaseLimitExec;
@@ -23,6 +24,9 @@ public:
     virtual ~SparkPlanRDDBackend() = default;
     virtual BatchRDDPtr local_table_scan(std::shared_ptr<const LocalTableScanExec>) const {
         throw std::logic_error("LocalTableScan requires the actual native collection RDD backend");
+    }
+    virtual BatchRDDPtr range(std::shared_ptr<const RangeExec>) const {
+        throw std::logic_error("Range requires the actual native single-slice RDD backend");
     }
     virtual BatchRDDPtr data_source(std::shared_ptr<const datasources::v2::BatchScanExec>) const = 0;
     virtual BatchRDDPtr project(std::shared_ptr<const ProjectExec>, BatchRDDPtr parent) const = 0;

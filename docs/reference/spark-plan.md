@@ -686,7 +686,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 <a id="range-port-map"></a>
 ## Range实施前源码对应与永久接口清单
 
-本节保留已核定的源码对应；**Range LP/RangeExec与BasicOperators选择已实现，显式分片原生输入已接入独立Task编译接口；RDD及完整会话默认值来源尚未接通**。实际核读固定Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`basicLogicalOperators.scala:892–1115`的companion/Range；`basicPhysicalOperators.scala:416–678`整个RangeExec（含codegen和非codegen）；`SparkStrategies.scala:1040–1041`；`DataFrameRangeSuite.scala`全文及`LogicalPlanSuite.scala:125–150`。这四个主要源/测试文件摘要与固定inventory一致。现有旧`native_planning/physical_range.cpp`是排序的Range Shuffle，不是数值序列RangeExec，不作为可直接复用的算子实现。
+本节保留已核定的源码对应；**Range LP/RangeExec与BasicOperators选择已实现，显式分片原生输入已接入独立Task编译接口；非空、显式numSlices=1的真实RDD/Session/EP正在集成验证，完整默认值来源与多slice仍未闭合**。实际核读固定Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`basicLogicalOperators.scala:892–1115`的companion/Range；`basicPhysicalOperators.scala:416–678`整个RangeExec（含codegen和非codegen）；`SparkStrategies.scala:1040–1041`；`DataFrameRangeSuite.scala`全文及`LogicalPlanSuite.scala:125–150`。这四个主要源/测试文件摘要与固定inventory一致。现有旧`native_planning/physical_range.cpp`是排序的Range Shuffle，不是数值序列RangeExec，不作为可直接复用的算子实现。
 
 | Spark源结构 / 合同 | 当前结构 | 必要适配与实施入口 |
 |---|---|---|
@@ -696,13 +696,13 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 | RangeExec(range)及derived字段 | [RangeExec](../../include/cspark/execution/range_exec.hpp)及BasicOperators已有选择；query-owned缺省值用显式optional快照交接 | 保留range为源构造身份，start/end/step/numElements/output为derived字段。C++将源隐含session配置作为查询快照显式交接，不能因缺值写入1或200；复制和canonical需保留同一查询来源 |
 | outputOrdering/outputPartitioning | 已有SortOrder、RangePartitioning、Single/Unknown可承接 | numElements>0时，numSlices=1为Single，否则RangePartitioning(order,numSlices)；全局空范围Unknown(0)。保留正/负step方向，不声明native层尚未证明的顺序保证 |
 | 非codegen分区边界与安全margin | 当前Stage/Task无永久Range输入描述 | 原式为start+(i*numElements/numSlices)*step及下一边界，BigInt计算后饱和到int64边界。只提取为任务区间元信息，不实现C++逐值循环；numSlices大于元素数时允许空区间，不能擅自改成min(numSlices,rowCount) |
-| 原inputRDD/doExecute、metrics/中断 | 现有RDD/Task基础未包含此生成路径 | 非空范围保留numSlices个分区，空范围emptyRDD；以后按既有Task权威展开。原Java循环、UnsafeRow、codegen和指标不得伪装成已迁移；完整生成交给DuckDB，未接通的动作继续拒绝 |
+| 原inputRDD/doExecute、metrics/中断 | 非空显式单slice正在接入真实NativeRangeRDD/EP，尚未验证 | 非空范围保留numSlices个分区，空范围emptyRDD；以后按既有Task权威展开。原Java循环、UnsafeRow、codegen和指标不得伪装成已迁移；完整生成交给DuckDB，未接通的动作继续拒绝 |
 
 ### 默认并行度是配置来源合同
 
 独立源码核对后由主线程复核：`classic/SparkSession.scala:707–710`优先SQLConf的可选`spark.sql.leafNodeDefaultParallelism`，否则`SparkContext.defaultParallelism`；`SQLConf.scala:727–734`仅该SQL覆盖值有明确正数校验且无固定默认。`SparkContext.scala:2871–2874`→`TaskSchedulerImpl.scala:983`→backend；固定CoarseGrained backend在`CoarseGrainedSchedulerBackend.scala:709–711`读取`spark.default.parallelism`或`max(totalCoreCount,2)`。这是来源与职责对应，不能直接把该JVM集群数值公式当成本项目当前集群已具备能力。
 
-当前`QueryExecutionSession`、`SparkPlanner`和allocation-facing `SparkContext`均无上述数值来源。Range没有显式numSlices时，缺失配置是实际接线阻塞；应由原session/context/scheduler角色供值或明确拒绝，不由BasicOperators猜测分区数。显式numSlices路径不应因此被迫全局单task。
+当前`QueryExecutionSession`/`SparkPlanner`已有显式query-owned optional并行度交接，完整SQLConf优先级与allocation-facing `SparkContext.defaultParallelism`来源仍缺。Range没有显式numSlices时，缺失配置是实际接线阻塞；应由原session/context/scheduler角色供值或明确拒绝，不由BasicOperators猜测分区数。显式numSlices路径不应因此被迫全局单task。
 
 源Range LP只在构造时require(step!=0)，RangeExec也未自行验证切片数；原下游`ParallelCollectionRDD.slice:117–120`才拒绝numSlices<1。numSlices=0还可能在LP maxRowsPerPartition直接触发除零。后续实现须明确合法域/拒绝时机，不把下游校验写成当前LP已具备能力，也不能把无效配置改成单分区。
 

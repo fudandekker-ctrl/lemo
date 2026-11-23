@@ -338,3 +338,6 @@ Sort批[文档检查](../../runs/test-runner/20261123-native-sort-documentation/
 
 
 2026-11-24 自然单slice LocalTableScan行为批已实现/聚焦验证：保实际query-owned leaf并行度及源UnknownPartitioning，只有min(N,P)=1的非空非零业务集合进入真实NativeLocalTableRDD→既有Values Independent→原Stage/Task/Worker；无假Source/lease/额外协议。原native collection及本地取消/完成清理复用，实际非NULL声明由DuckDB validity核验，无数据证明的nested annotations拒绝。合同及源码依据归[RDD](../reference/rdd-core.md#native-local-table-rdd)/[SparkPlan](../reference/spark-plan.md#localtablescan永久叶子与原生task切片)。[首13项10通过](../../runs/test-runner/20261124-native-local-table-single/report.json)、[相邻两项补验](../../runs/test-runner/20261124-native-local-table-single-r2/report.json)与[最终网络](../../runs/test-runner/20261124-native-local-table-single-r3/report.json)按实际行为复用；首轮旧拒绝文字及新组合拒绝阶段预期已修正，产品资格未改。两组真实集合在owner释放后网络执行/重放共4次、4selected，均1Stage/1Task/零外部输入；8bc8c087产品快照及90d585f9测试/证据收尾差异均完成独立静态审查，未发现可操作问题（reviewer未自行运行测试）；计控制点后第1个完整批次。多slice、emptyRDD/零map、OneRow、上方组合、PG入口和完整AQE/Session仍缺，28行不升级。
+
+
+2026-11-24 显式单slice Range行为批正在集成验证：actual RangeExec→NativeRangeRDD→原SingleRegion SourceFree/source_free_ordered→Task/Worker；复用原native integer range及Order，零外部来源/文件lease，不增加协议/Stage/权威。Analyzer/Optimizer/QE按actual非空batch/显式slice1受检，完整默认并行度、多slice/零域/组合/PG/AQE仍缺；合同及源依据归[RDD](../reference/rdd-core.md#native-range-rdd)/[SparkPlan](../reference/spark-plan.md#range-port-map)。尚未验证/审查，不计完整批次，28行不升级。

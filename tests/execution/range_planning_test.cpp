@@ -132,7 +132,7 @@ void physical_contracts() {
     auto fresh_lp = std::dynamic_pointer_cast<const c::Range>(logical->new_instance());
     auto fresh_pp = std::make_shared<e::RangeExec>(fresh_lp);
     check(fresh_pp->same_result(*range) && !fresh_pp->fast_equals(*range), "RangeExec canonicalization normalizes retained logical output ExprIds");
-    rejects([&] { range->execute(); }, "native Task generation");
+    rejects([&] { range->execute(); }, "native RDD backend unavailable");
 }
 void planning() {
     auto explicit_range = std::make_shared<c::Range>(0,20,2,4);

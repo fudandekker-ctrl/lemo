@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/range_exec.hpp"
 #include <limits>
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 namespace cspark::execution {
 namespace {
 std::shared_ptr<const catalyst::Range> require_range(std::shared_ptr<const catalyst::Range> range) {
@@ -67,6 +68,8 @@ SparkPlan::Ptr RangeExec::do_canonicalize() const {
     return std::make_shared<RangeExec>(normalized, default_parallelism_);
 }
 SparkPlan::BatchRDDPtr RangeExec::do_execute() const {
-    throw std::logic_error("Range requires native Task generation and distributed RDD partition expansion");
+    auto result=rdd_backend()->range(std::dynamic_pointer_cast<const RangeExec>(self()));
+    if (!result) throw std::logic_error("Range backend returned no actual RDD");
+    return result;
 }
 } // namespace cspark::execution

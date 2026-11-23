@@ -639,3 +639,13 @@ Session Analyzer仅允许真实native-owned LocalRelation，Optimizer沿原Local
 [产品构建](../../runs/dev-prepare/20261124-native-local-table-single/report.json)通过；[首13项](../../runs/test-runner/20261124-native-local-table-single/report.json)10项通过，新Local RDD、原native scan、Analyzer/Optimizer/Session编排、普通RDD/聚合网络、native物理合同及模块均通过。另两旧夹具期待原统一LocalTableScan拒绝，改核真实empty/zero-partition拒绝后在[两项补验](../../runs/test-runner/20261124-native-local-table-single-r2/report.json)通过；该报告网络项仍失败，不能称全绿。新网络夹具误期望组合到EP时才拒绝，实际原narrow/Gather backend已先拒绝；按实际阶段与精确消息修订后[网络收尾](../../runs/test-runner/20261124-native-local-table-single-r3/report.json)通过。未改产品资格或放宽异常捕获；固定13项按影响复用，不写成最终全量重跑。
 
 网络为N1/P3与N3/P1，保NULL/重复值、重复公开标签和非连续storage IDs；Session/RDD/native snapshot连接全部释放后，各执行与重放一次，共四次/四个selected Tasks，均真实1Stage/1Task、零external inputs。单测另核源数据库释放后的原生restore、foreign partition/TaskContext、规划服务拒compute、预取消及编译/执行器失败、消费完成与始终零lease。中途取消/提前完成、完整恢复/PG/多slice未据此验证。
+
+
+<a id="native-range-rdd"></a>
+## 显式单 slice 的 Range RDD
+
+2026-11-24 已集成并通过[产品构建](../../runs/dev-prepare/20261124-native-range-single/report.json)，聚焦运行及独立审查尚未完成。原RangeExec.do_execute交typed backend→实际NativeRangeRDD/唯一partition0；首域限非空batch、LP显式numSlices=1且PP实际slice数为1。PP沿原RangeExec的SinglePartition及正负step ordering，不用LocalRelation、文件Source或fake Sort替代。缺省并行度、多slice与零partition沿原owner待办，不借单Task内FORCE_SINGLE_THREADED改写全局分片。
+
+任务编译使用实际RangeExec与共享TableIndex分配器，显式slice0交原compile_native_range，保持原BigInt边界/饱和margin、原DuckDB整数range in/out函数及完整LogicalOrder。EP复用已有SingleRegion SourceFree/source_free_ordered资格；没有新增codec/Stage类型、C++逐行生成器或参数行serde。Range与Local集合共享原NativeTaskIterator/TaskContext的无外部输入compute生命周期，零文件/lease；实际primitive BIGINT输出、类型annotations及原private native函数身份仍受检。Session Analyzer/Optimizer proof与QE保真实leaf字段，不把声明身份当运行证明。
+
+固定Spark4.0.1 29434ea `basicPhysicalOperators.scala:416–456,614–672`、`basicLogicalOperators.scala`Range及`DataFrameRangeSuite.scala`为实际核读依据；本项目采用RDD分片/ordering/中断结构，保留DuckDB局部计算及其signed-ordinal资格拒绝。原native Range Task切片测试继续拥有多分片helper及边缘整数语义，它不证明新生产多slice RDD已接。上方Narrow/Shuffle/聚合组合、PG Range ingress/表达式重载、metrics及完整取消恢复仍缺。
