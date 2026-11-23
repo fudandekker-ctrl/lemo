@@ -367,7 +367,7 @@ NativeQueryTable通过已有Column::create直接提供永久Table.columns，再�
 
 [Focused测试](../../tests/native_planning/catalyst_query_test.cpp)覆盖真实Project/Filter/DataSourceV2Relation结构、非连续fieldID、全局source ID与局部occurrence分离、跨输入同名列/重复输入/不同构建的ExprId、四类Join及nullable输出、同一global source的selfjoin、无源OneRow/literal、真实native表达式编译消费与非法列/未支持形状拒绝。该测试不打开源文件、不执行PG server、查询Task或生产扫描，不能证明并行任务数或全SQL语义已迁移。
 
-ReadBuilder新增测试覆盖同源多occurrence、fresh builder、原query变更不改固定snapshot/schema、options、Table退出后的metadata寿命及失败边界；当前代码已集成，集中编译/验证待完成。原接口依据为固定SupportsRead/ScanBuilder、V2ScanRelationPushDown首次调用和DataSourceV2Suite实际builder夹具。扫描LP/PP与Task交接的当前范围归[SparkPlan owner](spark-plan.md#v2-batch-scan)。
+ReadBuilder新增测试覆盖同源多occurrence、fresh builder、原query变更不改固定snapshot/schema、options、Table退出后的metadata寿命及失败边界；当前provider合同及相邻扫描接缝七项通过[集中检查](../../runs/test-runner/20261123-scan-trunk-r2/report.json)，仅本段标明的覆盖域，不证明正式目录发布或生产Stage。原接口依据为固定SupportsRead/ScanBuilder、V2ScanRelationPushDown首次调用和DataSourceV2Suite实际builder夹具。扫描LP/PP与Task交接的当前范围归[SparkPlan owner](spark-plan.md#v2-batch-scan)。
 
 **后续主干：** 按原Analyzer/Optimizer/QueryExecution组装接入本LP，安装真实Table/Scan provider并统一来源/权限/snapshot交接，再接永久Planner和Stage/Task。完整迁移验收前不切生产默认入口，也不把旧小LP继续当长期结构扩展。未覆盖scalar/关系族归本adapter待办，完成须复用对应永久节点及DuckDB绑定、验证ID/NULL/类型与拒绝行为；无需把每个非阻塞函数补齐才推进catalog/阶段接口。
 
