@@ -87,6 +87,18 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             return; // Actual partition grouping is qualified by the RDD backend.
         }
         if(const auto union_node=std::dynamic_pointer_cast<const UnionExec>(node)) {
+            auto consumer = root;
+            while (consumer != node) {
+                if (!(std::dynamic_pointer_cast<const ProjectExec>(consumer) ||
+                        std::dynamic_pointer_cast<const FilterExec>(consumer)))
+                    throw UnsupportedQueryExecutionPath("native Union consumers require actual Project/Filter");
+                for (const auto &expression : consumer->expressions())
+                    if (!expression || !expression->deterministic())
+                        throw UnsupportedQueryExecutionPath("native Union requires deterministic Project/Filter consumers");
+                if (consumer->children().size() != 1)
+                    throw UnsupportedQueryExecutionPath("native Union consumer has invalid unary arity");
+                consumer = consumer->children()[0];
+            }
             const auto children=union_node->children();
             if(children.size()<2 || union_node->output().empty())
                 throw UnsupportedQueryExecutionPath("native Union requires nonempty positional batch branches");

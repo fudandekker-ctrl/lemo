@@ -310,12 +310,21 @@ std::vector<Region> regions(const std::shared_ptr<NativeBatchRDD> &root) {
             require(part && part->index()==0 && part->offset()==0 && part->count()==count,
                 "native LocalTableScan EP partition differs from its actual full slice");
         } else if (const auto united=std::dynamic_pointer_cast<NativeUnionRDD>(boundary)) {
-            require(current==root && current==boundary && region.steps.empty(),
-                "native Union EP supports its actual concatenated root only");
+            require((current==root || (current==united && native_union_input(*root)==united.get())) &&
+                native_union_input(*current)==united.get(),
+                "native Union EP requires its actual deterministic Project/Filter root chain");
             united->validate();
-            // UnionRDD delegates each occurrence independently. A shared metadata
-            // parent is not a persisted computation to materialize across Tasks.
-            for(const auto &parent:united->parents())region.parents.push_back(visit(parent,next_evaluation_scope++));
+            if(current!=united) {
+                // Preserve the actual common Union computation and its full
+                // ordinal layout. Its row-local consumer is a separate narrow
+                // computation, fused by the existing selector into the same Task.
+                gray.erase({scope,united.get()});path.pop_back();region.parents={scoped_visit(united)};
+            } else {
+                // UnionRDD delegates each occurrence independently. A shared metadata
+                // parent is not a persisted computation to materialize across Tasks.
+                require(region.steps.empty(),"native Union root acquired unrelated local steps");
+                for(const auto &parent:united->parents())region.parents.push_back(visit(parent,next_evaluation_scope++));
+            }
         } else if (const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(boundary)) {
             require(source->dependencies()->empty(),"native Source has unexpected dependencies");
         } else if (const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(boundary)) {
@@ -711,12 +720,15 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         return p::PhysicalColumn{p::ValueId(0),attribute->name(),attribute->data_type(),attribute->nullable(),
             p::ValueRole::Business,std::move(comparison)};
     };
-    using InputReferences=std::vector<std::optional<c::ExprId>>;
+    // Provenance is the actual already-qualified producer column, not a
+    // second ExprId lookup. Ordinary inputs still enter through strict
+    // ColumnScope; an authenticated Union cut can preserve every ordinal.
+    using InputReferences=std::vector<std::optional<p::PhysicalColumn>>;
     const auto passthrough_references=[](const e::SparkPlan::Attributes &attributes,const ColumnScope &inputs) {
         InputReferences references;
         for(const auto &attribute:attributes) {
             require(inputs.count(attribute->expr_id()),"native pass-through field has no actual producer occurrence");
-            references.emplace_back(attribute->expr_id());
+            references.emplace_back(inputs.at(attribute->expr_id()));
         }
         return references;
     };
@@ -741,17 +753,12 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         }
         return output;
     };
-    const auto columns=[&](const e::SparkPlan::Attributes &attributes,const ColumnScope &inputs,
-            const InputReferences &references) {
+    const auto columns=[&](const e::SparkPlan::Attributes &attributes,const InputReferences &references) {
         require(attributes.size()==references.size(),"native output expression provenance width differs");
         p::Columns output;
         for(size_t i=0;i<attributes.size();++i) {
             auto column=describe_column(attributes[i]);
-            const p::PhysicalColumn *inherited=nullptr;
-            if(references[i]) {
-                const auto found=inputs.find(*references[i]);
-                require(found!=inputs.end(),"native expression has no actual producer occurrence");inherited=&found->second;
-            }
+            const p::PhysicalColumn *inherited=references[i]?&*references[i]:nullptr;
             if(inherited && inherited->type.EqualsIncludingCollation(column.type) && inherited->nullable==column.nullable &&
                 inherited->role==column.role && same_comparison(inherited->comparison,column.comparison))column=*inherited;
             else column.value=p::ValueId(next_value++);
@@ -763,8 +770,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     };
     // Storage slots belong to the actual RDD layout. A row-domain carrier has
     // no Catalyst attribute/ExprId: its ValueId exists only in this compilation.
-    const auto layout_columns = [&](const NativeRDDOutputLayout &layout,const ColumnScope &inputs,const InputReferences &references) {
-        const auto business = columns(layout.business_attributes(),inputs,references);
+    const auto layout_columns = [&](const NativeRDDOutputLayout &layout,const InputReferences &references) {
+        const auto business = columns(layout.business_attributes(),references);
         const auto &mapping = layout.business_to_storage();
         const auto &schema = layout.storage_schema();
         require(mapping.size() == business.size(), "native output layout business mapping width differs");
@@ -849,6 +856,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(region.boundary);
         const auto &coalesced=region.coalesced;
         const auto united=std::dynamic_pointer_cast<NativeUnionRDD>(region.boundary);
+        const bool united_body=united && region.root==united;
+        const bool union_after_cutoff=united && !united_body;
         const auto local_table=std::dynamic_pointer_cast<NativeLocalTableRDD>(region.boundary);
         const auto range=std::dynamic_pointer_cast<NativeRangeRDD>(region.boundary);
         const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(region.boundary);
@@ -873,7 +882,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         const bool aggregate_body=aggregate && region.root==aggregate;
         const bool final_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Final;
         const auto aggregate_shuffle=final_aggregate?std::dynamic_pointer_cast<NativeShuffledRDD>(aggregate->parent()):nullptr;
-        const bool local_after_cutoff=(join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
+        const bool local_after_cutoff=union_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=std::make_shared<const NativeRDDOutputLayout>(
             native_rdd_output_layout(*region.root,final?storage_output_schema:std::optional<Schema>{}));
@@ -889,19 +898,19 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             require(inserted.second || same_column(inserted.first->second,column),
                 "native input ExprId is ambiguous across actual producer outputs");
         };
-        if(!united)for(const auto parent_index:region.parents) {
+        if(!united_body && !union_after_cutoff)for(const auto parent_index:region.parents) {
             const auto &parent=outputs.at(parent_index);const auto &attributes=parent.layout->business_attributes();
             for(size_t i=0;i<attributes.size();++i)
                 inherit(attributes[i]->expr_id(),parent.output.columns.at(parent.layout->business_to_storage().at(i)));
         }
         p::Columns source_output_columns;
         if(source) {
-            source_output_columns=columns(source->region()->output(),{},InputReferences(source->region()->output().size()));
+            source_output_columns=columns(source->region()->output(),InputReferences(source->region()->output().size()));
             for(size_t i=0;i<source->region()->output().size();++i)
                 inherit(source->region()->output()[i]->expr_id(),source_output_columns[i]);
         }
         InputReferences value_references;
-        if(united || local_table || range) {
+        if(united_body || local_table || range) {
             value_references.resize(layout->business_attributes().size());
         } else if(aggregate_body) {
             const auto &phase=*aggregate->phase_binding();const auto actual=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(aggregate->region());
@@ -910,12 +919,12 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             if(phase.phase()==c::AggregateMode::Partial) {
                 value_references.resize(layout->business_attributes().size());
                 for(size_t i=0;i<phase.group_input_ordinals().size();++i)
-                    value_references[i]=input.at(phase.group_input_ordinals()[i])->expr_id();
+                    value_references[i]=input_columns.at(input.at(phase.group_input_ordinals()[i])->expr_id());
             } else {
                 e::SparkPlan::Attributes evaluated;InputReferences evaluated_references;
                 for(size_t i=0;i<actual->grouping_expressions().size();++i) {
                     evaluated.push_back(actual->grouping_expressions()[i]->to_attribute());
-                    evaluated_references.emplace_back(input.at(phase.group_input_ordinals().at(i))->expr_id());
+                    evaluated_references.emplace_back(input_columns.at(input.at(phase.group_input_ordinals().at(i))->expr_id()));
                 }
                 const auto &results=actual->aggregate_attributes();evaluated.insert(evaluated.end(),results.begin(),results.end());
                 evaluated_references.resize(evaluated.size());
@@ -927,7 +936,21 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         } else if(!region.steps.empty()) {
             auto current=local_body?local_owner->parent()->region()->output():
                 source?source->region()->output():region.boundary->region()->output();
-            value_references=passthrough_references(current,input_columns);
+            if(union_after_cutoff) {
+                require(region.parents.size()==1 && native_union_input(*region.root)==united.get(),
+                    "native Union consumer lost its qualified actual cutoff");
+                const auto &parent=outputs.at(region.parents.front());
+                require(parent.layout->owner().get()==united.get() &&
+                    same_attributes(current,parent.layout->business_attributes()) &&
+                    parent.schema==native_rdd_task_output_schema(*united),
+                    "native Union consumer changed its complete common ordinal layout");
+                // Union's common output keeps distinct ValueIds for every slot,
+                // including repeated ExprIds. Project binds an AttributeReference
+                // through AttributeSeq below (the same first-ordinal rule as the
+                // native compiler), without globally weakening ColumnScope.
+                for(size_t i=0;i<current.size();++i)
+                    value_references.emplace_back(parent.output.columns.at(parent.layout->business_to_storage().at(i)));
+            } else value_references=passthrough_references(current,input_columns);
             for(const auto &step:region.steps) {
                 require(step->children().size()==1 && same_attributes(step->children()[0]->output(),current),
                     "native local expression provenance differs from its actual child output");
@@ -944,7 +967,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         }
         const p::NodeId node_id(next_node++);
         p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),
-            layout_columns(*layout,input_columns,value_references)}},{},{}};
+            layout_columns(*layout,value_references)}},{},{}};
         p::FragmentRequest request;request.identity=identity;request.session=session;request.output_schema=output_schema;
         std::map<p::OutputRef,p::PhysicalOutput> external_outputs;
         const auto add_input=[&](uint32_t port,p::OutputRef producer,const p::PhysicalOutput &external,
@@ -956,7 +979,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             fragment.schema=schema;fragment.source_columns=external.columns;fragment.bindings=input.bindings;
             request.inputs.push_back(std::move(fragment));external_outputs.emplace(producer,external);
         };
-        if(united) {
+        if(united_body) {
             united->validate();
             require(region.root==united && region.parents.size()==united->parents().size() && region.steps.empty(),
                 "native Union lost its actual root/branch occurrences");

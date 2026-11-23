@@ -429,7 +429,7 @@ d2bd3990相对a3cc4ab7的完整6文件由未参与本批实现的agent在独立�
 
 默认 CheckAnalysis 的 set_operation_types_compatible 已由原 Analyzer factory 接入：只接受完整且精确一致（含 collation）的 Union 类型，调用既有 find_native_set_operation_type 并要求返回类型不变；非 Union 不借此开放。沿固定 Spark CheckAnalysis.scala:711–743/972–981 保留检查位置，类型语义仍归 DuckDB/native binder；结构/nullability 的 Spark 规则仅适配到当前精确 native 域，不扩大为全部嵌套或类型对齐。真实 Analyzer 测试增加两 ANSI 模式下普通 Union、缺能力拒绝及独立 callback 的连接所有权；真实默认Analyzer及网络聚焦补验已通过，实际报告见RDD owner。
 
-QueryExecution 沿 actual UnionExec 的真实 deterministic P/F→BatchScan 树独立重证身份/布局，再进入原默认 Planner/准备/SQLExecutionRDD→EP；不装新阶段 override 或旧全查询 compiler fallback。限定 actual 根 Union 与 producer 局部物理值、分支 occurrence、direct compute/columnar 差异和测试设计统一归[RDD owner](rdd-core.md#native-union-rdd)。6 场景+重放/7 执行/25 selected 已由新网络夹具实际通过；首轮CheckAnalysis缺装配失败及修订证据见RDD owner；不扩大既有 PG 验收范围。PG 多 block/UNION ingress、其它父族及上方消费者、零 partition、非确定 P/F、完整 Session/取消恢复/AQE 仍未开放。
+QueryExecution 沿 actual UnionExec 的真实 deterministic P/F→BatchScan 树独立重证身份/布局，再进入原默认 Planner/准备/SQLExecutionRDD→EP；不装新阶段 override 或旧全查询 compiler fallback。限定 actual 根 Union 与 producer 局部物理值、分支 occurrence、direct compute/columnar 差异和测试设计统一归[RDD owner](rdd-core.md#native-union-rdd)。6 场景+重放/7 执行/25 selected 已由新网络夹具实际通过；首轮CheckAnalysis缺装配失败及修订证据见RDD owner；不扩大既有 PG 验收范围。PG多block/UNION ingress、其它父族及非P/F上方消费者、零partition、非确定P/F、完整Session/取消恢复/AQE仍未开放。后继[上方确定性P/F](rdd-core.md#native-union-consumers)已接入待验证：Before保原透明SubqueryAlias，真实FinishAnalysis后及PP只核实际P/F→Union链；其新组合的source/运行/审查状态归该owner，原根Union的7执行/25selected不认证该组合。
 
 
 <a id="native-read-coalesce"></a>

@@ -130,6 +130,9 @@ NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionRDD &, cons
 // A borrowed result remains owned by the supplied immutable RDD lineage.
 const NativeCoalescedRDD *native_coalesced_input(const NativeBatchRDD &);
 NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchRDD &, const std::optional<Schema> & = {});
+// Actual ordinary Union scope, optionally below deterministic Project/Filter.
+// Computed consumers bind its complete common output through an explicit cut.
+const NativeUnionRDD *native_union_input(const NativeBatchRDD &);
 class NativeDataSourceRDD;
 // Genuine RDD metadata and execution, not an alias to PhysicalRDDGraph. The
 // region is a detached clone so SparkPlan's cached RDD cannot retain itself.

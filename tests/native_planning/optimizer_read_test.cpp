@@ -213,6 +213,48 @@ void union_profile(Fixture &f) {
                 "Union must refuse Task-context-dependent P/F before expression lowering");
         }
     }
+    const auto aliases=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(input->output()[1],"duplicate"),
+        std::make_shared<c::Alias>(input->output()[0],"duplicate")},input);
+    const auto filtered=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(input->output()[1]),input);
+    const auto chain=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(std::make_shared<c::IsNull>(filtered->output()[1]),"computed"),
+        std::make_shared<c::Alias>(filtered->output()[0],"key")},filtered);
+    for(const LP &consumer:std::vector<LP>{aliases,filtered,chain}) {
+        validate_native_optimizer_read_plan(*f.connection,consumer,c::OptimizerReadPhase::Before);
+        validate_native_optimizer_read_plan(*f.connection,optimizer.execute(consumer),c::OptimizerReadPhase::After);
+    }
+    // Before already accepts qualifier-only SubqueryAlias. The real
+    // FinishAnalysis must remove it before the After proof is evaluated.
+    const auto raw_alias=std::make_shared<c::SubqueryAlias>("union_input",input);
+    const auto alias_filter=std::make_shared<c::Filter>(
+        std::make_shared<c::IsNotNull>(raw_alias->output()[1]),raw_alias);
+    const auto alias_consumer=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(std::make_shared<c::IsNull>(alias_filter->output()[1]),"computed"),
+        std::make_shared<c::Alias>(alias_filter->output()[0],"key")},alias_filter);
+    for(const LP &raw:std::vector<LP>{raw_alias,alias_consumer}) {
+        validate_native_optimizer_read_plan(*f.connection,raw,c::OptimizerReadPhase::Before);
+        const auto prepared=optimizer.execute(raw);
+        check(!prepared->exists([](const LP &node){return bool(std::dynamic_pointer_cast<const c::SubqueryAlias>(node));}),
+            "real FinishAnalysis did not remove the raw Union alias wrapper");
+        validate_native_optimizer_read_plan(*f.connection,prepared,c::OptimizerReadPhase::After);
+    }
+    const auto upper_random=std::make_shared<c::Project>(c::Project::ProjectList{
+        std::make_shared<c::Alias>(c::Rand::from_seed(1),"random")},input);
+    for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
+        try { validate_native_optimizer_read_plan(*f.connection,upper_random,phase);
+            throw std::runtime_error("nondeterministic Union consumer was admitted"); }
+        catch(const c::UnsupportedOptimizerPath &error) {
+            check(std::string(error.what()).find("deterministic Project/Filter consumers")!=std::string::npos,
+                "Union must refuse its actual nondeterministic root chain before expression lowering");
+        }
+        for(const LP &outside:std::vector<LP>{
+                c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(1)),input),
+                std::make_shared<c::Repartition>(1,false,input),
+                std::make_shared<c::Union>(c::LogicalPlan::Children{input,first})})
+            rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,outside,phase);});
+    }
+    check(f.splits==0,"Union consumer qualification or optimization discovered source partitions");
     const auto narrow=std::make_shared<c::Project>(c::Project::ProjectList{second->output()[0]},second);
     rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
         std::make_shared<c::Union>(c::LogicalPlan::Children{first,narrow}),c::OptimizerReadPhase::Before);});

@@ -39,7 +39,21 @@ using Attributes = c::LogicalPlan::Attributes;
 template<class T, class Node> bool exact(const Node &node) { return typeid(node) == typeid(T); }
 [[noreturn]] void unsupported(const char *feature) { throw c::UnsupportedOptimizerPath(feature); }
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
-void check_union(const c::Union &node) {
+void check_union(const c::Union &node, const LP &root, c::OptimizerReadPhase phase) {
+    auto consumer = root;
+    while (consumer.get() != &node) {
+        const bool project_filter = exact<c::Project>(*consumer) || exact<c::Filter>(*consumer);
+        const bool raw_alias = phase == c::OptimizerReadPhase::Before && exact<c::SubqueryAlias>(*consumer);
+        if (!project_filter && !raw_alias)
+            unsupported("native read Union consumers require an actual Project/Filter root chain");
+        // FinishAnalysis removes the raw qualifier-only wrapper. Do not
+        // narrow the existing Before domain while qualifying execution P/F.
+        if (project_filter) for (const auto &expression : consumer->expressions())
+            if (!expression || !expression->deterministic())
+                unsupported("native read Union requires deterministic Project/Filter consumers");
+        require(consumer->children().size() == 1, "native read Union consumer has invalid unary arity");
+        consumer = consumer->children()[0];
+    }
     if (node.by_name() || node.allow_missing_col() || node.children().size()<2 || node.is_streaming())
         unsupported("native read Union requires ordinary positional batch branches");
     const auto first=node.children().front()->output();
@@ -195,7 +209,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         require(!node->is_streaming(), "native read optimizer does not accept streaming plans");
         if (exact<c::Union>(*node)) {
             const auto union_node=std::dynamic_pointer_cast<const c::Union>(node);
-            check_union(*union_node);
+            check_union(*union_node, plan, phase);
             for(const auto &child:node->children())visit(child);
             return; // Union declares positional outputs, not merged input references.
         }

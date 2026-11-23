@@ -11,6 +11,8 @@
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "cspark/catalyst/expressions/random_expressions.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/rdd/dependency.hpp"
 #include "cspark/rdd/dynamic_variable.hpp"
@@ -95,8 +97,11 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     }
     conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
 }
+enum class Consumer { None, Aliases, Computed, Filter, Chain, Empty };
 struct Case {
     bool repeated=false, empty_branch=false, reorder_right=false, duplicate_labels=false, duplicate_output=false;
+    Consumer consumer=Consumer::None;
+    bool nonnull_right=false;
 };
 struct Built {
     NativeRDDExecution execution;
@@ -113,6 +118,21 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
     auto services=std::make_shared<Services>(runtime,context);
     auto connection=std::make_shared<d::Connection>(runtime->database());
     auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    if(scenario.consumer!=Consumer::None) {
+        // CombineUnions has its own Project-through-Union implementation in
+        // the early Union batch. Exclude that optional entry as well as the
+        // standalone projection rule; preserve the actual consumer RDDs.
+        auto excluded=conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+            ",org.apache.spark.sql.catalyst.optimizer.PushProjectionThroughUnion"
+            ",org.apache.spark.sql.catalyst.optimizer.CombineUnions"
+            ",org.apache.spark.sql.catalyst.optimizer.ColumnPruning";
+        if(scenario.consumer==Consumer::Filter || scenario.consumer==Consumer::Chain || scenario.consumer==Consumer::Empty)
+            excluded+=",org.apache.spark.sql.catalyst.optimizer.PushDownPredicates"
+                ",org.apache.spark.sql.catalyst.optimizer.PushPredicateThroughNonJoin";
+        if(scenario.consumer==Consumer::Chain)
+            excluded+=",org.apache.spark.sql.catalyst.optimizer.CollapseProject";
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
+    }
     auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
         std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
         NativeReadCachePolicy::DisabledRegistration,NativeReadSessionOptions{});
@@ -126,6 +146,8 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         c::LogicalPlan::Ptr logical=build_catalyst_query(*connection,query,provider);
         if(empty)logical=std::make_shared<c::Filter>(std::make_shared<c::And>(
             std::make_shared<c::IsNull>(logical->output()[0]),std::make_shared<c::IsNull>(logical->output()[1])),logical);
+        if(name=="right" && scenario.nonnull_right)
+            logical=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(logical->output()[0]),logical);
         if(name=="left" && scenario.duplicate_output) {
             const auto key=logical->output()[0];
             logical=std::make_shared<c::Project>(c::Project::ProjectList{key,key},logical);
@@ -142,11 +164,75 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
     const auto first=branch("left",left,scenario.empty_branch,false);
     const auto second=branch("right",right,false,scenario.reorder_right);
     c::LogicalPlan::Children children{first,second};if(scenario.repeated)children.push_back(first);
-    auto logical=std::make_shared<c::Union>(std::move(children));
+    c::LogicalPlan::Ptr logical=std::make_shared<c::Union>(std::move(children));
+    if(scenario.consumer==Consumer::Aliases && !scenario.repeated) {
+        // These real Session refusals exercise the installed LP/read profile;
+        // they are not an isolated test of the later PP-only check.
+        const auto copy=logical->clone();
+        const auto random=std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(c::Rand::from_seed(3),"random")},copy);
+        rejects([&]{session->execute_plan(random)->executed_plan();},"deterministic Project/Filter consumers");
+        const auto limited=c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(1)),copy);
+        rejects([&]{session->execute_plan(limited)->executed_plan();},"Union consumers require");
+        check(*splits==0,"unsupported Union consumers discovered source partitions");
+    }
+    if(scenario.consumer==Consumer::Aliases) {
+        const auto output=logical->output();
+        logical=std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(output[1],"duplicate"),std::make_shared<c::Alias>(output[0],"duplicate")},logical);
+    } else if(scenario.consumer==Consumer::Computed) {
+        const auto output=logical->output();
+        logical=std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(output[1]),"duplicate"),
+            std::make_shared<c::Alias>(output[0],"duplicate")},logical);
+    } else if(scenario.consumer==Consumer::Filter || scenario.consumer==Consumer::Empty) {
+        const auto output=logical->output();
+        const c::Expression::Ptr condition=scenario.consumer==Consumer::Empty
+            ? c::Expression::Ptr(std::make_shared<c::And>(std::make_shared<c::IsNull>(output[0]),std::make_shared<c::IsNull>(output[1])))
+            : c::Expression::Ptr(std::make_shared<c::IsNotNull>(output[1]));
+        logical=std::make_shared<c::Filter>(condition,logical);
+    } else if(scenario.consumer==Consumer::Chain) {
+        const auto output=logical->output();
+        logical=std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(output[1],"first"),std::make_shared<c::Alias>(output[0],"second")},logical);
+        logical=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(logical->output()[0]),logical);
+        const auto filtered=logical->output();
+        logical=std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(filtered[0]),"duplicate"),
+            std::make_shared<c::Alias>(filtered[1],"duplicate")},logical);
+    }
     auto qe=session->execute_plan(logical);
     const auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
     check(bool(wrapper),"Union omitted actual QueryExecution/SQLExecutionRDD");
-    const auto actual=std::dynamic_pointer_cast<NativeUnionRDD>(wrapper->sql_rdd);
+    const auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    check(bool(root),"Union omitted its actual native RDD root");
+    auto owner=root;size_t consumers=0,projects=0,filters=0;
+    while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(owner)) {
+        const auto project=std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region());
+        const auto filter=std::dynamic_pointer_cast<const e::FilterExec>(narrow->region());
+        check(bool(project) || bool(filter),"Union consumer escaped actual P/F");
+        for(const auto &expression:narrow->region()->expressions())
+            check(expression && expression->deterministic(),"Union consumer lost deterministic qualification");
+        const auto dependencies=narrow->dependencies();
+        const auto dependency=dependencies->size()==1
+            ? std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front()) : nullptr;
+        check(dependency && dependency->rdd()==narrow->parent() && *narrow->partitions()==*narrow->parent()->partitions(),
+            "Union consumer changed its actual one-to-one partition identity");
+        ++consumers;projects+=bool(project);filters+=bool(filter);owner=narrow->parent();
+    }
+    const auto actual=std::dynamic_pointer_cast<NativeUnionRDD>(owner);
+    const bool retained_consumer=scenario.consumer==Consumer::None ? root==actual : consumers>0;
+    if(!retained_consumer)
+        std::cerr<<"UNION_CONSUMER_PLAN consumer="<<int(scenario.consumer)<<" projects="<<projects<<" filters="<<filters
+            <<" excluded="<<conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")
+            <<"\noptimized:\n"<<qe->optimized_plan()->tree_string()<<"physical:\n"<<qe->executed_plan()->tree_string();
+    check(retained_consumer,"default chain eliminated the actual upper Union P/F consumer");
+    if(scenario.consumer==Consumer::Filter || scenario.consumer==Consumer::Empty || scenario.consumer==Consumer::Chain)
+        check(filters>=1,"optional predicate exclusions did not retain an actual upper Union Filter");
+    if(scenario.consumer==Consumer::Chain)
+        check(projects>=2 && consumers>=3,"optional Project exclusions did not retain actual upper Union P/F chain");
+    if(scenario.consumer==Consumer::Filter)
+        check(!root->region()->output()[1]->nullable(),"actual upper Union Filter lost nullable refinement");
     check(actual && actual->parents().size()==(scenario.repeated?3U:2U),"default Planner lost actual Union branch occurrences");
     actual->validate();
     const auto physical=std::dynamic_pointer_cast<const e::UnionExec>(actual->region());
@@ -189,8 +275,14 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         check(fields[i]->expr_id()==first_output[i]->expr_id() && fields[i]->nullable()==nullable,
             "Union output lost first branch identity or merged nullable contract");
     }
-    Schema storage{{101,"published_key",encode_duckdb_storage_type(fields[0]->data_type()),true},
-        {109,"published_value",encode_duckdb_storage_type(fields[1]->data_type()),true}};
+    const auto published=root->region()->output();
+    check(published.size()==2,"Union consumer changed its requested two-column result");
+    if(scenario.nonnull_right)
+        check(actual->parents()[0]->region()->output()[0]->nullable() &&
+            !actual->parents()[1]->region()->output()[0]->nullable() && fields[0]->nullable(),
+            "Union common nullability did not merge actual nullable/nonnullable branch outputs");
+    Schema storage{{101,"published_key",encode_duckdb_storage_type(published[0]->data_type()),true},
+        {109,"published_value",encode_duckdb_storage_type(published[1]->data_type()),true}};
     auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(260),0},p::SessionId(261),storage);
     check(execution.query.validation && validate_plan(execution.query).size()==1 && execution.query.stages.size()==1 &&
         execution.query.stages[0].tasks.size()==tasks && execution.query.stages[0].exchanges.empty(),
@@ -209,11 +301,14 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         std::cout<<"UNION_REPEATED_EXPR_ID logical=1 actual_first="
             <<(first_output[0]->expr_id()==first_output[1]->expr_id())<<" physical_distinct=1\n";
     }
-    check(execution.public_schema.fields[0].name==(scenario.duplicate_labels?"duplicate":"key") &&
-        execution.public_schema.fields[1].name==(scenario.duplicate_labels?"duplicate":scenario.duplicate_output?"key":"value"),
-        "Union changed requested first-side public labels");
-    for(size_t i=0;i<fields.size();++i)check(execution.output_expr_ids[i]==fields[i]->expr_id() &&
-        execution.public_schema.fields[i].name==fields[i]->name(),"Union changed actual public column identity/name");
+    if(scenario.consumer==Consumer::None)
+        check(execution.public_schema.fields[0].name==(scenario.duplicate_labels?"duplicate":"key") &&
+            execution.public_schema.fields[1].name==(scenario.duplicate_labels?"duplicate":scenario.duplicate_output?"key":"value"),
+            "Union changed requested first-side public labels");
+    for(size_t i=0;i<published.size();++i)check(execution.output_expr_ids[i]==published[i]->expr_id() &&
+        execution.public_schema.fields[i].name==published[i]->name() &&
+        execution.public_schema.fields[i].nullable==published[i]->nullable(),
+        "Union consumer changed actual root public column identity/name/nullability");
     return {std::move(execution),session,runtime,std::move(inputs),scenario,tasks};
 }
 void run(const Directory &directory) {
@@ -223,8 +318,15 @@ void run(const Directory &directory) {
     oracle.query("COPY (SELECT * FROM (VALUES (3::BIGINT,30::BIGINT),(4,NULL),(NULL,40))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     oracle.query("COPY (SELECT * FROM (VALUES (8::BIGINT,80::BIGINT),(8,80),(NULL,90))t(key,value)) TO "+sql_string(cfile.string())+" (FORMAT PARQUET)");
     const auto left=discover_parquet_table({a,b}),right=discover_parquet_table({cfile});
-    const std::vector<Case> cases{{},{true,false,false,false},{false,true,false,false},
+    std::vector<Case> cases{{},{true,false,false,false},{false,true,false,false},
         {false,false,true,true},{true,true,true,true},{false,false,true,false,true}};
+    for(bool repeated:{false,true}) {
+        cases.push_back({repeated,false,false,false,false,Consumer::Aliases});
+        cases.push_back({repeated,false,true,true,false,Consumer::Computed});
+        cases.push_back({repeated,false,false,false,false,Consumer::Filter,true});
+        cases.push_back({repeated,false,false,false,false,Consumer::Chain});
+        cases.push_back({repeated,false,false,false,false,Consumer::Empty});
+    }
     std::vector<Built> plans;for(const auto &scenario:cases)plans.push_back(compile(left,right,scenario));
     for(const auto &built:plans) {
         check(built.session.expired() && built.runtime.expired(),"Union EP retained Session/runtime");
@@ -232,13 +334,24 @@ void run(const Directory &directory) {
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
-    for(size_t iteration=0;iteration<plans.size()+1;++iteration) {
-        const auto &built=plans[iteration%plans.size()];const auto scenario=built.scenario;
+    std::vector<size_t> schedule;
+    for(size_t i=0;i<plans.size();++i)schedule.push_back(i);
+    schedule.push_back(0); // Original root-Union artifact replay remains mandatory.
+    schedule.push_back(6); // First upper-P/F artifact must independently replay.
+    size_t base_selected=0,total_selected=0;
+    for(size_t iteration=0;iteration<schedule.size();++iteration) {
+        const auto index=schedule[iteration];const auto &built=plans[index];const auto scenario=built.scenario;
         const auto l=std::string("SELECT key AS x,")+(scenario.duplicate_output?"key AS y":"value AS y")+" FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])"+
             (scenario.empty_branch?" WHERE key IS NULL AND value IS NULL":"");
         const auto r=std::string("SELECT ")+(scenario.reorder_right?"value AS x,key AS y":"key AS x,value AS y")+
-            " FROM read_parquet("+sql_string(cfile.string())+")";
-        const auto expected="("+l+") UNION ALL ("+r+")"+(scenario.repeated?" UNION ALL ("+l+")":"");
+            " FROM read_parquet("+sql_string(cfile.string())+")"+(scenario.nonnull_right?" WHERE key IS NOT NULL":"");
+        const auto united="("+l+") UNION ALL ("+r+")"+(scenario.repeated?" UNION ALL ("+l+")":"");
+        std::string expected=united;
+        if(scenario.consumer==Consumer::Aliases)expected="SELECT u.y AS x,u.x AS y FROM ("+united+")u";
+        else if(scenario.consumer==Consumer::Computed)expected="SELECT u.y IS NULL AS x,u.x AS y FROM ("+united+")u";
+        else if(scenario.consumer==Consumer::Filter)expected="SELECT u.x,u.y FROM ("+united+")u WHERE u.y IS NOT NULL";
+        else if(scenario.consumer==Consumer::Chain)expected="SELECT u.y IS NULL AS x,u.x AS y FROM ("+united+")u WHERE u.y IS NOT NULL";
+        else if(scenario.consumer==Consumer::Empty)expected="SELECT u.x,u.y FROM ("+united+")u WHERE u.x IS NULL AND u.y IS NULL";
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
         const auto actual="SELECT published_key AS x,published_value AS y FROM read_parquet("+sql_string(result.string())+")";
@@ -251,7 +364,14 @@ void run(const Directory &directory) {
         }
         check(selected.size()==built.tasks && attempts==built.tasks,"Union lost or duplicated actual task/attempt domain");
         for(const auto &task:built.execution.query.stages[0].tasks)check(selected.count(task.id)==1,"Union selected wrong actual concatenated task identity");
+        total_selected+=attempts;if(index<6)base_selected+=attempts;
+        check(built.execution.query.stages.size()==1 && built.execution.query.stages[0].tasks.size()==built.tasks,
+            "Union execution mutated the replayable original artifact");
+        std::cout<<"NATIVE_UNION_CONSUMER consumer="<<int(scenario.consumer)<<" repeated="<<scenario.repeated
+            <<" tasks="<<attempts<<" replay="<<(iteration>=plans.size())<<'\n';
     }
+    check(base_selected==25 && total_selected==68 && schedule.size()==18,
+        "Union original 7 executions/25 selected or upper-consumer 18 executions/68 selected matrix changed");
 }
 }
 int main() {

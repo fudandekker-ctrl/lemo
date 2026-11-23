@@ -22,6 +22,7 @@
 #include "cspark/catalyst/catalog/catalog_manager.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/catalyst/expressions/bound_attribute.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
 #include "cspark/table/parquet.hpp"
 #include "cspark/storage/storage.hpp"
@@ -351,6 +352,69 @@ void bad_external_contract(const std::shared_ptr<e::SQLExecutionRDD> &wrapper) {
     auto wrong_schema=request;wrong_schema.inputs[0].schema[0].id+=500;check_bad(wrong_schema,"factory changed input schema",true);
     auto mislabeled=request;mislabeled.kind=p::PhysicalNodeKind::Source;check_bad(mislabeled,"snapshot kind differs",false);
 }
+// A prepared-PP/EP contract fixture, deliberately bypassing Analyzer for the
+// Union and its consumers. Analyzer may renew duplicate ExprIds; this case must
+// exercise the real same-id common slots at the CLI cutoff itself.
+void union_cutoff_ordinals(const Directory &directory,const TableDefinition &fixed) {
+    auto session=std::make_shared<Session>(directory.path/"union-cutoff-services");
+    e::QueryExecution source_query(session,source_only(session,fixed));
+    const auto source_wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(source_query.to_rdd());
+    const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(source_wrapper->sql_rdd);
+    check(bool(source),"Union cutoff fixture lost its actual fixed-source RDD");
+    auto captured=source_wrapper->captured_execution_conf_scope();
+    const auto attributes=source->region()->output();
+    auto repeated_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{attributes[0],attributes[0]},source->region());
+    auto distinct_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{attributes[1],attributes[0]},source->region());
+    auto repeated=session->native_backend->project(repeated_node,source);
+    auto distinct=session->native_backend->project(distinct_node,source);
+    auto union_node=std::make_shared<e::UnionExec>(e::SparkPlan::Children{repeated_node,distinct_node});
+    auto united=std::dynamic_pointer_cast<NativeUnionRDD>(session->native_backend->union_all(union_node,{repeated,distinct}));
+    check(united && united->get_num_partitions()==source->get_num_partitions()*2,
+        "Union cutoff changed the complete actual branch occurrence domain");
+    const auto common=united->region()->output();
+    check(common.size()==2 && common[0]->expr_id()==common[1]->expr_id() &&
+        c::AttributeSeq(common).index_of(common[1]->expr_id())==0,
+        "Union cutoff fixture lost the actual repeated ExprId/first-ordinal binding");
+    auto common_wrapper=std::make_shared<e::SQLExecutionRDD>(united,*session->conf);
+    auto common_ep=lower_native_rdd_execution(common_wrapper,{p::PlanId(280),0},p::SessionId(281));
+    check(common_ep.result.columns.size()==2 && common_ep.result.columns[0].value!=common_ep.result.columns[1].value,
+        "Union common positions collapsed before the upper consumer");
+    const auto input="read_parquet(["+sql_string((directory.path/"a.parquet").string())+","+
+        sql_string((directory.path/"b.parquet").string())+","+sql_string((directory.path/"a.parquet").string())+"])";
+    auto expected=[&](const std::string &sql) {
+        auto result=session->connection->Query(sql);if(result->HasError())result->ThrowError();
+        Rows rows;
+        while(auto chunk=result->Fetch())for(d::idx_t row=0;row<chunk->size();++row) {
+            const auto first=chunk->GetValue(0,row),second=chunk->GetValue(1,row);
+            rows.push_back((first.IsNull()?"NULL":first.ToString())+std::string("|")+(second.IsNull()?"NULL":second.ToString()));
+        }
+        std::sort(rows.begin(),rows.end());return rows;
+    };
+    auto project_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
+        std::make_shared<c::Alias>(common[1],"selected"),std::make_shared<c::Alias>(common[0],"selected")},united->region());
+    auto projected=session->native_backend->project(project_node,united);
+    auto projected_wrapper=std::make_shared<e::SQLExecutionRDD>(projected,*session->conf);
+    auto project_ep=lower_native_rdd_execution(projected_wrapper,{p::PlanId(282),0},p::SessionId(283));
+    check(project_ep.query.stages.size()==1 && project_ep.query.stages[0].tasks.size()==size_t(united->get_num_partitions()) &&
+        project_ep.result.columns.size()==2 && project_ep.result.columns[0].value==project_ep.result.columns[1].value &&
+        project_ep.output_expr_ids[0]!=common[0]->expr_id() && project_ep.output_expr_ids[1]!=common[0]->expr_id() &&
+        project_ep.public_schema.fields[0].name=="selected" && project_ep.public_schema.fields[1].name=="selected",
+        "Union upper Project lost its actual output/provenance or added materialization");
+    check(worker_execute(project_ep,directory.path/"union-cutoff-project")==expected(
+        "SELECT key,key FROM "+input+" UNION ALL SELECT value,value FROM "+input),
+        "Union upper Project did not bind repeated ExprId to the actual first common ordinal");
+    auto filter_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNull>(common[1]),united->region());
+    auto filtered=session->native_backend->filter(filter_node,united);
+    auto filtered_wrapper=std::make_shared<e::SQLExecutionRDD>(filtered,*session->conf);
+    auto filter_ep=lower_native_rdd_execution(filtered_wrapper,{p::PlanId(284),0},p::SessionId(285));
+    check(filter_ep.query.stages.size()==1 && filter_ep.query.stages[0].tasks.size()==size_t(united->get_num_partitions()) &&
+        filter_ep.result.columns.size()==2 && filter_ep.result.columns[0].value!=filter_ep.result.columns[1].value &&
+        filter_ep.output_expr_ids[0]==common[0]->expr_id() && filter_ep.output_expr_ids[1]==common[1]->expr_id(),
+        "Union upper Filter collapsed positional outputs with the same ExprId");
+    check(worker_execute(filter_ep,directory.path/"union-cutoff-filter")==expected(
+        "SELECT key,key FROM "+input+" WHERE key IS NULL UNION ALL SELECT value,key FROM "+input+" WHERE value IS NULL"),
+        "Union upper Filter changed first-ordinal predicate binding or a distinct common output slot");
+}
 void actual_ep(const Directory &directory,const TableDefinition &fixed) {
     auto session=std::make_shared<Session>(directory.path/"services");session->conf->set_conf_string("spark.sql.optimizer.maxIterations","101");
     session->source_split=[](p::SourcePartitionDomain domain){
@@ -422,6 +486,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        actual_ep(directory,fixed);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

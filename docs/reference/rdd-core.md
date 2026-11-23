@@ -719,7 +719,7 @@ P/F无公开output ordering时走原普通native region。需要保序时复用n
 <a id="native-union-rdd"></a>
 ### ordinary Union 的真实分支 RDD 与 EP 交接
 
-当前源码已接入 actual UnionExec→NativeUnionRDD→既有 UnionAll BranchProjection/Concatenate→原 TaskVariants/Worker 的限定路径，**产品构建及限定运行通过，98a31c3d修订快照独立静态复审未发现可操作问题**。首域为根 Union、2..128 个实际 fixed-source 或 deterministic Project/Filter 分支、每父实际分区数为正、无 partitioner、非零业务输出及按位置精确对齐的 native 类型；PP 仍为 UnknownPartitioning/空 ordering，不从实际分区和推造物理分布保证。上方消费者、嵌套 Union、其它父族不在首域。
+当前源码已接入 actual UnionExec→NativeUnionRDD→既有 UnionAll BranchProjection/Concatenate→原 TaskVariants/Worker 的限定路径，**产品构建及限定运行通过，98a31c3d修订快照独立静态复审未发现可操作问题**。首域为根 Union、2..128 个实际 fixed-source 或 deterministic Project/Filter 分支、每父实际分区数为正、无 partitioner、非零业务输出及按位置精确对齐的 native 类型；PP 仍为 UnknownPartitioning/空 ordering，不从实际分区和推造物理分布保证。原根Union首批不含上方消费者；后继确定性P/F已接入待验证，见[消费者合同](#native-union-consumers)。嵌套Union、其它父族和非P/F消费者仍不在该限定域。
 
 [NativeUnionRDD](../../include/cspark/spark_task/native_rdd.hpp)由真实 backend 签发并保存 actual PP/parent/services/Context。每个分支 occurrence 独立拥有 RangeDependency，实际输出分区按分支次序拼接，NativeUnionRDDPartition 保存全局 index、parent_index 和原 const parent partition；相同父指针的重复 occurrence 不去重。validate 重证父身份、精确布局、真实窄依赖、RangeDependency 范围及分区指针/位置；preferred locations 委托原父分区。普通 UnionRDD 与同分区域逐分区合并的 UnionLocal 不混用。
 
@@ -737,6 +737,23 @@ Spark 输出的首侧 ExprId 不等于跨分支物理值身份。EP 为每个 Un
 
 [正式PG spark-read相邻补验](../../runs/test-runner/20261124-native-union-pg/report.json)通过现有Source/PF/COUNT/TopK/Collect范围，验证共用列来源处理的消费者；不代表PG UNION ingress已接。
 
+
+<a id="native-union-consumers"></a>
+### ordinary Union 上方 Project/Filter 的整 Task 交接
+
+当前兼容实现已接入正式源码，**尚未构建、运行或独立审查**。首域为实际确定性P/F→ordinary Union，分支沿上一节fixed Source/确定性P/F、正分区域、无partitioner、位置精确类型及非零业务输出；保原Unknown分布/空ordering，不穿越其它算子、第二Union或Coalesce。根Union已验证证据不认证本组合。
+
+只读native_union_input先定位actual Union，无Union时返回空而不拒绝其它既有家族；命中后核actual children/output、同context/services、真实OneToOneDependency和完整occurrence分区域/父索引。whole-root native编译在最终root clone中找到actual Union cutoff，输入保持完整common storage schema，复用原binder/原生输入和P/F计算；输出layout及row-domain proof归actual上方root。direct compute与columnar仍沿原拒绝边界，不放松Source TaskContext检查。
+
+EP保留真实Union common NodeDescription及BranchProjection/Concat的width/type/nullable/identity合同，另以既有LocalUnary computation表达上方P/F，由原narrow selector按完整同一分区域融合，不新增Stage、物化、wire、row/value serde或状态权威。common各ordinal持独立ValueId，不能把末端输出schema反填Union；内部表达式provenance保存已核producer PhysicalColumn，非Union输入仍先经过原严格ColumnScope。仅认证的Union cut按完整ordinal供给列；上方AttributeReference沿实际AttributeSeq/BindReferences首匹配，Filter保完整位置，computed输出freshperordinal，不能按同名/同ExprId猜物理值。
+
+重复first-PP ExprId的原Union common/Concat保{0,1}，上方Attribute投影则按固定源首匹配为{0,0}；两者合同不同。Filter按ExprId强化非空而native谓词绑定首slot，现有native layout/row-domain guards仅核owner/bindings/type/行域，不独立证明各位置nullable。资格helper因此逐actualFilter比较input/output：nullable→NOT NULL仅接纳该ExprId的首匹配slot，其它尚未证明的跨slot强化明确拒绝，不改PP或全局nullable策略；已独立nonnullable sibling不误拒。即使某些重复slot经先前Project已等价，未取得逐位置证明时仍保守拒绝，后继可在该资格边界补等价证明，不把同ExprId当现成物理事实。新增[nullable delta来源](../../runs/spark-porting-source/native-union-consumers-nullability-next/manifest.json)已应用（patch SHA256 512c52a7da94c00d0bc572b881444e61863a3aa80cc9c47386af75c4932301f5），实际NULL文件反例、IsNull正例和真实branch Filter保证的已nonnullable sibling正例尚待运行。
+
+LP/PP profile保相同确定性P/F root资格；优化前透明SubqueryAlias保原Before支持，由真实FinishAnalysis去除后再按After/PP资格核对，不拿raw Alias当优化后计划。默认Session网络对真实upper PP/RDD形状做断言；为留住这些实际消费者，只在相应测试中排除可选PushProjectionThroughUnion及早期CombineUnions内部的独立投影下推入口、ColumnPruning，Filter另排除PushDownPredicates及Extract Python UDFs批次独立PushPredicateThroughNonJoin，Chain再排除CollapseProject。必要Analyzer、proof、Planner/准备链不关闭。
+
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实读UnionRDD.scala:77–112、basicPhysicalOperators.scala:68–103/274–287/686–715、RDDSuite.scala:130–181，以及BoundAttribute.scala/AttributeSeq的首ordinal绑定；未运行JVM suites。采用源occurrence/RangeDependency和逐分区P/F消费，局部表达式/计算仍归DuckDB。已应用[foundation](../../runs/spark-porting-source/native-union-consumers-foundation-next/manifest.json)、[EP](../../runs/spark-porting-source/native-union-consumers-ep-next/manifest.json)、[Session](../../runs/spark-porting-source/native-union-consumers-session-next/manifest.json)三个包，patch SHA256分别1c75dc8aeb433f5f7739390d17ec7c58242c82ea99586b4f57f8b4e3ec69d562、1d491fa85e491add5205871d4e86dfb8cc4c83e1d9e404121f6fadf808d3eb2c、1280cfe66fea31bd32dd207e928c205588e01589d3cb7f783557774c503cd2e1；manifest草稿状态描述打包时刻，不代替当前验证。
+
+待集中验证：原6场景+root重放7执行/25selected保持；新增5形态×普通/重复occurrence两域及upper重放，拟共16场景/18执行/68selected，均以实际shape、1Stage/分区和selected、混合nullable、正分区空行、owner释放、重放及独立DuckDB完整袋断言为准。foundation另核actual重复ExprId native cut；既有native_rdd_execution夹具中的实际PP→EP低层case绕过Analyzer保重复first-PP ExprId，独立核两common ValueId、upper首ordinal绑定及Filter位置并执行Worker袋oracle，不把它写成默认Session网络。零域、其它父族/消费者、direct compute/columnar、PG新ingress、取消恢复与AQE不由本批闭合。
 
 <a id="native-coalesced-rdd"></a>
 ### narrow Coalesce 的真实分组与固定输入交接
