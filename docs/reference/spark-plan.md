@@ -916,6 +916,6 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 
 RDD→EP按[真实owner layout](rdd-core.md#native-zero-column-row-domain)构造storage顺序PhysicalColumns。业务列继续按真实ExprId对应ValueId；row carrier仅分配本次编译独立ValueId及既有RowWitness角色，不借用业务身份。输入保完整storage schema/bindings，group/state引用按business_to_storage定位，COUNTSTAR的空group/无参数不会消费witness为业务值。编码factory必须核实际编译返回的authenticated output_layout与原owner/attrs/schema/mapping/carrier一致；预规划声明不能代替native lifting证明。
 
-空Project仍是实际Local region，原Narrow selector可与Partial融合；真正Gather仍是唯一宽边界。ResultContract只按业务映射输出，公开零业务root及RowWitness仍拒绝。此接口调整未新增Task格式/协议、传输serde、Stage或输出权威；[八项聚焦](../../runs/test-runner/20261123-native-zero-column-r3/report.json)与[真实PG](../../runs/test-runner/20261123-native-zero-column-pg/report.json)通过，新增COUNTSTAR四组合保2Stage/3map+1reducer、编译owner释放及同EP重放；总13次网络执行64selected，未增加carrier物化。独立审查待补。
+空Project仍是实际Local region，原Narrow selector可与Partial融合；真正Gather仍是唯一宽边界。ResultContract只按业务映射输出，公开零业务root及RowWitness仍拒绝。此接口调整未新增Task格式/协议、传输serde、Stage或输出权威；[八项聚焦](../../runs/test-runner/20261123-native-zero-column-r3/report.json)与[真实PG](../../runs/test-runner/20261123-native-zero-column-pg/report.json)通过，新增COUNTSTAR四组合保2Stage/3map+1reducer、编译owner释放及同EP重放；总13次网络执行64selected，未增加carrier物化。e56c5471固定快照独立静态审查未发现可操作问题（未自行运行测试）。
 
 公开零业务root在native factory前拒绝的[补充检查](../../runs/test-runner/20261123-native-zero-column-public-result/report.json)通过，未改产品制品，仅补相应拒绝断言。
