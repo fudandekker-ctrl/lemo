@@ -85,7 +85,7 @@
 4. 优先复用有效证据，不为填表、日期、计数或百分比重跑测试；代码仍按完整行为批次聚焦验证，只有改动/失败/新风险/仓库要求才扩大。文档按现有入口检查；不把进度维护变成额外引擎回归或自动 nightly。
 5. 开发与本地提交按完整改动批次组织，可连续推进多轮相关实现，在适当边界集中验证、必要审查、更新文档并提交；不要求逐规则或逐对话提交，也不为创建提交重跑已有有效检查。强耦合的历史积累可作阶段提交，必须标注已有证据及未完成、未验证范围；提交不等于交付或模块闭合。普通编译/夹具错误在批次内修正，不因此反复扩大回归或中断；真实语义/生命周期问题继续按原合同处理。默认不推送远端。
 
-**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（Gather、Hash、Inner SHJ、Sort及state输入前置第5批收尾，28行状态/依赖/owner有限复核）**；自该控制点后已收尾完整批次数：**0**。前一控制点后上述5个完整行为批次已收尾；夹具/诊断/资格及审查修订计原批。28行仍来源核对1、移植中27，无整模块/整集成闭合，不报告总百分比。
+**复核控制点（只在此维护）：** 最近全表一致性复核：**2026-11-23（Gather、Hash、Inner SHJ、Sort及state输入前置第5批收尾，28行状态/依赖/owner有限复核）**；自该控制点后已收尾完整批次数：**1**。前一控制点后上述5个完整行为批次已收尾；夹具/诊断/资格及审查修订计原批。28行仍来源核对1、移植中27，无整模块/整集成闭合，不报告总百分比。
 
 主线程与独立代理有限复核总表/近期owner：限定read已有真实SQLConf/Session/Context/request bootstrap、PG→网络Stage/Worker与结果；不再泛称这些完全未接。qualified四查询11/3/9/0行、各3Task、5s RPC配置及500ms失败/trace、跨整数宽度/Join/Agg拒绝与默认旧链边界均保留。carrier/声明host不等于真实wide dependency或Shuffle；source-free零域、完整Session、其它算子、恢复/AQE仍缺。7dc63030预算/资格补审无finding；carrier/host已于80f5435b固定快照完成独立静态审查，未发现可操作问题；未据此重新执行或认证原测试。未重读全部上游/报告，不重新认证历史制品/全模块语义或未测环境；下一次复核仍按里程碑或累计5批触发。
 
@@ -319,4 +319,4 @@ Sort批[文档检查](../../runs/test-runner/20261123-native-sort-documentation/
 第5批控制点有限复核：主线程与独立代理按28行状态/依赖/阻塞及近期RDD、SparkPlan、Session、AQE owner核一致性，修正Hash路由、静态Exchange、SHJ/Sort/RDD/Worker已接却仍泛称未接的摘要，旧Scan/Planner报告补历史限定；保留PG证据仅窄读、完整Session/其它算子/families、取消恢复、AQE主体与规划图寿命尚缺。state输入是内部编译接缝，未升级为Aggregate RDD/Worker。28行仍来源核对1、移植中27；未重读全部上游源码或重新认证历史制品/报告，无完整模块/集成闭合。下一控制点仍按里程碑或累计5个完整批触发。
 
 
-2026-11-23 原生聚合state凭证：低层private Definition owner签发完整计算/状态语义身份，高层桥接组合既有carrier/codec并以实际function/state恢复复验，单向高→低静态依赖按模块owner记录；不改Catalyst虚接口、wire、phase/分布选择或计算权威。合同见[表达式owner](../reference/catalyst-expressions.md#native-aggregate-state-binding)。[最终新单项](../../runs/test-runner/20261123-native-aggregate-state-binding-r3/report.json)通过，原聚合定义/phase/input与模块四项按[同批r2](../../runs/test-runner/20261123-native-aggregate-state-binding-r2/report.json)复用；首轮模块链接与新夹具空标量annotations预期已修订。独立审查待补，暂不计完整批次；Aggregate RDD/EP/Session仍未集成，HUGEINT公开结果恢复及其它输出类型资格归[原结果owner](../reference/result-storage.md#原生私有载体与公开结果类型)，SMJ codec仍待确认。
+2026-11-23 原生聚合state凭证：低层private Definition owner签发完整计算/状态语义身份，高层桥接组合既有carrier/codec并以实际function/state恢复复验，单向高→低静态依赖按模块owner记录；不改Catalyst虚接口、wire、phase/分布选择或计算权威。合同见[表达式owner](../reference/catalyst-expressions.md#native-aggregate-state-binding)。[最终新单项](../../runs/test-runner/20261123-native-aggregate-state-binding-r3/report.json)通过，原聚合定义/phase/input与模块四项按[同批r2](../../runs/test-runner/20261123-native-aggregate-state-binding-r2/report.json)复用；首轮模块链接与新夹具空标量annotations预期已修订。93715d49固定快照独立静态审查未发现可操作问题（未自行运行测试），计控制点后第1个完整批次；该凭证批未集成Aggregate RDD/EP/Session，HUGEINT公开结果恢复及其它输出类型资格归[原结果owner](../reference/result-storage.md#原生私有载体与公开结果类型)，SMJ codec仍待确认。
