@@ -1,4 +1,8 @@
 #include "cspark/execution/spark_planner.hpp"
+#include "cspark/execution/experimental_methods.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/plans/logical/return_answer.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
@@ -39,8 +43,109 @@ public:
     std::vector<StrategyPtr>strategies()const override{return configured;}
     Placeholders placeholders(const PP&p)const{return collect_placeholders(p);}
 };
+class HintHandler final : public c::HintErrorHandler {
+public:
+    void hint_not_recognized(const std::string &, const std::vector<c::Expression::Ptr> &) override { throw std::logic_error("unexpected hint"); }
+    void hint_relations_not_found(const std::string &, const std::vector<std::any> &, const std::set<std::vector<std::string>> &) override { throw std::logic_error("unexpected hint"); }
+    void join_not_found_for_join_hint(const c::HintInfo &) override { throw std::logic_error("unexpected hint"); }
+    void join_hint_not_supported(const c::HintInfo &, const std::string &) override { throw std::logic_error("unexpected hint"); }
+    void hint_overridden(const c::HintInfo &) override { throw std::logic_error("unexpected hint"); }
+};
+e::SparkPlannerBackend backend() {
+    e::SparkPlannerBackend result;
+    result.aggregate_factory = [](e::aggregate::AggregateExecRequest) -> PP { throw std::logic_error("aggregate backend not exercised by this fixture"); };
+    result.normalize_key = [](const c::Expression::Ptr &key) { return key; };
+    result.default_literal = [](const c::Expression::Ptr &) -> std::shared_ptr<const c::Literal> { return std::make_shared<c::Literal>(duckdb::Value::INTEGER(0)); };
+    result.hash_key_support = [](const c::Expression::Ptr &) { return true; };
+    result.orderable_keys = [](const c::Expression::Children &) { return true; };
+    result.hint_error_handler = std::make_shared<HintHandler>();
+    return result;
+}
+class AssembledPlanner final : public e::SparkPlanner {
+public:
+    AssembledPlanner(e::SparkPlannerSettings settings, std::shared_ptr<cspark::sql::ExperimentalMethods> experimental)
+        : SparkPlanner(std::move(settings), backend(), std::move(experimental)) {}
+    std::vector<StrategyPtr> extra;
+    std::vector<StrategyPtr> extra_planning_strategies() const override { return extra; }
+};
+void assembled_strategy_order() {
+    auto experimental = std::make_shared<cspark::sql::ExperimentalMethods>();
+    e::SparkPlannerSettings settings;
+    settings.join_selection.join_selection.num_shuffle_partitions = 17;
+    auto planner = std::make_shared<AssembledPlanner>(settings, experimental);
+    settings.join_selection.join_selection.num_shuffle_partitions = 1;
+    check(planner->num_partitions() == 17, "planner owns immutable session settings snapshot");
+    auto sequence = planner->strategies();
+    check(sequence.size() == 6 && dynamic_cast<const e::SpecialLimits *>(sequence[0].get()) &&
+        dynamic_cast<const e::Aggregation *>(sequence[1].get()) && dynamic_cast<const e::Window *>(sequence[2].get()) &&
+        dynamic_cast<const e::WindowGroupLimit *>(sequence[3].get()) && dynamic_cast<const e::JoinSelection *>(sequence[4].get()) &&
+        dynamic_cast<const e::BasicOperators *>(sequence[5].get()), "migrated strategies preserve source relative order");
+    auto first = std::make_shared<Physical>("experimental"), second = std::make_shared<Physical>("extension");
+    auto user = std::make_shared<Strategy>([first](const Strategy &, const LP &) -> Candidates { return {first}; });
+    auto extra = std::make_shared<Strategy>([second](const Strategy &, const LP &) -> Candidates { return {second}; });
+    experimental->set_extra_strategies({user, user}); planner->extra = {extra};
+    sequence = planner->strategies();
+    check(sequence.size() == 9 && sequence[0] == user && sequence[1] == user && sequence[2] == extra,
+        "experimental then extension then defaults preserves duplicates and order");
+    auto local = std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{});
+    auto old_cursor = planner->plan(local);
+    experimental->set_extra_strategies({});
+    check(old_cursor.next() == first && planner->plan(local).next() == second,
+        "new planning reads replaced experimental list while existing cursor retains its sequence");
+    planner->extra.clear();
+    auto filter = std::make_shared<c::Filter>(c::Literal::true_literal(), local);
+    auto project = std::make_shared<c::Project>(c::Project::ProjectList{}, filter);
+    auto planned = planner->plan(std::make_shared<c::ReturnAnswer>(project)).next();
+    check(dynamic_cast<const e::ProjectExec *>(planned.get()) && dynamic_cast<const e::FilterExec *>(planned->children()[0].get()) &&
+        planned->logical_link() == project, "real default strategies recursively plan relational input and preserve links");
+    rejects([&] { planner->plan(std::make_shared<c::OneRowRelation>()); });
+    rejects([&] { std::make_shared<e::SparkPlanner>(e::SparkPlannerSettings{}, backend(), nullptr); });
+    for (int missing = 0; missing != 6; ++missing) {
+        auto providers = backend();
+        if (missing == 0) providers.aggregate_factory = {};
+        if (missing == 1) providers.normalize_key = {};
+        if (missing == 2) providers.default_literal = {};
+        if (missing == 3) providers.hash_key_support = {};
+        if (missing == 4) providers.orderable_keys = {};
+        if (missing == 5) providers.hint_error_handler = {};
+        rejects([&] { std::make_shared<e::SparkPlanner>(e::SparkPlannerSettings{}, providers, experimental); });
+    }
+    e::SparkPlannerSettings invalid;
+    invalid.join_selection.join_selection.num_shuffle_partitions = 0;
+    rejects([&] { std::make_shared<e::SparkPlanner>(invalid, backend(), experimental); });
+    auto unconfigured = std::make_shared<Planner>();
+    rejects([&] { unconfigured->settings(); });
+}
+void scan_projection_contracts() {
+    auto planner = std::make_shared<e::SparkPlanner>(e::SparkPlannerSettings{}, backend(), std::make_shared<cspark::sql::ExperimentalMethods>());
+    auto a = std::make_shared<c::AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+    auto b = std::make_shared<c::AttributeReference>("b", duckdb::LogicalType::BOOLEAN);
+    e::SparkPlan::Attributes requested;
+    auto scan = [&](const e::SparkPlan::Attributes &columns) -> PP { requested = columns; return std::make_shared<Physical>("scan", Candidates{}, columns); };
+    auto keep = [](const c::Expression::Children &predicates) { return predicates; };
+    auto result = planner->prune_filter_project({b, a, b}, {a}, keep, scan);
+    check(requested == e::SparkPlan::Attributes({b, a, b}) && dynamic_cast<const e::FilterExec *>(result.get()) &&
+        !dynamic_cast<const e::ProjectExec *>(result.get()), "attribute-only scan preserves projection occurrence order and duplicates");
+    result = planner->prune_filter_project({a}, {b}, [](const c::Expression::Children &) { return c::Expression::Children{}; }, scan);
+    check(requested == e::SparkPlan::Attributes({a, b}) && dynamic_cast<const e::ProjectExec *>(result.get()) &&
+        result->children()[0]->node_name() == "scan", "original filter references stay in scan even after pushed filter removal");
+    auto alias = std::make_shared<c::Alias>(a, "renamed");
+    result = planner->prune_filter_project({alias}, {a, b}, keep, scan);
+    auto project = std::dynamic_pointer_cast<const e::ProjectExec>(result);
+    auto filter = std::dynamic_pointer_cast<const e::FilterExec>(result->children()[0]);
+    auto conjunction = std::dynamic_pointer_cast<const c::And>(filter->condition());
+    check(project && project->project_list()[0] == alias && requested == e::SparkPlan::Attributes({a, b}) &&
+        conjunction && conjunction->children()[0] == a && conjunction->children()[1] == b,
+        "alias identity requires Project and filter order follows source reduceLeft");
+    result = planner->prune_filter_project({}, {}, keep, scan);
+    check(requested.empty() && result->node_name() == "scan", "zero-column scan remains valid");
+    rejects([&] { planner->prune_filter_project({a}, {}, {}, scan); });
+    rejects([&] { planner->prune_filter_project({a}, {}, keep, {}); });
+    rejects([&] { planner->prune_filter_project({a}, {}, keep, [](const auto &) -> PP { return {}; }); });
+    rejects([&] { planner->prune_filter_project({a}, {}, [](const auto &) { throw std::runtime_error("pruning failed"); return c::Expression::Children{}; }, scan); });
+}
 void source_nodes() {
-    static_assert(std::is_abstract_v<e::SparkPlanner>);
+    static_assert(!std::is_abstract_v<e::SparkPlanner>);
     auto one=std::make_shared<c::OneRowRelation>();auto output=std::make_shared<c::Alias>(c::Literal::true_literal(),"a");auto a=output->to_attribute();auto logical=std::make_shared<c::Project>(c::Project::ProjectList{output},one);
     auto answer=std::make_shared<c::ReturnAnswer>(logical);
     check(answer->children()[0]==logical && answer->output()[0]->fast_equals(*a) && answer->max_rows()==logical->max_rows(),"ReturnAnswer delegates source output and maxRows");
@@ -92,4 +197,4 @@ void candidates_errors_and_lifetime() {
     check(weak.expired(),"no planner retention after candidate cursor is released");
 }
 }
-int main(){try{source_nodes();recursive_planning_and_links();candidates_errors_and_lifetime();std::cout<<"SparkPlanner source placeholder and logical-link contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{source_nodes();recursive_planning_and_links();candidates_errors_and_lifetime();assembled_strategy_order();scan_projection_contracts();std::cout<<"SparkPlanner source placeholder and logical-link contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

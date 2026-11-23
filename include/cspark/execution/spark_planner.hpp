@@ -17,13 +17,47 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/execution/spark_strategies.hpp"
+namespace cspark::sql { class ExperimentalMethods; }
 namespace cspark::execution {
-// Source collector and pruning hooks, with the source SparkStrategies plan
-// path. Remains abstract until session/config and default strategies migrate.
-// No alternate strategy order or old DuckDB global-planner fallback is supplied.
+// Immutable query configuration supplied by the session owner. Mapping the
+// production SQLConf into this snapshot belongs to that owner, not the planner.
+struct SparkPlannerSettings {
+    JoinSelectionConfig join_selection;
+    std::optional<int32_t> leaf_node_default_parallelism;
+    int32_t top_k_sort_fallback_threshold = std::numeric_limits<int32_t>::max() - 15;
+};
+// Backend capability/constructor collaborators for the original strategies.
+// This is not a replacement strategy list or a whole-query planner callback.
+struct SparkPlannerBackend {
+    aggregate::AggUtils::NodeFactory aggregate_factory;
+    Aggregation::NormalizeKey normalize_key;
+    catalyst::ExtractEquiJoinKeys::DefaultLiteralFactory default_literal;
+    catalyst::JoinSelectionHelper::HashKeySupport hash_key_support;
+    JoinSelection::OrderableKeys orderable_keys;
+    std::shared_ptr<catalyst::HintErrorHandler> hint_error_handler;
+};
 class SparkPlanner : public SparkStrategies {
+public:
+    SparkPlanner(SparkPlannerSettings, SparkPlannerBackend,
+        std::shared_ptr<sql::ExperimentalMethods>);
+    std::vector<StrategyPtr> strategies() const override;
+    virtual std::vector<StrategyPtr> extra_planning_strategies() const { return {}; }
+    const SparkPlannerSettings &settings() const;
+    int32_t num_partitions() const;
+    using NamedList = std::vector<std::shared_ptr<const catalyst::NamedExpression>>;
+    using PrunePushedDownFilters = std::function<catalyst::Expression::Children(const catalyst::Expression::Children &)>;
+    using ScanBuilder = std::function<PhysicalPtr(const SparkPlan::Attributes &)>;
+    PhysicalPtr prune_filter_project(const NamedList &, const catalyst::Expression::Children &,
+        const PrunePushedDownFilters &, const ScanBuilder &) const;
 protected:
+    // Existing derived planners may provide their own source strategies hook.
+    // An unconfigured base cannot supply a fake default sequence or settings.
+    SparkPlanner() = default;
     Placeholders collect_placeholders(const PhysicalPtr &) const override;
     Plans prune_plans(Plans plans) const override { return plans; }
+private:
+    const std::optional<SparkPlannerSettings> settings_;
+    const std::shared_ptr<sql::ExperimentalMethods> experimental_methods_;
+    std::vector<StrategyPtr> default_strategies_;
 };
 } // namespace cspark::execution

@@ -101,9 +101,13 @@ SparkPlanner.collectPlaceholders 沿物理普通树 collect 所有 PlanLater，�
 
 SparkStrategies.plan 先调用通用规划，再对候选的 next 懒执行 setLogicalLink。普通根链接原 LP；ReturnAnswer 根链接其 child。子计划自己的直接链接先建立，随后祖先的继承标签不越过该边界；hasNext 只判断可用性，不提前写逻辑链接。所需 [ReturnAnswer 正式 LP](catalyst-logical-plan.md#returnanswer-规划根标记)已按 basicLogicalOperators.scala 接入。
 
-SparkPlanner 目前仍是抽象类，strategies 未填假默认列表。source session/SQLConf/numPartitions、ExperimentalMethods.extraStrategies、extraPlanningStrategies、原默认策略顺序及 pruneFilterProject 的正式会话编排仍未安装；已有[Aggregation](#aggregation-strategy)、BasicOperators 与[JoinSelection](#join-selection)的限定具体策略和内部消费者，不能继续写成所有具体对象未迁。已读取的默认顺序仍为移植依据，不能以测试子类供给的策略列表冒充生产默认；局部策略/native Task 接缝不等于生产默认规划链闭合。
+SparkPlanner现可由不可变`SparkPlannerSettings`、typed `SparkPlannerBackend`及`ExperimentalMethods`具体构造。原扩展优先级为extraStrategies→extraPlanningStrategies→已迁默认策略；默认相对顺序固定为SpecialLimits、Aggregation、Window、WindowGroupLimit、JoinSelection、BasicOperators。后端只提供聚合节点构造、键归一及Join资格/提示协作者，不能替换整个默认列表或退回DuckDB全局规划。保留protected默认构造供原测试/派生策略扩展，未配置的基类settings/默认策略访问明确拒绝。
 
-[spark_planner](../../tests/execution/spark_planner_test.cpp)使用测试策略子类和拒绝数据 compute 的真实 SparkPlan 夹具，消费上述真实公共路径：ReturnAnswer 委托、PlanLater 表达式/孩子边界、相等与身份、root/重复占位收集、不可执行拒绝、递归 Project/Filter/OneRow LP 替换、next 时逻辑链接与子树边界、候选策略延迟/顺序、不支持子计划及策略错误传播、共享 planner 的 cursor 生命周期。固定 QueryPlanner.scala 与 SparkPlanner/SparkStrategies 入口决定这些断言；检索固定 PlannerSuite 没有找到专门的 planLater/collectPlaceholders 独立测试，不冒称移植完整 PlannerSuite。未执行真实 SQL、原生 Task、默认策略集合、生产入口或上游 JVM suites。
+`prune_filter_project`按固定SparkPlanner.scala:87–114保留原project/filter引用集合、reduceLeftOption(And)顺序及列裁剪：纯属性覆盖过滤引用时沿原投影列顺序扫描；其余扫描完整引用集合并保留Project，Alias不可悄悄改变公开输出身份。ScanBuilder是本helper的扫描节点构造协作者，不负责优化、Task或数据读取。原`numPartitions`由快照提供；正式SQLConf映射仍属于后续Session装配。
+
+这是已迁策略域的装配，尚未安装LogicalQueryStage、V2/文件/内存扫描、Python/Script等源角色；没有空占位策略，无法规划的输入明确拒绝。生产Session、Scan及完整默认链仍待真实接入，不以测试构造的Planner或本地ScanBuilder宣称完成。新增装配/helper断言已编码，尚未编译和执行；本批集中验证后登记实际报告。
+
+[spark_planner](../../tests/execution/spark_planner_test.cpp)使用测试策略子类和拒绝数据 compute 的真实 SparkPlan 夹具，消费上述真实公共路径：ReturnAnswer 委托、PlanLater 表达式/孩子边界、相等与身份、root/重复占位收集、不可执行拒绝、递归 Project/Filter/OneRow LP 替换、next 时逻辑链接与子树边界、候选策略延迟/顺序、不支持子计划及策略错误传播、共享 planner 的 cursor 生命周期。固定 QueryPlanner.scala 与 SparkPlanner/SparkStrategies 入口决定这些断言；检索固定 PlannerSuite 没有找到专门的 planLater/collectPlaceholders 独立测试，不冒称移植完整 PlannerSuite。该段历史验证未执行真实SQL、原生Task、默认策略集合、生产入口或上游JVM suites；新增已迁策略集合的测试与待验证状态见上段。
 
 
 ## HashJoin 公共规划合同
