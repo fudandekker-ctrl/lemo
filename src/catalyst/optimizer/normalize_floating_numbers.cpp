@@ -1,6 +1,9 @@
 // C++ adaptation of Spark 4.0.1, commit
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e, NormalizeFloatingNumbers.scala:61-164.
 #include "cspark/catalyst/optimizer/normalize_floating_numbers.hpp"
+#include "cspark/catalyst/expressions/complex_type_creator.hpp"
+#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "cspark/catalyst/expressions/coalesce.hpp"
 #include "cspark/catalyst/expressions/constraint_expressions.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/named_expression.hpp"
@@ -32,24 +35,76 @@ Expression::Ptr NormalizeFloatingNumbers::normalize(const Expression::Ptr &expre
     if (const auto alias = std::dynamic_pointer_cast<const Alias>(expression))
         return alias->with_new_children({normalize(alias->child())});
     const auto &type = expression->data_type();
-    if (!type.EqualsIncludingCollation(duckdb::LogicalType::FLOAT) &&
-        !type.EqualsIncludingCollation(duckdb::LogicalType::DOUBLE))
-        throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers complex floating key is not qualified: " + type.ToString());
-    if (!bindings_.bind_normalize)
-        throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers requires native normalizer binding");
-    return CurrentOrigin::with_origin(expression->origin(), [&]() -> Expression::Ptr {
-        auto request = std::make_shared<NormalizeNaNAndZero>(expression);
-        auto bound = bindings_.bind_normalize(request);
-        if (!bound || typeid(*bound) != typeid(NormalizeNaNAndZero) || bound->child() != expression ||
-            !bound->data_type().EqualsIncludingCollation(type) || !same_type_annotations(bound->type_annotations(),expression->type_annotations()) ||
-            !bound->binding_matches_input() || !bound->resolved())
-            throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers invalid native normalizer result");
-        bound->copy_tags_from(*expression);
-        auto result = std::make_shared<KnownFloatingPointNormalized>(bound);
-        result->copy_tags_from(*expression);
-        return result;
-    });
+    auto preserve = [&](const Expression::Ptr &replacement) -> Expression::Ptr {
+        replacement->copy_tags_from(*expression);
+        return replacement;
+    };
+    auto normalize_children = [&] {
+        Expression::Children children;
+        for (const auto &child : expression->children()) children.push_back(normalize(child));
+        return children;
+    };
+    // Source constructor cases precede the scalar and conditional cases.
+    if (const auto structure = std::dynamic_pointer_cast<const CreateNamedStruct>(expression)) {
+        if (!bindings_.bind_named_struct)
+            throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers requires native named struct binding");
+        return CurrentOrigin::with_origin(expression->origin(), [&]() -> Expression::Ptr {
+            auto children = normalize_children();
+            auto request = std::make_shared<CreateNamedStruct>(children);
+            auto bound = bindings_.bind_named_struct(request);
+            if (!bound || typeid(*bound) != typeid(CreateNamedStruct) || bound->children() != children ||
+                !bound->binding_matches_input() || !bound->resolved() ||
+                !bound->data_type().EqualsIncludingCollation(type) ||
+                !same_type_annotations(bound->type_annotations(), expression->type_annotations()))
+                throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers invalid native named struct result");
+            return preserve(bound);
+        });
+    }
+    if (const auto array = std::dynamic_pointer_cast<const CreateArray>(expression))
+        return CurrentOrigin::with_origin(expression->origin(), [&] {
+            return preserve(std::make_shared<CreateArray>(normalize_children(), array->use_string_type_when_empty()));
+        });
+    if (const auto map = std::dynamic_pointer_cast<const CreateMap>(expression))
+        return CurrentOrigin::with_origin(expression->origin(), [&] {
+            return preserve(std::make_shared<CreateMap>(normalize_children(), map->use_string_type_when_empty()));
+        });
+    if (type.EqualsIncludingCollation(duckdb::LogicalType::FLOAT) ||
+        type.EqualsIncludingCollation(duckdb::LogicalType::DOUBLE)) {
+        if (!bindings_.bind_normalize)
+            throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers requires native normalizer binding");
+        return CurrentOrigin::with_origin(expression->origin(), [&]() -> Expression::Ptr {
+            auto request = std::make_shared<NormalizeNaNAndZero>(expression);
+            auto bound = bindings_.bind_normalize(request);
+            if (!bound || typeid(*bound) != typeid(NormalizeNaNAndZero) || bound->child() != expression ||
+                !bound->data_type().EqualsIncludingCollation(type) || !same_type_annotations(bound->type_annotations(),expression->type_annotations()) ||
+                !bound->binding_matches_input() || !bound->resolved())
+                throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers invalid native normalizer result");
+            bound->copy_tags_from(*expression);
+            auto result = std::make_shared<KnownFloatingPointNormalized>(bound);
+            result->copy_tags_from(*expression);
+            return result;
+        });
+    }
+    if (const auto conditional = std::dynamic_pointer_cast<const If>(expression))
+        return CurrentOrigin::with_origin(expression->origin(), [&] {
+            auto true_value = normalize(conditional->true_value());
+            auto false_value = normalize(conditional->false_value());
+            return preserve(std::make_shared<If>(conditional->predicate(), std::move(true_value), std::move(false_value)));
+        });
+    if (const auto cases = std::dynamic_pointer_cast<const CaseWhen>(expression))
+        return CurrentOrigin::with_origin(expression->origin(), [&] {
+            CaseWhen::Branches branches;
+            for (const auto &branch : cases->branches()) branches.emplace_back(branch.first, normalize(branch.second));
+            auto fallback = cases->else_value() ? normalize(cases->else_value()) : Expression::Ptr{};
+            return preserve(std::make_shared<CaseWhen>(std::move(branches), std::move(fallback)));
+        });
+    if (std::dynamic_pointer_cast<const Coalesce>(expression))
+        return CurrentOrigin::with_origin(expression->origin(), [&] {
+            return preserve(std::make_shared<Coalesce>(normalize_children()));
+        });
+    throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers complex floating key is not qualified: " + type.ToString());
 }
+
 LogicalPlan::Ptr NormalizeFloatingNumbers::apply(const LogicalPlan::Ptr &plan) const {
     if (!plan) throw std::invalid_argument("NormalizeFloatingNumbers null plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) {

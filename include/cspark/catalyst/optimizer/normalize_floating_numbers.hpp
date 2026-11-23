@@ -6,6 +6,7 @@
 #include "cspark/catalyst/expressions/normalize_nan_and_zero.hpp"
 #include "cspark/catalyst/expressions/binary_comparison.hpp"
 #include "cspark/catalyst/expressions/default_literal_factory.hpp"
+#include "cspark/catalyst/expressions/complex_type_creator.hpp"
 #include <functional>
 #include <stdexcept>
 namespace cspark::catalyst {
@@ -15,6 +16,7 @@ public:
 };
 struct NormalizeFloatingNumbersBindings {
     DefaultLiteralFactory default_literal;
+    std::function<std::shared_ptr<const CreateNamedStruct>(const std::shared_ptr<const CreateNamedStruct> &)> bind_named_struct;
     std::function<std::shared_ptr<const BinaryComparison>(const std::shared_ptr<const BinaryComparison> &)> bind_comparison;
     std::function<std::shared_ptr<const NormalizeNaNAndZero>(const std::shared_ptr<const NormalizeNaNAndZero> &)> bind_normalize;
 };
