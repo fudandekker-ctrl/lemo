@@ -262,6 +262,7 @@ cspark_label_tests(ut
 cspark_label_tests(it
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions
+  catalyst_optimize_one_row_plan
   catalyst_infer_window_group_limit
   catalyst_limit_push_down_window
   catalyst_ranking_window_functions
@@ -554,6 +555,7 @@ cspark_label_tests(plan
   catalyst_limit_push_down_window
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions
+  catalyst_optimize_one_row_plan
   catalyst_ranking_window_functions
   catalyst_replace_null_predicate
   catalyst_push_extra_predicate_join

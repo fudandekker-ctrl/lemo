@@ -34,6 +34,7 @@ public:
     const Entry<bool> lightweight_plan_change_validation;
     const Entry<bool> case_sensitive_analysis;
     const Entry<std::string> session_local_time_zone;
+    const Entry<bool> streaming_optimize_one_row_plan_enabled;
     const Entry<bool> ansi_enabled;
     const Entry<bool> enforce_reserved_keywords;
     const Entry<bool> double_quoted_identifiers;

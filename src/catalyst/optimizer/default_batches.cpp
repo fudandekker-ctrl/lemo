@@ -30,6 +30,7 @@
 #include "cspark/catalyst/optimizer/update_fields.hpp"
 #include "cspark/catalyst/analysis/update_attribute_nullability.hpp"
 #include "cspark/catalyst/optimizer/eliminate_sorts.hpp"
+#include "cspark/catalyst/optimizer/optimize_one_row_plan.hpp"
 #include "cspark/catalyst/optimizer/remove_redundant_sorts.hpp"
 #include "cspark/catalyst/optimizer/remove_redundant_aliases.hpp"
 #include "cspark/catalyst/optimizer/push_predicate_through_join.hpp"
@@ -162,7 +163,7 @@ Optimizer::Batch Optimizer::object_expressions_optimization_batch() const {
     throw UnsupportedOptimizerPath("Object Expressions Optimization: original four-rule group unavailable");
 }
 Optimizer::Batch Optimizer::optimize_one_row_plan_batch() const {
-    throw UnsupportedOptimizerPath("Optimize One Row Plan: OptimizeOneRowPlan unavailable");
+    return {"Optimize One Row Plan", optimizer_fixed_point(), {std::make_shared<OptimizeOneRowPlan>()}};
 }
 Optimizer::Batch Optimizer::rewrite_subquery_batch() const {
     return {"RewriteSubquery", once, {

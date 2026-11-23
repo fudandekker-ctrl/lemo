@@ -2091,7 +2091,7 @@ Finish Analysis(F1) → Rewrite With expression(F) → Eliminate Distinct(O)
 
 前后两个operator优化批次共享源99–159的同一规则序列与extended_operator_optimization_rules，不合并为一轮；pre_cbo_rules与early_scan_push_down_rules在所有统计依赖批次之前。三个扩展hook保留源默认空集合，这与缺失的核心规则不返回空占位不同。
 
-[OptimizerServices](../../include/cspark/catalyst/optimizer/optimizer_services.hpp)只承载查询级原生collaborator和配置快照，不承载调用方替换的RuleList。FinishAnalysis、LocalRelation求值、Cast、DISTINCT聚合绑定沿各自既有native接口；DuckDB适配仍在上层，Catalyst不新增原生执行器依赖。缺少services或必要原生依赖时明确拒绝。Finish Analysis及Join Reorder继续使用FixedPoint(1)，不能换成Once；LocalRelation early/late保留ConvertToLocalRelation→PropagateEmptyRelation→UpdateAttributeNullability。其余已装配组为Rewrite With expression、Eliminate Distinct、Inline CTE、Union、Aggregate、Clean Up Temporary CTE Info、Update CTE Relation Stats、Distinct Aggregate Rewrite、Check Cartesian Products、ReplaceUpdateFieldsExpression。连同后续已补排序、RewriteSubquery、Pullup/Subquery、Infer Filters及Push extra predicate，目前20个非扩展批次可构造；这不表示可绕过其余批次运行默认链。
+[OptimizerServices](../../include/cspark/catalyst/optimizer/optimizer_services.hpp)只承载查询级原生collaborator和配置快照，不承载调用方替换的RuleList。FinishAnalysis、LocalRelation求值、Cast、DISTINCT聚合绑定沿各自既有native接口；DuckDB适配仍在上层，Catalyst不新增原生执行器依赖。缺少services或必要原生依赖时明确拒绝。Finish Analysis及Join Reorder继续使用FixedPoint(1)，不能换成Once；LocalRelation early/late保留ConvertToLocalRelation→PropagateEmptyRelation→UpdateAttributeNullability。其余已装配组为Rewrite With expression、Eliminate Distinct、Inline CTE、Union、Aggregate、Clean Up Temporary CTE Info、Update CTE Relation Stats、Distinct Aggregate Rewrite、Check Cartesian Products、ReplaceUpdateFieldsExpression。连同后续已补排序、RewriteSubquery、Pullup/Subquery、Infer Filters及Push extra predicate，目前21个非扩展批次可构造；这不表示可绕过其余批次运行默认链。
 
 本批实际补读固定Optimizer.scala:71–275、OptimizerExtendableSuite和OptimizerRuleExclusionSuite：前者只实例化扩展优化器，后者覆盖规则/整批排除与自定义默认链；没有据此声称上游测试断言完整29批顺序。现有聚焦fixture新增真实Aggregate两规则组合、native LocalRelation早期组、crossJoinEnabled配置交接、可构造组名称/策略/规则顺序和缺失组拒绝；完整默认链、生产PG/Task及全部组顺序的运行验收仍未发生。
 
@@ -2100,11 +2100,11 @@ Finish Analysis(F1) → Rewrite With expression(F) → Eliminate Distinct(O)
 |---|---|
 | optimizer / FinishAnalysis | [固定17步与显式子查询递归](#finish-analysis-pipeline)已接入真实组件；完整默认Optimizer批次与生产入口仍待闭合 |
 | optimizer / OptimizeSubqueries | [当前节点域规则](#optimize-subqueries)已迁移349–421的同owner递归、COUNT保护与顶层Sort机制；DPP专属描述及typed跳过分支仍待对应域接入；不得以普通递归遍历替代 |
-| optimizer / defaultBatches结构 | 上述29批的源码顺序、策略、共享operator列表及空扩展过滤已落到真实装配函数；20个非扩展批次已有完整真实规则组构造。完整默认执行仍缺下列组，不以结构已迁移代替默认链可用 |
+| optimizer / defaultBatches结构 | 上述29批的源码顺序、策略、共享operator列表及空扩展过滤已落到真实装配函数；21个非扩展批次已有真实规则组构造。完整默认执行仍缺下列组，不以结构已迁移代替默认链可用 |
 | optimizer / Pullup与Subquery组 | [原单行子查询/关联MAP提取及两组真实装配](#subquery-preparation)已接，沿同一owner递归并实际消费提取的标量键；默认QueryExecution/生产配置安装与更完整native/类型/生成器组合仍归该节，不能据此称完整默认Optimizer可用 |
 | optimizer / Replace Operators组 | 已有集合关系降低规则；ReplaceExceptWithFilter尚未安装，整组当前拒绝。[固定源残留Filter反例与资格待决定](#replace-except-with-filter-qualification)已核证；待确认最小保护后继续原匹配/属性映射/NULL机制和真实批次装配。不要求同时扩展全部集合键类型，未合格类型归原native资格门禁 |
 | optimizer / Operator Optimization及推导组 | 原99–158完整规则组仍缺，前后两个operator批次继续拒绝；[Push extra predicate原两规则固定点](#push-extra-predicate-through-join)已接；[Infer Filters原两规则Once](#infer-filters-from-generate)已实际装配和消费。完整顺序/必要规则仍属主干，非阻塞重载/类型细节留对应owner |
-| optimizer / 排序、Decimal、Object、单行组 | EliminateSorts结构及Count资格已迁（见[排序删除](#eliminate-sorts)）；[RemoveRedundantSorts及默认Once排序组](#remove-redundant-sorts)现已接入，完整默认Optimizer仍有其它必要组缺口。DecimalAggregates、Object四规则、OptimizeOneRowPlan待按固定源分别移植。Decimal与对象/UDF原生资格属于DuckDB适配，不能自造JVM计算或放行不支持路径；补齐相应规则/资格并验证原组后关闭各项 |
+| optimizer / 排序、Decimal、Object、单行组 | EliminateSorts结构及Count资格已迁（见[排序删除](#eliminate-sorts)）；[RemoveRedundantSorts及默认Once排序组](#remove-redundant-sorts)现已接入，完整默认Optimizer仍有其它必要组缺口。[OptimizeOneRowPlan原四分支与单行组](#optimize-one-row-plan)已实现、限定验证已完成；DecimalAggregates、Object四规则仍待按固定源分别移植。Decimal与对象/UDF原生资格属于DuckDB适配，不能自造JVM计算或放行不支持路径；补齐相应规则/资格并验证原组后关闭各项 |
 | optimizer / RewriteSubquery与浮点收尾 | LimitPushDown的native batch主干已迁（见[下推合同](#limit-push-down)）；[RemoveRedundantAliases及原七规则Once装配](#remove-redundant-aliases)已迁并有实际消费者；NormalizeFloatingNumbers原生等价/哈希资格及生产配置安装仍待完成。原组可构造不证明其它默认组或浮点Join键正确性，不以Gather回避 |
 | analysis / Pivot、日期算术等 | 现有Pivot描述仍缺对应Resolution规则/后端能力组合；[BinaryArithmetic日期天数分派](#resolve-binary-arithmetic)已迁，其余日期/interval与Divide分支仍缺；PivotFirst及特殊聚合NULL语义、日期/interval转换由DuckDB适配，未核证路径拒绝。各规则仍按原Resolution顺序接入，不以补全全部函数重载阻塞其他主干模块 |
 | validation / 当前证据范围 | 聚焦fixture使用源允许的default_batches扩展，验证配置/校验机制；不能作为默认SQL规划、完整Optimizer或PG/Task运行的证据 |
@@ -3820,3 +3820,14 @@ lightweight沿源lazy val：RuleExecutorSettings追加可选provider，**仅首�
 动态迭代消费者批次当前验证：Analyzer/Optimizer fixedPoint已直接读取当前conf的原getter，删除构造期maximum_iterations副本；两个独立实现任务迁移实际迭代夹具，主线程补齐其余真实规划器测试的合格宿主。集中[37项报告](../../runs/test-runner/20261123-dynamic-planner-conf-final-r2/report.json)为36 passed/1 failed；失败仍是本owner早已记录且待资格决定的PushFoldableIntoBranches invalid_boolean错误域，未因本批关闭或移除。首轮未执行测试，实际为新夹具对protected batches的编译访问错误，已用测试类公开using修正，未扩大生产API。本批已核最终源码/制品证据并完成第五批全表摘要复核，不宣称整个默认分析/优化链闭合。
 
 Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的public optional声明与getter已补，Optimizer.scala:482起的每次batches读取已改用当前conf，移除OptimizerSettings.excluded_rules副本；原CSV、必要规则保护、日志及空批次处理未改。独立文件归属的实现任务迁移typed getter、真实Optimizer/SparkOptimizer消费者及两组规则夹具；主线程复核并统一排除场景克隆当前配置后局部覆盖，保留其余查询设置。全仓旧字段使用已退出；同一实例修改/清除配置、独立配置/嵌套作用域、optional空值及注册元数据已验证。[本批27项集中报告](../../runs/test-runner/20261123-dynamic-exclusions-final/report.json)为26 passed/1 failed，唯一失败为原PushFoldableIntoBranches invalid_boolean错误域，原断言保留、未放宽资格。构建/模块边界通过；主线程对照固定源与完整改动复核，未为提交额外启动独立审查或相邻回归。本批闭合的是当前配置→真实批次排除合同，不是完整默认Optimizer或生产会话接入；其余正式settings安装仍待完成。
+
+<a id="optimize-one-row-plan"></a>
+## OptimizeOneRowPlan：原单行界限与默认固定点组
+
+[规则](../../src/catalyst/optimizer/optimize_one_row_plan.cpp)逐分支对应固定Spark 4.0.1提交`29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`OptimizeOneRowPlan.scala:44–67`，已读取全文及完整`OptimizeOneRowPlanSuite.scala`；来源使用现有固定归档。`SQLConf.scala:2579–2588`的原internal bool配置`streaming.optimizeOneRowPlan.enabled`、版本4.0.0、默认false进入既有typed模块，每次apply读取当前conf，不另建配置副本。RuleId原登记直接复用。
+
+保留SORT/AGGREGATE的原ruleId底向上剪枝与匹配顺序：child.maxRows≤1去Sort；仅local Sort可用maxRowsPerPartition≤1；groupOnly且全局界限≤1时Aggregate变Project；其余单行Aggregate只清除AggregateExpression.isDistinct。0也满足界限，未知/2不匹配；仅分区界限不允许改聚合。复制保留function/mode/filter/resultId及外层Alias ExprId、grouping/hint/child；流输入默认不改，只有原显式开关允许。配置切换测试使用新计划，未宣称跨配置复用原negative-cache计划得到重新优化。
+
+真实消费者为原`default_batches.optimize_one_row_plan_batch`，按固定Optimizer.scala:258保持当前optimizer_fixed_point与单一真实规则，不降低完整默认链门禁。专属测试复用原suite的ReplaceDistinctWithAggregate→EliminateSorts→OptimizeOneRowPlan组合和NativeLocalRelationEvaluator，验证生成Project的原生值/空/NULL/计算表达式。聚合所有mode、DISTINCT/filter/resultId与输出身份当前只验证结构/复制；未验证DISTINCT原生聚合执行，也未证明失败排序/分组表达式的全域错误等价。完整Task/MPP/AQE尚未接入；其它Decimal/Object/operator组仍拒绝。
+
+本批由子代理实现独立规则/专属测试，主线程提供typed配置/原默认组/注册并逐文件核对固定源；独立代理审查生产与测试合同，未发现可操作问题；生产/测试对象审阅时固定，文档另核，不宣称环境隔离。[首轮准备报告](../../runs/test-runner/20261123-optimize-one-row-plan-final/report.json)未执行测试，新夹具缺IsNotNull头已修正；[集中十项](../../runs/test-runner/20261123-optimize-one-row-plan-final-r2/report.json)九通过、新测试的streaming新身份断言失败；原因是with_new_children对结构相同child返回旧节点，携带原negative-cache，按原树合同改为显式新建Aggregate。[最终新测试补验](../../runs/test-runner/20261123-optimize-one-row-plan-final-r3/report.json)通过；仅夹具改变，已重建r2源码指纹并核未变执行器/API制品摘要，复用其余九项而未重跑。最终十个所选检查具备通过证据，不把r2整份报告写成通过，原PushFoldable已知失败也不因此消失。未以局部实现宣称模块闭合。非阻塞类型/额外函数及上述未验证域留本owner，不新增公共执行阶段或Task内物化。

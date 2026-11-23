@@ -162,6 +162,7 @@ cspark_label_tests(resource_1
   catalyst_limit_push_down_window
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions
+  catalyst_optimize_one_row_plan
   catalyst_ranking_window_functions
   catalyst_replace_null_predicate
   catalyst_push_extra_predicate_join
