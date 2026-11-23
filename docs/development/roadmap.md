@@ -380,3 +380,5 @@ Window[收尾文档检查](../../runs/test-runner/20261124-native-window-closure
 后继Window上方确定性P/F兼容实现已接入：共同Window完整schema与上层root输出分开、actual Window cut、原OneToOne/LocalUnary窄融合；跳过该链ordered-local快捷路径而不伪造Window EP排序证书。来源及待验证合同见[原RDD owner](../reference/rdd-core.md#native-window-consumers)。原Session/Analyzer/Optimizer/QE proof同时按actual unary路径拓展，Before原Qualifier/After拒绝保护保留；预计网络原14/54加upper8/32=22执行86selected，尚未构建/运行/独立审查，不计完整批次；原根Window已闭合范围不变。
 
 Window upper产品构建通过；集中12main中10main及documentation通过，新增Analyzer/network夹具错误引用未resolved frame Window的导出属性，触发AttributeSeq qualifier读取拒绝。按固定Alias.toAttribute原语义只修新增typed upper夹具提供canonical frame/内部Rank ORDER，保原14/54 raw解析矩阵，不改产品。两项补验与修订复审待完成，证据及未解析输入边界归[原owner](../reference/rdd-core.md#native-window-consumers)，计数仍4。
+
+Window typed夹具补准备因新测试frame变量基类指针错误停止（results为空），已按现有WindowFrame接口修正，产品未改；原失败报告归[owner](../reference/rdd-core.md#native-window-consumers)，运行证据仍待补齐。

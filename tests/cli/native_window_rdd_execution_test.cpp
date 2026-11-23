@@ -218,7 +218,7 @@ Built compile(const TableDefinition &fixed,Case scenario) {
     // intentionally returns UnresolvedAttribute while its Window frame is raw.
     // The original root matrix keeps raw frame/Rank ORDER resolution coverage;
     // typed upper fixtures supply canonical syntax for real exported attributes.
-    c::Expression::Ptr frame=std::make_shared<c::UnspecifiedFrame>();
+    std::shared_ptr<const c::WindowFrame> frame=std::make_shared<c::UnspecifiedFrame>();
     c::Expression::Children internal_order;
     if(scenario.upper!=Upper::None) {
         frame=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,
