@@ -52,7 +52,7 @@ Expression::Ptr NormalizeFloatingNumbers::normalize(const Expression::Ptr &expre
             auto children = normalize_children();
             auto request = [&] { auto access = CurrentAccess::get(); return NodeFactory<CreateNamedStruct>::make(access, children); }();
             auto bound = bindings().bind_named_struct(request);
-            if (!bound || typeid(*bound) != typeid(CreateNamedStruct) || bound->children() != children ||
+            if (!bound || typeid(*bound) != typeid(CreateNamedStruct) || bound->children().to_vector() != children ||
                 !bound->binding_matches_input() || !bound->resolved() ||
                 !bound->data_type().EqualsIncludingCollation(type) ||
                 !same_type_annotations(bound->type_annotations(), expression->type_annotations()))

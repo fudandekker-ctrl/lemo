@@ -40,7 +40,7 @@ LogicalPlan::Ptr ReplaceCurrentLike::apply(const Ptr &plan) const {
         }
         if (CurrentAccess::get().cast<const CurrentCatalog>(e)) {
             if (!current_catalog) {
-                const auto catalog=catalog()->current_catalog();
+                const auto catalog=this->catalog()->current_catalog();
                 if (!catalog) throw std::logic_error("CatalogManager returned no current catalog");
                 current_catalog=catalog->name();
             }

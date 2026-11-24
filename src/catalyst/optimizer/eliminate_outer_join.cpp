@@ -132,9 +132,9 @@ LogicalPlan::Ptr EliminateOuterJoin::apply(const Ptr &plan) const {
             if (!keys) return {};
             Ptr retained, unique_side;
             Expression::Children unique_keys;
-            if (dynamic_cast<const LeftOuter *>(keys->[&] { const auto planning_checked_borrow = join_type; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+            if (CurrentAccess::get().cast<const LeftOuter>(keys->join_type)) {
                 retained = keys->left; unique_side = keys->right; unique_keys = keys->right_keys;
-            } else if (dynamic_cast<const RightOuter *>(keys->[&] { const auto planning_checked_borrow = join_type; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+            } else if (CurrentAccess::get().cast<const RightOuter>(keys->join_type)) {
                 retained = keys->right; unique_side = keys->left; unique_keys = keys->left_keys;
             }
             if (retained) {

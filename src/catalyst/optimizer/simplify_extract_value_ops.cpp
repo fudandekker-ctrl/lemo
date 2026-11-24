@@ -76,7 +76,7 @@ std::optional<Expression::Ptr> SimplifyExtractValueOps::simplify(const Expressio
         if (const auto *array = dynamic_cast<const CreateArray *>([&] { const auto planning_checked_borrow = item->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             const auto ordinal = IntegerLiteral::unapply(*item->ordinal());
             if (!ordinal) return {};
-            const auto &values = array->children();
+            const auto values = array->children().to_vector();
             if (*ordinal >= 0 && static_cast<size_t>(*ordinal) < values.size()) {
                 if (!others_discardable(values, static_cast<size_t>(*ordinal))) return {};
                 return values.at(static_cast<size_t>(*ordinal));

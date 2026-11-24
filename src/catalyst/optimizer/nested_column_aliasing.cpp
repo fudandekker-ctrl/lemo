@@ -128,7 +128,7 @@ NestedColumnAliasing::AttributeToExtractValues NestedColumnAliasing::get_attribu
     if (!extractor) extractor = collect_root_reference_and_extract_value;
     Exprs nested; auto excluded = attributes(exclusive);
     for (const auto &expression : expressions) for (const auto &found : extractor(expression)) {
-        if (dynamic_cast<const ExtractValue *>([&] { const auto planning_checked_borrow = found; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) nested->push_back(found);
+        if (dynamic_cast<const ExtractValue *>([&] { const auto planning_checked_borrow = found; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) nested.push_back(found);
         else if (const auto attr = CurrentAccess::get().cast<const AttributeReference>(found)) excluded = excluded.added(attr);
         else throw std::logic_error("nested extractor returned unsupported expression");
     }
@@ -195,7 +195,7 @@ std::optional<LogicalPlan::Ptr> GeneratorNestedColumnAliasing::unapply(const Ptr
             NestedColumnAliasing::AttributeToExtractValues on_generator, other;
             for (auto &entry : extracts) (entry.first->references().subset_of(outputs) ? on_generator : other).emplace(entry);
             auto pushed = nested->rewrite_plan_with_aliases(plan, other);
-            const auto input_type = children.at(0)->data_type();
+            const auto input_type = children[0]->data_type();
             if (input_type.id() == duckdb::LogicalTypeId::MAP) return pushed;
             if (input_type.id() == duckdb::LogicalTypeId::LIST || input_type.id() == duckdb::LogicalTypeId::ARRAY) {
                 const auto element = input_type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(input_type) : duckdb::ArrayType::GetChildType(input_type);

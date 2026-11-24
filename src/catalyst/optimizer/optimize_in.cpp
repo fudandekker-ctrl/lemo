@@ -36,7 +36,7 @@ std::optional<Expression::Ptr> OptimizeIn::optimize(const Expression::Ptr &expre
             [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN)); }()); }();
     }
     if (!node->in_set_convertible()) return {};
-    const ExpressionSet distinct(list);
+    const ExpressionSet distinct(list.to_vector());
     const auto &new_list = distinct.iterator();
     if (new_list.size() == 1 && !dynamic_cast<const CreateNamedStruct *>([&] { const auto planning_checked_borrow = value; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) &&
         !CurrentAccess::get().cast<const CreateNamedStruct>(new_list.front())) {
@@ -68,7 +68,7 @@ std::optional<Expression::Ptr> OptimizeIn::optimize(const Expression::Ptr &expre
         auto candidate = [&] { auto access = CurrentAccess::get(); return NodeFactory<In>::make(access, value, new_list, node->legacy_null_in_empty_behavior()); }();
         if (!bindings_value().in) throw std::logic_error("OptimizeIn requires native In binding");
         auto bound = bindings_value().in(candidate);
-        if (!bound || bound->value() != value || bound->list() != new_list ||
+        if (!bound || bound->value() != value || bound->list().to_vector() != new_list ||
             bound->legacy_null_in_empty_behavior() != node->legacy_null_in_empty_behavior() || !bound->binding_matches_input())
             throw std::logic_error("OptimizeIn received invalid native In binding");
         return bound;
