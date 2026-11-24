@@ -238,7 +238,7 @@ Limit.apply 保留 GlobalLimit(expr, LocalLimit(expr, child))；unapply 要求�
 已核读固定 Sort 类全文、LogicalPlanSuite 的 SPARK-37961 local/global 边界、Basic/SizeOnly/DistinctKeyVisitor 的 Sort 分支及原 SortOrder 合同。catalyst_sort 使用正式 Sort 与测试数据源验证绑定门禁、输出/元信息、全局/局部边界、排序描述、约束/统计/唯一键透传、复制/提示保留、空 order、非法表达式替换及 Project 别名投影的绑定事实。原生复杂类型证据仅为能力分派，不是实际复杂数据排序验收；没有 Spark JVM、PG、分布式物理 Sort 或 Task 排序的运行证据。
 
 
-规划图迁移分支已完成原catalyst_sort注册夹具适配：Source输出经FieldCodec/Trace，Sort/SortOrder及原生绑定节点均使用真实NodeFactory；native SortHint仍按原元数据身份保留。原18处check、4处rejects和全部字符串预期保持，未改产品排序机制或类型覆盖；尚未构建/运行，与原生算子后续包集中验证，新独立审查未执行。
+规划图迁移分支已完成原catalyst_sort注册夹具适配：Source输出经FieldCodec/Trace，Sort/SortOrder及原生绑定节点均使用真实NodeFactory；SortHint同样以受管对象保原元数据身份。原18处check、4处rejects和全部字符串预期保持，未改产品排序机制或类型覆盖；尚未构建/运行，与原生算子后续包集中验证，新独立审查未执行。
 
 ## Aggregate 逻辑节点
 

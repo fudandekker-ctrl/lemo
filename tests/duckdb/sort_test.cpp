@@ -41,7 +41,11 @@ protected:
     c::ExpressionSet compute_valid_constraints(const c::ConstraintOptions&)const override{return c::ExpressionSet({output()[0]});}
 private:c::PlanningFields<Stored> fields_;
 };
-struct Hint final:c::SortHint{};
+class Hint final:public c::SortHint {
+    struct GCArgs{};friend struct c::NodeFactory<Hint>;
+    static GCArgs prepare(c::PlanningOwnerAccess &){return {};}
+public:Hint(c::PlanningOwnerAccess &access,GCArgs &&)noexcept:SortHint(access){}
+};
 void native_binding(){
     d::DuckDB database(nullptr);d::Connection connection(database);cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     const std::vector<d::LogicalType> types{
@@ -77,7 +81,7 @@ void logical_sort(){
     auto a=planning_node<c::AttributeReference>("a",d::LogicalType::BOOLEAN);auto source=planning_node<Source>(Attrs{a});
     cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({a}));
     auto order=compiler.bind_order(planning_node<c::SortOrder>(a,c::SortDirection::descending(),c::NullOrdering::nulls_first()));
-    auto hint=std::make_shared<Hint>();auto global=planning_node<c::Sort>(c::SortOrder::Ordering{order},true,source,hint);
+    auto hint=planning_node<Hint>();auto global=planning_node<c::Sort>(c::SortOrder::Ordering{order},true,source,hint);
     auto local=planning_node<c::Sort>(c::SortOrder::Ordering{order},false,source);
     check(global->resolved()&&global->same_output(*source)&&global->metadata_output()==source->metadata_output(),"Sort resolves only with bound ordering and preserves output metadata");
     check(global->max_rows()==30&&global->max_rows_per_partition()==30&&local->max_rows_per_partition()==6,"global and local Sort preserve different source row bounds");
