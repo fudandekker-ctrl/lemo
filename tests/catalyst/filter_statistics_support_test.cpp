@@ -7,8 +7,8 @@ namespace {
 namespace c=cspark::catalyst;namespace d=duckdb;
 void check(bool b,const char *m){if(!b)throw std::runtime_error(m);}
 template<class F>void rejects(F f,const char *text){try{f();}catch(const std::exception &e){if(std::string(e.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected support-contract error");}
-auto attr(const char *name){return std::make_shared<c::AttributeReference>(name,d::LogicalType::INTEGER);}
-c::Literal number(int32_t n){return c::Literal(d::Value::INTEGER(n));}
+auto attr(const char *name){return c::NodeFactory<c::AttributeReference>::make(c::CurrentAccess::get(),name,d::LogicalType::INTEGER);}
+auto number(int32_t n){return c::NodeFactory<c::Literal>::make(c::CurrentAccess::get(),d::Value::INTEGER(n));}
 void column_map_source_facts(){
     auto a=attr("no_distinct"),b=attr("no_null_count"),cattr=attr("no_bounds"),missing=attr("missing");
     c::ColumnStat no_distinct;no_distinct.min=d::Value::INTEGER(1);no_distinct.max=d::Value::INTEGER(10);no_distinct.null_count=0;
@@ -25,7 +25,7 @@ void column_map_source_facts(){
 }
 void column_map_updates_and_scaling(){
     auto a=attr("original"),added=attr("added");
-    auto renamed=std::dynamic_pointer_cast<const c::Attribute>(a->with_name("renamed"));
+    auto renamed=c::CurrentAccess::get().cast<const c::Attribute>(a->with_name("renamed"));
     c::ColumnStat original;original.distinct_count=50;original.null_count=20;original.min=d::Value::INTEGER(1);original.max=d::Value::INTEGER(100);original.avg_len=4;original.version=7;
     c::ColumnStatsMap map(c::AttributeMap<c::ColumnStat>({{a,original}}));
     auto updated=original;updated.distinct_count=10;updated.null_count=8;updated.min=d::Value::INTEGER(12);updated.avg_len=8;updated.histogram=c::Histogram{2,{{12,30,10}}};
@@ -54,9 +54,9 @@ void interval_source_dispatch(){
     auto empty=V::create({},d::Value::INTEGER(4),d::LogicalType::INTEGER);
     auto numeric=V::create(d::Value::INTEGER(1),d::Value::INTEGER(4),d::LogicalType::INTEGER);
     check(dynamic_cast<const c::DefaultValueInterval *>(strings.get()) && dynamic_cast<const c::DefaultValueInterval *>(binary.get()),"string/binary factory branches precede absent-bound branch");
-    check(strings->contains(number(7)) && strings->contains(c::Literal(d::Value(d::LogicalType::INTEGER))),"Default interval conservatively contains every literal");
-    check(dynamic_cast<const c::NullValueInterval *>(empty.get()) && !empty->contains(number(1)),"one missing numeric bound produces Null interval");
-    check(numeric->contains(number(1)) && numeric->contains(number(4)) && !numeric->contains(number(0)) && !numeric->contains(number(5)),"numeric contains uses inclusive raw bounds");
+    check(strings->contains(*number(7)) && strings->contains(*c::NodeFactory<c::Literal>::make(c::CurrentAccess::get(),d::Value(d::LogicalType::INTEGER))),"Default interval conservatively contains every literal");
+    check(dynamic_cast<const c::NullValueInterval *>(empty.get()) && !empty->contains(*number(1)),"one missing numeric bound produces Null interval");
+    check(numeric->contains(*number(1)) && numeric->contains(*number(4)) && !numeric->contains(*number(0)) && !numeric->contains(*number(5)),"numeric contains uses inclusive raw bounds");
     check(V::is_intersected(*strings,*empty) && V::is_intersected(*empty,*strings) && !V::is_intersected(*numeric,*empty),"Default takes priority over Null in overlap dispatch");
     auto no_bounds=V::intersect(*strings,*empty,d::LogicalType::INTEGER);check(!no_bounds.first && !no_bounds.second,"Default intersection returns no min/max");
     N a(1,4),touch(4,8),disjoint(5,8),inside(2,3);
@@ -69,7 +69,7 @@ void interval_source_dispatch(){
     check(V::is_intersected(*strings,unknown) && !V::is_intersected(*empty,unknown),"Default/Null branches precede unsupported-pair errors");
     rejects([&]{V::is_intersected(unknown,a);},"isIntersected");
     rejects([&]{V::intersect(*empty,a,d::LogicalType::INTEGER);},"intersect");
-    rejects([&]{numeric->contains(c::Literal(d::Value("wrong type")));},"unsupported native type");
+    rejects([&]{numeric->contains(*c::NodeFactory<c::Literal>::make(c::CurrentAccess::get(),d::Value("wrong type")));},"unsupported native type");
 }
 void native_conversion_contract(){
     const std::vector<d::LogicalType> types{d::LogicalType::TINYINT,d::LogicalType::SMALLINT,d::LogicalType::INTEGER,d::LogicalType::BIGINT,
@@ -107,11 +107,11 @@ void floating_interval_language_primitives(){
     using V=c::ValueInterval;using N=c::NumericValueInterval;
     const double nan=std::numeric_limits<double>::quiet_NaN();
     N nans(nan,nan),plus(0.0,0.0),minus(-0.0,-0.0),wide(-0.0,0.0);
-    check(!nans.contains(c::Literal(d::Value::DOUBLE(nan))) && V::is_intersected(nans,nans),"raw contains and Scala compareTo intentionally differ for NaN");
-    check(plus.contains(c::Literal(d::Value::DOUBLE(-0.0))) && !V::is_intersected(plus,minus) && V::is_intersected(wide,plus),"raw zero equality and compareTo total order remain separate");
+    check(!nans.contains(*c::NodeFactory<c::Literal>::make(c::CurrentAccess::get(),d::Value::DOUBLE(nan))) && V::is_intersected(nans,nans),"raw contains and Scala compareTo intentionally differ for NaN");
+    check(plus.contains(*c::NodeFactory<c::Literal>::make(c::CurrentAccess::get(),d::Value::DOUBLE(-0.0))) && !V::is_intersected(plus,minus) && V::is_intersected(wide,plus),"raw zero equality and compareTo total order remain separate");
     auto zeros=V::intersect(minus,plus,d::LogicalType::DOUBLE);
     check(!std::signbit(zeros.first->GetValue<double>()) && std::signbit(zeros.second->GetValue<double>()),"intersection chooses with raw <= and keeps source tie direction");
     N infinity(0,std::numeric_limits<double>::infinity());check(V::is_intersected(infinity,infinity),"infinite Double interval language primitive");
 }
 }
-int main(){try{column_map_source_facts();column_map_updates_and_scaling();interval_source_dispatch();native_conversion_contract();floating_interval_language_primitives();std::cout<<"ColumnStatsMap ValueInterval and native bound conversion passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){column_map_source_facts();column_map_updates_and_scaling();interval_source_dispatch();native_conversion_contract();floating_interval_language_primitives();});std::cout<<"ColumnStatsMap ValueInterval and native bound conversion passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
