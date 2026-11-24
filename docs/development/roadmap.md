@@ -454,3 +454,7 @@ Native Job结果交付恢复的Remote retain分支已通过[实际网络](../../
 owner-executor一次范围已收敛并向用户询问：compile同步门面可保留，但QE引用getter/Session指针/并发SparkPlan调用必须迁opaque owner访问；Task仍并发，region/closure须真正隔离，三个等待环明确禁止。依据与六处消费者归[原AQE owner](../reference/spark-aqe.md#planning-owner-executor-decision)，尚待确认、未实现。collector包未批准安装，当前不以旁支实现掩盖关键决定。
 
 用户已明确接受单owner executor、显式规划句柄owner内访问、DuckDB Task保持并发，普通配套不再重复确认。当前滚动实现包为execution层owner executor（串行invoke/重入/异常/排空退出）、entry请求上下文快照与owner作用域、返回执行制品图逃逸核查；主线程拥有公共结果traits/句柄/compile接线。到真实compile生产切片贯通后集中验证，阶段提交明确未验证；cppgc依赖和完整回链GC不提前宣称已接。
+
+2026-11-24 分层委派接续：主线程统一公共合同、CMake登记与唯一进度；executor负责人交付串行准入/排空/事务内重入，请求上下文负责人交付快照与严格激活/即时inline恢复，两个完整前置包已纳入本地提交，均未构建、测试或独立审查。AQE负责人拥有native_aqe_observer头/实现与原网络测试，正在将真实PP bindings、observer创建/调用/最终释放留在owner线程，外部仅host和opaque token；主线程负责compile和lower接线。统计/CBO负责人独立核固定Scan→Statistics→原CBO消费者，未证明来源口径和失效合同前不擅自写入统计。无第二台账。
+
+近期就绪队列：先集成上述两个包，再集成observer代理和完整compile切片；统计桥在接口证据齐后另作完整包。当前真正阻塞是返回制品中的observer PP逃逸，不是DuckDB Task computation（后者已核当前工厂仅协议片段）。下一集中验证关闭条件：compile及observer全生命周期owner访问、请求上下文并发隔离/异常恢复/重入、返回制品无已知外线程规划访问、Task执行并发与原AQE恢复行为保留。成熟collector、完整Root/Member及实际失败记录仍为后续必要主干，当前不计完整寿命迁移完成。粗略仍为2–4轮集成、4–7个完整包；collector构建和公共Ptr迁移不确定性大，不换算日期。

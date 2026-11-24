@@ -87,6 +87,8 @@ cspark_label_tests(resource_1
   spark_native_shuffle_output
   native_query_stream
   sql_execution_rdd
+  planning_owner_executor
+  planning_request_context
   native_task_iterator
   spark_native_range
   spark_native_empty_relation
