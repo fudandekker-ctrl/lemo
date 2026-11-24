@@ -43,22 +43,28 @@ const IdentifierMap<bool> &unsupported_attribute_names() {
     return names;
 }
 } // namespace
-ResolverGuard::ResolverGuard(std::shared_ptr<CatalogManager> catalog_manager, ResolverGuardSettings settings)
-    : catalog_manager_(std::move(catalog_manager)), settings_(settings) {
-    if (!catalog_manager_) throw std::invalid_argument("null ResolverGuard CatalogManager");
+ResolverGuard::GCArgs ResolverGuard::prepare(PlanningOwnerAccess &access,
+    PlanningBorrow<const CatalogManager> catalog, ResolverGuardSettings settings) {
+    if (!catalog) throw std::invalid_argument("null ResolverGuard CatalogManager");
+    return {{access.member(catalog), FieldCodec<ResolverGuardSettings>::store(access, std::move(settings))}};
+}
+void ResolverGuard::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+PlanningBorrow<const CatalogManager> ResolverGuard::catalog_manager() const {
+    auto access = CurrentAccess::get();
+    return access.local(fields_.get<0>());
 }
 bool ResolverGuard::apply(const LogicalPlan::Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolverGuard plan");
     return check_conf_values() && check_variables() && check_operator(*plan);
 }
 bool ResolverGuard::check_conf_values() const {
-    return !settings_.case_sensitive_analysis &&
-        settings_.case_sensitive_inference_mode == HiveCaseSensitiveInferenceMode::NEVER_INFER &&
-        !settings_.legacy_inline_cte_in_commands &&
-        settings_.legacy_cte_precedence_policy == LegacyBehaviorPolicy::CORRECTED;
+    return !settings().case_sensitive_analysis &&
+        settings().case_sensitive_inference_mode == HiveCaseSensitiveInferenceMode::NEVER_INFER &&
+        !settings().legacy_inline_cte_in_commands &&
+        settings().legacy_cte_precedence_policy == LegacyBehaviorPolicy::CORRECTED;
 }
 bool ResolverGuard::check_variables() const {
-    if (!catalog_manager_->temp_variable_manager().is_empty()) return false;
+    if (!catalog_manager()->temp_variable_manager()->is_empty()) return false;
     const auto local = SqlScriptingLocalVariableManager::get();
     return !local || local->is_empty();
 }

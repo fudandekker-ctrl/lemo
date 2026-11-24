@@ -29,10 +29,59 @@ struct ResolverGuardSettings {
     bool legacy_inline_cte_in_commands = false;
     LegacyBehaviorPolicy legacy_cte_precedence_policy = LegacyBehaviorPolicy::CORRECTED;
 };
-// Source one-shot shape guard. Acceptance is not native binding or validation.
-class ResolverGuard {
+class ResolverGuardSettingsStored {
+    friend struct FieldCodec<ResolverGuardSettings>;
+    friend struct FieldRead<ResolverGuardSettingsStored>;
+    using S0 = typename FieldCodec<decltype(ResolverGuardSettings::case_sensitive_analysis)>::Stored;
+    using S1 = typename FieldCodec<decltype(ResolverGuardSettings::case_sensitive_inference_mode)>::Stored;
+    using S2 = typename FieldCodec<decltype(ResolverGuardSettings::legacy_inline_cte_in_commands)>::Stored;
+    using S3 = typename FieldCodec<decltype(ResolverGuardSettings::legacy_cte_precedence_policy)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2, S3>;
+    explicit ResolverGuardSettingsStored(std::tuple<S0, S1, S2, S3> &&values) noexcept : fields_(std::move(values)) {}
 public:
-    explicit ResolverGuard(std::shared_ptr<CatalogManager>, ResolverGuardSettings settings = {});
+    ResolverGuardSettingsStored(ResolverGuardSettingsStored &&) noexcept = default;
+    ResolverGuardSettingsStored(const ResolverGuardSettingsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<ResolverGuardSettingsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const ResolverGuardSettingsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const ResolverGuardSettingsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<ResolverGuardSettings> {
+    using Stored = ResolverGuardSettingsStored;
+    static Stored store(PlanningOwnerAccess &access, ResolverGuardSettings value) {
+        return Stored({FieldCodec<decltype(ResolverGuardSettings::case_sensitive_analysis)>::store(access, std::move(value.case_sensitive_analysis)),
+            FieldCodec<decltype(ResolverGuardSettings::case_sensitive_inference_mode)>::store(access, std::move(value.case_sensitive_inference_mode)),
+            FieldCodec<decltype(ResolverGuardSettings::legacy_inline_cte_in_commands)>::store(access, std::move(value.legacy_inline_cte_in_commands)),
+            FieldCodec<decltype(ResolverGuardSettings::legacy_cte_precedence_policy)>::store(access, std::move(value.legacy_cte_precedence_policy))});
+    }
+};
+template<> struct FieldRead<ResolverGuardSettingsStored> {
+    using Local = ResolverGuardSettings;
+    static Local read(PlanningOwnerAccess &access, const ResolverGuardSettingsStored &value) {
+        value.pin_into(access);
+        return {FieldRead<typename FieldCodec<decltype(ResolverGuardSettings::case_sensitive_analysis)>::Stored>::read(access, value.fields_.get<0>()),
+            FieldRead<typename FieldCodec<decltype(ResolverGuardSettings::case_sensitive_inference_mode)>::Stored>::read(access, value.fields_.get<1>()),
+            FieldRead<typename FieldCodec<decltype(ResolverGuardSettings::legacy_inline_cte_in_commands)>::Stored>::read(access, value.fields_.get<2>()),
+            FieldRead<typename FieldCodec<decltype(ResolverGuardSettings::legacy_cte_precedence_policy)>::Stored>::read(access, value.fields_.get<3>())};
+    }
+};
+
+// Source one-shot shape guard. Acceptance is not native binding or validation.
+class ResolverGuard : public execution::PlanningHeapObject {
+public:
+private:
+    struct GCArgs { std::tuple<cppgc::Member<const CatalogManager>, ResolverGuardSettingsStored> fields; };
+    friend struct NodeFactory<ResolverGuard>;
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, ResolverGuardSettings = {});
+public:
+    ResolverGuard(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override;
     virtual ~ResolverGuard() = default;
     virtual bool apply(const LogicalPlan::Ptr &) const;
 private:
@@ -40,7 +89,8 @@ private:
     bool check_variables() const;
     bool check_operator(const LogicalPlan &) const;
     bool check_expression(const Expression &) const;
-    const std::shared_ptr<CatalogManager> catalog_manager_;
-    const ResolverGuardSettings settings_;
+    PlanningBorrow<const CatalogManager> catalog_manager() const;
+    ResolverGuardSettings settings() const { auto access = CurrentAccess::get(); return FieldRead<ResolverGuardSettingsStored>::read(access, fields_.get<1>()); }
+    PlanningFields<cppgc::Member<const CatalogManager>, ResolverGuardSettingsStored> fields_;
 };
 } // namespace cspark::catalyst

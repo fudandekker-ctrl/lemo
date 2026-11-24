@@ -39,18 +39,18 @@ std::string side_by_side(const std::string &before, const std::string &after) {
 }
 }
 void PlanLogger::log(PlanChangeLogLevel level, const std::function<std::string()> &message) const {
-    if (settings_.sink && (!settings_.enabled || settings_.enabled(level))) settings_.sink(level, message());
+    if (settings().sink && (!settings().enabled || settings().enabled(level))) settings().sink(level, message());
 }
 void PlanLogger::log_plan_resolution_event(const LogicalPlan::Ptr &plan, const std::string &event) const {
-    log(settings_.plan_level, [&] { return "=== Plan resolution: " + event + " ===\n" + plan->tree_string(); });
+    log(settings().plan_level, [&] { return "=== Plan resolution: " + event + " ===\n" + plan->tree_string(); });
 }
 void PlanLogger::log_plan_resolution(const LogicalPlan::Ptr &before, const LogicalPlan::Ptr &after) const {
-    log(settings_.plan_level, [&] { return "=== Unresolved plan -> Resolved plan ===\n" + side_by_side(before->tree_string(), after->tree_string()); });
+    log(settings().plan_level, [&] { return "=== Unresolved plan -> Resolved plan ===\n" + side_by_side(before->tree_string(), after->tree_string()); });
 }
 void PlanLogger::log_expression_tree_resolution_event(const Expression::Ptr &expression, const std::string &event) const {
-    log(settings_.expression_level, [&] { return "=== Expression tree resolution: " + event + " ===\n" + expression->tree_string(); });
+    log(settings().expression_level, [&] { return "=== Expression tree resolution: " + event + " ===\n" + expression->tree_string(); });
 }
 void PlanLogger::log_expression_tree_resolution(const Expression::Ptr &before, const Expression::Ptr &after) const {
-    log(settings_.expression_level, [&] { return "=== Unresolved expression tree -> Resolved expression tree ===\n" + side_by_side(before->tree_string(), after->tree_string()); });
+    log(settings().expression_level, [&] { return "=== Unresolved expression tree -> Resolved expression tree ===\n" + side_by_side(before->tree_string(), after->tree_string()); });
 }
 } // namespace cspark::catalyst
