@@ -152,3 +152,8 @@ ROWS 按行，GROUPS 按 peer 组，RANGE CURRENT ROW 按完整 peer 边界，�
 有类型 RANGE 保留数值表达式与 calendar 值树，由原生 Binder 构造 ORDER 值加减 offset；不能提前用 DOUBLE 丢失 DECIMAL 精度，也不把 SQL exporter 的保守还原失败当作执行图无效。Worker 依实际字段身份、原生算术与初始化性质核验，保留零偏移、typed NULL 和折叠端点。typed NULL 按 peer 域，负值由原生实际消费报错；空输入/LIMIT 0 不强制初始化。无限 INTERVAL 无内核表示时明确拒绝，不能替换为最大有限值；PG 显式 calendar 函数权限和缓存依赖保持。
 
 相关既有依据为 DuckDB 2.0.0 `window_range_info`、`sql_export_window.cpp::ReconstructWindowFrame/RangeOffset`、BoundWindow codec 和 `test_window_range.test_slow/test_negative_range.test/window_null_range`，以及 PG 17.4 `nodeFuncs.c` 的 QTW_EXAMINE_SORTGROUP 遍历。字段及版本门禁由[有类型 RANGE 协议](protocols/frontend-master.md#原生有类型-range-偏移)维护。上述归位既有源码对照，不代表重新审计或运行上游测试；窗口 spill、生产恢复及容量须单独验证。
+
+
+### Native analysis 量化计划拒绝定位（未修复）
+
+完整消费者 r5 中 native_analysis 仍报 `closed evaluation would execute an ordinary JOIN in a single task`。实际保护位于 NativePlanningSession::validate_distributed_execution 的 check_closed/scalar_input，不因测试无外部文件就放宽多行关系准入。analysis_test 在直接量化 production_plan 编译后才进入 owner-carrier 执行；旧日志未标明失败位于哪一调用。现仅给这两处实际编译入口补上下文并保留 nested cause、全部原结果/Stage/来源断言，准备通过原注册 native_analysis 聚焦重现；这是定位配套，尚未确定实际触发子例，也未关闭分布式量化能力缺口。

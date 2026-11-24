@@ -9,6 +9,7 @@
 #include <duckdb/common/enums/optimizer_type.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <future>
+#include <exception>
 #include "cspark/native_planning/query.hpp"
 #include "cspark/cli/query_planning.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -336,7 +337,14 @@ void contracts() {
     require(direct_observations.expressions.size()==4 && direct_observations.expressions[0].id==5 && direct_observations.expressions[1].id==6 && direct_observations.expressions[1].kernel_type=="BOOLEAN" && direct_observations.expressions[2].id==7 && direct_observations.expressions[2].kernel_type=="BIGINT" && direct_observations.expressions[3].id==8 && direct_observations.expressions[3].kernel_type=="BIGINT","direct quantified predicate lost root, owner or RHS observer identity");
     auto production_direct=direct_aggregate.query;production_direct.native_analysis_only=false;
     production_direct.native_blocks[1].projections[0].expression=std::make_shared<const BoundExpression>(subquery_reference);
-    const auto production_plan=compile_native_query(production_direct,{},2);
+    const auto production_plan = [&] {
+        try {
+            return compile_native_query(production_direct, {}, 2);
+        } catch (const std::exception &error) {
+            std::throw_with_nested(std::runtime_error(
+                std::string("production direct quantified plan: ") + error.what()));
+        }
+    }();
     require(!production_plan.stages.empty(),"production direct quantified plan has no Stage");
     for(const auto &stage:production_plan.stages)if(stage.native_fragment)
         require(stage.native_fragment->payload.find("__cspark_observe_type")==std::string::npos,"analysis observer leaked into production quantified graph");
@@ -352,7 +360,15 @@ void contracts() {
     const auto boolean=[](ExpressionKind kind,std::vector<Expression> children){BoundExpression value{kind,{TypeKind::Boolean},true};value.children=std::move(children);return std::make_shared<const BoundExpression>(std::move(value));};
     const auto execute_owned=[&](NativeQuery request){
         request.native_analysis_only=false;
-        const auto compiled=compile_native_query(request,{},2);require(compiled.stages.size()==1 && compiled.stages[0].native_fragment,"owner carrier escaped complete native domain");
+        const auto compiled = [&] {
+            try {
+                return compile_native_query(request, {}, 2);
+            } catch (const std::exception &error) {
+                std::throw_with_nested(std::runtime_error(
+                    std::string("owner carrier compilation: ") + error.what()));
+            }
+        }();
+        require(compiled.stages.size()==1 && compiled.stages[0].native_fragment,"owner carrier escaped complete native domain");
         require(compiled.stages[0].tasks.size()==1 && compiled.stages[0].native_fragment->sources.empty(),
             "source-free owner carrier must execute once without external inputs");
         duckdb::DuckDB database(nullptr);duckdb::Connection receiver(database);
