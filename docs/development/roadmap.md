@@ -138,6 +138,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 2026-11-25 当前状态：主分支保留已验证legacy图版本；全图迁移只在隔离 `codex/planning-graph-migration` 继续，尚未最终集成。依用户最新要求，原模块负责人及其子代理已交付收口，不再新增或续派，后续实现、接口裁决和集成均由主线程处理。以下为当前状态；后文逐次构建记录只说明各自制品，不能作为当前全仓通过证据。
 
+当前关键路径等待公共决定：ResultQueryStage 与真实 Native Result Job 的 action 终态观察入口尚待用户确认，提案及成功/失败/结果消费/detach寿命证据归迁移分支 `docs/reference/spark-aqe.md#native-result-query-stage-publication-proposal`。该同一待决策条件已跨多轮持续，当前交付停在合同确认处；不将用户的自动继续提示当作批准，也不以旁支诊断或重复验证代替主干实现。此前独立的复杂ANY实际region定位、现有Shuffle关闭链核查及owner文档整合已收敛；均未解除该公共决定。整体目标未完成，确认后继续真实handler/Result Stage/控制器集成；其余生产Broadcast、默认装配、完整图回链、范围验收和最终主分支集成仍保留原关闭条件。
+
 | 模块组 / 当前负责人 | 已有必要合同与证据边界 | 当前推进 / 关闭条件 |
 |---|---|---|
 | Tree/heap / 主线程 | 实际Member/Borrow/Root、官方cppgc、typed-view frame缓存已接；原heap/collector/owner/failure五项已集中通过，缓存固定快照独立审查无finding | 保单owner和原根表权威；最终整图/长期cache与真实消费者同快照验收仍开放 |
