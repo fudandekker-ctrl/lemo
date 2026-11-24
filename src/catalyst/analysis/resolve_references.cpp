@@ -84,7 +84,7 @@ Expression::Ptr ResolveReferences::expand_star_expression(const Expression::Ptr 
     if (!expression || !child) throw std::invalid_argument("null star expansion dependencies");
     return expression->transform_up([&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
         if (const auto function = CurrentAccess::get().cast<const UnresolvedFunction>(e);
-            function && contains_star(function->arguments())) {
+            function && contains_star(function->arguments().to_vector())) {
             bool count = function->name_parts().size() == 1;
             if (count) {
                 auto name = function->name_parts()[0];
@@ -206,7 +206,9 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
             repartition && (!repartition->resolved() || !repartition->missing_input().empty())) {
             Expression::Children basic;
             for (const auto &e : repartition->partition_expressions()) basic.push_back(resolve_expression_by_plan_children(e, node));
-            auto [resolved, child] = resolve_exprs_and_add_missing_attrs(basic, repartition->child());
+            auto resolved_inputs = resolve_exprs_and_add_missing_attrs(basic, repartition->child());
+            auto &resolved = resolved_inputs.first;
+            auto &child = resolved_inputs.second;
             for (auto &e : resolved) e = resolve_cols_last_resort(e);
             auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<RepartitionByExpression>::make(access, std::move(resolved), child, repartition->opt_num_partitions(),
                 repartition->opt_advisory_partition_size(), repartition->partition_expression_options()); }();
@@ -217,7 +219,9 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
         if (const auto filter = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); filter && (!filter->condition()->resolved() || !filter->missing_input().empty())) {
             const auto basic = resolve_expression_by_plan_children(filter->condition(), node);
             const auto with_agg = resolve_col_with_agg(basic, filter->child());
-            auto [resolved, child] = resolve_exprs_and_add_missing_attrs({with_agg}, filter->child());
+            auto resolved_inputs = resolve_exprs_and_add_missing_attrs({with_agg}, filter->child());
+            auto &resolved = resolved_inputs.first;
+            auto &child = resolved_inputs.second;
             const auto condition = resolve_cols_last_resort(resolved.at(0));
             if (same_attributes(child->output(), filter->child()->output())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, condition, filter->child()); }();
             auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, condition, child); }();

@@ -70,13 +70,13 @@ std::string sql_expression(const Expression &expression) { return "\"" + express
 Expression::Ptr FunctionResolution::resolve_function(const PlanningBorrow<const UnresolvedFunction> &u) const {
     if (!u) throw std::invalid_argument("null function resolution input");
     return CurrentOrigin::with_origin(u->origin(), [&]() -> Expression::Ptr {
-        if (auto expression = resolve_builtin_or_temp_function(u->name_parts(),u->arguments(),u)) return expression;
+        if (auto expression = resolve_builtin_or_temp_function(u->name_parts(),u->arguments().to_vector(),u)) return expression;
         const auto expanded = relation_resolution()->expand_identifier(u->name_parts());
         const auto location = catalog_and_identifier(expanded);
         if (!location) throw std::logic_error("function identifier did not resolve to a catalog");
         const auto &[catalog,identifier] = *location;
-        if (catalog_name_equals_ignore_case(catalog->name(),CatalogManager::SESSION_CATALOG_NAME)) return resolve_v1_function(*identifier,u->arguments(),*u);
-        return resolve_v2_function(catalog,*identifier,u->arguments(),*u);
+        if (catalog_name_equals_ignore_case(catalog->name(),CatalogManager::SESSION_CATALOG_NAME)) return resolve_v1_function(*identifier,u->arguments().to_vector(),*u);
+        return resolve_v2_function(catalog,*identifier,u->arguments().to_vector(),*u);
     });
 }
 Expression::Ptr FunctionResolution::resolve_builtin_or_temp_function(const std::vector<std::string> &name,
@@ -130,7 +130,7 @@ Expression::Ptr FunctionResolution::validate_function(Expression::Ptr function, 
     }
     if (auto aggregate = CurrentAccess::get().cast<const AggregateFunction>(function)) {
         if (ordering && !ordering->ordering_filled() && !u.ordering_within_group().empty()) {
-            aggregate = ordering->with_ordering_within_group(u.ordering_within_group());
+            aggregate = ordering->with_ordering_within_group(u.ordering_within_group().to_vector());
             if (!aggregate) throw std::logic_error("WITHIN GROUP builder returned null aggregate");
         }
         if (u.filter()) {

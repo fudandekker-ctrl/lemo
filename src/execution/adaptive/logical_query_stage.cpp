@@ -80,7 +80,8 @@ std::vector<catalyst::TreePattern> LogicalQueryStage::node_patterns() const {
 }
 catalyst::LogicalPlan::Ptr LogicalQueryStage::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("LogicalQueryStage is a logical leaf");
-    return catalyst::NodeFactory<LogicalQueryStage>::make(CurrentAccess::get(),logical_plan(), physical_spark_plan(), options());
+    auto access = CurrentAccess::get();
+    return catalyst::NodeFactory<LogicalQueryStage>::make(access,logical_plan(), physical_spark_plan(), options());
 }
 catalyst::LogicalPlan::Ptr LogicalQueryStage::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("LogicalQueryStage has no ordinary expressions");

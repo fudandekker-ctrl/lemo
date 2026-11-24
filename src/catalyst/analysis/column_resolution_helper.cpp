@@ -168,7 +168,7 @@ Expression::Ptr ColumnResolutionHelper::resolve_outer_ref(const Expression::Ptr 
 std::optional<PlanningBorrow<const VariableReference>> ColumnResolutionHelper::lookup_variable(const std::vector<std::string> &) const {
     const auto local = SqlScriptingLocalVariableManager::get();
     if ((!local || local->is_empty() || AnalysisContext::get()->values().is_execute_immediate) &&
-        catalog_manager()->temp_variable_manager().is_empty()) return {};
+        catalog_manager()->temp_variable_manager()->is_empty()) return {};
     throw UnsupportedAnalysisPath("ColumnResolutionHelper VariableReference lookup with populated variable manager");
 }
 Expression::Ptr ColumnResolutionHelper::resolve_variables(const Expression::Ptr &e) const {
@@ -282,7 +282,9 @@ std::pair<ColumnResolutionHelper::Exprs, LogicalPlan::Ptr> ColumnResolutionHelpe
         !dynamic_cast<const PipeOperator *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         Exprs resolved;
         for (const auto &e : exprs) resolved.push_back(resolve_expression_by_plan_output(e, plan));
-        auto [new_exprs, new_child] = resolve_exprs_and_add_missing_attrs(resolved, unary->child());
+        auto resolved_inputs = resolve_exprs_and_add_missing_attrs(resolved, unary->child());
+        auto &new_exprs = resolved_inputs.first;
+        auto &new_child = resolved_inputs.second;
         const auto missing = AttributeSet::from_expressions(new_exprs).difference(plan->output_set()).intersect(new_child->output_set());
         if (const auto project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             const auto original_list = project->project_list();
