@@ -3,6 +3,7 @@
 #include "cspark/execution/spark_plan.hpp"
 #include "cspark/execution/sort_exec.hpp"
 #include "cspark/execution/limit.hpp"
+#include "cspark/execution/window/window_exec.hpp"
 #include "cspark/execution/aggregate/agg_utils.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
@@ -257,5 +258,31 @@ private:
     void validate_actual(const execution::SparkPlan &, const execution::SparkPlan::Attributes &, const Schema &) const;
     void revalidate_actual(duckdb::Connection &, const execution::SparkPlan &) const;
     catalyst::PlanningFields<Stored> fields_;
+};
+class NativeWindowBinding final : public execution::PlanningHeapObject {
+    struct GCArgs { std::tuple<cppgc::Member<const execution::window::WindowExec>,
+        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>> fields; };
+    friend struct catalyst::NodeFactory<NativeWindowBinding>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
+        execution::PlanningBorrow<const execution::window::WindowExec>,
+        execution::PlanningBorrow<const NativeBatchPlanningRDD>);
+    static void validate_prepared(const execution::window::WindowExec &,
+        execution::PlanningBorrow<const execution::window::WindowExec>, NativeRDDOutputLayout::Ptr,
+        NativeHashShuffleBinding::Ptr, const NativeBatchPlanningRDD &);
+    static void revalidate_prepared(duckdb::Connection &, const execution::window::WindowExec &,
+        execution::PlanningBorrow<const execution::window::WindowExec>, NativeRDDOutputLayout::Ptr,
+        NativeHashShuffleBinding::Ptr);
+public:
+    using Ptr = execution::PlanningBorrow<const NativeWindowBinding>;
+    NativeWindowBinding(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
+    execution::PlanningBorrow<const execution::window::WindowExec> actual() const;
+    NativeRDDOutputLayout::Ptr input_layout() const;
+    NativeHashShuffleBinding::Ptr hash_binding() const;
+    void validate(const execution::window::WindowExec &, const NativeBatchPlanningRDD &) const;
+    void revalidate(duckdb::Connection &, const execution::window::WindowExec &) const;
+    void Trace(cppgc::Visitor *) const override;
+private:
+    catalyst::PlanningFields<cppgc::Member<const execution::window::WindowExec>,
+        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>> fields_;
 };
 } // namespace cspark

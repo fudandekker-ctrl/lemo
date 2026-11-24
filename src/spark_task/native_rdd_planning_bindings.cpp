@@ -2,6 +2,7 @@
 #include "cspark/spark_task/native_rdd_planning.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/duckdb/types.hpp"
 #include "cspark/native_planning/state.hpp"
 #include "cspark/rdd/coalesced_partitioner.hpp"
@@ -811,6 +812,204 @@ void NativeAggregatePhaseBinding::revalidate_prepared(d::Connection &connection,
         require(incoming.size() == 1 && incoming[0]->fast_equals(*function_input_buffers.at(i)),
             "native aggregate function input-buffer identity changed after qualification");
         states[i]->revalidate(connection, *function);
+    }
+}
+
+
+namespace {
+void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Attributes &input) {
+    const c::AttributeSeq attributes(input);
+    for (const auto &order : orders) {
+        require(bool(order) && order->same_order_expressions().empty(),
+            "native Window requires ordinary direct ordering keys");
+        const auto reference=c::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
+        const auto ordinal=reference?attributes.index_of(reference->expr_id()):-1;
+        // FinishAnalysis removes SubqueryAlias without rewriting bound key qualifiers.
+        // Spark BindReferences resolves the actual ordinal by ExprId, not qualifier.
+        require(reference && ordinal>=0 && reference->data_type().EqualsIncludingCollation(input[size_t(ordinal)]->data_type()) &&
+            reference->metadata()==input[size_t(ordinal)]->metadata() &&
+            c::same_type_annotations(reference->type_annotations(),input[size_t(ordinal)]->type_annotations()) &&
+            (reference->nullable() || !input[size_t(ordinal)]->nullable()),
+            "native Window ordering lost its actual input attribute occurrence");
+    }
+}
+void metadata(const e::window::WindowExec &node) {
+    require(!node.window_expressions().empty() && !node.order_spec().empty(),
+        "native Window first profile requires ordered ranking");
+    require(node.child() && !node.child()->output().empty() &&
+        (node.partition_spec().empty()?bool(dynamic_cast<const c::SinglePartition *>(node.child()->output_partitioning().get())):
+            bool(dynamic_cast<const c::HashPartitioning *>(node.child()->output_partitioning().get()))) &&
+        e::exchange::ValidateRequirements::validate_node(node),
+        node.partition_spec().empty()?"native Window requires its actual complete Single input and ordering":
+            "native Window requires its actual complete Hash input and ordering");
+    const auto input=node.child()->output();
+    std::vector<c::ExprId> ids;
+    for (const auto &attribute : input) {
+        require(attribute && std::find(ids.begin(),ids.end(),attribute->expr_id())==ids.end(),
+            "native Window first profile requires distinct actual input identities");
+        ids.push_back(attribute->expr_id());
+    }
+    const c::AttributeSeq attributes(input);
+    for(const auto &key:node.partition_spec()) {
+        const auto attribute=c::CurrentAccess::get().cast<const c::AttributeReference>(key);
+        const auto ordinal=attribute?attributes.index_of(attribute->expr_id()):-1;
+        // FinishAnalysis may remove the source qualifier while retaining the
+        // bound partition reference. Match the actual ExprId ordinal, preserving
+        // name/type/metadata/annotations and conservative input nullability.
+        require(attribute && ordinal>=0 && (attribute->nullable() || !input[size_t(ordinal)]->nullable()) &&
+            attribute->with_qualifier({})->with_nullability(input[size_t(ordinal)]->nullable())->fast_equals(
+                *input[size_t(ordinal)]->with_qualifier({})),
+            "native Window partition requires its exact direct input attribute");
+    }
+    direct_orders(node.order_spec(),input);
+    direct_orders(node.output_ordering(),input);
+    for (const auto &named : node.window_expressions()) {
+        const auto alias=c::CurrentAccess::get().cast<const c::Alias>(named);
+        const auto expression=c::CurrentAccess::get().cast<const c::WindowExpression>(alias ? alias->child() : c::Expression::Ptr{});
+        const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression ? expression->window_function() : c::Expression::Ptr{});
+        require(alias && expression && expression->resolved() && function && function->binding_matches_input() &&
+            function->data_type()==d::LogicalType::BIGINT && !function->nullable(),
+            "native Window requires an actual native-bound ranking Alias");
+        require(expression->window_spec()->partition_spec().size()==node.partition_spec().size() &&
+            expression->window_spec()->order_spec().size()==node.order_spec().size(),
+            "native Window expression specification differs from its actual operator");
+        for(size_t i=0;i<node.partition_spec().size();++i)
+            require(expression->window_spec()->partition_spec()[i]->fast_equals(*node.partition_spec()[i]),
+                "native Window expression PARTITION differs from its actual operator");
+        for (size_t i=0;i<node.order_spec().size();++i)
+            require(expression->window_spec()->order_spec()[i]->fast_equals(*node.order_spec()[i]),
+                "native Window expression ORDER differs from its actual operator");
+        const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+        require(frame && frame->frame_type()==c::RowFrame &&
+            dynamic_cast<const c::UnboundedPreceding *>(frame->lower().get()) &&
+            dynamic_cast<const c::CurrentRow *>(frame->upper().get()),
+            "native Window first profile requires the analyzed ranking ROWS frame");
+        require(std::find(ids.begin(),ids.end(),alias->expr_id())==ids.end(),
+            "native Window result identity shadows an actual input/result");
+        ids.push_back(alias->expr_id());
+    }
+}
+NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &node, const NativeBatchPlanningRDD &parent) {
+    metadata(node);
+    require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()) &&
+        parent.get_num_partitions()>0 && parent.partitions()->size()==size_t(parent.get_num_partitions()),
+        "native Window differs from its actual complete parent domain");
+    const auto sorted=dynamic_cast<const NativeNarrowPlanningRDD *>(&parent);
+    const auto sort=c::CurrentAccess::get().cast<const e::SortExec>(parent.region());
+    require(sorted && sort && sorted->sort_binding() && !sorted->limit_binding(),
+        "native Window first profile requires its actual qualified Sort parent");
+    sorted->sort_binding()->validate(*sort,sorted->parent()->region()->output(),native_rdd_task_output_schema(*sorted->parent()));
+    const auto shuffle=c::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted->parent());
+    const auto exchange=c::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle ? shuffle->region() : e::SparkPlan::Ptr{});
+    require(shuffle && exchange && !shuffle->collect_origin() && !shuffle->take_ordered_origin() &&
+        parent.context()==shuffle->context() && parent.services()==shuffle->services(),
+        "native Window requires its original same-query complete Shuffle");
+    shuffle->handle()->validate(shuffle->dependency());
+    const auto parts=shuffle->partitions();
+    require(parts->size()==size_t(shuffle->handle()->num_partitions()) &&
+        parts->size()==shuffle->partition_specs().size() && *parent.partitions()==*parts,
+        "native Window requires its complete ordinary reducer domain");
+    const auto deps=parent.dependencies();
+    const auto dependency=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
+    require(dependency && dependency->rdd()==sorted->parent()->native_core(),
+        "native Window Sort lost its actual one-to-one Shuffle parent");
+    for(size_t i=0;i<parts->size();++i) {
+        const auto part=std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(i));
+        const auto spec=part?std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec()):nullptr;
+        require(part && spec && part->spec()==shuffle->partition_specs()[i] && part->index()==int32_t(i) &&
+            spec->start_reducer_index==int32_t(i) && spec->end_reducer_index==int32_t(i+1) &&
+            dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
+            "native Window requires matching complete ordinary bucket indices");
+    }
+    if(node.partition_spec().empty()) {
+        require(dynamic_cast<const c::SinglePartition *>(exchange->output_partitioning().get()) &&
+            parts->size()==1 && !shuffle->hash_binding(),
+            "native Window global ranking requires original Single Shuffle");
+    } else {
+        const auto hash=c::CurrentAccess::get().cast<const c::HashPartitioning>(exchange->output_partitioning());
+        const auto binding=shuffle->hash_binding();
+        require(hash && binding && size_t(hash->num_partitions())==parts->size() &&
+            dynamic_cast<const rdd::PartitionIdPassthrough *>(shuffle->dependency()->partitioner().get()),
+            "native Window partitioned ranking requires original Hash Shuffle");
+        binding->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
+        require(binding->input_ordinals().size()==node.partition_spec().size(),
+            "native Window requires exact complete ordered Hash partition tuple");
+        for(size_t i=0;i<node.partition_spec().size();++i) {
+            const auto key=c::CurrentAccess::get().cast<const c::AttributeReference>(node.partition_spec()[i]);
+            require(key && key->expr_id()==binding->key_expr_ids()[i] && binding->matches_key(i,*key),
+                "native Window partition key differs from exact Hash input occurrence");
+        }
+    }
+    e::PlanningBorrow<const NativeBatchPlanningRDD> source=shuffle->parent();
+    while (const auto narrow=c::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(source)) {
+        const auto pp=narrow->region();
+        require((dynamic_cast<const e::ProjectExec *>(pp.get()) || dynamic_cast<const e::FilterExec *>(pp.get())) &&
+            !narrow->sort_binding() && !narrow->limit_binding(),
+            "native Window first input requires fixed-source Project/Filter");
+        for (const auto &expression : pp->expressions())
+            require(expression && expression->deterministic(),"native Window input requires deterministic Project/Filter");
+        const auto actual_parent=narrow->parent();
+        const auto deps=narrow->dependencies();
+        const auto dependency=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
+        require(narrow->context()==parent.context() && narrow->services()==parent.services() &&
+            actual_parent->context()==parent.context() && actual_parent->services()==parent.services() &&
+            pp->children().size()==1 && pp->children()[0]->fast_equals(*actual_parent->region()) &&
+            same_attributes(pp->children()[0]->output(),actual_parent->region()->output()) &&
+            dependency && dependency->rdd()==actual_parent->native_core() && *narrow->partitions()==*actual_parent->partitions(),
+            "native Window input mixes actual child/domain/context/services");
+        for(size_t i=0;i<narrow->partitions()->size();++i)
+            require(dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
+                "native Window input changed its actual fixed-source partition index");
+        source=actual_parent;
+    }
+    require(dynamic_cast<const NativeDataSourcePlanningRDD *>(source.get()) && source->get_num_partitions()>0 &&
+        source->context()==parent.context() && source->services()==parent.services(),
+        "native Window first input requires its actual positive fixed-source domain");
+    return shuffle->hash_binding();
+}
+} // namespace
+
+NativeWindowBinding::GCArgs NativeWindowBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
+        e::PlanningBorrow<const e::window::WindowExec> node, e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
+    auto actual = access.cast<const e::window::WindowExec>(node->clone());
+    auto layout = native_rdd_output_layout(parent);
+    auto hash = window_parent_scope(*node, *parent);
+    validate_prepared(*node, actual, layout, hash, *parent);
+    revalidate_prepared(connection, *node, actual, layout, hash);
+    return {{access.member(actual), access.member(layout), access.member(hash)}};
+}
+NativeWindowBinding::NativeWindowBinding(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+e::PlanningBorrow<const e::window::WindowExec> NativeWindowBinding::actual() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
+NativeRDDOutputLayout::Ptr NativeWindowBinding::input_layout() const { return e::CurrentAccess::get().local(fields_.get<1>()); }
+NativeHashShuffleBinding::Ptr NativeWindowBinding::hash_binding() const { return e::CurrentAccess::get().local(fields_.get<2>()); }
+void NativeWindowBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeWindowBinding::validate(const e::window::WindowExec &node, const NativeBatchPlanningRDD &parent) const {
+    validate_prepared(node, actual(), input_layout(), hash_binding(), parent);
+}
+void NativeWindowBinding::validate_prepared(const e::window::WindowExec &node,
+        e::PlanningBorrow<const e::window::WindowExec> actual, NativeRDDOutputLayout::Ptr layout,
+        NativeHashShuffleBinding::Ptr hash, const NativeBatchPlanningRDD &parent) {
+    require(actual && layout->owner().get() == &parent && node.fast_equals(*actual),
+        "native Window immutable actual plan/parent differs");
+    require(window_parent_scope(node, parent) == hash, "native Window Hash binding differs from its actual immutable owner");
+    layout->validate(parent, native_rdd_task_output_schema(parent));
+}
+void NativeWindowBinding::revalidate(d::Connection &connection, const e::window::WindowExec &node) const {
+    revalidate_prepared(connection, node, actual(), input_layout(), hash_binding());
+}
+void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e::window::WindowExec &node,
+        e::PlanningBorrow<const e::window::WindowExec> actual, NativeRDDOutputLayout::Ptr layout,
+        NativeHashShuffleBinding::Ptr hash) {
+    validate_prepared(node, actual, layout, hash, *layout->owner());
+    auto access = e::CurrentAccess::get();
+    const auto sorted = access.cast<const NativeNarrowPlanningRDD>(layout->owner());
+    sorted->sort_binding()->revalidate(connection, *access.cast<const e::SortExec>(node.child()));
+    const c::AttributeSeq input(node.child()->output());
+    for (const auto &named : node.window_expressions()) {
+        const auto alias = access.cast<const c::Alias>(named);
+        const auto expression = access.cast<const c::WindowExpression>(alias->child());
+        (void)compile_native_ranking_window_expression(connection, *expression, input);
     }
 }
 } // namespace cspark
