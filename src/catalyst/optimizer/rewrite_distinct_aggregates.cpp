@@ -142,7 +142,7 @@ PlanningBorrow<const Aggregate> RewriteDistinctAggregates::rewrite(const Plannin
     Expression::Children filters;
     Aggregate::AggregateList max_conditions;
     for (const auto &expr : distinct) if (expr->filter()) {
-        const auto &filter = *expr->filter(); auto attribute = fresh_attribute(filter, true);
+        const auto filter = *expr->filter(); auto attribute = fresh_attribute(filter, true);
         auto condition = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, max(attribute)->to_aggregate_expression(), attribute->name()); }();
         filters.push_back(filter); filter_attrs.push_back(attribute); max_conditions.push_back(condition);
         filter_lookup[filter] = condition->to_attribute();

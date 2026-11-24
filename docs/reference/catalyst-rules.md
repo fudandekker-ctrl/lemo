@@ -691,6 +691,8 @@ DuckDB LogicalType 与分离的 TypeAnnotations 同时沿 fresh 属性及 typed 
 
 Max、First(ignoreNulls=true)、EqualTo 由显式 query-scoped bindings 提供。规则检查返回函数的孩子、类型/annotations 与 resolved 状态，以及等值描述的原生 binding；缺失或不符明确报错，不伪造计算内核、隐式转换或 Gather。函数真正具有 Max / First 忽略 NULL 的计算语义，仍由原生提供方及其适配验证负责；[原生 Max/First 描述绑定](catalyst-expressions.md#native-aggregate-functions)已有实现与独立计算验证，默认查询上下文/优化批次的组装仍待接入。无需改写的输入不要求这些 bindings。
 
+本轮原filtered DISTINCT场景实际报live-owner错误；源码确认`AggregateExpression::filter()`按值返回optional<Borrow>，原局部引用在临时optional析构后悬垂。现仅保存实际filter Borrow值，保持原filter身份、fresh属性、Max和最后写入映射顺序；重新核读固定Spark `29434ea` RewriteDistinctAggregates.scala:263–271，源对实际filter构造expression/attribute pair及Max不变。修复待聚焦复验，不改变规则资格或错误合同。
+
 原DISTINCT聚合重写注册夹具已迁移NodeFactory：函数child/defaultResult、实际绑定闭包和FixedPoint executor均可追踪；equality捕获原受控Connection及实际input属性，不保存compiler栈引用。AggUtils metadata backend从原请求逐字段构造实际SortAggregate，观察其Member列表中的两阶段及原aggregate表达式，不把含Borrow请求装入native持久容器。原28处check、6处rejects文本计数、全部字符串预期、Expand原生向量与FILTER/身份/缺服务/错误绑定拒绝保留；不实现Max/First计算。尚未构建/运行，待本关系规则组集中验证。
 
 [catalyst_rewrite_distinct_aggregates](../../tests/duckdb/rewrite_distinct_aggregates_test.cpp) 对照专属上游 suite 的单组不变、多组 Expand、cosmetic 分组归并、SPARK-49261 常量 grouping，并补充上游 suite 未直接断言的 filtered DISTINCT Max、重复 filter 最后映射、fresh regular/distinct 身份、First/defaultResult、常量/零参数 regular、全局全常量 DISTINCT、固定点、hint 默认行为、嵌套 Struct 注释及缺失/错误绑定拒绝。真实 CatalystExpressionCompiler 和 DuckDB ExpressionExecutor 执行 Expand 的投影向量，检查值、NULL、gid 和分支隔离；聚合函数 fixture 只提供元数据，不计算 Max/First/COUNT。
