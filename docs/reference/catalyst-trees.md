@@ -37,7 +37,7 @@ QueryContext 在不可变数据快照上构造；没有移植 JVM 自动栈捕�
 
 AnyTreeNode 的 Origin 复制与 FixedArityLike 的 legacy shared children 组装、arity/null 校验已有独立的内部准备值。准备期可以分配和抛出；protected consuming 父链只移动已准备字段，实际移动/默认成员均有 `nothrow` 静态约束。原 public 构造器及 `std::make_shared` 入口保留，And、Filter、Literal 的具体 prepared 值与 consuming 构造器均为 private，只在同一次构造委托中消费，未开放可重复移动的外部工厂。
 
-Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验；clone、canonical、规则与 native parser 调用原构造器时自然经过此路径。children 仍是旧 shared_ptr 图边，这些准备值不是 GCArgs；TreeNode Ptr、tag 与完整 typed fields 尚未迁为 Member。QueryPlan 的无持久 producer 构造与原子缓存合同见[QueryPlan owner](catalyst-query-plan.md#c-字段与后端适配)。新增构造/真实规则消费断言尚未构建或运行，不以静态 `noexcept` 声明作为迁移验收。
+Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验；clone、canonical、规则与 native parser 调用原构造器时自然经过此路径。children 仍是旧 shared_ptr 图边，这些准备值不是 GCArgs；TreeNode Ptr、tag 与完整 typed fields 尚未迁为 Member。QueryPlan 的无持久 producer 构造与原子缓存合同见[QueryPlan owner](catalyst-query-plan.md#c-字段与后端适配)。[首批集中报告](../../runs/test-runner/20261124-graph-handles-prepared-milestone/report.json)的 12 个 main 项及 documentation 已通过，包含 catalyst_trees、catalyst_expressions、catalyst_literal、catalyst_query_plan、catalyst_combine_filters 与真实 native 规划消费者；证据限定于该快照及这些场景，不以静态 `noexcept` 声明替代运行验收。source2 的原构造链验证及首轮失败/补验边界见[Project owner](catalyst-logical-plan.md#project-alias-ordering)，未外推到所有派生类、PG 或整图 Member 迁移。
 
 ## 测试对应与剩余范围
 
@@ -52,7 +52,7 @@ Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验
 | treeString / numberedTreeString / JSON | 树形与 innerChildren 编号、元数据 JSON、有界字符串、引用身份 |
 | SQLQueryContext fragment / invalid interval | 正常 fragment/summary、越界不输出、UTF-16 代理对；SQL/DataFrame 类型与不适用访问器、外部 context 覆盖 |
 
-当前shared_ptr/children/Rule接口仍是已实现合同；下一次整图迁移的Root/内部Member/owner局部Borrow及prepared构造方案统一见[贯穿接口提案](spark-aqe.md#planning-graph-api-proposal)。Borrow基础已实现、尚待运行验证；TreeNode Ptr仍未切换，不能仅替换Ptr别名或把既有shared图装进GC wrapper便宣称树已迁移。
+当前shared_ptr/children/Rule接口仍是已实现合同；下一次整图迁移的Root/内部Member/owner局部Borrow及prepared构造方案统一见[贯穿接口提案](spark-aqe.md#planning-graph-api-proposal)。Borrow 基础已在[首批集中报告](../../runs/test-runner/20261124-graph-handles-prepared-milestone/report.json)的 planning_heap 项通过限定场景验证；TreeNode Ptr 仍未切换，不能仅替换Ptr别名或把既有shared图装进GC wrapper便宣称树已迁移。
 
 依赖本树的[规则执行器](catalyst-rules.md)、[表达式与身份](catalyst-expressions.md)和[QueryPlan](catalyst-query-plan.md)独立维护当前范围。LogicalPlan/PhysicalPlan、具体子查询与完整语义绑定等继续按清单依赖推进。当前小型 `native_planning/logical.hpp` 是待替换原型，不作为本模块的树基类。生产切换和完整 SQL、分布式故障验收仍是后续目标的一部分。
 
