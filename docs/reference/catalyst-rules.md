@@ -444,6 +444,8 @@ If 保留常量条件、Boolean 输出、确定性条件下的等值输出，以
 
 生成的 EqualNullSafe 通过显式查询级 EqualityFactory 使用 DuckDB 原生绑定；规则只接受原操作数和有效绑定，不自造函数稳定性/异常事实。缺少服务或返回失配绑定明确报错，不能以 Gather、吞异常或省略该分支回退。类型化 NULL 使用 DuckDB Value 和原表达式的嵌套类型注解；条件与布尔组合仅为描述，求值仍由 DuckDB 完成。生产绑定服务与完整 Optimizer 批次尚未接通。
 
+原SimplifyConditionals注册夹具已迁移：Flagged child、FixedPoint equality服务和计数使用traced字段/受管捕获，实际Connection及input属性显式同源保存，不保compiler或计数栈引用。原216输入输出、四次绑定计数、不可达错误及普通比较/NULL-safe CASE顺序对照保持；原21处check、8处rejects文本计数与全部字符串预期保留。未改产品规则，尚未构建/运行，待本混合规则组集中验证。
+
 [独立测试](../../tests/duckdb/simplify_conditionals_test.cpp)覆盖源码分支、改写优先级、FixedPoint、非确定性前缀、规则排除、Analyzer 门禁、嵌套类型 NULL、缺失/无效绑定；同一原生批次比较改写前后完整 Boolean/NULL 输入输出矩阵，并核对不可达异常分支与 DuckDB SQL。[BooleanSimplification](#boolean-simplification) 已移植，完整默认优化批次仍待接入；已接入的扫描模式见[OperationHelper](catalyst-query-planner.md#operationhelperphysicaloperation-与-scanoperation)。
 
 ## CombineFilters
