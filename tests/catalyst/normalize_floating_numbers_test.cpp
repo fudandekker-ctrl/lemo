@@ -1,3 +1,4 @@
+#include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/normalize_floating_numbers.hpp"
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
@@ -73,7 +74,7 @@ protected:
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
     bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
     size_t parameter_hash()const override{return output().size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
 private:PlanningFields<Stored> fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){

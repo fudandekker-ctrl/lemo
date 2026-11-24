@@ -32,7 +32,7 @@ auto run(){
     schema.input_serde_class="input.Class";schema.output_serde_class="";schema.input_serde_props={{"p","1"},{"p","2"}};schema.output_serde_props={{"q","3"}};
     schema.record_reader_class="reader";schema.record_writer_class="writer";schema.schema_less=true;
     auto plan=make<c::ScriptTransformation>("descriptor-only",c::LogicalPlan::Attributes{z},source,schema);
-    check(plan->output()==c::LogicalPlan::Attributes{z}&&plan->expressions()==c::Expression::Children{z},"source output Attribute Product fields participate in expression traversal");
+    check(plan->output()==c::LogicalPlan::Attributes{z}&&plan->expressions().to_vector()==c::Expression::Children{z},"source output Attribute Product fields participate in expression traversal");
     check(plan->references()==source->output_set()&&!plan->references().contains(*z),"ReferenceAllColumns uses complete inputSet, not declared script output");
     check(dynamic_cast<const c::detail::ReferenceAllColumnsMarker *>(plan.operator->())&&plan->resolved(),"source trait composition and generic resolution");
     auto clone=plan->clone();check(clone->fast_equals(*plan)&&clone->hash_code()==plan->hash_code(),"script/schema/output/child clone structural identity");

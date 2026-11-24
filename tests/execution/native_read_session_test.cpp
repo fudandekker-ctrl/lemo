@@ -1,3 +1,4 @@
+#include "cspark/execution/sql_execution_rdd.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -356,7 +357,7 @@ void scopes_and_owners(const Directory &directory) {
     rejects<std::invalid_argument>([&] { NativeReadSession::create(access, owner.connection, owner.manager, owner.hints, owner.conf_lease,
         owner.extensions, owner.backend, {}, NativeReadCachePolicy::DisabledRegistration, options); });
     rejects<c::UnsupportedOptimizerPath>([&] { session->use_cached_data(make<c::Distinct>(make<c::OneRowRelation>())); });
-    auto streaming = make<c::LocalRelation>(c::LogicalPlan::Attributes{}, c::LocalRelation::Data{}, true);
+    auto streaming = make<c::LocalRelation>(c::LogicalPlan::Attributes{}, e::PlanningBorrow<const c::LocalRelationData>{}, true);
     rejects<e::UnsupportedQueryExecutionPath>([&] { session->check_for_batch(streaming); });
 
 }

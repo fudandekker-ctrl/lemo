@@ -240,7 +240,7 @@ void native_precision_state(Fixture &f){
     }
 }
 void metadata_and_folding(Fixture &f){
-    c::Origin origin;origin.line=11;origin.start_index=0;origin.stop_index=4;origin.sql_text=planning_node<const std::u16string>(u"round");
+    c::Origin origin;origin.line=11;origin.start_index=0;origin.stop_index=4;origin.sql_text=std::make_shared<const std::u16string>(u"round");
     auto descriptor=c::CurrentOrigin::with_origin(origin,[&]{return planning_node<c::Round>(number(25),number(-1));});
     const c::TreeNodeTag<std::string> tag{"round-test"};descriptor->set_tag_value(tag,std::string("kept"));auto bound=cspark::bind_native_round(f.connection,descriptor);
     check(bound->origin().line==origin.line&&bound->get_tag_value(tag)==std::optional<std::string>{"kept"}&&bound->get_context_or_null()==descriptor->get_context_or_null(),"round binding retains Origin/tags/query context");
