@@ -18,43 +18,50 @@
 #include "cspark/catalyst/optimizer/check_cartesian_products.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/rules/rule_executor.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args>auto make_node(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using Ptr = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Source final : public LeafNode {
+    using AttrsStored=typename FieldCodec<Attributes>::Stored;
+    struct GCArgs{PreparedOrigin origin;LeafLike<LogicalPlan>::PreparedChildren children;std::tuple<AttrsStored>fields;};friend struct NodeFactory<Source>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Attributes attrs){auto origin=capture_origin();auto children=prepare_children(access,{});return {std::move(origin),std::move(children),{FieldCodec<Attributes>::store(access,std::move(attrs))}};}
 public:
-    explicit Source(Attributes attrs) : attrs_(std::move(attrs)) {}
-    Attributes output() const override { return attrs_; }
+    Source(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
+    Attributes output() const override {auto access=CurrentAccess::get();return FieldRead<AttrsStored>::read(access,fields_.get<0>());}
     std::string node_name() const override { return "CartesianSourceFixture"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_expressions(Expressions) const override { return std::make_shared<Source>(attrs_); }
-    Ptr copy_with_children(Children) const override { return std::make_shared<Source>(attrs_); }
-    bool same_parameters(const LogicalPlan &p) const override { return attrs_ == static_cast<const Source &>(p).attrs_; }
-    size_t parameter_hash() const override { return attrs_.size(); }
-private:
-    const Attributes attrs_;
+    Ptr copy_with_expressions(Expressions) const override { return make_node<Source>(output()); }
+    Ptr copy_with_children(Children) const override { return make_node<Source>(output()); }
+    bool same_parameters(const LogicalPlan &p) const override { return output() == static_cast<const Source &>(p).output(); }
+    size_t parameter_hash() const override { return output().size(); }
+private:PlanningFields<AttrsStored>fields_;
 };
 class Executor final : public RuleExecutor<LogicalPlan> {
+    struct GCArgs{std::tuple<bool>fields;};friend struct NodeFactory<Executor>;
+    static GCArgs prepare(PlanningOwnerAccess &,bool enabled){return {{enabled}};}
 public:
-    explicit Executor(bool enabled) : enabled_(enabled) {}
+    Executor(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{RuleExecutor<LogicalPlan>::Trace(v);fields_.Trace(v);}
 protected:
     std::string name() const override { return "CartesianCheckFixture"; }
     std::vector<Batch> batches() const override {
-        return {{"Check Cartesian Products", once, {std::make_shared<CheckCartesianProducts>(enabled_)}}};
+        return {{"Check Cartesian Products", once, {make_node<CheckCartesianProducts>(fields_.get<0>())}}};
     }
-private:
-    const bool enabled_;
+private:PlanningFields<bool>fields_;
 };
-void rejects(const Ptr &plan, const JoinType::Ptr &expected_type = std::make_shared<Inner>()) {
-    try { Executor(false).execute(plan); }
+void rejects(const Ptr &plan, const JoinType::Ptr &expected_type = make_node<Inner>()) {
+    try { make_node<Executor>(false)->execute(plan); }
     catch (const CartesianProductError &e) {
         check(e.condition == "_LEGACY_ERROR_TEMP_1211", "fixed analysis error identity");
         check(e.parameters.size() == 3 && e.parameters.at("joinType") == expected_type->sql(), "join type error parameter");
@@ -69,66 +76,66 @@ void rejects(const Ptr &plan, const JoinType::Ptr &expected_type = std::make_sha
     throw std::runtime_error("expected cartesian-product analysis error");
 }
 void source_cases() {
-    auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
-    auto b = std::make_shared<AttributeReference>("b", duckdb::LogicalType::BOOLEAN);
-    auto left = std::make_shared<Source>(LogicalPlan::Attributes{a});
-    auto right = std::make_shared<Source>(LogicalPlan::Attributes{b});
-    std::vector<JoinType::Ptr> required{std::make_shared<Inner>(), std::make_shared<LeftOuter>(),
-                                      std::make_shared<RightOuter>(), std::make_shared<FullOuter>()};
-    std::vector<JoinType::Ptr> exempt{std::make_shared<LeftSemi>(), std::make_shared<LeftAnti>(),
-        std::make_shared<ExistenceJoin>(std::make_shared<AttributeReference>("exists", duckdb::LogicalType::BOOLEAN)),
-        std::make_shared<Cross>(), std::make_shared<LeftSingle>()};
+    auto a = make_node<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+    auto b = make_node<AttributeReference>("b", duckdb::LogicalType::BOOLEAN);
+    auto left = make_node<Source>(LogicalPlan::Attributes{a});
+    auto right = make_node<Source>(LogicalPlan::Attributes{b});
+    std::vector<JoinType::Ptr> required{make_node<Inner>(), make_node<LeftOuter>(),
+                                      make_node<RightOuter>(), make_node<FullOuter>()};
+    std::vector<JoinType::Ptr> exempt{make_node<LeftSemi>(), make_node<LeftAnti>(),
+        make_node<ExistenceJoin>(make_node<AttributeReference>("exists", duckdb::LogicalType::BOOLEAN)),
+        make_node<Cross>(), make_node<LeftSingle>()};
     for (const auto &type : required) {
-        auto implicit = std::make_shared<Join>(left, right, type);
-        check(CheckCartesianProducts().apply(implicit) == implicit && Executor(true).execute(implicit) == implicit,
+        auto implicit = make_node<Join>(left, right, type);
+        check(make_node<CheckCartesianProducts>()->apply(implicit) == implicit && make_node<Executor>(true)->execute(implicit) == implicit,
               "source default allows implicit cartesian joins");
         rejects(implicit, type);
-        auto connected = std::make_shared<Join>(left, right, type, std::make_shared<EqualTo>(a, b));
-        check(Executor(false).execute(connected) == connected, "source connecting condition preserves original tree");
+        auto connected = make_node<Join>(left, right, type, make_node<EqualTo>(a, b));
+        check(make_node<Executor>(false)->execute(connected) == connected, "source connecting condition preserves original tree");
     }
     for (const auto &type : exempt) {
-        auto plan = std::make_shared<Join>(left, right, type);
-        check(Executor(false).execute(plan) == plan, "source join-type exemption");
+        auto plan = make_node<Join>(left, right, type);
+        check(make_node<Executor>(false)->execute(plan) == plan, "source join-type exemption");
     }
-    auto make = [&](std::optional<Expr> condition) { return std::make_shared<Join>(left, right, std::make_shared<Inner>(), condition); };
+    auto make = [&](std::optional<Expr> condition) { return make_node<Join>(left, right, make_node<Inner>(), condition); };
     for (const auto &condition : Expression::Children{Literal::true_literal(), a,
-             std::make_shared<And>(a, b), std::make_shared<Not>(Literal::false_literal()),
-             std::make_shared<And>(Literal::false_literal(), Literal::false_literal())}) {
+             make_node<And>(a, b), make_node<Not>(Literal::false_literal()),
+             make_node<And>(Literal::false_literal(), Literal::false_literal())}) {
         auto plan = make(condition);
         check(CheckCartesianProducts::is_cartesian_product(*plan), "trivial or separately unilateral conjuncts");
         rejects(plan);
     }
-    auto null_boolean = std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN));
+    auto null_boolean = make_node<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN));
     for (const auto &condition : Expression::Children{Literal::false_literal(), null_boolean,
-             std::make_shared<EqualNullSafe>(a, b), std::make_shared<Or>(a, b),
-             std::make_shared<And>(a, std::make_shared<EqualTo>(a, b))}) {
+             make_node<EqualNullSafe>(a, b), make_node<Or>(a, b),
+             make_node<And>(a, make_node<EqualTo>(a, b))}) {
         auto plan = make(condition);
-        check(!CheckCartesianProducts::is_cartesian_product(*plan) && Executor(false).execute(plan) == plan,
+        check(!CheckCartesianProducts::is_cartesian_product(*plan) && make_node<Executor>(false)->execute(plan) == plan,
               "single false/boolean-NULL and bilateral-reference conditions");
     }
-    auto wrong_null = make(std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER)));
+    auto wrong_null = make(make_node<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER)));
     rejects(wrong_null); // An unanalyzed non-Boolean NULL is not the Boolean-literal special case.
-    auto same_name = std::make_shared<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
-    rejects(make(std::make_shared<EqualTo>(a, same_name)));
+    auto same_name = make_node<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+    rejects(make(make_node<EqualTo>(a, same_name)));
     auto qualified_b = b->with_name("other_name")->with_qualifier({"other_table"});
-    check(!CheckCartesianProducts::is_cartesian_product(*make(std::make_shared<EqualTo>(a, qualified_b))),
+    check(!CheckCartesianProducts::is_cartesian_product(*make(make_node<EqualTo>(a, qualified_b))),
           "references use full ExprId, not display names or qualifiers");
     auto invalid = make({});
-    auto explicit_cross = std::make_shared<Join>(invalid, right, std::make_shared<Cross>());
+    auto explicit_cross = make_node<Join>(invalid, right, make_node<Cross>());
     rejects(explicit_cross);
-    auto hinted = std::make_shared<Join>(left, right, std::make_shared<Inner>(), std::nullopt,
+    auto hinted = make_node<Join>(left, right, make_node<Inner>(), std::nullopt,
                                         JoinHint{HintInfo{BROADCAST}, {}});
     rejects(hinted); // Join strategy hints do not authorize an implicit cartesian product.
-    auto wrapper = std::make_shared<Project>(Project::ProjectList{a}, invalid);
+    auto wrapper = make_node<Project>(Project::ProjectList{a}, invalid);
     rejects(wrapper);
-    auto safe = make(std::make_shared<EqualTo>(a, b));
-    CheckCartesianProducts check_rule(false);
-    check(check_rule.apply(safe) == safe && check_rule.apply(safe) == safe, "validation is structurally idempotent");
+    auto safe = make(make_node<EqualTo>(a, b));
+    auto check_rule=make_node<CheckCartesianProducts>(false);
+    check(check_rule->apply(safe) == safe && check_rule->apply(safe) == safe, "validation is structurally idempotent");
     rejects(invalid); rejects(invalid); // A failed check must not poison pruning caches.
-    check(Executor(true).execute(invalid) == invalid, "enabled configuration independent of previous failed checks");
+    check(make_node<Executor>(true)->execute(invalid) == invalid, "enabled configuration independent of previous failed checks");
 }
 } // namespace
 int main() {
-    try { source_cases(); std::cout << "Cartesian product check contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){source_cases();}); std::cout << "Cartesian product check contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
