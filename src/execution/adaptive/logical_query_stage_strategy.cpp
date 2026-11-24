@@ -1,0 +1,36 @@
+#include "cspark/execution/adaptive/logical_query_stage_strategy.hpp"
+#include "cspark/execution/adaptive/logical_query_stage.hpp"
+#include "cspark/execution/adaptive/broadcast_query_stage_exec.hpp"
+#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
+namespace cspark::execution::adaptive {
+namespace c = catalyst;
+namespace {
+bool is_broadcast_stage(c::LogicalPlan::Ptr plan) {
+    auto access = c::CurrentAccess::get();
+    const auto stage = access.cast<const LogicalQueryStage>(plan);
+    return stage && access.cast<const BroadcastQueryStageExec>(stage->physical_spark_plan());
+}
+}
+LogicalQueryStageStrategy::Candidates LogicalQueryStageStrategy::apply(const c::LogicalPlan::Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("LogicalQueryStageStrategy requires an actual logical plan");
+    auto access = c::CurrentAccess::get();
+    if (const auto join = access.cast<const c::Join>(plan)) {
+        const bool left = is_broadcast_stage(join->left()), right = is_broadcast_stage(join->right());
+        if (left || right) {
+            const auto build = left ? c::BuildLeft : c::BuildRight;
+            const joins::BroadcastHashJoinOptions options{fields_.get<2>()};
+            if (const auto keys = c::ExtractEquiJoinKeys::unapply(*join, defaults()))
+                return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->left_keys, keys->right_keys,
+                    keys->join_type, build, keys->other_condition, plan_later(keys->left), plan_later(keys->right), false, options)};
+            if (const auto keys = c::ExtractSingleColumnNullAwareAntiJoin::unapply(*join, fields_.get<1>()); keys && right)
+                return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->first, keys->second,
+                    c::NodeFactory<c::LeftAnti>::make(access), c::BuildRight, std::nullopt,
+                    plan_later(join->left()), plan_later(join->right()), true, options)};
+            return {c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access,
+                plan_later(join->left()), plan_later(join->right()), build, join->join_type(), join->condition())};
+        }
+    }
+    if (const auto stage = access.cast<const LogicalQueryStage>(plan)) return {stage->physical_spark_plan()};
+    return {};
+}
+} // namespace cspark::execution::adaptive

@@ -18,6 +18,8 @@
 #include "cspark/execution/adaptive/query_stage_exec.hpp"
 #include "cspark/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "cspark/execution/adaptive/logical_query_stage.hpp"
+#include "cspark/execution/adaptive/logical_query_stage_strategy.hpp"
+#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -408,6 +410,63 @@ void concrete_broadcast_stage() {
         "Broadcast metadata contract must not execute its child or change canonical identity");
 }
 
+void logical_stage_strategy() {
+    auto access = e::CurrentAccess::get();
+    const auto defaults = c::ExtractEquiJoinKeys::DefaultLiteralFactory::make(access, std::tuple<>{},
+        +[](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &key) -> e::PlanningBorrow<const c::Literal> {
+            check(key->data_type() == duckdb::LogicalType::INTEGER, "strategy fixture provides actual INTEGER default only");
+            return make<c::Literal>(duckdb::Value::INTEGER(0));
+        });
+    e::JoinSelectionConfig config; config.broadcast_hash_join.output_partitioning_expand_limit = 3;
+    auto strategy = make<aq::LogicalQueryStageStrategy>(defaults, config);
+    auto a = attribute(); auto b = make<c::AttributeReference>("b", duckdb::LogicalType::INTEGER);
+    auto left = make<c::LocalRelation>(c::LogicalPlan::Attributes{a});
+    auto right = make<c::LocalRelation>(c::LogicalPlan::Attributes{b});
+    auto exchange_left = make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(), make<Input>(e::SparkPlan::Attributes{a}));
+    auto exchange_right = make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(), make<Input>(e::SparkPlan::Attributes{b}));
+    BroadcastSource source_left(exchange_left), source_right(exchange_right);
+    auto planned_left = make<aq::LogicalQueryStage>(left, source_left.stage);
+    auto planned_right = make<aq::LogicalQueryStage>(right, source_right.stage);
+    auto equal = make<c::EqualTo>(a, b);
+    auto residual = make<c::GreaterThan>(a, make<c::Literal>(duckdb::Value::INTEGER(0)));
+    auto joined = [&](LP l, LP r, c::Expression::Ptr condition, c::JoinType::Ptr type = {}) {
+        if (!type) type = make<c::Inner>();
+        return make<c::Join>(l, r, type, condition, c::JoinHint::NONE);
+    };
+    auto hash = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(left, planned_right, make<c::And>(equal, residual))).at(0));
+    check(hash && hash->build_side() == c::BuildRight && hash->left_keys()[0] == a && hash->right_keys()[0] == b &&
+        hash->condition() && *hash->condition() == residual && hash->options().output_partitioning_expand_limit == 3,
+        "stage strategy must preserve equi keys, residual condition, actual broadcast side and shared query configuration");
+    check(cast<e::PlanLater>(hash->left())->plan() == left && cast<e::PlanLater>(hash->right())->plan() == planned_right,
+        "stage strategy must defer the actual logical children");
+    auto left_hash = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(planned_left, right, equal)).at(0));
+    auto both_hash = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(planned_left, planned_right, equal)).at(0));
+    check(left_hash && both_hash && left_hash->build_side() == c::BuildLeft && both_hash->build_side() == c::BuildLeft,
+        "stage strategy must prefer the existing left broadcast when both are available");
+    auto null_safe = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(left, planned_right, make<c::EqualNullSafe>(a, b))).at(0));
+    check(null_safe && null_safe->left_keys().size() == 2 && null_safe->right_keys().size() == 2,
+        "stage strategy must preserve the complete null-safe key expansion");
+    auto anti = joined(left, planned_right, make<c::Or>(equal, make<c::IsNull>(equal)), make<c::LeftAnti>());
+    auto null_aware = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(anti).at(0));
+    check(null_aware && null_aware->is_null_aware_anti_join() && null_aware->build_side() == c::BuildRight && !null_aware->condition(),
+        "stage strategy must preserve the source null-aware anti branch");
+    config.join_selection.optimize_null_aware_anti_join = false;
+    auto disabled = make<aq::LogicalQueryStageStrategy>(defaults, config);
+    check(bool(cast<e::joins::BroadcastNestedLoopJoinExec>(disabled->apply(anti).at(0))),
+        "disabling null-aware optimization must retain the general broadcast Join path");
+    auto loop = cast<e::joins::BroadcastNestedLoopJoinExec>(strategy->apply(joined(left, planned_right, residual)).at(0));
+    check(loop && loop->build_side() == c::BuildRight && loop->condition() && *loop->condition() == residual,
+        "general stage Join branch must retain the complete non-equi condition");
+    check(strategy->apply(planned_right).at(0) == source_right.stage && strategy->apply(left).empty() &&
+        strategy->apply(joined(left, right, equal)).empty(),
+        "ordinary stage returns its actual physical plan while unrelated inputs fall through");
+    auto wrapped = make<c::Project>(c::Project::ProjectList{b}, planned_right);
+    check(strategy->apply(joined(left, wrapped, equal)).empty(), "only a direct typed BroadcastQueryStage qualifies as an existing broadcast side");
+    check(!source_left.stage->is_materialized() && !source_right.stage->is_materialized() &&
+        source_left.runtime->jobs == 0 && source_right.runtime->jobs == 0,
+        "stage planning must not submit jobs or fabricate materialization");
+}
+
 void logical_stats() {
     auto k = attribute(); auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
     c::StatisticsOptions options; options.local_relation_row_count_in_tests = true;
@@ -601,7 +660,7 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 int main() {
     try {
         cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stats();});
+        host.invoke([](cspark::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::logical_stats();});
         host.collect();host.close();
         stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

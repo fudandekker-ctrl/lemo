@@ -501,7 +501,7 @@ owner方法内需要当前Access时用受限CurrentAccess提供的受检按值ac
 | adaptive / AdaptiveSparkPlanExec与插入规则 | 事件队列、成功/失败发布、Broadcast优先启动、逻辑stage替换、重规划/安装、失败取消仍未迁入；固定InsertAdaptiveSparkPlan源码已核读入口及资格，但未以抽象stage验收这些机制。按原模块完成后才能放行默认preparations/AQE |
 | adaptive / TableCache、ResultQueryStage | 本批未实现这两类；保留其独立lazy缓存与结果线程上下文/完成异常解包职责，不借Exchange基类模拟。先核对runtime/RDD及结果所有者再接入与验证 |
 | execution/query ownership / PP→LP回链 | JVM GC允许PP→LogicalQueryStage→PP环；隔离迁移已采用Member，但完整源关系和长期根验收尚未闭合。SparkPlan.set_logical_link对普通树、表达式子查询以及EmptyRelation.logical保留字段中含typed LogicalQueryStage的输入在改动任何tag前明确拒绝；因此尚不能执行AQE重规划回链。先按[规划图生命周期约束](#planning-graph-lifetime)确定外部根与内部引用交接，覆盖第二种QE/context环和长期缓存，再启用该路径；不以全局弱化普通logical link换取表面无环 |
-| planner / LogicalQueryStageStrategy | 固定源为独立策略，普通stage返回retained physicalPlan，Broadcast stage还参与三类Join选择且须先于普通Join策略。当前未迁入；应按原策略完整节点域接入，不能把普通stage分支塞进BasicOperators或用hint替代已物化广播事实 |
+| planner / LogicalQueryStageStrategy | 固定源为独立策略，普通stage返回retained physicalPlan，Broadcast stage还参与三类Join选择且须先于普通Join策略。完整四分支策略已实现并配原Stage夹具，尚未构建/运行或安装进生产AQE重规划器；复用现有DefaultLiteralFactory及同一JoinSelectionConfig快照，不把普通stage分支塞进BasicOperators或用hint替代广播Stage身份 |
 | optimizer / LogicalQueryStage消费者 | 类型及统计桥已存在，但AQEOptimizer、运行阶段空/非空证明及PropagateEmptyRelation中的特定stage分支仍未接线。原规则按typed节点补齐、验证materialized/empty资格后关闭，不用node_name识别 |
 | execution / 非阻塞诊断与结果接口 | collect/take/tail/iterator、指标和专用stage树排版未完成。按对应原模块和原生数据所有权补齐；不以它们全部完成阻塞其它主干接口推进，不将当前展示或空RDD夹具写成真实数据执行 |
 
@@ -603,3 +603,10 @@ collector 05f5e801c 的[Context/cache关联四项报告](../../../../spark-lp-ep
 本包沿既有ShuffleQueryStage适配新增BroadcastQueryStageExec及BroadcastExchangeRuntime：runtime只有被调用时接收owner局部Borrow，字段为经exact concrete资格认证的native provider；不持Root/Control/PP。prepare先核真实Exchange角色及runtime signal与同一managed outcome来源。重复materialize仍委托原runtime的幂等提交，不加第二个once/job登记；submit signal只是唤醒，AQE completion在ready后核同一NativeMaterializationResult backing及现有受审NativeBroadcastPayload类型，再写原publication。等值但独立结果、错payload域、pending及失败后晚成功均拒绝；失败保原PlanningFailure/cause身份。clone共享source outcome但重置publication，reuse共享同一runtime/outcome/publication并保实际Broadcast和输出属性。没有新wire、serde、EP Stage、Attempt或输出账本，DuckDB Task并发不变。
 
 原QueryStage夹具新增实际BroadcastExchangeExec与source-issued native provider/outcome/producer对象，覆盖无提交构造、重复提交单job、ready不等于publication、reuse/clone/canonical/改名输出、相等伪结果/错payload/错source拒绝、typed失败共享、取消reason、同步提交失败及native control-block资格。它们仍是元数据/协作夹具，不实际创建广播表或执行子Task。本包未构建/运行、未独立审查；计划与完整LogicalQueryStageStrategy消费者到关联里程碑集中验证。生产BroadcastExchangeLike的trigger/relation/completion job、超时/job tag与实际DAG/native广播产物交接仍在本owner待办，原do_execute_broadcast保护未改；控制器最终安装/共享context及生产回链仍待完整验收。
+
+
+### LogicalQueryStageStrategy 完整源分支迁移
+
+沿已核读固定 LogicalQueryStageStrategy.scala:33–60 新增同名SparkStrategy，顺序保普通等值提取→右侧广播null-aware anti→一般Join→返回LogicalQueryStage实际PP。只认直接typed BroadcastQueryStageExec，左广播优先（含两侧广播），子LP通过原plan_later延迟规划；完整左右键、NULL-safe Coalesce/IsNull双键、residual condition及null-aware标志保持。不依据大小/hint重新挑广播侧，不启动Task或发布AQE状态。C++普通类型默认值复用原DefaultLiteralFactory受管闭包，原query JoinSelectionConfig供null-aware开关和BHJ展开上限，不引入另一份配置权威；无Broadcast Stage时不调用未使用的native默认值服务，正常交后续策略。
+
+原Stage夹具新增实际Broadcast stage LP包装和四分支输入，检查左右/双侧广播、actual PlanLater孩子、NULL-safe双键、null-aware on/off、residual条件、原PP对象返回、普通/间接包裹Stage不误认及不提交工作。source factory仅为INTEGER夹具供应固定默认Literal，不声明其他类型已对齐。此包与Broadcast Stage实现尚未构建/运行、未新增独立审查；不自动装入默认Planner或解除set_logical_link保护，实际AdaptiveSparkPlanExec重规划/控制器环仍是后继主干。
