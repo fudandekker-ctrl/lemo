@@ -262,3 +262,5 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 固定Spark Stage/ActiveJob另有运行回链，正常DAGScheduler cleanup会解除，但停服/onError不能由该证据推定同样闭合。具体源码、共享map反例及待确认的终态适配归[运行Stage/Job唯一owner](spark-scheduler.md#runtime-job-lifetime)。规划图本页门槛继续保留；运行环既不能随意weak化，也不默认要求由PlanningHeap管理。当前C++未建立该运行图，不以元数据析构样例放行。
 
 已实现未验证前置：planning_failure_value.hpp提供exact四类分析错误的独立结构值，Origin逐字段深复制、不保plan/cause/exception_ptr或规划根；未知派生/native错误明确拒绝自动归类。它仅为未来失败记录的结构字段，不替代完整记录/原异常身份，也尚未接生产失败缓存。独立测试已登记planning_failure_value，未编译/运行；错误type/params/Origin/simple message和拒绝域来自固定Spark AnalysisException/ExtendedAnalysisException/HybridAnalyzer及本项目实际错误类。
+
+受限payload/closure前置草稿已交付，[manifest](../../runs/spark-porting-source/planning-payload-next/manifest.json)及[接线说明](../../runs/spark-porting-source/planning-payload-next/INTEGRATION.md)保留ignored源包状态。仅闭合集合标量/受审容器/最终内部Member角色可trace/copy，Root/shared_ptr/any/function及任意捕获默认拒绝；函数体隐藏全局根仍须审查。没有heap/假Member，也未替换当前Iterator/Lazy容器，不计生产实现。已知query_planner.hpp的Plans实际为共享单次Iterator，闭包接线须保child cursor只创建一次，不能用LazySequence替代。
