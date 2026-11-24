@@ -470,3 +470,5 @@ owner执行切片接线已纳入下一完整提交：native application同步own
 owner执行/统计桥集中里程碑：最终行为源码d0fe6b14，正式prepare_dev构建成功；[集中报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)8主项+documentation全部通过，包含真实native AQE、并发entry、executor/context、failure value、固定统计/CBO和模块边界。[正式PG报告](../../runs/test-runner/20261124-planning-owner-pg-r2/report.json) spark-read通过，实际acceptance 32正例/23拒绝；初次execute-only过期回执为环境失败，原报告保留。独立隔离review在d0fe6b14复审关闭日志语法finding，无剩余可操作问题；未审/未验完整GC、全部公开QE/PP API或完整ASPE。此切片闭合，不代表总体迁移完成。下一关键路径为固定成熟collector依赖构建闭包与owner heap startup/teardown，再迁Root/Member、实际失败记录及必要拥有边；不自造collector。
 
 下一collector包已收敛为[原AQE owner提案](../reference/spark-aqe.md#planning-collector-dependency-proposal)：固定standalone cppgc/GN依赖配方、C++17真实消费、owner heap宿主与受限终结合同。新增运行依赖未含在先前线程模型批准内，等待此具体范围确认；公开句柄消费者/签名取证继续独立推进，不把该等待扩散到全部模块。
+
+等待collector具体授权期间继续完成消费者校正：生产唯一Session execute_plan入口已核位于native_read_planning；Session analyzer/optimizer/planner消费者在QueryExecution实际相位，首句柄包应沿此链收敛。真实future属于AQE QueryStage；标量Concrete SubqueryExec尚不存在，原owner已区分，避免为不存在路径设计接口。当前没有新构建/测试进程，也未将待确认范围当已授权实现。
