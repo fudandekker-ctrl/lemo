@@ -1,3 +1,4 @@
+#include "native_rdd_fixture.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/execution/limit.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
@@ -33,93 +34,120 @@ private: d::DuckDB database_; d::Connection connection_;
 };
 class Services final : public NativeRDDPlanningServices {
 public:
-    explicit Services(std::shared_ptr<SparkContext> context) : context_(std::move(context)) {}
+    static std::shared_ptr<Services> create(std::shared_ptr<NativeSparkContext> context) {
+        if(!NativeSparkContext::is_native_safe(context))throw std::invalid_argument("uncertified native phase Context");
+        auto value=std::shared_ptr<Services>(new Services(std::move(context)));value->owner_=value;return value;
+    }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if(!value)throw std::invalid_argument("missing native phase services");
+        auto owner=value->owner_.lock();
+        if(!owner || owner.get()!=value.get() || owner.owner_before(value) || value.owner_before(owner) || !NativeSparkContext::is_native_safe(value->context_))
+            throw std::invalid_argument("foreign native phase services backing");
+    }
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
         ++compilations; return std::make_unique<Compile>(nocase);
     }
     mutable int compilations = 0;
     bool nocase=false;
-private: const std::shared_ptr<SparkContext> context_;
+private: explicit Services(std::shared_ptr<NativeSparkContext> context):context_(std::move(context)){}
+    std::weak_ptr<Services> owner_;const std::shared_ptr<NativeSparkContext> context_;
 };
-std::shared_ptr<e::datasources::v2::BatchScanExec> physical_scan(const TableDefinition &fixed,
-        const std::shared_ptr<std::atomic<int>> &splits) {
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::Services>> {
+    static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value){validate(value);return value;}
+    static void validate(const std::shared_ptr<::Services> &value){::Services::validate(value);}
+};
+}
+namespace {
+using Counter=test::native_rdd::Counter;
+e::PlanningBorrow<const e::datasources::v2::BatchScanExec> physical_scan(const TableDefinition &fixed,
+        Counter splits) {
     BoundRelation relation{9,"orders","o",fixed};
     relation.definition.files.clear(); relation.definition.object_uris.clear();
     relation.definition.file_statistics.clear(); relation.definition.file_row_groups.clear();
-    auto table = std::make_shared<NativeQueryTable>(relation,make_native_fixed_read_builder({{"orders",fixed}},
-        [splits](physical::SourcePartitionDomain domain) {
-            ++*splits; return physical::fixed_source_domain_partitions(domain);
-        }));
+    auto access=e::CurrentAccess::get();
+    using Capture=std::tuple<c::QualifiedNative<Counter>>;
+    auto split=NativeFixedSplitProvider::make(access,Capture{c::qualify_native(splits)},
+        [](e::PlanningOwnerAccess &,const Capture &capture,physical::SourcePartitionDomain domain){
+            std::get<0>(capture).get().increment();return physical::fixed_source_domain_partitions(domain);
+        });
+    auto table=test::native_rdd::make<NativeQueryTable>(relation,make_native_fixed_read_builder(access,{{"orders",fixed}},split));
     auto logical = c::DataSourceV2Relation::create(table);
-    auto optimized = e::datasources::v2::V2ScanRelationPushDown().apply(logical);
-    auto scan = std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(optimized);
+    auto optimized = test::native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(logical);
+    auto scan = test::native_rdd::cast<c::DataSourceV2ScanRelation>(optimized);
     check(bool(scan), "actual V2 builder did not produce ScanRelation");
-    return std::make_shared<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
+    return test::native_rdd::make<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
         e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
 }
 
 void exercise(const TableDefinition &fixed,const fs::path &) {
-    auto host=std::make_shared<NativeSparkContext>([]{return util::CallSite{"CollectLimit fixture","actual original internal RDD phases"};},
-        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(host);auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
-    auto splits=std::make_shared<std::atomic<int>>(0);auto scan=physical_scan(fixed,splits);scan->bind_rdd_backend(backend);
-    auto node=std::make_shared<e::CollectLimitExec>(5,scan,2);node->bind_rdd_backend(backend);
-    auto final=std::dynamic_pointer_cast<NativeCollectLimitRDD>(node->execute());
-    auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(final->parent());
-    auto candidate=std::dynamic_pointer_cast<NativeCollectLimitRDD>(shuffle->parent());
-    auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(candidate->parent());
-    check(final && shuffle && candidate && source && *splits==1,"Collect doExecute did not retain its actual child RDD chain");
-    check(final->region()->fast_equals(*node) && candidate->region()->fast_equals(*node) &&
-        !std::dynamic_pointer_cast<const e::BaseLimitExec>(candidate->region()) &&
-        !std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region()),"Collect forged physical phases or Exchange");
-    check(candidate->phase_binding()->scope()==NativeCollectLimitScope::Candidate && candidate->phase_binding()->count()==std::optional<uint64_t>{5} &&
-        candidate->phase_binding()->skip()==0 && final->phase_binding()->count()==std::optional<uint64_t>{3} &&
-        final->phase_binding()->skip()==2,"Collect normalized upper bound/offset more than once");
-    check(candidate->phase_binding()->input_layout()->owner()==source && final->phase_binding()->input_layout()->owner()==shuffle,
-        "Collect phases did not retain actual computed input owner layouts");
-    check(*candidate->partitions()==*source->partitions() && final->get_num_partitions()==1 && shuffle->collect_origin()->fast_equals(*node),
-        "Collect actual partition domains changed");
-    check(dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()) &&
-        shuffle->dependency()->rdd()==candidate && shuffle->dependency()->rdd()->get_num_partitions()==source->get_num_partitions(),"Collect internal Shuffle lost actual producer domain");
-    shuffle->handle()->validate(shuffle->dependency());
-    auto local=compile_native_rdd_region(*candidate);auto result=compile_native_rdd_region(*final);auto read=compile_native_rdd_region(*shuffle);
-    check((local.computation->fragment().format_version==39 || local.computation->fragment().format_version==40) &&
-        local.computation->fragment().partitioning.scope==NativePartitionScope::RowLocal,"Collect Candidate did not retain existing local codec");
-    check(result.computation->fragment().format_version!=39 && result.computation->fragment().format_version!=40 &&
-        result.computation->fragment().partitioning.scope==NativePartitionScope::Single && read.computation,
-        "Collect Final did not retain complete Single codec");
-    check(local.output_layout->owner()==candidate && result.output_layout->owner()==final,"Collect output layouts lost actual phase owners");
-    auto offset_node=std::make_shared<e::CollectLimitExec>(-1,scan,4);
-    auto offset=std::dynamic_pointer_cast<NativeCollectLimitRDD>(backend->collect_limit(offset_node,source));
-    auto offset_shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(offset->parent());
-    check(offset_shuffle && offset_shuffle->parent()==source && !offset->phase_binding()->count() && offset->phase_binding()->skip()==4 &&
-        compile_native_rdd_region(*offset).computation,"offset-only Collect inserted a Candidate or lost drop");
-    auto projected=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(std::make_shared<e::ProjectExec>(
-        e::ProjectExec::NamedList{source->region()->output()[1]},source->region()),source));
-    auto order=std::make_shared<c::SortOrder>(projected->region()->output()[0],c::SortDirection::ascending());
-    auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->sort(std::make_shared<e::SortExec>(
-        c::SortOrder::Ordering{order},false,projected->region()),projected));
-    auto after_sort=std::dynamic_pointer_cast<NativeCollectLimitRDD>(backend->collect_limit(
-        std::make_shared<e::CollectLimitExec>(4,sorted->region(),1),sorted));
-    auto sorted_shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(after_sort->parent());
-    auto sorted_candidate=std::dynamic_pointer_cast<NativeCollectLimitRDD>(sorted_shuffle->parent());
-    check(sorted_candidate->parent()==sorted && sorted_candidate->phase_binding()->input_layout()->owner()==sorted &&
-        sorted_candidate->task_inputs()[0].owner==sorted && compile_native_rdd_region(*sorted_candidate).computation,
-        "Collect Candidate recompiled file source instead of actual Project/Sort computed output");
-    auto one=discover_parquet_table({fixed.files.front()});
-    auto single_scan=physical_scan(one,splits);auto single_source=std::dynamic_pointer_cast<NativeDataSourceRDD>(backend->data_source(single_scan));
-    auto single_node=std::make_shared<e::CollectLimitExec>(5,single_scan,2);
-    auto single=std::dynamic_pointer_cast<NativeCollectLimitRDD>(backend->collect_limit(single_node,single_source));
-    check(single->parent()==single_source && single->get_num_partitions()==1 && compile_native_rdd_region(*single).computation,
-        "single-partition Collect inserted Shuffle or Candidate");
-    rejects([&]{backend->collect_limit(std::make_shared<e::CollectLimitExec>(0,scan),source);},"bounds");
-    rejects([&]{backend->collect_limit(std::make_shared<e::CollectLimitExec>(2,scan,3),source);},"bounds");
-    auto foreign=std::dynamic_pointer_cast<NativeDataSourceRDD>(backend->data_source(scan));
-    rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{candidate,{{candidate->region()->children()[0],foreign,{},
-        NativeRDDRegionInputRole::SourceComputationOutput}}});},"exact actual phase input owner");
-    rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{candidate,{{candidate->region()->children()[0],source,{}}}});},"computed output input role");
-    check(*splits==2,"Collect phase compilation re-split its original source");
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto host=NativeSparkContext::create_native_safe([]{return util::CallSite{"CollectLimit fixture","actual original internal RDD phases"};},
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto services=Services::create(host);auto backend=test::native_rdd::backend(services);
+        auto splits=Counter::create();auto scan=physical_scan(fixed,splits);scan->bind_rdd_backend(backend);
+        auto node=test::native_rdd::make<e::CollectLimitExec>(5,scan,2);node->bind_rdd_backend(backend);
+        auto final=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(node->execute());
+        auto shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(final->parent());
+        auto candidate=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(shuffle->parent());
+        auto source=test::native_rdd::cast<NativeDataSourcePlanningRDD>(candidate->parent());
+        check(final && shuffle && candidate && source && splits.value()==1,"Collect doExecute did not retain its actual child RDD chain");
+        check(final->region()->fast_equals(*node) && candidate->region()->fast_equals(*node) &&
+            !test::native_rdd::cast<e::BaseLimitExec>(candidate->region()) &&
+            !test::native_rdd::cast<e::exchange::ShuffleExchangeExec>(shuffle->region()),"Collect forged physical phases or Exchange");
+        check(candidate->phase_binding()->scope()==NativeCollectLimitScope::Candidate && candidate->phase_binding()->count()==std::optional<uint64_t>{5} &&
+            candidate->phase_binding()->skip()==0 && final->phase_binding()->count()==std::optional<uint64_t>{3} &&
+            final->phase_binding()->skip()==2,"Collect normalized upper bound/offset more than once");
+        check(candidate->phase_binding()->input_layout()->owner()==source && final->phase_binding()->input_layout()->owner()==shuffle,
+            "Collect phases did not retain actual computed input owner layouts");
+        check(*candidate->partitions()==*source->partitions() && final->get_num_partitions()==1 && shuffle->collect_origin()->fast_equals(*node),
+            "Collect actual partition domains changed");
+        check(dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()) &&
+            shuffle->dependency()->rdd()==candidate->core() && shuffle->dependency()->rdd()->get_num_partitions()==source->get_num_partitions(),"Collect internal Shuffle lost actual producer domain");
+        shuffle->handle()->validate(shuffle->dependency());
+        auto local=compile_native_rdd_region(*candidate);auto result=compile_native_rdd_region(*final);auto read=compile_native_rdd_region(*shuffle);
+        check((local.computation->fragment().format_version==39 || local.computation->fragment().format_version==40) &&
+            local.computation->fragment().partitioning.scope==NativePartitionScope::RowLocal,"Collect Candidate did not retain existing local codec");
+        check(result.computation->fragment().format_version!=39 && result.computation->fragment().format_version!=40 &&
+            result.computation->fragment().partitioning.scope==NativePartitionScope::Single && read.computation,
+            "Collect Final did not retain complete Single codec");
+        check(local.output_layout->owner()==candidate && result.output_layout->owner()==final,"Collect output layouts lost actual phase owners");
+        auto offset_node=test::native_rdd::make<e::CollectLimitExec>(-1,scan,4);
+        auto offset=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(offset_node,source));
+        auto offset_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(offset->parent());
+        check(offset_shuffle && offset_shuffle->parent()==source && !offset->phase_binding()->count() && offset->phase_binding()->skip()==4 &&
+            compile_native_rdd_region(*offset).computation,"offset-only Collect inserted a Candidate or lost drop");
+        auto projected=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(test::native_rdd::make<e::ProjectExec>(
+            e::ProjectExec::NamedList{source->region()->output()[1]},source->region()),source));
+        auto order=test::native_rdd::make<c::SortOrder>(projected->region()->output()[0],c::SortDirection::ascending());
+        auto sorted=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->sort(test::native_rdd::make<e::SortExec>(
+            c::SortOrder::Ordering{order},false,projected->region()),projected));
+        auto after_sort=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(
+            test::native_rdd::make<e::CollectLimitExec>(4,sorted->region(),1),sorted));
+        auto sorted_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(after_sort->parent());
+        auto sorted_candidate=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(sorted_shuffle->parent());
+        check(sorted_candidate->parent()==sorted && sorted_candidate->phase_binding()->input_layout()->owner()==sorted &&
+            sorted_candidate->task_inputs()[0].owner==sorted && compile_native_rdd_region(*sorted_candidate).computation,
+            "Collect Candidate recompiled file source instead of actual Project/Sort computed output");
+        auto one=discover_parquet_table({fixed.files.front()});
+        auto single_scan=physical_scan(one,splits);auto single_source=test::native_rdd::cast<NativeDataSourcePlanningRDD>(backend->data_source(single_scan));
+        auto single_node=test::native_rdd::make<e::CollectLimitExec>(5,single_scan,2);
+        auto single=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(single_node,single_source));
+        check(single->parent()==single_source && single->get_num_partitions()==1 && compile_native_rdd_region(*single).computation,
+            "single-partition Collect inserted Shuffle or Candidate");
+        rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(0,scan),source);},"bounds");
+        rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(2,scan,3),source);},"bounds");
+        auto foreign=test::native_rdd::cast<NativeDataSourcePlanningRDD>(backend->data_source(scan));
+        rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{candidate,{{candidate->region()->children()[0],foreign,{},
+            NativeRDDRegionInputRole::SourceComputationOutput}}});},"exact actual phase input owner");
+        rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{candidate,{{candidate->region()->children()[0],source,{}}}});},"computed output input role");
+        check(splits.value()==2,"Collect phase compilation re-split its original source");
+    });
+    heap.collect();heap.close();
 }
 }
 int main(){try{
