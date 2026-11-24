@@ -23,7 +23,7 @@ namespace cspark::catalyst {
 LogicalPlan::Attributes AddMetadataColumns::get_metadata_attributes(const Ptr &plan) {
     LogicalPlan::Attributes result;
     for (const auto &root : plan->expressions()) root->foreach([&](const Expression::Ptr &e) {
-        const auto attribute = std::dynamic_pointer_cast<const Attribute>(e);
+        const auto attribute = CurrentAccess::get().cast<const Attribute>(e);
         if (!attribute) return;
         if (MetadataColumnHelper(attribute).is_metadata_col()) { result.push_back(attribute); return; }
         // An attribute resolved by an originating Dataset can predate the
@@ -38,7 +38,7 @@ LogicalPlan::Attributes AddMetadataColumns::get_metadata_attributes(const Ptr &p
 }
 bool AddMetadataColumns::has_metadata_col(const Ptr &plan) {
     for (const auto &root : plan->expressions()) if (root->exists([&](const Expression::Ptr &e) {
-        const auto attribute = std::dynamic_pointer_cast<const Attribute>(e);
+        const auto attribute = CurrentAccess::get().cast<const Attribute>(e);
         if (!attribute) return false;
         if (MetadataColumnHelper(attribute).is_metadata_col()) return true;
         for (const auto &child : plan->children()) for (const auto &metadata : child->metadata_output())
@@ -52,17 +52,18 @@ LogicalPlan::Ptr AddMetadataColumns::add_metadata_col(const Ptr &plan,
     const auto required = [&](const LogicalPlan::Attributes &metadata) {
         return std::any_of(metadata.begin(), metadata.end(), [&](const auto &a) { return required_ids.count(a->expr_id()) != 0; });
     };
-    if (const auto *exposes = dynamic_cast<const ExposesMetadataColumnsBase *>(plan.get())) {
+    if (const auto *exposes = dynamic_cast<const ExposesMetadataColumnsBase *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (required(plan->metadata_output())) return exposes->with_metadata_columns();
     }
-    if (const auto project = std::dynamic_pointer_cast<const Project>(plan); project && required(project->metadata_output())) {
+    if (const auto project = CurrentAccess::get().cast<const Project>(plan); project && required(project->metadata_output())) {
         const auto metadata = project->metadata_output();
-        auto projected = project->project_list();
+        const auto projected_view = project->project_list();
+        Project::ProjectList projected(projected_view.begin(), projected_view.end());
         // Source appends ALL metadata output when ANY required id matches.
         for (const auto &attribute : metadata) projected.push_back(MetadataColumnHelper(attribute).mark_as_allow_any_access());
         auto options = project->projection_options();
         options.empty_to_null_ordering_compatible = false;
-        auto result = std::make_shared<Project>(std::move(projected), add_metadata_col(project->child(), required_ids), options);
+        auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projected), add_metadata_col(project->child(), required_ids), options); }();
         result->copy_tags_from(*project);
         return result;
     }
@@ -72,7 +73,7 @@ LogicalPlan::Ptr AddMetadataColumns::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null AddMetadataColumns plan");
     return plan->resolve_operators_down_with_pruning([](const TreePatternBits &) { return true; }, rule_id(),
         [&](const Ptr &node) -> std::optional<Ptr> {
-            if (dynamic_cast<const UnresolvedHint *>(node.get())) return node;
+            if (dynamic_cast<const UnresolvedHint *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return node;
             if (node->children().empty() || !node->resolved() || !has_metadata_col(node)) return {};
             LogicalPlan::Attributes inputs;
             for (const auto &child : node->children()) { const auto output = child->output(); inputs.insert(inputs.end(), output.begin(), output.end()); }
@@ -83,7 +84,7 @@ LogicalPlan::Ptr AddMetadataColumns::apply(const Ptr &plan) const {
             const auto rewritten = node->map_children([&](const Ptr &child) { return add_metadata_col(child, required_ids); });
             if (rewritten->same_output(*node)) return rewritten;
             const auto original_output = node->output();
-            return std::make_shared<Project>(Project::ProjectList(original_output.begin(), original_output.end()), rewritten);
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(original_output.begin(), original_output.end()), rewritten); }();
         });
 }
 } // namespace cspark::catalyst

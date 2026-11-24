@@ -31,7 +31,7 @@ std::optional<LogicalPlan::Ptr> CleanupAliases::apply_locally(const Ptr &plan) c
     const auto clean_named = [&](const std::vector<LogicalPlan::Named> &expressions) {
         std::vector<LogicalPlan::Named> result;
         for (const auto &expression : expressions) {
-            auto named = std::dynamic_pointer_cast<const NamedExpression>(trim_non_top_level_aliases(expression));
+            auto named = CurrentAccess::get().cast<const NamedExpression>(trim_non_top_level_aliases(expression));
             if (!named) throw std::logic_error("alias cleanup lost NamedExpression");
             result.push_back(std::move(named));
         }
@@ -40,33 +40,33 @@ std::optional<LogicalPlan::Ptr> CleanupAliases::apply_locally(const Ptr &plan) c
     const auto clean = [&](const LogicalPlan::Expressions &expressions) {
         LogicalPlan::Expressions result; for (const auto &e : expressions) result.push_back(trim_aliases(e)); return result;
     };
-    if (const auto *p = dynamic_cast<const Project *>(plan.get()))
-        return std::make_shared<Project>(clean_named(p->project_list()),p->child(),p->projection_options());
-    if (const auto *a = dynamic_cast<const Aggregate *>(plan.get()))
-        return std::make_shared<Aggregate>(clean(a->grouping_expressions()),clean_named(a->aggregate_expressions()),a->child(),a->hint());
-    if (const auto *w = dynamic_cast<const Window *>(plan.get())) {
+    if (const auto *p = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, clean_named(p->project_list().to_vector()),p->child(),p->projection_options()); }();
+    if (const auto *a = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, clean(a->grouping_expressions()),clean_named(a->aggregate_expressions()),a->child(),a->hint()); }();
+    if (const auto *w = dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         SortOrder::Ordering orders;
         for (const auto &order : w->order_spec()) {
-            auto cleaned = std::dynamic_pointer_cast<const SortOrder>(trim_aliases(order));
+            auto cleaned = CurrentAccess::get().cast<const SortOrder>(trim_aliases(order));
             if (!cleaned) throw std::logic_error("alias cleanup lost SortOrder");
             orders.push_back(std::move(cleaned));
         }
-        return std::make_shared<Window>(clean_named(w->window_expressions()),clean(w->partition_spec()),std::move(orders),w->child(),w->hint());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Window>::make(access, clean_named(w->window_expressions()),clean(w->partition_spec()),std::move(orders),w->child(),w->hint()); }();
     }
-    if (const auto *m = dynamic_cast<const CollectMetrics *>(plan.get()))
-        return std::make_shared<CollectMetrics>(m->name(),clean_named(m->metrics()),m->child(),m->dataframe_id());
-    if (const auto *u = dynamic_cast<const Unpivot *>(plan.get())) {
+    if (const auto *m = dynamic_cast<const CollectMetrics *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollectMetrics>::make(access, m->name(),clean_named(m->metrics()),m->child(),m->dataframe_id()); }();
+    if (const auto *u = dynamic_cast<const Unpivot *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         auto ids = u->ids();
         auto values = u->values();
         if (ids) *ids = clean_named(*ids);
         if (values) for (auto &row : *values) row = clean_named(row);
-        return std::make_shared<Unpivot>(std::move(ids),std::move(values),u->aliases(),u->variable_column_name(),u->value_column_names(),u->child());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Unpivot>::make(access, std::move(ids),std::move(values),u->aliases(),u->variable_column_name(),u->value_column_names(),u->child()); }();
     }
-    if (dynamic_cast<const ObjectConsumer *>(plan.get()) || dynamic_cast<const ObjectProducer *>(plan.get()) || dynamic_cast<const AppendColumns *>(plan.get())) return plan;
+    if (dynamic_cast<const ObjectConsumer *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const ObjectProducer *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const AppendColumns *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return plan;
     return plan->transform_expressions_down_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::ALIAS) || bits.contains_pattern(TreePattern::MULTI_ALIAS);
     }, unknown_rule_id, [](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-        if (const auto *alias = dynamic_cast<const Alias *>(e.get())) return alias->child();
+        if (const auto *alias = dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return alias->child();
         return {};
     });
 }

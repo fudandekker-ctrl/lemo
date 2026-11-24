@@ -27,12 +27,12 @@ void ApplyDefaultCollationToStringType::check_native_read_domain(const Ptr &plan
         // Source root DDL dispatch and AlterColumns preprocessing require
         // metadata roles not represented by this read-query adapter. Refuse
         // commands as a domain boundary rather than guessing from node names.
-        if (dynamic_cast<const Command *>(node.get()))
+        if (dynamic_cast<const Command *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
             throw UnsupportedAnalysisPath("ApplyDefaultCollationToStringType DDL/command metadata adaptation");
-        if (dynamic_cast<const View *>(node.get()))
+        if (dynamic_cast<const View *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
             throw UnsupportedAnalysisPath("ApplyDefaultCollationToStringType View default-collation adaptation");
         for (const auto &expression : node->expressions()) expression->foreach([](const Expression::Ptr &value) {
-            if (const auto subquery = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(value))
+            if (const auto subquery = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(value))
                 check_native_read_domain(subquery->plan());
         });
     });

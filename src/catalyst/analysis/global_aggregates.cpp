@@ -28,17 +28,17 @@ bool GlobalAggregates::contains_aggregates(const Expression::Children &expressio
     for (const auto &expression : expressions) {
         expression->foreach([&](const Expression::Ptr &node) {
             Expression::Ptr function;
-            if (const auto window = std::dynamic_pointer_cast<const WindowExpression>(node)) {
+            if (const auto window = CurrentAccess::get().cast<const WindowExpression>(node)) {
                 function = window->window_function();
-            } else if (const auto window = std::dynamic_pointer_cast<const UnresolvedWindowExpression>(node)) {
+            } else if (const auto window = CurrentAccess::get().cast<const UnresolvedWindowExpression>(node)) {
                 function = window->child();
             }
-            if (std::dynamic_pointer_cast<const AggregateExpression>(function)) windowed.insert(function);
+            if (CurrentAccess::get().cast<const AggregateExpression>(function)) windowed.insert(function);
         });
     }
     for (const auto &expression : expressions) {
         if (expression->exists([&](const Expression::Ptr &node) {
-            return std::dynamic_pointer_cast<const AggregateExpression>(node) && windowed.count(node) == 0;
+            return CurrentAccess::get().cast<const AggregateExpression>(node) && windowed.count(node) == 0;
         })) return true;
     }
     return false;
@@ -49,11 +49,12 @@ LogicalPlan::Ptr GlobalAggregates::apply(const Ptr &plan) const {
         return (bits.contains_pattern(TreePattern::AGGREGATE_EXPRESSION) ||
                 bits.contains_pattern(TreePattern::PYTHON_UDF)) && bits.contains_pattern(TreePattern::PROJECT);
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        const auto project = std::dynamic_pointer_cast<const Project>(node);
+        const auto project = CurrentAccess::get().cast<const Project>(node);
         if (!project) return {};
-        Expression::Children expressions(project->project_list().begin(), project->project_list().end());
+        const auto project_list=project->project_list();
+        Expression::Children expressions(project_list.begin(),project_list.end());
         if (!contains_aggregates(expressions)) return {};
-        return std::make_shared<Aggregate>(LogicalPlan::Expressions{}, project->project_list(), project->child());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, LogicalPlan::Expressions{}, project_list.to_vector(), project->child()); }();
     });
 }
 } // namespace cspark::catalyst
