@@ -159,8 +159,8 @@ void complete_batch() {
     auto windows = make_node<WithWindowDefinition>(WithWindowDefinition::Definitions{{"w", spec()}}, sort, false);
     auto input = make_node<UnresolvedWith>(windows, UnresolvedWith::Relations{{"c", make_node<SubqueryAlias>("c", definition)}});
     AnalysisHelperContext::TestingScope testing(true);
-    QueryPlanningTracker tracker;
-    auto result = AnalysisHelperContext::mark_in_analyzer([&] { return host->execute_and_track(input, tracker); });
+    auto tracker=make_node<QueryPlanningTracker>();
+    auto result = AnalysisHelperContext::mark_in_analyzer([&] { return host->execute_and_track(input, *tracker); });
     auto with = CurrentAccess::get().cast<const WithCTE>(result);
     check(with && !result->analyzed() && !result->tree_pattern_bits().contains_any_pattern({TreePattern::UNRESOLVED_WITH, TreePattern::WITH_WINDOW_DEFINITION,
           TreePattern::UNION, TreePattern::LAZY_EXPRESSION, TreePattern::UNRESOLVED_WINDOW_EXPRESSION}), "real fixed-point batch performs all substitutions without declaring analysis success");
@@ -168,7 +168,7 @@ void complete_batch() {
     auto updated = CurrentAccess::get().cast<const UpdateFields>(projected(alias->child()));
     check(updated && updated->struct_expr() == base && updated->field_ops().size() == 2 && !updated->native_binding(),
           "early native-unbound UpdateFields dedup/flatten works after CTE exposes definition children");
-    check(tracker.rules().size() == 6 && !QueryPlanningTracker::get() && AnalysisHelperContext::in_analyzer() == 0,
+    check(tracker->rules().size() == 6 && !QueryPlanningTracker::get() && AnalysisHelperContext::in_analyzer() == 0,
           "all six rules execute through real tracker and scopes restore");
 }
 } // namespace
