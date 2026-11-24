@@ -100,7 +100,7 @@ void physical_contracts() {
     check(partitioning && partitioning->num_partitions() == 2 && partitioning->ordering()[0]->child() == logical->output()[0], "multi-slice Range advertises source RangePartitioning");
     bounds(*range,0,3,9,3); bounds(*range,1,9,15,3);
     auto single = make_node<e::RangeExec>(make_node<c::Range>(-3,-8,-2,1));
-    check(dynamic_cast<const c::SinglePartition *>(single->output_partitioning().get()), "explicit one-slice nonempty Range declares SinglePartition");
+    check(dynamic_cast<const c::SinglePartition *>(single->output_partitioning().operator->()), "explicit one-slice nonempty Range declares SinglePartition");
     bounds(*single,0,-3,-9,-2);
     auto sparse = make_node<e::RangeExec>(make_node<c::Range>(0,3,1,5));
     check(sparse->num_slices() == 5 && sparse->output_partitioning()->num_partitions() == 5, "numSlices greater than count keeps empty per-slice ranges");
@@ -119,7 +119,7 @@ void physical_contracts() {
     check(extreme_down->num_elements() == 2, "Long.MinValue step retains two elements");bounds(*extreme_down,0,high,low,low);
     for (auto empty : {make_node<c::Range>(0,0,1,3),make_node<c::Range>(1,-2,1,3),make_node<c::Range>(-10,-9,-20,3)}) {
         auto descriptor = make_node<e::RangeExec>(empty);
-        check(descriptor->is_empty_range() && dynamic_cast<const c::UnknownPartitioning *>(descriptor->output_partitioning().get()) &&
+        check(descriptor->is_empty_range() && dynamic_cast<const c::UnknownPartitioning *>(descriptor->output_partitioning().operator->()) &&
             descriptor->output_partitioning()->num_partitions() == 0, "empty direction/count has independent Unknown0 physical declaration");
         rejects([&] { descriptor->partition_bounds(0); }, "Empty Range");
     }
@@ -146,7 +146,7 @@ void physical_contracts() {
 void planning() {
     auto explicit_range = make_node<c::Range>(0,20,2,4);
     auto direct = make_node<e::BasicOperators>()->apply(explicit_range);
-    check(direct.size() == 1 && dynamic_cast<const e::RangeExec *>(direct[0].get()), "real BasicOperators selects Range without a default when count is explicit");
+    check(direct.size() == 1 && dynamic_cast<const e::RangeExec *>(direct[0].operator->()), "real BasicOperators selects Range without a default when count is explicit");
     auto explicit_invalid_fallback = make_node<e::BasicOperators>(0)->apply(explicit_range);
     check(c::CurrentAccess::get().cast<const e::RangeExec>(explicit_invalid_fallback[0])->num_slices() == 4, "explicit slice count never reads an unused fallback snapshot");
     auto default_range = make_node<c::Range>(0,20);
@@ -159,7 +159,7 @@ void planning() {
     e::PlanningBorrow<const e::RangeExec> range;
     physical->foreach([&](const PP &node) { if (auto found = c::CurrentAccess::get().cast<const e::RangeExec>(node)) range = found; });
     check(range && range->range() == default_range && range->num_slices() == 6 && range->logical_link() == default_range &&
-        !physical->exists([](const PP &node) { return dynamic_cast<const e::PlanLater *>(node.get()) != nullptr; }), "managed BasicOperators-only SparkPlanner resolves Project Filter Range and propagates configured parallelism");
+        !physical->exists([](const PP &node) { return dynamic_cast<const e::PlanLater *>(node.operator->()) != nullptr; }), "managed BasicOperators-only SparkPlanner resolves Project Filter Range and propagates configured parallelism");
     check(make_node<e::exchange::EnsureRequirements>()->apply(physical) == physical && e::exchange::ValidateRequirements::validate(*physical) &&
         physical->output_partitioning()->num_partitions() == 6, "legal multi-slice Range consumer retains parallelism without a Gather");
 }

@@ -248,7 +248,7 @@ void execution_delegation() {
     auto a = attr("a"); auto input = make<Input>(Attributes{a}); auto exchange = make<ExchangeProbe>(input, make<c::HashPartitioning>(c::Expression::Children{a}, 3));
     auto reuse1 = make<x::ReusedExchangeExec>(Attributes{a}, exchange), reuse2 = make<x::ReusedExchangeExec>(Attributes{a->new_instance()->to_attribute()}, exchange);
     check(exchange->counts()->prepare() == 0, "constructing reuse does not prepare exchange");
-    reuse1->prepare(); check(exchange->counts()->prepare() == 0, "source reused leaf has no ordinary prepare child");
+    reuse1->e::SparkPlan::prepare(); check(exchange->counts()->prepare() == 0, "source reused leaf has no ordinary prepare child");
     check(reuse1->execute() == exchange->counts()->rdd() && reuse2->execute() == reuse1->execute() && reuse1->execute()->core()->get_num_partitions() == 3, "same real RDD metadata retained, never single partition coercion");
     reuse1->execute_columnar(); reuse2->execute_columnar();
     reuse1->execute_broadcast<int>(); reuse2->execute_broadcast<int>(); rejects([&] { reuse1->execute_broadcast<double>(); });

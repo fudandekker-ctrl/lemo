@@ -119,7 +119,7 @@ void union_output() {
     auto output = node->output()[0];
     check(output->nullable() && output->expr_id() == left->expr_id() && output->name() == left->name() &&
         output->qualifier() == left->qualifier() && output->metadata() == metadata, "Union ORs nullability while retaining first child's full attribute identity");
-    check(node->children() == e::SparkPlan::Children({a,b,a}), "Union preserves repeated child identity and branch order");
+    check(node->children().to_vector() == e::SparkPlan::Children({a,b,a}), "Union preserves repeated child identity and branch order");
     check(bool(cast<c::UnknownPartitioning>(node->output_partitioning())) && node->output_partitioning()->num_partitions() == 0 && node->output_ordering().empty(), "Union declares unknown distribution and no ordering despite ordered children");
     check(node->required_child_distribution().size() == 3, "Union has one requirement per occurrence");
     for (const auto &distribution : node->required_child_distribution()) check(bool(cast<c::UnspecifiedDistribution>(distribution)), "Union has no full-input Gather requirement");

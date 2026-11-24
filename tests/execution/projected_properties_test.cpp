@@ -91,7 +91,7 @@ void limits_and_composition() {
     for(int limit:{0,1,2,5}) {
         auto projection=make_node<Projection<>>(NamedList{x,y,z},input,c::AliasProjectionOptions{limit,false});
         auto p=projection->output_partitioning();auto order=projection->output_ordering();
-        if(limit==0)check(dynamic_cast<const c::UnknownPartitioning *>(p.get()) && p->num_partitions()==8 && order.empty(),"zero candidates loses guarantee, not parallel width");
+        if(limit==0)check(dynamic_cast<const c::UnknownPartitioning *>(p.operator->()) && p->num_partitions()==8 && order.empty(),"zero candidates loses guarantee, not parallel width");
         else {
             const size_t count=std::min(3,limit);auto ps=alternatives(p);check(ps.size()==count && order.size()==1 && order[0]->same_order_expressions().size()==count-1,"source multi-alias limits for partitioning and ordering");
             for(const auto &candidate:ps)check(candidate->num_partitions()==8,"all alias candidates keep width");
@@ -99,7 +99,7 @@ void limits_and_composition() {
         }
     }
     auto only_partition=make_node<Projection<e::PartitioningPreservingUnaryExecNode<>>>(NamedList{x},input);
-    check(only_partition->output_ordering().empty() && dynamic_cast<const c::HashPartitioning *>(only_partition->output_partitioning().get()),"partition trait alone does not add ordering");
+    check(only_partition->output_ordering().empty() && dynamic_cast<const c::HashPartitioning *>(only_partition->output_partitioning().operator->()),"partition trait alone does not add ordering");
     auto only_order=make_node<Projection<e::OrderPreservingUnaryExecNode>>(NamedList{x},input);
     check(only_order->output_ordering().size()==1 && only_order->output_partitioning()->num_partitions()==0,"ordering trait alone does not add partition guarantee");
     auto cloned=c::CurrentAccess::get().cast<const Projection<>>(make_node<Projection<>>(NamedList{x,y},input)->clone());
@@ -115,7 +115,7 @@ void pruning_flattening_and_nonexpressions() {
     auto x=alias(a,"x");auto projected=make_node<Projection<>>(NamedList{x},input);auto projected_ps=alternatives(projected->output_partitioning());
     check(projected_ps.size()==3 && projected_ps[1]==unknown && c::CurrentAccess::get().cast<const c::HashPartitioning>(projected_ps[0])->expressions()[0]->semantic_equals(*x->to_attribute()),"alias path retains nonexpression alternatives and flattens collections");
     auto invalid=make_node<Input>(make_node<c::HashPartitioning>(Exprs{a,b},8));auto cropped=make_node<Projection<>>(NamedList{a},invalid);
-    check(dynamic_cast<const c::UnknownPartitioning *>(cropped->output_partitioning().get()) && cropped->output_partitioning()->num_partitions()==8,"dropped key loses full Hash guarantee without single-task fallback");
+    check(dynamic_cast<const c::UnknownPartitioning *>(cropped->output_partitioning().operator->()) && cropped->output_partitioning()->num_partitions()==8,"dropped key loses full Hash guarantee without single-task fallback");
     auto unknown_width=make_node<Input>(make_node<c::UnknownPartitioning>(-1));
     auto disabled=make_node<Projection<>>(NamedList{x},unknown_width,c::AliasProjectionOptions{0,false});
     check(disabled->output_partitioning()->num_partitions()==-1,"unknown width remains unknown");

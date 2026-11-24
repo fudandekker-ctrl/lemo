@@ -108,7 +108,7 @@ public:
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Expressions expression_arguments() const override { return plan()->expressions(); }
+    Expressions expression_arguments() const override { return plan()->expressions().to_vector(); }
     Ptr copy_with_children(Children) const override { throw std::logic_error("unused fixture copy"); }
     Ptr copy_with_expressions(Expressions) const override { throw std::logic_error("unused fixture copy"); }
     bool same_parameters(const e::SparkPlan &p) const override { return plan()->fast_equals(*static_cast<const MetadataAggregate &>(p).plan()); }

@@ -82,7 +82,7 @@ void properties(){
     check(fallback->child()==a && c::ExpressionSet(fallback->same_order_expressions()).contains(b),"SMJ required ordering fallback still carries right equivalence");
     auto full=make_node<j::SortMergeJoinExec>(Exprs{a},Exprs{b},make_node<c::FullOuter>(),std::nullopt,left,right);
     check(full->output_ordering().empty() && full->output()[0]->nullable() && full->output()[2]->nullable() &&
-        dynamic_cast<const c::UnknownPartitioning *>(full->output_partitioning().get()),"full SMJ drops ordering and nullable-extends both sides");
+        dynamic_cast<const c::UnknownPartitioning *>(full->output_partitioning().operator->()),"full SMJ drops ordering and nullable-extends both sides");
     auto left_outer=make_node<j::SortMergeJoinExec>(Exprs{a},Exprs{b},make_node<c::LeftOuter>(),std::nullopt,left,right);
     check(left_outer->output_ordering()[0]->child()==a && !c::ExpressionSet(left_outer->output_ordering()[0]->same_order_expressions()).contains(b),"outer SMJ cannot retain null-extended side ordering");
     auto single=make_node<j::SortMergeJoinExec>(Exprs{a},Exprs{b},make_node<c::LeftSingle>(),std::nullopt,left,right);
@@ -91,7 +91,7 @@ void properties(){
     check(hash_outer->output_ordering().empty() && hash_outer->output_partitioning()==left->output_partitioning() && !hash_outer->output()[0]->nullable() &&
         hash_outer->output()[2]->nullable(),"SHJ uses ShuffledJoin output/partitioning and drops outer build ordering");
     auto hash_inner=make_node<j::ShuffledHashJoinExec>(Exprs{a},Exprs{b},inner,c::BuildRight,std::nullopt,left,right);
-    check(hash_inner->output_ordering()==left->output_ordering() && dynamic_cast<const c::PartitioningCollection *>(hash_inner->output_partitioning().get()),"SHJ streamed order plus both-side inner partitioning");
+    check(hash_inner->output_ordering()==left->output_ordering() && dynamic_cast<const c::PartitioningCollection *>(hash_inner->output_partitioning().operator->()),"SHJ streamed order plus both-side inner partitioning");
     auto hash_full=make_node<j::ShuffledHashJoinExec>(Exprs{a},Exprs{b},make_node<c::FullOuter>(),c::BuildRight,std::nullopt,left,right);
     check(hash_full->output_ordering().empty() && hash_full->output()[0]->nullable() && hash_full->output()[2]->nullable(),"full SHJ does not enter HashJoin output rejection path");
     auto condition=make_node<c::Literal>(duckdb::Value::BOOLEAN(true));
@@ -99,7 +99,7 @@ void properties(){
     auto copied=c::CurrentAccess::get().cast<const j::ShuffledHashJoinExec>(skew->clone());
     check(copied && copied->fast_equals(*skew) && copied->hash_code()==skew->hash_code() && copied->build_side()==c::BuildLeft &&
         copied->is_skew_join() && copied->require_all_cluster_keys_for_distribution() && copied->condition()==skew->condition(),"SHJ constructor fields survive clone");
-    check(dynamic_cast<const c::UnspecifiedDistribution *>(copied->required_child_distribution()[0].get()) && copied->node_name()=="ShuffledHashJoin(skew=true)","skew source distribution and node name");
+    check(dynamic_cast<const c::UnspecifiedDistribution *>(copied->required_child_distribution()[0].operator->()) && copied->node_name()=="ShuffledHashJoin(skew=true)","skew source distribution and node name");
     auto rewritten=c::CurrentAccess::get().cast<const j::ShuffledHashJoinExec>(skew->transform_expressions_down([&](const c::Expression::Ptr &v)->std::optional<c::Expression::Ptr>{if(v==a)return la;return {};}));
     check(rewritten && rewritten->left_keys()[0]==la && rewritten->condition()==skew->condition() && rewritten->build_side()==c::BuildLeft,"SHJ expression rewrite retains boundaries and non-expression fields");
     auto smj_copy=c::CurrentAccess::get().cast<const j::SortMergeJoinExec>(smj->clone());
@@ -157,7 +157,7 @@ void broadcast_hash_properties(){
     auto copy=c::CurrentAccess::get().cast<const j::BroadcastHashJoinExec>(plan->clone());
     check(copy && copy->fast_equals(*plan) && copy->hash_code()==plan->hash_code() && copy->same_result(*plan),"BHJ fields and config survive copy");
     auto prepared=make_node<x::EnsureRequirements>()->apply(plan);
-    check(dynamic_cast<const x::BroadcastExchangeExec *>(prepared->children()[1].get()) && prepared->children()[0]==left && x::ValidateRequirements::validate(*prepared),"BHJ required hashed mode creates broadcast without changing streamed input");
+    check(dynamic_cast<const x::BroadcastExchangeExec *>(prepared->children()[1].operator->()) && prepared->children()[0]==left && x::ValidateRequirements::validate(*prepared),"BHJ required hashed mode creates broadcast without changing streamed input");
     auto anti=make_node<j::BroadcastHashJoinExec>(Exprs{a},Exprs{b},make_node<c::LeftAnti>(),c::BuildRight,std::nullopt,left,right,true);
     auto anti_mode=c::CurrentAccess::get().cast<const j::HashedRelationBroadcastMode>(c::CurrentAccess::get().cast<const c::BroadcastDistribution>(anti->required_child_distribution()[1])->mode());
     check(anti_mode && anti_mode->is_null_aware() && anti->output_partitioning()==left->output_partitioning(),"NAAJ flag survives required mode and streamed properties");
@@ -176,16 +176,16 @@ void broadcast_properties(){
         auto plan=make_node<j::BroadcastNestedLoopJoinExec>(left,right,side,type,condition);
         const auto requirements=plan->required_child_distribution();const auto broadcast_index=side==c::BuildLeft?0:1;
         auto dist=c::CurrentAccess::get().cast<const c::BroadcastDistribution>(requirements[broadcast_index]);
-        check(dist && *dist->mode()==*c::IdentityBroadcastMode::instance() && dynamic_cast<const c::UnspecifiedDistribution *>(requirements[1-broadcast_index].get()),"BNLJ requires IdentityBroadcast only on build side");
-        const bool preserves=dynamic_cast<const c::InnerLike *>(type.get()) || (dynamic_cast<const c::RightOuter *>(type.get()) && side==c::BuildLeft) ||
-            (side==c::BuildRight && (dynamic_cast<const c::LeftOuter *>(type.get()) || dynamic_cast<const c::LeftSingle *>(type.get()) || dynamic_cast<const c::LeftSemi *>(type.get()) || dynamic_cast<const c::LeftAnti *>(type.get())));
+        check(dist && *dist->mode()==*c::IdentityBroadcastMode::instance() && dynamic_cast<const c::UnspecifiedDistribution *>(requirements[1-broadcast_index].operator->()),"BNLJ requires IdentityBroadcast only on build side");
+        const bool preserves=dynamic_cast<const c::InnerLike *>(type.operator->()) || (dynamic_cast<const c::RightOuter *>(type.operator->()) && side==c::BuildLeft) ||
+            (side==c::BuildRight && (dynamic_cast<const c::LeftOuter *>(type.operator->()) || dynamic_cast<const c::LeftSingle *>(type.operator->()) || dynamic_cast<const c::LeftSemi *>(type.operator->()) || dynamic_cast<const c::LeftAnti *>(type.operator->())));
         check(plan->output_partitioning()->num_partitions()==(preserves?(side==c::BuildRight?7:9):0) && plan->output_ordering().empty()!=preserves,
             "BNLJ source property cases retain only qualified streamed side");
         check(plan->left_keys().empty() && plan->right_keys().empty(),"BNLJ never invents equi-key fields");
         auto copy=c::CurrentAccess::get().cast<const j::BroadcastNestedLoopJoinExec>(plan->clone());
         check(copy && copy->fast_equals(*plan) && copy->hash_code()==plan->hash_code() && copy->same_result(*plan) && copy->build_side()==side && copy->condition()==plan->condition(),"BNLJ fields survive copy/canonicalization");
         auto prepared=make_node<x::EnsureRequirements>()->apply(plan);
-        check(dynamic_cast<const x::BroadcastExchangeExec *>(prepared->children()[broadcast_index].get()) && prepared->children()[1-broadcast_index]==(side==c::BuildLeft?right:left) &&
+        check(dynamic_cast<const x::BroadcastExchangeExec *>(prepared->children()[broadcast_index].operator->()) && prepared->children()[1-broadcast_index]==(side==c::BuildLeft?right:left) &&
             x::ValidateRequirements::validate(*prepared),"BNLJ preparation creates broadcast and preserves multi-partition streamed input");
     }
     auto full=make_node<j::BroadcastNestedLoopJoinExec>(left,right,c::BuildRight,make_node<c::FullOuter>());
@@ -199,10 +199,10 @@ void cartesian_properties(){
     auto right=leaf({b},make_node<c::UnknownPartitioning>(9),asc({b}));
     auto condition=make_node<c::Literal>(duckdb::Value::BOOLEAN(true));
     auto plan=make_node<j::CartesianProductExec>(left,right,condition);
-    check(plan->output()==Attrs({a,b}) && plan->left_keys().empty() && plan->right_keys().empty() && dynamic_cast<const c::Inner *>(plan->join_type().get()),"Cartesian source output, Inner type and no equi keys");
-    check(plan->output_ordering().empty() && dynamic_cast<const c::UnknownPartitioning *>(plan->output_partitioning().get()) &&
+    check(plan->output()==Attrs({a,b}) && plan->left_keys().empty() && plan->right_keys().empty() && dynamic_cast<const c::Inner *>(plan->join_type().operator->()),"Cartesian source output, Inner type and no equi keys");
+    check(plan->output_ordering().empty() && dynamic_cast<const c::UnknownPartitioning *>(plan->output_partitioning().operator->()) &&
         plan->output_partitioning()->num_partitions()==0,"Cartesian cannot inherit an input's distribution or order");
-    for(const auto &dist:plan->required_child_distribution())check(dynamic_cast<const c::UnspecifiedDistribution *>(dist.get()),"Cartesian does not request Gather or co-partitioning");
+    for(const auto &dist:plan->required_child_distribution())check(dynamic_cast<const c::UnspecifiedDistribution *>(dist.operator->()),"Cartesian does not request Gather or co-partitioning");
     auto copy=c::CurrentAccess::get().cast<const j::CartesianProductExec>(plan->clone());
     check(copy && copy->fast_equals(*plan) && copy->hash_code()==plan->hash_code() && copy->same_result(*plan),"Cartesian constructor copy and canonical identity");
     auto changed=c::CurrentAccess::get().cast<const j::CartesianProductExec>(plan->transform_expressions_down([&](const c::Expression::Ptr &expr)->std::optional<c::Expression::Ptr>{if(expr==condition)return make_node<c::Literal>(duckdb::Value::BOOLEAN(false));return {};}));

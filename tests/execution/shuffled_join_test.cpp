@@ -125,7 +125,7 @@ void distributions() {
     check(c::CurrentAccess::get().cast<const c::ClusteredDistribution>(strict->required_child_distribution()[0])->require_all_cluster_keys(), "query config snapshot controls all keys");
     auto skew = f.join(make_node<c::Inner>(), true);
     auto skew_req = skew->required_child_distribution();
-    check(dynamic_cast<const c::UnspecifiedDistribution *>(skew_req[0].get()) && dynamic_cast<const c::UnspecifiedDistribution *>(skew_req[1].get()), "skew requirements unspecified, not single");
+    check(dynamic_cast<const c::UnspecifiedDistribution *>(skew_req[0].operator->()) && dynamic_cast<const c::UnspecifiedDistribution *>(skew_req[1].operator->()), "skew requirements unspecified, not single");
     check(skew->node_name() == "JoinProbe(skew=true)" && inner->node_name() == "JoinProbe", "source skew explain name");
     auto empty = make_node<JoinProbe>(Exprs{}, Exprs{}, make_node<c::Inner>(), f.left, f.right);
     rejects([&] { empty->required_child_distribution(); });
@@ -151,7 +151,7 @@ void output_and_partitioning() {
     check(right->output_partitioning() == f.rp && right_out[2] == f.rk, "right outer retains right guarantee");
     check_attribute(right_out[0], f.lk, true); check_attribute(right_out[1], f.lv, true);
     auto full = f.join(make_node<c::FullOuter>()); auto full_out = full->output();
-    check(dynamic_cast<const c::UnknownPartitioning *>(full->output_partitioning().get()) && full->output_partitioning()->num_partitions() == 8, "full outer unknown keeps parallel width");
+    check(dynamic_cast<const c::UnknownPartitioning *>(full->output_partitioning().operator->()) && full->output_partitioning()->num_partitions() == 8, "full outer unknown keeps parallel width");
     for (size_t i = 0; i < full_out.size(); ++i) check_attribute(full_out[i], Attrs{f.lk, f.lv, f.rk, f.rv}[i], true);
     for (auto type : std::vector<c::JoinType::Ptr>{make_node<c::LeftSemi>(), make_node<c::LeftAnti>()}) {
         auto join = f.join(type); check(join->output() == f.left->output() && join->output_partitioning() == f.lp, "semi/anti output left only");

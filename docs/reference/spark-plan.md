@@ -1064,3 +1064,6 @@ BaseLimit的b6cc6058固定快照独立审查确认一项P2：实际Sort(k)→Pro
 2026-11-24 Range资格扩展的既有pipeline回归暴露Sort原批遗漏消费者：公共physical fragment校验已要求PartitionLocal Sort使用39/40，但旧native region program工厂仅为Limit/ordered P/F设置local_pipeline，未读取SortSpec.scope。现按同一实际typed SortSpec补齐，公共完整角色校验保持；固定SortExec.scala:49–56,107–125的分区内排序/全局先满足分布为依据，不新增排序实现或codec。该修订计原Sort交接，不独立累加迁移批次；[三项收尾](../../runs/test-runner/20261124-native-sort-range-role/report.json)通过，5ba9a2fb固定快照独立复审未发现可操作问题（未自行运行测试）。
 
 上述补验进一步准确复现已选RangeShuffle Sort冲突：[节点6/kind20/expected_local1/format33/selected_range1](../../runs/test-runner/20261124-native-sort-role-diagnostic/report.json)。真实Range父Exchange产生的Sort亦为PartitionLocal，但必须用原RangeSort codec及隐藏bucket/完整键证明，不能统一为39/40。现producer与公共guard仅按真实request.kind+RangeRole::Sort区分该角色，保留后续Range合同精确映射比较及原39/40双向校验，不从输出format推测所需role；普通local Sort的factory补齐亦保留。
+
+
+全图迁移集中构建的物理夹具配套（隔离分支，尚未重验）：Range/投影属性/ShuffledJoin/具体Join的owner内动态类型断言使用现有Borrow受检访问，移除旧shared-pointer get调用；Union保重复孩子及顺序的比较通过成员视图显式vector快照，聚合表达式观察同样快照。ReusedExchange生命周期夹具显式调用SparkPlan::prepare，避开同名私有分配工厂，仍核同一exchange/RDD身份和原准备次数。所有原断言字符串与数量保留，未改产品分布/排序/Join/Exchange状态或公共Borrow合同。固定collector 4e8556c99的424项集中构建尚在收集错误，本配套未构建/执行，不据此称所有物理或生产交接已通过。
