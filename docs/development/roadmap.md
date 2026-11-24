@@ -420,3 +420,5 @@ B必要provider影响已只读界定：真实host配置/default ResourceProfile�
 - 尚未闭合：本批运行/独立审查及可能修正；完整source application/mapJob/多Job宿主与Worker metrics采集不在本批已实现声明内；完整AQE图寿命及既有SMJ/zero-domain/Expand核心待决项继续归各原owner，不因本次交接而关闭。
 
 全部当前代码/测试/文档作为本地Git提交保存；本节为唯一既有路线图内交接，不新增第二套进度文件。收尾后等待用户在新账号继续。
+
+2026-11-24 用户恢复推进Native Result Job B验证。968b637c完整35文件固定worktree独立审查已完成，未发现确认产品缺陷；owner实施前现状描述P3已修，运行证据尚待。集中runner在交互中断后会话丢失，原cmake/ninja子进程仍运行；没有重复启动或将preparing/results空当通过。后续须等待原子进程退出，再经正式runner补齐测试终态与报告，原报告保留中断边界。
