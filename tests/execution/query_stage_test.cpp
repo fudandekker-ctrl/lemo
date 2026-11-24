@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/adaptive/query_stage_exec.hpp"
+#include "cspark/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "cspark/execution/adaptive/logical_query_stage.hpp"
 #include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
@@ -33,7 +34,7 @@
 #include <chrono>
 #include <limits>
 
-namespace stage_fixture { class Error; struct TestValue; class CountingPayload; class ShuffleRuntime; }
+namespace stage_fixture { class Error; struct TestValue; class CountingPayload; class ShuffleRuntime; class BroadcastRuntime; }
 namespace cspark::catalyst {
 template<> struct NativeQualification<stage_fixture::Error> { static stage_fixture::Error prepare(stage_fixture::Error); static void validate(const stage_fixture::Error &) {} };
 template<> struct NativeQualification<stage_fixture::TestValue> { static stage_fixture::TestValue prepare(stage_fixture::TestValue); static void validate(const stage_fixture::TestValue &) {} };
@@ -41,6 +42,10 @@ template<> struct NativeQualification<stage_fixture::CountingPayload> { static s
 template<> struct NativeQualification<std::shared_ptr<stage_fixture::ShuffleRuntime>> {
     static std::shared_ptr<stage_fixture::ShuffleRuntime> prepare(std::shared_ptr<stage_fixture::ShuffleRuntime> value) { return value; }
     static void validate(const std::shared_ptr<stage_fixture::ShuffleRuntime> &);
+};
+template<> struct NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>> {
+    static std::shared_ptr<stage_fixture::BroadcastRuntime> prepare(std::shared_ptr<stage_fixture::BroadcastRuntime> value) { return value; }
+    static void validate(const std::shared_ptr<stage_fixture::BroadcastRuntime> &);
 };
 }
 namespace stage_fixture {
@@ -310,6 +315,99 @@ void concrete_shuffle_stage() {
     check(!isolated.expired(),"managed stage provider vanished before its frame exited");
 }
 
+class BroadcastRuntime final : public aq::BroadcastExchangeRuntime {
+public:
+    static std::shared_ptr<BroadcastRuntime> create(int32_t expected) {
+        auto value = std::shared_ptr<BroadcastRuntime>(new BroadcastRuntime(expected)); value->self_ = value; return value;
+    }
+    bool owns_control_block(const std::shared_ptr<BroadcastRuntime> &value) const {
+        const auto own = self_.lock(); return own && own == value && !own.owner_before(value) && !value.owner_before(own);
+    }
+    aq::NativeMaterializationSignal signal() const override { return signal_; }
+    aq::NativeMaterializationSignal submit_broadcast_job(const BroadcastPtr &actual) override {
+        check(actual->id() == expected_, "Broadcast runtime lost actual Exchange identity"); ++submissions;
+        if (fail_submit) throw Error("actual synchronous broadcast submit failure");
+        if (!started_ && !cancelled_) { started_ = true; ++jobs; } return signal_;
+    }
+    void cancel_broadcast_job(const BroadcastPtr &actual, const std::string &reason) override {
+        check(actual->id() == expected_, "Broadcast cancellation lost actual Exchange identity");
+        ++cancellations; cancel_reason = reason; cancelled_ = true;
+    }
+    c::Statistics runtime_statistics(const BroadcastPtr &actual) const override {
+        check(actual->id() == expected_, "Broadcast statistics lost actual Exchange identity"); return c::Statistics(8, c::BigInt(7));
+    }
+    int submissions = 0, jobs = 0, cancellations = 0;
+    bool fail_submit = false;
+    std::string cancel_reason;
+private:
+    explicit BroadcastRuntime(int32_t expected) : expected_(expected), signal_(aq::NativeMaterializationSignal::create()) {}
+    const int32_t expected_;
+    aq::NativeMaterializationSignal signal_;
+    std::weak_ptr<BroadcastRuntime> self_;
+    bool started_ = false, cancelled_ = false;
+};
+struct BroadcastSource {
+    explicit BroadcastSource(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> broadcast) {
+        auto access = e::CurrentAccess::get(); runtime = BroadcastRuntime::create(broadcast->id());
+        outcome = aq::MaterializationOutcome::from_signal(access, runtime->signal(), close_failure(access));
+        producer = aq::MaterializationProducerGuard::create(access, outcome);
+        stage = make<aq::BroadcastQueryStageExec>(71, broadcast, broadcast->canonicalized(),
+            aq::NativeBroadcastRuntime::make(c::qualify_native(runtime)), outcome);
+    }
+    std::shared_ptr<BroadcastRuntime> runtime;
+    aq::MaterializationOutcome::Ptr outcome;
+    aq::MaterializationProducerGuard producer;
+    e::PlanningBorrow<const aq::BroadcastQueryStageExec> stage;
+};
+void concrete_broadcast_stage() {
+    auto access = e::CurrentAccess::get(); auto k = attribute(); auto input = make<Input>(e::SparkPlan::Attributes{k});
+    auto broadcast = make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(), input);
+    BroadcastSource source(broadcast); auto stage = source.stage;
+    check(stage->broadcast() == broadcast && stage->plan() == broadcast && stage->children().empty() && source.runtime->jobs == 0,
+        "Broadcast stage construction must retain metadata without submitting work");
+    auto result = native(e::NativeBroadcastPayload::make(c::qualify_native(TestValue{23})));
+    rejects([&] { aq::BroadcastQueryStageCompletion::success(*stage, result); });
+    auto future = stage->materialize(); stage->materialize();
+    check(!future.ready() && source.runtime->jobs == 1 && !stage->is_materialized(), "Broadcast repeated materialize must not duplicate jobs or publish readiness");
+    auto replacement = make<c::AttributeReference>("other", duckdb::LogicalType::INTEGER);
+    auto reused = cast<aq::BroadcastQueryStageExec>(stage->new_reuse_instance(72, {replacement}));
+    check(reused && reused->broadcast() == broadcast && reused->runtime() == source.runtime && reused->outcome() == stage->outcome() &&
+        reused->output()[0] == replacement && cast<e::exchange::ReusedExchangeExec>(reused->plan()), "Broadcast reuse lost source or output remapping");
+    source.producer.success(result);
+    check(future.ready() && !stage->is_materialized() && !reused->is_materialized(), "Broadcast submission completion must not publish AQE state");
+    auto foreign = native(e::NativeBroadcastPayload::make(c::qualify_native(TestValue{23})));
+    rejects([&] { aq::BroadcastQueryStageCompletion::success(*stage, foreign); });
+    aq::BroadcastQueryStageCompletion::success(*stage, result); aq::BroadcastQueryStageCompletion::success(*reused, result);
+    check(stage->is_materialized() && reused->is_materialized() && future.get_ready().same_instance(result), "Broadcast publication must share the actual submitted payload");
+    check(stage->compute_stats()->is_runtime && stage->compute_stats()->row_count == c::BigInt(7), "Broadcast runtime statistics must delegate to actual Exchange");
+    auto clone = cast<aq::BroadcastQueryStageExec>(stage->clone());
+    check(clone && clone->outcome() == stage->outcome() && !clone->is_materialized() && !clone->has_failed(), "Broadcast clone must reset publication without replacing source outcome");
+    aq::BroadcastQueryStageCompletion::success(*clone, result);
+    rejects([&] { aq::BroadcastQueryStageCompletion::failure(*stage, std::make_exception_ptr(Error("late failure"))); });
+    BroadcastSource failed(broadcast); auto failed_reuse = cast<aq::BroadcastQueryStageExec>(failed.stage->new_reuse_instance(73, {replacement}));
+    failed.stage->cancel("cancel actual broadcast");
+    check(failed.runtime->cancellations == 1 && failed.runtime->cancel_reason == "cancel actual broadcast", "Broadcast cancellation must preserve reason and actual source");
+    auto error = std::make_exception_ptr(Error("actual broadcast failure")); auto failure = c::PlanningFailure::capture(access, error);
+    failed.producer.failure(c::PlanningFailure::export_handle(access, failure));
+    aq::BroadcastQueryStageCompletion::failure(*failed.stage, error);
+    check(failed.stage->error() == failure && failed_reuse->error() == failure && !failed.stage->is_materialized(), "Broadcast failure/reuse must retain actual source error identity");
+    rejects([&] { aq::BroadcastQueryStageCompletion::success(*failed.stage, result); });
+    BroadcastSource wrong_payload(broadcast); auto wrong = native(TestValue{9}); wrong_payload.producer.success(wrong);
+    rejects([&] { aq::BroadcastQueryStageCompletion::success(*wrong_payload.stage, wrong); });
+    check(!wrong_payload.stage->is_materialized(), "Broadcast must reject other qualified native payload domains");
+    BroadcastSource synchronous(broadcast); synchronous.runtime->fail_submit = true;
+    rejects([&] { synchronous.stage->materialize(); });
+    check(!synchronous.stage->has_failed() && !synchronous.stage->is_materialized(), "Broadcast synchronous submit failure belongs to the event owner");
+    auto runtime = aq::NativeBroadcastRuntime::make(c::qualify_native(source.runtime));
+    rejects([&] { make<aq::BroadcastQueryStageExec>(74, input, broadcast->canonicalized(), runtime, source.outcome); });
+    rejects([&] { make<aq::BroadcastQueryStageExec>(74, broadcast, broadcast->canonicalized(), runtime, failed.outcome); });
+    rejects([&] { aq::NativeBroadcastRuntime::make(c::qualify_native(std::shared_ptr<BroadcastRuntime>{})); });
+    auto foreign_owner = std::shared_ptr<BroadcastRuntime>(source.runtime.get(), [](BroadcastRuntime *) {});
+    rejects([&] { aq::NativeBroadcastRuntime::make(c::qualify_native(foreign_owner)); });
+    check(stage->canonicalized()->fast_equals(*broadcast->canonicalized()) && input->rows == 0 && input->columns == 0,
+        "Broadcast metadata contract must not execute its child or change canonical identity");
+}
+
 void logical_stats() {
     auto k = attribute(); auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
     c::StatisticsOptions options; options.local_relation_row_count_in_tests = true;
@@ -495,11 +593,15 @@ stage_fixture::CountingPayload NativeQualification<stage_fixture::CountingPayloa
 void NativeQualification<std::shared_ptr<stage_fixture::ShuffleRuntime>>::validate(const std::shared_ptr<stage_fixture::ShuffleRuntime> &value) {
     if(!value || !value->owns_control_block(value))throw std::invalid_argument("fixture runtime requires its source-issued native control block");
 }
+void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::validate(const std::shared_ptr<stage_fixture::BroadcastRuntime> &value) {
+    if (!value || !value->owns_control_block(value)) throw std::invalid_argument("Broadcast fixture requires its source-issued native control block");
+}
+
 }
 int main() {
     try {
         cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::logical_stats();});
+        host.invoke([](cspark::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stats();});
         host.collect();host.close();
         stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

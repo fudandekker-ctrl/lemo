@@ -496,7 +496,7 @@ owner方法内需要当前Access时用受限CurrentAccess提供的受检按值ac
 
 | 所属模块 / 待办或阻塞 | 影响与完成条件 |
 |---|---|
-| execution/exchange / Shuffle、Broadcast QueryStage具体类 | 具体ShuffleQueryStage及execution-local runtime/typed completion、actual reuse映射和原生完成observer已接入并通过限定验证，见[合同](#native-shuffle-query-stage-observer)。独立map-stage取消明确不支持；完整失败/恢复、Broadcast stage及其runtime仍待接入，不能由本批验收替代 |
+| execution/exchange / Shuffle、Broadcast QueryStage具体类 | 具体ShuffleQueryStage及execution-local runtime/typed completion、actual reuse映射和原生完成observer已接入并通过限定验证，见[合同](#native-shuffle-query-stage-observer)。BroadcastQueryStage同模型节点/合格runtime/typed completion首包已实现但未验证，见下文；独立map-stage取消、完整失败/恢复、Broadcast生产source/runtime接线仍待完成，不能由节点夹具代替 |
 | adaptive / AdaptiveExecutionContext | 已按固定源真实定义与stageCache消费实现owner内受管类型，session/qe、canonical subquery/stage两类缓存和shuffleIds均由同一图持有；单owner替代TrieMap并发访问，缓存first-writer保持原对象，不发布Completion或Attempt事实。首包及缓存命中/first-writer/查询隔离/Context↔Stage环寿命已获下述集中验证；QE原保留阶段夹具通过context Root保活，真实跨子查询控制器共享及第二类QE/context环、控制器实际消费者仍待后继，生产回链保护不变 |
 | adaptive / AdaptiveSparkPlanExec与插入规则 | 事件队列、成功/失败发布、Broadcast优先启动、逻辑stage替换、重规划/安装、失败取消仍未迁入；固定InsertAdaptiveSparkPlan源码已核读入口及资格，但未以抽象stage验收这些机制。按原模块完成后才能放行默认preparations/AQE |
 | adaptive / TableCache、ResultQueryStage | 本批未实现这两类；保留其独立lazy缓存与结果线程上下文/完成异常解包职责，不借Exchange基类模拟。先核对runtime/RDD及结果所有者再接入与验证 |
@@ -594,3 +594,12 @@ Context/cache集中首轮在源码编译阶段停止、零测试执行（runner�
 collector 05f5e801c 的[Context/cache关联四项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-aqe-context-cache-lifetime-r2/report.json)全部构建及运行通过：spark_query_execution、spark_query_stage、spark_reuse_exchange_and_subquery、module_boundaries。新增实际缓存对象/等价canonical key/首次对象/独立查询/无假publication、Context↔Stage环跨GC/Root交接/末根释放，以及原QE阶段保活和不重算断言通过。首轮新增访问控制/基类fixture编译失败报告保留；本结果只证明受管context基础，不证明生产AQE安装、真正控制器QE环或跨子查询cache接线，未新增独立审查。
 
 下一公共消费者依据已实读固定 LogicalQueryStageStrategy.scala 全文（33–60）：顺序为带Broadcast stage的等值Join、单列null-aware anti、一般Join，最后才是LogicalQueryStage物理计划返回，且须先于普通Join策略。现BroadcastQueryStageExec缺失，BroadcastExchangeLike亦明确缺真实relation/completion/submission/cancel角色。不能只迁普通stage分支并宣称该策略完整；下一工作包先核并接Broadcast stage及其原future/复用/publication交接，再迁完整策略。继续复用已确认的受管outcome/显式外部句柄，新增runtime合同如需扩展原权威或核心方向，按AGENTS先讨论；不默认放开受保护back-link。
+
+
+### BroadcastQueryStageExec 首包：节点与受控 runtime 协作
+
+实读固定Spark 29434ea766b0fc3c3bf6eaadb43a8f931133649e QueryStageExec.scala:223–249、BroadcastExchangeExec.scala:43–109及relation/completion future定义：接受真实BroadcastExchangeLike或ReusedExchangeExec；提交/取消/运行统计交原Exchange，复用重映射output并共享publication。另核AdaptiveQueryExecSuite的findReusedExchange（161–165）和SPARK-33933广播优先启动（1826–1849）；当前未实现控制器启动顺序，不用本包宣称该suite语义完成，未运行JVM suite。尝试BroadcastExchangeSuite路径未找到，不据此称不存在专属测试。
+
+本包沿既有ShuffleQueryStage适配新增BroadcastQueryStageExec及BroadcastExchangeRuntime：runtime只有被调用时接收owner局部Borrow，字段为经exact concrete资格认证的native provider；不持Root/Control/PP。prepare先核真实Exchange角色及runtime signal与同一managed outcome来源。重复materialize仍委托原runtime的幂等提交，不加第二个once/job登记；submit signal只是唤醒，AQE completion在ready后核同一NativeMaterializationResult backing及现有受审NativeBroadcastPayload类型，再写原publication。等值但独立结果、错payload域、pending及失败后晚成功均拒绝；失败保原PlanningFailure/cause身份。clone共享source outcome但重置publication，reuse共享同一runtime/outcome/publication并保实际Broadcast和输出属性。没有新wire、serde、EP Stage、Attempt或输出账本，DuckDB Task并发不变。
+
+原QueryStage夹具新增实际BroadcastExchangeExec与source-issued native provider/outcome/producer对象，覆盖无提交构造、重复提交单job、ready不等于publication、reuse/clone/canonical/改名输出、相等伪结果/错payload/错source拒绝、typed失败共享、取消reason、同步提交失败及native control-block资格。它们仍是元数据/协作夹具，不实际创建广播表或执行子Task。本包未构建/运行、未独立审查；计划与完整LogicalQueryStageStrategy消费者到关联里程碑集中验证。生产BroadcastExchangeLike的trigger/relation/completion job、超时/job tag与实际DAG/native广播产物交接仍在本owner待办，原do_execute_broadcast保护未改；控制器最终安装/共享context及生产回链仍待完整验收。

@@ -70,6 +70,7 @@ protected:
 private:
     friend class AdaptiveSparkPlanExec;
     friend class ShuffleQueryStageCompletion;
+    friend class BroadcastQueryStageCompletion;
     catalyst::PlanningFields<int32_t, cppgc::Member<const SparkPlan>, std::string,
         cppgc::Member<const MaterializationOutcome>, cppgc::Member<const MaterializationPublication>> fields_;
 };
