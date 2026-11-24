@@ -21,6 +21,7 @@ public:
     Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder)
         : connection_(connection), read_builder_(std::move(read_builder)) {}
     c::LogicalPlan::Ptr build(const NativeQuery &query) {
+        auto access = execution::CurrentAccess::get();
         validate_native_query(query);
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
         require(query.native_blocks.size()==1 && query.native_root==1,"Catalyst ingress query blocks are not yet supported");
@@ -51,9 +52,9 @@ public:
             require(input.kind==NativeQueryInputKind::Existing && input.query==0 && !input.generator && input.rows.empty(),"Catalyst ingress non-fixed input is not yet supported");
             const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
             const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
-            auto table=std::make_shared<NativeQueryTable>(relation, read_builder_);
-            auto scan=c::DataSourceV2Relation::create(table);
-            c::LogicalPlan::Ptr plan=std::make_shared<c::SubqueryAlias>(input.alias,scan);
+            auto table=c::NodeFactory<NativeQueryTable>::make(access, relation, read_builder_);
+            auto scan=c::DataSourceV2Relation::create(access, table);
+            c::LogicalPlan::Ptr plan=c::NodeFactory<c::SubqueryAlias>::make(access, input.alias,scan);
             const auto output=plan->output();require(output.size()==input.schema.size(),"Catalyst ingress scan output size");
             for (size_t i=0;i<output.size();++i) require(attributes_.emplace(std::make_pair(occurrence,input.schema[i].id),output[i]).second,"Catalyst ingress duplicate source occurrence");
             require(inputs.emplace(occurrence,std::move(plan)).second,"Catalyst ingress duplicate input occurrence");
@@ -61,7 +62,7 @@ public:
         c::LogicalPlan::Ptr root;
         if (block.joins.empty()) {
             require(inputs.size()<=1,"Catalyst ingress multiple inputs require an explicit join tree");
-            root=inputs.empty()?std::make_shared<c::OneRowRelation>():inputs.begin()->second;
+            root=inputs.empty()?c::NodeFactory<c::OneRowRelation>::make(access):inputs.begin()->second;
         } else {
             std::map<uint32_t,c::LogicalPlan::Ptr> nodes;
             std::map<uint32_t,std::set<uint32_t>> used;
@@ -75,15 +76,15 @@ public:
                     auto sources=used.at(join.left);for (auto source:used.at(join.right)) require(sources.insert(source).second,"Catalyst ingress repeated join input");used[id]=std::move(sources);
                     std::optional<c::Expression::Ptr> condition;if (join.condition) { condition=scalar(join.condition,visible);require((*condition)->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress join condition is not BOOLEAN"); }
                     const char *kind=nullptr;switch(join.kind) { case NativeJoinKind::Inner:kind="inner";break;case NativeJoinKind::Left:kind="left";break;case NativeJoinKind::Right:kind="right";break;case NativeJoinKind::Full:kind="full";break; }
-                    require(kind,"Catalyst ingress unknown join kind");nodes[id]=std::make_shared<c::Join>(left,right,c::JoinType::parse(kind),std::move(condition));
+                    require(kind,"Catalyst ingress unknown join kind");nodes[id]=c::NodeFactory<c::Join>::make(access, left,right,c::JoinType::parse(kind),std::move(condition));
                 }
             }
             require(nodes.count(block.join_root) && used.at(block.join_root).size()==inputs.size(),"Catalyst ingress join root does not cover all inputs");root=nodes.at(block.join_root);
         }
-        if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=std::make_shared<c::Filter>(filter,root); }
+        if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=c::NodeFactory<c::Filter>::make(access, filter,root); }
         if (block.aggregation) root=aggregate(block,root);
         if (!block.windows.empty()) root=window(block,root);
-        std::vector<std::shared_ptr<const c::NamedExpression>> projections;
+        std::vector<execution::PlanningBorrow<const c::NamedExpression>> projections;
         require(block.projections.size()==block.output_schema.size(),"Catalyst ingress output arity mismatch");
         for (size_t i=0;i<block.projections.size();++i) {
             const auto &projection=block.projections[i];
@@ -93,15 +94,16 @@ public:
             auto value=scalar(projection.expression,root->output());
             require(value->data_type().EqualsIncludingCollation(decode_duckdb_type(block.output_schema[i].type)),"Catalyst ingress expression type disagrees with PG output");
             require(projection.name==block.output_schema[i].name,"Catalyst ingress output name mismatch");
-            projections.push_back(std::make_shared<c::Alias>(value,projection.name));
+            projections.push_back(c::NodeFactory<c::Alias>::make(access, value,projection.name));
         }
         if (block.aggregation) require(!used_aggregate_slots_.empty(),
             "Catalyst ingress Aggregate output requires a referenced COUNT slot");
-        auto project=std::make_shared<c::Project>(std::move(projections),root);
+        auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
         return terminal(block,std::move(project));
     }
 private:
-    c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,std::shared_ptr<const c::Project> project) {
+    c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project) {
+        auto access = execution::CurrentAccess::get();
         if(block.order.empty() && !block.has_slice)return project;
         require(block.inputs.size()==1 && !block.aggregation &&
             (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
@@ -120,31 +122,32 @@ private:
             for(const auto &key:block.order) {
                 require(key.expression && key.expression->kind==ExpressionKind::Column && key.expression->children.empty(),
                     "Catalyst ingress ORDER BY requires an actual direct projected attribute");
-                const auto source=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(key.expression,input));
+                const auto source=access.cast<const c::AttributeReference>(scalar(key.expression,input));
                 require(bool(source),"Catalyst ingress ORDER BY source is not an actual attribute");
                 c::AttributePtr selected;
                 for(size_t i=0;i<project->project_list().size();++i) {
-                    const auto alias=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[i]);
-                    const auto reference=alias?std::dynamic_pointer_cast<const c::AttributeReference>(alias->child()):nullptr;
+                    const auto alias=access.cast<const c::Alias>(project->project_list()[i]);
+                    const auto reference=alias?access.cast<const c::AttributeReference>(alias->child()):execution::PlanningBorrow<const c::AttributeReference>{};
                     if(reference && reference->expr_id()==source->expr_id()) { selected=output[i];break; }
                 }
                 require(bool(selected),"Catalyst ingress hidden ORDER BY attributes are not yet supported");
                 // PG has already resolved its source occurrence/column ID. Resolve
                 // that actual value to Project output, never an alias label/slot.
-                order.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(selected,
+                order.push_back(compiler.bind_order(c::NodeFactory<c::SortOrder>::make(access, selected,
                     key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
                     key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
             }
-            result=std::make_shared<c::Sort>(std::move(order),true,result);
+            result=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
         }
         // Spark AstBuilder.withQueryResultClauses: query Project, global Sort,
         // Offset, then Limit.apply (GlobalLimit(LocalLimit(...))). The original
         // strategy owns upper=limit+offset and its fallback threshold.
-        if(block.offset)result=std::make_shared<c::Offset>(std::make_shared<c::Literal>(
+        if(block.offset)result=c::NodeFactory<c::Offset>::make(access, c::NodeFactory<c::Literal>::make(access,
             d::Value::INTEGER(int32_t(block.offset))),result);
-        return c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(int32_t(*block.limit))),result);
+        return c::Limit::apply(c::NodeFactory<c::Literal>::make(access, d::Value::INTEGER(int32_t(*block.limit))),result);
     }
     c::LogicalPlan::Ptr window(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
+        auto access = execution::CurrentAccess::get();
         const auto input=child->output();
         CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(input));
         c::Expression::Children common_partitions;
@@ -165,7 +168,7 @@ private:
             for (const auto &key:call.partitions) {
                 require(key && key->kind==ExpressionKind::Column && key->children.empty(),
                     "Catalyst ingress Window PARTITION BY requires an actual direct input attribute");
-                auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(key,input));
+                auto attribute=access.cast<const c::AttributeReference>(scalar(key,input));
                 require(bool(attribute),"Catalyst ingress Window PARTITION BY has no actual input attribute");
                 partitions.push_back(std::move(attribute));
             }
@@ -180,9 +183,9 @@ private:
             for (const auto &key:call.order) {
                 require(key.expression && key.expression->kind==ExpressionKind::Column && key.expression->children.empty(),
                     "Catalyst ingress Window ORDER requires an actual direct input attribute");
-                auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(key.expression,input));
+                auto attribute=access.cast<const c::AttributeReference>(scalar(key.expression,input));
                 require(bool(attribute),"Catalyst ingress Window ORDER has no actual input attribute");
-                orders.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(attribute,
+                orders.push_back(compiler.bind_order(c::NodeFactory<c::SortOrder>::make(access, attribute,
                     key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
                     key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
                 internal_order.push_back(attribute);
@@ -191,10 +194,10 @@ private:
             require(common_order.size()==orders.size(),"Catalyst ingress Window requires one common ORDER specification");
             for (size_t i=0;i<orders.size();++i)
                 require(common_order[i]->fast_equals(*orders[i]),"Catalyst ingress Window requires one common ORDER specification");
-            std::shared_ptr<const c::RankingWindowFunction> raw;
-            if (call.function=="row_number") raw=std::make_shared<c::RowNumber>();
-            else if (call.function=="rank") raw=std::make_shared<c::Rank>(internal_order);
-            else if (call.function=="dense_rank") raw=std::make_shared<c::DenseRank>(internal_order);
+            execution::PlanningBorrow<const c::RankingWindowFunction> raw;
+            if (call.function=="row_number") raw=c::NodeFactory<c::RowNumber>::make(access);
+            else if (call.function=="rank") raw=c::NodeFactory<c::Rank>::make(access, internal_order);
+            else if (call.function=="dense_rank") raw=c::NodeFactory<c::DenseRank>::make(access, internal_order);
             else throw std::invalid_argument("Catalyst ingress Window requires a canonical native ranking instruction");
             auto function=bind_native_ranking_window(connection_,raw);
             require(function->data_type()==d::LogicalType::BIGINT &&
@@ -204,25 +207,26 @@ private:
             // ROWS/RANGE subset to ROWS UP/CURRENT ROW. Construct the complete
             // native-bound expression before the application's Before proof;
             // the ordinary Analyzer still owns analysis of the returned LP.
-            auto frame=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,
-                std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
-            auto spec=std::make_shared<c::WindowSpecDefinition>(partitions,orders,frame);
-            auto expression=std::make_shared<c::WindowExpression>(function,spec);
-            auto alias=std::make_shared<c::Alias>(expression,"__native_window_"+std::to_string(window_slots_.size()+1));
+            auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access, c::RowFrame,
+                c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
+            auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access, partitions,orders,frame);
+            auto expression=c::NodeFactory<c::WindowExpression>::make(access, function,spec);
+            auto alias=c::NodeFactory<c::Alias>::make(access, expression,"__native_window_"+std::to_string(window_slots_.size()+1));
             window_slots_.push_back(alias->to_attribute());outputs.push_back(std::move(alias));
         }
         // Keep the complete actual child (including hidden ORDER columns).
         // Only the final public Project may drop or rename these positions.
-        return std::make_shared<c::Window>(std::move(outputs),std::move(common_partitions),std::move(common_order),child);
+        return c::NodeFactory<c::Window>::make(access, std::move(outputs),std::move(common_partitions),std::move(common_order),child);
     }
     c::LogicalPlan::Ptr aggregate(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &child) {
+        auto access = execution::CurrentAccess::get();
         const auto input=child->output();
         c::LogicalPlan::Expressions groups;
         c::Aggregate::AggregateList outputs;
         for (const auto &group:block.groups) {
             require(group && group->kind==ExpressionKind::Column && group->children.empty(),
                 "Catalyst ingress Aggregate grouping key requires an actual attribute");
-            auto attribute=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(group,input));
+            auto attribute=access.cast<const c::AttributeReference>(scalar(group,input));
             require(attribute && (attribute->data_type()==d::LogicalType::BIGINT || attribute->data_type()==d::LogicalType::INTEGER),
                 "Catalyst ingress Aggregate grouping key requires INTEGER or BIGINT");
             groups.push_back(attribute);outputs.push_back(attribute);
@@ -232,11 +236,11 @@ private:
         // These native adapters additionally qualify the fixed kernel identity.
         for (const auto &call:block.aggregates) {
             require(!call.distinct && !call.filter,"Catalyst ingress Aggregate DISTINCT/FILTER is not yet supported");
-            std::shared_ptr<const c::NativeAggregateFunction> function;
+            execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {
                 require(call.arguments.size()==1 && call.arguments[0] && call.arguments[0]->kind==ExpressionKind::Column &&
                     call.arguments[0]->children.empty(),"Catalyst ingress COUNT requires one actual attribute argument");
-                auto argument=std::dynamic_pointer_cast<const c::AttributeReference>(scalar(call.arguments[0],input));
+                auto argument=access.cast<const c::AttributeReference>(scalar(call.arguments[0],input));
                 require(bool(argument),"Catalyst ingress COUNT requires an actual attribute argument");
                 function=bind_native_count(connection_,argument);
             } else {
@@ -246,12 +250,12 @@ private:
             }
             require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
                 "Catalyst ingress Aggregate result type disagrees with PG descriptor");
-            auto alias=std::make_shared<c::Alias>(function->to_aggregate_expression(),
+            auto alias=c::NodeFactory<c::Alias>::make(access, function->to_aggregate_expression(),
                 "__native_aggregate_"+std::to_string(aggregate_slots_.size()+1));
             aggregate_slots_.push_back(alias->to_attribute());
             outputs.push_back(std::move(alias));
         }
-        return std::make_shared<c::Aggregate>(std::move(groups),std::move(outputs),child);
+        return c::NodeFactory<c::Aggregate>::make(access, std::move(groups),std::move(outputs),child);
     }
     c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible) {
         auto result=scalar_value(value,visible);
@@ -259,6 +263,7 @@ private:
         return result;
     }
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible) {
+        auto access = execution::CurrentAccess::get();
         require(bool(value),"Catalyst ingress missing expression");
         if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_window") {
             require(value->children.empty() && !value->relation_id && !value->column_id && value->qualifier.empty() &&
@@ -287,23 +292,23 @@ private:
             throw std::invalid_argument("Catalyst ingress column escapes its input scope");
         }
         if (value->kind==ExpressionKind::Integer) {
-            require(value->children.empty(),"Catalyst ingress integer arity");auto type=decode_duckdb_type(value->type);require(type.IsIntegral(),"Catalyst ingress integer type is not integral");return std::make_shared<c::Literal>(d::Value::BIGINT(value->integer).DefaultCastAs(type));
+            require(value->children.empty(),"Catalyst ingress integer arity");auto type=decode_duckdb_type(value->type);require(type.IsIntegral(),"Catalyst ingress integer type is not integral");return c::NodeFactory<c::Literal>::make(access, d::Value::BIGINT(value->integer).DefaultCastAs(type));
         }
-        if (value->kind==ExpressionKind::Null) { require(value->children.empty(),"Catalyst ingress NULL arity");return std::make_shared<c::Literal>(d::Value(decode_duckdb_type(value->type))); }
-        if (value->kind==ExpressionKind::BooleanLiteral) { require(value->children.empty() && (value->integer==0 || value->integer==1) && decode_duckdb_type(value->type)==d::LogicalType::BOOLEAN,"Catalyst ingress BOOLEAN literal contract");return std::make_shared<c::Literal>(d::Value::BOOLEAN(value->integer!=0)); }
-        if (value->kind==ExpressionKind::TextLiteral) { require(value->children.empty() && decode_duckdb_type(value->type)==d::LogicalType::VARCHAR,"Catalyst ingress text literal contract");return std::make_shared<c::Literal>(d::Value(value->name)); }
+        if (value->kind==ExpressionKind::Null) { require(value->children.empty(),"Catalyst ingress NULL arity");return c::NodeFactory<c::Literal>::make(access, d::Value(decode_duckdb_type(value->type))); }
+        if (value->kind==ExpressionKind::BooleanLiteral) { require(value->children.empty() && (value->integer==0 || value->integer==1) && decode_duckdb_type(value->type)==d::LogicalType::BOOLEAN,"Catalyst ingress BOOLEAN literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(value->integer!=0)); }
+        if (value->kind==ExpressionKind::TextLiteral) { require(value->children.empty() && decode_duckdb_type(value->type)==d::LogicalType::VARCHAR,"Catalyst ingress text literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value(value->name)); }
         if (value->kind==ExpressionKind::And || value->kind==ExpressionKind::Or) {
             require(value->children.size()==2,"Catalyst ingress boolean arity");auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);require(left->data_type()==d::LogicalType::BOOLEAN && right->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress boolean operands");
-            if (value->kind==ExpressionKind::And) return std::make_shared<c::And>(left,right);return std::make_shared<c::Or>(left,right);
+            if (value->kind==ExpressionKind::And) return c::NodeFactory<c::And>::make(access, left,right);return c::NodeFactory<c::Or>::make(access, left,right);
         }
-        if (value->kind==ExpressionKind::IsNull || value->kind==ExpressionKind::IsNotNull) { require(value->children.size()==1,"Catalyst ingress null predicate arity");auto child=scalar(value->children[0],visible);if(value->kind==ExpressionKind::IsNull)return std::make_shared<c::IsNull>(child);return std::make_shared<c::IsNotNull>(child); }
+        if (value->kind==ExpressionKind::IsNull || value->kind==ExpressionKind::IsNotNull) { require(value->children.size()==1,"Catalyst ingress null predicate arity");auto child=scalar(value->children[0],visible);if(value->kind==ExpressionKind::IsNull)return c::NodeFactory<c::IsNull>::make(access, child);return c::NodeFactory<c::IsNotNull>::make(access, child); }
         if (value->kind==ExpressionKind::Compare) {
-            require(value->children.size()==2,"Catalyst ingress comparison arity");auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);std::shared_ptr<const c::BinaryComparison> result;
-            if(value->name=="=") result=std::make_shared<c::EqualTo>(left,right);
-            else if(value->name=="<") result=std::make_shared<c::LessThan>(left,right);
-            else if(value->name=="<=") result=std::make_shared<c::LessThanOrEqual>(left,right);
-            else if(value->name==">") result=std::make_shared<c::GreaterThan>(left,right);
-            else if(value->name==">=") result=std::make_shared<c::GreaterThanOrEqual>(left,right);
+            require(value->children.size()==2,"Catalyst ingress comparison arity");auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);execution::PlanningBorrow<const c::BinaryComparison> result;
+            if(value->name=="=") result=c::NodeFactory<c::EqualTo>::make(access, left,right);
+            else if(value->name=="<") result=c::NodeFactory<c::LessThan>::make(access, left,right);
+            else if(value->name=="<=") result=c::NodeFactory<c::LessThanOrEqual>::make(access, left,right);
+            else if(value->name==">") result=c::NodeFactory<c::GreaterThan>::make(access, left,right);
+            else if(value->name==">=") result=c::NodeFactory<c::GreaterThanOrEqual>::make(access, left,right);
             else throw std::invalid_argument("Catalyst ingress comparison operator is not yet supported");
             return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_comparison(result);
         }
@@ -317,23 +322,31 @@ private:
     std::set<size_t> used_aggregate_slots_;
 };
 }
-NativeQueryTable::NativeQueryTable(BoundRelation relation, ReadBuilder read_builder)
-    : relation_(std::move(relation)), read_builder_(std::move(read_builder)) {
-    validate_schema(relation_.definition.schema);
+NativeQueryTable::GCArgs NativeQueryTable::prepare(c::PlanningOwnerAccess &access, BoundRelation relation, ReadBuilder read_builder) {
+    auto native_relation = c::qualify_native(std::move(relation));
+    auto builder = c::FieldCodec<ReadBuilder>::store(access, read_builder);
+    return {Fields(std::make_tuple(std::move(native_relation), std::move(builder)))};
+}
+NativeQueryTable::NativeQueryTable(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : c::Table(access), c::SupportsRead(), fields_(std::move(args.fields)) {
+    static_assert(std::is_nothrow_move_constructible_v<Fields>);
 }
 std::set<c::TableCapability> NativeQueryTable::capabilities() const {
-    if (read_builder_) return {c::TableCapability::BATCH_READ};
+    if (read_builder()) return {c::TableCapability::BATCH_READ};
     return {};
 }
-std::unique_ptr<c::ScanBuilder> NativeQueryTable::new_scan_builder(const c::CaseInsensitiveStringMap &options) const {
-    if (!read_builder_) throw c::UnsupportedScanPath("NativeQueryTable read provider unavailable");
-    auto builder = read_builder_(relation_, options);
+execution::PlanningBorrow<const c::ScanBuilder> NativeQueryTable::new_scan_builder(const c::CaseInsensitiveStringMap &options) const {
+    auto provider = read_builder();
+    if (!provider) throw c::UnsupportedScanPath("NativeQueryTable read provider unavailable");
+    auto builder = provider(relation(), options);
     if (!builder) throw c::UnsupportedScanPath("NativeQueryTable read provider returned null ScanBuilder");
     return builder;
 }
 std::vector<c::Column::Ptr> NativeQueryTable::columns() const {
+    auto access = execution::CurrentAccess::get();
     std::vector<c::Column::Ptr> columns;
-    for (const auto &column:relation_.definition.schema) columns.push_back(c::Column::create(column.name,c::AnnotatedType(decode_duckdb_type(column.type)),column.nullable));
+    for (const auto &column : relation().definition.schema)
+        columns.push_back(c::Column::create(access, column.name, c::AnnotatedType(decode_duckdb_type(column.type)), column.nullable));
     return columns;
 }
 c::PlanSchema NativeQueryTable::schema() const { return c::CatalogV2Util::v2_columns_to_struct_type(columns()); }
