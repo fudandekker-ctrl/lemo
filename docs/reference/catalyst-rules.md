@@ -568,7 +568,7 @@ FindWiderType 从查询绑定环境注入；[上层编译器](../../src/native_p
 
 [catalyst_unpivot_coercion](../../tests/duckdb/unpivot_coercion_test.cpp)通过真实 DuckDB 验证整数宽化、局部无共同类型、Alias 新身份/输出名、无回调/无效工厂拒绝、不提前求值错误输入、同 Schema/NULL/未知附件、TUPLE 空名与 metadata 重建、LIST/ARRAY/Map 递归、实际输入批次 Cast→字段抽取，并用 RuleExecutor 夹具组合 ResolveUnpivot 与 UnpivotCoercion 到 Expand 固定点。对应源码与测试依据仍为前两节列明的固定 TypeCoercionBase/Helper、DatasetUnpivotSuite 和原生 unpivot_types.test；源 SDK 为当前已校验 release 包，没有运行 Spark JVM 或 DuckDB debug 构建。完整 TypeCoercionBase/Analyzer 批次、全部类型/扩展、精确非空证明、PG/原生 Expand/完整 Task 接线仍待闭合。
 
-全图迁移隔离分支已适配Unpivot原完整消费者：NodeFactory创建原图，Resolution Batch强Member持原ResolveUnpivot与UnpivotCoercion；公共类型/正常及坏Cast工厂采用现有确切PlanningClosure。行批次服务显式捕获受控连接和真实输入Attribute列表，保原字段身份与AttributeSeq输入域，不再捕获栈上compiler引用。保留原21处check调用（含辅助函数）、7处rejects调用及全部原字符串，实际类型查询、坏输入不提前求值、局部无公共类型、metadata/NULL/嵌套附件及tuple批次计算场景未缩减。未改产品规则、Expand降低或类型策略；本包尚未编译/运行，待与ResolveUnion/WidenSetOperation集中验证，不作为生产完整Unpivot接线或独立审查证据。
+全图迁移隔离分支已适配Unpivot原完整消费者：NodeFactory创建原图，Resolution Batch强Member持原ResolveUnpivot与UnpivotCoercion；公共类型/正常及坏Cast工厂采用现有确切PlanningClosure。行批次服务显式捕获受控连接和真实输入Attribute列表，保原字段身份与AttributeSeq输入域，不再捕获栈上compiler引用。保留原21处check调用（含辅助函数）、7处rejects调用及全部原字符串，实际类型查询、坏输入不提前求值、局部无公共类型、metadata/NULL/嵌套附件及tuple批次计算场景未缩减。未改产品规则、Expand降低或类型策略；collector 7edd33b12的[集合操作三项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-set-operation-consumers-r1/report.json)集中构建及实际执行全部通过，含原Unpivot全部场景；不作为生产完整Unpivot接线或独立审查证据。
 
 
 
@@ -629,7 +629,7 @@ Window默认分析衔接沿固定CollationTypeCoercion.scala:95的case other透�
 
 [catalyst_widen_set_operation](../../tests/duckdb/widen_set_operation_test.cpp)覆盖双输入/n 路结构、ALL 标志、fresh Alias/父引用、原生类型查询与 SQL 返回类型对照、真实批次 Cast 的负值/NULL/正值、NULL 范围、native 复杂 Schema、先查询后 Cast、无目标及局部无目标、byName/宽度/未解析/analyzed 门禁、服务缺失/绑定错误；同一测试用实际 RuleExecutor 验证固定点，并用对应上游的未解析 ReferenceAllColumns 夹具验证不读取危险 references 仍传递映射。测试中的单机 SQL 仅作为 DuckDB 定型 oracle，不是本项目新 LP 的完整 SQL 执行。[ResolveUnion 按名/递归补列](#resolve-union)已另行接入；完整 Analyzer、原生集合节点 lowering、PG 与分布式 Task 尚未闭合；本增量不代表整套集合算子迁移完成。
 
-全图迁移隔离分支已适配WidenSetOperation原完整消费者：实际规则/Resolution Batch经NodeFactory创建并由Member持有，ReferenceAllColumns原未解析夹具使用现有UnaryNode托管孩子合同；类型查询/Cast及先查询后Cast的计数观察采用显式PlanningClosure捕获实际服务和owner内计数对象。保原28处check调用（含辅助函数）、6处rejects调用、全部原字符串及SQL；双输入/n路结构、ALL、fresh Alias/父映射、真实DuckDB负值/NULL批次、未解析门禁及后列失败前不构造Cast均保留。未改产品集合算子或类型策略。本包尚未编译/执行，待ResolveUnion/Unpivot组集中验证，不据静态适配关闭完整Analyzer或生产集合lowering。
+全图迁移隔离分支已适配WidenSetOperation原完整消费者：实际规则/Resolution Batch经NodeFactory创建并由Member持有，ReferenceAllColumns原未解析夹具使用现有UnaryNode托管孩子合同；类型查询/Cast及先查询后Cast的计数观察采用显式PlanningClosure捕获实际服务和owner内计数对象。保原28处check调用（含辅助函数）、6处rejects调用、全部原字符串及SQL；双输入/n路结构、ALL、fresh Alias/父映射、真实DuckDB负值/NULL批次、未解析门禁及后列失败前不构造Cast均保留。未改产品集合算子或类型策略。collector 7edd33b12的[集合操作三项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-set-operation-consumers-r1/report.json)集中构建及实际执行全部通过，含原WidenSetOperation全部场景；不据此关闭完整Analyzer或生产集合lowering。
 
 
 
@@ -680,7 +680,7 @@ ResolveUnion 的完整对象及原生递归组合已接入，见下节；完整 
 
 [catalyst_resolve_union](../../tests/duckdb/resolve_union_test.cpp)覆盖源重排/两侧缺列/三路 reduceLeft、错误标识/排序/大小写、叶子类型留后续并由 RuleExecutor 组合 WidenSetOperationTypes、复杂 struct 双向递归、整体 NULL guard、数组 NULL/空/NULL 元素/数组嵌套数组、Map 保留、未解析/analyzed/重复应用边界、配置/tags、Literal 附件与 Union 嵌套 NULL 事实。生成的 Project 用真实编译器转原生表达式，在独立引擎恢复并执行；它不是新 LP 的完整 Union 执行器或 PG SQL/分布式 Task 验证。完整 CheckAnalysis 和 Analyzer 批次尚未接入，不能把保留的非法 Map/额外列当作已完成错误交付。
 
-全图迁移隔离分支已适配ResolveUnion原完整消费者：规则/计划及Resolution实际规则列表经NodeFactory/Member存储，named-struct绑定及后续WidenSetOperation类型/Cast服务显式持同一受控连接；敏感大小写及缺失服务实例仍走真实规则。保原40处check调用（含辅助函数）、3处rejects调用、全部原字符串/SQL和独立引擎恢复计算。未改按名对齐/补列、结构化错误、递归数组/struct、父输出或类型策略。本包尚未编译/运行，待与WidenSetOperation/Unpivot在固定collector快照集中验证，不替代完整Analyzer/生产集合执行闭合或独立审查。
+全图迁移隔离分支已适配ResolveUnion原完整消费者：规则/计划及Resolution实际规则列表经NodeFactory/Member存储，named-struct绑定及后续WidenSetOperation类型/Cast服务显式持同一受控连接；敏感大小写及缺失服务实例仍走真实规则。保原40处check调用（含辅助函数）、3处rejects调用、全部原字符串/SQL和独立引擎恢复计算。未改按名对齐/补列、结构化错误、递归数组/struct、父输出或类型策略。collector 7edd33b12的[集合操作三项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-set-operation-consumers-r1/report.json)集中构建及实际执行全部通过，含原ResolveUnion全部场景；不替代完整Analyzer/生产集合执行闭合或独立审查。
 
 
 <a id="rewrite-distinct-aggregates"></a>
