@@ -18,10 +18,41 @@
 #include "cspark/execution/joins/broadcast_hash_join_exec.hpp"
 #include "cspark/catalyst/expressions/bound_attribute.hpp"
 #include "cspark/catalyst/plans/expression_fields.hpp"
+#include "cspark/catalyst/expressions/expression_set.hpp"
 #include <unordered_map>
 #include <algorithm>
 namespace cspark::execution::joins {
 namespace c = catalyst;
+namespace {
+// The deferred rewrite owns the original hash index, with real traced keys and
+// alternatives. No native callback retains a frame-local map or a plan borrow.
+class PartitioningExpansionMap final : public PlanningHeapObject {
+    using StoredValues = std::vector<cppgc::Member<const c::Expression>>;
+    using StoredMap = std::unordered_map<cppgc::Member<const c::Expression>, StoredValues,
+        c::ExpressionHash, c::StructuralExpressionEquals>;
+    struct GCArgs { std::tuple<StoredMap> fields; };
+    friend struct c::NodeFactory<PartitioningExpansionMap>;
+    static GCArgs prepare(PlanningOwnerAccess &access, const SparkPlan::Expressions &stream,
+            const SparkPlan::Expressions &build) {
+        StoredMap mapping;
+        for (size_t i = 0; i < std::min(stream.size(), build.size()); ++i)
+            mapping[access.member(stream[i]->canonicalized())].push_back(access.member(build[i]));
+        return {{std::move(mapping)}};
+    }
+public:
+    PartitioningExpansionMap(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    std::optional<SparkPlan::Expressions> lookup(PlanningOwnerAccess &access, c::Expression::Ptr key) const {
+        const auto &mapping = fields_.get<0>();
+        const auto found = mapping.find(access.member(key));
+        if (found == mapping.end()) return {};
+        return c::FieldRead<StoredValues>::read(access, found->second);
+    }
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<StoredMap> fields_;
+};
+}
 BroadcastHashJoinExec::Prepared BroadcastHashJoinExec::prepare(PlanningOwnerAccess &access, Expressions left_keys, Expressions right_keys, c::JoinType::Ptr type, c::BuildSide build_side, std::optional<c::Expression::Ptr> condition, Ptr left, Ptr right, bool null_aware, BroadcastHashJoinOptions options) {
     if (!type || (condition && !*condition)) throw std::invalid_argument("BroadcastHashJoin requires non-null fields");
     for (auto key : left_keys) if (!key) throw std::invalid_argument("null left hash key");
@@ -69,14 +100,19 @@ c::PartitioningPtr BroadcastHashJoinExec::expand(const c::PartitioningPtr &parti
     }
     auto hash = c::CurrentAccess::get().cast<const c::HashPartitioningLike>(partitioning);
     if (!hash) return partitioning;
-    std::unordered_map<c::Expression::Ptr, Expressions, c::ExpressionHash, c::StructuralExpressionEquals> mapping;
-    const auto &stream = streamed_keys(), &build = build_keys();
-    for (size_t i = 0; i < std::min(stream.size(), build.size()); ++i) mapping[stream[i]->canonicalized()].push_back(build[i]);
-    auto alternatives = hash->multi_transform_down([&](const c::Expression::Ptr &node)->std::optional<c::LazySequence<c::Expression::Ptr>> {
-        auto found = mapping.find(node->canonicalized()); if (found == mapping.end()) return {};
-        Expressions values{node}; values.insert(values.end(), found->second.begin(), found->second.end());
-        return c::LazySequence<c::Expression::Ptr>::from_values(std::move(values));
-    }).take(static_cast<size_t>(options().output_partitioning_expand_limit));
+    const auto stream = streamed_keys();
+    const auto build = build_keys();
+    const auto mapping = c::NodeFactory<PartitioningExpansionMap>::make(access, stream, build);
+    using Captures = std::tuple<PlanningBorrow<const PartitioningExpansionMap>>;
+    auto rule = c::Expression::MultiRule::make(access, Captures{mapping},
+        +[](PlanningOwnerAccess &owner, const Captures &captures, const c::Expression::Ptr &node)
+                -> std::optional<c::PlanningSequence<c::Expression::Ptr>> {
+            const auto found = std::get<0>(captures)->lookup(owner, node->canonicalized());
+            if (!found) return {};
+            Expressions values{node}; values.insert(values.end(), found->begin(), found->end());
+            return c::PlanningSequence<c::Expression::Ptr>::from_values(owner, values);
+        });
+    auto alternatives = hash->multi_transform_down(rule).take(static_cast<size_t>(options().output_partitioning_expand_limit));
     std::vector<c::PartitioningPtr> result;
     for (const auto &expression : alternatives) {
         auto value = c::CurrentAccess::get().cast<const c::HashPartitioningLike>(expression);
