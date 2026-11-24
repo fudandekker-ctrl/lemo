@@ -163,14 +163,53 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         logical=std::make_shared<c::Project>(std::move(projection),logical);
     }
     const auto original_output=logical->output();
+    auto expected_output=original_output;
+    if(mixed_false && grouped) {
+        // Fixed RemoveRedundantAliases removes this actual ingress same-name
+        // Alias(Attribute), then rewrites both parent grouping and output.
+        // Capture its exact identity mapping; unrelated output IDs stay fixed.
+        const auto aggregate=std::dynamic_pointer_cast<const c::Aggregate>(logical);
+        const auto project=aggregate?std::dynamic_pointer_cast<const c::Project>(aggregate->child()):nullptr;
+        const auto alias=project?std::dynamic_pointer_cast<const c::Alias>(project->project_list().at(0)):nullptr;
+        const auto attribute=alias?std::dynamic_pointer_cast<const c::Attribute>(alias->child()):nullptr;
+        check(attribute && alias->expr_id()==original_output[0]->expr_id() &&
+            alias->name()==attribute->name() &&
+            (alias->metadata()==c::Metadata{} || alias->metadata()==attribute->metadata()) &&
+            alias->data_type().EqualsIncludingCollation(attribute->data_type()) &&
+            alias->nullable()==attribute->nullable() &&
+            c::same_type_annotations(alias->type_annotations(),attribute->type_annotations()),
+            "mixed grouping fixture must expose the exact removable ingress Alias-to-Attribute mapping");
+        expected_output[0]=attribute;
+    }
     auto qe=session->execute_plan(logical);
     if(mixed_false) {
         const auto optimized=qe->optimized_plan();
         const auto output=optimized->output();
         check(output.size()==original_output.size(),"mixed FALSE optimized output width changed");
-        for(size_t i=0;i<output.size();++i)
-            check(output[i]->expr_id()==original_output[i]->expr_id() &&
-                output[i]->data_type()==original_output[i]->data_type(),"mixed FALSE output identity/type changed");
+        for(size_t i=0;i<output.size();++i) {
+            const auto analyzed=qe->analyzed()->output();
+            check(output[i]->expr_id()==expected_output[i]->expr_id() &&
+                output[i]->name()==original_output[i]->name() &&
+                output[i]->data_type().EqualsIncludingCollation(expected_output[i]->data_type()) &&
+                output[i]->nullable()==expected_output[i]->nullable() &&
+                output[i]->metadata()==expected_output[i]->metadata() &&
+                c::same_type_annotations(output[i]->type_annotations(),expected_output[i]->type_annotations()),
+                ("mixed FALSE output identity/type changed: grouped="+std::to_string(grouped)+
+                " empty="+std::to_string(empty)+" slot="+std::to_string(i)+
+                " original="+original_output[i]->simple_string(20)+":"+original_output[i]->data_type().ToString()+
+                " analyzed="+analyzed[i]->simple_string(20)+":"+analyzed[i]->data_type().ToString()+
+                " expected="+expected_output[i]->simple_string(20)+":"+expected_output[i]->data_type().ToString()+
+                " optimized="+output[i]->simple_string(20)+":"+output[i]->data_type().ToString()+
+                " same_expr_id="+std::to_string(output[i]->expr_id()==original_output[i]->expr_id())+
+                " same_type="+std::to_string(output[i]->data_type()==original_output[i]->data_type())).c_str());
+        }
+        if(grouped) {
+            const auto aggregate=std::dynamic_pointer_cast<const c::Aggregate>(optimized);
+            const auto key=aggregate && aggregate->grouping_expressions().size()==1?
+                std::dynamic_pointer_cast<const c::Attribute>(aggregate->grouping_expressions()[0]):nullptr;
+            check(key && key->expr_id()==expected_output[0]->expr_id() &&
+                key->expr_id()==output[0]->expr_id(),"optimized grouping/result must share the exact rewritten ingress key identity");
+        }
         bool zero=false,null_max=false;size_t calls=0;
         optimized->foreach_up([&](const c::LogicalPlan::Ptr &node) {
             for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value) {

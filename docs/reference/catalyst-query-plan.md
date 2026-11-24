@@ -30,7 +30,7 @@ PlanSchemaField 复用表达式基础的 [StructField](../../include/cspark/cata
 
 BestEffortLazyVal 用 C++17 shared_ptr 原子发布，不在用户计算期间持锁；底层 shared_ptr 原子操作可能有短锁，不能据此宣称机器级完全 lock-free。Transient 变体保留 producer；C++ 计划复制/还原通过节点构造器重建缓存，不序列化可执行闭包或内存指针。JVM serializer/readObject 不移植；正式计划持久化及跨实例恢复仍须在后续协议/Task 接缝证明，本批没有完成该验证。
 
-canonical 计划始终是独立根对象并带标记。未来物理执行入口必须拒绝此类计划；当前只验证标记和原对象隔离，没有已接入的执行门禁。算子应把来源、模式等必要非表达式字段纳入结构相等/哈希，不能仅凭引用归一化宣称语义等价。日志 operator ID 用线程局部、按引用身份的强引用 map；拥有 Explain 范围的调用者填充并清理，避免把地址复用误当作旧算子。
+canonical 计划始终是独立根对象并带标记。[SparkPlan 执行入口](spark-plan.md)已在行、列式、广播及写出路径检查该标记并拒绝执行；[spark_plan_test.cpp](../../tests/execution/spark_plan_test.cpp)覆盖前三类入口的拒绝与执行回调不被调用。本节的 QueryPlan 测试验证标记和原对象隔离，不据此推定所有节点组合或完整生产执行均已验证。算子应把来源、模式等必要非表达式字段纳入结构相等/哈希，不能仅凭引用归一化宣称语义等价。日志 operator ID 用线程局部、按引用身份的强引用 map；拥有 Explain 范围的调用者填充并清理，避免把地址复用误当作旧算子。
 
 ## 验证边界
 

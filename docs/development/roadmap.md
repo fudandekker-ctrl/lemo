@@ -500,3 +500,5 @@ Optimizer负责人第三完整包交付：为Before已支持mixed Aggregate接�
 跨模块集中r2（ecde461f）实际结果：[报告](../../runs/test-runner/20261124-module-rollup-r2/report.json)6主项4通过/2失败，documentation通过。executor捕获、Session诊断、含running取消的真实AQE及模块边界已获本快照证据；mixed网络与native_optimizer_read都在普通order-independent聚合资格拒绝，负责人正在定位函数资格/改写触发，不放宽guard，尚不关闭mixed包。独立review初审漏掉fixture编译错误，已更正并在ecde461f关闭该finding，未确认其它静态缺陷；静态结论不覆盖两项实际失败。collector取证进一步校正C++17 GN参数尚缺declare_args证明，原提案同步，不把裸参数当已能构建。
 
 两失败已定位新fixture错误使用DOUBLE SUM：固定DuckDB AggregateFunction默认ORDER_DEPENDENT，DOUBLE SUM构造未覆盖，原read guard正确拒绝；已改既有NOT_ORDER_DEPENDENT MAX FILTER FALSE，保typed NULL/COUNT0/完整袋/schema/重放，并补DOUBLE SUM明确拒绝反例。仅两测试及原owner文档修订，未改产品资格。接续只复验两失败+documentation，复用r2其它通过项，原失败留档。
+
+网络身份失败已由精确诊断核清：同名ingress Project Alias(key#232)#234被原RemoveRedundantAliases合法消除，父Aggregate经原AttributeMap重写为#232。fixture现从优化前真实Alias.child独立提取expected并验证原可剥资格，严格核grouping/output源ExprId与所有类型/注解；其它聚合Alias保原身份，不泛化允许ID变。产品未改，接续仅network+doc补验。基础负责人同时修原QueryPlan owner中过期canonical执行门禁结论，源码已有门禁，未扩大验证声明。
