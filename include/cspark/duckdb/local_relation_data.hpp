@@ -6,6 +6,7 @@
 #include <vector>
 
 namespace cspark {
+class NativePlanningConnection;
 // Native backing for the fixed Spark LocalRelation.data contract. Immutable
 // after construction; owned buffers and scans remain DuckDB implementations.
 // This is a local collection boundary, not an operator-to-operator Task codec.
@@ -14,6 +15,10 @@ public:
     NativeLocalRelationData(std::shared_ptr<duckdb::Connection> owner,
         duckdb::vector<duckdb::LogicalType> types,
         const std::vector<std::reference_wrapper<duckdb::DataChunk>> &chunks = {});
+    NativeLocalRelationData(NativePlanningConnection owner,
+        duckdb::vector<duckdb::LogicalType> types,
+        const std::vector<std::reference_wrapper<duckdb::DataChunk>> &chunks = {});
+    bool has_controlled_native_owner() const noexcept;
     const duckdb::vector<duckdb::LogicalType> &types() const;
     duckdb::idx_t row_count() const;
     bool equals(const NativeLocalRelationData &) const;

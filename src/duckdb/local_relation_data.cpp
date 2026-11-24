@@ -1,4 +1,5 @@
 #include "cspark/duckdb/local_relation_data.hpp"
+#include "cspark/duckdb/planning_connection.hpp"
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <duckdb/common/types/column/column_data_scan_states.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
@@ -11,10 +12,11 @@ struct NativeLocalRelationData::Impl {
     // Declaration order keeps the client/database and buffer manager alive
     // through destruction of every native collection allocation.
     const std::shared_ptr<d::Connection> owner;
+    const bool controlled_owner;
     d::ColumnDataCollection collection;
     Impl(std::shared_ptr<d::Connection> connection, d::vector<d::LogicalType> types,
-         const std::vector<std::reference_wrapper<d::DataChunk>> &chunks)
-        : owner(std::move(connection)), collection(*owner->context, std::move(types)) {
+         const std::vector<std::reference_wrapper<d::DataChunk>> &chunks, bool controlled)
+        : owner(std::move(connection)), controlled_owner(controlled), collection(*owner->context, std::move(types)) {
         for (const auto &item : chunks) {
             const auto &input_types = item.get().GetTypes();
             if (input_types.size() != collection.Types().size())
@@ -43,7 +45,11 @@ std::shared_ptr<d::Connection> require_owner(std::shared_ptr<d::Connection> owne
 }
 NativeLocalRelationData::NativeLocalRelationData(std::shared_ptr<d::Connection> owner,
     d::vector<d::LogicalType> types, const std::vector<std::reference_wrapper<d::DataChunk>> &chunks)
-    : impl_(std::make_shared<Impl>(require_owner(std::move(owner)), std::move(types), chunks)) {}
+    : impl_(std::make_shared<Impl>(require_owner(std::move(owner)), std::move(types), chunks, false)) {}
+NativeLocalRelationData::NativeLocalRelationData(NativePlanningConnection owner,
+    d::vector<d::LogicalType> types, const std::vector<std::reference_wrapper<d::DataChunk>> &chunks)
+    : impl_(std::make_shared<Impl>(require_owner(owner.get()), std::move(types), chunks, true)) {}
+bool NativeLocalRelationData::has_controlled_native_owner() const noexcept { return impl_->controlled_owner; }
 const d::vector<d::LogicalType> &NativeLocalRelationData::types() const { return impl_->collection.Types(); }
 d::idx_t NativeLocalRelationData::row_count() const { return impl_->collection.Count(); }
 void NativeLocalRelationData::for_each_chunk(const std::function<void(const d::DataChunk &)> &visit, std::optional<d::idx_t> row_limit) const {

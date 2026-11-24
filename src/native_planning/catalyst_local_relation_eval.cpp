@@ -26,51 +26,54 @@ d::unique_ptr<d::DataChunk> owned_chunk(d::Connection &connection, const d::Data
     result->SetChildCardinality(source.size());
     return result;
 }
-std::shared_ptr<const c::LocalRelationData> snapshot(std::shared_ptr<d::Connection> owner, d::vector<d::LogicalType> output_types, const Chunks &chunks) {
+execution::PlanningBorrow<const c::LocalRelationData> snapshot(NativePlanningConnection owner, d::vector<d::LogicalType> output_types, const Chunks &chunks) {
     std::vector<std::reference_wrapper<d::DataChunk>> refs;
     for (const auto &chunk : chunks) refs.push_back(*chunk);
     return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(std::move(owner), std::move(output_types), refs));
 }
 }
-std::shared_ptr<const c::LocalRelationData> NativeLocalRelationEvaluator::project(const c::Project &project, const c::LocalRelation &local) const {
-    CatalystExpressionCompiler compiler(*owner_, c::AttributeSeq(local.output()));
+execution::PlanningBorrow<const c::LocalRelationData> NativeLocalRelationEvaluator::project(const c::Project &project, const c::LocalRelation &local) const {
+    auto owner = connection().get();
+    CatalystExpressionCompiler compiler(*owner, c::AttributeSeq(local.output()));
     d::vector<d::unique_ptr<d::Expression>> expressions;
     for (const auto &e : project.project_list()) expressions.push_back(compiler.compile(e));
     const auto output_types = types(project.output());
     Chunks output;
-    owner_->context->RunFunctionInTransaction([&] {
-        d::ExpressionExecutor executor(*owner_->context, expressions);
+    owner->context->RunFunctionInTransaction([&] {
+        d::ExpressionExecutor executor(*owner->context, expressions);
         scan(local, [&](const d::DataChunk &source) {
-            auto input = owned_chunk(*owner_, source);
-            d::DataChunk result; result.Initialize(*owner_->context, output_types);
+            auto input = owned_chunk(*owner, source);
+            d::DataChunk result; result.Initialize(*owner->context, output_types);
             if (expressions.empty()) result.SetChildCardinality(input->size());
             else executor.Execute(*input, result);
             // Borrowed scan buffers and expression results cannot outlive this
             // callback. Native Copy owns the snapshot before the next scan.
-            output.push_back(owned_chunk(*owner_, result));
+            output.push_back(owned_chunk(*owner, result));
         });
     });
-    return snapshot(owner_, output_types, output);
+    return snapshot(connection(), output_types, output);
 }
-std::shared_ptr<const c::LocalRelationData> NativeLocalRelationEvaluator::filter(const c::Filter &filter, const c::LocalRelation &local) const {
-    auto expression = CatalystExpressionCompiler(*owner_, c::AttributeSeq(local.output())).compile(filter.condition());
+execution::PlanningBorrow<const c::LocalRelationData> NativeLocalRelationEvaluator::filter(const c::Filter &filter, const c::LocalRelation &local) const {
+    auto owner = connection().get();
+    auto expression = CatalystExpressionCompiler(*owner, c::AttributeSeq(local.output())).compile(filter.condition());
     if (expression->GetReturnType().id() != d::LogicalTypeId::BOOLEAN) throw std::invalid_argument("LocalRelation filter requires native BOOLEAN");
     Chunks output;
-    owner_->context->RunFunctionInTransaction([&] {
-        d::ExpressionExecutor executor(*owner_->context, *expression);
+    owner->context->RunFunctionInTransaction([&] {
+        d::ExpressionExecutor executor(*owner->context, *expression);
         scan(local, [&](const d::DataChunk &source) {
-            auto input = owned_chunk(*owner_, source);
+            auto input = owned_chunk(*owner, source);
             d::SelectionVector selection(input->size());
             const auto count = executor.SelectExpression(*input, selection);
             if (!count) return;
             d::DataChunk result; result.InitializeEmpty(input->GetTypes());
             result.Slice(*input, selection, count);
-            output.push_back(owned_chunk(*owner_, result));
+            output.push_back(owned_chunk(*owner, result));
         });
     });
-    return snapshot(owner_, types(local.output()), output);
+    return snapshot(connection(), types(local.output()), output);
 }
-std::shared_ptr<const c::LocalRelationData> NativeLocalRelationEvaluator::limit(const c::LocalRelation &local, int32_t limit) const {
+execution::PlanningBorrow<const c::LocalRelationData> NativeLocalRelationEvaluator::limit(const c::LocalRelation &local, int32_t limit) const {
+    auto owner = connection().get();
     d::idx_t remaining = static_cast<d::idx_t>(std::max<int32_t>(0, limit));
     Chunks output;
     scan(local, [&](const d::DataChunk &source) {
@@ -78,9 +81,9 @@ std::shared_ptr<const c::LocalRelationData> NativeLocalRelationEvaluator::limit(
         if (!count) return;
         d::DataChunk result; result.InitializeEmpty(source.GetTypes());
         result.Slice(source, 0, count);
-        output.push_back(owned_chunk(*owner_, result));
+        output.push_back(owned_chunk(*owner, result));
         remaining -= count;
     }, static_cast<d::idx_t>(std::max<int32_t>(0, limit)));
-    return snapshot(owner_, types(local.output()), output);
+    return snapshot(connection(), types(local.output()), output);
 }
 } // namespace cspark

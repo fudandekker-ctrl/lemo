@@ -2,24 +2,30 @@
 namespace cspark {
 namespace {
 class NativeData final : public catalyst::LocalRelationData {
-public:
-    explicit NativeData(std::shared_ptr<const NativeLocalRelationData> data) : data_(std::move(data)) {
-        if (!data_) throw std::invalid_argument("null native LocalRelation data adapter");
+    using GCArgs = std::tuple<catalyst::QualifiedNative<NativeLocalRelationSnapshot>>;
+    friend struct catalyst::NodeFactory<NativeData>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, std::shared_ptr<const NativeLocalRelationData> data) {
+        return {catalyst::qualify_native(NativeLocalRelationSnapshot::acquire(std::move(data)))};
     }
-    const auto &native_data() const { return data_; }
-    uint64_t row_count() const override { return data_->row_count(); }
-    const duckdb::vector<duckdb::LogicalType> &types() const override { return data_->types(); }
+public:
+    NativeData(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LocalRelationData(access), fields_(std::move(args)) {}
+    const std::shared_ptr<const NativeLocalRelationData> &native_data() const { return fields_.get<0>().get().get(); }
+    uint64_t row_count() const override { return native_data()->row_count(); }
+    const duckdb::vector<duckdb::LogicalType> &types() const override { return native_data()->types(); }
     bool equals(const catalyst::LocalRelationData &other) const override {
         const auto *native = dynamic_cast<const NativeData *>(&other);
-        return native && data_->equals(*native->data_);
+        return native && native_data()->equals(*native->native_data());
     }
+    void Trace(cppgc::Visitor *visitor) const override { LocalRelationData::Trace(visitor); fields_.Trace(visitor); }
 private:
-    const std::shared_ptr<const NativeLocalRelationData> data_;
+    catalyst::PlanningFields<catalyst::QualifiedNative<NativeLocalRelationSnapshot>> fields_;
 };
 }
-std::shared_ptr<const catalyst::LocalRelationData> catalyst_local_relation_data(
-    std::shared_ptr<const NativeLocalRelationData> data) {
-    return std::make_shared<NativeData>(std::move(data));
+execution::PlanningBorrow<const catalyst::LocalRelationData> catalyst_local_relation_data(
+        std::shared_ptr<const NativeLocalRelationData> data) {
+    auto access = execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeData>::make(access, std::move(data));
 }
 std::shared_ptr<const NativeLocalRelationData> native_local_relation_data(const catalyst::LocalRelationData &data) {
     const auto *native = dynamic_cast<const NativeData *>(&data);

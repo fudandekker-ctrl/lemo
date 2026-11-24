@@ -1,4 +1,5 @@
 #include "cspark/duckdb/local_relation_data.hpp"
+#include "cspark/duckdb/planning_connection.hpp"
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <future>
 #include <iostream>
@@ -101,7 +102,7 @@ void ownership_and_empty() {
 void rejects_bad_inputs() {
     d::DuckDB db(nullptr); auto c = std::make_shared<d::Connection>(db);
     bool rejected = false;
-    try { Data data({}, {}); } catch (const std::invalid_argument &) { rejected = true; }
+    try { Data data(std::shared_ptr<d::Connection>{}, {}); } catch (const std::invalid_argument &) { rejected = true; }
     check(rejected, "missing native owner rejected");
     d::DataChunk input;
     input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BOOLEAN}); input.SetChildCardinality(0);
@@ -113,9 +114,28 @@ void rejects_bad_inputs() {
     try { Data data(c, {}, {input}); } catch (const std::invalid_argument &) { rejected = true; }
     check(rejected, "input width mismatch rejected");
 }
+void controlled_native_owner() {
+    d::DuckDB database(nullptr);
+    auto lease = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto connection = lease.get();
+    std::weak_ptr<d::Connection> lifetime = connection;
+    d::DataChunk chunk;
+    chunk.InitializeEmpty({}); chunk.SetChildCardinality(3);
+    auto original = std::make_shared<Data>(lease, d::vector<d::LogicalType>{},
+        std::vector<std::reference_wrapper<d::DataChunk>>{chunk});
+    auto copy = std::make_shared<Data>(*original);
+    check(original->has_controlled_native_owner() && copy->has_controlled_native_owner() && copy->equals(*original),
+        "copying a controlled snapshot shares its original immutable native collection");
+    auto ordinary = std::make_shared<Data>(connection, d::vector<d::LogicalType>{});
+    check(!ordinary->has_controlled_native_owner(), "an arbitrary shared Connection does not establish controlled provenance");
+    connection.reset(); lease = {}; original.reset(); ordinary.reset();
+    check(!lifetime.expired() && copy->row_count() == 3, "the exact native backing owns the controlled Connection");
+    copy.reset();
+    check(lifetime.expired(), "the last native backing releases the controlled Connection");
+}
 } // namespace
 int main() {
-    try { exact_native_equality(); ownership_and_empty(); rejects_bad_inputs();
+    try { exact_native_equality(); ownership_and_empty(); rejects_bad_inputs(); controlled_native_owner();
         std::cout << "Native LocalRelation data contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
