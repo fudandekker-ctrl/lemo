@@ -1,3 +1,6 @@
+#include "../planning_fixture.hpp"
+#include "../execution/managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/cost_based_join_reorder.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
@@ -10,56 +13,76 @@ namespace {
 namespace c = cspark::catalyst; namespace d = duckdb;
 using Plan = c::LogicalPlan::Ptr; using Expr = c::Expression::Ptr;
 using Entries = c::AttributeMap<c::ColumnStat>::Entries;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using JoinPlan = c::JoinReorderDP::JoinPlan;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *message) {
     try { action(); } catch (const std::exception &e) { if (std::string(e.what()).find(message) != std::string::npos) return; throw; }
     throw std::runtime_error("expected CBO join reorder error");
 }
-class Source final : public c::LeafNode {
+class LogState final : public cspark::execution::PlanningHeapObject {
+    struct GCArgs {std::tuple<std::vector<std::string>> fields;};
+    friend struct c::NodeFactory<LogState>;
+    static GCArgs prepare(c::PlanningOwnerAccess &){return {{std::vector<std::string>{}}};}
 public:
-    Source(Attributes output, c::Statistics stats) : statistics(std::move(stats)), output_(std::move(output)) {}
-    Attributes output() const override { return output_; }
-    c::Statistics stats(const c::StatisticsOptions &) const override {
-        ++reads; if (events) events->push_back(name);
-        if (fail) throw std::runtime_error(name + " stats failed");
-        return statistics;
-    }
-    c::Statistics statistics; mutable int reads = 0; bool fail = false;
-    std::string name; std::vector<std::string> *events = nullptr;
-    std::string node_name() const override { return "CBOStatsSource"; }
-    std::string arg_string(size_t) const override { return {}; }
-    std::string code_arguments() const override { return {}; }
-    JsonFields json_fields() const override { return {}; }
-protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children) const override { return std::make_shared<Source>(output_, statistics); }
-    Ptr copy_with_expressions(Expressions) const override { return copy_with_children({}); }
-    bool same_parameters(const c::LogicalPlan &other) const override { return this == &other; }
-    size_t parameter_hash() const override { return 0; }
-private: const Attributes output_;
+    LogState(c::PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    std::vector<std::string> &values()const{return fields_.get<0>();}
+    void Trace(cppgc::Visitor *visitor)const override{PlanningHeapObject::Trace(visitor);fields_.Trace(visitor);}
+private:mutable c::PlanningFields<std::vector<std::string>> fields_;
 };
-auto attr(const char *name) { return std::make_shared<c::AttributeReference>(name, d::LogicalType::INTEGER); }
+class Source final : public c::LeafNode {
+    using StoredOutput=c::FieldCodec<Attributes>::Stored;
+    using StoredStats=c::FieldCodec<c::Statistics>::Stored;
+    struct GCArgs {PreparedOrigin origin;PreparedChildren children;std::tuple<StoredOutput,std::optional<StoredStats>,int,bool,std::string,cppgc::Member<const LogState>> fields;};
+    friend struct c::NodeFactory<Source>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access,Attributes output,c::Statistics stats){
+        return {capture_origin(),prepare_children(access,{}),{c::FieldCodec<Attributes>::store(access,std::move(output)),c::FieldCodec<c::Statistics>::store(access,std::move(stats)),0,false,{},nullptr}};
+    }
+public:
+    Source(c::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    Attributes output()const override{auto access=c::CurrentAccess::get();return c::FieldRead<StoredOutput>::read(access,fields_.get<0>());}
+    c::Statistics statistics()const{auto access=c::CurrentAccess::get();return c::FieldRead<StoredStats>::read(access,*fields_.get<1>());}
+    void set_rows(std::optional<c::BigInt> rows)const{auto value=statistics();value.row_count=std::move(rows);auto access=c::CurrentAccess::get();auto stored=c::FieldCodec<c::Statistics>::store(access,std::move(value));fields_.get<1>().emplace(std::move(stored));}
+    int &reads()const{return fields_.get<2>();}bool &fail()const{return fields_.get<3>();}
+    c::Statistics stats(const c::StatisticsOptions &)const override{
+        ++reads();if(auto events=c::CurrentAccess::get().local(fields_.get<5>()))events->values().push_back(fields_.get<4>());
+        if(fail())throw std::runtime_error(fields_.get<4>()+" stats failed");return statistics();
+    }
+    void Trace(cppgc::Visitor *visitor)const override{LeafNode::Trace(visitor);fields_.Trace(visitor);}
+    std::string node_name()const override{return "CBOStatsSource";}
+    std::string arg_string(size_t)const override{return {};}
+    std::string code_arguments()const override{return {};}
+    JsonFields json_fields()const override{return {};}
+protected:
+    Expressions expression_arguments()const override{return {};}
+    Ptr copy_with_children(Children)const override{return planning_node<Source>(output(),statistics());}
+    Ptr copy_with_expressions(Expressions)const override{return copy_with_children({});}
+    bool same_parameters(const c::LogicalPlan &other)const override{return this==&other;}
+    size_t parameter_hash()const override{return 0;}
+private:mutable c::PlanningFields<StoredOutput,std::optional<StoredStats>,int,bool,std::string,cppgc::Member<const LogState>> fields_;
+};
+auto attr(const char *name) { return planning_node<c::AttributeReference>(name, d::LogicalType::INTEGER); }
 c::ColumnStat column(int count, int nulls = 0) {
     c::ColumnStat s; s.distinct_count = count; s.null_count = nulls;
     s.min = d::Value::INTEGER(1); s.max = d::Value::INTEGER(count); s.avg_len = s.max_len = 4; return s;
 }
 auto source(int rows, int bytes, Entries entries) {
     c::LogicalPlan::Attributes output; for (const auto &entry : entries) output.push_back(entry.first);
-    return std::make_shared<Source>(output, c::Statistics(bytes, c::BigInt(rows), c::AttributeMap<c::ColumnStat>(entries)));
+    return planning_node<Source>(output, c::Statistics(bytes, c::BigInt(rows), c::AttributeMap<c::ColumnStat>(entries)));
 }
-auto join(Plan a, Plan b, Expr condition, c::JoinType::Ptr type = std::make_shared<c::Inner>(), c::JoinHint hint = c::JoinHint::NONE) {
-    return std::make_shared<c::Join>(std::move(a), std::move(b), std::move(type), std::move(condition), std::move(hint));
+auto join(Plan a, Plan b, Expr condition, c::JoinType::Ptr type = planning_node<c::Inner>(), c::JoinHint hint = c::JoinHint::NONE) {
+    return planning_node<c::Join>(std::move(a), std::move(b), std::move(type), std::move(condition), std::move(hint));
 }
 auto project(c::LogicalPlan::Attributes output, Plan child) {
-    return std::make_shared<c::Project>(c::Project::ProjectList(output.begin(), output.end()), std::move(child));
+    return planning_node<c::Project>(c::Project::ProjectList(output.begin(), output.end()), std::move(child));
 }
 c::CostBasedJoinReorderOptions enabled() {
     c::CostBasedJoinReorderOptions o; o.join_reorder_enabled = true; o.star_schema.statistics.cbo_enabled = true; return o;
 }
 const c::Join *top_join(Plan plan) {
-    while (auto p = dynamic_cast<const c::Project *>(plan.get())) plan = p->child();
-    return dynamic_cast<const c::Join *>(plan.get());
+    while (auto p = dynamic_cast<const c::Project *>((&*plan))) plan = p->child();
+    return dynamic_cast<const c::Join *>((&*plan));
 }
 c::Cost intermediate_cost(const Plan &plan, const c::CostBasedJoinReorderOptions &o, bool root = true) {
     const auto *j = top_join(plan); if (!j) return {0,0};
@@ -70,9 +93,9 @@ c::Cost intermediate_cost(const Plan &plan, const c::CostBasedJoinReorderOptions
 void assert_closed(const Plan &plan, const c::Expression::Children &conditions, const c::LogicalPlan::Attributes &output) {
     c::Expression::Children actual;
     plan->foreach([&](const Plan &node) {
-        check(!dynamic_cast<const c::OrderedJoin *>(node.get()), "OrderedJoin markers must not escape rule/search result");
-        if (const auto *j = dynamic_cast<const c::Join *>(node.get())) {
-            check(dynamic_cast<const c::Inner *>(j->join_type().get()), "searched DP joins are actual Inner, including original Cross inputs");
+        check(!dynamic_cast<const c::OrderedJoin *>((&*node)), "OrderedJoin markers must not escape rule/search result");
+        if (const auto *j = dynamic_cast<const c::Join *>((&*node))) {
+            check(dynamic_cast<const c::Inner *>((&*j->join_type())), "searched DP joins are actual Inner, including original Cross inputs");
             if (j->condition()) { auto parts = c::PredicateHelper::split_conjunctive_predicates(*j->condition()); actual.insert(actual.end(), parts.begin(), parts.end()); }
         }
     });
@@ -83,13 +106,13 @@ void assert_closed(const Plan &plan, const c::Expression::Children &conditions, 
 struct Fixture {
     d::DuckDB database{nullptr}; d::Connection connection{database};
     cspark::CatalystExpressionCompiler compiler{connection, c::AttributeSeq({})};
-    std::shared_ptr<c::AttributeReference> a=attr("t1.k"), b=attr("t1.v"), cc=attr("t2.k"), e=attr("t3.v"), g=attr("t4.k"), h=attr("t4.v"), i=attr("t5.k"), v=attr("t5.v");
-    std::shared_ptr<Source> t1=source(1000,16000,{{a,column(2)},{b,column(10)}}), t2=source(20,240,{{cc,column(5)}}),
+    c::PlanningBorrow<const c::AttributeReference> a=attr("t1.k"), b=attr("t1.v"), cc=attr("t2.k"), e=attr("t3.v"), g=attr("t4.k"), h=attr("t4.v"), i=attr("t5.k"), v=attr("t5.v");
+    c::PlanningBorrow<const Source> t1=source(1000,16000,{{a,column(2)},{b,column(10)}}), t2=source(20,240,{{cc,column(5)}}),
         t3=source(100,1200,{{e,column(100)}}), t4=source(2000,32000,{{g,column(2)},{h,column(10)}}),
         t5=source(20,240,{{i,column(5)},{v,column(5)}});
     Expr eq(Expr left, Expr right, bool safe=false) {
-        std::shared_ptr<const c::BinaryComparison> comparison = safe ? std::shared_ptr<const c::BinaryComparison>(std::make_shared<c::EqualNullSafe>(left,right)) :
-            std::shared_ptr<const c::BinaryComparison>(std::make_shared<c::EqualTo>(left,right));
+        c::PlanningBorrow<const c::BinaryComparison> comparison = safe ? c::PlanningBorrow<const c::BinaryComparison>(planning_node<c::EqualNullSafe>(left,right)) :
+            c::PlanningBorrow<const c::BinaryComparison>(planning_node<c::EqualTo>(left,right));
         return compiler.bind_equality(comparison);
     }
     Plan three() { return join(join(t1,t2,eq(a,cc)),t3,eq(b,e)); }
@@ -99,7 +122,7 @@ void source_shapes(Fixture &f) {
     auto original=join(join(f.t1,f.t2,ab),f.t3,be);
     auto output=original->output();
     auto expected=project(output,join(join(f.t1,f.t3,be),f.t2,ab));
-    auto result=c::CostBasedJoinReorder(o).apply(original);
+    auto result=planning_node<c::CostBasedJoinReorder>(o)->apply(original);
     check(result->fast_equals(*expected), "source three-table fixture: cost1000 beats4000, with exact left/right conditions/output");
     assert_closed(result,{ab,be},output);
     check(intermediate_cost(result,o).card==1000 && intermediate_cost(original,o).card==4000, "independent intermediate-cost recurrence excludes final root");
@@ -107,7 +130,7 @@ void source_shapes(Fixture &f) {
     check(direct->fast_equals(*expected), "public DP search and rule produce the same source plan");
     auto narrow=project({f.b},original);
     auto narrow_expected=project({f.b},join(project({f.a,f.b},join(f.t1,f.t3,be)),f.t2,ab));
-    auto narrow_result=c::CostBasedJoinReorder(o).apply(narrow);
+    auto narrow_result=planning_node<c::CostBasedJoinReorder>(o)->apply(narrow);
     check(narrow_result->fast_equals(*narrow_expected), "pure Attribute Project source fixture prunes consumed join columns and retains remaining keys");
     assert_closed(narrow_result,{ab,be},{f.b});
     c::LogicalPlan::Attributes order{f.a,f.b,f.e};
@@ -115,94 +138,95 @@ void source_shapes(Fixture &f) {
     do {
         c::LogicalPlan::Attributes reordered; for(auto p:permutation)reordered.push_back(order[p]);
         auto plan=project(reordered,original);
-        auto optimized=c::CostBasedJoinReorder(o).apply(plan);
+        auto optimized=planning_node<c::CostBasedJoinReorder>(o)->apply(plan);
         assert_closed(optimized,{ab,be},reordered);
     } while(std::next_permutation(permutation.begin(),permutation.end()));
     auto ag=f.eq(f.a,f.g), he=f.eq(f.h,f.e);
     auto bushy_original=join(join(join(f.t1,f.t4,ag),f.t2,ab),f.t3,he);
     auto bushy_expected=project(bushy_original->output(),join(join(f.t1,f.t2,ab),join(f.t4,f.t3,he),ag));
-    auto bushy=c::CostBasedJoinReorder(o).apply(bushy_original);
+    auto bushy=planning_node<c::CostBasedJoinReorder>(o)->apply(bushy_original);
     check(bushy->fast_equals(*bushy_expected) && intermediate_cost(bushy,o).card==6000, "source four-table bushy search chooses two small intermediates");
     assert_closed(bushy,{ag,ab,he},bushy_original->output());
-    auto cross=join(join(f.t1,f.t2,ab,std::make_shared<c::Cross>()),f.t3,be,std::make_shared<c::Cross>());
-    assert_closed(c::CostBasedJoinReorder(o).apply(cross),{ab,be},cross->output());
+    auto cross=join(join(f.t1,f.t2,ab,planning_node<c::Cross>()),f.t3,be,planning_node<c::Cross>());
+    assert_closed(planning_node<c::CostBasedJoinReorder>(o)->apply(cross),{ab,be},cross->output());
     auto safe_ab=f.eq(f.a,f.cc,true);
     auto null_safe_original=join(join(f.t1,f.t2,safe_ab),f.t3,be);
-    rejects([&]{c::CostBasedJoinReorder(o).apply(null_safe_original);}, "native default Literal factory");
+    rejects([&]{planning_node<c::CostBasedJoinReorder>(o)->apply(null_safe_original);}, "native default Literal factory");
     auto with_defaults=o;
-    with_defaults.star_schema.statistics.distinct_keys.default_literal=[](const Expr &key) {
+    auto access=c::CurrentAccess::get();
+    with_defaults.star_schema.statistics.distinct_keys.default_literal=c::DefaultLiteralFactory::make(access,std::tuple<>{},[](c::PlanningOwnerAccess &,const std::tuple<> &,const Expr &key) -> c::PlanningBorrow<const c::Literal> {
         if(key->data_type()!=d::LogicalType::INTEGER)throw std::runtime_error("fixture only supports native INTEGER defaults");
-        return std::make_shared<const c::Literal>(d::Value::INTEGER(0));
-    };
-    assert_closed(c::CostBasedJoinReorder(with_defaults).apply(null_safe_original),{safe_ab,be},null_safe_original->output());
-    auto union_plan=std::make_shared<c::Union>(original,original);
-    auto union_result=std::dynamic_pointer_cast<const c::Union>(c::CostBasedJoinReorder(o).apply(union_plan));
+        return planning_node<c::Literal>(d::Value::INTEGER(0));
+    });
+    assert_closed(planning_node<c::CostBasedJoinReorder>(with_defaults)->apply(null_safe_original),{safe_ab,be},null_safe_original->output());
+    auto union_plan=planning_node<c::Union>(original,original);
+    auto union_result=planning_cast<const c::Union>(planning_node<c::CostBasedJoinReorder>(o)->apply(union_plan));
     check(union_result && union_result->children()[0]->fast_equals(*expected) && union_result->children()[1]->fast_equals(*expected),
         "source ordinary-tree recursion reorders both Union branches");
     auto hint=c::JoinHint::NONE;hint.left_hint=c::HintInfo{c::BROADCAST};
-    auto hinted_parent=join(original,f.t4,f.eq(f.a,f.g),std::make_shared<c::Inner>(),hint);
-    auto hinted_result=std::dynamic_pointer_cast<const c::Join>(c::CostBasedJoinReorder(o).apply(hinted_parent));
+    auto hinted_parent=join(original,f.t4,f.eq(f.a,f.g),planning_node<c::Inner>(),hint);
+    auto hinted_result=planning_cast<const c::Join>(planning_node<c::CostBasedJoinReorder>(o)->apply(hinted_parent));
     check(hinted_result && hinted_result->hint()==hint && hinted_result->left()->fast_equals(*expected),
         "hint boundary is opaque to extraction but does not stop optimization below it");
-    auto outer_parent=join(original,f.t4,f.eq(f.a,f.g),std::make_shared<c::LeftOuter>());
-    auto outer_result=std::dynamic_pointer_cast<const c::Join>(c::CostBasedJoinReorder(o).apply(outer_parent));
-    check(outer_result && dynamic_cast<const c::LeftOuter *>(outer_result->join_type().get()) && outer_result->left()->fast_equals(*expected),
+    auto outer_parent=join(original,f.t4,f.eq(f.a,f.g),planning_node<c::LeftOuter>());
+    auto outer_result=planning_cast<const c::Join>(planning_node<c::CostBasedJoinReorder>(o)->apply(outer_parent));
+    check(outer_result && dynamic_cast<const c::LeftOuter *>((&*outer_result->join_type())) && outer_result->left()->fast_equals(*expected),
         "outer join is retained while a nested eligible inner region is optimized");
-    auto alias=std::make_shared<c::Alias>(f.a,"top_alias");
-    auto alias_top=std::make_shared<c::Project>(c::Project::ProjectList{alias},original);
-    auto alias_result=std::dynamic_pointer_cast<const c::Project>(c::CostBasedJoinReorder(o).apply(alias_top));
+    auto alias=planning_node<c::Alias>(f.a,"top_alias");
+    auto alias_top=planning_node<c::Project>(c::Project::ProjectList{alias},original);
+    auto alias_result=planning_cast<const c::Project>(planning_node<c::CostBasedJoinReorder>(o)->apply(alias_top));
     check(alias_result && alias_result->project_list()[0]==alias && alias_result->child()->fast_equals(*expected),
         "non-Attribute top Project is not extracted but does not become a new recursive traversal barrier");
     // A Project over a leaf remains one input item and contributes no root cost.
     auto leaf_project=project({f.i},f.t5);
     auto ai=f.eq(f.a,f.i);
     auto projected_item=project({f.b},join(join(f.t1,leaf_project,ai),f.t3,be));
-    auto projected_result=c::CostBasedJoinReorder(o).apply(projected_item);
+    auto projected_result=planning_node<c::CostBasedJoinReorder>(o)->apply(projected_item);
     assert_closed(projected_result,{ai,be},{f.b});
 }
 void guards_and_marker(Fixture &f) {
     auto plan=f.three(); auto o=enabled();
     auto disabled=o; disabled.join_reorder_enabled=false;
-    f.t1->fail=true;
-    check(c::CostBasedJoinReorder(disabled).apply(plan)==plan, "join-reorder off is pointer no-op before stats");
+    f.t1->fail()=true;
+    check(planning_node<c::CostBasedJoinReorder>(disabled)->apply(plan)==plan, "join-reorder off is pointer no-op before stats");
     disabled=o; disabled.star_schema.statistics.cbo_enabled=false;
-    check(c::CostBasedJoinReorder(disabled).apply(plan)==plan, "CBO off independently bypasses all stats");
+    check(planning_node<c::CostBasedJoinReorder>(disabled)->apply(plan)==plan, "CBO off independently bypasses all stats");
     auto below=o; below.dp_threshold=2;
-    check(c::CostBasedJoinReorder(below).apply(plan)->fast_equals(*plan), "threshold prevents whole-region search and leaves no marker");
-    f.t1->fail=false;
+    check(planning_node<c::CostBasedJoinReorder>(below)->apply(plan)->fast_equals(*plan), "threshold prevents whole-region search and leaves no marker");
+    f.t1->fail()=false;
     auto invalid=o; invalid.dp_threshold=0;
-    rejects([&]{c::CostBasedJoinReorder rule(invalid);},"positive integer");
+    rejects([&]{(void)planning_node<c::CostBasedJoinReorder>(invalid);},"positive integer");
     invalid=o; invalid.cardinality_weight=std::numeric_limits<double>::quiet_NaN();
-    rejects([&]{c::CostBasedJoinReorder rule(invalid);},"[0, 1]");
+    rejects([&]{(void)planning_node<c::CostBasedJoinReorder>(invalid);},"[0, 1]");
     invalid.cardinality_weight=1.01;
-    rejects([&]{c::CostBasedJoinReorder rule(invalid);},"[0, 1]");
+    rejects([&]{(void)planning_node<c::CostBasedJoinReorder>(invalid);},"[0, 1]");
     auto large=o; large.dp_threshold=1000; large.validate(); // no artificial 64-item model limit
-    f.t1->statistics.row_count.reset(); f.t2->fail=true;
-    check(c::CostBasedJoinReorder(o).apply(plan)->fast_equals(*plan), "unknown first row count short-circuits later leaf error and cleans marker");
-    f.t1->statistics.row_count=1000;
-    rejects([&]{c::CostBasedJoinReorder(o).apply(plan);},"stats failed"); f.t2->fail=false;
+    f.t1->set_rows({}); f.t2->fail()=true;
+    check(planning_node<c::CostBasedJoinReorder>(o)->apply(plan)->fast_equals(*plan), "unknown first row count short-circuits later leaf error and cleans marker");
+    f.t1->set_rows(c::BigInt(1000));
+    rejects([&]{planning_node<c::CostBasedJoinReorder>(o)->apply(plan);},"stats failed"); f.t2->fail()=false;
     auto hint=c::JoinHint::NONE; hint.left_hint=c::HintInfo{c::BROADCAST};
-    auto hinted=join(join(f.t1,f.t2,f.eq(f.a,f.cc),std::make_shared<c::Inner>(),hint),f.t3,f.eq(f.b,f.e));
-    check(c::CostBasedJoinReorder(o).apply(hinted)->fast_equals(*hinted), "hinted child is one item, no crossing its boundary");
-    auto alias=std::make_shared<c::Alias>(f.a,"renamed");
-    auto barrier=std::make_shared<c::Project>(c::Project::ProjectList{alias,f.b},join(f.t1,f.t2,f.eq(f.a,f.cc)));
+    auto hinted=join(join(f.t1,f.t2,f.eq(f.a,f.cc),planning_node<c::Inner>(),hint),f.t3,f.eq(f.b,f.e));
+    check(planning_node<c::CostBasedJoinReorder>(o)->apply(hinted)->fast_equals(*hinted), "hinted child is one item, no crossing its boundary");
+    auto alias=planning_node<c::Alias>(f.a,"renamed");
+    auto barrier=planning_node<c::Project>(c::Project::ProjectList{alias,f.b},join(f.t1,f.t2,f.eq(f.a,f.cc)));
     auto blocked=join(barrier,f.t3,f.eq(f.b,f.e));
-    check(c::CostBasedJoinReorder(o).apply(blocked)->fast_equals(*blocked), "non-Attribute Project stops item extraction but marker traversal/cleanup still proceeds");
-    auto marker=std::make_shared<c::OrderedJoin>(f.t1,f.t2,std::make_shared<c::LeftOuter>(),f.eq(f.a,f.cc));
+    check(planning_node<c::CostBasedJoinReorder>(o)->apply(blocked)->fast_equals(*blocked), "non-Attribute Project stops item extraction but marker traversal/cleanup still proceeds");
+    auto marker=planning_node<c::OrderedJoin>(f.t1,f.t2,planning_node<c::LeftOuter>(),f.eq(f.a,f.cc));
     check(!marker->has_own_pattern(c::TreePattern::INNER_LIKE_JOIN) && marker->output()==join(f.t1,f.t2,f.eq(f.a,f.cc))->output(), "OrderedJoin raw concatenation and lack of own join pattern");
-    auto copy=std::dynamic_pointer_cast<const c::OrderedJoin>(marker->with_new_children({f.t2,f.t1}));
+    auto copy=planning_cast<const c::OrderedJoin>(marker->with_new_children({f.t2,f.t1}));
     check(copy && copy->left()==f.t2 && copy->join_type()==marker->join_type() && copy->condition()==marker->condition(), "marker tree copy preserves its source fields");
     auto condition=f.eq(f.b,f.cc);
-    auto expr_copy=std::dynamic_pointer_cast<const c::OrderedJoin>(marker->map_expressions([&](const Expr &){return condition;}));
+    auto expr_copy=planning_cast<const c::OrderedJoin>(marker->map_expressions([&](const Expr &){return condition;}));
     check(expr_copy && expr_copy->condition()==condition && expr_copy->left()==f.t1, "marker expression rewriting is part of the permanent LP tree contract");
     check(!expr_copy->fast_equals(*marker), "condition content participates in OrderedJoin structural identity");
     auto parent=project(marker->output(),marker);
     auto rewritten_parent=parent->map_children([&](const Plan &){return expr_copy;});
-    const auto *rewritten_project=dynamic_cast<const c::Project *>(rewritten_parent.get());
+    const auto *rewritten_project=dynamic_cast<const c::Project *>((&*rewritten_parent));
     check(rewritten_project && rewritten_project->child()==expr_copy && !rewritten_parent->fast_equals(*parent),
         "parent mapChildren retains a child whose only change is OrderedJoin condition");
-    auto cleaned=c::CostBasedJoinReorder(o).apply(marker);
-    check(dynamic_cast<const c::Join *>(cleaned.get()) && !dynamic_cast<const c::OrderedJoin *>(cleaned.get()), "final marker cleanup runs even without any real join pattern");
+    auto cleaned=planning_node<c::CostBasedJoinReorder>(o)->apply(marker);
+    check(dynamic_cast<const c::Join *>((&*cleaned)) && !dynamic_cast<const c::OrderedJoin *>((&*cleaned)), "final marker cleanup runs even without any real join pattern");
 }
 void cost_contracts(Fixture &f) {
     auto o=enabled(); JoinPlan a{{0},f.t1,{}, {300,80}}, b{{1},f.t2,{}, {500,30}};
@@ -214,7 +238,7 @@ void cost_contracts(Fixture &f) {
     o=enabled();const c::BigInt huge(std::string("1")+std::string(400,'0'));
     a.plan_cost={huge*3,huge*8};b.plan_cost={huge*5,huge*3};
     check(a.better_than(b,o),"400-digit source decimal ratios avoid Inf/Inf from premature Double conversion");
-    f.t1->fail=true; check(a.root_cost(o).card==0 && a.root_cost(o).size==0,"single-item root cost never inspects stats");f.t1->fail=false;
+    f.t1->fail()=true; check(a.root_cost(o).card==0 && a.root_cost(o).size==0,"single-item root cost never inspects stats");f.t1->fail()=false;
     a.item_ids={0,1}; a.plan=project({f.a},join(f.t1,f.t2,f.eq(f.a,f.cc)));
     auto s=a.plan->stats(o.star_schema.statistics);auto cost=a.root_cost(o);
     check(cost.card==s.row_count && cost.size==s.size_in_bytes,"root cost reads pruned plan statistics rather than unprojected join");
@@ -238,10 +262,11 @@ void graph_filters_and_star_search(Fixture &f) {
         c::JoinReorderDPFilters::star_join_filter({7},{8},{{9},{}}), "either empty classification allows any disjoint combination");
     check(!c::JoinReorderDPFilters::star_join_filter({7},{7},{{},{}}), "empty classifications do not bypass overlap rejection");
     auto o=enabled();
-    f.t1->fail=true;
+    f.t1->fail()=true;
     check(!c::JoinReorderDPFilters::build_join_graph_info(o,{f.t1},{},{{f.t1,0}}), "DP star switch off does not call source detection or read stats");
-    f.t1->fail=false;
-    std::vector<std::string> logs; o.debug_log=[&](const std::string &line){logs.push_back(line);};
+    f.t1->fail()=false;
+    auto log_state=planning_node<LogState>();auto &logs=log_state->values();auto access=c::CurrentAccess::get();
+    o.debug_log=decltype(o.debug_log)::make(access,log_state,[](c::PlanningOwnerAccess &,const c::PlanningBorrow<const LogState> &state,const std::string &line){state->values().push_back(line);});
     auto ab=f.eq(f.a,f.cc), be=f.eq(f.b,f.e);
     auto items=std::vector<Plan>{f.t1,f.t2,f.t3};
     auto conditions=c::ExpressionSet({ab,be});auto output=f.three()->output();
@@ -277,7 +302,7 @@ void graph_filters_and_star_search(Fixture &f) {
     auto graph=c::JoinReorderDPFilters::build_join_graph_info(o,graph_items,graph_conditions,index);
     check(graph && graph->star_joins==Ids({0,3,4}) && graph->non_star_joins==Ids({1,2}), "source graph detects the star and non-star classifications");
     auto original=join(join(join(join(fact,n1,fn1),n2,fn2),d1,fd1),d2,fd2);
-    auto optimized=c::CostBasedJoinReorder(o).apply(original);
+    auto optimized=planning_node<c::CostBasedJoinReorder>(o)->apply(original);
     auto expected=project(original->output(),join(join(join(join(fact,d2,fd2),d1,fd1),n2,fn2),n1,fn1));
     check(optimized->fast_equals(*expected), "source five-table star fixture completes star before regular tables");
     assert_closed(optimized,{fn1,fn2,fd1,fd2},original->output());
@@ -291,9 +316,9 @@ void graph_filters_and_star_search(Fixture &f) {
     auto structural_items=graph_items;structural_items[0]=fact_project;
     auto structural_index=index;structural_index[0]={fact_project,0};structural_index.push_back({equal_project,9});
     auto overwritten=c::JoinReorderDPFilters::build_join_graph_info(o,structural_items,graph_conditions,structural_index);
-    check(fact_project.get()!=equal_project.get() && fact_project->fast_equals(*equal_project) && overwritten &&
+    check((&*fact_project)!=(&*equal_project) && fact_project->fast_equals(*equal_project) && overwritten &&
         overwritten->star_joins==Ids({9,3,4}), "structurally equal last key replaces earlier item index instead of pointer-key or first-key behavior");
 }
 
 }
-int main(){try{Fixture f;source_shapes(f);guards_and_marker(f);cost_contracts(f);graph_filters_and_star_search(f);std::cout<<"CostBasedJoinReorder/DP source shapes, costs, output, gates and marker contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){cspark::test::initialize_planner_conf();try{cspark::test::physical::owner_run([]{Fixture f;source_shapes(f);guards_and_marker(f);cost_contracts(f);graph_filters_and_star_search(f);});std::cout<<"CostBasedJoinReorder/DP source shapes, costs, output, gates and marker contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

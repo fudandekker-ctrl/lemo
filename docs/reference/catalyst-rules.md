@@ -752,6 +752,8 @@ apply 依固定 TreeNode 委托执行 down/pruning，使用已登记的 ReorderJ
 <a id="cost-based-join-reorder"></a>
 ## CostBasedJoinReorder 与 JoinReorderDP
 
+原 `tests/duckdb/cost_based_join_reorder_test.cpp` 已迁移到实际 NodeFactory/同 owner frame：Source 保存 traced output/Statistics，行数修改先完整资格重建后原位发布；调试日志和默认 Literal 工厂使用真实 managed capture，未保存栈容器或原生回调里的规划对象。原三/四/五星图、weighted cost、输出全排列、重复memo稳定性、hint/unknown-stats/关闭开关和marker清理断言保留。重新核读固定 `29434ea` 的 CostBasedJoinReorder.scala 与 joinReorder/JoinReorderSuite.scala 三/四表与属性顺序主题；本包只完成夹具迁移，未修改产品规则，尚未构建/运行，不替代生产默认族验收。
+
 [接口](../../include/cspark/catalyst/optimizer/cost_based_join_reorder.hpp)/[实现](../../src/catalyst/optimizer/cost_based_join_reorder.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/CostBasedJoinReorder.scala:36–496`，包括 CostBasedJoinReorder、OrderedJoin、JoinReorderDP/JoinPlan、Cost、JoinReorderDPFilters 和 JoinGraphInfo。归 `cspark_catalyst_optimizer`，复用永久 LP/ExpressionSet/AttributeSet、已接入的 Join/Project 统计和 StarSchemaDetection；不定义 SQL 计算内核或另一个全局优化器。
 
 | 固定源码 | 采用机制 |
