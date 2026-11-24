@@ -4,6 +4,8 @@
 #include "cspark/execution/planning_heap.hpp"
 #include <functional>
 #include <memory>
+#include <map>
+#include <variant>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -34,6 +36,13 @@ template<class T> struct PlanningFieldTraits<T, std::enable_if_t<
     static void pin_into(PlanningOwnerAccess &, const T &) noexcept {}
 };
 
+template<> struct PlanningFieldTraits<std::monostate> {
+    static constexpr bool allowed = true;
+    static constexpr bool graph_free = true;
+    static void trace(cppgc::Visitor *, const std::monostate &) noexcept {}
+    static void pin_into(PlanningOwnerAccess &, const std::monostate &) noexcept {}
+};
+
 template<class C> struct PlanningFieldTraits<std::basic_string<C, std::char_traits<C>, std::allocator<C>>> {
     static constexpr bool allowed = std::is_same_v<C, char> || std::is_same_v<C, char16_t> ||
                                     std::is_same_v<C, char32_t> || std::is_same_v<C, wchar_t>;
@@ -60,6 +69,9 @@ template<class T> struct PlanningFieldTraits<cppgc::Member<T>> {
 
 template<class T> struct PlanningNativePolicy<std::allocator<T>> : std::true_type {};
 template<class T> struct PlanningNativePolicy<std::equal_to<T>>
+    : std::bool_constant<std::is_arithmetic_v<T> || std::is_enum_v<T> ||
+                         std::is_same_v<T, std::string> || std::is_same_v<T, std::u16string>> {};
+template<class T> struct PlanningNativePolicy<std::less<T>>
     : std::bool_constant<std::is_arithmetic_v<T> || std::is_enum_v<T> ||
                          std::is_same_v<T, std::string> || std::is_same_v<T, std::u16string>> {};
 template<class T> struct PlanningNativePolicy<std::hash<T>>
@@ -145,6 +157,21 @@ struct PlanningFieldTraits<std::unordered_map<K, V, H, E, A>> {
     }
     static void pin_into(PlanningOwnerAccess &access, const std::unordered_map<K, V, H, E, A> &value) {
         static_assert(allowed, "unqualified planning map or policy");
+        for (const auto &item : value) PlanningFieldTraits<Item>::pin_into(access, item);
+    }
+};
+
+template<class K, class V, class C, class A>
+struct PlanningFieldTraits<std::map<K, V, C, A>> {
+    using Item = std::pair<const K, V>;
+    static constexpr bool allowed = PlanningFieldTraits<Item>::allowed &&
+        PlanningNativePolicy<C>::value && PlanningNativePolicy<A>::value;
+    static void trace(cppgc::Visitor *visitor, const std::map<K, V, C, A> &value) {
+        static_assert(allowed, "unqualified ordered planning map or policy");
+        for (const auto &item : value) PlanningFieldTraits<Item>::trace(visitor, item);
+    }
+    static void pin_into(PlanningOwnerAccess &access, const std::map<K, V, C, A> &value) {
+        static_assert(allowed, "unqualified ordered planning map or policy");
         for (const auto &item : value) PlanningFieldTraits<Item>::pin_into(access, item);
     }
 };

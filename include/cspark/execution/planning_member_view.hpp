@@ -39,6 +39,7 @@ public:
     size_t size() const { check(); return storage_->size(); }
     bool empty() const { return size() == 0; }
     Ptr operator[](size_t index) const { check(); return CurrentAccess::get().local(storage_->at(index)); }
+    std::vector<Ptr> to_vector() const { check(); return std::vector<Ptr>(begin(), end()); }
     Ptr front() const { return (*this)[0]; }
     Ptr back() const { return (*this)[size() - 1]; }
     const_iterator begin() const { check(); return {parent_, storage_, 0}; }

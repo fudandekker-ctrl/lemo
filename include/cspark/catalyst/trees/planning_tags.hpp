@@ -35,7 +35,7 @@ template<class T> struct TagCodec<std::vector<T>> {
         return result;
     }
 };
-template<class T> struct TagCodec<T, std::enable_if_t<std::is_arithmetic_v<T> || std::is_enum_v<T> || std::is_same_v<T,std::string>>> {
+template<class T> struct TagCodec<T, std::enable_if_t<std::is_arithmetic_v<T> || std::is_enum_v<T> || std::is_same_v<T,std::string> || std::is_same_v<T,std::monostate>>> {
     using Stored = T;
     static Stored prepare(execution::PlanningOwnerAccess &, const T &value) { return value; }
     static T read(execution::PlanningOwnerAccess &, const Stored &value) { return value; }

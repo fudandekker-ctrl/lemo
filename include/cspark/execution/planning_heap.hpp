@@ -144,6 +144,8 @@ template<class T> class PlanningBorrow final {
 public:
     using element_type = T;
     PlanningBorrow() = default;
+    PlanningBorrow(std::nullptr_t) noexcept {}
+    PlanningBorrow &operator=(std::nullptr_t) noexcept { reset(); return *this; }
     ~PlanningBorrow() = default;
     PlanningBorrow(const PlanningBorrow &other) {
         if (other.pin_) heap_detail::check_pin(other.pin_);
@@ -188,6 +190,10 @@ public:
         if (!pin_) return false;
         heap_detail::check_pin(pin_); return true;
     }
+    bool operator==(std::nullptr_t) const { return !static_cast<bool>(*this); }
+    bool operator!=(std::nullptr_t) const { return static_cast<bool>(*this); }
+    friend bool operator==(std::nullptr_t, const PlanningBorrow &value) { return value == nullptr; }
+    friend bool operator!=(std::nullptr_t, const PlanningBorrow &value) { return value != nullptr; }
     T *operator->() const {
         if (!pin_) throw std::logic_error("empty planning borrow");
         heap_detail::check_pin(pin_); return pointer_;

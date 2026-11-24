@@ -451,7 +451,7 @@ public:
                                 std::get<1>(captured), RuleId(std::get<2>(captured)), std::get<3>(captured));
                         }));
                 }
-                return generate_cartesian_product<Ptr>(owner, std::move(providers)).template map<Ptr>(owner, RootCapture(after),
+                return generate_planning_cartesian_product<Ptr>(owner, std::move(providers)).template map<Ptr>(owner, RootCapture(after),
                     [](PlanningOwnerAccess &, const RootCapture &captured, const Children &children) {
                         return std::get<0>(captured)->with_new_children(children);
                     });

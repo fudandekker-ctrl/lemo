@@ -308,9 +308,13 @@ void structural_contracts() {
 }
 void metadata_and_pruning() {
     TreeNodeTag<std::string> tag{"test"};
+    TreeNodeTag<std::monostate> marker{"metadata-marker"};
     Origin source;
     source.line = 1; source.start_position = 7;
     auto root = CurrentOrigin::with_origin(source, [] { return pair(number(1), number(2)); });
+    root->set_tag_value(marker, std::monostate{});
+    check(root->get_tag_value(marker).has_value(), "monostate metadata marker remains present");
+    root->unset_tag_value(marker);
     root->set_tag_value(tag, std::string("parent"));
     root->children()[0]->set_tag_value(tag, std::string("child"));
     auto cloned = root->clone();
@@ -540,6 +544,8 @@ void view_lifetime_contracts() {
             return value(child) >= 10;
         }), "two temporary children views must supply matching iterator storage");
         Children copied(root->children().begin(), root->children().end());
+        auto snapshot = root->children().to_vector();
+        check(snapshot == copied, "checked explicit view snapshot preserves child identity/order");
         check(copied.size() == 2 && copied[0] == root->children()[0], "temporary view iterator range construction");
         auto iterator = [&] { auto temporary_view = root->children(); return temporary_view.begin(); }();
         check(value(*iterator) == 10, "iterator owns parent pin after temporary view destruction");
