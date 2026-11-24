@@ -32,7 +32,7 @@ public:
     const std::shared_ptr<const Table> &table() const { return table_; }
     const std::shared_ptr<CatalogPlugin> &catalog() const { return catalog_; }
     const std::shared_ptr<const Identifier> &identifier() const { return identifier_; }
-    const CaseInsensitiveStringMap &options() const { return options_; }
+    const CaseInsensitiveStringMap &options() const { return *options_; }
     std::shared_ptr<FunctionCatalog> fun_catalog() const;
     std::string name() const override;
     bool skip_schema_resolution() const override;
@@ -48,7 +48,22 @@ protected:
     const Attributes output_;
     const std::shared_ptr<CatalogPlugin> catalog_;
     const std::shared_ptr<const Identifier> identifier_;
-    const CaseInsensitiveStringMap options_;
+    // Owned native string-map payload only. The Table/output/catalog/identifier
+    // retain their separate, unchanged legacy shared planning references.
+    const std::unique_ptr<const CaseInsensitiveStringMap> options_;
+private:
+    struct Prepared {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::shared_ptr<const Table> table;
+        Attributes output;
+        std::shared_ptr<CatalogPlugin> catalog;
+        std::shared_ptr<const Identifier> identifier;
+        std::unique_ptr<const CaseInsensitiveStringMap> options;
+    };
+    static Prepared prepare(std::shared_ptr<const Table>, Attributes,
+        std::shared_ptr<CatalogPlugin>, std::shared_ptr<const Identifier>, CaseInsensitiveStringMap &&);
+    explicit DataSourceV2RelationBase(Prepared &&) noexcept;
 };
 class DataSourceV2Relation final : public ExposesMetadataColumns<DataSourceV2RelationBase> {
 public:

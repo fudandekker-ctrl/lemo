@@ -178,6 +178,96 @@ void properties_and_fresh_copy() {
     { auto temporary = std::make_shared<PropertyLeaf>(); weak = temporary; temporary->canonicalized(); temporary->references(); }
     check(weak.expired(), "self-canonicalization shared_ptr cycle");
 }
+void prepared_named_real_entry() {
+    static_assert(std::is_nothrow_move_constructible_v<duckdb::LogicalType>);
+    static_assert(std::is_nothrow_move_constructible_v<Metadata>);
+    static_assert(std::is_nothrow_copy_constructible_v<ExprId>);
+    static_assert(std::is_nothrow_move_constructible_v<std::optional<Metadata>>);
+    static_assert(!std::is_nothrow_constructible_v<AttributeReference, std::string, duckdb::LogicalType>);
+    static_assert(!std::is_nothrow_constructible_v<Alias, Ptr, std::string>);
+    const auto list_type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
+    const auto metadata = MetadataBuilder().put("keep", std::string("source")).put("drop", int64_t(7)).build();
+    const auto annotations = TypeAnnotations::collection(list_type, false);
+    Origin origin;
+    origin.line = 57;
+    origin.object_name = std::u16string(1024, u'a');
+    auto input = CurrentOrigin::with_origin(origin, [&] {
+        return std::make_shared<AttributeReference>("items", list_type, false, metadata, ExprId(701),
+            std::vector<std::string>{"db", "source"}, annotations);
+    });
+    origin.object_name = u"caller changed";
+    check(input->origin().line == 57 && input->origin().object_name == std::u16string(1024, u'a') &&
+        input->type_annotations() == annotations && input->metadata() == metadata && !input->nullable() && input->children().empty(),
+        "AttributeReference real entry retains prepared Origin, explicit annotations, metadata and leaf shape");
+    auto native_annotations = std::make_shared<AttributeReference>("native", list_type);
+    auto unknown_annotations = std::make_shared<AttributeReference>("unknown", list_type, true, Metadata{}, ExprId(702),
+        std::vector<std::string>{}, TypeAnnotationsPtr{});
+    check(native_annotations->type_annotations() && native_annotations->type_annotations()->contains_null() == true &&
+        !unknown_annotations->type_annotations(), "absent annotations create native schema facts while explicit nullptr remains unknown");
+    const auto tag = TreeNodeTag<std::string>{"prepared-named-clone"};
+    input->set_tag_value(tag, std::string("kept"));
+    const auto copy = std::dynamic_pointer_cast<const AttributeReference>(input->clone());
+    check(copy && copy != input && copy->fast_equals(*input) && copy->origin().object_name == input->origin().object_name &&
+        copy->get_tag_value(tag) == "kept" && copy->type_annotations() == annotations,
+        "AttributeReference clone preserves ExprId, annotations, Origin and tags through the ordinary constructor");
+    const auto canonical = std::dynamic_pointer_cast<const AttributeReference>(input->canonicalized());
+    check(canonical && canonical == input->canonicalized() && canonical->name() == "none" && canonical->nullable() &&
+        canonical->qualifier().empty() && canonical->metadata().empty() && canonical->expr_id() == input->expr_id() &&
+        canonical->type_annotations() == annotations, "AttributeReference canonical cache keeps identity while clearing cosmetic fields");
+    check(input->with_nullability(false).get() == input.get() && input->with_name("items").get() == input.get() &&
+        input->with_qualifier(input->qualifier()).get() == input.get() && input->with_expr_id(input->expr_id()).get() == input.get(),
+        "no-op AttributeReference with methods preserve original shared identity");
+    const auto cosmetic = input->with_name("renamed")->with_nullability(true)->with_qualifier({"other"});
+    check(cosmetic->expr_id() == input->expr_id() && cosmetic->metadata() == metadata &&
+        cosmetic->type_annotations() == annotations && cosmetic->nullable(), "cosmetic attribute changes preserve explicit identity and native annotations");
+    const auto changed_type = input->with_data_type(duckdb::LogicalType::LIST(duckdb::LogicalType::BIGINT));
+    check(changed_type->expr_id() == input->expr_id() && !changed_type->type_annotations() && changed_type->metadata() == metadata,
+        "with_data_type keeps ExprId but explicitly drops incompatible annotation facts");
+    const auto before_attribute = ExprId::new_expr_id();
+    const auto generated = std::make_shared<AttributeReference>("generated", duckdb::LogicalType::INTEGER);
+    const auto after_attribute = ExprId::new_expr_id();
+    check(generated->expr_id().id == before_attribute.id + 1 && after_attribute.id == before_attribute.id + 2,
+        "AttributeReference public default ExprId is evaluated exactly once across preparation");
+    const auto before_alias = ExprId::new_expr_id();
+    const auto generated_alias = std::make_shared<Alias>(input, "generated alias");
+    check(generated_alias->expr_id().id == before_alias.id + 1 && ExprId::new_expr_id().id == before_alias.id + 2,
+        "Alias public default ExprId is evaluated exactly once across preparation");
+    auto alias = std::make_shared<Alias>(input, "out", ExprId(705), std::vector<std::string>{"scope"},
+        std::nullopt, std::vector<std::string>{"drop"});
+    check(alias->child() == input && alias->metadata().contains("keep") && !alias->metadata().contains("drop"),
+        "Alias preserves its exact shared child and inherited metadata exclusions");
+    auto explicit_empty = std::make_shared<Alias>(input, "empty", ExprId(703), std::vector<std::string>{}, Metadata{});
+    check(explicit_empty->explicit_metadata().has_value() && explicit_empty->metadata().empty(),
+        "Alias explicit empty metadata continues to override inherited metadata");
+    const auto output = alias->to_attribute();
+    check(output->expr_id() == alias->expr_id() && output->name() == "out" && output->qualifier() == alias->qualifier() &&
+        output->type_annotations() == annotations && output->metadata() == alias->metadata(),
+        "Alias to_attribute forwards actual identity, type annotations, qualifier and metadata");
+    Origin call_origin; call_origin.line = 61;
+    const auto fresh = CurrentOrigin::with_origin(call_origin, [&] { return input->new_instance(); });
+    const auto renamed = CurrentOrigin::with_origin(call_origin, [&] { return alias->with_name("renamed alias"); });
+    check(fresh->expr_id() != input->expr_id() && fresh->metadata() == metadata && fresh->origin().line == 61 &&
+        renamed->expr_id() == alias->expr_id() && renamed->origin().line == 61,
+        "new_instance and with_name keep their original caller-Origin and new/preserved ExprId contracts");
+    auto origin_alias = CurrentOrigin::with_origin(origin, [&] { return std::make_shared<Alias>(input, "origin alias"); });
+    origin_alias->set_tag_value(tag, std::string("alias kept"));
+    const auto alias_copy = std::dynamic_pointer_cast<const Alias>(origin_alias->clone());
+    check(alias_copy && alias_copy != origin_alias && alias_copy->fast_equals(*origin_alias) &&
+        alias_copy->origin().object_name == origin_alias->origin().object_name && alias_copy->get_tag_value(tag) == "alias kept" &&
+        alias_copy->explicit_metadata() == origin_alias->explicit_metadata(),
+        "Alias clone reconstructs through preparation without losing Origin, tags or other copy arguments");
+    rejects([&] { std::make_shared<AttributeReference>("bad", duckdb::LogicalType::INTEGER, true, metadata, ExprId(704),
+        std::vector<std::string>{}, annotations); }, "annotations differ from native type");
+    const auto before_bad_alias = ExprId::new_expr_id();
+    rejects([&] { std::make_shared<Alias>(Ptr{}, "bad"); }, "null Alias child");
+    check(ExprId::new_expr_id().id == before_bad_alias.id + 2,
+        "failed Alias preparation still evaluates the public default ExprId only once");
+    auto unresolved = std::make_shared<Alias>(UnresolvedAttribute::quoted("still_unbound"), "future");
+    check(!unresolved->resolved() && !unresolved->to_attribute()->resolved() &&
+        std::make_shared<Alias>(input, "after failure")->to_attribute()->resolved(),
+        "preparation does not add eager child type checks and later ordinary named construction remains usable");
+}
+
 void prepared_and_real_entry() {
     // Public construction remains fallible and continues to own legacy shared
     // children. No reusable public prepared token can bypass child validation.
@@ -244,6 +334,6 @@ void metadata_and_expression_set() {
 }
 } // namespace
 int main() {
-    try { identity_and_names(); attribute_containers(); properties_and_fresh_copy(); prepared_and_real_entry(); metadata_and_expression_set(); std::cout << "Catalyst expression contracts passed\n"; return 0; }
+    try { identity_and_names(); attribute_containers(); properties_and_fresh_copy(); prepared_named_real_entry(); prepared_and_real_entry(); metadata_and_expression_set(); std::cout << "Catalyst expression contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

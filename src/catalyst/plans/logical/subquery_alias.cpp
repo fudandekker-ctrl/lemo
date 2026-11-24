@@ -20,6 +20,19 @@ namespace cspark::catalyst {
 namespace {
 AliasIdentifier multipart_alias(const std::vector<std::string>&parts){if(parts.empty())throw std::invalid_argument("SubqueryAlias requires a nonempty multipart identifier");return AliasIdentifier(parts.back(),{parts.begin(),parts.end()-1});}
 }
+SubqueryAlias::Prepared SubqueryAlias::prepare(AliasIdentifier identifier, Ptr child, AliasProjectionOptions options) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(std::move(raw_children));
+    return {std::move(origin), std::move(children), std::move(identifier), options};
+}
+SubqueryAlias::SubqueryAlias(AliasIdentifier identifier, Ptr child, AliasProjectionOptions options)
+    : SubqueryAlias(prepare(std::move(identifier), std::move(child), options)) {}
+SubqueryAlias::SubqueryAlias(Prepared &&prepared) noexcept
+    : OrderPreservingUnaryNode(std::move(prepared.origin), std::move(prepared.children), prepared.options),
+      identifier_(std::move(prepared.identifier)) {
+    static_assert(std::is_nothrow_move_constructible_v<AliasIdentifier>);
+}
 SubqueryAlias::SubqueryAlias(std::vector<std::string>parts,Ptr child,AliasProjectionOptions options):SubqueryAlias(multipart_alias(parts),std::move(child),options){}
 LogicalPlan::Attributes SubqueryAlias::output()const{
     auto qualifier=identifier_.qualifier;qualifier.push_back(alias());Attributes result;for(const auto&a:child()->output())result.push_back(a->with_qualifier(qualifier));return result;

@@ -20,6 +20,7 @@
 #include "cspark/catalyst/expressions/expression.hpp"
 #include "cspark/catalyst/expressions/expr_id.hpp"
 #include "cspark/catalyst/expressions/metadata.hpp"
+#include <type_traits>
 
 namespace cspark::catalyst {
 class Attribute;
@@ -34,6 +35,9 @@ public:
     virtual AttributePtr to_attribute() const = 0;
     virtual Metadata metadata() const { return {}; }
     virtual std::shared_ptr<const NamedExpression> new_instance() const = 0;
+protected:
+    NamedExpression() = default;
+    explicit NamedExpression(PreparedOrigin &&origin) noexcept : Expression(std::move(origin)) {}
 };
 class Attribute : public NamedExpression, public LeafExpressionMarker {
 public:
@@ -47,6 +51,11 @@ public:
     virtual AttributePtr with_metadata(Metadata) const = 0;
     virtual AttributePtr with_expr_id(ExprId) const = 0;
     virtual AttributePtr with_data_type(duckdb::LogicalType) const = 0;
+protected:
+    Attribute() = default;
+    explicit Attribute(PreparedOrigin &&origin) noexcept : NamedExpression(std::move(origin)) {
+        static_assert(std::is_nothrow_default_constructible_v<Children>);
+    }
 private:
     const Children no_children_;
 };
@@ -84,6 +93,21 @@ protected:
     Ptr compute_canonicalized() const override;
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::ATTRIBUTE_REFERENCE}; }
 private:
+    // Internal preparation still owns legacy shared/native values. Only the
+    // public constructor creates and consumes this payload, exactly once.
+    struct Prepared {
+        PreparedOrigin origin;
+        std::string name;
+        duckdb::LogicalType type;
+        TypeAnnotationsPtr annotations;
+        bool nullable;
+        Metadata metadata;
+        ExprId id;
+        std::vector<std::string> qualifier;
+    };
+    static Prepared prepare(std::string &&, duckdb::LogicalType &&, bool, Metadata &&, ExprId,
+        std::vector<std::string> &&, std::optional<TypeAnnotationsPtr> &&);
+    explicit AttributeReference(Prepared &&) noexcept;
     const std::string name_;
     const duckdb::LogicalType type_;
     const TypeAnnotationsPtr annotations_;
@@ -154,6 +178,18 @@ protected:
     Ptr copy_with_children(Children) const override;
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::ALIAS}; }
 private:
+    struct Prepared {
+        PreparedOrigin origin;
+        Children children;
+        std::string name;
+        ExprId id;
+        std::vector<std::string> qualifier;
+        std::optional<Metadata> explicit_metadata;
+        std::vector<std::string> non_inheritable_metadata_keys;
+    };
+    static Prepared prepare(Ptr &&, std::string &&, ExprId, std::vector<std::string> &&,
+        std::optional<Metadata> &&, std::vector<std::string> &&);
+    explicit Alias(Prepared &&) noexcept;
     const Children children_;
     const std::string name_;
     const ExprId id_;

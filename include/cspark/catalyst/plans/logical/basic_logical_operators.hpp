@@ -58,6 +58,14 @@ protected:
         return get_all_valid_constraints(project_list_,options,options.null_safe_equality);
     }
 private:
+    struct Prepared {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        ProjectList project_list;
+        AliasProjectionOptions options;
+    };
+    static Prepared prepare(ProjectList, Ptr, AliasProjectionOptions);
+    explicit Project(Prepared &&) noexcept;
     const ProjectList project_list_;
     mutable std::once_flag resolved_once_;
     mutable bool resolved_ = false;
@@ -101,7 +109,7 @@ private:
 };
 class SubqueryAlias final:public OrderPreservingUnaryNode {
 public:
-    SubqueryAlias(AliasIdentifier identifier,Ptr child,AliasProjectionOptions options={}):OrderPreservingUnaryNode(std::move(child),options),identifier_(std::move(identifier)){}
+    SubqueryAlias(AliasIdentifier identifier,Ptr child,AliasProjectionOptions options={});
     SubqueryAlias(std::string name,Ptr child,AliasProjectionOptions options={}):SubqueryAlias(AliasIdentifier(std::move(name)),std::move(child),options){}
     SubqueryAlias(std::string name,std::string database,Ptr child,AliasProjectionOptions options={}):SubqueryAlias(AliasIdentifier(std::move(name),{std::move(database)}),std::move(child),options){}
     SubqueryAlias(std::vector<std::string>multipart,Ptr child,AliasProjectionOptions options={});
@@ -123,7 +131,16 @@ protected:
     size_t parameter_hash()const override{return identifier_.hash_code();}
     std::vector<TreePattern>node_patterns()const final{return {TreePattern::SUBQUERY_ALIAS};}
     Ptr do_canonicalize()const override{return child()->canonicalized();}
-private:const AliasIdentifier identifier_;
+private:
+    struct Prepared {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        AliasIdentifier identifier;
+        AliasProjectionOptions options;
+    };
+    static Prepared prepare(AliasIdentifier, Ptr, AliasProjectionOptions);
+    explicit SubqueryAlias(Prepared &&) noexcept;
+    const AliasIdentifier identifier_;
 };
 class Distinct final:public UnaryNode {
 public:

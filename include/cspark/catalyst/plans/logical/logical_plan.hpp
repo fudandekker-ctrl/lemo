@@ -91,6 +91,8 @@ public:
     virtual Statistics compute_stats(const StatisticsOptions &) const;
 protected:
     LeafNode() : LeafLike(Children{}) {}
+    LeafNode(PreparedOrigin &&origin, LeafLike<LogicalPlan>::PreparedChildren &&children) noexcept
+        : LeafLike(std::move(origin), std::move(children)) {}
 };
 class UnaryNode : public UnaryLike<LogicalPlan> {
 public:

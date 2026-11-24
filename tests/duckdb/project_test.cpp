@@ -131,6 +131,41 @@ void project_contracts(){
     check(disabled->constraints({false}).empty(),"disabled constraint propagation needs no binding callback");
     rejects([&]{p->map_expressions([](const Expr&){return c::Literal::true_literal();});},"requires NamedExpression");
 }
+void prepared_project_and_relation_alias_contracts(){
+    auto a=std::make_shared<c::AttributeReference>("prepared_a",d::LogicalType::INTEGER,false);
+    auto b=std::make_shared<c::AttributeReference>("prepared_b",d::LogicalType::INTEGER,true);
+    auto source=std::make_shared<Source>(Attrs{a,b});
+    rejects([&]{std::make_shared<c::Project>(c::Project::ProjectList{c::LogicalPlan::Named{}},Ptr{});},"null Catalyst child");
+    rejects([&]{std::make_shared<c::Project>(c::Project::ProjectList{c::LogicalPlan::Named{}},source);},"null Project named expression");
+    rejects([&]{std::make_shared<c::SubqueryAlias>(std::vector<std::string>{},Ptr{});},"nonempty multipart identifier");
+    rejects([&]{std::make_shared<c::SubqueryAlias>("prepared",Ptr{});},"null Catalyst child");
+    c::Origin origin;origin.line=121;origin.object_name=std::u16string(2048,u'R');
+    std::shared_ptr<c::Project> project;
+    std::shared_ptr<c::SubqueryAlias> qualified;
+    c::CurrentOrigin::with_origin(origin,[&]{
+        qualified=std::make_shared<c::SubqueryAlias>(std::vector<std::string>{"catalog","schema","prepared"},source,c::AliasProjectionOptions{8,true});
+        auto output=qualified->output();
+        project=std::make_shared<c::Project>(c::Project::ProjectList{
+            std::make_shared<c::Alias>(output[1],"renamed"),std::make_shared<c::Alias>(output[0],"again")},qualified,c::AliasProjectionOptions{6,true});
+    });
+    check(qualified->child()==source && qualified->origin().line==121 && qualified->identifier().qualifier==std::vector<std::string>({"catalog","schema"}) &&
+        qualified->output()[0]->qualifier()==std::vector<std::string>({"catalog","schema","prepared"}) &&
+        qualified->output()[0]->expr_id()==a->expr_id(),"prepared SubqueryAlias keeps multipart qualifier and source identity");
+    check(project->child()==qualified && project->origin().object_name==origin.object_name && project->output()[0]->name()=="renamed" &&
+        project->output()[0]->nullable() && !project->output()[1]->nullable(),"prepared Project retains actual typed output and captured Origin");
+    const c::TreeNodeTag<int> tag{"prepared_project"};project->set_tag_value(tag,5);qualified->set_tag_value(tag,7);
+    auto cloned=std::dynamic_pointer_cast<const c::Project>(project->clone());
+    auto cloned_alias=cloned?std::dynamic_pointer_cast<const c::SubqueryAlias>(cloned->child()):nullptr;
+    check(cloned && cloned_alias && cloned_alias->identifier()==qualified->identifier() && cloned_alias->child()!=source &&
+        cloned->project_list()==project->project_list() && cloned->get_tag_value(tag)==5 && cloned_alias->get_tag_value(tag)==7 &&
+        cloned->origin().line==121 && !cloned->projection_options().empty_to_null_ordering_compatible,
+        "Project/SubqueryAlias clone preserves aliases/tags/Origin while clearing only changed-child ordering proof");
+    check(&cloned->expressions()!=&project->expressions() && &cloned->schema()!=&project->schema(),"prepared Project clone still starts independent QueryPlan caches");
+    check(project->canonicalized()==project->canonicalized() && project->canonicalized()->is_canonicalized_plan() &&
+        !project->is_canonicalized_plan(),"prepared Project publishes stable independent canonical result");
+    check(std::make_shared<c::Project>(c::Project::ProjectList{},source)->project_list().empty(),
+        "preparation does not invent a nonempty Project guard or widen its lowerer");
+}
 void alias_ordering(){
     auto a=std::make_shared<c::AttributeReference>("a",d::LogicalType::INTEGER),b=std::make_shared<c::AttributeReference>("b",d::LogicalType::INTEGER);
     auto x1=std::make_shared<c::Alias>(a,"x1"),x2=std::make_shared<c::Alias>(a,"x2"),y=std::make_shared<c::Alias>(b,"y");
@@ -190,4 +225,4 @@ void empty_to_null_native(){
     check(calls==7,"Empty2Null evaluates its input exactly once per row");
 }
 }
-int main(){try{project_contracts();alias_ordering();empty_to_null_native();std::cout<<"Project and alias-aware ordering passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{project_contracts();prepared_project_and_relation_alias_contracts();alias_ordering();empty_to_null_native();std::cout<<"Project and alias-aware ordering passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

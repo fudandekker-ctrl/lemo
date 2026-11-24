@@ -21,6 +21,52 @@ template<class F> void rejects(F f,const std::string &fragment) {
     try { f(); } catch (const std::exception &error) { if(std::string(error.what()).find(fragment)!=std::string::npos)return;throw; }
     throw std::runtime_error("expected ingress refusal");
 }
+void prepared_fixed_projection_closure(d::Connection &connection) {
+    const Schema schema{{7,"key",{TypeKind::BigInt},false},{31,"value",{TypeKind::Varchar},true}};
+    TableDefinition fixed({"prepared-source-must-not-open.parquet"},schema);
+    fixed.snapshot=SourceSnapshot{"prepared-fixed",4,"hdfs://fixed/metadata-4.json",23};
+    auto query=test::scan_query_fixture("prepared_source",fixed);
+    auto key=test::query_column(query,1,"key"),value=test::query_column(query,1,"value");
+    test::query_outputs(query,{{"renamed",value},{"key_again",key},{"duplicate_occurrence",value}});
+    int splits=0;
+    auto provider=make_native_fixed_read_builder({{"prepared_source",fixed}},[&](physical::SourcePartitionDomain domain){
+        ++splits;return physical::fixed_source_domain_partitions(domain);
+    });
+    c::Origin origin;origin.line=314;origin.object_name=std::u16string(2048,u'F');
+    c::LogicalPlan::Ptr logical;
+    c::CurrentOrigin::with_origin(origin,[&]{logical=build_catalyst_query(connection,query,provider);});
+    auto project=std::dynamic_pointer_cast<const c::Project>(logical);
+    auto alias=project?std::dynamic_pointer_cast<const c::SubqueryAlias>(project->child()):nullptr;
+    auto relation=alias?std::dynamic_pointer_cast<const c::DataSourceV2Relation>(alias->child()):nullptr;
+    check(project && alias && relation && splits==0,"actual fixed-source parser produces the permanent prepared source-to-Project closure without reading/splitting");
+    const auto fields=relation->output(),qualified=alias->output(),output=project->output();
+    check(fields.size()==2 && fields[0]->name()=="key" && !fields[0]->nullable() && fields[1]->nullable() &&
+        qualified[0]->expr_id()==fields[0]->expr_id() && qualified[0]->qualifier()==std::vector<std::string>({alias->alias()}),
+        "prepared fixed source retains typed/nullability fields and actual SubqueryAlias qualifier identity");
+    check(project->origin().line==314 && alias->origin().line==314 && relation->origin().line==314 &&
+        fields[0]->origin().object_name==origin.object_name && project->project_list()[0]->origin().line==314,
+        "all actual source/AttributeReference/Alias/Project constructors capture the parser Origin");
+    auto first=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[0]);
+    auto repeated=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[2]);
+    check(first && repeated && first->expr_id()!=repeated->expr_id() && first->child()->semantic_equals(*repeated->child()) &&
+        first->to_attribute()->expr_id()==first->expr_id() && output[0]->nullable() && !output[1]->nullable() &&
+        c::same_type_annotations(output[0]->type_annotations(),fields[1]->type_annotations()),
+        "separate parser projection occurrences keep fresh Alias identities and native annotations");
+    auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(qualified)).compile(first->child());
+    check(native->GetReturnType()==d::LogicalType::VARCHAR,"actual native reference compiler consumes the prepared Alias child");
+    const c::TreeNodeTag<int> tag{"prepared_fixed_projection"};project->set_tag_value(tag,9);
+    auto cloned=std::dynamic_pointer_cast<const c::Project>(project->clone());
+    check(cloned && cloned->get_tag_value(tag)==9 && cloned->origin().line==314 && cloned->child()!=project->child() &&
+        cloned->project_list()==project->project_list() && cloned->output()[0]->expr_id()==output[0]->expr_id(),
+        "actual closure clone retains project occurrence IDs/tags while deep-copying ordinary children");
+    check(project->canonicalized()==project->canonicalized() && project->canonicalized()->is_canonicalized_plan() &&
+        !project->is_canonicalized_plan(),"actual fixed projection closure retains canonical publication semantics");
+    auto malformed=query;malformed.native_blocks[0].output_schema[0].name="inconsistent";
+    rejects([&]{build_catalyst_query(connection,malformed,provider);},"output name mismatch");
+    auto recovered=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query,provider));
+    check(recovered && recovered->output().size()==3 && recovered->output()[0]->expr_id()!=output[0]->expr_id() && splits==0,
+        "native parser preparation failure leaves subsequent real source-to-Project construction usable");
+}
 void scan_filter_project(d::Connection &connection) {
     Schema schema{{7,"k",{TypeKind::BigInt},false},{31,"v",{TypeKind::Varchar},true}};
     TableDefinition table({"must_not_be_opened.parquet"},schema);
@@ -590,6 +636,6 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);read_provider(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database);prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);read_provider(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

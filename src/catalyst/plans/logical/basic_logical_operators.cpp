@@ -21,9 +21,20 @@
 #include "cspark/catalyst/expressions/subquery_expression.hpp"
 
 namespace cspark::catalyst {
+Project::Prepared Project::prepare(ProjectList project_list, Ptr child, AliasProjectionOptions options) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(std::move(raw_children));
+    for (const auto &expression : project_list) if (!expression) throw std::invalid_argument("null Project named expression");
+    return {std::move(origin), std::move(children), std::move(project_list), options};
+}
 Project::Project(ProjectList project_list,Ptr child,AliasProjectionOptions options)
-    : OrderPreservingUnaryNode(std::move(child),options),project_list_(std::move(project_list)) {
-    for (const auto &expression : project_list_) if (!expression) throw std::invalid_argument("null Project named expression");
+    : Project(prepare(std::move(project_list), std::move(child), options)) {}
+Project::Project(Prepared &&prepared) noexcept
+    : OrderPreservingUnaryNode(std::move(prepared.origin), std::move(prepared.children), prepared.options),
+      project_list_(std::move(prepared.project_list)) {
+    static_assert(std::is_nothrow_move_constructible_v<ProjectList>);
+    static_assert(std::is_nothrow_default_constructible_v<std::once_flag>);
 }
 LogicalPlan::Attributes Project::output() const {
     Attributes result;

@@ -6,6 +6,8 @@
 
 And 与 Literal 保留原公开构造和永久节点类型，内部将 Origin、legacy children 及输入校验准备完毕后，再由 private consuming 构造器无分配移动。Expression、Leaf/Binary、InputTypes/Predicate 父链只为实际 And/Literal 路径提供 protected prepared overload，未给未知模板父类添加通用 `noexcept` 承诺。And 仍允许未解析或类型待检查的描述，不能把 Analyzer 的 Boolean 检查前移；Literal 单参仍先构造原生注释再检查 Value，双参仍先验证注释再检查 Value。固定 DuckDB 2.0.0 `value.hpp:72–81` 与 [`value.cpp:184–187`](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/types/value.cpp#L184) 明确 Value move 为 noexcept，实际只移动类型/附件并复制标量域，因此保持原 Value/annotations 字段，无需另包 native payload。准备值与 consuming 构造器不对普通调用方公开；true/false 静态对象寿命及 clone/tag/canonical 身份合同保持。构造准备详见[Tree owner](catalyst-trees.md#现有节点的构造准备)，新增测试尚未构建或运行。
 
+AttributeReference 与 Alias 也保持原 public ctor/default ExprId，内部委托 private prepare/consume；NamedExpression/Attribute 父链只消费已捕获 Origin。AttributeReference 保留注释缺省与显式 nullptr 的区别，Alias 仍持有原 legacy children vector，不提前拒绝未解析描述。固定 DuckDB 2.0.0 LogicalType 的 noexcept move 及 Metadata 的 shared_ptr 移动支持消费阶段；可能分配的原生注释、字符串和 children 均在准备阶段完成。实际 [native query parser](../../src/native_planning/catalyst_query.cpp) 与 [关系工厂](../../src/catalyst/plans/logical/data_source_v2_relation.cpp)直接使用这些永久节点，clone/with_*/new_instance/to_attribute 的身份与 metadata 算法不变。新增 [expressions_test](../../tests/catalyst/expressions_test.cpp)覆盖默认 ExprId 单次求值、Origin、注释/metadata、身份及失败恢复，尚未构建或运行；这仍是旧共享图的构造前置，未迁移 Member 或 GC 字段。
+
 ## 固定来源与接口对应
 
 统一底稿为 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际从校验过的固定归档读取以下实现及相关测试；`...` 仅压缩表格包路径，精确路径和摘要归逐文件清单。

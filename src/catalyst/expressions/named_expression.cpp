@@ -54,10 +54,36 @@ std::string unresolved_name(const std::vector<std::string> &parts) {
 std::string NamedExpression::qualified_name() const { return qualified(qualifier(), name()); }
 AttributePtr Attribute::to_attribute() const { return std::dynamic_pointer_cast<const Attribute>(self()); }
 AttributeSet Attribute::references() const { return AttributeSet(to_attribute()); }
+AttributeReference::Prepared AttributeReference::prepare(std::string &&name, duckdb::LogicalType &&type,
+        bool nullable, Metadata &&metadata, ExprId id, std::vector<std::string> &&qualifier,
+        std::optional<TypeAnnotationsPtr> &&annotations) {
+    auto origin = capture_origin();
+    auto prepared_name = std::move(name);
+    auto prepared_type = std::move(type);
+    // An engaged optional containing nullptr is intentionally different from
+    // absence: only absence asks the native schema to create empty annotations.
+    auto prepared_annotations = annotations ? *annotations : TypeAnnotations::native_empty(prepared_type);
+    Prepared prepared{std::move(origin), std::move(prepared_name), std::move(prepared_type),
+        std::move(prepared_annotations), nullable, std::move(metadata), id, std::move(qualifier)};
+    validate_type_annotations(prepared.type, prepared.annotations);
+    return prepared;
+}
 AttributeReference::AttributeReference(std::string name, duckdb::LogicalType type, bool nullable, Metadata metadata,
         ExprId id, std::vector<std::string> qualifier, std::optional<TypeAnnotationsPtr> annotations)
-    : name_(std::move(name)), type_(std::move(type)), annotations_(annotations ? *annotations : TypeAnnotations::native_empty(type_)), nullable_(nullable), metadata_(std::move(metadata)),
-      id_(id), qualifier_(std::move(qualifier)) { validate_type_annotations(type_, annotations_); }
+    : AttributeReference(prepare(std::move(name), std::move(type), nullable, std::move(metadata), id,
+        std::move(qualifier), std::move(annotations))) {}
+AttributeReference::AttributeReference(Prepared &&prepared) noexcept
+    : Attribute(std::move(prepared.origin)), name_(std::move(prepared.name)), type_(std::move(prepared.type)),
+      annotations_(std::move(prepared.annotations)), nullable_(prepared.nullable), metadata_(std::move(prepared.metadata)),
+      id_(prepared.id), qualifier_(std::move(prepared.qualifier)) {
+    static_assert(std::is_nothrow_move_constructible_v<Prepared>);
+    static_assert(std::is_nothrow_move_constructible_v<std::string>);
+    static_assert(std::is_nothrow_move_constructible_v<duckdb::LogicalType>);
+    static_assert(std::is_nothrow_move_constructible_v<TypeAnnotationsPtr>);
+    static_assert(std::is_nothrow_move_constructible_v<Metadata>);
+    static_assert(std::is_nothrow_copy_constructible_v<ExprId>);
+    static_assert(std::is_nothrow_move_constructible_v<std::vector<std::string>>);
+}
 bool AttributeReference::same_parameters(const Expression &expression) const {
     const auto &other = dynamic_cast<const AttributeReference &>(expression);
     return name_ == other.name_ && type_.EqualsIncludingCollation(other.type_) && same_type_annotations(annotations_, other.annotations_) && nullable_ == other.nullable_ &&
@@ -105,11 +131,31 @@ std::string AttributeReference::code_arguments() const { return quote_json(name_
 AnyTreeNode::JsonFields AttributeReference::json_fields() const {
     return {{"name", quote_json(name_)}, {"dataType", quote_json(type_.ToString())}, {"nullable", nullable_ ? "true" : "false"}, {"exprId", std::to_string(id_.id)}};
 }
+Alias::Prepared Alias::prepare(Ptr &&child, std::string &&name, ExprId id, std::vector<std::string> &&qualifier,
+        std::optional<Metadata> &&explicit_metadata, std::vector<std::string> &&non_inheritable_metadata_keys) {
+    // Alias owns this vector directly, rather than inheriting UnaryLike. Its
+    // original NamedExpression parent captures Origin before vector allocation.
+    auto origin = capture_origin();
+    Prepared prepared{std::move(origin), Children{std::move(child)}, std::move(name), id, std::move(qualifier),
+        std::move(explicit_metadata), std::move(non_inheritable_metadata_keys)};
+    if (!prepared.children[0]) throw std::invalid_argument("null Alias child");
+    return prepared;
+}
 Alias::Alias(Ptr child, std::string name, ExprId id, std::vector<std::string> qualifier,
         std::optional<Metadata> explicit_metadata, std::vector<std::string> non_inheritable_metadata_keys)
-    : children_{std::move(child)}, name_(std::move(name)), id_(id), qualifier_(std::move(qualifier)),
-      explicit_metadata_(std::move(explicit_metadata)), non_inheritable_metadata_keys_(std::move(non_inheritable_metadata_keys)) {
-    if (!children_[0]) throw std::invalid_argument("null Alias child");
+    : Alias(prepare(std::move(child), std::move(name), id, std::move(qualifier), std::move(explicit_metadata),
+        std::move(non_inheritable_metadata_keys))) {}
+Alias::Alias(Prepared &&prepared) noexcept
+    : NamedExpression(std::move(prepared.origin)), children_(std::move(prepared.children)),
+      name_(std::move(prepared.name)), id_(prepared.id), qualifier_(std::move(prepared.qualifier)),
+      explicit_metadata_(std::move(prepared.explicit_metadata)),
+      non_inheritable_metadata_keys_(std::move(prepared.non_inheritable_metadata_keys)) {
+    static_assert(std::is_nothrow_move_constructible_v<Prepared>);
+    static_assert(std::is_nothrow_move_constructible_v<Children>);
+    static_assert(std::is_nothrow_move_constructible_v<std::string>);
+    static_assert(std::is_nothrow_copy_constructible_v<ExprId>);
+    static_assert(std::is_nothrow_move_constructible_v<std::vector<std::string>>);
+    static_assert(std::is_nothrow_move_constructible_v<std::optional<Metadata>>);
 }
 bool Alias::resolved() const { return Expression::resolved() && !dynamic_cast<const Generator *>(child().get()); }
 Metadata Alias::metadata() const {
