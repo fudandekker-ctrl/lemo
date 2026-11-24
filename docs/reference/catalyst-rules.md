@@ -876,7 +876,9 @@ pruned_child 保留输出次序，仅在存在多余列时插 Project；新节�
 
 未迁移的源分支明确为 Python/Arrow 的 FlatMapGroupsInPandas 和本规则对流式 UpdateEventTimeWatermarkColumn 的属性传播；[该永久节点/原Analyzer批清理](#eliminate-event-time-watermark)已另接入，不能据此称本规则的对应分支已迁。未使用 nodeName 无操作占位。AttachDistributedSequence 元信息已移植，但 internal distributed_sequence_id/Scala 内部调用、pandas API 和序号执行仍未接通，不能声称该执行域已获支持。Python/流式未迁部分不计作源 object 无差异移植。
 
-实际核读 ColumnPruning object 全文及 ColumnPruningSuite 的全部测试主体；源 suite 是 PushPredicateThroughNonJoin、ColumnPruning、RemoveNoopOperators、CollapseProject 的组合，不能将组合后的全部形状归给单规则。本地 [catalyst_column_pruning](../../tests/duckdb/column_pruning_test.cpp)直接验证上述节点、生成索引、保护与清理分支、MergeRows/序号元信息，并使用源顺序 FixedPoint(PushPredicateThroughNonJoin,ColumnPruning,RemoveNoopOperators,CollapseProject) 消费两个 Nested helper及检查幂等；该独立测试批次不代表完整默认 Optimizer。
+实际核读 ColumnPruning object 全文及 ColumnPruningSuite 的全部测试主体；源 suite 是 PushPredicateThroughNonJoin、ColumnPruning、RemoveNoopOperators、CollapseProject 的组合，不能将组合后的全部形状归给单规则。本地 原ColumnPruning注册夹具已迁移：实际MergeRows/Sequence/Generator/CTE描述与四规则FixedPoint批次使用NodeFactory，输入策略/Planner保存traced LP/PP和字段身份；原Task值、NULL/重复/排序/业务名对照及关闭nested pruning合法路径保留。只适配原夹具，不改产品规则；尚未构建/运行，待Union/列域同快照集中验证。
+
+[catalyst_column_pruning](../../tests/duckdb/column_pruning_test.cpp)直接验证上述节点、生成索引、保护与清理分支、MergeRows/序号元信息，并使用源顺序 FixedPoint(PushPredicateThroughNonJoin,ColumnPruning,RemoveNoopOperators,CollapseProject) 消费两个 Nested helper及检查幂等；该独立测试批次不代表完整默认 Optimizer。
 
 普通 Sort/Project 和 Expand/Project 经过真实 SparkPlanner/BasicOperators→EnsureRequirements→完整 DuckDB Task，比较规则前后 NULL、重复、行数与顺序，源输入只建立一次；没有普通算子间物化。Window/Generate/MergeRows/序号及 SetOperation/CTE 部分是规划元信息验证，不代表其执行后端；源 MapPartitions 组合用例依赖 JVM encoder，未在此冒称 native 对象执行已支持。上游 JVM suite、生产 PG SQL、Shuffle、多 Worker、取消和恢复未运行。默认 Optimizer 批次与全局切换继续待闭合。
 
