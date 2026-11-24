@@ -1,6 +1,7 @@
 // Planning-domain adaptation of Spark 4.0.1 LazyTry/ExtendedAnalysisException.
 #pragma once
 #include "cspark/catalyst/analysis/planning_failure_fields.hpp"
+#include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include "cspark/catalyst/trees/planning_fields.hpp"
 #include <exception>
 #include <memory>
@@ -59,8 +60,12 @@ public:
     const std::exception_ptr &exception() const noexcept { return exception_; }
 private:
     friend class PlanningFailure;
+    friend struct NativeQualification<NativePlanningError>;
     explicit NativePlanningError(std::exception_ptr error) noexcept : exception_(std::move(error)) {}
+    NativePlanningError(std::exception_ptr error, PlanningNativeErrorWitness witness) noexcept
+        : exception_(std::move(error)), witness_(std::move(witness)) {}
     std::exception_ptr exception_;
+    std::optional<PlanningNativeErrorWitness> witness_;
 };
 template<> struct NativeQualification<NativePlanningError> {
     static NativePlanningError prepare(NativePlanningError value);
@@ -78,6 +83,8 @@ public:
     using ActualPtr = execution::PlanningBorrow<const AnyTreeNode>;
     static Ptr capture_current(execution::PlanningOwnerAccess &);
     static Ptr capture(execution::PlanningOwnerAccess &, std::exception_ptr);
+    static Ptr capture_native(execution::PlanningOwnerAccess &, std::exception_ptr,
+        const PlanningNativeErrorWitness &);
     static Ptr from_fields(execution::PlanningOwnerAccess &, PlanningFailureValue, ActualPtr, Ptr,
         PlanningFailureAdapter);
     static Ptr with_plan(execution::PlanningOwnerAccess &, Ptr, ActualPtr, PlanningFailureAdapter);
@@ -86,6 +93,7 @@ public:
     [[noreturn]] static void rethrow(execution::PlanningOwnerAccess &, Ptr);
     uint64_t identity() const { return fields_.get<0>(); }
     PlanningFailureKind kind() const;
+    bool matches_native_exception(const std::exception_ptr &) const noexcept;
     const std::optional<PlanningFailureValue> &value() const { return fields_.get<1>(); }
     const std::string &simple_message() const { return fields_.get<2>(); }
     ActualPtr actual() const;

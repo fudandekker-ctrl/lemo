@@ -87,6 +87,15 @@ PlanningFailureHandle PlanningFailureHandle::cause() const {
     });
     return result;
 }
+void PlanningNativeErrorWitness::validate(const std::exception_ptr &error) const {
+    if (!error) throw std::invalid_argument("native error witness requires an actual exception");
+    if (error != error_) std::rethrow_exception(error);
+    try { std::rethrow_exception(error); }
+    catch (const std::exception &original) {
+        if (!type_ || typeid(original) != *type_ || dynamic_cast<const void *>(&original) != object_ ||
+            !revalidate_ || !revalidate_(original)) throw;
+    }
+}
 NativePlanningError NativeQualification<NativePlanningError>::prepare(NativePlanningError value) {
     validate(value);
     // exception_ptr uses the language runtime's exception allocation; the
@@ -95,6 +104,7 @@ NativePlanningError NativeQualification<NativePlanningError>::prepare(NativePlan
 }
 void NativeQualification<NativePlanningError>::validate(const NativePlanningError &value) {
     if (!value.exception()) throw std::invalid_argument("empty native planning error");
+    if (value.witness_) { value.witness_->validate(value.exception()); return; }
     try { std::rethrow_exception(value.exception()); }
     catch (const std::exception &error) {
         if (builtin_native_error(error)) return;
@@ -152,6 +162,24 @@ PlanningFailure::Ptr PlanningFailure::capture(execution::PlanningOwnerAccess &ac
             ActualPtr(), Ptr(), std::optional<QualifiedNative<NativePlanningError>>(std::move(leaf)),
             std::optional<PlanningFailureAdapter>());
     }
+}
+PlanningFailure::Ptr PlanningFailure::capture_native(execution::PlanningOwnerAccess &access,
+        std::exception_ptr error, const PlanningNativeErrorWitness &witness) {
+    if (!error) throw std::invalid_argument("native planning failure capture requires an actual exception");
+    try { std::rethrow_exception(error); }
+    catch (const std::bad_alloc &) { throw; }
+    catch (const cspark::Cancelled &) { throw; }
+    catch (const std::exception &native) {
+        witness.validate(error);
+        auto leaf = qualify_native(NativePlanningError(error, witness));
+        return NodeFactory<PlanningFailure>::make(access, std::optional<PlanningFailureValue>(), std::string(native.what()),
+            ActualPtr(), Ptr(), std::optional<QualifiedNative<NativePlanningError>>(std::move(leaf)),
+            std::optional<PlanningFailureAdapter>());
+    }
+}
+bool PlanningFailure::matches_native_exception(const std::exception_ptr &error) const noexcept {
+    const auto &native = fields_.get<5>();
+    return native && native->get().exception() == error;
 }
 PlanningFailure::Ptr PlanningFailure::import_handle(execution::PlanningOwnerAccess &access,
         const PlanningFailureHandle &handle) { return handle.local(access); }

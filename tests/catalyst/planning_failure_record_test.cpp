@@ -44,6 +44,32 @@ inline ReviewedNativeLeaf cspark::catalyst::NativeQualification<ReviewedNativeLe
 class UnknownNativeLeaf final : public ReviewedNativeLeaf {};
 class UnknownDerivedError final : public ReviewedNativeError {};
 
+class ExternalNativeTestError;
+namespace cspark::catalyst {
+template<> struct ExternalPlanningNativeErrorQualification<ExternalNativeTestError> {
+    static bool allows(const ExternalNativeTestError &);
+};
+}
+std::atomic<bool> reject_external_domain{false}, fail_external_validation_allocation{false};
+// No project Source/CRTP; this stands for one separately reviewed stock type.
+class ExternalNativeTestError : public std::runtime_error {
+public:
+    explicit ExternalNativeTestError(int code) : std::runtime_error("external native payload"), code(code) {}
+    const int code;
+};
+inline bool cspark::catalyst::ExternalPlanningNativeErrorQualification<ExternalNativeTestError>::allows(
+        const ExternalNativeTestError &original) {
+    if (fail_external_validation_allocation) throw std::bad_alloc();
+    return original.code==7 && !reject_external_domain;
+}
+class UnknownExternalNativeError final : public ExternalNativeTestError {
+public:
+    explicit UnknownExternalNativeError(cspark::catalyst::PlanningFailureHandle hidden)
+        : ExternalNativeTestError(7), hidden_(std::move(hidden)) {}
+private:
+    cspark::catalyst::PlanningFailureHandle hidden_;
+};
+
 namespace {
 using namespace cspark::catalyst;
 using namespace cspark::execution;
@@ -173,7 +199,9 @@ template<class Leaf> void structured_catalog_leaf(Leaf original) {
     uint64_t identity = 0;
     PlanningFailureHandle saved;
     try { host.invoke([&](PlanningOwnerAccess &access) {
-        auto record = PlanningFailure::capture(access, std::make_exception_ptr(original));
+        auto original_pointer = std::make_exception_ptr(original);
+        auto record = PlanningFailure::capture(access, original_pointer);
+        check(!record->matches_native_exception(original_pointer), "structured facade exceptions must not become native eptr identity fields");
         identity = record->identity();
         PlanningFailure::rethrow(access, record);
     }); } catch (const AnalysisException &error) {
@@ -265,9 +293,82 @@ void actual_catalog_failure_hierarchy() {
     host.close();
 }
 
+static_assert(!std::is_default_constructible_v<PlanningNativeErrorWitness> &&
+    !std::is_constructible_v<PlanningNativeErrorWitness,std::exception_ptr>, "native witnesses cannot be forged from an unchecked eptr");
+static_assert(!PlanningFieldTraits<PlanningNativeErrorWitness>::allowed,
+    "the witness is not a generic field eligibility escape hatch");
+void external_native_witness_preserves_original_object() {
+    PlanningHeapHost host;
+    auto original=std::make_exception_ptr(ExternalNativeTestError(7));
+    const void *object=nullptr;
+    try {std::rethrow_exception(original);}catch(const ExternalNativeTestError &error){object=dynamic_cast<const void *>(&error);}
+    auto witness=PlanningNativeErrorWitness::certify<ExternalNativeTestError>(original);
+    PlanningFailureHandle retained;
+    host.invoke([&](PlanningOwnerAccess &access){
+        auto failure=PlanningFailure::capture_native(access,original,witness);
+        check(failure->matches_native_exception(original) && !failure->matches_native_exception({}),
+            "native failure identity matcher must directly compare the retained exception pointer");
+        retained=PlanningFailure::export_handle(access,failure);
+    });
+    host.collect();
+    std::exception_ptr received;
+    try {retained.rethrow();}catch(const ExternalNativeTestError &error){
+        check(typeid(error)==typeid(ExternalNativeTestError) && dynamic_cast<const void *>(&error)==object && error.code==7,
+            "external native replay copies or slices the authenticated original object");
+        received=std::current_exception();
+    }
+    check(received==original,"external native record must rethrow the same runtime exception allocation across collection");
+    host.invoke([&](PlanningOwnerAccess &access){
+        auto same=PlanningFailure::import_handle(access,retained);
+        check(same->matches_native_exception(received),"external native record loses its original eptr after facade replay");
+    });
+    received={};
+    try {host.invoke([&](PlanningOwnerAccess &access){(void)PlanningFailure::capture(access,original);});}
+    catch(...){received=std::current_exception();}
+    check(received==original,"a local external witness must not silently register its type for generic capture");
+    auto other=std::make_exception_ptr(ExternalNativeTestError(7));
+    try {host.invoke([&](PlanningOwnerAccess &access){(void)PlanningFailure::capture_native(access,other,witness);});}
+    catch(...){received=std::current_exception();}
+    check(received==other,"a witness for another exception allocation cannot certify this pointer/object");
+    reject_external_domain=true;
+    try {host.invoke([&](PlanningOwnerAccess &access){(void)PlanningFailure::capture_native(access,original,witness);});}
+    catch(...){received=std::current_exception();}
+    reject_external_domain=false;
+    check(received==original,"record publication must revalidate the original object's certified domain");
+    fail_external_validation_allocation=true;bool allocation_failed=false;
+    try {host.invoke([&](PlanningOwnerAccess &access){(void)PlanningFailure::capture_native(access,original,witness);});}
+    catch(const std::bad_alloc &){allocation_failed=true;}
+    fail_external_validation_allocation=false;
+    check(allocation_failed,"qualification allocation failure must remain retryable rather than being replaced or cached");
+    retained={};host.collect();host.close();
+}
+void external_native_witness_rejects_unknown_graph_and_nested_payloads() {
+    PlanningHeapHost host;
+    std::exception_ptr unknown;
+    host.invoke([&](PlanningOwnerAccess &access){
+        auto root=PlanningFailure::export_handle(access,PlanningFailure::capture(access,
+            std::make_exception_ptr(std::runtime_error("hidden managed failure root"))));
+        unknown=std::make_exception_ptr(UnknownExternalNativeError(root));
+    });
+    std::exception_ptr received;
+    try {(void)PlanningNativeErrorWitness::certify<ExternalNativeTestError>(unknown);}catch(...){received=std::current_exception();}
+    check(received==unknown,"an unknown external derived type with a hidden GC root cannot inherit a stock type witness");
+    auto outside=std::make_exception_ptr(ExternalNativeTestError(8));
+    try {(void)PlanningNativeErrorWitness::certify<ExternalNativeTestError>(outside);}catch(...){received=std::current_exception();}
+    check(received==outside,"an exact external type outside the closed payload domain must propagate its original exception");
+    std::exception_ptr nested;
+    try {throw std::runtime_error("nested source");}catch(...){
+        try {std::throw_with_nested(ExternalNativeTestError(7));}catch(...){nested=std::current_exception();}
+    }
+    try {(void)PlanningNativeErrorWitness::certify<ExternalNativeTestError>(nested);}catch(...){received=std::current_exception();}
+    check(received==nested,"throw_with_nested stock wrappers are unknown dynamic types, not reviewed native leaves");
+    rejects([&]{host.close();}); // The rejected original still owns its explicit hidden Root.
+    unknown={};received={};outside={};nested={};host.collect();host.close();
+}
+
 }
 int main() {
-    try { retained_record_and_actual_plan(); allocation_failure_retries_without_publishing_failure(); native_error_identity_and_closed_adapter(); single_source_native_leaf_preserves_exact_exception(); actual_catalog_failure_hierarchy(); catalog_leaf_preserves_actual_plan_cause_and_origin(); }
+    try { retained_record_and_actual_plan(); allocation_failure_retries_without_publishing_failure(); native_error_identity_and_closed_adapter(); single_source_native_leaf_preserves_exact_exception(); actual_catalog_failure_hierarchy(); catalog_leaf_preserves_actual_plan_cause_and_origin(); external_native_witness_preserves_original_object(); external_native_witness_rejects_unknown_graph_and_nested_payloads(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "planning failure record tests passed\n";
 }
