@@ -58,6 +58,8 @@ public:
         return result;
     }
 protected:
-    explicit InheritAnalysisRules(Ptr replacement) : UnaryLike(Children{std::move(replacement)}) {}
+    InheritAnalysisRules(PlanningOwnerAccess &access, PreparedOrigin &&origin,
+            PreparedChildren &&children) noexcept
+        : UnaryLike<RuntimeReplaceable>(access, std::move(origin), std::move(children)) {}
 };
 } // namespace cspark::catalyst
