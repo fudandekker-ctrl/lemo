@@ -279,12 +279,14 @@ void context_and_transform_contracts() {
     AnalysisHelperContext::mark_in_analyzer([&] {
         std::thread thread([&] {
             isolated = AnalysisHelperContext::in_analyzer() == 0 && AnalysisHelperContext::testing();
-            cspark::execution::PlanningHeapHost worker_heap;worker_heap.invoke([&](PlanningOwnerAccess &) {
-                AnalysisHelperContext::TestingScope worker_testing(true);
-                AnalysisHelperContext::mark_in_analyzer([&] { rejects([&] { project(source())->transform(nop); }, "called in Analyzer"); });
+            AnalysisHelperContext::mark_in_analyzer([&] {
+                isolated = isolated && AnalysisHelperContext::in_analyzer() == 1 &&
+                    AnalysisHelperContext::resolve_operator_depth() == 0;
             });
         });
         thread.join();
+        check(AnalysisHelperContext::in_analyzer() == 1,"native worker cannot change owner analyzer scope");
+        rejects([&] { plan->transform(nop); }, "called in Analyzer");
     });
     check(isolated, "analysis state thread isolation");
     {
