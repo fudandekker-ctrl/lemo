@@ -7,8 +7,11 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan_integrity.hpp"
 #include <iostream>
+#include "../planning_fixture.hpp"
 namespace {
 using namespace cspark::catalyst;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 namespace d = duckdb;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action) {
@@ -16,38 +19,39 @@ template<class F> void rejects(F action) {
     throw std::runtime_error("expected annotation contract rejection");
 }
 void contracts() {
+    auto access = cspark::execution::CurrentAccess::get();
     const auto integer = d::LogicalType::INTEGER;
     const auto inner_type = d::LogicalType::STRUCT({{"value", integer}});
     const auto metadata = MetadataBuilder().put("keep", std::string("yes")).put("drop", true).build();
     const auto inner = TypeAnnotations::struct_type(inner_type, {{"value", integer, false, metadata, {}}});
     const auto type = d::LogicalType::STRUCT({{"nested", inner_type}});
     const auto annotations = TypeAnnotations::struct_type(type, {{"nested", inner_type, false, {}, inner}});
-    auto attribute = std::make_shared<AttributeReference>("s", type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, annotations);
-    auto nested = std::make_shared<GetStructField>(attribute, 0);
-    auto field = std::make_shared<GetStructField>(nested, 0);
+    auto attribute = planning_node<AttributeReference>("s", type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, annotations);
+    auto nested = planning_node<GetStructField>(attribute, 0);
+    auto field = planning_node<GetStructField>(nested, 0);
     check(!field->nullable() && field->metadata() == metadata, "nested field annotations/NOT NULL survive extraction");
-    auto nullable = std::make_shared<GetStructField>(attribute->with_nullability(true), 0);
+    auto nullable = planning_node<GetStructField>(attribute->with_nullability(true), 0);
     check(nullable->nullable(), "parent NULL proof dominates field proof");
-    auto first = std::make_shared<Alias>(nested, "nested");
-    auto relation = std::make_shared<LocalRelation>(LogicalPlan::Attributes{attribute});
-    auto project = std::make_shared<Project>(Project::ProjectList{first}, relation);
-    auto projected_field = std::make_shared<GetStructField>(project->output()[0], 0);
-    auto alias = std::make_shared<Alias>(projected_field, "v", ExprId::new_expr_id(), std::vector<std::string>{}, std::nullopt, std::vector<std::string>{"drop"});
+    auto first = planning_node<Alias>(nested, "nested");
+    auto relation = planning_node<LocalRelation>(LogicalPlan::Attributes{attribute});
+    auto project = planning_node<Project>(Project::ProjectList{first}, relation);
+    auto projected_field = planning_node<GetStructField>(project->output()[0], 0);
+    auto alias = planning_node<Alias>(projected_field, "v", ExprId::new_expr_id(), std::vector<std::string>{}, std::nullopt, std::vector<std::string>{"drop"});
     check(alias->metadata().contains("keep") && !alias->metadata().contains("drop"), "SPARK-34805 field metadata inherits with exclusions across Project");
-    check(std::make_shared<Alias>(field, "v", ExprId::new_expr_id(), std::vector<std::string>{}, Metadata{})->metadata() == Metadata{}, "explicit empty metadata overrides inherited metadata");
+    check(planning_node<Alias>(field, "v", ExprId::new_expr_id(), std::vector<std::string>{}, Metadata{})->metadata() == Metadata{}, "explicit empty metadata overrides inherited metadata");
     check(same_type_annotations(attribute->clone()->type_annotations(), annotations) &&
           same_type_annotations(attribute->new_instance()->type_annotations(), annotations) &&
           same_type_annotations(attribute->with_name("renamed")->type_annotations(), annotations) &&
           same_type_annotations(attribute->canonicalized()->type_annotations(), annotations), "attribute copy/canonicalization retain nested metadata");
-    auto roundtrip = LocalRelation::from_schema(relation->schema());
+    auto roundtrip = LocalRelation::from_schema(access, relation->schema());
     check(roundtrip->schema().fields == relation->schema().fields, "schema roundtrip preserves recursive facts");
 
-    auto unknown = std::make_shared<AttributeReference>("u", type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotationsPtr{});
-    auto unknown_field = std::make_shared<GetStructField>(unknown, 0);
+    auto unknown = planning_node<AttributeReference>("u", type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotationsPtr{});
+    auto unknown_field = planning_node<GetStructField>(unknown, 0);
     check(unknown_field->nullable() && !unknown_field->type_annotations(), "unknown annotations stay conservative");
     rejects([&] { unknown_field->metadata(); });
-    check(!std::make_shared<Alias>(unknown, "u")->to_attribute()->type_annotations(), "Alias does not replace unknown with known-empty");
-    auto raw = std::make_shared<AttributeReference>("raw", type, false);
+    check(!planning_node<Alias>(unknown, "u")->to_attribute()->type_annotations(), "Alias does not replace unknown with known-empty");
+    auto raw = planning_node<AttributeReference>("raw", type, false);
     check(raw->type_annotations() && raw->type_annotations()->fields()[0].nullable, "explicit raw native schema has known-empty metadata and conservative NULL");
     check(!attribute->with_data_type(inner_type)->type_annotations(), "type change invalidates field proof");
     rejects([&] { TypeAnnotations::struct_type(type, {}); });
@@ -66,43 +70,43 @@ void contracts() {
     rejects([&] { TypeAnnotations::collection(integer, false); });
     rejects([&] { TypeAnnotations::map(integer, false); });
 
-    auto scalar = std::make_shared<ScalarSubquery>(relation);
+    auto scalar = planning_node<ScalarSubquery>(relation);
     check(same_type_annotations(scalar->type_annotations(), annotations), "scalar subquery preserves nested output annotations");
-    auto lateral = std::make_shared<LateralSubquery>(relation);
+    auto lateral = planning_node<LateralSubquery>(relation);
     check(same_type_annotations(lateral->type_annotations()->fields()[0].type_annotations, annotations), "lateral schema wraps output annotations");
     auto bound = BindReferences::bind_reference(attribute, AttributeSeq({attribute->with_nullability(true)}));
     check(bound->nullable() && same_type_annotations(bound->type_annotations(), annotations), "binding retains expression type annotations and takes input slot NULL flag");
     auto array_type = d::LogicalType::LIST(type);
-    auto array_attribute = std::make_shared<AttributeReference>("a", array_type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotations::collection(array_type, false, annotations));
-    auto name = std::make_shared<Literal>(d::Value("nested"));
+    auto array_attribute = planning_node<AttributeReference>("a", array_type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotations::collection(array_type, false, annotations));
+    auto name = planning_node<Literal>(d::Value("nested"));
     const ExtractValue::Resolver resolver = [](const std::string &a, const std::string &b) { return a == b; };
-    auto array_field = std::dynamic_pointer_cast<const GetArrayStructFields>(ExtractValue::apply(array_attribute, name, resolver));
+    auto array_field = planning_cast<const GetArrayStructFields>(ExtractValue::apply(array_attribute, name, resolver));
     check(array_field && !array_field->contains_null() && same_type_annotations(array_field->type_annotations()->children()[0], inner), "array field factory carries recursive annotations and derives element NULL flag");
-    auto array_item = std::make_shared<GetArrayItem>(array_attribute, std::make_shared<Literal>(d::Value(0)));
+    auto array_item = planning_node<GetArrayItem>(array_attribute, planning_node<Literal>(d::Value(0)));
     check(same_type_annotations(array_item->type_annotations(), annotations), "array item preserves element annotations");
-    auto unknown_array = std::make_shared<AttributeReference>("a", array_type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotationsPtr{});
+    auto unknown_array = planning_node<AttributeReference>("a", array_type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotationsPtr{});
     rejects([&] { ExtractValue::apply(unknown_array, name, resolver); });
     auto map_type = d::LogicalType::MAP(integer, type);
-    auto map_attribute = std::make_shared<AttributeReference>("m", map_type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotations::map(map_type, false, {}, annotations));
-    check(same_type_annotations(std::make_shared<GetMapValue>(map_attribute, std::make_shared<Literal>(d::Value(1)))->type_annotations(), annotations), "map lookup preserves value annotations");
+    auto map_attribute = planning_node<AttributeReference>("m", map_type, false, Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{}, TypeAnnotations::map(map_type, false, {}, annotations));
+    check(same_type_annotations(planning_node<GetMapValue>(map_attribute, planning_node<Literal>(d::Value(1)))->type_annotations(), annotations), "map lookup preserves value annotations");
 
     auto nullable_annotations = annotations->as_nullable();
     auto normalized = attribute->with_type_annotations(nullable_annotations);
     auto changed_metadata = TypeAnnotations::struct_type(type, {{"nested", inner_type, false, metadata, inner}});
     auto changed_attribute = attribute->with_type_annotations(changed_metadata);
     check(!changed_attribute->fast_equals(*attribute) && !changed_attribute->canonicalized()->fast_equals(*attribute->canonicalized()), "nested metadata affects full and canonical type identity");
-    auto metadata_plan = std::make_shared<Project>(Project::ProjectList{changed_attribute}, relation);
+    auto metadata_plan = planning_node<Project>(Project::ProjectList{changed_attribute}, relation);
     check(LogicalPlanIntegrity::has_unique_expr_ids_for_output(metadata_plan).has_value(), "ExprId integrity preserves nested metadata distinction");
     check(!LogicalPlanIntegrity::validate_schema_output(*metadata_plan, *relation), "schema compatibility ignores metadata as upstream");
-    auto only_null_changed = std::make_shared<Project>(Project::ProjectList{normalized}, relation);
+    auto only_null_changed = planning_node<Project>(Project::ProjectList{normalized}, relation);
     check(!LogicalPlanIntegrity::has_unique_expr_ids_for_output(only_null_changed), "ExprId integrity ignores recursive NULL flags");
     auto different_inner = TypeAnnotations::struct_type(inner_type, {{"value", integer, false, {}, {}}});
     auto different = TypeAnnotations::struct_type(type, {{"nested", inner_type, false, {}, different_inner}});
     auto changed = attribute->with_type_annotations(different);
     check(!attribute->fast_equals(*changed) && !attribute->canonicalized()->fast_equals(*changed->canonicalized()), "nested metadata participates in structural/canonical type identity");
-    auto invalid = std::make_shared<Project>(Project::ProjectList{changed}, relation);
+    auto invalid = planning_node<Project>(Project::ProjectList{changed}, relation);
     check(LogicalPlanIntegrity::has_unique_expr_ids_for_output(invalid).has_value(), "ExprId integrity detects nested metadata type conflict");
-    check(!LogicalPlanIntegrity::validate_schema_output(*relation, *std::make_shared<LocalRelation>(LogicalPlan::Attributes{changed})), "schema compatibility ignores metadata as source equalsIgnoreNullability");
+    check(!LogicalPlanIntegrity::validate_schema_output(*relation, *planning_node<LocalRelation>(LogicalPlan::Attributes{changed})), "schema compatibility ignores metadata as source equalsIgnoreNullability");
     const auto tuple = d::LogicalType::TUPLE(d::vector<d::LogicalType>{integer});
     auto logical_tuple = TypeAnnotations::struct_type(tuple, {{"", integer, false, metadata, {}}});
     auto native_tuple = TypeAnnotations::native_empty(tuple);
@@ -119,6 +123,6 @@ void contracts() {
 }
 }
 int main() {
-    try { contracts(); std::cout << "Type annotation contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { contracts(); }); host.close(); std::cout << "Type annotation contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
