@@ -3711,6 +3711,9 @@ IfTypeCoercion严格先处理异型两值：查wider type，成功只改值、�
 
 [直接测试](../../tests/duckdb/conditional_coercion_test.cpp)连接两个真实规则/helper、原RuleExecutor/Combined、已有CastSupport与完整Native CASE表达式；核分支优先顺序、NULL条件两步、条件与缺省ELSE保留、Decimal与literal宽度的独立DuckDB SQL类型/值对照、BOOL组合cast、Nested CASE/If、选中/未选中错误、列批次NULL/重叠条件/重复、描述跨实例重绑、身份/tag/原树/固定点、未就绪/analyzed、provider None/异常/无效类型/TRY拒绝及closure寿命。字段名resolver组合和其他未覆盖类型/probe域保留待办，不据源码未见问题扩成验证通过。仅元信息断言覆盖同型复杂Schema忽略NULL/metadata，不把它写成复杂类型转换或Task验证。[本批五项最终报告](../../runs/test-runner/20261123-conditional-coercion-final-r3/report.json)通过，范围为本规则/native组合、原Conditional节点、Implicit规则、TypeCoercionRule及模块归属。独立审查后补充Cast identity/UnaryPositive、原生cast_to_type根slot及未知节点拒绝的[探针单项报告](../../runs/test-runner/20261123-conditional-coercion-probe-final/report.json)通过；expected根slot类型来自实际compiler输出的原生表达式，非规划probe本身。生产代码与其余四项测试/制品未变，复用上面五项报告中的对应通过证据。前两次准备因新测试漏RuleExecutor头文件、派生规则vector需显式转基类vector而编译失败，均未执行测试；已按既有接口修正，不改保护/断言语义，不将runner的environment-failure写成外部环境故障。
 
+规划图迁移分支已完整适配原catalyst_conditional_coercion注册夹具：If/CaseWhen helper、实际FixedPoint/Combined与原native服务均经NodeFactory/Member，失败/None/无效类型/TRY回调显式捕获。原35处check、9处rejects及全部字符串预期保留；新增一处weak Connection释放检查，producer构造frame结束并collect后再用新实例执行保留描述，避免frame pin使旧寿命断言间接化。未新增条件类型策略，尚未编译运行，与两种除法包集中验证，新独立审查未执行。
+
+
 待办仍属最终目标：literal敏感其余节点、复杂类型/附件/alias/collation合并资格、完整普通/ANSI类型列表和native父绑定准备、生产配置/目录与默认Analyzer/PG/Task交接尚未闭合。缺能力明确拒绝，不以默认No-op或旧链补位；本批原分支结构不要求当场补齐全部类型及函数。
 
 
