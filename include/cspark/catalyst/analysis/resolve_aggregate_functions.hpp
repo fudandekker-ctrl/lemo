@@ -24,16 +24,22 @@ class ResolveAggregateFunctions final : public Rule<LogicalPlan> {
 public:
     using Expressions=Expression::Children;
     using ExtraExpressions=Aggregate::AggregateList;
-    using BuildOperator=std::function<LogicalPlan::Ptr(const Expressions &,const std::shared_ptr<const Aggregate> &)>;
-    explicit ResolveAggregateFunctions(std::shared_ptr<const CollationRulesRunner> collation={}, bool run_collation=true);
+    using BuildOperator=std::function<LogicalPlan::Ptr(const Expressions &,const PlanningBorrow<const Aggregate> &)>;
+private:
+    struct GCArgs { std::string name;std::tuple<cppgc::Member<const CollationRulesRunner>,bool> fields; };
+    friend struct NodeFactory<ResolveAggregateFunctions>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CollationRulesRunner> = {},bool = true);
+public:
+    ResolveAggregateFunctions(PlanningOwnerAccess &access,GCArgs &&args) noexcept:Rule(access,std::move(args.name)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule::Trace(v);fields_.Trace(v); }
     Ptr apply(const Ptr &) const override;
     Ptr do_apply(const Ptr &) const;
-    std::pair<ExtraExpressions,Expressions> resolve_exprs_with_aggregate(const Expressions &,const std::shared_ptr<const Aggregate> &) const;
-    Ptr resolve_operator_with_aggregate(const Expressions &,const std::shared_ptr<const Aggregate> &,const BuildOperator &) const;
+    std::pair<ExtraExpressions,Expressions> resolve_exprs_with_aggregate(const Expressions &,const PlanningBorrow<const Aggregate> &) const;
+    Ptr resolve_operator_with_aggregate(const Expressions &,const PlanningBorrow<const Aggregate> &,const BuildOperator &) const;
 private:
-    Expression::Ptr build_agg_expr_list(const Expression::Ptr &,const std::shared_ptr<const Aggregate> &,ExtraExpressions &) const;
+    Expression::Ptr build_agg_expr_list(const Expression::Ptr &,const PlanningBorrow<const Aggregate> &,ExtraExpressions &) const;
     static Expression::Ptr trim_temp_resolved_column(const Expression::Ptr &);
-    const std::shared_ptr<const CollationRulesRunner> collation_;
-    const bool run_collation_;
+    PlanningBorrow<const CollationRulesRunner> collation() const {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+    PlanningFields<cppgc::Member<const CollationRulesRunner>,bool> fields_;
 };
 } // namespace cspark::catalyst
