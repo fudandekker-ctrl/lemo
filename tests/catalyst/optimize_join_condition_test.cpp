@@ -8,12 +8,17 @@
 #include "cspark/catalyst/expressions/conditional_expressions.hpp"
 #include "cspark/catalyst/rules/rule_executor.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/execution/planning_heap.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 #include <iostream>
 
 // Spark 4.0.1 / 29434ea: OptimizeJoinCondition.scala and its suite.
 // Extra context eligibility is the explicitly approved native adaptation.
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
+template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
 using Expr = Expression::Ptr;
 using LP = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -26,7 +31,12 @@ template<class F> void rejects(F action, const char *fragment) {
 // Describes volatile evaluation only; never substitutes for a native evaluator.
 class Volatile final : public UnevaluableExpression<UnaryExpression> {
 public:
-    explicit Volatile(Ptr child) : UnevaluableExpression(std::move(child)) {}
+private:
+    struct GCArgs{PreparedOrigin origin;UnaryLike<Expression>::PreparedChildren children;std::tuple<>fields;};friend struct NodeFactory<Volatile>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Ptr child){return {capture_origin(),prepare_children(access,{std::move(child)}),{}};}
+public:
+    Volatile(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnevaluableExpression<UnaryExpression>(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{UnevaluableExpression<UnaryExpression>::Trace(v);fields_.Trace(v);}
     bool deterministic() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     bool nullable() const override { return true; }
@@ -35,164 +45,176 @@ public:
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Volatile>(children.at(0)); }
+    Ptr copy_with_children(Children children) const override { return make<Volatile>(children.at(0)); }
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
+private:PlanningFields<>fields_;
 };
-class Executor final : public RuleExecutor<LogicalPlan> {
+class Executor final:public RuleExecutor<LogicalPlan> {
+    using Factory=OptimizeJoinCondition::EqualityFactory;using Stored=typename FieldCodec<Factory>::Stored;
+    struct GCArgs{std::tuple<Stored>fields;};friend struct NodeFactory<Executor>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Factory factory){return {{FieldCodec<Factory>::store(access,std::move(factory))}};}
 public:
-    explicit Executor(OptimizeJoinCondition::EqualityFactory factory) : factory_(std::move(factory)) {}
+    Executor(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{RuleExecutor<LogicalPlan>::Trace(v);fields_.Trace(v);}
 protected:
-    std::string name() const override { return "OptimizeJoinConditionFixture"; }
-    std::vector<Batch> batches() const override {
-        return {{"Optimize join condition",fixed_point(1),{std::make_shared<OptimizeJoinCondition>(factory_)}}};
-    }
-private:
-    OptimizeJoinCondition::EqualityFactory factory_;
+    std::string name()const override{return "OptimizeJoinConditionFixture";}
+    std::vector<Batch>batches()const override{auto access=CurrentAccess::get();return {{"Optimize join condition",fixed_point(1),{make<OptimizeJoinCondition>(FieldRead<Stored>::read(access,fields_.get<0>()))}}};}
+private:PlanningFields<Stored>fields_;
 };
 // Source-supported defaultBatches extension used only to exercise real exclusion.
-class ExclusionFixture final : public Optimizer {
+class ExclusionFixture final:public Optimizer {
+    using Factory=OptimizeJoinCondition::EqualityFactory;using Stored=typename FieldCodec<Factory>::Stored;
+    struct GCArgs{BaseGCArgs base;std::tuple<Stored>fields;};friend struct NodeFactory<ExclusionFixture>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Factory factory,OptimizerSettings settings){return {prepare_base(access,{},std::move(settings)),{FieldCodec<Factory>::store(access,std::move(factory))}};}
 public:
-    ExclusionFixture(OptimizeJoinCondition::EqualityFactory factory, OptimizerSettings settings)
-        : Optimizer(nullptr,std::move(settings)), factory_(std::move(factory)) {}
-    std::vector<Batch> default_batches() const override {
-        return {{"Optimize join condition",fixed_point(1),{std::make_shared<OptimizeJoinCondition>(factory_)}}};
-    }
-private:
-    OptimizeJoinCondition::EqualityFactory factory_;
+    ExclusionFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{Optimizer::Trace(v);fields_.Trace(v);}
+    std::vector<Batch>default_batches()const override{auto access=CurrentAccess::get();return {{"Optimize join condition",fixed_point(1),{make<OptimizeJoinCondition>(FieldRead<Stored>::read(access,fields_.get<0>()))}}};}
+private:PlanningFields<Stored>fields_;
 };
-class Unassembled final : public Optimizer {
+class Unassembled final:public Optimizer {
+    struct GCArgs{BaseGCArgs base;};friend struct NodeFactory<Unassembled>;
+    static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,{})};}
+public:Unassembled(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)){}
+};
+class BindCount final:public cspark::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<int>fields;};friend struct NodeFactory<BindCount>;
+    static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:
-    Unassembled() : Optimizer(nullptr) {}
+    BindCount(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}
+    void increment()const{++fields_.get<0>();}int value()const{return fields_.get<0>();}
+private:mutable PlanningFields<int>fields_;
 };
 struct Fixture {
     duckdb::DuckDB database{nullptr};
-    duckdb::Connection connection{database};
-    AttributePtr a = std::make_shared<AttributeReference>("key",duckdb::LogicalType::INTEGER);
-    AttributePtr b = std::make_shared<AttributeReference>("key",duckdb::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,b})};
-    LP left = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a});
-    LP right = std::make_shared<LocalRelation>(LogicalPlan::Attributes{b});
-    int binds = 0;
-    OptimizeJoinCondition::EqualityFactory factory() {
-        return [this](const Expr &l,const Expr &r) {
-            ++binds;
-            return std::dynamic_pointer_cast<const EqualNullSafe>(
-                compiler.bind_comparison(std::make_shared<EqualNullSafe>(l,r)));
-        };
+    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    std::shared_ptr<duckdb::Connection>connection=lease.get();
+    AttributePtr a = make<AttributeReference>("key",duckdb::LogicalType::INTEGER);
+    AttributePtr b = make<AttributeReference>("key",duckdb::LogicalType::INTEGER);
+    cspark::CatalystExpressionCompiler compiler{*connection,AttributeSeq({a,b})};
+    LP left = make<LocalRelation>(LogicalPlan::Attributes{a});
+    LP right = make<LocalRelation>(LogicalPlan::Attributes{b});
+    PlanningBorrow<const BindCount> binds=make<BindCount>();
+    OptimizeJoinCondition::EqualityFactory factory(){
+        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr,AttributePtr,PlanningBorrow<const BindCount>>;
+        return closure<OptimizeJoinCondition::EqualityFactory>(Captures{qualify_native(lease),a,b,binds},[](PlanningOwnerAccess &,const Captures &captures,const Expr &l,const Expr &r){
+            std::get<3>(captures)->increment();return planning_cast<const EqualNullSafe>(cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)})).bind_comparison(make<EqualNullSafe>(l,r)));
+        });
     }
     Expr pattern(const Expr &l,const Expr &r,bool reverse_or=false,bool reverse_null=false) {
-        auto equal = compiler.bind_comparison(std::make_shared<EqualTo>(l,r));
-        Expr both = std::make_shared<And>(std::make_shared<IsNull>(reverse_null?r:l),
-            std::make_shared<IsNull>(reverse_null?l:r));
-        return reverse_or ? Expr(std::make_shared<Or>(both,equal)) : Expr(std::make_shared<Or>(equal,both));
+        auto equal = compiler.bind_comparison(make<EqualTo>(l,r));
+        Expr both = make<And>(make<IsNull>(reverse_null?r:l),
+            make<IsNull>(reverse_null?l:r));
+        return reverse_or ? Expr(make<Or>(both,equal)) : Expr(make<Or>(equal,both));
     }
-    auto join(Expr condition,JoinType::Ptr type=std::make_shared<Inner>()) {
-        return std::make_shared<Join>(left,right,std::move(type),condition,
+    auto join(Expr condition,JoinType::Ptr type=make<Inner>()) {
+        return make<Join>(left,right,std::move(type),condition,
             JoinHint{HintInfo{BROADCAST},HintInfo{SHUFFLE_MERGE}});
     }
 };
 auto result(const LP &plan) {
-    auto join=std::dynamic_pointer_cast<const Join>(plan);
+    auto join=planning_cast<const Join>(plan);
     check(bool(join),"result Join"); return join;
 }
 void source_shapes() {
-    Fixture f; Executor executor(f.factory()); OptimizeJoinCondition rule(f.factory());
-    std::vector<JoinType::Ptr> types{std::make_shared<Inner>(),std::make_shared<Cross>(),
-        std::make_shared<LeftOuter>(),std::make_shared<RightOuter>(),std::make_shared<FullOuter>(),
-        std::make_shared<LeftSemi>(),std::make_shared<LeftAnti>(),std::make_shared<LeftSingle>()};
+    Fixture f; auto executor=make<Executor>(f.factory()); auto rule=make<OptimizeJoinCondition>(f.factory());
+    std::vector<JoinType::Ptr> types{make<Inner>(),make<Cross>(),
+        make<LeftOuter>(),make<RightOuter>(),make<FullOuter>(),
+        make<LeftSemi>(),make<LeftAnti>(),make<LeftSingle>()};
     TreeNodeTag<std::string> tag{"join-condition-test"};
     for (const auto &type:types) for (bool swap_or:{false,true}) for (bool swap_null:{false,true}) {
         auto input=f.join(f.pattern(f.a,f.b,swap_or,swap_null),type);
         input->set_tag_value(tag,std::string("join"));
-        auto output=result(executor.execute(input));
-        auto equal=std::dynamic_pointer_cast<const EqualNullSafe>(*output->condition());
+        auto output=result(executor->execute(input));
+        auto equal=planning_cast<const EqualNullSafe>(*output->condition());
         check(equal && equal->resolved() && equal->left()==f.a && equal->right()==f.b,"native null-safe equality preserves operands");
         check(output->left()==f.left && output->right()==f.right && output->join_type()==type &&
             output->hint()==input->hint() && output->same_output(*input),"join identity/output/type/hints retained");
         check(output->get_tag_value(tag)==input->get_tag_value(tag),"plan tags retained");
-        check(rule.apply(output)==output && input->condition()!=output->condition(),"stable result and immutable input");
+        check(rule->apply(output)==output && input->condition()!=output->condition(),"stable result and immutable input");
     }
     auto target=f.pattern(f.a,f.b);
     // Bound clone has the same ExprId: semantic matching must not require pointer identity.
-    auto equal=f.compiler.bind_comparison(std::make_shared<EqualTo>(f.a,f.b));
-    auto cloned=std::make_shared<Or>(equal,std::make_shared<And>(std::make_shared<IsNull>(f.a->clone()),std::make_shared<IsNull>(f.b)));
-    check(bool(std::dynamic_pointer_cast<const EqualNullSafe>(*result(rule.apply(f.join(cloned)))->condition())),"semantic attribute clone matches");
-    auto third=std::make_shared<AttributeReference>("key",duckdb::LogicalType::INTEGER);
-    auto different=std::make_shared<Or>(equal,std::make_shared<And>(std::make_shared<IsNull>(third),std::make_shared<IsNull>(f.b)));
-    auto untouched=f.join(std::make_shared<Not>(different));
-    int before=f.binds;
-    check(rule.apply(untouched)==untouched && f.binds==before,"same name with different ExprId never matches even under NOT");
-    auto no_condition=std::make_shared<Join>(f.left,f.right,std::make_shared<Inner>());
-    check(rule.apply(no_condition)==no_condition && rule.apply(f.left)==f.left,"unmatched plans unchanged");
-    auto filter=std::make_shared<Filter>(target,f.left);
-    check(rule.apply(filter)==filter,"rule does not rewrite non-Join expressions");
+    auto equal=f.compiler.bind_comparison(make<EqualTo>(f.a,f.b));
+    auto cloned=make<Or>(equal,make<And>(make<IsNull>(f.a->clone()),make<IsNull>(f.b)));
+    check(bool(planning_cast<const EqualNullSafe>(*result(rule->apply(f.join(cloned)))->condition())),"semantic attribute clone matches");
+    auto third=make<AttributeReference>("key",duckdb::LogicalType::INTEGER);
+    auto different=make<Or>(equal,make<And>(make<IsNull>(third),make<IsNull>(f.b)));
+    auto untouched=f.join(make<Not>(different));
+    int before=f.binds->value();
+    check(rule->apply(untouched)==untouched && f.binds->value()==before,"same name with different ExprId never matches even under NOT");
+    auto no_condition=make<Join>(f.left,f.right,make<Inner>());
+    check(rule->apply(no_condition)==no_condition && rule->apply(f.left)==f.left,"unmatched plans unchanged");
+    auto filter=make<Filter>(target,f.left);
+    check(rule->apply(filter)==filter,"rule does not rewrite non-Join expressions");
 }
 void contexts_and_failures() {
-    Fixture f; OptimizeJoinCondition rule(f.factory());
+    Fixture f; auto rule=make<OptimizeJoinCondition>(f.factory());
     auto target=f.pattern(f.a,f.b);
-    for (const Expr &context:std::vector<Expr>{std::make_shared<Not>(target),std::make_shared<IsNull>(target),
-            std::make_shared<If>(target,Literal::true_literal(),Literal::false_literal())}) {
-        int before=f.binds;
-        rejects([&]{rule.apply(f.join(context));},"ancestor context");
-        check(f.binds==before,"qualification rejects before native construction");
+    for (const Expr &context:std::vector<Expr>{make<Not>(target),make<IsNull>(target),
+            make<If>(target,Literal::true_literal(),Literal::false_literal())}) {
+        int before=f.binds->value();
+        rejects([&]{rule->apply(f.join(context));},"ancestor context");
+        check(f.binds->value()==before,"qualification rejects before native construction");
     }
-    auto mixed=std::make_shared<And>(target,std::make_shared<Not>(target));
-    rejects([&]{rule.apply(f.join(mixed));},"ancestor context");
-    check(f.binds==0,"later forbidden target cannot trigger earlier binding");
-    auto volatile_sibling=std::make_shared<Volatile>(Literal::true_literal());
-    rejects([&]{rule.apply(f.join(std::make_shared<And>(target,volatile_sibling)));},"deterministic");
-    auto unbound=std::make_shared<EqualTo>(f.a,f.b);
-    rejects([&]{rule.apply(f.join(std::make_shared<And>(target,unbound)));},"resolved deterministic nonthrowing");
-    auto bad=std::make_shared<Cast>(std::make_shared<Literal>(duckdb::Value("bad")),duckdb::LogicalType::INTEGER);
+    auto mixed=make<And>(target,make<Not>(target));
+    rejects([&]{rule->apply(f.join(mixed));},"ancestor context");
+    check(f.binds->value()==0,"later forbidden target cannot trigger earlier binding");
+    auto volatile_sibling=make<Volatile>(Literal::true_literal());
+    rejects([&]{rule->apply(f.join(make<And>(target,volatile_sibling)));},"deterministic");
+    auto unbound=make<EqualTo>(f.a,f.b);
+    rejects([&]{rule->apply(f.join(make<And>(target,unbound)));},"resolved deterministic nonthrowing");
+    auto bad=make<Cast>(make<Literal>(duckdb::Value("bad")),duckdb::LogicalType::INTEGER);
     auto cast=f.compiler.bind_cast(bad);
-    auto comparison=f.compiler.bind_comparison(std::make_shared<EqualTo>(cast,f.a));
+    auto comparison=f.compiler.bind_comparison(make<EqualTo>(cast,f.a));
     check(comparison->throwable(),"native cast error fact");
-    rejects([&]{rule.apply(f.join(std::make_shared<And>(target,comparison)));},"nonthrowing");
-    OptimizeJoinCondition absent;
-    rejects([&]{absent.apply(f.join(target));},"unavailable");
-    check(absent.apply(f.left)==f.left,"missing provider irrelevant without target");
-    OptimizeJoinCondition null_result([](const Expr&,const Expr&){return std::shared_ptr<const EqualNullSafe>{};});
-    rejects([&]{null_result.apply(f.join(target));},"invalid native");
-    OptimizeJoinCondition unbound_result([](const Expr&l,const Expr&r){return std::make_shared<EqualNullSafe>(l,r);});
-    rejects([&]{unbound_result.apply(f.join(target));},"invalid native");
-    OptimizeJoinCondition wrong([&](const Expr&l,const Expr&r){return f.factory()(r,l);});
-    rejects([&]{wrong.apply(f.join(target));},"invalid native");
-    OptimizeJoinCondition failing([](const Expr&,const Expr&)->std::shared_ptr<const EqualNullSafe>{throw std::runtime_error("bind failure");});
-    rejects([&]{failing.apply(f.join(target));},"bind failure");
-    rejects([&]{rule.apply({});},"null plan");
+    rejects([&]{rule->apply(f.join(make<And>(target,comparison)));},"nonthrowing");
+    auto absent=make<OptimizeJoinCondition>();
+    rejects([&]{absent->apply(f.join(target));},"unavailable");
+    check(absent->apply(f.left)==f.left,"missing provider irrelevant without target");
+    auto null_result=make<OptimizeJoinCondition>(closure<OptimizeJoinCondition::EqualityFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &,const Expr &)->PlanningBorrow<const EqualNullSafe>{return {};}));
+    rejects([&]{null_result->apply(f.join(target));},"invalid native");
+    auto unbound_result=make<OptimizeJoinCondition>(closure<OptimizeJoinCondition::EqualityFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &l,const Expr &r){return make<EqualNullSafe>(l,r);}));
+    rejects([&]{unbound_result->apply(f.join(target));},"invalid native");
+    auto wrong=make<OptimizeJoinCondition>(closure<OptimizeJoinCondition::EqualityFactory>(std::tuple{f.factory()},[](PlanningOwnerAccess &,const std::tuple<OptimizeJoinCondition::EqualityFactory> &captures,const Expr &l,const Expr &r){return std::get<0>(captures)(r,l);}));
+    rejects([&]{wrong->apply(f.join(target));},"invalid native");
+    auto failing=make<OptimizeJoinCondition>(closure<OptimizeJoinCondition::EqualityFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &,const Expr &)->PlanningBorrow<const EqualNullSafe>{throw std::runtime_error("bind failure");}));
+    rejects([&]{failing->apply(f.join(target));},"bind failure");
+    rejects([&]{rule->apply({});},"null plan");
     OptimizerSettings settings;
     {
         using Conf = cspark::sql::internal::SQLConf;
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.OptimizeJoinCondition");
         Conf::with_existing_conf(excluded_conf, [&] {
-            ExclusionFixture disabled(f.factory(),settings);
-            auto original=f.join(std::make_shared<Not>(target));
-            check(disabled.execute(original)==original,"real optional exclusion retains unmodified legal condition");
+            auto disabled=make<ExclusionFixture>(f.factory(),settings);
+            auto original=f.join(make<Not>(target));
+            check(disabled->execute(original)==original,"real optional exclusion retains unmodified legal condition");
         });
     }
-    Unassembled full;
-    rejects([&]{full.execute(f.join(target));},"Operator Optimization");
+    auto full=make<Unassembled>();
+    rejects([&]{full->execute(f.join(target));},"Operator Optimization");
 
 }
 void native_truth() {
-    Fixture f; OptimizeJoinCondition rule(f.factory());
+    Fixture f; auto rule=make<OptimizeJoinCondition>(f.factory());
     const std::vector<duckdb::Value> values{duckdb::Value(duckdb::LogicalType::INTEGER),duckdb::Value::INTEGER(0),duckdb::Value::INTEGER(1)};
-    const std::vector<Expr> booleans{Literal::true_literal(),Literal::false_literal(),std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN))};
+    const std::vector<Expr> booleans{Literal::true_literal(),Literal::false_literal(),make<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN))};
     auto qualifies=[](const duckdb::Value &v){return !v.IsNull() && v.GetValue<bool>();};
     for(const auto &l:values) for(const auto &r:values) for(const auto &b:booleans) for(int shape=0;shape<5;++shape) {
-        auto target=f.pattern(std::make_shared<Literal>(l),std::make_shared<Literal>(r));
+        auto target=f.pattern(make<Literal>(l),make<Literal>(r));
         Expr before=target;
-        if(shape==1) before=std::make_shared<And>(target,b);
-        if(shape==2) before=std::make_shared<And>(b,target);
-        if(shape==3) before=std::make_shared<Or>(target,b);
-        if(shape==4) before=std::make_shared<And>(std::make_shared<Or>(b,target),std::make_shared<Or>(target,b));
-        auto after=*result(rule.apply(f.join(before)))->condition();
+        if(shape==1) before=make<And>(target,b);
+        if(shape==2) before=make<And>(b,target);
+        if(shape==3) before=make<Or>(target,b);
+        if(shape==4) before=make<And>(make<Or>(b,target),make<Or>(target,b));
+        auto after=*result(rule->apply(f.join(before)))->condition();
         check(qualifies(f.compiler.evaluate_constant(before))==qualifies(f.compiler.evaluate_constant(after)),
             "real native TRUE acceptance retained through qualified positive paths");
     }
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{source_shapes();contexts_and_failures();native_truth();std::cout<<"OptimizeJoinCondition contracts passed\n";return 0;}
+int main(){ cspark::test::initialize_planner_conf();try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){source_shapes();contexts_and_failures();native_truth();});std::cout<<"OptimizeJoinCondition contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
