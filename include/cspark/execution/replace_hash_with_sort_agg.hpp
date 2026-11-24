@@ -20,11 +20,18 @@
 #include "cspark/catalyst/rules/rule.hpp"
 namespace cspark::execution {
 class ReplaceHashWithSortAgg final : public catalyst::Rule<SparkPlan> {
+    struct GCArgs { std::string name; std::tuple<bool> fields; };
+    friend struct catalyst::NodeFactory<ReplaceHashWithSortAgg>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool enabled = false) {
+        return {"org.apache.spark.sql.execution.ReplaceHashWithSortAgg", {enabled}};
+    }
 public:
-    explicit ReplaceHashWithSortAgg(bool enabled = false)
-        : Rule("org.apache.spark.sql.execution.ReplaceHashWithSortAgg"), enabled_(enabled) {}
+    ReplaceHashWithSortAgg(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule<SparkPlan>::Trace(v); fields_.Trace(v); }
     Ptr apply(const Ptr &) const override;
 private:
-    const bool enabled_;
+    bool enabled() const { return fields_.get<0>(); }
+    catalyst::PlanningFields<bool> fields_;
 };
 } // namespace cspark::execution

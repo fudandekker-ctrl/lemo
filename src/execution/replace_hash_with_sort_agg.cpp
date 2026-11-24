@@ -32,6 +32,7 @@ bool is_partial(const Hash &partial, const Hash &final) {
     return partial_link && final_link && final_link->same_result(*partial_link);
 }
 std::optional<Hash::AggregateList> complete_expressions(const Hash &partial, const Hash &final) {
+    auto access = catalyst::CurrentAccess::get();
     const auto &updates = partial.aggregate_expressions();
     const auto &merges = final.aggregate_expressions();
     if (updates.size() != merges.size()) return {};
@@ -51,7 +52,7 @@ std::optional<Hash::AggregateList> complete_expressions(const Hash &partial, con
         // AggUtils correctly removes FILTER from Final's merge operation.
         // Complete updates original rows, so restore the actual producer's
         // predicate while preserving Final's function and public result id.
-        result.push_back(std::make_shared<catalyst::AggregateExpression>(merge->aggregate_function(),
+        result.push_back(catalyst::NodeFactory<catalyst::AggregateExpression>::make(access, merge->aggregate_function(),
             catalyst::AggregateMode::Complete, merge->is_distinct(), updates[match]->filter(), merge->result_id()));
     }
     return result;
@@ -59,13 +60,13 @@ std::optional<Hash::AggregateList> complete_expressions(const Hash &partial, con
 }
 ReplaceHashWithSortAgg::Ptr ReplaceHashWithSortAgg::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ReplaceHashWithSortAgg plan");
-    if (!enabled_) return plan;
+    if (!enabled()) return plan;
     return plan->transform_down([](const Ptr &node) -> std::optional<Ptr> {
         // ObjectHashAggregateExec is not in the represented physical domain.
-        const auto hash = std::dynamic_pointer_cast<const Hash>(node);
+        const auto hash = catalyst::CurrentAccess::get().cast<const Hash>(node);
         if (!hash || hash->grouping_expressions().empty()) return {};
         auto sort = hash->to_sort_aggregate();
-        const auto partial = std::dynamic_pointer_cast<const Hash>(hash->child());
+        const auto partial = catalyst::CurrentAccess::get().cast<const Hash>(hash->child());
         if (partial && !partial->grouping_expressions().empty() && is_partial(*partial, *hash)) {
             if (!catalyst::SortOrder::ordering_satisfies(partial->child()->output_ordering(), sort->required_child_ordering().at(0))) return {};
             auto expressions = complete_expressions(*partial, *hash);

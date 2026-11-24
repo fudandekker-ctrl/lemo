@@ -23,24 +23,25 @@
 namespace cspark::execution::datasources::v2 {
 namespace c = catalyst;
 DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPlan::Ptr &plan) const {
+    auto access = c::CurrentAccess::get();
     if (!plan) throw std::invalid_argument("null DataSourceV2Strategy input");
-    const auto operation = operation_.unapply(plan);
+    const auto operation = this->operation()->unapply(plan);
     if (!operation) return {};
-    const auto relation = std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(operation->child);
+    const auto relation = c::CurrentAccess::get().cast<const c::DataSourceV2ScanRelation>(operation->child);
     if (!relation) return {};
     for (const auto &filter : operation->filters) {
         if (filter->tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_EXPRESSION) ||
             filter->tree_pattern_bits().contains_pattern(c::TreePattern::DYNAMIC_PRUNING_SUBQUERY))
             throw c::UnsupportedScanPath("DataSourceV2Strategy runtime filtering is not installed");
     }
-    auto scan = std::make_shared<BatchScanExec>(relation->output(), relation->scan(),
+    auto scan = c::NodeFactory<BatchScanExec>::make(access, relation->output(), relation->scan(),
         SparkPlan::Expressions{}, relation->ordering(), relation->relation()->table(), relation->key_grouped_partitioning());
     SparkPlan::Ptr result = scan;
     if (!operation->filters.empty()) {
         auto condition = operation->filters.front();
         for (size_t i = 1; i < operation->filters.size(); ++i)
-            condition = std::make_shared<c::And>(std::move(condition), operation->filters[i]);
-        result = std::make_shared<FilterExec>(std::move(condition), result);
+            condition = c::NodeFactory<c::And>::make(access, std::move(condition), operation->filters[i]);
+        result = c::NodeFactory<FilterExec>::make(access, std::move(condition), result);
     }
     const auto output = result->output();
     bool same = output.size() == operation->projects.size();
@@ -48,7 +49,7 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
         same = output[i]->fast_equals(*operation->projects[i]);
     // The source non-columnar branch retains Project for its representation
     // boundary. Here it is a normal native projection, never a row converter.
-    if (!same || !scan->supports_columnar()) result = std::make_shared<ProjectExec>(operation->projects, result);
+    if (!same || !scan->supports_columnar()) result = c::NodeFactory<ProjectExec>::make(access, operation->projects, result);
     return {result};
 }
 } // namespace cspark::execution::datasources::v2

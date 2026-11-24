@@ -26,14 +26,14 @@ namespace c = catalyst;
 namespace {
 using Extracted = std::optional<std::pair<c::SortOrder::Ordering, SparkPlan::Ptr>>;
 Extracted extract_ordering(const SparkPlan::Ptr &plan) {
-    if (auto sort = std::dynamic_pointer_cast<const SortExec>(plan); sort && sort->global())
+    if (auto sort = catalyst::CurrentAccess::get().cast<const SortExec>(plan); sort && sort->global())
         return std::make_pair(sort->sort_order(), plan);
     if (dynamic_cast<const LocalLimitExec *>(plan.get()) || dynamic_cast<const FilterExec *>(plan.get())) {
         auto found = extract_ordering(plan->children()[0]);
         if (found) return std::make_pair(found->first, plan->with_new_children({found->second}));
         return {};
     }
-    if (auto project = std::dynamic_pointer_cast<const ProjectExec>(plan)) {
+    if (auto project = catalyst::CurrentAccess::get().cast<const ProjectExec>(plan)) {
         auto found = extract_ordering(project->child());
         if (!found) return {};
         auto projects = project->project_list();
@@ -59,26 +59,27 @@ bool same_output(const SparkPlan::Attributes &left, const SparkPlan::Attributes 
 }
 }
 SparkPlan::Ptr InsertSortForLimitAndOffset::apply(const Ptr &plan) const {
+    auto access = catalyst::CurrentAccess::get();
     if (!plan) throw std::invalid_argument("null ordering-aware limit input");
-    if (!enabled_) return plan;
+    if (!enabled()) return plan;
     return plan->transform([&](const Ptr &node) -> std::optional<Ptr> {
-        auto limit = std::dynamic_pointer_cast<const GlobalLimitExec>(node);
+        auto limit = catalyst::CurrentAccess::get().cast<const GlobalLimitExec>(node);
         if (!limit) return {};
-        auto shuffle = std::dynamic_pointer_cast<const exchange::ShuffleExchangeExec>(limit->child());
+        auto shuffle = catalyst::CurrentAccess::get().cast<const exchange::ShuffleExchangeExec>(limit->child());
         if (!shuffle || !dynamic_cast<const c::SinglePartition *>(shuffle->output_partitioning().get())) return {};
         auto logical = shuffle->child()->logical_link();
         if (!logical) return {};
         auto found = extract_ordering(shuffle->child());
         if (!found) return node;
         auto new_shuffle = shuffle->with_new_children({found->second});
-        auto sorted = std::make_shared<SortExec>(found->first, false, new_shuffle);
-        auto logical_sort = std::make_shared<c::Sort>(found->first, false, std::move(logical));
+        auto sorted = catalyst::NodeFactory<SortExec>::make(access, found->first, false, new_shuffle);
+        auto logical_sort = catalyst::NodeFactory<c::Sort>::make(access, found->first, false, std::move(logical));
         sorted->set_logical_link(logical_sort);
         Ptr result = sorted;
         const auto original_output = shuffle->output();
         if (!same_output(sorted->output(), original_output)) {
-            auto projected = std::make_shared<ProjectExec>(ProjectExec::NamedList(original_output.begin(), original_output.end()), sorted);
-            projected->set_logical_link(std::make_shared<c::Project>(c::Project::ProjectList(original_output.begin(), original_output.end()), logical_sort));
+            auto projected = catalyst::NodeFactory<ProjectExec>::make(access, ProjectExec::NamedList(original_output.begin(), original_output.end()), sorted);
+            projected->set_logical_link(catalyst::NodeFactory<c::Project>::make(access, c::Project::ProjectList(original_output.begin(), original_output.end()), logical_sort));
             result = std::move(projected);
         }
         return limit->with_new_children({result});

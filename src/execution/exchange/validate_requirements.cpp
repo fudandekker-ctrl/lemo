@@ -43,12 +43,12 @@ bool ValidateRequirements::validate_internal(const SparkPlan &plan) {
     // merely the clustered subset of a mixed requirement list.
     bool all_clustered = true;
     for (const auto &distribution : distributions)
-        all_clustered = all_clustered && bool(std::dynamic_pointer_cast<const c::ClusteredDistribution>(distribution));
+        all_clustered = all_clustered && bool(c::CurrentAccess::get().cast<const c::ClusteredDistribution>(distribution));
     if (children.size() > 1 && all_clustered) {
         std::vector<c::ShuffleSpecPtr> specs;
         for (size_t i = 0; i < children.size(); ++i)
             specs.push_back(children[i]->output_partitioning()->create_shuffle_spec(
-                *std::static_pointer_cast<const c::ClusteredDistribution>(distributions[i])));
+                *c::CurrentAccess::get().cast<const c::ClusteredDistribution>(distributions[i])));
         for (size_t i = 1; i < specs.size(); ++i) if (!specs[i]->is_compatible_with(*specs[0])) return false;
     }
     return true;

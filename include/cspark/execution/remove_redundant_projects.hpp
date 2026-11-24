@@ -21,15 +21,22 @@
 #include "cspark/execution/basic_physical_operators.hpp"
 namespace cspark::execution {
 class RemoveRedundantProjects final : public catalyst::Rule<SparkPlan> {
+    struct GCArgs { std::string name; std::tuple<bool> fields; };
+    friend struct catalyst::NodeFactory<RemoveRedundantProjects>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool enabled = true) {
+        return {"org.apache.spark.sql.execution.RemoveRedundantProjects", {enabled}};
+    }
 public:
-    explicit RemoveRedundantProjects(bool enabled = true)
-        : Rule("org.apache.spark.sql.execution.RemoveRedundantProjects"), enabled_(enabled) {}
+    RemoveRedundantProjects(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule<SparkPlan>::Trace(v); fields_.Trace(v); }
     Ptr apply(const Ptr &) const override;
 private:
     Ptr remove_project(const Ptr &, bool require_ordering) const;
     static bool is_redundant(const ProjectExec &, const SparkPlan &, bool);
     static bool can_remove(const ProjectExec &, const SparkPlan &);
     static bool can_pass_through(const SparkPlan &);
-    const bool enabled_;
+    bool enabled() const { return fields_.get<0>(); }
+    catalyst::PlanningFields<bool> fields_;
 };
 } // namespace cspark::execution

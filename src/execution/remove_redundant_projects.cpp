@@ -32,7 +32,7 @@ const AggregateList *aggregate_expressions(const SparkPlan &plan) {
 }
 RemoveRedundantProjects::Ptr RemoveRedundantProjects::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RemoveRedundantProjects plan");
-    return enabled_ ? remove_project(plan, true) : plan;
+    return enabled() ? remove_project(plan, true) : plan;
 }
 bool RemoveRedundantProjects::can_pass_through(const SparkPlan &plan) {
     // WindowExec passthrough remains a separate cleanup todo. Unknown nodes require ordered input.
@@ -60,7 +60,7 @@ bool RemoveRedundantProjects::is_redundant(const ProjectExec &project, const Spa
     return true;
 }
 RemoveRedundantProjects::Ptr RemoveRedundantProjects::remove_project(const Ptr &plan, bool require_ordering) const {
-    if (const auto project = std::dynamic_pointer_cast<const ProjectExec>(plan)) {
+    if (const auto project = catalyst::CurrentAccess::get().cast<const ProjectExec>(plan)) {
         if (is_redundant(*project, *project->child(), require_ordering) && can_remove(*project, *project->child())) {
             auto result = remove_project(project->child(), require_ordering);
             const auto logical = project->child()->logical_link();

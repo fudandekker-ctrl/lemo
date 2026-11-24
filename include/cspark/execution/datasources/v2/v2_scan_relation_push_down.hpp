@@ -24,9 +24,11 @@ namespace cspark::execution::datasources::v2 {
 // optional pushdown and retains every original relational consumer. This is the
 // conservative no-pushdown path, not the full pushdown rule family.
 class V2ScanRelationPushDown final : public catalyst::Rule<catalyst::LogicalPlan> {
+    struct GCArgs { std::string name; };
+    friend struct catalyst::NodeFactory<V2ScanRelationPushDown>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown"}; }
 public:
-    V2ScanRelationPushDown()
-        : Rule("org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown") {}
+    V2ScanRelationPushDown(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Rule(access, std::move(args.name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::execution::datasources::v2

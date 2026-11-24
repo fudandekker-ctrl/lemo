@@ -28,19 +28,31 @@
 
 namespace cspark::execution::exchange {
 namespace c = catalyst;
-EnsureRequirements::EnsureRequirements(bool optimize_out_repartition,
-                                       DistributionPtr required_distribution,
-                                       EnsureRequirementsOptions options)
-    : Rule<SparkPlan>("org.apache.spark.sql.execution.exchange.EnsureRequirements"),
-      optimize_out_repartition_(optimize_out_repartition),
-      required_distribution_(std::move(required_distribution)), options_(std::move(options)) {
-    if (options_.num_shuffle_partitions <= 0 || options_.default_num_shuffle_partitions <= 0)
-        throw std::invalid_argument("shuffle partition configurations must be positive");
+EnsureRequirements::StoredOptions EnsureRequirements::store_options(PlanningOwnerAccess &access,
+        EnsureRequirementsOptions options) {
+    return {options.num_shuffle_partitions, options.default_num_shuffle_partitions, options.max_single_partition_bytes,
+        options.shuffle_spec.require_all_cluster_keys_for_co_partition,
+        c::FieldCodec<c::StatisticsOptions>::store(access, std::move(options.statistics))};
 }
+EnsureRequirementsOptions EnsureRequirements::read_options(PlanningOwnerAccess &access, const StoredOptions &stored) {
+    return {std::get<0>(stored), std::get<1>(stored), std::get<2>(stored), {std::get<3>(stored)},
+        c::FieldRead<typename c::FieldCodec<c::StatisticsOptions>::Stored>::read(access, std::get<4>(stored))};
+}
+EnsureRequirements::GCArgs EnsureRequirements::prepare(PlanningOwnerAccess &access, bool optimize,
+        DistributionPtr required, EnsureRequirementsOptions options) {
+    if (options.num_shuffle_partitions <= 0 || options.default_num_shuffle_partitions <= 0)
+        throw std::invalid_argument("shuffle partition configurations must be positive");
+    auto distribution = access.member(required);
+    auto stored = store_options(access, std::move(options));
+    return {"org.apache.spark.sql.execution.exchange.EnsureRequirements", {optimize, distribution, std::move(stored)}};
+}
+EnsureRequirements::EnsureRequirements(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : Rule<SparkPlan>(access, std::move(args.name)), fields_(std::make_tuple(std::move(args.fields))) {}
 SparkPlan::Children EnsureRequirements::ensure_distribution_and_ordering(
         const SparkPlan::Ptr &parent, const SparkPlan::Children &original_children,
         const std::vector<DistributionPtr> &distributions,
         const std::vector<c::SortOrder::Ordering> &orderings, ShuffleOrigin origin) const {
+    auto access = c::CurrentAccess::get();
     if (distributions.size() != original_children.size() || orderings.size() != original_children.size())
         throw c::CatalystInternalError("required child distribution/ordering arity differs from children", parent ? parent->origin() : c::Origin{});
     // Source parent is consumed by the storage-partition join branches. Those
@@ -54,55 +66,55 @@ SparkPlan::Children EnsureRequirements::ensure_distribution_and_ordering(
         if (child->output_partitioning()->satisfies(*distribution)) {
             // ensureOrdering's only special case is KeyGrouped/BatchScan.
             children.push_back(child);
-        } else if (auto broadcast = std::dynamic_pointer_cast<const c::BroadcastDistribution>(distribution)) {
-            children.push_back(std::make_shared<BroadcastExchangeExec>(broadcast->mode(), child));
+        } else if (auto broadcast = c::CurrentAccess::get().cast<const c::BroadcastDistribution>(distribution)) {
+            children.push_back(c::NodeFactory<BroadcastExchangeExec>::make(access, broadcast->mode(), child));
         } else {
-            const auto count = distribution->required_num_partitions().value_or(options_.num_shuffle_partitions);
-            children.push_back(std::make_shared<ShuffleExchangeExec>(distribution->create_partitioning(count), child, origin));
+            const auto count = distribution->required_num_partitions().value_or(options().num_shuffle_partitions);
+            children.push_back(c::NodeFactory<ShuffleExchangeExec>::make(access, distribution->create_partitioning(count), child, origin));
         }
     }
     std::vector<size_t> clustered;
     for (size_t i = 0; i < distributions.size(); ++i)
-        if (std::dynamic_pointer_cast<const c::ClusteredDistribution>(distributions[i])) clustered.push_back(i);
+        if (c::CurrentAccess::get().cast<const c::ClusteredDistribution>(distributions[i])) clustered.push_back(i);
     const bool prefer_single = std::all_of(clustered.begin(), clustered.end(), [&](size_t i) {
         if (!dynamic_cast<const c::SinglePartition *>(children[i]->output_partitioning().get())) return false;
         auto logical = children[i]->logical_link();
-        return !logical || logical->stats(options_.statistics).size_in_bytes <= options_.max_single_partition_bytes;
+        return !logical || logical->stats(options().statistics).size_in_bytes <= options().max_single_partition_bytes;
     });
     if (clustered.size() > 1 && !prefer_single) {
         std::vector<c::ShuffleSpecPtr> specs(children.size());
         for (auto i : clustered)
             specs[i] = children[i]->output_partitioning()->create_shuffle_spec(
-                *std::static_pointer_cast<const c::ClusteredDistribution>(distributions[i]), options_.shuffle_spec);
+                *c::CurrentAccess::get().cast<const c::ClusteredDistribution>(distributions[i]), options().shuffle_spec);
         const bool consider_min = std::all_of(clustered.begin(), clustered.end(), [&](size_t i) {
-            return !specs[i]->can_create_partitioning() || bool(std::dynamic_pointer_cast<const ShuffleExchangeLike>(children[i]));
+            return !specs[i]->can_create_partitioning() || bool(c::CurrentAccess::get().cast<const ShuffleExchangeLike>(children[i]));
         });
         std::vector<size_t> candidates;
         for (auto i : clustered)
             if (specs[i]->can_create_partitioning() &&
-                (!consider_min || children[i]->output_partitioning()->num_partitions() >= options_.default_num_shuffle_partitions))
+                (!consider_min || children[i]->output_partitioning()->num_partitions() >= options().default_num_shuffle_partitions))
                 candidates.push_back(i);
         std::vector<size_t> without_shuffle;
         for (auto i : candidates)
-            if (!std::dynamic_pointer_cast<const ShuffleExchangeLike>(children[i])) without_shuffle.push_back(i);
+            if (!c::CurrentAccess::get().cast<const ShuffleExchangeLike>(children[i])) without_shuffle.push_back(i);
         if (!without_shuffle.empty()) candidates = std::move(without_shuffle);
         c::ShuffleSpecPtr best;
         for (auto i : candidates)
             if (!best || specs[i]->num_partitions() > best->num_partitions()) best = specs[i];
         for (auto i : clustered) {
             if (best && best->is_compatible_with(*specs[i])) continue;
-            const auto distribution = std::static_pointer_cast<const c::ClusteredDistribution>(distributions[i]);
+            const auto distribution = c::CurrentAccess::get().cast<const c::ClusteredDistribution>(distributions[i]);
             const auto partitioning = best ? best->create_partitioning(distribution->clustering()) :
-                distribution->create_partitioning(distribution->required_num_partitions().value_or(options_.num_shuffle_partitions));
-            if (auto shuffle = std::dynamic_pointer_cast<const ShuffleExchangeExec>(children[i]))
-                children[i] = std::make_shared<ShuffleExchangeExec>(partitioning, shuffle->child(),
+                distribution->create_partitioning(distribution->required_num_partitions().value_or(options().num_shuffle_partitions));
+            if (auto shuffle = c::CurrentAccess::get().cast<const ShuffleExchangeExec>(children[i]))
+                children[i] = c::NodeFactory<ShuffleExchangeExec>::make(access, partitioning, shuffle->child(),
                     shuffle->shuffle_origin(), shuffle->advisory_partition_size());
-            else children[i] = std::make_shared<ShuffleExchangeExec>(partitioning, children[i]);
+            else children[i] = c::NodeFactory<ShuffleExchangeExec>::make(access, partitioning, children[i]);
         }
     }
     for (size_t i = 0; i < children.size(); ++i)
         if (!c::SortOrder::ordering_satisfies(children[i]->output_ordering(), orderings[i]))
-            children[i] = std::make_shared<SortExec>(orderings[i], false, children[i]);
+            children[i] = c::NodeFactory<SortExec>::make(access, orderings[i], false, children[i]);
     return children;
 }
 namespace {
@@ -127,21 +139,21 @@ MaybeKeys reorder(const SparkPlan::Expressions &left, const SparkPlan::Expressio
 }
 MaybeKeys reorder_recursively(const SparkPlan::Expressions &left, const SparkPlan::Expressions &right,
                               const c::PartitioningPtr &left_partitioning, const c::PartitioningPtr &right_partitioning) {
-    if (auto hash = std::dynamic_pointer_cast<const c::HashPartitioning>(left_partitioning)) {
+    if (auto hash = c::CurrentAccess::get().cast<const c::HashPartitioning>(left_partitioning)) {
         if (auto result = reorder(left, right, hash->expressions(), left)) return result;
         return reorder_recursively(left, right, {}, right_partitioning);
     }
-    if (auto hash = std::dynamic_pointer_cast<const c::HashPartitioning>(right_partitioning)) {
+    if (auto hash = c::CurrentAccess::get().cast<const c::HashPartitioning>(right_partitioning)) {
         if (auto result = reorder(left, right, hash->expressions(), right)) return result;
         return reorder_recursively(left, right, left_partitioning, {});
     }
     // Source KeyGrouped cases remain dependent on the V2 partitioning module.
-    if (auto collection = std::dynamic_pointer_cast<const c::PartitioningCollection>(left_partitioning)) {
+    if (auto collection = c::CurrentAccess::get().cast<const c::PartitioningCollection>(left_partitioning)) {
         for (const auto &partitioning : collection->partitionings())
             if (auto result = reorder_recursively(left, right, partitioning, right_partitioning)) return result;
         return reorder_recursively(left, right, {}, right_partitioning);
     }
-    if (auto collection = std::dynamic_pointer_cast<const c::PartitioningCollection>(right_partitioning)) {
+    if (auto collection = c::CurrentAccess::get().cast<const c::PartitioningCollection>(right_partitioning)) {
         for (const auto &partitioning : collection->partitionings())
             if (auto result = reorder_recursively(left, right, left_partitioning, partitioning)) return result;
     }
@@ -156,23 +168,24 @@ KeyPair reorder_join_keys(const joins::BaseJoinExec &join) {
     return {join.left_keys(), join.right_keys()};
 }
 bool has_semantic_equal_partitioning(const c::HashPartitioning &upper, const c::PartitioningPtr &partitioning) {
-    if (auto hash = std::dynamic_pointer_cast<const c::HashPartitioning>(partitioning))
+    if (auto hash = c::CurrentAccess::get().cast<const c::HashPartitioning>(partitioning))
         return upper.semantic_equals(*hash);
-    if (auto collection = std::dynamic_pointer_cast<const c::PartitioningCollection>(partitioning))
+    if (auto collection = c::CurrentAccess::get().cast<const c::PartitioningCollection>(partitioning))
         for (const auto &lower : collection->partitionings())
             if (has_semantic_equal_partitioning(upper, lower)) return true;
     return false;
 }
 }
 SparkPlan::Ptr EnsureRequirements::reorder_join_predicates(const SparkPlan::Ptr &plan) const {
-    if (auto join = std::dynamic_pointer_cast<const joins::ShuffledHashJoinExec>(plan)) {
+    auto access = c::CurrentAccess::get();
+    if (auto join = c::CurrentAccess::get().cast<const joins::ShuffledHashJoinExec>(plan)) {
         auto keys = reorder_join_keys(*join);
-        return std::make_shared<joins::ShuffledHashJoinExec>(keys.first, keys.second, join->join_type(), join->build_side(),
+        return c::NodeFactory<joins::ShuffledHashJoinExec>::make(access, keys.first, keys.second, join->join_type(), join->build_side(),
             join->condition(), join->left(), join->right(), join->is_skew_join(), join->require_all_cluster_keys_for_distribution());
     }
-    if (auto join = std::dynamic_pointer_cast<const joins::SortMergeJoinExec>(plan)) {
+    if (auto join = c::CurrentAccess::get().cast<const joins::SortMergeJoinExec>(plan)) {
         auto keys = reorder_join_keys(*join);
-        return std::make_shared<joins::SortMergeJoinExec>(keys.first, keys.second, join->join_type(),
+        return c::NodeFactory<joins::SortMergeJoinExec>::make(access, keys.first, keys.second, join->join_type(),
             join->condition(), join->left(), join->right(), join->is_skew_join(), join->require_all_cluster_keys_for_distribution());
     }
     return plan;
@@ -180,21 +193,23 @@ SparkPlan::Ptr EnsureRequirements::reorder_join_predicates(const SparkPlan::Ptr 
 SparkPlan::Ptr EnsureRequirements::apply(const SparkPlan::Ptr &plan) const {
     if (!plan) throw std::invalid_argument("EnsureRequirements requires a physical plan");
     auto prepared = plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
-        if (auto shuffle = std::dynamic_pointer_cast<const ShuffleExchangeExec>(node)) {
-            auto hash = std::dynamic_pointer_cast<const c::HashPartitioning>(shuffle->output_partitioning());
-            if (hash && optimize_out_repartition_ && (shuffle->shuffle_origin() == ShuffleOrigin::REPARTITION_BY_COL ||
+        if (auto shuffle = c::CurrentAccess::get().cast<const ShuffleExchangeExec>(node)) {
+            auto hash = c::CurrentAccess::get().cast<const c::HashPartitioning>(shuffle->output_partitioning());
+            if (hash && optimize_out_repartition() && (shuffle->shuffle_origin() == ShuffleOrigin::REPARTITION_BY_COL ||
                 shuffle->shuffle_origin() == ShuffleOrigin::REPARTITION_BY_NUM)) {
                 if (has_semantic_equal_partitioning(*hash, shuffle->child()->output_partitioning())) return shuffle->child();
                 return node; // source first case does not run the general preparation again
             }
         }
         const auto reordered = reorder_join_predicates(node);
-        return reordered->with_new_children(ensure_distribution_and_ordering(reordered, reordered->children(),
+        auto children = reordered->children();
+        SparkPlan::Children local_children(children.begin(), children.end());
+        return reordered->with_new_children(ensure_distribution_and_ordering(reordered, local_children,
             reordered->required_child_distribution(), reordered->required_child_ordering(), ShuffleOrigin::ENSURE_REQUIREMENTS));
     });
-    if (!required_distribution_) return prepared;
-    const auto origin = required_distribution_->required_num_partitions() ?
+    if (!required_distribution()) return prepared;
+    const auto origin = required_distribution()->required_num_partitions() ?
         ShuffleOrigin::REPARTITION_BY_NUM : ShuffleOrigin::REPARTITION_BY_COL;
-    return ensure_distribution_and_ordering({}, {prepared}, {required_distribution_}, {{}}, origin).at(0);
+    return ensure_distribution_and_ordering({}, {prepared}, {required_distribution()}, {{}}, origin).at(0);
 }
 } // namespace cspark::execution::exchange

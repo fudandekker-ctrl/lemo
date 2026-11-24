@@ -20,37 +20,49 @@
 #include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 namespace cspark::execution::datasources::v2 {
 namespace c = catalyst;
-BatchScanExec::BatchScanExec(Attributes output, c::Scan::Ptr scan, Expressions runtime_filters,
-    std::optional<c::SortOrder::Ordering> ordering, std::shared_ptr<const c::Table> table,
-    std::optional<Expressions> key_grouped_partitioning)
-    : output_(std::move(output)), scan_(std::move(scan)), runtime_filters_(std::move(runtime_filters)),
-      ordering_(std::move(ordering)), table_(std::move(table)),
-      key_grouped_partitioning_(std::move(key_grouped_partitioning)) {
-    if (!scan_ || !table_) throw std::invalid_argument("BatchScan requires its Scan and Table");
-    if (!runtime_filters_.empty()) throw c::UnsupportedScanPath("BatchScan runtime filtering is not installed");
-    if (key_grouped_partitioning_ && !key_grouped_partitioning_->empty())
-        throw c::UnsupportedScanPath("BatchScan storage partition joins are not installed");
-    if (ordering_ && !ordering_->empty())
-        throw c::UnsupportedScanPath("BatchScan reported ordering is not installed");
-    c::validate_scan_output(*scan_, output_);
+BatchScanExec::GCArgs BatchScanExec::prepare(PlanningOwnerAccess &access, Attributes output,
+        c::Scan::Ptr scan, Expressions runtime_filters, std::optional<c::SortOrder::Ordering> ordering,
+        PlanningBorrow<const c::Table> table, std::optional<Expressions> key_grouped) {
+    if (!scan || !table) throw std::invalid_argument("BatchScan requires its Scan and Table");
+    if (!runtime_filters.empty()) throw c::UnsupportedScanPath("BatchScan runtime filtering is not installed");
+    if (key_grouped && !key_grouped->empty()) throw c::UnsupportedScanPath("BatchScan storage partition joins are not installed");
+    if (ordering && !ordering->empty()) throw c::UnsupportedScanPath("BatchScan reported ordering is not installed");
+    c::validate_scan_output(*scan, output);
+    auto attrs = c::FieldCodec<Attributes>::store(access, output);
+    auto filters = c::FieldCodec<Expressions>::store(access, runtime_filters);
+    auto orders = c::FieldCodec<std::optional<c::SortOrder::Ordering>>::store(access, ordering);
+    auto keys = c::FieldCodec<std::optional<Expressions>>::store(access, key_grouped);
+    auto stored_scan = access.member(scan); auto stored_table = access.member(table);
+    return {LeafExecNode::prepare_base(access), {std::move(attrs), stored_scan, std::move(filters),
+        std::move(orders), stored_table, std::move(keys), nullptr, false, {}, false}};
 }
-const c::Batch::Ptr &BatchScanExec::batch() const {
-    // Scala ordinary lazy val retries if toBatch throws. Do not use LazyTry.
-    std::call_once(batch_once_, [&] {
-        auto result = scan_->to_batch();
+BatchScanExec::BatchScanExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafExecNode(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
+c::Batch::Ptr BatchScanExec::batch() const {
+    auto access = c::CurrentAccess::get();
+    if (!std::get<7>(fields_.get<0>())) {
+        auto result = scan()->to_batch();
         if (!result) throw std::invalid_argument("Scan.to_batch returned null");
-        batch_ = std::move(result);
-    });
-    return batch_;
+        auto stored = access.member(result);
+        std::get<6>(fields_.get<0>()) = stored;
+        std::get<7>(fields_.get<0>()) = true;
+    }
+    return access.local(std::get<6>(fields_.get<0>()));
 }
-const c::Batch::Partitions &BatchScanExec::input_partitions() const {
-    std::call_once(partitions_once_, [&] {
+c::Batch::Partitions BatchScanExec::input_partitions() const {
+    auto access = c::CurrentAccess::get();
+    if (!std::get<9>(fields_.get<0>())) {
         auto result = batch()->plan_input_partitions();
-        for (const auto &partition : result)
+        std::vector<cppgc::Member<const c::InputPartition>> stored;
+        stored.reserve(result.size());
+        for (const auto &partition : result) {
             if (!partition) throw std::invalid_argument("Batch returned a null InputPartition");
-        input_partitions_ = std::move(result);
-    });
-    return input_partitions_;
+            stored.push_back(access.member(partition));
+        }
+        std::get<8>(fields_.get<0>()).swap(stored);
+        std::get<9>(fields_.get<0>()) = true;
+    }
+    return c::FieldRead<std::vector<cppgc::Member<const c::InputPartition>>>::read(access, std::get<8>(fields_.get<0>()));
 }
 std::vector<c::Batch::Partitions> BatchScanExec::partitions() const {
     std::vector<c::Batch::Partitions> result;
@@ -59,28 +71,30 @@ std::vector<c::Batch::Partitions> BatchScanExec::partitions() const {
 }
 std::string BatchScanExec::arg_string(size_t fields) const {
     std::string result = "[";
-    for (size_t i = 0; i < output_.size() && i < fields; ++i) {
-        if (i) result += ", "; result += output_[i]->simple_string(fields);
+    for (size_t i = 0; i < output().size() && i < fields; ++i) {
+        if (i) result += ", "; result += output()[i]->simple_string(fields);
     }
-    return result + "] " + scan_->description() + " RuntimeFilters: []";
+    return result + "] " + scan()->description() + " RuntimeFilters: []";
 }
 SparkPlan::JsonFields BatchScanExec::json_fields() const {
-    return {{"scan", quote_json(scan_->description())}, {"table", quote_json(table_->name())},
+    return {{"scan", quote_json(scan()->description())}, {"table", quote_json(table()->name())},
         {"runtimeFilters", "[]"}};
 }
 SparkPlan::Ptr BatchScanExec::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("BatchScan has no physical children");
-    return std::make_shared<BatchScanExec>(output_, scan_, runtime_filters_, ordering_, table_, key_grouped_partitioning_);
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<BatchScanExec>::make(access, output(), scan(), runtime_filters(), ordering(), table(), key_grouped_partitioning());
 }
 SparkPlan::Ptr BatchScanExec::copy_with_expressions(Expressions expressions) const {
     Attributes output;
-    if (expressions.size() != output_.size()) throw std::invalid_argument("BatchScan output expression arity");
+    if (expressions.size() != this->output().size()) throw std::invalid_argument("BatchScan output expression arity");
     for (const auto &expression : expressions) {
-        auto attribute = std::dynamic_pointer_cast<const c::AttributeReference>(expression);
+        auto attribute = c::CurrentAccess::get().cast<const c::AttributeReference>(expression);
         if (!attribute) throw std::invalid_argument("BatchScan output requires AttributeReference");
         output.push_back(std::move(attribute));
     }
-    return std::make_shared<BatchScanExec>(std::move(output), scan_, runtime_filters_, ordering_, table_, key_grouped_partitioning_);
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<BatchScanExec>::make(access, std::move(output), scan(), runtime_filters(), ordering(), table(), key_grouped_partitioning());
 }
 bool BatchScanExec::same_parameters(const SparkPlan &plan) const {
     // Source equality/hash deliberately identify the resulting Batch rather than
@@ -90,19 +104,20 @@ bool BatchScanExec::same_parameters(const SparkPlan &plan) const {
 size_t BatchScanExec::parameter_hash() const { return std::hash<const c::Batch *>{}(batch().get()); }
 SparkPlan::Ptr BatchScanExec::do_canonicalize() const {
     Attributes output;
-    for (const auto &attribute : output_) {
-        auto normalized = std::dynamic_pointer_cast<const c::AttributeReference>(normalize_expressions(attribute, output_));
+    for (const auto &attribute : this->output()) {
+        auto normalized = c::CurrentAccess::get().cast<const c::AttributeReference>(normalize_expressions(attribute, this->output()));
         if (!normalized) throw std::logic_error("BatchScan canonicalization lost AttributeReference");
         output.push_back(std::move(normalized));
     }
-    return std::make_shared<BatchScanExec>(std::move(output), scan_, runtime_filters_, ordering_, table_, key_grouped_partitioning_);
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<BatchScanExec>::make(access, std::move(output), scan(), runtime_filters(), ordering(), table(), key_grouped_partitioning());
 }
-SparkPlan::BatchRDDPtr BatchScanExec::do_execute() const {
-    auto result = rdd_backend()->data_source(std::dynamic_pointer_cast<const BatchScanExec>(self()));
+PlanningRDD::Ptr BatchScanExec::do_execute() const {
+    auto result = rdd_backend()->data_source(c::CurrentAccess::get().cast<const BatchScanExec>(self()));
     if (!result) throw std::logic_error("Scan RDD backend returned null");
     return result;
 }
-SparkPlan::BatchRDDPtr BatchScanExec::do_execute_columnar() const {
+PlanningRDD::Ptr BatchScanExec::do_execute_columnar() const {
     throw c::UnsupportedScanPath("BatchScan requires the distributed native Task input backend");
 }
 } // namespace cspark::execution::datasources::v2

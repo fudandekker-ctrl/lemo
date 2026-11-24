@@ -20,12 +20,19 @@
 #include "cspark/catalyst/rules/rule.hpp"
 namespace cspark::execution::reuse {
 class ReuseExchangeAndSubquery final : public catalyst::Rule<SparkPlan> {
+    struct GCArgs { std::string name; std::tuple<bool, bool> fields; };
+    friend struct catalyst::NodeFactory<ReuseExchangeAndSubquery>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool exchange_enabled = true, bool subquery_enabled = true) {
+        return {"org.apache.spark.sql.execution.reuse.ReuseExchangeAndSubquery", {exchange_enabled, subquery_enabled}};
+    }
 public:
-    explicit ReuseExchangeAndSubquery(bool exchange_reuse_enabled = true, bool subquery_reuse_enabled = true)
-        : Rule("org.apache.spark.sql.execution.reuse.ReuseExchangeAndSubquery"),
-          exchange_reuse_enabled_(exchange_reuse_enabled), subquery_reuse_enabled_(subquery_reuse_enabled) {}
+    ReuseExchangeAndSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<SparkPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const bool exchange_reuse_enabled_, subquery_reuse_enabled_;
+    bool exchange_reuse_enabled() const { return fields_.get<0>(); }
+    bool subquery_reuse_enabled() const { return fields_.get<1>(); }
+    catalyst::PlanningFields<bool, bool> fields_;
 };
 } // namespace cspark::execution::reuse

@@ -20,11 +20,11 @@
 namespace cspark::execution {
 RemoveRedundantWindowGroupLimits::Ptr RemoveRedundantWindowGroupLimits::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RemoveRedundantWindowGroupLimits plan");
-    if (!enabled_) return plan;
+    if (!enabled()) return plan;
     return plan->transform([](const Ptr &node) -> std::optional<Ptr> {
-        auto outer = std::dynamic_pointer_cast<const window::WindowGroupLimitExec>(node);
+        auto outer = catalyst::CurrentAccess::get().cast<const window::WindowGroupLimitExec>(node);
         if (!outer || outer->mode() != window::WindowGroupLimitMode::Final) return {};
-        auto inner = std::dynamic_pointer_cast<const window::WindowGroupLimitExec>(outer->child());
+        auto inner = catalyst::CurrentAccess::get().cast<const window::WindowGroupLimitExec>(outer->child());
         if (!inner || inner->mode() != window::WindowGroupLimitMode::Partial) return {};
         if (inner->child()->output_partitioning()->satisfies(*outer->required_child_distribution().at(0)))
             return outer->with_new_children({inner->child()});

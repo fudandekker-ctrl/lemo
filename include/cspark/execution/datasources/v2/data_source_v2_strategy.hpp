@@ -22,10 +22,18 @@ namespace cspark::execution::datasources::v2 {
 // Fixed DataSourceV2Strategy.scala:144-156,689-701, ordinary batch ScanRelation.
 // No LocalScan/V1/stream/write branches or fallback reader are installed here.
 class DataSourceV2Strategy final : public SparkStrategy {
+    struct GCArgs { std::tuple<cppgc::Member<const catalyst::PhysicalOperation>> fields; };
+    friend struct catalyst::NodeFactory<DataSourceV2Strategy>;
+    static GCArgs prepare(PlanningOwnerAccess &access, catalyst::CollapseProjectOptions options = {}) {
+        auto operation = catalyst::NodeFactory<catalyst::PhysicalOperation>::make(access, std::move(options));
+        return {{access.member(operation)}};
+    }
 public:
-    explicit DataSourceV2Strategy(catalyst::CollapseProjectOptions options = {}) : operation_(options) {}
+    DataSourceV2Strategy(PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkStrategy(access), fields_(std::move(args.fields)) {}
     Candidates apply(const catalyst::LogicalPlan::Ptr &) const override;
+    void Trace(cppgc::Visitor *v) const override { SparkStrategy::Trace(v); fields_.Trace(v); }
 private:
-    const catalyst::PhysicalOperation operation_;
+    PlanningBorrow<const catalyst::PhysicalOperation> operation() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
+    catalyst::PlanningFields<cppgc::Member<const catalyst::PhysicalOperation>> fields_;
 };
 } // namespace cspark::execution::datasources::v2

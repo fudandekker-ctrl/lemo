@@ -20,9 +20,9 @@
 namespace cspark::execution {
 RemoveRedundantSorts::Ptr RemoveRedundantSorts::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RemoveRedundantSorts plan");
-    if (!enabled_) return plan;
+    if (!enabled()) return plan;
     return plan->transform([](const Ptr &node) -> std::optional<Ptr> {
-        const auto sort = std::dynamic_pointer_cast<const SortExec>(node);
+        const auto sort = catalyst::CurrentAccess::get().cast<const SortExec>(node);
         if (sort && catalyst::SortOrder::ordering_satisfies(sort->child()->output_ordering(), sort->sort_order()) &&
             sort->child()->output_partitioning()->satisfies(*sort->required_child_distribution().at(0))) return sort->child();
         return {};

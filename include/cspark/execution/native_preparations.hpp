@@ -18,6 +18,14 @@
 #pragma once
 #include "cspark/execution/exchange/ensure_requirements.hpp"
 #include "cspark/catalyst/rules/rule_executor.hpp"
+#include "cspark/catalyst/analysis/planning_native_error.hpp"
+
+namespace cspark::execution { class UnsupportedNativePreparation; }
+namespace cspark::catalyst {
+template<> struct NativeQualification<execution::UnsupportedNativePreparation> {
+    static void validate(const execution::UnsupportedNativePreparation &);
+};
+}
 
 namespace cspark::execution {
 // Immutable query-owned snapshot at the call boundary. This is the currently
@@ -33,13 +41,18 @@ struct NativeBatchPreparationOptions {
     bool adaptive_execution = false;
     bool exchange_reuse = false;
     bool subquery_reuse = false;
+    using Stored = std::tuple<exchange::EnsureRequirements::StoredOptions, bool, bool, bool, bool, bool,
+        bool, bool, bool, bool>;
+    static Stored store(PlanningOwnerAccess &, const NativeBatchPreparationOptions &);
+    static NativeBatchPreparationOptions read(PlanningOwnerAccess &, const Stored &);
 };
-class UnsupportedNativePreparation : public std::runtime_error {
+class UnsupportedNativePreparation : public std::runtime_error,
+        public catalyst::PlanningNativeError<UnsupportedNativePreparation> {
 public:
     explicit UnsupportedNativePreparation(const std::string &reason)
         : std::runtime_error("Unsupported native batch preparation: " + reason) {}
 };
-using NativeBatchPreparationRules = std::vector<std::shared_ptr<const catalyst::Rule<SparkPlan>>>;
+using NativeBatchPreparationRules = std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>>;
 // Capability validation is a separate, mandatory preflight. It does not mutate
 // tags, prepare/execute nodes or replace missing rules with identity rules.
 // Opaque leaves may describe fixed scan inputs; their actual backend and input
@@ -59,3 +72,8 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &,
     const NativeBatchPreparationOptions & = {}, catalyst::PlanChangeLogSettings = {});
 } // namespace cspark::execution
+namespace cspark::catalyst {
+// This exact error owns only runtime_error's string, never a plan/cause field.
+inline void NativeQualification<execution::UnsupportedNativePreparation>::validate(
+        const execution::UnsupportedNativePreparation &) {}
+}

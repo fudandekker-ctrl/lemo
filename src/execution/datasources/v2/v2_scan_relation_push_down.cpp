@@ -22,9 +22,9 @@ namespace c = catalyst;
 V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null V2ScanRelationPushDown input");
     return plan->transform_down([](const Ptr &node) -> std::optional<Ptr> {
-        const auto relation = std::dynamic_pointer_cast<const c::DataSourceV2Relation>(node);
+        const auto relation = c::CurrentAccess::get().cast<const c::DataSourceV2Relation>(node);
         if (!relation) return {};
-        const auto readable = std::dynamic_pointer_cast<const c::SupportsRead>(relation->table());
+        const auto readable = c::CurrentAccess::get().cast<const c::SupportsRead>(relation->table());
         if (!readable || !relation->table()->capabilities().count(c::TableCapability::BATCH_READ))
             throw c::UnsupportedScanPath("DataSourceV2Relation requires SupportsRead and BATCH_READ");
         // No memoization by Table or LP pointer: every occurrence receives its
@@ -33,7 +33,8 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::apply(const Ptr &plan) const
         if (!builder) throw std::invalid_argument("SupportsRead.new_scan_builder returned null");
         auto scan = builder->build();
         if (!scan) throw std::invalid_argument("ScanBuilder.build returned null");
-        auto result = std::make_shared<c::DataSourceV2ScanRelation>(relation, std::move(scan), relation->output());
+        auto access = c::CurrentAccess::get();
+        auto result = c::NodeFactory<c::DataSourceV2ScanRelation>::make(access, relation, std::move(scan), relation->output());
         result->copy_tags_from(*relation);
         return result;
     });

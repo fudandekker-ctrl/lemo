@@ -24,44 +24,43 @@ namespace cspark::execution::datasources::v2 {
 // ordering and runtime filtering require their original mechanisms before use.
 // The query owns Scan; the separate ordinary lazy values retry failed initializers.
 class BatchScanExec final : public LeafExecNode {
+    using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
+    using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
+    using StoredOrdering = std::vector<cppgc::Member<const catalyst::SortOrder>>;
+    using Stored = std::tuple<StoredAttributes, cppgc::Member<const catalyst::Scan>, StoredExpressions,
+        std::optional<StoredOrdering>, cppgc::Member<const catalyst::Table>, std::optional<StoredExpressions>,
+        cppgc::Member<const catalyst::Batch>, bool, std::vector<cppgc::Member<const catalyst::InputPartition>>, bool>;
+    struct GCArgs { GCBase base; Stored fields; };
+    friend struct catalyst::NodeFactory<BatchScanExec>;
+    static GCArgs prepare(PlanningOwnerAccess &, Attributes, catalyst::Scan::Ptr, Expressions,
+        std::optional<catalyst::SortOrder::Ordering>, PlanningBorrow<const catalyst::Table>, std::optional<Expressions> = {});
 public:
-    BatchScanExec(Attributes output, catalyst::Scan::Ptr scan, Expressions runtime_filters,
-        std::optional<catalyst::SortOrder::Ordering> ordering,
-        std::shared_ptr<const catalyst::Table> table,
-        std::optional<Expressions> key_grouped_partitioning = {});
-    Attributes output() const override { return output_; }
-    const catalyst::Scan::Ptr &scan() const { return scan_; }
-    const Expressions &runtime_filters() const { return runtime_filters_; }
-    const std::optional<catalyst::SortOrder::Ordering> &ordering() const { return ordering_; }
-    const std::shared_ptr<const catalyst::Table> &table() const { return table_; }
-    const std::optional<Expressions> &key_grouped_partitioning() const { return key_grouped_partitioning_; }
-    const catalyst::Batch::Ptr &batch() const;
-    const catalyst::Batch::Partitions &input_partitions() const;
-    // Ordinary ungrouped partitions: one input split per logical scan partition.
+    BatchScanExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Attributes output() const override { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<StoredAttributes>::read(access, std::get<0>(fields_.get<0>())); }
+    catalyst::Scan::Ptr scan() const { return catalyst::CurrentAccess::get().local(std::get<1>(fields_.get<0>())); }
+    Expressions runtime_filters() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<StoredExpressions>::read(access, std::get<2>(fields_.get<0>())); }
+    std::optional<catalyst::SortOrder::Ordering> ordering() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<std::optional<StoredOrdering>>::read(access, std::get<3>(fields_.get<0>())); }
+    PlanningBorrow<const catalyst::Table> table() const { return catalyst::CurrentAccess::get().local(std::get<4>(fields_.get<0>())); }
+    std::optional<Expressions> key_grouped_partitioning() const { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<std::optional<StoredExpressions>>::read(access, std::get<5>(fields_.get<0>())); }
+    catalyst::Batch::Ptr batch() const;
+    catalyst::Batch::Partitions input_partitions() const;
     std::vector<catalyst::Batch::Partitions> partitions() const;
-    catalyst::SortOrder::Ordering output_ordering() const override { return ordering_.value_or(catalyst::SortOrder::Ordering{}); }
-    std::string node_name() const override { return "BatchScan " + table_->name(); }
+    catalyst::SortOrder::Ordering output_ordering() const override { return ordering().value_or(catalyst::SortOrder::Ordering{}); }
+    std::string node_name() const override { return "BatchScan " + table()->name(); }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
+    void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
 protected:
-    Expressions expression_arguments() const override { return {output_.begin(), output_.end()}; }
+    Expressions expression_arguments() const override { auto result = output(); return {result.begin(), result.end()}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
     Ptr do_canonicalize() const override;
-    BatchRDDPtr do_execute() const override;
-    BatchRDDPtr do_execute_columnar() const override;
+    PlanningRDD::Ptr do_execute() const override;
+    PlanningRDD::Ptr do_execute_columnar() const override;
 private:
-    const Attributes output_;
-    const catalyst::Scan::Ptr scan_;
-    const Expressions runtime_filters_;
-    const std::optional<catalyst::SortOrder::Ordering> ordering_;
-    const std::shared_ptr<const catalyst::Table> table_;
-    const std::optional<Expressions> key_grouped_partitioning_;
-    mutable std::once_flag batch_once_, partitions_once_;
-    mutable catalyst::Batch::Ptr batch_;
-    mutable catalyst::Batch::Partitions input_partitions_;
+    mutable catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace cspark::execution::datasources::v2

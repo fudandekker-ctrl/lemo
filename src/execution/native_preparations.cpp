@@ -101,7 +101,7 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
         if (const auto *logical = dynamic_cast<const c::LogicalPlan *>(tree.get());
                 logical && logical->is_streaming())
             throw UnsupportedNativePreparation("streaming logical input is outside the batch preparation domain");
-        if (auto node = std::dynamic_pointer_cast<const SparkPlan>(tree)) {
+        if (auto node = catalyst::CurrentAccess::get().cast<const SparkPlan>(tree)) {
             if (dynamic_cast<const PlanLater *>(node.get()))
                 throw UnsupportedNativePreparation("PlanLater must be resolved by the Planner");
             if (dynamic_cast<const adaptive::QueryStageExec *>(node.get()))
@@ -145,19 +145,32 @@ void validate_native_batch_preparation_output(const SparkPlan::Ptr &plan,
     if (!exchange::ValidateRequirements::validate(*plan))
         throw std::invalid_argument("native batch preparation left unmet distribution or ordering requirements");
 }
+NativeBatchPreparationOptions::Stored NativeBatchPreparationOptions::store(PlanningOwnerAccess &access,
+        const NativeBatchPreparationOptions &value) {
+    return {exchange::EnsureRequirements::store_options(access, value.requirements), value.remove_redundant_projects,
+        value.ordering_aware_limit_offset, value.replace_hash_with_sort_aggregate, value.remove_redundant_sorts,
+        value.remove_redundant_window_group_limits, value.optimize_out_repartition, value.adaptive_execution,
+        value.exchange_reuse, value.subquery_reuse};
+}
+NativeBatchPreparationOptions NativeBatchPreparationOptions::read(PlanningOwnerAccess &access, const Stored &stored) {
+    return {exchange::EnsureRequirements::read_options(access, std::get<0>(stored)), std::get<1>(stored),
+        std::get<2>(stored), std::get<3>(stored), std::get<4>(stored), std::get<5>(stored), std::get<6>(stored),
+        std::get<7>(stored), std::get<8>(stored), std::get<9>(stored)};
+}
 NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPreparationOptions &options) {
+    auto access = catalyst::CurrentAccess::get();
     validate_options(options);
     // QueryExecution.scala:531-563, preserving the relative order of these six
     // real rules. Bucket/DPP/subquery/AQE/reuse and JVM codegen are not claimed
     // by this explicitly bounded native batch installer.
     return {
-        std::make_shared<RemoveRedundantProjects>(options.remove_redundant_projects),
-        std::make_shared<exchange::EnsureRequirements>(options.optimize_out_repartition,
+        catalyst::NodeFactory<RemoveRedundantProjects>::make(access, options.remove_redundant_projects),
+        catalyst::NodeFactory<exchange::EnsureRequirements>::make(access, options.optimize_out_repartition,
             exchange::EnsureRequirements::DistributionPtr{}, options.requirements),
-        std::make_shared<InsertSortForLimitAndOffset>(options.ordering_aware_limit_offset),
-        std::make_shared<ReplaceHashWithSortAgg>(options.replace_hash_with_sort_aggregate),
-        std::make_shared<RemoveRedundantSorts>(options.remove_redundant_sorts),
-        std::make_shared<RemoveRedundantWindowGroupLimits>(options.remove_redundant_window_group_limits)};
+        catalyst::NodeFactory<InsertSortForLimitAndOffset>::make(access, options.ordering_aware_limit_offset),
+        catalyst::NodeFactory<ReplaceHashWithSortAgg>::make(access, options.replace_hash_with_sort_aggregate),
+        catalyst::NodeFactory<RemoveRedundantSorts>::make(access, options.remove_redundant_sorts),
+        catalyst::NodeFactory<RemoveRedundantWindowGroupLimits>::make(access, options.remove_redundant_window_group_limits)};
 }
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     const NativeBatchPreparationOptions &options, catalyst::PlanChangeLogSettings logging) {

@@ -36,18 +36,30 @@ struct EnsureRequirementsOptions {
 // are not yet represented by the current PP.
 class EnsureRequirements final : public catalyst::Rule<SparkPlan> {
 public:
-    using DistributionPtr = std::shared_ptr<const catalyst::Distribution>;
-    EnsureRequirements(bool optimize_out_repartition = true,
-                       DistributionPtr required_distribution = {},
-                       EnsureRequirementsOptions options = {});
+    using DistributionPtr = PlanningBorrow<const catalyst::Distribution>;
+    using StoredOptions = std::tuple<int32_t, int32_t, int64_t, bool,
+        typename catalyst::FieldCodec<catalyst::StatisticsOptions>::Stored>;
+    static StoredOptions store_options(PlanningOwnerAccess &, EnsureRequirementsOptions);
+    static EnsureRequirementsOptions read_options(PlanningOwnerAccess &, const StoredOptions &);
+private:
+    using Stored = std::tuple<bool, cppgc::Member<const catalyst::Distribution>, StoredOptions>;
+    struct GCArgs { std::string name; Stored fields; };
+    friend struct catalyst::NodeFactory<EnsureRequirements>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool = true, DistributionPtr = {}, EnsureRequirementsOptions = {});
+public:
+    EnsureRequirements(PlanningOwnerAccess &, GCArgs &&) noexcept;
     SparkPlan::Ptr apply(const SparkPlan::Ptr &) const override;
+    void Trace(cppgc::Visitor *v) const override { Rule<SparkPlan>::Trace(v); fields_.Trace(v); }
 private:
     SparkPlan::Ptr reorder_join_predicates(const SparkPlan::Ptr &) const;
     SparkPlan::Children ensure_distribution_and_ordering(const SparkPlan::Ptr &parent,
         const SparkPlan::Children &, const std::vector<DistributionPtr> &,
         const std::vector<catalyst::SortOrder::Ordering> &, ShuffleOrigin) const;
-    const bool optimize_out_repartition_;
-    const DistributionPtr required_distribution_;
-    const EnsureRequirementsOptions options_;
+    bool optimize_out_repartition() const { return std::get<0>(fields_.get<0>()); }
+    DistributionPtr required_distribution() const { return catalyst::CurrentAccess::get().local(std::get<1>(fields_.get<0>())); }
+    EnsureRequirementsOptions options() const {
+        auto access = catalyst::CurrentAccess::get(); return read_options(access, std::get<2>(fields_.get<0>()));
+    }
+    catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace cspark::execution::exchange
