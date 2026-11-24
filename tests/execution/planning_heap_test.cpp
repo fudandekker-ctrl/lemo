@@ -979,9 +979,82 @@ void dispatcher_cleanup_queues_after_collection() {
     dispatcher = {};
     host.close();
 }
+void dispatcher_invocation_queues_after_collection() {
+    using namespace std::chrono_literals;
+    PlanningHeapHost host;
+    auto dispatcher = host.dispatcher();
+    auto facts = std::make_shared<Facts>();
+    auto alive = host.make_root<Node>(facts, 901);
+    auto pause = std::make_shared<CollectionPause>();
+    std::promise<void> release_collection, release_callback, submitted, callback_entered;
+    pause->release = release_collection.get_future().share();
+    auto collection_entered = pause->entered.get_future();
+    auto callback_release = release_callback.get_future().share();
+    auto submission_started = submitted.get_future();
+    auto entered_callback = callback_entered.get_future();
+    auto gate = host.make_root<CollectionGate>(pause);
+    gate.reset();
+    // Declare futures before this guard, so any failed assertion releases both
+    // owner gates before a future destructor waits for its asynchronous task.
+    std::future<void> collecting, queued;
+    struct ReleaseGates {
+        std::promise<void> &collection, &callback;
+        bool collection_done = false, callback_done = false;
+        void release_collection() { if (!collection_done) { collection.set_value(); collection_done = true; } }
+        void release_callback() { if (!callback_done) { callback.set_value(); callback_done = true; } }
+        ~ReleaseGates() { release_collection(); release_callback(); }
+    } releases{release_collection, release_callback};
+    collecting = std::async(std::launch::async, [&] { host.collect(); });
+    collection_entered.get();
+    queued = std::async(std::launch::async, [&, dispatcher] {
+        submitted.set_value();
+        try {
+            dispatcher.invoke([&](PlanningOwnerAccess &access) {
+                auto object = access.borrow(alive);
+                check(object->value() == 901, "queued callback must borrow its surviving external root after GC");
+                dispatcher.invoke([&](PlanningOwnerAccess &nested) {
+                    check(nested.same_identity(object, nested.borrow(alive)),
+                        "queued callback inline reentry must reuse the current live frame");
+                    alive.reset();
+                    check(object->value() == 901, "nested root release must leave the outer frame pin valid");
+                });
+                callback_entered.set_value();
+                callback_release.wait();
+                throw std::runtime_error("queued planning callback failure");
+            });
+        } catch (...) {
+            // If admission or nested work fails before the callback announces
+            // entry, expose that error instead of waiting forever on its gate.
+            try { callback_entered.set_exception(std::current_exception()); } catch (const std::future_error &) {}
+            throw;
+        }
+    });
+    submission_started.get();
+    check(queued.wait_for(10ms) == std::future_status::timeout,
+        "external dispatcher invocation during atomic GC must wait instead of throwing");
+    check(entered_callback.wait_for(0ms) == std::future_status::timeout,
+        "external callback must not enter its owner frame during the collection pause");
+    rejects([&] { host.close(); });
+    releases.release_collection();
+    entered_callback.get();
+    check(!alive, "nested inline root reset must complete before the queued callback pauses");
+    rejects([&] { host.close(); }); // Admitted callback, frame pin and native lease remain alive.
+    collecting.get();
+    releases.release_callback();
+    bool failed = false;
+    try { queued.get(); }
+    catch (const std::runtime_error &error) { failed = std::string(error.what()) == "queued planning callback failure"; }
+    check(failed, "queued callback exception must return to its external caller without poisoning owner admission");
+    rejects([&] { host.close(); }); // The dispatcher lease alone still prevents close.
+    dispatcher = {};
+    host.collect();
+    check(facts->destroyed == 1 && !facts->wrong_owner,
+        "the next independent collection retires the node after the failed callback releases all frame pins");
+    host.close();
+}
 } // namespace
 int main() {
-    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); managed_allocation_layout_gate(); current_frames_and_mixin_views(); opaque_object_identity_keys(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
+    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); managed_allocation_layout_gate(); current_frames_and_mixin_views(); opaque_object_identity_keys(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); dispatcher_invocation_queues_after_collection(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

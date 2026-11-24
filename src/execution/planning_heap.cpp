@@ -6,6 +6,7 @@
 #include <cppgc/heap-state.h>
 #include <cppgc/persistent.h>
 #include <atomic>
+#include <condition_variable>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -77,9 +78,9 @@ struct HeapState {
         assert_owner();
         if (collecting) throw std::logic_error("planning heap collection is not reentrant");
         collecting = true;
+        struct EndCollection { bool &flag; ~EndCollection() { flag = false; } } end{collecting};
         heap->ForceGarbageCollectionSlow("cspark planning heap", "owner boundary",
             cppgc::Heap::StackState::kNoHeapPointers);
-        collecting = false;
     }
 };
 class Lifecycle final : public OwnerLifecycle {
@@ -164,7 +165,8 @@ public:
         if (auto frame = current_frame.lock(); frame && frame->control.get() != this)
             throw std::logic_error("planning graph calls cannot bridge different owners");
         std::lock_guard<std::mutex> lock(mutex_);
-        if (closed_ || collecting_) throw std::logic_error("planning heap is closed or collecting");
+        if (closed_ || (collecting_ && executor_->is_owner_thread()))
+            throw std::logic_error("planning heap is closed or collecting");
         if (executor_->is_owner_thread()) (**slot_).assert_mutator();
     }
     void run(std::function<void(PlanningOwnerAccess &)> action) {
@@ -213,7 +215,12 @@ public:
     void collect() {
         admit(true);
         struct Exit { Control &owner; ~Exit() { owner.finish(true); } } exit{*this};
-        executor_->invoke([this] { (**slot_).collect(); });
+        executor_->invoke([this] {
+            // Withdraw the collection reservation before the queue may run its
+            // next callback, not when the outside caller eventually wakes.
+            struct EndCollection { Control &owner; ~EndCollection() { owner.end_collection(); } } end{*this};
+            (**slot_).collect();
+        });
     }
     void close() {
         {
@@ -299,20 +306,44 @@ private:
     void admit(bool collection) {
         if (auto frame = current_frame.lock(); frame && frame->control.get() != this)
             throw std::logic_error("planning graph calls cannot bridge different owners");
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (closed_ || collecting_)
+        std::unique_lock<std::mutex> lock(mutex_);
+        const bool on_owner = executor_->is_owner_thread();
+        if (closed_ || (collecting_ && (collection || on_owner)))
             throw std::logic_error("planning heap is closed or collecting");
+        if (on_owner) (**slot_).assert_mutator();
         if (collection && (admitted_ || borrows_))
             throw std::logic_error("planning collection requires an independent owner boundary");
         if (collection) collecting_ = true;
         ++admitted_;
+        if (!collection && !on_owner) {
+            // Admission precedes waiting so close cannot retire this callback.
+            // Waiting before dispatch also closes the collection admission ->
+            // enqueue window: a callback can never overtake the reserved GC.
+            try { collection_finished_.wait(lock, [this] { return !collecting_; }); }
+            catch (...) { --admitted_; throw; }
+        }
+    }
+    void end_collection() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            collecting_ = false;
+        }
+        collection_finished_.notify_all();
     }
     void finish(bool collection) noexcept {
-        std::lock_guard<std::mutex> lock(mutex_);
-        --admitted_;
-        if (collection) collecting_ = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!admitted_) std::terminate();
+            --admitted_;
+            // This collection still contributed one admission until now, so
+            // a subsequent collection could not reserve a new flag meanwhile.
+            // Also handles an exception before the GC task could be enqueued.
+            if (collection) collecting_ = false;
+        }
+        if (collection) collection_finished_.notify_all();
     }
     std::mutex mutex_;
+    std::condition_variable collection_finished_;
     size_t admitted_ = 0, external_roots_ = 0, borrows_ = 0, dispatcher_leases_ = 0;
     bool closed_ = false, collecting_ = false;
     const std::shared_ptr<std::unique_ptr<HeapState>> slot_;
