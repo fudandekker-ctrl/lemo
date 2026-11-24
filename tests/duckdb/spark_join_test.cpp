@@ -72,11 +72,11 @@ class HintHandler final:public c::HintErrorHandler {
     static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
 public:
     HintHandler(e::PlanningOwnerAccess &access,GCArgs &&)noexcept:HintErrorHandler(access){}
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &)override{throw std::logic_error("unexpected hint diagnostic");}
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &)override{throw std::logic_error("unexpected hint diagnostic");}
-    void join_not_found_for_join_hint(const c::HintInfo &)override{throw std::logic_error("unexpected hint diagnostic");}
-    void join_hint_not_supported(const c::HintInfo &,const std::string &)override{throw std::logic_error("unexpected hint diagnostic");}
-    void hint_overridden(const c::HintInfo &)override{throw std::logic_error("unexpected hint diagnostic");}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &)const override{throw std::logic_error("unexpected hint diagnostic");}
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &)const override{throw std::logic_error("unexpected hint diagnostic");}
+    void join_not_found_for_join_hint(const c::HintInfo &)const override{throw std::logic_error("unexpected hint diagnostic");}
+    void join_hint_not_supported(const c::HintInfo &,const std::string &)const override{throw std::logic_error("unexpected hint diagnostic");}
+    void hint_overridden(const c::HintInfo &)const override{throw std::logic_error("unexpected hint diagnostic");}
 };
 class Backend final:public e::SparkPlannerBackend {
     using GCArgs=std::tuple<cppgc::Member<const c::HintErrorHandler>>;
