@@ -83,7 +83,7 @@ c::PlanningBorrow<const c::Window> ranking_window(d::Connection &connection,cons
 class PretendRankingDefinition final : public c::NativeRankingWindowDefinition {
     using GCArgs=std::tuple<c::QualifiedNative<d::LogicalType>>;
     friend struct c::NodeFactory<PretendRankingDefinition>;
-    static GCArgs prepare(c::PlanningOwnerAccess &) { return {c::qualify_native(d::LogicalType::BIGINT)}; }
+    static GCArgs prepare(c::PlanningOwnerAccess &) { return {c::qualify_native(d::LogicalType(d::LogicalType::BIGINT))}; }
 public:
     PretendRankingDefinition(c::PlanningOwnerAccess &access,GCArgs &&args) noexcept
         :NativeRankingWindowDefinition(access),fields_(std::move(args)) {}
