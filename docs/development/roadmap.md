@@ -142,10 +142,10 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 |---|---|---|---|
 | trees、expressions-core、query-plan及图寿命 / planning_heap_contract | 固定collector构建闭包、Root/Member真实消费者；并行核身份/输出映射独立缺口 | collector安装与图节点迁移等待新增依赖/终结合同确认；普通身份消费者取证不等待 | 成熟依赖选择、Root/Member/Borrow公共合同 |
 | 规划运行基础、请求作用域 / planning_owner_executor_impl | callable真实捕获在owner销毁且早于future完成，代码/测试已交；下一owner startup/teardown提案 | heap lifecycle hook等待heap公共关闭顺序；当前捕获修复独立可提交 | executor公共hook及进程/heap寿命 |
-| Session、Analyzer、resolver/catalog、QueryExecution入口 / planning_compile_context | 已验证生产并发入口；继续检查默认分析实际消费者与完整ready包，准备句柄首片签名 | 图Ptr迁移依赖成熟heap；不存在的ConcreteSubqueryExec不列迁移任务 | 跨模块句柄与Session服务边界 |
+| Session、Analyzer、resolver/catalog、QueryExecution入口 / planning_compile_context | 已验证生产并发入口；正在补真实QE分析失败诊断的Session活动上下文恢复，准备句柄首片签名 | 图Ptr迁移依赖成熟heap；不存在的ConcreteSubqueryExec不列迁移任务 | 跨模块句柄与Session服务边界 |
 | 规则执行、默认Optimizer、statistics/CBO / aqe_next_control_evidence | fixed rows桥已验证；立即接已有native bind_least到生产settings并补默认Limit链测试 | Reorder/Rand/Object原资格仍归原owner待决，不扩大支持政策 | 新资格/公共服务改变；普通既有binder接线负责人决定 |
-| Planner、物理属性/preparations、RDD→Task / cppgc_runtime_evidence | owner observer代理已验证；核必要准备和region冻结实际消费者，选择独立包 | SMJ codec、zero-domain、Expand原公共待决；具体包另按真实接口说明 | 跨模块协议、执行阶段、分布权威 |
-| 运行RDD/Stage/Task、调度、Shuffle恢复/AQE交接 / aqe_graph_lifetime_evidence | 复用原Native Result Job设施，独立核未闭合运行合同及ready包 | 规划回链依赖heap；运行取消/终态等只按实际依赖判断，不整体暂停 | 状态权威、恢复语义与发布合同 |
+| Planner、物理属性/preparations、RDD→Task / cppgc_runtime_evidence | owner observer代理已验证；Task冻结/必要准备核查无新确定缺陷；提前取证SortAggregate真实backend/phase/order合同 | SMJ codec、zero-domain、Expand原公共待决；具体包另按真实接口说明 | 跨模块协议、执行阶段、分布权威 |
+| 运行RDD/Stage/Task、调度、Shuffle恢复/AQE交接 / aqe_graph_lifetime_evidence | 准备真实Worker running后Native Result Job取消/排空/解绑见证，先核稳定fixture gate | 规划回链依赖heap；运行取消/终态等只按实际依赖判断，不整体暂停 | 状态权威、恢复语义与发布合同 |
 
 各负责人持续维护本组ready/提前取证/具体blocked队列，模块内可按总16额度分派实现/测试准备/独立取证并先收敛调用方、测试和原owner文档；交付后主动安排下一ready项，不等待主线程逐项续派。根统一CMake、公共接口、唯一进度与最终提交/制品资源，禁止互改归属文件或建立平行权威。完整包先本地提交标未验证，集中里程碑再验证；受验快照固定后下一实现必须隔离。当前不启动新回归，已验证切片与本次新捕获修复分开记录。
 
@@ -486,3 +486,5 @@ owner执行/统计桥集中里程碑：最终行为源码d0fe6b14，正式prepar
 下一collector包已收敛为[原AQE owner提案](../reference/spark-aqe.md#planning-collector-dependency-proposal)：固定standalone cppgc/GN依赖配方、C++17真实消费、owner heap宿主与受限终结合同。新增运行依赖未含在先前线程模型批准内，等待此具体范围确认；公开句柄消费者/签名取证继续独立推进，不把该等待扩散到全部模块。
 
 等待collector具体授权期间继续完成消费者校正：生产唯一Session execute_plan入口已核位于native_read_planning；Session analyzer/optimizer/planner消费者在QueryExecution实际相位，首句柄包应沿此链收敛。真实future属于AQE QueryStage；标量Concrete SubqueryExec尚不存在，原owner已区分，避免为不存在路径设计接口。当前没有新构建/测试进程，也未将待确认范围当已授权实现。
+
+独立默认Optimizer服务包已收敛：生产settings安装已有bind_native_least，真实默认链测试覆盖Global/Local/完整Limit组合、缺binder反证与关闭EliminateLimits合法路径；固定Optimizer.scala2123–2145/CombiningLimitsSuite56–106，三文件完整提交、未构建/测试/审查。executor捕获包87ae2d58同为待下一里程碑验证。Session诊断恢复与running取消测试独立在推进；物理组已具体定位SortAggregate backend/phase/order公共合同缺口，仅取证待主线程决定，不泛称所有工作等heap。

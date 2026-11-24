@@ -245,6 +245,64 @@ void limit_profile(Fixture &f) {
         check(remaining && c::IntegerLiteral::unapply(*remaining->offset_expr())==std::optional<int32_t>(2),
             "default native EliminateOffsets/ConstantFolding did not retain actual INTEGER offset sum");
     }
+    const auto same_limit_output=[](const LP &left,const LP &right) {
+        const auto a=left->output(),b=right->output();
+        if(a.size()!=b.size())return false;
+        for(size_t i=0;i<a.size();++i)
+            if(!a[i]->with_qualifier({})->fast_equals(*b[i]->with_qualifier({})))return false;
+        return true;
+    };
+    const auto integer=[](int32_t value) { return std::make_shared<c::Literal>(d::Value::INTEGER(value)); };
+    const auto nested_local=std::make_shared<c::LocalLimit>(integer(3),
+        std::make_shared<c::LocalLimit>(integer(7),source));
+    const auto nested_global=std::make_shared<c::GlobalLimit>(integer(3),
+        std::make_shared<c::GlobalLimit>(integer(7),source));
+    const auto nested_complete=c::Limit::apply(integer(3),c::Limit::apply(integer(7),source));
+    // Exercise the actual factory/default SparkOptimizer batches: the smaller
+    // outer count cannot take the redundant-outer-limit shortcut.
+    for(const LP &nested:std::vector<LP>{nested_local,nested_global,nested_complete}) {
+        validate_native_optimizer_read_plan(*f.connection,nested,c::OptimizerReadPhase::Before);
+        const auto combined=optimizer.execute(nested);
+        validate_native_optimizer_read_plan(*f.connection,combined,c::OptimizerReadPhase::After);
+        check(same_limit_output(combined,nested),"default nested Limit changed output identity/type");
+        size_t limits=0;
+        combined->foreach([&](const LP &node) {
+            c::Expression::Ptr count;
+            if(auto local=std::dynamic_pointer_cast<const c::LocalLimit>(node))count=local->limit_expr();
+            if(auto global=std::dynamic_pointer_cast<const c::GlobalLimit>(node))count=global->limit_expr();
+            if(count) {
+                ++limits;
+                check(c::IntegerLiteral::unapply(*count)==std::optional<int32_t>(3),
+                    "native Least/default folding must retain exact minimum INTEGER count");
+            }
+        });
+        check(limits>0 && limits<=2,"default nested Limit must retain a legal bounded plan");
+    }
+    // Optional exclusion preserves a legal plan. LimitPushDown may independently
+    // simplify limits, so do not require the redundant original tree to remain.
+    const auto prior=f.conf->get_conf_string("spark.sql.optimizer.excludedRules");
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules",*prior+
+        ",org.apache.spark.sql.catalyst.optimizer.EliminateLimits");
+    const auto conservative=optimizer.execute(nested_complete);
+    validate_native_optimizer_read_plan(*f.connection,conservative,c::OptimizerReadPhase::After);
+    check(same_limit_output(conservative,nested_complete),"EliminateLimits exclusion changed legal output");
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules",*prior);
+    // The installed service is the real native binder, not a nominal callback:
+    // the bound descriptor must retain operands, INTEGER type and binding proof.
+    const auto settings=f.settings();
+    const auto description=std::make_shared<c::Least>(c::Expression::Children{integer(7),integer(3)});
+    check(bool(settings.services->bind_least),"default native optimizer did not install Least service");
+    auto missing_settings=settings;
+    auto missing_services=std::make_shared<c::OptimizerServices>(*settings.services);
+    missing_services->bind_least={}; missing_settings.services=missing_services;
+    e::SparkOptimizer missing_binder(f.manager,f.session,f.extensions,missing_settings);
+    rejects<c::UnsupportedOptimizerPath>([&]{missing_binder.execute(nested_local);});
+    const auto bound=settings.services->bind_least(description);
+    check(bound && bound->binding_matches_input() && bound->children()==description->children() &&
+        bound->data_type()==d::LogicalType::INTEGER,"factory Least service lost native operand/type proof");
+    const auto folded=settings.services->constant_evaluator(bound);
+    check(folded.value() && folded.value()->type()==d::LogicalType::INTEGER &&
+        folded.value()->GetValue<int32_t>()==3,"factory Least service must execute actual native minimum");
     check(f.splits==0,"Limit capability proof or default optimization requested source partitions");
 }
 void coalesce_profile(Fixture &f) {

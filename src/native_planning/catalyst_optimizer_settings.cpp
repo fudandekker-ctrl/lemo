@@ -19,6 +19,7 @@
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "cspark/native_planning/catalyst_least.hpp"
 #include "cspark/native_planning/catalyst_local_relation.hpp"
 #include "cspark/native_planning/catalyst_set_operations.hpp"
 #include "cspark/native_planning/catalyst_map.hpp"
@@ -57,6 +58,9 @@ c::OptimizerSettings make_native_read_optimizer_settings(std::shared_ptr<duckdb:
     auto native = std::make_shared<c::OptimizerServices>();
     native->constant_evaluator = [connection](const c::Expression::Ptr &expression) {
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).evaluate_for_folding(expression);
+    };
+    native->bind_least = [connection](const std::shared_ptr<const c::Least> &expression) {
+        return bind_native_least(*connection, expression);
     };
     result.grouping_type_check = [connection](const duckdb::LogicalType &type) {
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).check_grouping_type(type);

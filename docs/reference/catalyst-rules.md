@@ -2916,6 +2916,8 @@ EliminateOffsets已退出未迁列表，**整Optimizer仍为移植中，完整�
 <a id="eliminate-limits"></a>
 ## EliminateLimits：原七分支与真实 Least/native 组合
 
+限定 native read 的[默认服务工厂](../../src/native_planning/catalyst_optimizer_settings.cpp)现安装既有 `bind_native_least`，供原默认 EliminateLimits 及 Infer window group limit 批次消费，补齐合法嵌套 Limit 合并所需的 binder。原 Least 的操作数身份、INTEGER 与 native binding 校验保持不变，不新增函数资格、规则或支持政策。默认链组合测试归[原 native read 测试](../../tests/native_planning/optimizer_read_test.cpp)，本增量尚未构建或运行，历史直接规则报告不认证该接线。
+
 [永久Rule/选项](../../include/cspark/catalyst/optimizer/eliminate_limits.hpp)及[实现](../../src/catalyst/optimizer/eliminate_limits.cpp)对应固定Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `Optimizer.scala:2123–2146`。已读取原对象、CombiningLimitsSuite、OptimizeLimitZeroSuite、PushProjectionThroughLimitSuite及LimitPushdownSuite直接相关expected/组合；独立源码核查给出精确case/guard，主线程对照原对象、永久Limit extractor、总/分区maxRows和树copy核实。文件SHA256/blob匹配固定索引，不声称JVM suite已执行。
 
 | 原分支/断言依据 | 当前合同与消费者 |
