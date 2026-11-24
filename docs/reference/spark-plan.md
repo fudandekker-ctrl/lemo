@@ -673,6 +673,8 @@ DuckDB侧实际核读固定2.0.0的`LogicalColumnDataGet`、`plan_column_data_ge
 
 
 <a id="empty-relation"></a>
+规划图迁移分支已适配原spark_native_local_table_scan注册夹具：Planner/LP/PP/data走NodeFactory及原受控Connection，UnknownData仅保原INTEGER/VARCHAR元数据并继续拒绝计算。独立target寿命场景在独立source owner收集/关闭后再核原weak Connection过期及target执行，不以块内Borrow离开代替GC释放。原检查计数、全部字符串预期、跨chunk切片、零列/宽度/类型/未知provider拒绝保持；未改产品LocalTableScan或多slice生产支持域，尚未构建/运行，待Range/Sort同组验证，新独立审查未执行。
+
 ## EmptyRelation保留计划与原生空结果
 
 固定Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读`logical/EmptyRelation.scala`、`execution/EmptyRelationExec.scala`、`SparkStrategies.scala:1015`，以及`AdaptiveQueryExecSuite.scala`的SPARK-49460 cleanup与SPARK-35442 empty aggregate/union断言。对应[逻辑节点](../../include/cspark/catalyst/plans/logical/empty_relation.hpp)、[物理节点](../../include/cspark/execution/empty_relation_exec.hpp)及[Task空输入](../../include/cspark/spark_task/empty_relation.hpp)。这些源AQE运行断言尚未迁入完整AQE执行，不以本批节点或手工EmptyRelation fixture代替动态空关系推导。

@@ -1,3 +1,6 @@
+#include "../planning_fixture.hpp"
+#include "../execution/managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "cspark/spark_task/local_table_scan.hpp"
 #include "cspark/spark_task/region.hpp"
 #include "cspark/native_planning/catalyst_local_relation.hpp"
@@ -19,6 +22,8 @@ namespace {
 namespace c = cspark::catalyst;
 namespace e = cspark::execution;
 namespace d = duckdb;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using LP = c::LogicalPlan::Ptr;
 using PP = e::SparkPlan::Ptr;
 using Attrs = e::SparkPlan::Attributes;
@@ -31,27 +36,32 @@ template<class F> void rejects(F action, const char *text) {
     throw std::runtime_error("expected LocalTableScan rejection");
 }
 class Planner final : public e::SparkPlanner {
+    struct GCArgs{};friend struct c::NodeFactory<Planner>;
+    static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
 public:
-    std::vector<StrategyPtr> strategies() const override { return {std::make_shared<e::BasicOperators>()}; }
+    Planner(e::PlanningOwnerAccess &access,GCArgs &&)noexcept:SparkPlanner(access){}
+    std::vector<StrategyPtr> strategies() const override { return {planning_node<e::BasicOperators>()}; }
 };
 // Unknown storage metadata is representable by the LP, but cannot be decoded
 // by this native adapter. This fixture has no scan/value/stream implementation.
 class UnknownData final : public c::LocalRelationData {
+    struct GCArgs{};friend struct c::NodeFactory<UnknownData>;
+    static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
 public:
-    explicit UnknownData(d::vector<d::LogicalType> types) : types_(std::move(types)) {}
+    UnknownData(e::PlanningOwnerAccess &access,GCArgs &&)noexcept:LocalRelationData(access){}
     uint64_t row_count() const override { return 0; }
-    const d::vector<d::LogicalType> &types() const override { return types_; }
+    const d::vector<d::LogicalType> &types() const override {
+        static const d::vector<d::LogicalType> values{d::LogicalType::INTEGER,d::LogicalType::VARCHAR};return values;
+    }
     bool equals(const LocalRelationData &other) const override { return this == &other; }
-private:
-    const d::vector<d::LogicalType> types_;
 };
-std::shared_ptr<const c::LocalRelationData> snapshot(std::shared_ptr<d::Connection> connection, const std::string &sql) {
-    auto result = connection->Query(sql); if (result->HasError()) result->ThrowError();
+e::PlanningBorrow<const c::LocalRelationData> snapshot(const cspark::NativePlanningConnection &owner, const std::string &sql) {
+    auto result = owner.get()->Query(sql); if (result->HasError()) result->ThrowError();
     std::vector<d::unique_ptr<d::DataChunk>> owned;
     while (auto chunk = result->Fetch()) owned.push_back(std::move(chunk));
     std::vector<std::reference_wrapper<d::DataChunk>> refs;
     for (auto &chunk : owned) refs.emplace_back(*chunk);
-    return cspark::catalyst_local_relation_data(std::make_shared<cspark::NativeLocalRelationData>(connection, result->GetTypes(), refs));
+    return cspark::catalyst_local_relation_data(std::make_shared<cspark::NativeLocalRelationData>(owner, result->GetTypes(), refs));
 }
 auto execute(d::Connection &connection, d::unique_ptr<d::LogicalOperator> plan) {
     plan->ResolveOperatorTypes(); auto result = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));
@@ -67,24 +77,24 @@ void same_rows(d::QueryResult &actual, d::QueryResult &expected) {
                 "scan preserves exact values, NULLs, duplicate multiplicity and input order");
 }
 const std::string rows = "SELECT * FROM (VALUES (0::INTEGER,'b'::VARCHAR),(1,NULL),(2,'a'),(3,'a'),(4,NULL),(5,'z'),(6,'b'),(7,'b')) t(k,v)";
-Attrs attributes() { return {std::make_shared<c::AttributeReference>("k",d::LogicalType::INTEGER), std::make_shared<c::AttributeReference>("v",d::LogicalType::VARCHAR)}; }
+Attrs attributes() { return {planning_node<c::AttributeReference>("k",d::LogicalType::INTEGER), planning_node<c::AttributeReference>("v",d::LogicalType::VARCHAR)}; }
 void planning_and_slices() {
     d::DuckDB source_db(nullptr), target_db(nullptr);
-    auto owner = std::make_shared<d::Connection>(source_db); d::Connection target(target_db);
+    auto owner = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(source_db)); d::Connection target(target_db);
     const auto output = attributes(); auto data = snapshot(owner, rows);
-    auto logical = std::make_shared<c::LocalRelation>(output, data);
-    auto planner = std::make_shared<Planner>();
-    auto scan = std::dynamic_pointer_cast<const e::LocalTableScanExec>(planner->plan(logical).next());
+    auto logical = planning_node<c::LocalRelation>(output, data);
+    auto planner = planning_node<Planner>();
+    auto scan = planning_cast<const e::LocalTableScanExec>(planner->plan(logical).next());
     check(scan && scan->children().empty() && scan->rows() == data && !scan->get_stream() && scan->row_count() == 8 &&
         scan->output() == output && scan->logical_link() == logical, "real BasicOperators recursively plans permanent LocalTableScan fields and logical link");
-    auto copied = std::dynamic_pointer_cast<const e::LocalTableScanExec>(scan->clone());
+    auto copied = planning_cast<const e::LocalTableScanExec>(scan->clone());
     check(copied && copied->rows() == data && copied->output() == output && copied->id() != scan->id() &&
         copied->fast_equals(*scan) && copied->hash_code() == scan->hash_code() && copied->same_result(*scan), "scan copy/canonical identity retain owned data and output bindings");
-    auto fresh_lp = std::dynamic_pointer_cast<const c::LocalRelation>(logical->new_instance());
+    auto fresh_lp = planning_cast<const c::LocalRelation>(logical->new_instance());
     auto fresh = planner->plan(fresh_lp).next();
     check(!fresh->fast_equals(*scan) && fresh->same_result(*scan), "fresh ExprIds normalize for identical local data");
     auto other_data = snapshot(owner, rows + " LIMIT 7");
-    auto different = std::make_shared<e::LocalTableScanExec>(output, other_data);
+    auto different = planning_node<e::LocalTableScanExec>(output, other_data);
     check(!scan->same_result(*different), "canonical identity distinguishes collection contents/cardinality");
     for (uint64_t offset : {uint64_t(0), uint64_t(4)}) {
         auto native = cspark::compile_native_local_table_scan(target,*scan,offset,4,d::TableIndex(100));
@@ -94,14 +104,14 @@ void planning_and_slices() {
         auto actual = execute(target,std::move(native));
         auto expected = target.Query(rows + " LIMIT 4 OFFSET " + std::to_string(offset)); same_rows(*actual,*expected);
     }
-    auto alias = std::make_shared<c::Alias>(output[1],"renamed");
-    auto project = std::make_shared<c::Project>(c::Project::ProjectList{output[0],alias},logical);
-    auto filter = std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(alias->to_attribute()),project);
-    auto limited = std::make_shared<c::LocalLimit>(std::make_shared<c::Literal>(d::Value::INTEGER(3)),filter);
+    auto alias = planning_node<c::Alias>(output[1],"renamed");
+    auto project = planning_node<c::Project>(c::Project::ProjectList{output[0],alias},logical);
+    auto filter = planning_node<c::Filter>(planning_node<c::IsNotNull>(alias->to_attribute()),project);
+    auto limited = planning_node<c::LocalLimit>(planning_node<c::Literal>(d::Value::INTEGER(3)),filter);
     auto physical = planner->plan(limited).next();
-    std::shared_ptr<const e::LocalTableScanExec> boundary;
-    physical->foreach([&](const PP &node) { if (auto local = std::dynamic_pointer_cast<const e::LocalTableScanExec>(node)) boundary = local; });
-    check(bool(boundary) && !physical->exists([](const PP &node) { return dynamic_cast<const e::PlanLater *>(node.get()) != nullptr; }),
+    e::PlanningBorrow<const e::LocalTableScanExec> boundary;
+    physical->foreach([&](const PP &node) { if (auto local = planning_cast<const e::LocalTableScanExec>(node)) boundary = local; });
+    check(bool(boundary) && !physical->exists([](const PP &node) { return dynamic_cast<const e::PlanLater *>(&*node) != nullptr; }),
         "real BasicOperators plans complete Project Filter LocalLimit tree without custom relation strategy");
     for (uint64_t offset : {uint64_t(0),uint64_t(4),uint64_t(8)}) {
         uint64_t next_index = 1000; int builds = 0;
@@ -127,17 +137,17 @@ void planning_and_slices() {
     rejects([&] { cspark::compile_native_local_table_scan(target,*scan,8,1,d::TableIndex(100)); },"slice");
     rejects([&] { cspark::compile_native_local_table_scan(target,*scan,1,std::numeric_limits<uint64_t>::max(),d::TableIndex(100)); },"slice");
     rejects([&] { scan->execute(); },"native RDD backend unavailable");
-    auto unknown = std::make_shared<UnknownData>(d::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::VARCHAR});
-    e::LocalTableScanExec unknown_scan(output,unknown);
-    rejects([&] { cspark::compile_native_local_table_scan(target,unknown_scan,0,0,d::TableIndex(100)); },"unported LocalRelation data provider");
-    rejects([&] { e::LocalTableScanExec invalid(Attrs{output[0]},data); },"width mismatch");
-    auto wrong = std::make_shared<c::AttributeReference>("wrong",d::LogicalType::BIGINT);
-    rejects([&] { e::LocalTableScanExec invalid(Attrs{wrong,output[1]},data); },"type mismatch");
-    e::LocalTableScanExec no_rows(output);
-    check(execute(target,cspark::compile_native_local_table_scan(target,no_rows,0,0,d::TableIndex(100)))->RowCount()==0,
+    auto unknown = planning_node<UnknownData>();
+    auto unknown_scan=planning_node<e::LocalTableScanExec>(output,unknown);
+    rejects([&] { cspark::compile_native_local_table_scan(target,*unknown_scan,0,0,d::TableIndex(100)); },"unported LocalRelation data provider");
+    rejects([&] { auto invalid=planning_node<e::LocalTableScanExec>(Attrs{output[0]},data); },"width mismatch");
+    auto wrong = planning_node<c::AttributeReference>("wrong",d::LogicalType::BIGINT);
+    rejects([&] { auto invalid=planning_node<e::LocalTableScanExec>(Attrs{wrong,output[1]},data); },"type mismatch");
+    auto no_rows=planning_node<e::LocalTableScanExec>(output);
+    check(execute(target,cspark::compile_native_local_table_scan(target,*no_rows,0,0,d::TableIndex(100)))->RowCount()==0,
         "null collection means typed empty data without source owner");
-    e::LocalTableScanExec zero_columns(Attrs{});
-    rejects([&] { cspark::compile_native_local_table_scan(target,zero_columns,0,0,d::TableIndex(100)); },"zero-column");
+    auto zero_columns=planning_node<e::LocalTableScanExec>(Attrs{});
+    rejects([&] { cspark::compile_native_local_table_scan(target,*zero_columns,0,0,d::TableIndex(100)); },"zero-column");
 }
 void independent_target_ownership() {
     d::DuckDB target_db(nullptr); d::Connection target(target_db);
@@ -145,11 +155,15 @@ void independent_target_ownership() {
     std::weak_ptr<d::Connection> old_owner;
     {
         d::DuckDB source_db(nullptr);
-        auto owner = std::make_shared<d::Connection>(source_db); old_owner = owner;
-        const std::string long_rows = "SELECT k, repeat(v,80) AS v FROM (" + rows + ") source";
-        auto data = snapshot(owner,long_rows);
-        e::LocalTableScanExec scan(attributes(),data);
-        detached = cspark::compile_native_local_table_scan(target,scan,1,6,d::TableIndex(101));
+        e::PlanningHeapHost source_host;
+        source_host.invoke([&](e::PlanningOwnerAccess &){
+            auto owner = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(source_db)); old_owner = owner.get();
+            const std::string long_rows = "SELECT k, repeat(v,80) AS v FROM (" + rows + ") source";
+            auto data = snapshot(owner,long_rows);
+            auto scan=planning_node<e::LocalTableScanExec>(attributes(),data);
+            detached = cspark::compile_native_local_table_scan(target,*scan,1,6,d::TableIndex(101));
+        });
+        source_host.collect();source_host.close();
     }
     check(old_owner.expired(),"native scan holds no source connection or collection owner");
     auto actual = execute(target,std::move(detached));
@@ -157,11 +171,11 @@ void independent_target_ownership() {
 }
 void chunk_spanning_slices() {
     d::DuckDB source_db(nullptr), target_db(nullptr);
-    auto owner = std::make_shared<d::Connection>(source_db); d::Connection target(target_db);
+    auto owner = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(source_db)); d::Connection target(target_db);
     const std::string sql = "SELECT i::INTEGER AS k, CASE WHEN i%7=0 THEN NULL ELSE repeat('chunk',20) END AS v FROM range(5003) t(i) ORDER BY i";
-    e::LocalTableScanExec scan(attributes(),snapshot(owner,sql));
+    auto scan=planning_node<e::LocalTableScanExec>(attributes(),snapshot(owner,sql));
     for (const auto &slice : std::vector<std::pair<uint64_t,uint64_t>>{{1997,120},{2117,2000}}) {
-        auto native = cspark::compile_native_local_table_scan(target,scan,slice.first,slice.second,d::TableIndex(102));
+        auto native = cspark::compile_native_local_table_scan(target,*scan,slice.first,slice.second,d::TableIndex(102));
         auto *get = dynamic_cast<d::LogicalColumnDataGet *>(native.get());
         check(get && get->collection->Count() == slice.second, "chunk-spanning input retains only explicit selected count");
         auto actual = execute(target,std::move(native));
@@ -171,6 +185,6 @@ void chunk_spanning_slices() {
 }
 } // namespace
 int main() {
-    try { planning_and_slices(); independent_target_ownership(); chunk_spanning_slices(); std::cout << "Native LocalTableScan slice/ownership contracts passed\n"; return 0; }
+    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{planning_and_slices(); independent_target_ownership(); chunk_spanning_slices();}); std::cout << "Native LocalTableScan slice/ownership contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
