@@ -18,6 +18,7 @@
 #pragma once
 #include "cspark/catalyst/trees/planning_callable.hpp"
 #include <exception>
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -138,6 +139,7 @@ template<class T> class PlanningSequence {
 public:
     using Producer=PlanningClosure<std::optional<T>(size_t &)>;
     using Stored=typename FieldCodec<T>::Stored;
+    static_assert(std::is_nothrow_move_constructible_v<Stored>, "sequence field publication must not throw");
     class State final : public execution::PlanningHeapObject {
         using PF=typename FieldCodec<Producer>::Stored;
     public:
@@ -155,9 +157,22 @@ public:
                     ~Evaluation() { active=false; }
                 } evaluation{fields_.template get<5>()};
                 try {
-                    auto next=FieldRead<PF>::read(a,fields_.template get<0>())(fields_.template get<2>());
-                    if(next) cache.push_back(FieldCodec<T>::store(a,*next));
-                    else { done=true;fields_.template get<0>().state=nullptr; }
+                    // Allocate prefix capacity before entering a producer with
+                    // side effects. A failed reserve must not consume a value.
+                    if(cache.size()==cache.capacity()) {
+                        if(cache.size()==cache.max_size()) throw std::length_error("planning sequence prefix exceeds capacity");
+                        const auto growth=std::min(cache.max_size()-cache.size(),std::max(size_t(1),cache.size()));
+                        cache.reserve(cache.size()+growth);
+                    }
+                    // Only commit this native cursor after closed storage is
+                    // ready. Arbitrary user side effects are not rolled back.
+                    auto cursor=fields_.template get<2>();
+                    auto next=FieldRead<PF>::read(a,fields_.template get<0>())(cursor);
+                    if(next) {
+                        auto stored=FieldCodec<T>::store(a,*next);
+                        cache.push_back(std::move(stored));
+                        fields_.template get<2>()=cursor;
+                    } else { done=true;fields_.template get<0>().state=nullptr; }
                 } catch(...) {
                     // Fatal/cancellation/unknown exceptions escape capture without
                     // changing producer or prefix; only replayable failures persist.
