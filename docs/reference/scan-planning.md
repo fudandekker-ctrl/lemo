@@ -194,5 +194,5 @@ frontend 获取编译所需 Schema、固定来源引用和规划属性，不要�
 
 [spark_native_scan](../../tests/duckdb/spark_scan_test.cpp)使用真实NativeFixedInputPartition到PlanInput，再消费生产StorageScanSession URI解析及原Task restore执行；支持的行组/packing/重复/empty/重放/取消仅是组件合同验证，未将RDD<DataChunk>当PhysicalRDDGraph别名，未接生产SparkPlan.execute或新调度路径。实际报告见[迁移路线图](../development/roadmap.md#spark-trunk-priority)。
 
-规划图迁移分支已完整适配原spark_native_scan注册夹具：Scan/Table元数据以QualifiedNative PlanSchema持有、Boundary/BatchScanExec及真实NativeQueryTable/InputPartition走NodeFactory/Member，fixed/rowgroup/packing三split显式捕获原mode；纯native TaskComputation/文件范围/StorageScanSession继续沿原角色。原34处check、10处rejects及全部字符串预期保留，包含真实文件重复、行组/packing、快照/端口、Worker重放与取消/连接释放；未改数据路径或生产支持域，尚未构建/运行，待Unary/Limit/Scan同组集中验证，新独立审查未执行。
+规划图迁移分支已完整适配原spark_native_scan注册夹具：Scan/Table元数据以QualifiedNative PlanSchema持有、Boundary/BatchScanExec及真实NativeQueryTable/InputPartition走NodeFactory/Member，fixed/rowgroup/packing三split显式捕获原mode；纯native TaskComputation/文件范围/StorageScanSession继续沿原角色。原34处check、10处rejects及全部字符串预期保留，包含真实文件重复、行组/packing、快照/端口、Worker重放与取消/连接释放；未改数据路径或生产支持域；collector b8cb9390e的[Unary/Limit/Scan集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-unary-limit-scan-r2/report.json)三项构建及实际执行全部通过，包括本项真实重复文件/rowgroup/packing、immutable输入重放与取消后的连接释放。新独立审查未执行，不外推完整生产Scan/RDD或跨机恢复。
 

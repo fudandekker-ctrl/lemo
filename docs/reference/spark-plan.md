@@ -238,7 +238,7 @@ Sort 保存 sortOrder/global/child/testSpillFrequency。输出字段及分区不
 [spark_native_unary](../../tests/duckdb/spark_unary_test.cpp) 执行真实连续 Project→Filter→Sort，检查别名绑定、FALSE/NULL 谓词、四种 ASC/DESC×NULL FIRST/LAST、已有 SinglePartition 证明的 global Sort、未满足 OrderedDistribution 拒绝、强制 spill 钩子拒绝。元信息测试覆盖 Project 别名/丢键属性、Filter 非空正反例、原生 Cast 链与 OR 边界、复制字段；零列 Project 以真实下游原生 CountStar 验证保留 4 行。测试输入 SQL 仅创建夹具；没有真实多分区 global Sort、spill、非确定性表达式求值次数或生产 Worker 证据。全树 Task lowering、默认物理策略/EnsureRequirements 和运行入口仍待闭合。
 
 <a id="native-task-region"></a>
-规划图迁移分支已完整适配原spark_native_unary注册夹具：输入/策略/Planner保实际Member与属性，Sort/Hash后端均为同owner显式角色，Hash观察保存实际PP节点并从该节点读回原请求字段，不在native vector长期持Borrow；native资格仍取同一受控Connection。原55处check、15处rejects与全部字符串预期保留，包括IN/InSet、无额外Sort、NULL/重复/FILTER、Partial/Final→Complete、准备开关对照、原边界身份/索引/资格失败及collation代表值；未改产品Unary/聚合机制，尚未构建/运行，待Unary/Limit/Scan组齐集中验证，新独立审查未执行。
+规划图迁移分支已完整适配原spark_native_unary注册夹具：输入/策略/Planner保实际Member与属性，Sort/Hash后端均为同owner显式角色，Hash观察保存实际PP节点并从该节点读回原请求字段，不在native vector长期持Borrow；native资格仍取同一受控Connection。原55处check、15处rejects与全部字符串预期保留，包括IN/InSet、无额外Sort、NULL/重复/FILTER、Partial/Final→Complete、准备开关对照、原边界身份/索引/资格失败及collation代表值；未改产品Unary/聚合机制；collector b8cb9390e的[Unary/Limit/Scan集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-unary-limit-scan-r2/report.json)三项构建及原完整场景均通过，含准备规则开关、真实聚合/IN/InSet/NULL行袋及资格/边界拒绝。新独立审查未执行，不等于完整默认准备族或分布式恢复验收。
 
 ## 封闭 Task 区域编译
 
@@ -574,7 +574,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 
 <a id="special-limits"></a>
-规划图迁移分支已完整适配原spark_native_limit注册夹具：输入、UnknownUnary、Relation策略及Planner走NodeFactory/Member，真实BasicOperators、EnsureRequirements与InsertSort规则同owner执行，native区域仍消费原显式边界。原52处check、14处rejects及全部字符串预期保持，包含offset-only、溢出/负bound、组合回退、排序补偿/白名单、alias/tag/逻辑link与NULL/重复切片。未改产品Limit或顶层支持域；首轮整组构建仅Limit夹具对物理Project vector误加to_vector失败，已去除多余转换，零测试执行，待整组复验，新独立审查未执行。
+规划图迁移分支已完整适配原spark_native_limit注册夹具：输入、UnknownUnary、Relation策略及Planner走NodeFactory/Member，真实BasicOperators、EnsureRequirements与InsertSort规则同owner执行，native区域仍消费原显式边界。原52处check、14处rejects及全部字符串预期保持，包含offset-only、溢出/负bound、组合回退、排序补偿/白名单、alias/tag/逻辑link与NULL/重复切片。未改产品Limit或顶层支持域；首轮整组构建仅Limit夹具对物理Project vector误加to_vector失败，已去除多余转换，首轮零测试执行；collector b8cb9390e的[Unary/Limit/Scan集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-unary-limit-scan-r2/report.json)三项构建及原完整场景均通过，保原组合回退/排序补偿/切片/拒绝，不以此扩展顶层支持域，新独立审查未执行。
 
 ## SpecialLimits顶层选择与收尾节点
 
