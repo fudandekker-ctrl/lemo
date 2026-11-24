@@ -828,6 +828,8 @@ NonJoin 使用普通向下 transform，公开 apply_locally 区分不匹配与�
 
 PushDownPredicates 使用 FILTER/JOIN 任一模式剪枝、unknown_rule_id 和向下遍历，逐节点按 CombineFilters→NonJoin→Join 短路；返回原节点也代表已匹配，不按 fast_equals 继续后面的规则。树遍历不在当前改写根再次应用同一组合：连续 Projects 可单轮穿透，但 CombineFilters 在某层命中后，不能假设同轮又在合并根执行 NonJoin。
 
+原NonJoin注册夹具已迁移到同owner真实NodeFactory：Facts与GeneratorMetadata保存实际traced child，Input/Inputs/Planner保存实际属性、LP/PP绑定和策略，Once批次通过受管RuleExecutor执行。原Aggregate/Window/Union/十类Unary门禁、深Project组合、NULL/重复行Task前后等价断言保留；没有新增计算后端或改变规则。尚未构建/运行，不外推未提供后端的Generator等元信息场景。
+
 [验证](../../tests/duckdb/push_predicate_non_join_test.cpp)覆盖上述引用、别名、聚合常量/真实 Count、真实 throwable Cast、Window 全项分组、Union 首 ExprId 位置及越界失败、10 类 Unary、非确定性投影/普通表达式保护、Limit 拒绝、原样返回，以及真实 Once(ReorderJoin,PushDownPredicates) 深投影/短路行为。AppendColumns 使用原生 volatile callable 元信息验证 expressions 与节点 deterministic 的差别，没有执行该 callable。Generate、Pivot、Window、Script 部分是规划元信息断言，不证明对应计算后端。
 
 Project/多层 Project、Sort、Expand 通过真实 SparkPlanner/BasicOperators→EnsureRequirements→compile_native_task_region 构造完整 DuckDB 原生 Task，比较下推前后的 NULL、重复、全排除结果，Sort 另比较顺序；输入只建立一次，不在普通算子之间导出/导入。该证据不包含 Union/Window/Script 的 Task 执行、完整默认 Optimizer、PG SQL、Shuffle 或多 Worker。上游 JVM suites 未运行，查询级规则配置安装仍待完整 Optimizer 接入。

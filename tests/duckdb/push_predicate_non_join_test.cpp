@@ -1,3 +1,6 @@
+#include "../planning_fixture.hpp"
+#include "../execution/managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/push_down_predicates.hpp"
 #include "cspark/catalyst/optimizer/reorder_join.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
@@ -24,182 +27,211 @@
 #include <iostream>
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Plan=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char *message){try{f();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected non-join failure");}
-auto attr(const char *name,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,std::move(type));}
-auto filter(Expr condition,Plan child){return std::make_shared<c::Filter>(condition,child);}
-auto project(c::Project::ProjectList fields,Plan child){return std::make_shared<c::Project>(std::move(fields),child);}
-Expr all(c::Expression::Children expressions){check(!expressions.empty(),"nonempty fixture conjunction");auto result=expressions.front();for(size_t i=1;i<expressions.size();++i)result=std::make_shared<c::And>(result,expressions[i]);return result;}
-class Facts final:public c::UnaryExpression{
+auto attr(const char *name,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,std::move(type));}
+auto filter(Expr condition,Plan child){return planning_node<c::Filter>(condition,child);}
+auto project(c::Project::ProjectList fields,Plan child){return planning_node<c::Project>(std::move(fields),child);}
+Expr all(c::Expression::Children expressions){check(!expressions.empty(),"nonempty fixture conjunction");auto result=expressions.front();for(size_t i=1;i<expressions.size();++i)result=planning_node<c::And>(result,expressions[i]);return result;}
+class Facts final:public c::UnaryExpression {
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<bool,bool> fields;};friend struct c::NodeFactory<Facts>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Expr child,bool stable=true,bool can_throw=false){return {capture_origin(),prepare_children(access,{child}),{stable,can_throw}};}
 public:
-    Facts(Expr child,bool stable=true,bool can_throw=false):UnaryExpression(std::move(child)),stable_(stable),can_throw_(can_throw){}
-    bool deterministic()const override{return stable_;}bool throwable()const override{return can_throw_;}
+    Facts(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    bool deterministic()const override{return fields_.get<0>();}bool throwable()const override{return fields_.get<1>();}
     d::LogicalType data_type()const override{return d::LogicalType::BOOLEAN;}
     std::string node_name()const override{return "NonJoinFactsFixture";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    void Trace(cppgc::Visitor *visitor)const override{UnaryExpression::Trace(visitor);fields_.Trace(visitor);}
 protected:
-    Ptr copy_with_children(Children children)const override{return std::make_shared<Facts>(children.at(0),stable_,can_throw_);}
-    bool same_parameters(const c::Expression &other)const override{const auto &p=static_cast<const Facts&>(other);return stable_==p.stable_&&can_throw_==p.can_throw_;}
-    size_t parameter_hash()const override{return stable_+2*can_throw_;}
-private:const bool stable_,can_throw_;
+    Ptr copy_with_children(Children children)const override{return planning_node<Facts>(children.at(0),fields_.get<0>(),fields_.get<1>());}
+    bool same_parameters(const c::Expression &other)const override{const auto &value=static_cast<const Facts&>(other);return deterministic()==value.deterministic()&&throwable()==value.throwable();}
+    size_t parameter_hash()const override{return deterministic()+2*throwable();}
+private:c::PlanningFields<bool,bool> fields_;
 };
 struct Fixture{
     d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
-    std::shared_ptr<c::AttributeReference> a=attr("a"),b=attr("b");std::shared_ptr<c::LocalRelation> leaf=std::make_shared<c::LocalRelation>(Attrs{a,b});
-    Expr gt(Expr value,int number=0){auto literal=std::make_shared<c::Literal>(value->data_type()==d::LogicalType::BIGINT?d::Value::BIGINT(number):d::Value::INTEGER(number));return compiler.bind_comparison(std::make_shared<c::GreaterThan>(value,literal));}
+    e::PlanningBorrow<const c::AttributeReference> a=attr("a"),b=attr("b");e::PlanningBorrow<const c::LocalRelation> leaf=planning_node<c::LocalRelation>(Attrs{a,b});
+    Expr gt(Expr value,int number=0){auto literal=planning_node<c::Literal>(value->data_type()==d::LogicalType::BIGINT?d::Value::BIGINT(number):d::Value::INTEGER(number));return compiler.bind_comparison(planning_node<c::GreaterThan>(value,literal));}
 };
 void project_and_aggregate(Fixture &f){
-    c::PushPredicateThroughNonJoin rule;
-    auto x=std::make_shared<c::Alias>(f.a,"x");auto p=project({x,f.b},f.leaf);auto condition=f.gt(x->to_attribute());
-    auto result=rule.apply_locally(filter(condition,p));
+    auto rule=planning_node<c::PushPredicateThroughNonJoin>();
+    auto x=planning_node<c::Alias>(f.a,"x");auto p=project({x,f.b},f.leaf);auto condition=f.gt(x->to_attribute());
+    auto result=rule->apply_locally(filter(condition,p));
     check(result&&(*result)->fast_equals(*project({x,f.b},filter(f.gt(f.a),f.leaf))),"source Project alias replacement");
-    auto unstable=std::make_shared<Facts>(condition,false);
-    auto moved=rule.apply_locally(filter(unstable,p));
-    auto moved_project=std::dynamic_pointer_cast<const c::Project>(*moved);auto moved_filter=std::dynamic_pointer_cast<const c::Filter>(moved_project->child());
+    auto unstable=planning_node<Facts>(condition,false);
+    auto moved=rule->apply_locally(filter(unstable,p));
+    auto moved_project=planning_cast<const c::Project>(*moved);auto moved_filter=planning_cast<const c::Filter>(moved_project->child());
     check(moved_filter&&!moved_filter->condition()->deterministic()&&moved_filter->condition()->references()==c::AttributeSet(f.a),"non-deterministic predicate may cross deterministic Project and is remapped");
-    auto v=std::make_shared<c::Alias>(std::make_shared<Facts>(f.gt(f.b),false),"unused_volatile");
+    auto v=planning_node<c::Alias>(planning_node<Facts>(f.gt(f.b),false),"unused_volatile");
     auto bad_project=project({f.a,v},f.leaf);
-    check(!rule.apply_locally(filter(f.gt(f.a),bad_project)),"unused non-deterministic Project field still blocks pushdown");
-    auto conflict=std::make_shared<c::Exists>(f.leaf);
-    check(!rule.apply_locally(filter(conflict,p)),"subquery output attribute overlap blocks Project pushdown");
-    auto private_attr=attr("private");auto no_overlap=std::make_shared<c::Exists>(std::make_shared<c::LocalRelation>(Attrs{private_attr}));
-    check(rule.apply_locally(filter(no_overlap,p)).has_value(),"disjoint subquery output is allowed");
-    auto inside=project({std::make_shared<c::Alias>(std::make_shared<c::Literal>(d::Value::INTEGER(1)),"hidden")},f.leaf);
-    check(rule.apply_locally(filter(std::make_shared<c::Exists>(inside),p)).has_value(),"conflict test uses only subquery output, without recursively treating hidden inner-plan columns as outer references");
-    auto key=std::make_shared<c::Alias>(f.a,"key"),count=std::make_shared<c::Alias>(cspark::bind_native_count(f.connection,f.b)->to_aggregate_expression(),"n");
-    auto agg=std::make_shared<c::Aggregate>(c::Expression::Children{f.a},c::Aggregate::AggregateList{key,count},f.leaf);
+    check(!rule->apply_locally(filter(f.gt(f.a),bad_project)),"unused non-deterministic Project field still blocks pushdown");
+    auto conflict=planning_node<c::Exists>(f.leaf);
+    check(!rule->apply_locally(filter(conflict,p)),"subquery output attribute overlap blocks Project pushdown");
+    auto private_attr=attr("private");auto no_overlap=planning_node<c::Exists>(planning_node<c::LocalRelation>(Attrs{private_attr}));
+    check(rule->apply_locally(filter(no_overlap,p)).has_value(),"disjoint subquery output is allowed");
+    auto inside=project({planning_node<c::Alias>(planning_node<c::Literal>(d::Value::INTEGER(1)),"hidden")},f.leaf);
+    check(rule->apply_locally(filter(planning_node<c::Exists>(inside),p)).has_value(),"conflict test uses only subquery output, without recursively treating hidden inner-plan columns as outer references");
+    auto key=planning_node<c::Alias>(f.a,"key"),count=planning_node<c::Alias>(cspark::bind_native_count(f.connection,f.b)->to_aggregate_expression(),"n");
+    auto agg=planning_node<c::Aggregate>(c::Expression::Children{f.a},c::Aggregate::AggregateList{key,count},f.leaf);
     auto key_pred=f.gt(key->to_attribute()),count_pred=f.gt(count->to_attribute());
-    auto pushed=rule.apply_locally(filter(all({count_pred,key_pred}),agg));
-    auto expected=filter(count_pred,std::make_shared<c::Aggregate>(agg->grouping_expressions(),agg->aggregate_expressions(),filter(f.gt(f.a),f.leaf),agg->hint()));
+    auto pushed=rule->apply_locally(filter(all({count_pred,key_pred}),agg));
+    auto expected=filter(count_pred,planning_node<c::Aggregate>(agg->grouping_expressions(),agg->aggregate_expressions(),filter(f.gt(f.a),f.leaf),agg->hint()));
     check(pushed&&(*pushed)->fast_equals(*expected),"Aggregate grouping alias pushes while actual aggregate result stays above");
-    auto constant=std::make_shared<c::Alias>(std::make_shared<c::Literal>(d::Value::INTEGER(1)),"constant");
-    auto with_constant=std::make_shared<c::Aggregate>(c::Expression::Children{f.a},c::Aggregate::AggregateList{key,count,constant},f.leaf);
-    check(dynamic_cast<const c::Aggregate *>(rule.apply_locally(filter(f.gt(constant->to_attribute()),with_constant))->get()),"an alias-to-constant has nonempty original references and may push");
-    auto bare=filter(c::Literal::false_literal(),with_constant);auto unchanged=rule.apply_locally(bare);
+    auto constant=planning_node<c::Alias>(planning_node<c::Literal>(d::Value::INTEGER(1)),"constant");
+    auto with_constant=planning_node<c::Aggregate>(c::Expression::Children{f.a},c::Aggregate::AggregateList{key,count,constant},f.leaf);
+    check(dynamic_cast<const c::Aggregate *>((&**rule->apply_locally(filter(f.gt(constant->to_attribute()),with_constant)))),"an alias-to-constant has nonempty original references and may push");
+    auto bare=filter(c::Literal::false_literal(),with_constant);auto unchanged=rule->apply_locally(bare);
     check(unchanged&&*unchanged==bare,"bare constant does not push through grouped Aggregate; matched no-op is preserved");
-    auto global=std::make_shared<c::Aggregate>(c::Expression::Children{},c::Aggregate::AggregateList{count},f.leaf);
-    check(!rule.apply_locally(filter(c::Literal::false_literal(),global)),"global Aggregate is not eligible");
-    auto text=attr("text",d::LogicalType::VARCHAR);auto text_leaf=std::make_shared<c::LocalRelation>(Attrs{text});auto text_alias=std::make_shared<c::Alias>(text,"text_key");
-    auto text_agg=std::make_shared<c::Aggregate>(c::Expression::Children{text},c::Aggregate::AggregateList{text_alias},text_leaf);
-    auto cast=f.compiler.bind_cast(std::make_shared<c::Cast>(text_alias->to_attribute(),d::LogicalType::INTEGER));auto throwable=f.gt(cast);
+    auto global=planning_node<c::Aggregate>(c::Expression::Children{},c::Aggregate::AggregateList{count},f.leaf);
+    check(!rule->apply_locally(filter(c::Literal::false_literal(),global)),"global Aggregate is not eligible");
+    auto text=attr("text",d::LogicalType::VARCHAR);auto text_leaf=planning_node<c::LocalRelation>(Attrs{text});auto text_alias=planning_node<c::Alias>(text,"text_key");
+    auto text_agg=planning_node<c::Aggregate>(c::Expression::Children{text},c::Aggregate::AggregateList{text_alias},text_leaf);
+    auto cast=f.compiler.bind_cast(planning_node<c::Cast>(text_alias->to_attribute(),d::LogicalType::INTEGER));auto throwable=f.gt(cast);
     check(throwable->deterministic()&&throwable->throwable(),"real cast is deterministic and throwable");
-    auto throwable_result=rule.apply_locally(filter(throwable,text_agg));
-    check(throwable_result&&dynamic_cast<const c::Aggregate *>((*throwable_result).get()),"Aggregate explicitly permits throwable grouping-key predicate");
+    auto throwable_result=rule->apply_locally(filter(throwable,text_agg));
+    check(throwable_result&&dynamic_cast<const c::Aggregate *>((&**throwable_result)),"Aggregate explicitly permits throwable grouping-key predicate");
 }
 void window_and_union(Fixture &f){
-    c::PushPredicateThroughNonJoin rule;
-    auto output=std::make_shared<c::Alias>(f.b,"window_value");
+    auto rule=planning_node<c::PushPredicateThroughNonJoin>();
+    auto output=planning_node<c::Alias>(f.b,"window_value");
     // Metadata fields only; this named fixture does not claim an executable window kernel.
-    auto window=std::make_shared<c::Window>(c::Window::WindowExpressions{output},c::Expression::Children{f.a},c::SortOrder::Ordering{},f.leaf);
-    auto part=f.gt(f.a),rest=f.gt(output->to_attribute());auto nd=std::make_shared<Facts>(f.gt(f.a),false);
-    auto original=filter(all({nd,part,rest}),window);auto pushed=rule.apply_locally(original);
+    auto window=planning_node<c::Window>(c::Window::WindowExpressions{output},c::Expression::Children{f.a},c::SortOrder::Ordering{},f.leaf);
+    auto part=f.gt(f.a),rest=f.gt(output->to_attribute());auto nd=planning_node<Facts>(f.gt(f.a),false);
+    auto original=filter(all({nd,part,rest}),window);auto pushed=rule->apply_locally(original);
     auto expected=filter(all({rest,nd}),window->with_new_children({filter(part,f.leaf)}));
     check(pushed&&(*pushed)->fast_equals(*expected),"Window partitions all deterministic terms, including after nondeterministic term, and restores rest++nondeterministic order");
-    auto compound=std::make_shared<c::Coalesce>(c::Expression::Children{f.a,std::make_shared<c::Literal>(d::Value::INTEGER(0))});
-    auto bad_window=std::make_shared<c::Window>(c::Window::WindowExpressions{output},c::Expression::Children{compound},c::SortOrder::Ordering{},f.leaf);
-    check(!rule.apply_locally(filter(part,bad_window)),"compound partition expression is not an AttributeReference source guard");
-    auto x=attr("x"),y=attr("y");auto right=std::make_shared<c::LocalRelation>(Attrs{x,y});auto u=std::make_shared<c::Union>(f.leaf,right);
-    auto filtered=rule.apply_locally(filter(all({nd,part}),u));
-    auto expected_union=std::make_shared<c::Union>(filter(part,f.leaf),filter(f.gt(x),right));
+    auto compound=planning_node<c::Coalesce>(c::Expression::Children{f.a,planning_node<c::Literal>(d::Value::INTEGER(0))});
+    auto bad_window=planning_node<c::Window>(c::Window::WindowExpressions{output},c::Expression::Children{compound},c::SortOrder::Ordering{},f.leaf);
+    check(!rule->apply_locally(filter(part,bad_window)),"compound partition expression is not an AttributeReference source guard");
+    auto x=attr("x"),y=attr("y");auto right=planning_node<c::LocalRelation>(Attrs{x,y});auto u=planning_node<c::Union>(f.leaf,right);
+    auto filtered=rule->apply_locally(filter(all({nd,part}),u));
+    auto expected_union=planning_node<c::Union>(filter(part,f.leaf),filter(f.gt(x),right));
     check(filtered&&(*filtered)->fast_equals(*filter(nd,expected_union)),"Union remaps deterministic predicate positions and retains nondeterminism above");
-    auto duplicate=std::make_shared<c::LocalRelation>(Attrs{f.a,f.a});auto dup_union=std::make_shared<c::Union>(duplicate,right);
-    auto dup=std::dynamic_pointer_cast<const c::Union>(*rule.apply_locally(filter(part,dup_union)));
-    check(std::dynamic_pointer_cast<const c::Filter>(dup->children()[1])->condition()->references()==c::AttributeSet(x),"first duplicate ExprId position wins instead of last-wins map");
-    auto external=attr("outside");rejects([&]{rule.apply_locally(filter(f.gt(external),u));},"references escaped child");
-    auto none=filter(nd,u);check(*rule.apply_locally(none)==none,"Union nondeterministic-only local match is unchanged");
+    auto duplicate=planning_node<c::LocalRelation>(Attrs{f.a,f.a});auto dup_union=planning_node<c::Union>(duplicate,right);
+    auto dup=planning_cast<const c::Union>(*rule->apply_locally(filter(part,dup_union)));
+    check(planning_cast<const c::Filter>(dup->children()[1])->condition()->references()==c::AttributeSet(x),"first duplicate ExprId position wins instead of last-wins map");
+    auto external=attr("outside");rejects([&]{rule->apply_locally(filter(f.gt(external),u));},"references escaped child");
+    auto none=filter(nd,u);check(*rule->apply_locally(none)==none,"Union nondeterministic-only local match is unchanged");
 }
 
 // Planning-only Generator metadata; no row kernel is supplied by this fixture.
 class GeneratorMetadata final:public c::Generator {
+    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const c::Expression>>> fields;};friend struct c::NodeFactory<GeneratorMetadata>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Expr input){return {capture_origin(),{{access.member(input)}}};}
 public:
-    explicit GeneratorMetadata(Expr input):children_{std::move(input)}{}
-    const Children &children()const override{return children_;}
+    GeneratorMetadata(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:Generator(access,std::move(args.origin)),fields_(std::move(args.fields)){}
+    c::PlanningChildrenView<const c::Expression> children()const override{return member_view(fields_.get<0>());}
+    void Trace(cppgc::Visitor *visitor)const override{Generator::Trace(visitor);fields_.Trace(visitor);}
     d::LogicalType element_schema()const override{return d::LogicalType::STRUCT({{"value",d::LogicalType::INTEGER}});}
     std::string node_name()const override{return "GeneratorMetadataFixture";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
-    Ptr copy_with_children(Children children)const override{return std::make_shared<GeneratorMetadata>(children.at(0));}
+    Ptr copy_with_children(Children children)const override{return planning_node<GeneratorMetadata>(children.at(0));}
     bool same_parameters(const c::Expression &)const override{return true;}size_t parameter_hash()const override{return 0;}
-private:const Children children_;
+private:c::PlanningFields<std::vector<cppgc::Member<const c::Expression>>> fields_;
 };
 void generic_unary(Fixture &f) {
-    c::PushPredicateThroughNonJoin rule;
+    auto rule=planning_node<c::PushPredicateThroughNonJoin>();
     auto generated=attr("generated");
-    auto expand=std::make_shared<c::Expand>(c::Expand::Projections{{f.a,f.b},{f.a,std::make_shared<c::Literal>(d::Value::INTEGER(1))}},Attrs{f.a,generated},f.leaf);
-    auto order=std::make_shared<c::SortOrder>(f.a,c::SortDirection::ascending(),c::NullOrdering::nulls_first());
+    auto expand=planning_node<c::Expand>(c::Expand::Projections{{f.a,f.b},{f.a,planning_node<c::Literal>(d::Value::INTEGER(1))}},Attrs{f.a,generated},f.leaf);
+    auto order=planning_node<c::SortOrder>(f.a,c::SortDirection::ascending(),c::NullOrdering::nulls_first());
     auto callable=cspark::bind_native_callable(f.connection,"main","setseed",c::AnnotatedType(d::LogicalType::DOUBLE));
-    auto append=std::make_shared<c::AppendColumns>(callable,d::LogicalType::DOUBLE,f.leaf->schema(),f.a,c::AppendColumns::Serializer{},f.leaf);
+    auto append=planning_node<c::AppendColumns>(callable,d::LogicalType::DOUBLE,f.leaf->schema(),f.a,c::AppendColumns::Serializer{},f.leaf);
     check(!append->deterministic(),"opaque native callable makes node nondeterministic but is not an ordinary expression");
-    auto generator=std::make_shared<c::Generate>(std::make_shared<GeneratorMetadata>(f.b),std::vector<int32_t>{},false,std::nullopt,Attrs{generated},f.leaf);
-    auto pivot=std::make_shared<c::Pivot>(c::Pivot::NamedList{f.a},f.b,c::Expression::Children{std::make_shared<c::Literal>(d::Value::INTEGER(1))},c::Expression::Children{f.b},f.leaf);
+    auto generator=planning_node<c::Generate>(planning_node<GeneratorMetadata>(f.b),std::vector<int32_t>{},false,std::nullopt,Attrs{generated},f.leaf);
+    auto pivot=planning_node<c::Pivot>(c::Pivot::NamedList{f.a},f.b,c::Expression::Children{planning_node<c::Literal>(d::Value::INTEGER(1))},c::Expression::Children{f.b},f.leaf);
     std::vector<Plan> nodes{append,generator,pivot,
-        std::make_shared<c::Distinct>(f.leaf),
-        std::make_shared<c::Repartition>(3,true,f.leaf),
-        std::make_shared<c::RepartitionByExpression>(c::Expression::Children{f.a},f.leaf,3),
-        std::make_shared<c::RebalancePartitions>(c::Expression::Children{f.a},f.leaf),
-        std::make_shared<c::ScriptTransformation>("metadata-only",Attrs{generated},f.leaf,c::ScriptInputOutputSchema{}),
-        std::make_shared<c::Sort>(c::SortOrder::Ordering{order},false,f.leaf),expand};
-    auto push=f.gt(f.a),rest=f.gt(generated);auto nd=std::make_shared<Facts>(push,false);
+        planning_node<c::Distinct>(f.leaf),
+        planning_node<c::Repartition>(3,true,f.leaf),
+        planning_node<c::RepartitionByExpression>(c::Expression::Children{f.a},f.leaf,3),
+        planning_node<c::RebalancePartitions>(c::Expression::Children{f.a},f.leaf),
+        planning_node<c::ScriptTransformation>("metadata-only",Attrs{generated},f.leaf,c::ScriptInputOutputSchema{}),
+        planning_node<c::Sort>(c::SortOrder::Ordering{order},false,f.leaf),expand};
+    auto push=f.gt(f.a),rest=f.gt(generated);auto nd=planning_node<Facts>(push,false);
     for(const auto &node:nodes) {
-        auto unary=std::dynamic_pointer_cast<const c::UnaryNode>(node);
+        auto unary=planning_cast<const c::UnaryNode>(node);
         check(c::PushPredicateThroughNonJoin::can_push_through(*unary),"source unary whitelist");
-        auto result=rule.apply_locally(filter(all({nd,push,rest}),node));
+        auto result=rule->apply_locally(filter(all({nd,push,rest}),node));
         auto expected=filter(all({rest,nd}),node->with_new_children({filter(push,f.leaf)}));
         check(result&&(*result)->fast_equals(*expected),"generic input-reference pushdown and residual order");
-        auto unchanged=filter(nd,node);check(*rule.apply_locally(unchanged)==unchanged,"matched generic no-op preserves identity");
+        auto unchanged=filter(nd,node);check(*rule->apply_locally(unchanged)==unchanged,"matched generic no-op preserves identity");
     }
-    auto volatile_expand=std::make_shared<c::Expand>(c::Expand::Projections{{f.a,nd}},Attrs{f.a,generated},f.leaf);
-    check(!rule.apply_locally(filter(push,volatile_expand)),"unused nondeterministic unary expression blocks pushdown");
-    auto limit=std::make_shared<c::LocalLimit>(std::make_shared<c::Literal>(d::Value::INTEGER(2)),f.leaf);
-    check(!rule.apply_locally(filter(push,limit)),"Limit remains outside source whitelist");
+    auto volatile_expand=planning_node<c::Expand>(c::Expand::Projections{{f.a,nd}},Attrs{f.a,generated},f.leaf);
+    check(!rule->apply_locally(filter(push,volatile_expand)),"unused nondeterministic unary expression blocks pushdown");
+    auto limit=planning_node<c::LocalLimit>(planning_node<c::Literal>(d::Value::INTEGER(2)),f.leaf);
+    check(!rule->apply_locally(filter(push,limit)),"Limit remains outside source whitelist");
 }
 class OnePass final:public c::RuleExecutor<c::LogicalPlan> {
+    struct GCArgs{};friend struct c::NodeFactory<OnePass>;static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
+public:OnePass(e::PlanningOwnerAccess &access,GCArgs &&)noexcept:RuleExecutor(access){}
 protected:
     std::string name()const override{return "FilterPushdownOnePassFixture";}
-    std::vector<Batch> batches()const override{return {{"OnePass",once,{std::make_shared<c::ReorderJoin>(),std::make_shared<c::PushDownPredicates>()}}};}
+    std::vector<Batch> batches()const override{return {{"OnePass",once,{planning_node<c::ReorderJoin>(),planning_node<c::PushDownPredicates>()}}};}
 };
 void composition(Fixture &f) {
-    auto x=std::make_shared<c::Alias>(f.a,"x");auto y=std::make_shared<c::Alias>(x->to_attribute(),"y");
+    auto x=planning_node<c::Alias>(f.a,"x");auto y=planning_node<c::Alias>(x->to_attribute(),"y");
     auto inner=project({x,f.b},f.leaf);auto outer=project({y,f.b},inner);
     auto original=filter(f.gt(y->to_attribute()),outer);
     auto expected=project({y,f.b},project({x,f.b},filter(f.gt(f.a),f.leaf)));
-    auto result=OnePass().execute(original);
+    auto result=planning_node<OnePass>()->execute(original);
     if(!result->fast_equals(*expected))throw std::runtime_error("one source Once pass differs\nActual:\n"+result->tree_string()+"Expected:\n"+expected->tree_string());
     // CombineFilters wins orElse at this node; the rewritten root is not revisited.
     auto with_middle=filter(f.gt(y->to_attribute()),project({y,f.b},filter(f.gt(f.b),inner)));
     auto once_expected=project({y,f.b},filter(all({f.gt(f.b),f.gt(x->to_attribute())}),inner));
-    check(OnePass().execute(with_middle)->fast_equals(*once_expected),"source orElse and down traversal do not reapply NonJoin at the combined Filter root");
-    auto right_attr=attr("right");auto right=std::make_shared<c::LocalRelation>(Attrs{right_attr});
-    auto join=std::make_shared<c::Join>(f.leaf,right,std::make_shared<c::Inner>(),c::Literal::true_literal(),c::JoinHint::NONE);
+    check(planning_node<OnePass>()->execute(with_middle)->fast_equals(*once_expected),"source orElse and down traversal do not reapply NonJoin at the combined Filter root");
+    auto right_attr=attr("right");auto right=planning_node<c::LocalRelation>(Attrs{right_attr});
+    auto join=planning_node<c::Join>(f.leaf,right,planning_node<c::Inner>(),c::Literal::true_literal(),c::JoinHint::NONE);
     auto wrapped=project({x,f.b,right_attr},join);
-    auto optimized=c::PushDownPredicates().apply(filter(f.gt(x->to_attribute()),wrapped));
-    auto expected_join=std::make_shared<c::Join>(filter(f.gt(f.a),f.leaf),right,std::make_shared<c::Inner>(),c::Literal::true_literal(),c::JoinHint::NONE);
+    auto optimized=planning_node<c::PushDownPredicates>()->apply(filter(f.gt(x->to_attribute()),wrapped));
+    auto expected_join=planning_node<c::Join>(filter(f.gt(f.a),f.leaf),right,planning_node<c::Inner>(),c::Literal::true_literal(),c::JoinHint::NONE);
     check(optimized->fast_equals(*project({x,f.b,right_attr},expected_join)),"composite enters Join branch after Project rewrite");
 }
 using Rows=std::vector<std::vector<d::Value>>;
-class Input final:public e::LeafExecNode{
+class Input final:public e::LeafExecNode {
+    using Stored=c::FieldCodec<Attrs>::Stored;
+    struct GCArgs{GCBase base;std::tuple<Stored> fields;};friend struct c::NodeFactory<Input>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Attrs output){return {{capture_origin(),prepare_children(access,{})},{c::FieldCodec<Attrs>::store(access,std::move(output))}};}
 public:
-    explicit Input(Attrs output):output_(std::move(output)){}
-    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    Input(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafExecNode(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    Attributes output()const override{auto access=c::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
     std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return planning_node<Input>(output());}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
-    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
-    size_t parameter_hash()const override{return output_.size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
-private:const Attrs output_;
+    bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
+    size_t parameter_hash()const override{return output().size();}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:c::PlanningFields<Stored> fields_;
 };
-class Inputs final:public e::SparkStrategy{
+class Inputs final:public e::SparkStrategy {
+public:using Bindings=std::vector<std::pair<Plan,e::SparkPlan::Ptr>>;
+private:
+    using Stored=c::FieldCodec<Bindings>::Stored;
+    struct GCArgs{std::tuple<Stored> fields;};friend struct c::NodeFactory<Inputs>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Bindings values){return {{c::FieldCodec<Bindings>::store(access,std::move(values))}};}
 public:
-    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
-    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+    Inputs(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
+    Candidates apply(const Plan &logical)const override{auto access=c::CurrentAccess::get();for(const auto &binding:c::FieldRead<Stored>::read(access,fields_.get<0>()))if(binding.first==logical)return {binding.second};return {};}
+    void Trace(cppgc::Visitor *visitor)const override{SparkStrategy::Trace(visitor);fields_.Trace(visitor);}
+private:c::PlanningFields<Stored> fields_;
 };
-class Planner final:public e::SparkPlanner{
-public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+class Planner final:public e::SparkPlanner {
+    using Stored=c::FieldCodec<std::vector<StrategyPtr>>::Stored;
+    struct GCArgs{std::tuple<Stored> fields;};friend struct c::NodeFactory<Planner>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,std::vector<StrategyPtr> values){return {{c::FieldCodec<std::vector<StrategyPtr>>::store(access,std::move(values))}};}
+public:
+    Planner(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
+    std::vector<StrategyPtr> strategies()const override{auto access=c::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
+private:c::PlanningFields<Stored> fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
@@ -211,9 +243,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 std::vector<std::string> execute_task(Fixture &f,const Plan &logical,const Rows &rows,bool ordered=false) {
-    auto physical_input=std::make_shared<Input>(f.leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{f.leaf,physical_input}};
-    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};
-    auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    auto physical_input=planning_node<Input>(f.leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{f.leaf,physical_input}});
+    auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});
+    auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;int builds=0;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
     cspark::NativeTaskInputBinding input{physical_input,[&](d::Connection &,const auto &allocate){++builds;return native_values(f.leaf->output(),rows,allocate);}};
     auto native=cspark::compile_native_task_region(f.connection,prepared,{input},options);native->ResolveOperatorTypes();
@@ -224,15 +256,15 @@ std::vector<std::string> execute_task(Fixture &f,const Plan &logical,const Rows 
 }
 void native_equivalence(Fixture &f) {
     d::Value null(d::LogicalType::INTEGER);Rows rows{{-1,4},{0,5},{1,7},{1,7},{2,null},{null,8}};
-    auto alias=std::make_shared<c::Alias>(f.a,"alias");auto inner=project({alias,f.b},f.leaf);
-    auto alias2=std::make_shared<c::Alias>(alias->to_attribute(),"alias2");auto outer=project({alias2,f.b},inner);
-    auto generated=attr("generated");auto expand=std::make_shared<c::Expand>(c::Expand::Projections{{f.a,f.b},{f.a,std::make_shared<c::Literal>(d::Value::INTEGER(1))}},Attrs{f.a,generated},f.leaf);
-    auto order=std::make_shared<c::SortOrder>(f.a,c::SortDirection::ascending(),c::NullOrdering::nulls_first());
-    auto sort=std::make_shared<c::Sort>(c::SortOrder::Ordering{order},false,f.leaf);
+    auto alias=planning_node<c::Alias>(f.a,"alias");auto inner=project({alias,f.b},f.leaf);
+    auto alias2=planning_node<c::Alias>(alias->to_attribute(),"alias2");auto outer=project({alias2,f.b},inner);
+    auto generated=attr("generated");auto expand=planning_node<c::Expand>(c::Expand::Projections{{f.a,f.b},{f.a,planning_node<c::Literal>(d::Value::INTEGER(1))}},Attrs{f.a,generated},f.leaf);
+    auto order=planning_node<c::SortOrder>(f.a,c::SortDirection::ascending(),c::NullOrdering::nulls_first());
+    auto sort=planning_node<c::Sort>(c::SortOrder::Ordering{order},false,f.leaf);
     std::vector<Plan> plans{filter(f.gt(alias->to_attribute()),inner),filter(f.gt(alias2->to_attribute()),outer),filter(all({f.gt(f.a),f.gt(generated)}),expand),filter(f.gt(f.a),sort)};
-    for(size_t i=0;i<plans.size();++i){auto optimized=c::PushDownPredicates().apply(plans[i]);check(!optimized->fast_equals(*plans[i]),"native fixture must actually optimize");check(execute_task(f,plans[i],rows,i==3)==execute_task(f,optimized,rows,i==3),"native before/after result differs with NULL and duplicates");}
+    for(size_t i=0;i<plans.size();++i){auto optimized=planning_node<c::PushDownPredicates>()->apply(plans[i]);check(!optimized->fast_equals(*plans[i]),"native fixture must actually optimize");check(execute_task(f,plans[i],rows,i==3)==execute_task(f,optimized,rows,i==3),"native before/after result differs with NULL and duplicates");}
     Rows excluded{{-2,1},{-1,null},{null,1}};
-    check(execute_task(f,plans[0],excluded).empty()&&execute_task(f,c::PushDownPredicates().apply(plans[0]),excluded).empty(),"all excluded input stays empty after pushdown");
+    check(execute_task(f,plans[0],excluded).empty()&&execute_task(f,planning_node<c::PushDownPredicates>()->apply(plans[0]),excluded).empty(),"all excluded input stays empty after pushdown");
 }
 } // namespace
-int main(){try{Fixture f;project_and_aggregate(f);window_and_union(f);generic_unary(f);composition(f);native_equivalence(f);std::cout<<"NonJoin and composite predicate pushdown source contracts and native Task equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){cspark::test::initialize_planner_conf();try{cspark::test::physical::owner_run([]{Fixture f;project_and_aggregate(f);window_and_union(f);generic_unary(f);composition(f);native_equivalence(f);});std::cout<<"NonJoin and composite predicate pushdown source contracts and native Task equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
