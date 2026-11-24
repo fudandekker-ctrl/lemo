@@ -175,7 +175,7 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 另一项需要比较的候选是**受控安全点下保留引用计数、仅回收不可达循环**。它可能少改部分公共返回类型，但尚未证明更小：仍须完整识别内部拥有边及隐藏负载，确保所有根转移、weak升级和成员变化在采样/拆环期间不能竞态。现有std::shared_ptr接口允许未经统一协议的复制与升级，仅一次use_count扫描不是安全点，也不能据此清理一个调用方仍能访问的对象。完整可追踪模型与循环回收模型须以相同源反例比较后再选型，不先认定替换全部shared_ptr是唯一方案。
 
 <a id="planning-failure-lifetime-decision"></a>
-#### 失败缓存与外部异常句柄的必要接口决定（未实施）
+#### 失败缓存与外部异常句柄的接口适配（方向已批准，未实施）
 
 进一步实际取证：`catalyst/util/lazy_try.hpp`的failure_永久缓存原exception_ptr，`trees/lazy_sequence.hpp`失败后虽清producer，State.error仍缓存原异常。`ExtendedAnalysisException::plan_`强持实际LogicalPlan，CheckAnalysis直接失败及dangling CTE出口均构造它；HybridAnalyzer还把固定分析错误作为外层AnalysisException.cause，外层另保single-pass计划。lazy_try/analyzer_lifecycle/hybrid_analyzer测试要求重复/嵌套异常身份、子类型、共享payload、非标准异常和error.plan()==actual计划。固定Spark LazyTry/ExtendedAnalysisException/QueryExecution同样保留失败与实际计划，不可用clone或文字替代。
 
@@ -183,7 +183,20 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 
 推荐先讨论一个明确的语言适配边界：**规划域引入可追踪失败记录与显式外部失败句柄**，记录原structured错误、cause及同一实际plan成员；内部lazy只持失败记录的Member，外部失败句柄持Root。重复访问返回同一失败记录身份，类型/参数/嵌套cause/plan身份继续保留；但任意raw std::exception_ptr在规划域跨API保存原异常对象身份的合同需要显式迁移。禁止静默转文字或所有错误统一包装后声称兼容。现执行Task/Worker错误、取消及native引擎异常仍由原owner保留原exception_ptr，不能借此改运行错误协议。
 
-该推荐不是已采纳接口，也未写代码。若必须原样保留任意std::exception_ptr外部拥有与payload，又不引入可追踪外部句柄，则现取证未给出可移植完整回收方案；不能用弱化plan、清lazy缓存、use_count采样或全query arena绕过。实施前须确定：规划域允许的失败payload/cause集合、旧API到显式失败句柄的迁移范围、非规划原异常桥接规则、根/成员与闭包/tags同步协议。验收必须覆盖原两类真实环、缓存跨query、嵌套异常逃逸、最后外部失败根释放、并发根交接与取消后迟到回调；小型循环样例不认证完整方案。
+用户已明确接受上述语言适配方向，允许迁移规划API中raw exception_ptr外部持有方式；完整接口及统一PlanningHeap仍待落实，尚未写实现。若必须原样保留任意std::exception_ptr外部拥有与payload，又不引入可追踪外部句柄，则现取证未给出可移植完整回收方案；不能用弱化plan、清lazy缓存、use_count采样或全query arena绕过。实施前须确定：规划域允许的失败payload/cause集合、旧API到显式失败句柄的迁移范围、非规划原异常桥接规则、根/成员与闭包/tags同步协议。
+
+已核实的第一批接口消费者必须成批迁移：
+
+| 位置 | 必要交接 | 保留的源合同 |
+|---|---|---|
+| LazyTry / LazySequence | 内部failure Member；失败读取时安全提升外部Root | 单次失败缓存、bad_alloc重试、sequence已缓存前缀及失败后清producer |
+| AnalysisException / ExtendedAnalysisException | typed failure记录、cause Member、actual plan Member；外部typed facade持同一Root | 分类/SQLSTATE/参数/Origin/simple message、实际plan身份和嵌套cause |
+| CheckAnalysis::PreemptedError及两个注释出口 | 延迟错误槽持Member，立即/延迟错误统一记录 | 立即错误优先、deferred清理顺序、dangling CTE实际inlined计划 |
+| HybridAnalyzer / QueryCompilationErrors | 双失败槽及仲裁输入统一failure记录 | fixed错误优先、single-pass计划及原cause链，不统一降为字符串 |
+| QueryExecutionSession::analysis_error / ColumnResolutionHelper | 外部失败Root及显式NameResolutionError适配 | 实际Session通知与名称解析分类，不能从ambient重新造错误 |
+
+PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记录identity，外部plan()/cause()返回Root。内部缓存不得存持Root facade的exception_ptr。native错误叶必须经显式适配器保证不含规划拥有边，未知插件/非标准payload不能自动当安全叶；现泛型LazyTry其它用途应显式选择规划策略，不全局修改Task错误。以上是已核接口义务，尚非可用代码；若没有真实Member发布/Root提升/trace基础，先写shared_ptr失败wrapper不能算实现本目标。
+验收必须覆盖原两类真实环、缓存跨query、嵌套异常逃逸、最后外部失败根释放、并发根交接与取消后迟到回调；小型循环样例不认证完整方案。
 
 <a id="planning-lifetime-comparison"></a>
 #### 与引用计数循环回收的具体比较

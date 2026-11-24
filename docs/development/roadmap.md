@@ -434,3 +434,7 @@ Native Job结果交付恢复的Remote retain分支已通过[实际网络](../../
 325beb50完整4文件独立固定快照复审未发现新增测试缺陷；已原位修正Remote retain仍未验的残留P3。实证仅retain准备失败补算，不含发布后lease过期/续租失败；release_results返回released不证明物理回收。五份已修失败fixture核无打开引用后回收54份Parquet、逻辑97631B/分配286720B，原报告/事件/配置保留，[清理回执](../../runs/cleanup/20261124-native-job-fixed-fixtures/report.json)。
 
 下一AQE核心门槛已按实际LazyTry/LazySequence/CheckAnalysis/HybridAnalyzer异常持plan及原身份测试收敛为[失败寿命接口决定](../reference/spark-aqe.md#planning-failure-lifetime-decision)。推荐讨论可追踪失败记录/显式外部失败Root，并明确迁移规划域raw exception_ptr外部身份合同；执行Task/Worker错误不变。尚未批准或实现，不以failure holder包装假称图寿命解决。
+
+用户已接受规划失败记录/显式外部句柄方向，规划raw exception_ptr外部持有合同可迁移，Task/Worker保持不变。正在统一实际LazyTry/Sequence、AnalysisException/EAE、Hybrid/Check、PreemptedError、QueryCompilationErrors和QueryExecutionSession错误交接；不以shared_ptr包装伪造Root/Member或提前放开LogicalQueryStage回链。
+
+规划失败接口消费者已固定为LazyTry/Sequence、AnalysisException/EAE、CheckAnalysis deferred槽/两个注释出口、Hybrid/QueryCompilationErrors、Session analysis_error及NameResolution cause，源优先级/类型/实际plan身份必须同批保持。统一heap根提升与内部Member尚无实现，不把失败wrapper作为替代交付；下一步在原AQE owner收敛基础同步/访问/trace协议与可生产消费范围。
