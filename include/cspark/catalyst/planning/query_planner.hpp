@@ -45,7 +45,7 @@ public:
         if (!logical) throw std::invalid_argument("null logical plan for QueryPlanner");
         auto access = execution::CurrentAccess::get();
         using Self = PlanningBorrow<const QueryPlanner<PhysicalPlan>>;
-        const auto self = execution::CurrentAccess::local_self(*this);
+        const auto self = this->template local_self<QueryPlanner<PhysicalPlan>>();
         auto candidates=PlanningIterator<StrategyPtr>::from_values(access,strategies()).template flat_map<PhysicalPtr>(
             access, std::tuple<LogicalPlan::Ptr>{logical},
             +[](PlanningOwnerAccess &owner, const std::tuple<LogicalPlan::Ptr> &captures, const StrategyPtr &strategy) {
@@ -72,7 +72,7 @@ public:
                                 Replacement{with_placeholders,std::get<1>(state)},
                                 +[](PlanningOwnerAccess &, const Replacement &replacement, const PhysicalPtr &child_plan) {
                                     return std::get<0>(replacement)->transform_up([&](const PhysicalPtr &node)->std::optional<PhysicalPtr> {
-                                        if (node.get()==std::get<1>(replacement).get()) return child_plan;
+                                        if (node==std::get<1>(replacement)) return child_plan;
                                         return {};
                                     });
                                 });
