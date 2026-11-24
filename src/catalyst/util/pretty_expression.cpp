@@ -26,25 +26,26 @@ namespace cspark::catalyst {
 Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
     if (!expression) throw std::invalid_argument("null pretty expression");
     return expression->transform_down([](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-        if (const auto *attribute = dynamic_cast<const Attribute *>(e.get()))
-            return std::make_shared<PrettyAttribute>(*attribute);
-        if (const auto *literal = dynamic_cast<const Literal *>(e.get())) {
+        auto access = execution::CurrentAccess::get();
+        if (const auto attribute = access.cast<const Attribute>(e))
+            return NodeFactory<PrettyAttribute>::make(access, *attribute);
+        if (const auto literal = access.cast<const Literal>(e)) {
             const auto type = literal->data_type();
-            if (literal->value().IsNull()) return std::make_shared<PrettyAttribute>("NULL", type);
+            if (literal->value().IsNull()) return NodeFactory<PrettyAttribute>::make(access, "NULL", type);
             if (type.id() == duckdb::LogicalTypeId::VARCHAR || type.IsNumeric())
-                return std::make_shared<PrettyAttribute>(literal->value().ToString(), type);
+                return NodeFactory<PrettyAttribute>::make(access, literal->value().ToString(), type);
         }
-        if (const auto *field = dynamic_cast<const GetStructField *>(e.get()))
-            return std::make_shared<PrettyAttribute>(to_pretty_sql(field->child()) + "." + field->extract_field_name(), field->data_type());
-        if (const auto *field = dynamic_cast<const GetArrayStructFields *>(e.get()))
-            return std::make_shared<PrettyAttribute>(use_pretty_expression(field->child())->simple_string() + "." + field->field().name, field->data_type());
-        if (const auto *runtime = dynamic_cast<const InheritAnalysisRules *>(e.get())) {
+        if (const auto field = access.cast<const GetStructField>(e))
+            return NodeFactory<PrettyAttribute>::make(access, to_pretty_sql(field->child()) + "." + field->extract_field_name(), field->data_type());
+        if (const auto field = access.cast<const GetArrayStructFields>(e))
+            return NodeFactory<PrettyAttribute>::make(access, use_pretty_expression(field->child())->simple_string() + "." + field->field().name, field->data_type());
+        if (const auto runtime = access.cast<const InheritAnalysisRules>(e)) {
             std::vector<std::string> parameters_sql;
             for (const auto &parameter : runtime->parameters()) parameters_sql.push_back(to_pretty_sql(parameter));
-            return std::make_shared<PrettyAttribute>(runtime->make_sql_string(parameters_sql), runtime->data_type());
+            return NodeFactory<PrettyAttribute>::make(access, runtime->make_sql_string(parameters_sql), runtime->data_type());
         }
-        if (const auto *cast = dynamic_cast<const Cast *>(e.get()); cast && !cast->get_tag_value(Cast::user_specified_cast))
-            return std::make_shared<PrettyAttribute>(to_pretty_sql(cast->child()), cast->data_type());
+        if (const auto cast = access.cast<const Cast>(e); cast && !cast->get_tag_value(Cast::user_specified_cast))
+            return NodeFactory<PrettyAttribute>::make(access, to_pretty_sql(cast->child()), cast->data_type());
         // The Python expression family is not ported yet.
         return {};
     });

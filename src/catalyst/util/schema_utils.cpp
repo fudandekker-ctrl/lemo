@@ -17,12 +17,13 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/util/schema_utils.hpp"
 namespace cspark::catalyst::schema_utils {
-std::vector<std::shared_ptr<const NamedExpression>> restore_original_output_names(
-    const std::vector<std::shared_ptr<const NamedExpression>> &list, const std::vector<std::string> &names) {
-    std::vector<std::shared_ptr<const NamedExpression>> result;
+std::vector<NamedExpressionPtr> restore_original_output_names(
+    const std::vector<NamedExpressionPtr> &list, const std::vector<std::string> &names) {
+    auto access = execution::CurrentAccess::get();
+    std::vector<NamedExpressionPtr> result;
     for (size_t i = 0; i < std::min(list.size(), names.size()); ++i) {
-        if (const auto attribute = std::dynamic_pointer_cast<const Attribute>(list[i])) result.push_back(attribute->with_name(names[i]));
-        else if (const auto alias = std::dynamic_pointer_cast<const Alias>(list[i])) result.push_back(alias->with_name(names[i]));
+        if (const auto attribute = access.cast<const Attribute>(list[i])) result.push_back(attribute->with_name(names[i]));
+        else if (const auto alias = access.cast<const Alias>(list[i])) result.push_back(alias->with_name(names[i]));
         else result.push_back(list[i]);
     }
     return result;

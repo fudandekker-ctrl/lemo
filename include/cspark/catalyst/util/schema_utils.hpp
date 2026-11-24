@@ -20,6 +20,6 @@
 namespace cspark::catalyst::schema_utils {
 // Source sql/util/SchemaUtils.scala. Only this exact helper is ported here;
 // the remaining schema/format utilities are not implicitly implemented.
-std::vector<std::shared_ptr<const NamedExpression>> restore_original_output_names(
-    const std::vector<std::shared_ptr<const NamedExpression>> &, const std::vector<std::string> &);
+std::vector<NamedExpressionPtr> restore_original_output_names(
+    const std::vector<NamedExpressionPtr> &, const std::vector<std::string> &);
 } // namespace cspark::catalyst::schema_utils

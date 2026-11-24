@@ -89,7 +89,7 @@ bool AggregateExpression::same_parameters(const Expression &other) const {
 }
 size_t AggregateExpression::parameter_hash() const { return result_id().hash_code() ^ (static_cast<size_t>(mode())<<1) ^ static_cast<size_t>(is_distinct()); }
 Expression::Ptr AggregateExpression::copy_with_children(Children children) const {
-    if(children.size()!=children().size())throw std::invalid_argument("AggregateExpression arity");
+    if(children.size()!=this->children().size())throw std::invalid_argument("AggregateExpression arity");
     auto access = execution::CurrentAccess::get();
     auto function=access.cast<const AggregateFunction>(children.at(0));
     if(!function)throw std::invalid_argument("AggregateExpression requires AggregateFunction");

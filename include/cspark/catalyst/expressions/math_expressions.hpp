@@ -588,7 +588,10 @@ public:
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return NodeFactory<Bin>::make(access, children.at(0),function()); }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Bin>::make(access, children.at(0),function());
+    }
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
 private:
@@ -628,7 +631,10 @@ public:
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return NodeFactory<Hex>::make(access, children.at(0),function()); }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Hex>::make(access, children.at(0),function());
+    }
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
 private:
@@ -669,7 +675,10 @@ public:
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return NodeFactory<Factorial>::make(access, children.at(0),function()); }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Factorial>::make(access, children.at(0),function());
+    }
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
 private:
