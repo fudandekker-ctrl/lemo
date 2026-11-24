@@ -18,64 +18,79 @@
 #include "cspark/catalyst/catalog/table.hpp"
 #include "cspark/catalyst/plans/query_plan.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
 using namespace cspark::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 class SchemaTable : public Table {
+protected:
+    struct BaseGCArgs {std::tuple<QualifiedNative<PlanSchema>> fields;};
+    static BaseGCArgs prepare_base(PlanningOwnerAccess &,PlanSchema fields={}) {return {{qualify_native(std::move(fields))}};}
+    SchemaTable(PlanningOwnerAccess &access,BaseGCArgs &&args) noexcept : Table(access),fields_(std::move(args.fields)) {}
+private:
+    struct GCArgs {BaseGCArgs base;};friend struct NodeFactory<SchemaTable>;
+    static GCArgs prepare(PlanningOwnerAccess &access) {return {prepare_base(access)};}
 public:
-    std::string name() const override { return "catalog.ns.table"; }
-    PlanSchema schema() const override { return fields; }
-    std::set<TableCapability> capabilities() const override { return {TableCapability::BATCH_READ}; }
-    PlanSchema fields;
+    SchemaTable(PlanningOwnerAccess &access,GCArgs &&args) noexcept : SchemaTable(access,std::move(args.base)) {}
+    void Trace(cppgc::Visitor *v) const override {Table::Trace(v);fields_.Trace(v);}
+    std::string name() const override {return "catalog.ns.table";}
+    PlanSchema schema() const override {return fields_.get<0>().get();}
+    void set_schema(PlanSchema fields) const {fields_.get<0>()=qualify_native(std::move(fields));}
+    std::set<TableCapability> capabilities() const override {return {TableCapability::BATCH_READ};}
+private:mutable PlanningFields<QualifiedNative<PlanSchema>> fields_;
 };
 class ColumnTable final : public SchemaTable {
+    struct GCArgs {BaseGCArgs base;std::tuple<cppgc::Member<const Column>> fields;};friend struct NodeFactory<ColumnTable>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Column::Ptr column) {return {prepare_base(access),{access.member(column)}};}
 public:
-    std::vector<Column::Ptr> columns() const override { return {column}; }
-    Column::Ptr column;
+    ColumnTable(PlanningOwnerAccess &access,GCArgs &&args) noexcept : SchemaTable(access,std::move(args.base)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override {SchemaTable::Trace(v);fields_.Trace(v);}
+    std::vector<Column::Ptr> columns() const override {auto access=CurrentAccess::get();return {access.local(fields_.get<0>())};}
+private:PlanningFields<cppgc::Member<const Column>> fields_;
 };
 }
 int main() {
-    try {
+    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &access){
         using namespace cspark::catalyst;
-        auto basic = Column::create("MiXeD", AnnotatedType(duckdb::LogicalType::INTEGER));
+        auto basic = Column::create(access,"MiXeD", AnnotatedType(duckdb::LogicalType::INTEGER));
         check(basic->name() == "MiXeD" && basic->nullable(), "basic defaults and spelling");
         check(!basic->comment() && !basic->metadata_in_json() && !basic->default_value() &&
               !basic->generation_expression() && !basic->identity_column_spec(), "absent fields");
         const auto native_type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
         const auto facts = TypeAnnotations::collection(native_type, false);
-        auto ordinary = Column::create("nested", AnnotatedType(native_type, facts), false,
+        auto ordinary = Column::create(access,"nested", AnnotatedType(native_type, facts), false,
                                        std::string(""), std::string("not parsed JSON"));
         check(ordinary->data_type() == AnnotatedType(native_type, facts) && !ordinary->nullable(),
               "native type and nested annotations preserved");
         check(ordinary->comment() == std::optional<std::string>("") &&
               ordinary->metadata_in_json() == std::optional<std::string>("not parsed JSON"),
               "opaque metadata and empty vs absent preserved");
-        auto generated = Column::create("g", AnnotatedType(duckdb::LogicalType::INTEGER), true,
+        auto generated = Column::create(access,"g", AnnotatedType(duckdb::LogicalType::INTEGER), true,
                                          std::nullopt, std::string("x + 1"), std::nullopt);
         check(generated->generation_expression() == std::optional<std::string>("x + 1") &&
               !generated->default_value() && !generated->identity_column_spec(), "generation slot");
-        auto defaults = Column::create("d", AnnotatedType(duckdb::LogicalType::INTEGER), false,
+        auto defaults = Column::create(access,"d", AnnotatedType(duckdb::LogicalType::INTEGER), false,
             std::nullopt, std::shared_ptr<const ColumnDefaultValue>{}, std::nullopt);
-        auto identity = Column::create("i", AnnotatedType(duckdb::LogicalType::BIGINT), false,
+        auto identity = Column::create(access,"i", AnnotatedType(duckdb::LogicalType::BIGINT), false,
             std::nullopt, std::shared_ptr<const IdentityColumnSpec>{}, std::nullopt);
         check(!defaults->generation_expression() && !identity->default_value(), "overload separation");
-        SchemaTable table;
-        check(table.columns().empty() && table.partitioning().empty() && table.properties().empty(),
+        auto table=make<SchemaTable>();
+        check(table->columns().empty() && table->partitioning().empty() && table->properties().empty(),
               "source empty defaults");
-        check(table.capabilities() == std::set<TableCapability>{TableCapability::BATCH_READ},
+        check(table->capabilities() == std::set<TableCapability>{TableCapability::BATCH_READ},
               "capability declaration is explicit");
-        table.fields.fields.push_back({"x", duckdb::LogicalType::INTEGER, false, {}, {}});
+        auto fields=table->schema();fields.fields.push_back({"x",duckdb::LogicalType::INTEGER,false,{},{}});table->set_schema(std::move(fields));
         bool rejected = false;
-        try { table.columns(); } catch (const UnsupportedAnalysisPath &) { rejected = true; }
+        try { table->columns(); } catch (const UnsupportedAnalysisPath &) { rejected = true; }
         check(rejected, "unported schema conversion must reject rather than discard metadata");
-        ColumnTable direct;
-        direct.column = ordinary;
-        check(direct.columns().at(0) == ordinary, "source columns override is independent of schema conversion");
+        auto direct=make<ColumnTable>(ordinary);
+        check(direct->columns().at(0) == ordinary, "source columns override is independent of schema conversion");
         auto snapshot = ordinary->metadata_in_json();
         *snapshot = "changed";
         check(ordinary->metadata_in_json() == std::optional<std::string>("not parsed JSON"), "owned metadata");
         std::cout << "table metadata contracts passed\n";
-        return 0;
+        });return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
