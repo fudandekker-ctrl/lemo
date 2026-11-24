@@ -32,6 +32,37 @@ struct AliasProjectionOptions {
     // universal proof, so unknown contexts keep the original expression.
     bool empty_to_null_ordering_compatible = false;
 };
+class AliasProjectionOptionsStored {
+    friend struct FieldCodec<AliasProjectionOptions>;
+    friend struct FieldRead<AliasProjectionOptionsStored>;
+    AliasProjectionOptionsStored(int32_t limit, bool compatible) noexcept
+        : fields_(std::tuple<int32_t, bool>(limit, compatible)) {}
+public:
+    AliasProjectionOptionsStored(const AliasProjectionOptionsStored &) = default;
+    AliasProjectionOptionsStored(AliasProjectionOptionsStored &&) noexcept = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+private:
+    PlanningFields<int32_t, bool> fields_;
+};
+template<> struct PlanningFieldTraits<AliasProjectionOptionsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const AliasProjectionOptionsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const AliasProjectionOptionsStored &) { (void)access.frame_stamp(); }
+};
+template<> struct FieldCodec<AliasProjectionOptions> {
+    using Stored = AliasProjectionOptionsStored;
+    static Stored store(PlanningOwnerAccess &access, AliasProjectionOptions value) {
+        (void)access.frame_stamp();
+        return Stored(value.candidate_limit, value.empty_to_null_ordering_compatible);
+    }
+};
+template<> struct FieldRead<AliasProjectionOptionsStored> {
+    using Local = AliasProjectionOptions;
+    static Local read(PlanningOwnerAccess &access, const AliasProjectionOptionsStored &value) {
+        (void)access.frame_stamp();
+        return {value.fields_.get<0>(), value.fields_.get<1>()};
+    }
+};
 template<class PlanBase> class AliasAwareOutputExpression : public PlanBase {
 protected:
     using Expr = Expression::Ptr;

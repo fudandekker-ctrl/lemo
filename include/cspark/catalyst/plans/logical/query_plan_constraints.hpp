@@ -31,6 +31,41 @@ struct ConstraintOptions {
     // inference. Only resulting descriptions are retained in the plan cache.
     EqualityFactory null_safe_equality;
 };
+class ConstraintOptionsStored {
+    using EqualityStored = FieldCodec<ConstraintOptions::EqualityFactory>::Stored;
+    friend struct FieldCodec<ConstraintOptions>;
+    friend struct FieldRead<ConstraintOptionsStored>;
+    ConstraintOptionsStored(bool enabled, EqualityStored equality) noexcept
+        : fields_(std::tuple<bool, EqualityStored>(enabled, std::move(equality))) {}
+public:
+    ConstraintOptionsStored(const ConstraintOptionsStored &) = default;
+    ConstraintOptionsStored(ConstraintOptionsStored &&) noexcept = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const {
+        PlanningFieldTraits<EqualityStored>::pin_into(access, fields_.get<1>());
+    }
+private:
+    PlanningFields<bool, EqualityStored> fields_;
+};
+template<> struct PlanningFieldTraits<ConstraintOptionsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const ConstraintOptionsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const ConstraintOptionsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<ConstraintOptions> {
+    using Stored = ConstraintOptionsStored;
+    static Stored store(PlanningOwnerAccess &access, ConstraintOptions value) {
+        return Stored(value.constraint_propagation_enabled,
+            FieldCodec<ConstraintOptions::EqualityFactory>::store(access, std::move(value.null_safe_equality)));
+    }
+};
+template<> struct FieldRead<ConstraintOptionsStored> {
+    using Local = ConstraintOptions;
+    static Local read(PlanningOwnerAccess &access, const ConstraintOptionsStored &value) {
+        return {value.fields_.get<0>(),
+            FieldRead<ConstraintOptionsStored::EqualityStored>::read(access, value.fields_.get<1>())};
+    }
+};
 class ConstraintHelper {
 public:
     static ExpressionSet infer_additional_constraints(const ExpressionSet &);
