@@ -629,6 +629,9 @@ Window默认分析衔接沿固定CollationTypeCoercion.scala:95的case other透�
 
 [catalyst_widen_set_operation](../../tests/duckdb/widen_set_operation_test.cpp)覆盖双输入/n 路结构、ALL 标志、fresh Alias/父引用、原生类型查询与 SQL 返回类型对照、真实批次 Cast 的负值/NULL/正值、NULL 范围、native 复杂 Schema、先查询后 Cast、无目标及局部无目标、byName/宽度/未解析/analyzed 门禁、服务缺失/绑定错误；同一测试用实际 RuleExecutor 验证固定点，并用对应上游的未解析 ReferenceAllColumns 夹具验证不读取危险 references 仍传递映射。测试中的单机 SQL 仅作为 DuckDB 定型 oracle，不是本项目新 LP 的完整 SQL 执行。[ResolveUnion 按名/递归补列](#resolve-union)已另行接入；完整 Analyzer、原生集合节点 lowering、PG 与分布式 Task 尚未闭合；本增量不代表整套集合算子迁移完成。
 
+全图迁移隔离分支已适配WidenSetOperation原完整消费者：实际规则/Resolution Batch经NodeFactory创建并由Member持有，ReferenceAllColumns原未解析夹具使用现有UnaryNode托管孩子合同；类型查询/Cast及先查询后Cast的计数观察采用显式PlanningClosure捕获实际服务和owner内计数对象。保原28处check调用（含辅助函数）、6处rejects调用、全部原字符串及SQL；双输入/n路结构、ALL、fresh Alias/父映射、真实DuckDB负值/NULL批次、未解析门禁及后列失败前不构造Cast均保留。未改产品集合算子或类型策略。本包尚未编译/执行，待ResolveUnion/Unpivot组集中验证，不据静态适配关闭完整Analyzer或生产集合lowering。
+
+
 
 ResolveUnion 的完整对象及原生递归组合已接入，见下节；完整 Analyzer/CheckAnalysis、Union PP 和生产 SQL 仍待闭合。
 
