@@ -23,13 +23,13 @@ PullOutNondeterministic::Mapping PullOutNondeterministic::get_nondeter_to_attr(c
     for (const auto &root : expressions) if (!root->deterministic()) {
         std::unordered_set<Expression::Ptr, ExpressionHash, StructuralExpressionEquals> seen;
         root->foreach([&](const Expression::Ptr &e) {
-            if (!dynamic_cast<const Nondeterministic *>(e.get()) &&
-                !(dynamic_cast<const UserDefinedExpression *>(e.get()) && !e->deterministic())) return;
+            if (!dynamic_cast<const Nondeterministic *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) &&
+                !(dynamic_cast<const UserDefinedExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !e->deterministic())) return;
             // Source distinct is per root; the final toMap keeps the last
             // named value for a structural key across different roots.
             if (!seen.insert(e).second) return;
-            auto named = std::dynamic_pointer_cast<const NamedExpression>(e);
-            if (!named) named = std::make_shared<Alias>(e, "_nondeterministic");
+            auto named = CurrentAccess::get().cast<const NamedExpression>(e);
+            if (!named) named = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, e, "_nondeterministic"); }();
             result.insert_or_assign(e, std::move(named));
         });
     }
@@ -41,12 +41,12 @@ LogicalPlan::Ptr PullOutNondeterministic::apply(const Ptr &plan) const {
 }
 std::optional<LogicalPlan::Ptr> PullOutNondeterministic::apply_locally(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null local nondeterministic extraction plan");
-    if (!plan->resolved() || dynamic_cast<const Project *>(plan.get()) || dynamic_cast<const Filter *>(plan.get())) return plan;
+    if (!plan->resolved() || CurrentAccess::get().cast<const Project>(plan) || CurrentAccess::get().cast<const Filter>(plan)) return plan;
     const auto project_child = [](const Ptr &child, const Mapping &mapping) -> Ptr {
         const auto output = child->output();
         Project::ProjectList expressions(output.begin(), output.end());
         for (const auto &entry : mapping) expressions.push_back(entry.second);
-        return std::make_shared<Project>(std::move(expressions), child);
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(expressions), child); }();
     };
     const auto substitute = [](const Ptr &p, const Mapping &mapping) {
         return p->transform_expressions([&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
@@ -55,24 +55,24 @@ std::optional<LogicalPlan::Ptr> PullOutNondeterministic::apply_locally(const Ptr
             return {};
         });
     };
-    if (const auto *aggregate = dynamic_cast<const Aggregate *>(plan.get()); aggregate &&
-        std::any_of(aggregate->grouping_expressions().begin(), aggregate->grouping_expressions().end(), [](const auto &e) { return !e->deterministic(); })) {
+    if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(plan); aggregate &&
+        [&] { const auto planning_range_0 = aggregate->grouping_expressions(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &e) { return !e->deterministic(); }); }()) {
         const auto mapping = get_nondeter_to_attr(aggregate->grouping_expressions());
         auto child = project_child(aggregate->child(), mapping);
         return substitute(plan, mapping)->with_new_children({std::move(child)});
     }
-    if (dynamic_cast<const CollectMetrics *>(plan.get())) return plan;
-    if (const auto *generate = dynamic_cast<const Generate *>(plan.get()); generate &&
-        dynamic_cast<const UserDefinedGenerator *>(generate->generator().get())) return plan;
-    const auto *unary = dynamic_cast<const UnaryNode *>(plan.get());
+    if (CurrentAccess::get().cast<const CollectMetrics>(plan)) return plan;
+    if (const auto generate = CurrentAccess::get().cast<const Generate>(plan); generate &&
+        CurrentAccess::get().cast<const UserDefinedGenerator>(generate->generator())) return plan;
+    const auto unary = CurrentAccess::get().cast<const UnaryNode>(plan);
     if (!unary) return {};
     const auto output = plan->output(), child_output = unary->child()->output();
     if (output.size() != child_output.size() || !std::equal(output.begin(), output.end(), child_output.begin(),
         [](const auto &a, const auto &b) { return a->fast_equals(*b); })) return {};
-    if (std::none_of(plan->expressions().begin(), plan->expressions().end(), [](const auto &e) { return !e->deterministic(); })) return {};
-    const auto mapping = get_nondeter_to_attr(plan->expressions());
+    if ([&] { const auto planning_range_0 = plan->expressions(); return std::none_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &e) { return !e->deterministic(); }); }()) return {};
+    const auto mapping = get_nondeter_to_attr(plan->expressions().to_vector());
     auto transformed = substitute(plan, mapping);
     auto child = project_child(unary->child(), mapping);
-    return std::make_shared<Project>(Project::ProjectList(output.begin(), output.end()), transformed->with_new_children({std::move(child)}));
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(output.begin(), output.end()), transformed->with_new_children({std::move(child)})); }();
 }
 } // namespace cspark::catalyst

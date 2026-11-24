@@ -23,10 +23,10 @@
 namespace cspark::catalyst {
 namespace {
 bool contains_int_literal(const Expression::Ptr &expression) {
-    const auto *literal = dynamic_cast<const Literal *>(expression.get());
+    const auto literal = CurrentAccess::get().cast<const Literal>(expression);
     if (literal) return literal->data_type().id() == duckdb::LogicalTypeId::INTEGER;
-    if (const auto grouping = std::dynamic_pointer_cast<const BaseGroupingSets>(expression)) {
-        return std::any_of(grouping->children().begin(), grouping->children().end(), contains_int_literal);
+    if (const auto grouping = CurrentAccess::get().cast<const BaseGroupingSets>(expression)) {
+        return [&] { const auto planning_range_0 = grouping->children().to_vector(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), contains_int_literal); }();
     }
     return false;
 }
@@ -34,7 +34,7 @@ std::optional<int32_t> ordinal(const Expression::Ptr &expression) { return Integ
 Expression::Ptr substitute(const Expression::Ptr &expression) {
     const auto index = ordinal(expression);
     if (!index) return expression;
-    return CurrentOrigin::with_origin(expression->origin(), [&]() -> Expression::Ptr { return std::make_shared<UnresolvedOrdinal>(*index); });
+    return CurrentOrigin::with_origin(expression->origin(), [&]() -> Expression::Ptr { return [&] { auto access = CurrentAccess::get(); return NodeFactory<UnresolvedOrdinal>::make(access, *index); }(); });
 }
 }
 LogicalPlan::Ptr SubstituteUnresolvedOrdinals::apply(const Ptr &plan) const {
@@ -42,31 +42,31 @@ LogicalPlan::Ptr SubstituteUnresolvedOrdinals::apply(const Ptr &plan) const {
     return plan->resolve_operators_down_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::LITERAL) && bits.contains_any_pattern({TreePattern::AGGREGATE, TreePattern::SORT});
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto *sort = dynamic_cast<const Sort *>(node.get())) {
-            if (!settings_value().order_by_ordinal || !std::any_of(sort->order().begin(), sort->order().end(), [](const auto &o) { return contains_int_literal(o->child()); })) return {};
+        if (const auto sort = CurrentAccess::get().cast<const Sort>(node)) {
+            if (!settings_value().order_by_ordinal || ![&] { const auto planning_range_0 = sort->order(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &o) { return contains_int_literal(o->child()); }); }()) return {};
             auto orders = sort->order();
             for (auto &order : orders) {
                 auto child = substitute(order->child());
                 if (child != order->child()) order = CurrentOrigin::with_origin(order->origin(), [&] {
                     // Source SortOrder.copy has no native binding proof. The old
                     // proof cannot describe an unresolved replacement key.
-                    return std::make_shared<SortOrder>(child, order->direction(), order->null_ordering(), order->same_order_expressions());
+                    return [&] { auto access = CurrentAccess::get(); return NodeFactory<SortOrder>::make(access, child, order->direction(), order->null_ordering(), order->same_order_expressions()); }();
                 });
             }
-            return CurrentOrigin::with_origin(sort->origin(), [&]() -> Ptr { return std::make_shared<Sort>(orders, sort->global(), sort->child(), sort->hint()); });
+            return CurrentOrigin::with_origin(sort->origin(), [&]() -> Ptr { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Sort>::make(access, orders, sort->global(), sort->child(), sort->hint()); }(); });
         }
-        if (const auto *aggregate = dynamic_cast<const Aggregate *>(node.get())) {
-            if (!settings_value().group_by_ordinal || !std::any_of(aggregate->grouping_expressions().begin(), aggregate->grouping_expressions().end(),
-                [](const auto &e) { return contains_int_literal(e); })) return {};
+        if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(node)) {
+            if (!settings_value().group_by_ordinal || ![&] { const auto planning_range_0 = aggregate->grouping_expressions(); return std::any_of(planning_range_0.begin(), planning_range_0.end(),
+                [](const auto &e) { return contains_int_literal(e); }); }()) return {};
             auto groups = aggregate->grouping_expressions();
             for (auto &group : groups) {
-                if (const auto grouping = std::dynamic_pointer_cast<const BaseGroupingSets>(group)) {
-                    auto children = grouping->children(); for (auto &child : children) child = substitute(child);
+                if (const auto grouping = CurrentAccess::get().cast<const BaseGroupingSets>(group)) {
+                    const auto children_view = grouping->children(); Expression::Children children(children_view.begin(), children_view.end()); for (auto &child : children) child = substitute(child);
                     group = CurrentOrigin::with_origin(grouping->origin(), [&] { return grouping->with_new_children(children); });
                 } else group = substitute(group);
             }
             return CurrentOrigin::with_origin(aggregate->origin(), [&]() -> Ptr {
-                return std::make_shared<Aggregate>(groups, aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, groups, aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint()); }();
             });
         }
         return {};
