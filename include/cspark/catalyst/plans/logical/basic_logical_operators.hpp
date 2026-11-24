@@ -634,17 +634,22 @@ struct LimitAndOffset {
     static std::optional<std::tuple<int32_t,int32_t,LogicalPlan::Ptr>> unapply(const Offset &);
 };
 class Sample final : public UnaryNode {
+private:
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<double,double,bool,int64_t> fields; };
+    friend struct NodeFactory<Sample>;
+    static GCArgs prepare(PlanningOwnerAccess &,double,double,bool,int64_t,Ptr);
 public:
-    Sample(double lower_bound, double upper_bound, bool with_replacement, int64_t seed, Ptr child);
-    double lower_bound() const { return lower_; }
-    double upper_bound() const { return upper_; }
-    bool with_replacement() const { return replacement_; }
-    int64_t seed() const { return seed_; }
-    double fraction() const { return upper_ - lower_; }
+    Sample(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor);fields_.Trace(visitor); }
+    double lower_bound() const { return fields_.get<0>(); }
+    double upper_bound() const { return fields_.get<1>(); }
+    bool with_replacement() const { return fields_.get<2>(); }
+    int64_t seed() const { return fields_.get<3>(); }
+    double fraction() const { return fields_.get<1>() - fields_.get<0>(); }
     static constexpr double rounding_epsilon = 1e-6;
     Attributes output() const override { return child()->output(); }
-    std::optional<int64_t> max_rows() const override { return replacement_ ? std::nullopt : child()->max_rows(); }
-    std::optional<int64_t> max_rows_per_partition() const override { return replacement_ ? std::nullopt : child()->max_rows_per_partition(); }
+    std::optional<int64_t> max_rows() const override { return fields_.get<2>() ? std::nullopt : child()->max_rows(); }
+    std::optional<int64_t> max_rows_per_partition() const override { return fields_.get<2>() ? std::nullopt : child()->max_rows_per_partition(); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_sample(*this); }
     std::string node_name() const override { return "Sample"; }
     std::string arg_string(size_t) const override;
@@ -654,24 +659,30 @@ protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<Sample>(lower_, upper_, replacement_, seed_, children.at(0));
+        auto access=CurrentAccess::get();return NodeFactory<Sample>::make(access,lower_bound(),upper_bound(),with_replacement(),seed(),children.at(0));
     }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const double lower_, upper_;
-    const bool replacement_;
-    const int64_t seed_;
+    PlanningFields<double,double,bool,int64_t> fields_;
 };
 class Expand final : public UnaryNode {
 public:
     using Projections = std::vector<Expressions>;
-    Expand(Projections projections, Attributes output, Ptr child);
-    static std::shared_ptr<const Expand> from_grouping_sets(const std::vector<Attributes> &grouping_sets_attrs,
-        const std::vector<std::shared_ptr<const Alias>> &group_by_aliases, const Attributes &group_by_attrs,
+private:
+    using StoredProjections=std::vector<std::vector<cppgc::Member<const Expression>>>;
+    using StoredOutput=std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<StoredProjections,StoredOutput,std::optional<AttributeSetStored>> fields; };
+    friend struct NodeFactory<Expand>;
+    static GCArgs prepare(PlanningOwnerAccess &,Projections,Attributes,Ptr);
+public:
+    Expand(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    static PlanningBorrow<const Expand> from_grouping_sets(const std::vector<Attributes> &grouping_sets_attrs,
+        const std::vector<PlanningBorrow<const Alias>> &group_by_aliases, const Attributes &group_by_attrs,
         const AttributePtr &grouping_id, const Ptr &child);
-    const Projections &projections() const { return projections_; }
-    Attributes output() const override { return output_; }
+    Projections projections() const { auto access=CurrentAccess::get();return FieldRead<StoredProjections>::read(access,fields_.get<0>()); }
+    Attributes output() const override { auto access=CurrentAccess::get();return FieldRead<StoredOutput>::read(access,fields_.get<1>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor);fields_.Trace(visitor); }
     Attributes metadata_output() const override { return {}; }
     AttributeSet references() const override;
     AttributeSet produced_attributes() const override;
@@ -685,16 +696,13 @@ public:
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Expand>(projections_, output_, children.at(0)); }
+    Ptr copy_with_children(Children children) const override { auto access=CurrentAccess::get();return NodeFactory<Expand>::make(access,projections(),output(),children.at(0)); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override { return {}; }
 private:
     std::optional<int64_t> multiply_bound(std::optional<int64_t>) const;
-    const Projections projections_;
-    const Attributes output_;
-    mutable std::once_flag references_once_;
-    mutable AttributeSet references_;
+    mutable PlanningFields<StoredProjections,StoredOutput,std::optional<AttributeSetStored>> fields_;
 };
 class Window final : public UnaryNode {
 public:
