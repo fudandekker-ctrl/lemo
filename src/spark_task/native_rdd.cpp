@@ -1889,7 +1889,8 @@ NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(d::Connection &connecti
     phase_=request_.aggregate_expressions.front()->mode();
     require(phase_==c::AggregateMode::Partial || phase_==c::AggregateMode::Final ||
         (is_sort_aggregate() && phase_==c::AggregateMode::Complete),
-        "native aggregate RDD requires Partial/Final or actual SortAggregate Complete");
+        is_sort_aggregate() ? "native Sort aggregate RDD requires Partial, Final or Complete" :
+            "native aggregate RDD currently supports Partial or Final only");
     if (is_sort_aggregate()) {
         require(request_.grouping_expressions.size()==1 && parent->get_num_partitions()>0,
             "native SortAggregate requires one grouping key and a nonzero actual partition domain");
@@ -1948,11 +1949,26 @@ NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(d::Connection &connecti
                 "native Partial output grouping identity differs");
     } else if (phase_==c::AggregateMode::Final) {
         auto shuffle_parent=parent;
-        if (is_sort_aggregate()) while (const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(shuffle_parent)) {
+        while (const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(shuffle_parent)) {
+            const auto source=sorted->parent();
             require(std::dynamic_pointer_cast<const e::SortExec>(sorted->region()) &&
-                same_attributes(sorted->region()->output(),sorted->parent()->region()->output()),
-                "native SortAggregate Final requires exact ordering-only Shuffle wrappers");
-            shuffle_parent=sorted->parent();
+                sorted->context()==source->context() && sorted->services()==source->services() &&
+                same_attributes(sorted->region()->output(),source->region()->output()) &&
+                native_rdd_task_output_schema(*sorted)==native_rdd_task_output_schema(*source) &&
+                *sorted->region()->output_partitioning()==*source->region()->output_partitioning(),
+                "native Final requires exact ordering-only input wrappers");
+            const auto dependencies=sorted->dependencies();
+            const auto dependency=dependencies->size()==1 ?
+                std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front()) : nullptr;
+            require(dependency && typeid(*dependency)==typeid(rdd::OneToOneDependency<d::DataChunk>) &&
+                dependency->rdd_node()==source,"native Final Sort input lost its actual OneToOne dependency");
+            const auto parts=sorted->partitions(), parent_parts=source->partitions();
+            require(parts->size()==parent_parts->size(),"native Final Sort input changed its partition domain");
+            for(size_t i=0;i<parts->size();++i)
+                require(parts->at(i)==parent_parts->at(i) && parts->at(i)->index()==int32_t(i) &&
+                    dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
+                    "native Final Sort input changed its actual parent partition mapping");
+            shuffle_parent=source;
         }
         const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(shuffle_parent);
         const auto partial=shuffle ? std::dynamic_pointer_cast<NativeAggregateRDD>(shuffle->parent()) :

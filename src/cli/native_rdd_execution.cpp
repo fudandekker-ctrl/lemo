@@ -208,11 +208,13 @@ void validate_join(const std::shared_ptr<NativeJoinRDD> &join) {
 }
 std::shared_ptr<NativeShuffledRDD> aggregate_shuffle_reader(const std::shared_ptr<NativeAggregateRDD> &aggregate) {
     auto current=aggregate->parent();
-    if(!aggregate->phase_binding()->is_sort_aggregate())return std::dynamic_pointer_cast<NativeShuffledRDD>(current);
     while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(current)) {
         one_to_one(narrow,narrow->parent());
-        require(bool(std::dynamic_pointer_cast<const e::SortExec>(narrow->region())),
-            "native Final input contains an unqualified narrow role");
+        require(std::dynamic_pointer_cast<const e::SortExec>(narrow->region()) &&
+            same_attributes(narrow->region()->output(),narrow->parent()->region()->output()) &&
+            *narrow->region()->output_partitioning()==*narrow->parent()->region()->output_partitioning() &&
+            native_rdd_task_output_schema(*narrow)==native_rdd_task_output_schema(*narrow->parent()),
+            "native Final requires exact ordering-only Shuffle wrappers");
         current=narrow->parent();
     }
     return std::dynamic_pointer_cast<NativeShuffledRDD>(current);
