@@ -32,10 +32,14 @@
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <iostream>
+#include "../planning_fixture.hpp"
 namespace {
 namespace c=cspark::catalyst;
 namespace d=duckdb;
 using Expr=c::Expression::Ptr;
+using Access=cspark::execution::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 void check(bool value,const char *message) { if(!value)throw std::runtime_error(message); }
 template<class F> std::string failure(F action) {
     try { action(); } catch(const std::exception &error) { return error.what(); }
@@ -74,23 +78,23 @@ std::vector<d::Value> compiled(d::Connection &connection,const Expr &expression,
     return values;
 }
 struct Inputs {
-    std::shared_ptr<const c::AttributeReference> left,right;
-    std::shared_ptr<const c::LocalRelation> relation;
+    cspark::execution::PlanningBorrow<const c::AttributeReference> left,right;
+    cspark::execution::PlanningBorrow<const c::LocalRelation> relation;
     explicit Inputs(d::LogicalType type) {
-        left=std::make_shared<c::AttributeReference>("l",type,true);
-        right=std::make_shared<c::AttributeReference>("r",type,true);
-        relation=std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{left,right});
+        left=planning_node<c::AttributeReference>("l",type,true);
+        right=planning_node<c::AttributeReference>("r",type,true);
+        relation=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{left,right});
     }
     c::LogicalPlan::Attributes attributes() const { return {left,right}; }
 };
-std::shared_ptr<const c::BinaryComparison> comparison(const Inputs &input,int operation) {
+cspark::execution::PlanningBorrow<const c::BinaryComparison> comparison(const Inputs &input,int operation) {
     switch(operation) {
-    case 0:return std::make_shared<c::EqualTo>(input.left,input.right);
-    case 1:return std::make_shared<c::EqualNullSafe>(input.left,input.right);
-    case 2:return std::make_shared<c::LessThan>(input.left,input.right);
-    case 3:return std::make_shared<c::LessThanOrEqual>(input.left,input.right);
-    case 4:return std::make_shared<c::GreaterThan>(input.left,input.right);
-    default:return std::make_shared<c::GreaterThanOrEqual>(input.left,input.right);
+    case 0:return planning_node<c::EqualTo>(input.left,input.right);
+    case 1:return planning_node<c::EqualNullSafe>(input.left,input.right);
+    case 2:return planning_node<c::LessThan>(input.left,input.right);
+    case 3:return planning_node<c::LessThanOrEqual>(input.left,input.right);
+    case 4:return planning_node<c::GreaterThan>(input.left,input.right);
+    default:return planning_node<c::GreaterThanOrEqual>(input.left,input.right);
     }
 }
 std::string rows(const std::string &collation) {
@@ -98,10 +102,12 @@ std::string rows(const std::string &collation) {
     return "SELECT l"+suffix+" l,r"+suffix+" r FROM (VALUES ('AA','aa'),('a','b'),('same','same'),"
         "(NULL::VARCHAR,'x'),('x',NULL::VARCHAR),(NULL::VARCHAR,NULL::VARCHAR))v(l,r)";
 }
-void actual_string_collations(d::Connection &connection) {
+void actual_string_collations(cspark::NativePlanningConnection lease) {
+    auto &connection=*lease.get();
+    auto access=cspark::execution::CurrentAccess::get();
     const std::vector<std::string> operations{"=","IS NOT DISTINCT FROM","<","<=",">",">="};
-    auto provider=cspark::make_native_collation_type_coercion(connection);
-    c::CollationTypeCasts rule(provider);
+    auto provider=cspark::make_native_collation_type_coercion(access,lease);
+    auto rule=planning_node<c::CollationTypeCasts>(provider);
     for(const auto &default_collation:{"","nocase"}) {
         command(connection,"SET default_collation='"+std::string(default_collation)+"'");
         for(const auto &explicit_collation:{"","nocase","binary"}) {
@@ -109,11 +115,11 @@ void actual_string_collations(d::Connection &connection) {
             Inputs input(collation.empty()?d::LogicalType::VARCHAR:d::LogicalType::VARCHAR_COLLATION(collation));
             for(int operation=0;operation<6;++operation) {
                 auto candidate=comparison(input,operation);
-                auto output=std::make_shared<c::Alias>(candidate,"matched");
-                auto project=std::make_shared<c::Project>(c::Project::ProjectList{output},input.relation);
-                auto prepared=std::dynamic_pointer_cast<const c::Project>(rule.apply(project));
-                auto alias=std::dynamic_pointer_cast<const c::Alias>(prepared->project_list()[0]);
-                auto bound=std::dynamic_pointer_cast<const c::BinaryComparison>(alias->child());
+                auto output=planning_node<c::Alias>(candidate,"matched");
+                auto project=planning_node<c::Project>(c::Project::ProjectList{output},input.relation);
+                auto prepared=planning_cast<const c::Project>(rule->apply(project));
+                auto alias=planning_cast<const c::Alias>(prepared->project_list()[0]);
+                auto bound=planning_cast<const c::BinaryComparison>(alias->child());
                 check(bound && bound->binding_matches_input() && bound->check_input_data_types().is_success(),"real CollationTypeCasts produces native comparison binding");
                 check(alias->expr_id()==output->expr_id() && bound->left()==input.left && bound->right()==input.right,
                     "coercion preserves alias identity and original same-type operands");
@@ -129,38 +135,40 @@ void actual_string_collations(d::Connection &connection) {
     }
     command(connection,"SET default_collation=''");
 }
-void syntax_and_rejections(d::Connection &connection) {
-    auto provider=cspark::make_native_collation_type_coercion(connection);
-    auto unresolved=std::make_shared<c::UnresolvedAttribute>(std::vector<std::string>{"field"});
-    auto literal=std::make_shared<c::Literal>(d::Value("text"));
-    auto alias=std::make_shared<c::Alias>(literal,"field");
-    auto unresolved_alias=std::make_shared<c::UnresolvedAlias>(literal);
-    auto star=std::make_shared<c::ResolvedStar>(c::ResolvedStar::Expressions{alias});
+void syntax_and_rejections(cspark::NativePlanningConnection lease) {
+    auto &connection=*lease.get();
+    auto access=cspark::execution::CurrentAccess::get();
+    auto provider=cspark::make_native_collation_type_coercion(access,lease);
+    auto unresolved=planning_node<c::UnresolvedAttribute>(std::vector<std::string>{"field"});
+    auto literal=planning_node<c::Literal>(d::Value("text"));
+    auto alias=planning_node<c::Alias>(literal,"field");
+    auto unresolved_alias=planning_node<c::UnresolvedAlias>(literal);
+    auto star=planning_node<c::ResolvedStar>(c::ResolvedStar::Expressions{alias});
     check(provider(unresolved)==unresolved && provider(unresolved_alias)==unresolved_alias && provider(star)==star,
         "precise unresolved naming syntax survives the pre-resolution collation pass");
     check(!unresolved->resolved() && !unresolved_alias->resolved() && !star->resolved(),"syntax pass does not grant resolved status");
     check(provider(literal)==literal && provider(alias)==alias,"collation-neutral typed leaves retain identity");
-    auto unbound_order=std::make_shared<c::SortOrder>(literal,c::SortDirection::ascending());
+    auto unbound_order=planning_node<c::SortOrder>(literal,c::SortDirection::ascending());
     const auto order=cspark::CatalystExpressionCompiler(connection,c::AttributeSeq({})).bind_order(unbound_order);
     check(provider(order)==order && order->binding_matches_input(),
         "CollationTypeCasts preserves the original bound SortOrder wrapper and capability facts");
     check(failure([&]{provider(unbound_order);}).find("SortOrder")!=std::string::npos,
         "SortOrder passthrough must not manufacture missing native ordering capability");
-    auto argument=std::make_shared<c::AttributeReference>("value",d::LogicalType::INTEGER);
+    auto argument=planning_node<c::AttributeReference>("value",d::LogicalType::INTEGER);
     const auto count=cspark::bind_native_count(connection,argument);
     const auto aggregate=count->to_aggregate_expression();
     check(provider(count)==count && provider(aggregate)==aggregate,
         "collation prepass preserves qualified native aggregate definitions and original wrappers");
-    const auto stale=count->with_new_children({std::make_shared<c::AttributeReference>("value",d::LogicalType::BIGINT)});
+    const auto stale=count->with_new_children({planning_node<c::AttributeReference>("value",d::LogicalType::BIGINT)});
     check(failure([&]{provider(stale);}).find("rebinding")!=std::string::npos,
         "aggregate collation prepass rejects stale native parameter definitions");
-    auto boolean=std::make_shared<c::Literal>(d::Value::BOOLEAN(true));
-    for(const Expr &expression:std::vector<Expr>{std::make_shared<c::And>(boolean,boolean),std::make_shared<c::Or>(boolean,boolean),
-        std::make_shared<c::Not>(boolean),std::make_shared<c::IsNull>(literal),std::make_shared<c::IsNotNull>(literal)})
+    auto boolean=planning_node<c::Literal>(d::Value::BOOLEAN(true));
+    for(const Expr &expression:std::vector<Expr>{planning_node<c::And>(boolean,boolean),planning_node<c::Or>(boolean,boolean),
+        planning_node<c::Not>(boolean),planning_node<c::IsNull>(literal),planning_node<c::IsNotNull>(literal)})
         check(provider(expression)==expression,"typed boolean and NULL wrappers retain native semantics");
-    check(failure([&] { provider(std::make_shared<c::Not>(literal)); }).find("input types")!=std::string::npos,"invalid boolean input cannot pass neutral classification");
-    check(failure([&] { provider(std::make_shared<c::Cast>(literal,d::LogicalType::INTEGER)); }).find("expression Cast")!=std::string::npos,"unsupported expression family is not treated as identity");
-    check(failure([&] { provider(std::make_shared<c::EqualTo>(literal,std::make_shared<c::Literal>(d::Value::INTEGER(1)))); }).find("heterogeneous")!=std::string::npos,"heterogeneous comparison requires explicit coercion");
+    check(failure([&] { provider(planning_node<c::Not>(literal)); }).find("input types")!=std::string::npos,"invalid boolean input cannot pass neutral classification");
+    check(failure([&] { provider(planning_node<c::Cast>(literal,d::LogicalType::INTEGER)); }).find("expression Cast")!=std::string::npos,"unsupported expression family is not treated as identity");
+    check(failure([&] { provider(planning_node<c::EqualTo>(literal,planning_node<c::Literal>(d::Value::INTEGER(1)))); }).find("heterogeneous")!=std::string::npos,"heterogeneous comparison requires explicit coercion");
     check(failure([&] { provider({}); }).find("null native collation")!=std::string::npos,"null semantic input rejected");
     Inputs invalid(d::LogicalType::VARCHAR_COLLATION("cspark_missing_collation"));
     const auto native_error=failure([&] { provider(comparison(invalid,0)); });
@@ -169,110 +177,133 @@ void syntax_and_rejections(d::Connection &connection) {
         "actual native invalid-collation errors escape and agree with independent SQL refusal");
 }
 class PretendRankingDefinition final : public c::NativeRankingWindowDefinition {
+    using Fields=c::PlanningFields<c::QualifiedNative<d::LogicalType>>;
+    struct GCArgs { Fields fields; };
+    friend struct cspark::catalyst::NodeFactory<PretendRankingDefinition>;
+    static GCArgs prepare(Access &) { return {Fields(std::make_tuple(c::qualify_native(d::LogicalType::BIGINT)))}; }
 public:
+    PretendRankingDefinition(Access &access,GCArgs &&args) noexcept : NativeRankingWindowDefinition(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { NativeRankingWindowDefinition::Trace(visitor);fields_.Trace(visitor); }
     c::RankingWindowKind kind() const override { return c::RankingWindowKind::RowNumber; }
-    const d::LogicalType &result_type() const override { return result_type_; }
+    const d::LogicalType &result_type() const override { return fields_.get<0>().get(); }
     bool deterministic() const override { return true; }
     bool throwable() const override { return false; }
     bool equals(const c::NativeRankingWindowDefinition &) const override { return true; }
     size_t hash_code() const override { return 0; }
 private:
-    const d::LogicalType result_type_{d::LogicalType::BIGINT};
+    Fields fields_;
 };
-void window_syntax_and_native_definition(d::Connection &connection) {
-    auto provider=cspark::make_native_collation_type_coercion(connection);
-    c::CollationTypeCasts rule(provider);
-    auto key=std::make_shared<c::AttributeReference>("key",d::LogicalType::BIGINT,true);
-    auto input=std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{key});
+void window_syntax_and_native_definition(cspark::NativePlanningConnection lease) {
+    auto &connection=*lease.get();
+    auto access=cspark::execution::CurrentAccess::get();
+    auto provider=cspark::make_native_collation_type_coercion(access,lease);
+    auto rule=planning_node<c::CollationTypeCasts>(provider);
+    auto key=planning_node<c::AttributeReference>("key",d::LogicalType::BIGINT,true);
+    auto input=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{key});
     auto order=cspark::CatalystExpressionCompiler(connection,c::AttributeSeq({key})).bind_order(
-        std::make_shared<c::SortOrder>(key,c::SortDirection::ascending(),c::NullOrdering::nulls_first()));
-    const auto raw_frame=std::make_shared<c::UnspecifiedFrame>();
-    const auto raw_spec=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{order},raw_frame);
+        planning_node<c::SortOrder>(key,c::SortDirection::ascending(),c::NullOrdering::nulls_first()));
+    const auto raw_frame=planning_node<c::UnspecifiedFrame>();
+    const auto raw_spec=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{order},raw_frame);
     check(raw_spec->children_resolved() && !raw_spec->resolved() && provider(raw_spec)==raw_spec &&
         provider(raw_frame)==raw_frame,"raw Window syntax must remain unchanged before frame resolution");
     check(failure([&]{raw_spec->check_input_data_types();}).find("UnspecifiedFrame")!=std::string::npos,
         "collation passthrough must not resolve the original WindowSpec");
-    for(const Expr &boundary:std::vector<Expr>{std::make_shared<c::UnboundedPreceding>(),
-            std::make_shared<c::CurrentRow>(),std::make_shared<c::UnboundedFollowing>()})
+    for(const Expr &boundary:std::vector<Expr>{planning_node<c::UnboundedPreceding>(),
+            planning_node<c::CurrentRow>(),planning_node<c::UnboundedFollowing>()})
         check(provider(boundary)==boundary,"special Window boundaries are non-scalar unchanged syntax");
     for(int kind=0;kind<3;++kind) {
-        std::shared_ptr<const c::RankingWindowFunction> function;
-        if(kind==0)function=std::make_shared<c::RowNumber>();
-        else if(kind==1)function=std::make_shared<c::Rank>();
-        else function=std::make_shared<c::DenseRank>();
+        cspark::execution::PlanningBorrow<const c::RankingWindowFunction> function;
+        if(kind==0)function=planning_node<c::RowNumber>();
+        else if(kind==1)function=planning_node<c::Rank>();
+        else function=planning_node<c::DenseRank>();
         function=cspark::bind_native_ranking_window(connection,function);
         check(provider(function)==function,"native ranking collation authentication must preserve the actual function");
-        auto expression=std::make_shared<c::WindowExpression>(function,raw_spec);
-        auto alias=std::make_shared<c::Alias>(expression,"ranking");
-        auto logical=std::make_shared<c::Window>(c::Window::WindowExpressions{alias},c::Expression::Children{},
+        auto expression=planning_node<c::WindowExpression>(function,raw_spec);
+        auto alias=planning_node<c::Alias>(expression,"ranking");
+        auto logical=planning_node<c::Window>(c::Window::WindowExpressions{alias},c::Expression::Children{},
             c::SortOrder::Ordering{order},input);
-        auto before=std::dynamic_pointer_cast<const c::Window>(rule.apply(logical));
-        const auto before_alias=std::dynamic_pointer_cast<const c::Alias>(before->window_expressions().front());
-        const auto before_expression=std::dynamic_pointer_cast<const c::WindowExpression>(before_alias->child());
+        auto before=planning_cast<const c::Window>(rule->apply(logical));
+        const auto before_alias=planning_cast<const c::Alias>(before->window_expressions().front());
+        const auto before_expression=planning_cast<const c::WindowExpression>(before_alias->child());
         check(before_expression==expression && before_expression->window_spec()==raw_spec && !raw_spec->resolved() &&
             before_alias->expr_id()==alias->expr_id(),"pre-resolution collation changed the actual Window/frame/alias identity");
-        auto analyzed=c::ResolveWindowOrder().apply(c::ResolveWindowFrame().apply(before));
-        auto after=std::dynamic_pointer_cast<const c::Window>(rule.apply(analyzed));
-        const auto after_alias=std::dynamic_pointer_cast<const c::Alias>(after->window_expressions().front());
-        const auto actual=std::dynamic_pointer_cast<const c::WindowExpression>(after_alias->child());
-        const auto actual_function=std::dynamic_pointer_cast<const c::RankingWindowFunction>(actual->window_function());
-        const auto actual_frame=std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(actual->window_spec()->frame_specification());
+        auto analyzed=planning_node<c::ResolveWindowOrder>()->apply(planning_node<c::ResolveWindowFrame>()->apply(before));
+        auto after=planning_cast<const c::Window>(rule->apply(analyzed));
+        const auto after_alias=planning_cast<const c::Alias>(after->window_expressions().front());
+        const auto actual=planning_cast<const c::WindowExpression>(after_alias->child());
+        const auto actual_function=planning_cast<const c::RankingWindowFunction>(actual->window_function());
+        const auto actual_frame=planning_cast<const c::SpecifiedWindowFrame>(actual->window_spec()->frame_specification());
         check(actual->resolved() && actual_frame && actual_frame->frame_type()==c::RowFrame &&
-            std::dynamic_pointer_cast<const c::UnboundedPreceding>(actual_frame->lower()) &&
-            std::dynamic_pointer_cast<const c::CurrentRow>(actual_frame->upper()) && actual_function &&
+            planning_cast<const c::UnboundedPreceding>(actual_frame->lower()) &&
+            planning_cast<const c::CurrentRow>(actual_frame->upper()) && actual_function &&
             provider(actual_function)==actual_function && provider(actual)==actual && provider(actual_frame)==actual_frame,
             "post-resolution collation did not preserve complete actual native Window syntax");
         if(kind)check(actual_function->children().size()==1 && actual_function->children()[0]->fast_equals(*key),
             "original ResolveWindowOrder must retain actual internal Rank ordering through collation");
         (void)cspark::compile_native_ranking_window_expression(connection,*actual,c::AttributeSeq({key}));
         check(after_alias->expr_id()==alias->expr_id() && actual->data_type()==d::LogicalType::BIGINT &&
-            std::dynamic_pointer_cast<const c::UnspecifiedFrame>(expression->window_spec()->frame_specification()),
+            planning_cast<const c::UnspecifiedFrame>(expression->window_spec()->frame_specification()),
             "collation/granted analysis must not mutate original input or native ranking return type");
     }
-    check(failure([&]{provider(std::make_shared<c::RowNumber>());}).find("bound native ranking")!=std::string::npos,
+    check(failure([&]{provider(planning_node<c::RowNumber>());}).find("bound native ranking")!=std::string::npos,
         "unbound ranking definition was fabricated by collation passthrough");
-    auto fake=std::make_shared<c::RowNumber>(std::make_shared<PretendRankingDefinition>());
+    auto fake=planning_node<c::RowNumber>(planning_node<PretendRankingDefinition>());
     check(failure([&]{provider(fake);}).find("ranking definition")!=std::string::npos,
         "foreign ranking definition cannot authorize itself with an equals override");
-    auto required=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,
-        std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
-    auto fake_complete=std::make_shared<c::WindowExpression>(fake,
-        std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{order},required));
+    auto required=planning_node<c::SpecifiedWindowFrame>(c::RowFrame,
+        planning_node<c::UnboundedPreceding>(),planning_node<c::CurrentRow>());
+    auto fake_complete=planning_node<c::WindowExpression>(fake,
+        planning_node<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{order},required));
     check(failure([&]{provider(fake_complete);}).find("ranking definition")!=std::string::npos,
         "Window wrapper cannot bypass actual native ranking provider authentication");
-    auto unknown=std::make_shared<c::WindowExpression>(c::Literal::true_literal(),
-        std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{order},required));
+    auto unknown=planning_node<c::WindowExpression>(c::Literal::true_literal(),
+        planning_node<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{order},required));
     check(failure([&]{provider(unknown);}).find("bound native ranking")!=std::string::npos,
         "unknown Window function must not enter a scalar/blanket passthrough");
     // This pass does not replace original frame validity checks either.
-    auto invalid=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,
-        std::make_shared<c::UnboundedFollowing>(),std::make_shared<c::CurrentRow>());
+    auto invalid=planning_node<c::SpecifiedWindowFrame>(c::RowFrame,
+        planning_node<c::UnboundedFollowing>(),planning_node<c::CurrentRow>());
     check(provider(invalid)==invalid && invalid->check_input_data_types().is_failure(),
         "neutral Window syntax must not grant validity to an invalid frame");
-    auto missing_order=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{order},
-        std::make_shared<c::UnspecifiedFrame>());
-    auto fake_window=std::make_shared<c::WindowExpression>(fake,missing_order);
+    auto missing_order=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{order},
+        planning_node<c::UnspecifiedFrame>());
+    auto fake_window=planning_node<c::WindowExpression>(fake,missing_order);
     // Original rule owns childrenResolved short circuit; it neither invokes
     // coercion on this unresolved parent nor certifies its fake child.
-    auto partial=rule.transform()(fake_window);
+    auto partial=rule->transform()(fake_window);
     check(partial && *partial==fake_window && !fake_window->resolved(),
         "collation rule must preserve the original unresolved-parent short circuit");
 }
-void owned_binding_after_query_connection(d::DuckDB &database) {
-    Inputs input(d::LogicalType::VARCHAR_COLLATION("nocase"));
-    Expr bound;
-    {
-        d::Connection query(database);
-        auto provider=cspark::make_native_collation_type_coercion(query);
-        bound=provider(comparison(input,0));
-    }
-    d::Connection worker(database);
-    equal_values(compiled(worker,bound,input.attributes(),rows("nocase")),
-        sql_values(worker,"SELECT l=r FROM ("+rows("nocase")+")v"));
+void owned_binding_after_query_connection(cspark::execution::PlanningHeapHost &host,d::DuckDB &database) {
+    cspark::execution::PlanningRoot<const c::BinaryComparison> bound;
+    host.invoke([&](Access &access) {
+        Inputs input(d::LogicalType::VARCHAR_COLLATION("nocase"));
+        auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto provider=cspark::make_native_collation_type_coercion(access,lease);
+        bound=access.export_root(planning_cast<const c::BinaryComparison>(provider(comparison(input,0))));
+    });
+    // Collect the provider and its controlled query Connection attachment after
+    // all owner-frame pins have gone; only the bound comparison graph is rooted.
+    host.collect();
+    host.invoke([&](Access &access) {
+        auto expression=access.borrow(bound);
+        const c::LogicalPlan::Attributes input{
+            planning_cast<const c::AttributeReference>(expression->left()),
+            planning_cast<const c::AttributeReference>(expression->right())};
+        d::Connection worker(database);
+        equal_values(compiled(worker,expression,input,rows("nocase")),
+            sql_values(worker,"SELECT l=r FROM ("+rows("nocase")+")v"));
+    });
+    bound.reset();host.collect();
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database);actual_string_collations(connection);syntax_and_rejections(connection);window_syntax_and_native_definition(connection);owned_binding_after_query_connection(database); }
+    try { d::DuckDB database(nullptr);cspark::execution::PlanningHeapHost host;
+        host.invoke([&](Access &) {
+            auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+            actual_string_collations(lease);syntax_and_rejections(lease);window_syntax_and_native_definition(lease);
+        });
+        owned_binding_after_query_connection(host,database);host.close(); }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
     return 0;
 }
