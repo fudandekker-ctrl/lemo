@@ -16,24 +16,21 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_fields.hpp"
 namespace cspark::catalyst {
-class ExpressionResolutionContext {
+class ExpressionResolutionContext final : public execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<bool,bool,bool> fields;};friend struct NodeFactory<ExpressionResolutionContext>;
+    static GCArgs prepare(PlanningOwnerAccess &,bool aggregate=false,bool attribute=false,bool lateral=false){return {{aggregate,attribute,lateral}};}
 public:
-    ExpressionResolutionContext(bool has_aggregate_expressions_in_a_subtree = false,
-                                bool has_attribute_in_a_subtree = false,
-                                bool has_lateral_column_alias = false)
-        : has_aggregate_expressions_in_a_subtree(has_aggregate_expressions_in_a_subtree),
-          has_attribute_in_a_subtree(has_attribute_in_a_subtree),
-          has_lateral_column_alias(has_lateral_column_alias) {}
-
-    void merge(const ExpressionResolutionContext &other) {
-        has_aggregate_expressions_in_a_subtree |= other.has_aggregate_expressions_in_a_subtree;
-        has_attribute_in_a_subtree |= other.has_attribute_in_a_subtree;
-        has_lateral_column_alias |= other.has_lateral_column_alias;
-    }
-
-    bool has_aggregate_expressions_in_a_subtree;
-    bool has_attribute_in_a_subtree;
-    bool has_lateral_column_alias;
+    ExpressionResolutionContext(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}
+    bool has_aggregate_expressions_in_a_subtree()const{return fields_.get<0>();}
+    bool has_attribute_in_a_subtree()const{return fields_.get<1>();}
+    bool has_lateral_column_alias()const{return fields_.get<2>();}
+    void mark_aggregate_expressions()const{fields_.get<0>()=true;}
+    void mark_attribute()const{fields_.get<1>()=true;}
+    void mark_lateral_column_alias()const{fields_.get<2>()=true;}
+    void merge(const ExpressionResolutionContext &other)const{fields_.get<0>()|=other.has_aggregate_expressions_in_a_subtree();fields_.get<1>()|=other.has_attribute_in_a_subtree();fields_.get<2>()|=other.has_lateral_column_alias();}
+private:mutable PlanningFields<bool,bool,bool> fields_;
 };
 } // namespace cspark::catalyst
