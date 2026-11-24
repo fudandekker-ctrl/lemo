@@ -190,7 +190,7 @@ private:
         using Inner=cppgc::Member<typename PlanningIterator<U>::State>;
     public:
         Flattened(PlanningOwnerAccess &a,cppgc::Member<State> input,CF mapper) noexcept
-            : Base(a),fields_(std::tuple<cppgc::Member<State>,CF,Inner,bool>(input,std::move(mapper),{},false)) {}
+            : Base(a),fields_(std::tuple<cppgc::Member<State>,CF,Inner,bool>(input,std::move(mapper),Inner{},false)) {}
         bool has_next(PlanningOwnerAccess &a) override {
             if (fields_.template get<3>()) return true;
             if (!fields_.template get<0>()) return false;

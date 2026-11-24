@@ -116,7 +116,7 @@ public:
         State(PlanningOwnerAccess &access, StoredInitializer &&initializer) noexcept
             : PlanningHeapObject(access), fields_(std::tuple<StoredInitializer,
                 std::optional<StoredValue>, cppgc::Member<const PlanningFailure>, bool>(
-                    std::move(initializer), {}, nullptr, false)) {}
+                    std::move(initializer), std::optional<StoredValue>{}, cppgc::Member<const PlanningFailure>{}, false)) {}
         T get(PlanningOwnerAccess &access) {
             if (!fields_.template get<3>()) {
                 try {

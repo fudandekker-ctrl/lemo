@@ -145,7 +145,7 @@ public:
     public:
         State(PlanningOwnerAccess &a,PF producer,std::vector<Stored> &&values,bool done) noexcept
             : PlanningHeapObject(a),fields_(std::tuple<PF,std::vector<Stored>,size_t,bool,
-                cppgc::Member<const PlanningFailure>,bool>(std::move(producer),std::move(values),0,done,{},false)) {}
+                cppgc::Member<const PlanningFailure>,bool>(std::move(producer),std::move(values),size_t(0),done,cppgc::Member<const PlanningFailure>{},false)) {}
         std::optional<T> at(PlanningOwnerAccess &a,size_t index) {
             auto &cache=fields_.template get<1>();auto &done=fields_.template get<3>();
             auto &failure=fields_.template get<4>();
@@ -237,7 +237,7 @@ private:
         using Inner=cppgc::Member<typename PlanningSequence<U>::State>;
     public:
         Flat(PlanningOwnerAccess &a,cppgc::Member<State> input,MF mapper) noexcept
-            : PlanningHeapObject(a),fields_(std::tuple<cppgc::Member<State>,MF,Inner,size_t,size_t>(input,std::move(mapper),{},0,0)) {}
+            : PlanningHeapObject(a),fields_(std::tuple<cppgc::Member<State>,MF,Inner,size_t,size_t>(input,std::move(mapper),Inner{},size_t(0),size_t(0))) {}
         std::optional<U> next(PlanningOwnerAccess &a) {
             auto &inner=fields_.template get<2>();auto &outer=fields_.template get<3>();auto &index=fields_.template get<4>();
             for(;;) {
