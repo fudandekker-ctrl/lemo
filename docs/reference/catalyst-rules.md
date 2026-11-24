@@ -691,9 +691,9 @@ DuckDB LogicalType 与分离的 TypeAnnotations 同时沿 fresh 属性及 typed 
 
 Max、First(ignoreNulls=true)、EqualTo 由显式 query-scoped bindings 提供。规则检查返回函数的孩子、类型/annotations 与 resolved 状态，以及等值描述的原生 binding；缺失或不符明确报错，不伪造计算内核、隐式转换或 Gather。函数真正具有 Max / First 忽略 NULL 的计算语义，仍由原生提供方及其适配验证负责；[原生 Max/First 描述绑定](catalyst-expressions.md#native-aggregate-functions)已有实现与独立计算验证，默认查询上下文/优化批次的组装仍待接入。无需改写的输入不要求这些 bindings。
 
-本轮原filtered DISTINCT场景实际报live-owner错误；源码确认`AggregateExpression::filter()`按值返回optional<Borrow>，原局部引用在临时optional析构后悬垂。现仅保存实际filter Borrow值，保持原filter身份、fresh属性、Max和最后写入映射顺序；重新核读固定Spark `29434ea` RewriteDistinctAggregates.scala:263–271，源对实际filter构造expression/attribute pair及Max不变。修复待聚焦复验，不改变规则资格或错误合同。
+本轮原filtered DISTINCT场景实际报live-owner错误；源码确认`AggregateExpression::filter()`按值返回optional<Borrow>，原局部引用在临时optional析构后悬垂。现仅保存实际filter Borrow值，保持原filter身份、fresh属性、Max和最后写入映射顺序；重新核读固定Spark `29434ea` RewriteDistinctAggregates.scala:263–271，源对实际filter构造expression/attribute pair及Max不变。修复在collector `5a13399ac` 的DISTINCT聚焦复验通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-relation-rules-r3/report.json`），不改变规则资格或错误合同。
 
-原DISTINCT聚合重写注册夹具已迁移NodeFactory：函数child/defaultResult、实际绑定闭包和FixedPoint executor均可追踪；equality捕获原受控Connection及实际input属性，不保存compiler栈引用。AggUtils metadata backend从原请求逐字段构造实际SortAggregate，观察其Member列表中的两阶段及原aggregate表达式，不把含Borrow请求装入native持久容器。原28处check、6处rejects文本计数、全部字符串预期、Expand原生向量与FILTER/身份/缺服务/错误绑定拒绝保留；不实现Max/First计算。尚未构建/运行，待本关系规则组集中验证。
+原DISTINCT聚合重写注册夹具已迁移NodeFactory：函数child/defaultResult、实际绑定闭包和FixedPoint executor均可追踪；equality捕获原受控Connection及实际input属性，不保存compiler栈引用。AggUtils metadata backend从原请求逐字段构造实际SortAggregate，观察其Member列表中的两阶段及原aggregate表达式，不把含Borrow请求装入native持久容器。原28处check、6处rejects文本计数、全部字符串预期、Expand原生向量与FILTER/身份/缺服务/错误绑定拒绝保留；不实现Max/First计算。首轮因旧Hint/规则构造编译失败；四项r2构建成功、另三项通过，本项暴露上述实际optional寿命缺陷，修复后r3原完整场景通过。三项未消费该独立helper，复用r2证据；不拼称全仓同快照通过。新包已做作者自检，未新增独立审查。
 
 [catalyst_rewrite_distinct_aggregates](../../tests/duckdb/rewrite_distinct_aggregates_test.cpp) 对照专属上游 suite 的单组不变、多组 Expand、cosmetic 分组归并、SPARK-49261 常量 grouping，并补充上游 suite 未直接断言的 filtered DISTINCT Max、重复 filter 最后映射、fresh regular/distinct 身份、First/defaultResult、常量/零参数 regular、全局全常量 DISTINCT、固定点、hint 默认行为、嵌套 Struct 注释及缺失/错误绑定拒绝。真实 CatalystExpressionCompiler 和 DuckDB ExpressionExecutor 执行 Expand 的投影向量，检查值、NULL、gid 和分支隔离；聚合函数 fixture 只提供元数据，不计算 Max/First/COUNT。
 
@@ -934,7 +934,7 @@ apply 使用 FILTER 模式、已登记 ruleId 及原向下遍历。先删除 lit
 
 其余 Filter 按原合取项顺序分组：仅确定性 condition 且孩子 constraints.contains(condition) 时删除。没有可删项时返回原 Filter，全部可删时返回孩子，否则按原顺序 reduce(And) 重建 Filter。采用既有 QueryPlanConstraints/ExpressionSet 身份与 native 比较资格，不自行推导新约束，不吞约束服务错误。C++ 适配是查询配置快照、必要的 native NULL-safe equality 服务和合取表达式配置；新条件保留 native 投影预算并清除旧 empty-to-null 证明。约束配置沿既有计划 lazy snapshot 合同，不在同一棵已求过约束的树上切换配置重新解释缓存。
 
-原PruneFilters注册夹具已迁移到NodeFactory/Member/受管源批次；Native NULL-safe equality回调显式捕获原实际NativePlanningConnection资格值，按同Connection重建短生命周期compiler，不保Fixture栈引用。原33处check文本计数、全部原字符串预期、streaming/关闭约束传播/服务缺失后重试及native Task合同保留。未改产品规则，尚未构建/运行，待本关系规则组集中验证。
+原PruneFilters注册夹具已迁移到NodeFactory/Member/受管源批次；Native NULL-safe equality回调显式捕获原实际NativePlanningConnection资格值，按同Connection重建短生命周期compiler，不保Fixture栈引用。原33处check文本计数、全部原字符串预期、streaming/关闭约束传播/服务缺失后重试及native Task合同保留。未改本规则；collector `73f433a7b` 四项集中构建及本PruneFilters实际运行通过（同上述relation-rules-r2报告），保原全部断言和服务失败后重试边界。
 
 [catalyst_prune_filters](../../tests/duckdb/prune_filters_test.cpp)验证常量顺序、typed NULL、非 Boolean/非 literal 反例、流式配置、LeftOuter 保留侧/补 NULL 侧、Union 位置约束、Inner Join 多约束和反向等式、部分/完整删除、剩余项顺序、非确定性保护及独立树上的关闭配置。另检查 native 约束服务缺失的错误透传、补服务后 lazy 计算可重试；非确定性条件无需读取该服务。测试使用真实 Filter/Project/Join/Union 约束，未伪造约束集合。源 PruneFiltersSuite 的 Once(EliminateSubqueryAliases)→FixedPoint(1)(CombineFilters→PruneFilters→PushPredicateThroughNonJoin→PushPredicateThroughJoin) 已用于具名组合验证；源随机/IN 案例不由自定义非确定性描述冒称原生 Rand 执行完成。
 
@@ -952,7 +952,7 @@ Join 的 baseConstraints 是左右约束与 ON 合取项的集合，加一遍 in
 
 必要 C++ 适配是查询级 constraints/合取/新投影配置和 DuckDB 原生 NULL-safe equality 服务。已有 Filter 改写保留预算；新侧 Filter 使用查询配置，均清除旧 empty-to-null 证明。相等替换资格、CAST/null-intolerance 事实与约束 lazy snapshot 沿原生语义层和既有 ConstraintHelper，不从类型名猜等价，不吞服务错误；关闭配置不会读取服务。框架规则不求值、不插入 Gather、不变更分区或 Task。
 
-原InferFilters注册夹具已迁移：受管选项/七规则FixedPoint批次、事实child、输入LP/PP策略及JoinSelection backend均保真实图边；NULL-safe equality使用显式受控原Connection捕获，不保存Fixture引用。原37处check、2处rejects文本计数、全部字符串预期、九类Join/关闭开关/服务错误与45组native前后等价保持；未改产品规则，尚未构建/运行，待本关系规则组集中验证。
+原InferFilters注册夹具已迁移：受管选项/七规则FixedPoint批次、事实child、输入LP/PP策略及JoinSelection backend均保真实图边；NULL-safe equality使用显式受控原Connection捕获，不保存Fixture引用。原37处check、2处rejects文本计数、全部字符串预期、九类Join/关闭开关/服务错误与45组native前后等价保持；未改本规则；collector `73f433a7b` 四项集中构建及本InferFilters实际运行通过（同上述relation-rules-r2报告），包括45组native等价及实际七规则交接。
 
 [catalyst_infer_filters](../../tests/duckdb/infer_filters_from_constraints_test.cpp)检查 Filter 差集与幂等、九类 Join 方向矩阵及 condition/hint 保留、原有约束/无条件/纯非等值描述、非确定性和无引用项、Alias 常量传播及缺服务错误。源 CAST 高类型常量向 cast-of-attribute 的单向替换、反向不推、嵌套字段非空层级和 SPARK-43095 Alias 稳定性也由真实原生比较绑定描述参与验证。源 suite 的真实组合包含 PushPredicateThroughJoin→PushPredicateThroughNonJoin→InferFiltersFromConstraints→CombineFilters→SimplifyBinaryComparison→BooleanSimplification→PruneFilters；本地 FixedPoint(100) 已按上述七规则顺序消费 [SimplifyBinaryComparison](#simplify-binary-comparison) 和 [BooleanSimplification](#boolean-simplification)，验证多 Join 约束传播与收敛，不声称完整源批次或默认 Optimizer 完成。
 
@@ -1034,7 +1034,7 @@ Expand 只遍历 projections，保留显式 output，并返回原 child map；�
 
 Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅两侧均流式时阻断该分支。先用完整左右 map 改写 ON，再删除向上传播中来自 nullable 一侧的项：LeftOuter/LeftSingle 右侧、RightOuter 左侧、FullOuter 双侧；InnerLike/LeftExistence 不剔除。最后统一调用 CleanupAliases 清理非顶层 Alias；不在传播规则里提前展开 literal 或运行计算。foldable 事实来自永久表达式/native 函数绑定，不额外加入源不存在的 throwable 门禁。
 
-原FoldablePropagation注册夹具已迁移同owner NodeFactory/Member，两个真实FixedPoint executor、LP/PP输入策略及JoinSelection backend保原合同。原Join/streaming矩阵、Union Alias屏障、名字/NULL/重复/空输入Task对照保留；原Fixture三个NullPropagation helper在该TU从未调用，删除这些失效旧接口便捷方法，不把它们登记为NullPropagation迁移证据，相关规则另有原owner。只适配夹具，尚未构建/运行，待本组关系规则集中验证。
+原FoldablePropagation注册夹具已迁移同owner NodeFactory/Member，两个真实FixedPoint executor、LP/PP输入策略及JoinSelection backend保原合同。原Join/streaming矩阵、Union Alias屏障、名字/NULL/重复/空输入Task对照保留；原Fixture三个NullPropagation helper在该TU从未调用，删除这些失效旧接口便捷方法，不把它们登记为NullPropagation迁移证据，相关规则另有原owner。collector `73f433a7b` 的四项集中构建通过，本Foldable项实际运行通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-relation-rules-r2/report.json`），原38处check、2处rejects文本计数与全部字符串预期保留；不认证NullPropagation或完整默认规则族。
 
 [catalyst_foldable_propagation](../../tests/duckdb/foldable_propagation_test.cpp)覆盖 SELECT/WHERE/ORDER BY/聚合输出与分组/SubqueryAlias/Rebalance、Union 屏障、Expand 输出保护、九种 Join 描述、streaming OR 真值矩阵、SPARK-32635 隐藏同 ExprId 作用域及 SPARK-48419 消费者名字；源 FixedPoint(20) 单规则批次实际收敛，内部仍调用 CleanupAliases。另补源 FixedPoint(100)[PushProjectionThroughUnion,FoldablePropagation] 组合，验证 SPARK-25450 分支 Alias 独立与右侧常量传播。
 
