@@ -9,18 +9,38 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include <limits>
 #include <algorithm>
+#include <atomic>
 #include "../native_query_fixture.hpp"
+#include "../planning_fixture.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 namespace {
 using namespace cspark;
 namespace c=cspark::catalyst;
 namespace d=duckdb;
+using Access=execution::PlanningOwnerAccess;
+using test::planning_node;
+using test::planning_cast;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F f,const std::string &fragment) {
     try { f(); } catch (const std::exception &error) { if(std::string(error.what()).find(fragment)!=std::string::npos)return;throw; }
     throw std::runtime_error("expected ingress refusal");
 }
+class SplitCounter final : public execution::PlanningHeapObject {
+    using Fields=c::PlanningFields<size_t>;
+    struct GCArgs { Fields fields; };
+    friend struct cspark::catalyst::NodeFactory<SplitCounter>;
+    static GCArgs prepare(Access &) { return {Fields(std::make_tuple(size_t{0}))}; }
+public:
+    SplitCounter(Access &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+    void increment() const { ++fields_.get<0>(); }
+    size_t value() const { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+private:
+    mutable Fields fields_;
+};
+using SplitClosure=c::PlanningClosure<std::vector<physical::PhysicalSourcePartition>(physical::SourcePartitionDomain)>;
+using SplitCaptures=std::tuple<execution::PlanningBorrow<const SplitCounter>>;
 void prepared_fixed_projection_closure(d::Connection &connection) {
     const Schema schema{{7,"key",{TypeKind::BigInt},false},{31,"value",{TypeKind::Varchar},true}};
     TableDefinition fixed({"prepared-source-must-not-open.parquet"},schema);
@@ -28,17 +48,20 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     auto query=test::scan_query_fixture("prepared_source",fixed);
     auto key=test::query_column(query,1,"key"),value=test::query_column(query,1,"value");
     test::query_outputs(query,{{"renamed",value},{"key_again",key},{"duplicate_occurrence",value}});
-    int splits=0;
-    auto provider=make_native_fixed_read_builder({{"prepared_source",fixed}},[&](physical::SourcePartitionDomain domain){
-        ++splits;return physical::fixed_source_domain_partitions(domain);
-    });
+    auto access=execution::CurrentAccess::get();
+    auto splits=planning_node<SplitCounter>();
+    auto split=SplitClosure::make(access,std::make_tuple(splits),
+        [](Access &,const SplitCaptures &captures,physical::SourcePartitionDomain domain) {
+            std::get<0>(captures)->increment();return physical::fixed_source_domain_partitions(domain);
+        });
+    auto provider=make_native_fixed_read_builder(access,TableCatalog{{"prepared_source",fixed}},split);
     c::Origin origin;origin.line=314;origin.object_name=std::u16string(2048,u'F');
     c::LogicalPlan::Ptr logical;
     c::CurrentOrigin::with_origin(origin,[&]{logical=build_catalyst_query(connection,query,provider);});
-    auto project=std::dynamic_pointer_cast<const c::Project>(logical);
-    auto alias=project?std::dynamic_pointer_cast<const c::SubqueryAlias>(project->child()):nullptr;
-    auto relation=alias?std::dynamic_pointer_cast<const c::DataSourceV2Relation>(alias->child()):nullptr;
-    check(project && alias && relation && splits==0,"actual fixed-source parser produces the permanent prepared source-to-Project closure without reading/splitting");
+    auto project=planning_cast<const c::Project>(logical);
+    auto alias=project?planning_cast<const c::SubqueryAlias>(project->child()):execution::PlanningBorrow<const c::SubqueryAlias>{};
+    auto relation=alias?planning_cast<const c::DataSourceV2Relation>(alias->child()):execution::PlanningBorrow<const c::DataSourceV2Relation>{};
+    check(project && alias && relation && splits->value()==0,"actual fixed-source parser produces the permanent prepared source-to-Project closure without reading/splitting");
     const auto fields=relation->output(),qualified=alias->output(),output=project->output();
     check(fields.size()==2 && fields[0]->name()=="key" && !fields[0]->nullable() && fields[1]->nullable() &&
         qualified[0]->expr_id()==fields[0]->expr_id() && qualified[0]->qualifier()==std::vector<std::string>({alias->alias()}),
@@ -46,8 +69,8 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     check(project->origin().line==314 && alias->origin().line==314 && relation->origin().line==314 &&
         fields[0]->origin().object_name==origin.object_name && project->project_list()[0]->origin().line==314,
         "all actual source/AttributeReference/Alias/Project constructors capture the parser Origin");
-    auto first=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[0]);
-    auto repeated=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[2]);
+    auto first=planning_cast<const c::Alias>(project->project_list()[0]);
+    auto repeated=planning_cast<const c::Alias>(project->project_list()[2]);
     check(first && repeated && first->expr_id()!=repeated->expr_id() && first->child()->semantic_equals(*repeated->child()) &&
         first->to_attribute()->expr_id()==first->expr_id() && output[0]->nullable() && !output[1]->nullable() &&
         c::same_type_annotations(output[0]->type_annotations(),fields[1]->type_annotations()),
@@ -55,9 +78,10 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(qualified)).compile(first->child());
     check(native->GetReturnType()==d::LogicalType::VARCHAR,"actual native reference compiler consumes the prepared Alias child");
     const c::TreeNodeTag<int> tag{"prepared_fixed_projection"};project->set_tag_value(tag,9);
-    auto cloned=std::dynamic_pointer_cast<const c::Project>(project->clone());
+    auto cloned=planning_cast<const c::Project>(project->clone());
     check(cloned && cloned->get_tag_value(tag)==9 && cloned->origin().line==314 && cloned->child()!=project->child() &&
-        cloned->project_list()==project->project_list() && cloned->output()[0]->expr_id()==output[0]->expr_id(),
+        cloned->project_list().size()==project->project_list().size() &&
+        std::equal(cloned->project_list().begin(),cloned->project_list().end(),project->project_list().begin()) && cloned->output()[0]->expr_id()==output[0]->expr_id(),
         "actual closure clone retains project occurrence IDs/tags while deep-copying ordinary children");
     check(project->canonicalized()==project->canonicalized() && project->canonicalized()->is_canonicalized_plan() &&
         !project->is_canonicalized_plan(),"actual fixed projection closure retains canonical publication semantics");
@@ -66,8 +90,8 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     // are built; its diagnostic prints both equal types for this name mismatch.
     rejects([&]{build_catalyst_query(connection,malformed,provider);},
         "native query values: native projection signature column=1 expression=VARCHAR output=VARCHAR");
-    auto recovered=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query,provider));
-    check(recovered && recovered->output().size()==3 && recovered->output()[0]->expr_id()!=output[0]->expr_id() && splits==0,
+    auto recovered=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
+    check(recovered && recovered->output().size()==3 && recovered->output()[0]->expr_id()!=output[0]->expr_id() && splits->value()==0,
         "native ingress signature failure leaves subsequent real source-to-Project construction usable");
 }
 void scan_filter_project(d::Connection &connection) {
@@ -78,16 +102,16 @@ void scan_filter_project(d::Connection &connection) {
     query.native_blocks[0].filter=comparison_expression(">",key,integer_expression(2));
     test::query_outputs(query,{{"value_out",text},{"key_out",key},{"again",text}});
     auto first=build_catalyst_query(connection,query),second=build_catalyst_query(connection,query);
-    auto project=std::dynamic_pointer_cast<const c::Project>(first);check(project && project->resolved(),"permanent Project is resolved without whole-query analysis");
-    auto filter=std::dynamic_pointer_cast<const c::Filter>(project->child());check(bool(filter),"permanent Filter remains a real tree node");
-    auto alias=std::dynamic_pointer_cast<const c::SubqueryAlias>(filter->child());check(bool(alias),"permanent relation alias");
-    auto scan=std::dynamic_pointer_cast<const c::DataSourceV2Relation>(alias->child());check(bool(scan),"permanent DataSourceV2Relation, not temporary LP Scan");
-    auto metadata=std::dynamic_pointer_cast<const NativeQueryTable>(scan->table());check(metadata && metadata->relation().table=="physical_table" && metadata->relation().definition.files.empty() && metadata->capabilities().empty(),"fixed metadata retained and no reader capability fabricated");
+    auto project=planning_cast<const c::Project>(first);check(project && project->resolved(),"permanent Project is resolved without whole-query analysis");
+    auto filter=planning_cast<const c::Filter>(project->child());check(bool(filter),"permanent Filter remains a real tree node");
+    auto alias=planning_cast<const c::SubqueryAlias>(filter->child());check(bool(alias),"permanent relation alias");
+    auto scan=planning_cast<const c::DataSourceV2Relation>(alias->child());check(bool(scan),"permanent DataSourceV2Relation, not temporary LP Scan");
+    auto metadata=planning_cast<const NativeQueryTable>(scan->table());check(metadata && metadata->relation().table=="physical_table" && metadata->relation().definition.files.empty() && metadata->capabilities().empty(),"fixed metadata retained and no reader capability fabricated");
     check(filter->output()[0]->expr_id()==alias->output()[0]->expr_id() && project->output()[0]->expr_id()!=project->output()[2]->expr_id() && project->output()[0]->expr_id()!=second->output()[0]->expr_id(),"filter preserves IDs, PG targets and adapter invocations get fresh alias identities");
-    const auto expressions=project->project_list();auto selected=std::dynamic_pointer_cast<const c::Alias>(expressions[0]);check(selected && selected->child()->references().contains(*alias->output()[1]),"PG noncontiguous column ID selects actual second attribute without name rebinding");
+    const auto expressions=project->project_list();auto selected=planning_cast<const c::Alias>(expressions[0]);check(selected && selected->child()->references().contains(*alias->output()[1]),"PG noncontiguous column ID selects actual second attribute without name rebinding");
     auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(filter->output())).compile(selected->child());check(native->GetReturnType()==d::LogicalType::VARCHAR,"permanent reference is consumed by actual native compiler");
     rejects([&] { scan->compute_stats(c::StatisticsOptions{}); },"SupportsRead/Scan");
-    auto readable=std::dynamic_pointer_cast<const c::SupportsRead>(scan->table());
+    auto readable=planning_cast<const c::SupportsRead>(scan->table());
     check(bool(readable),"metadata implements the read contract without advertising an absent provider");
     rejects([&] { readable->new_scan_builder(scan->options()); },"read provider unavailable");
     auto malformed=query;auto changed=std::make_shared<BoundExpression>(*text);changed->column_id=999;test::query_outputs(malformed,{{"bad",changed}});rejects([&] { build_catalyst_query(connection,malformed); },"column");
@@ -107,22 +131,22 @@ void terminal_clauses(d::Connection &connection) {
     for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
         block.order={{key,descending,nulls_first},{value,!descending,!nulls_first}};
         const auto plan=build_catalyst_query(connection,query);
-        const auto global=std::dynamic_pointer_cast<const c::GlobalLimit>(plan);
-        const auto local=global?std::dynamic_pointer_cast<const c::LocalLimit>(global->child()):nullptr;
-        const auto offset=local?std::dynamic_pointer_cast<const c::Offset>(local->child()):nullptr;
-        const auto sort=offset?std::dynamic_pointer_cast<const c::Sort>(offset->child()):nullptr;
-        const auto project=sort?std::dynamic_pointer_cast<const c::Project>(sort->child()):nullptr;
+        const auto global=planning_cast<const c::GlobalLimit>(plan);
+        const auto local=global?planning_cast<const c::LocalLimit>(global->child()):execution::PlanningBorrow<const c::LocalLimit>{};
+        const auto offset=local?planning_cast<const c::Offset>(local->child()):execution::PlanningBorrow<const c::Offset>{};
+        const auto sort=offset?planning_cast<const c::Sort>(offset->child()):execution::PlanningBorrow<const c::Sort>{};
+        const auto project=sort?planning_cast<const c::Project>(sort->child()):execution::PlanningBorrow<const c::Project>{};
         check(global && local && offset && sort && project && plan->resolved() && sort->global(),
             "PG terminal LP is GlobalLimit(LocalLimit(Offset(Sort(Project))))");
-        const auto count=std::dynamic_pointer_cast<const c::Literal>(global->limit_expr());
-        const auto local_count=std::dynamic_pointer_cast<const c::Literal>(local->limit_expr());
-        const auto skip=std::dynamic_pointer_cast<const c::Literal>(offset->offset_expr());
+        const auto count=planning_cast<const c::Literal>(global->limit_expr());
+        const auto local_count=planning_cast<const c::Literal>(local->limit_expr());
+        const auto skip=planning_cast<const c::Literal>(offset->offset_expr());
         check(count && local_count && skip && count->data_type()==d::LogicalType::INTEGER &&
             count->value().GetValue<int32_t>()==5 && local_count->value().GetValue<int32_t>()==5 &&
             skip->value().GetValue<int32_t>()==3,"PG counts remain count/skip, not an eagerly inflated upper");
         const auto output=project->output();
-        const auto first=std::dynamic_pointer_cast<const c::AttributeReference>(sort->order()[0]->child());
-        const auto second=std::dynamic_pointer_cast<const c::AttributeReference>(sort->order()[1]->child());
+        const auto first=planning_cast<const c::AttributeReference>(sort->order()[0]->child());
+        const auto second=planning_cast<const c::AttributeReference>(sort->order()[1]->child());
         check(first && second && first->expr_id()==output[1]->expr_id() && second->expr_id()==output[0]->expr_id() &&
             first->expr_id()!=output[2]->expr_id(),"ORDER keys use actual direct projection identity, never matching labels");
         check(sort->order()[0]->direction().is_ascending()==!descending &&
@@ -137,9 +161,9 @@ void terminal_clauses(d::Connection &connection) {
         }
     }
     auto plain=query;plain.native_blocks[0].order.clear();plain.native_blocks[0].offset=0;
-    const auto plain_global=std::dynamic_pointer_cast<const c::GlobalLimit>(build_catalyst_query(connection,plain));
-    const auto plain_local=std::dynamic_pointer_cast<const c::LocalLimit>(plain_global->child());
-    check(plain_local && std::dynamic_pointer_cast<const c::Project>(plain_local->child()),
+    const auto plain_global=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,plain));
+    const auto plain_local=planning_cast<const c::LocalLimit>(plain_global->child());
+    check(plain_local && planning_cast<const c::Project>(plain_local->child()),
         "unsorted positive LIMIT uses the same original Limit.apply with no invented Sort/Offset");
     auto boundary=plain;boundary.native_blocks[0].limit=uint64_t(std::numeric_limits<int32_t>::max());
     check(bool(build_catalyst_query(connection,boundary)),"INTEGER maximum stays available to original strategy fallback");
@@ -183,17 +207,17 @@ void joins(d::Connection &connection) {
         auto rhs=std::make_shared<BoundExpression>(*test::query_column(query,2,"k"));rhs->nullable=(kind==NativeJoinKind::Left || kind==NativeJoinKind::Full);
         query.native_blocks[0].joins.back().condition=comparison_expression("=",lhs,rhs);
         test::query_outputs(query,{{"lhs",lhs},{"rhs",rhs}});
-        auto plan=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query));auto join=std::dynamic_pointer_cast<const c::Join>(plan->child());
+        auto plan=planning_cast<const c::Project>(build_catalyst_query(connection,query));auto join=planning_cast<const c::Join>(plan->child());
         check(join && join->resolved() && join->duplicate_resolved(),"actual permanent Join with distinct source occurrence IDs");
         check(plan->output()[0]->nullable()==(kind==NativeJoinKind::Right || kind==NativeJoinKind::Full) && plan->output()[1]->nullable()==(kind==NativeJoinKind::Left || kind==NativeJoinKind::Full),"outer join extension comes from permanent Join outputs, not prejoin PG nullable field");
         check(join->left()->output()[0]->expr_id()!=join->right()->output()[0]->expr_id(),"equal schemas never merge input identities");
     }
     auto self=test::join_query_fixture(tables,"left","right");self.relational->relations.pop_back();self.native_blocks[0].inputs[1].source=1;
     test::query_outputs(self,{{"left_key",test::query_column(self,1,"k")},{"right_key",test::query_column(self,2,"k")}});
-    auto project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,self));auto join=std::dynamic_pointer_cast<const c::Join>(project->child());
-    auto lhs_alias=std::dynamic_pointer_cast<const c::SubqueryAlias>(join->left()),rhs_alias=std::dynamic_pointer_cast<const c::SubqueryAlias>(join->right());
-    auto lhs_scan=std::dynamic_pointer_cast<const c::DataSourceV2Relation>(lhs_alias->child()),rhs_scan=std::dynamic_pointer_cast<const c::DataSourceV2Relation>(rhs_alias->child());
-    auto lhs_table=std::dynamic_pointer_cast<const NativeQueryTable>(lhs_scan->table()),rhs_table=std::dynamic_pointer_cast<const NativeQueryTable>(rhs_scan->table());
+    auto project=planning_cast<const c::Project>(build_catalyst_query(connection,self));auto join=planning_cast<const c::Join>(project->child());
+    auto lhs_alias=planning_cast<const c::SubqueryAlias>(join->left()),rhs_alias=planning_cast<const c::SubqueryAlias>(join->right());
+    auto lhs_scan=planning_cast<const c::DataSourceV2Relation>(lhs_alias->child()),rhs_scan=planning_cast<const c::DataSourceV2Relation>(rhs_alias->child());
+    auto lhs_table=planning_cast<const NativeQueryTable>(lhs_scan->table()),rhs_table=planning_cast<const NativeQueryTable>(rhs_scan->table());
     check(lhs_table->relation().id==rhs_table->relation().id && lhs_alias->output()[0]->expr_id()!=rhs_alias->output()[0]->expr_id(),"same global source used twice still has distinct local occurrence identities");
 }
 // PG exports canonical instructions only after its actual OID/namespace admission.
@@ -209,33 +233,33 @@ void aggregates(d::Connection &connection) {
     const auto count=test::aggregate_reference({TypeKind::BigInt},1,false);
     const auto star=test::aggregate_reference({TypeKind::BigInt},2,false);
     test::query_outputs(query,{{"values",count},{"rows",star},{"again",count}});
-    auto project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query));
-    auto aggregate=std::dynamic_pointer_cast<const c::Aggregate>(project->child());
+    auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+    auto aggregate=planning_cast<const c::Aggregate>(project->child());
     check(aggregate && aggregate->resolved() && aggregate->grouping_expressions().empty() &&
         aggregate->aggregate_expressions().size()==2 && aggregate->child()->node_name()=="Filter",
         "global ingress retains real Aggregate/Filter and both occurrence slots");
-    const auto function_at=[](const std::shared_ptr<const c::Aggregate> &node,size_t slot) {
-        auto alias=std::dynamic_pointer_cast<const c::Alias>(node->aggregate_expressions().at(slot));
-        auto expression=std::dynamic_pointer_cast<const c::AggregateExpression>(alias->child());
+    const auto function_at=[](execution::PlanningBorrow<const c::Aggregate> node,size_t slot) {
+        auto alias=planning_cast<const c::Alias>(node->aggregate_expressions()[slot]);
+        auto expression=planning_cast<const c::AggregateExpression>(alias->child());
         check(bool(expression),"aggregate slot is an actual AggregateExpression");
-        return std::dynamic_pointer_cast<const c::NativeAggregateFunction>(expression->aggregate_function());
+        return planning_cast<const c::NativeAggregateFunction>(expression->aggregate_function());
     };
     const auto native_count=function_at(aggregate,0),native_star=function_at(aggregate,1);
     check(native_count && native_star && native_count_role(*native_count)==NativeCountRole::Arguments &&
         native_count_role(*native_star)==NativeCountRole::Star && native_count->children().size()==1 &&
         native_star->children().empty() && !native_count->nullable() && !native_star->nullable(),
         "Count and CountStar are qualified fixed native implementations with distinct NULL policy");
-    auto first=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[0]);
-    auto again=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[2]);
+    auto first=planning_cast<const c::Alias>(project->project_list()[0]);
+    auto again=planning_cast<const c::Alias>(project->project_list()[2]);
     check(first->child()->fast_equals(*again->child()) && first->expr_id()!=again->expr_id() &&
         project->output()[0]->name()=="values" && project->output()[2]->name()=="again",
         "repeated slots share the actual aggregate identity but public aliases remain distinct");
     auto grouped=query;grouped.native_blocks[0].groups={key};
     test::query_outputs(grouped,{{"group_key",key},{"rows",star}});
-    auto grouped_project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,grouped));
-    auto grouped_aggregate=std::dynamic_pointer_cast<const c::Aggregate>(grouped_project->child());
-    auto group=std::dynamic_pointer_cast<const c::AttributeReference>(grouped_aggregate->grouping_expressions()[0]);
-    auto selected=std::dynamic_pointer_cast<const c::Alias>(grouped_project->project_list()[0]);
+    auto grouped_project=planning_cast<const c::Project>(build_catalyst_query(connection,grouped));
+    auto grouped_aggregate=planning_cast<const c::Aggregate>(grouped_project->child());
+    auto group=planning_cast<const c::AttributeReference>(grouped_aggregate->grouping_expressions()[0]);
+    auto selected=planning_cast<const c::Alias>(grouped_project->project_list()[0]);
     check(group && selected->child()->references().contains(*group) &&
         group->expr_id()==grouped_aggregate->child()->output()[0]->expr_id(),
         "group output keeps the actual source occurrence identity");
@@ -271,16 +295,16 @@ void aggregates(d::Connection &connection) {
     // optimizer/Session tests own its Project(empty) and row-domain lowering.
     auto star_only=query;star_only.native_blocks[0].aggregates={block.aggregates[1]};
     test::query_outputs(star_only,{{"rows",count}});
-    auto star_project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,star_only));
-    auto star_aggregate=std::dynamic_pointer_cast<const c::Aggregate>(star_project->child());
+    auto star_project=planning_cast<const c::Project>(build_catalyst_query(connection,star_only));
+    auto star_aggregate=planning_cast<const c::Aggregate>(star_project->child());
     auto only_star=function_at(star_aggregate,0);
     check(star_aggregate && star_aggregate->resolved() && star_aggregate->grouping_expressions().empty() &&
         star_aggregate->aggregate_expressions().size()==1 && star_aggregate->references().empty() &&
         only_star && native_count_role(*only_star)==NativeCountRole::Star && only_star->children().empty(),
         "pure global CountStar remains a real zero-reference Aggregate without synthetic input fields");
     auto unused_value=query;test::query_outputs(unused_value,{{"rows",star}});
-    auto unused_project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,unused_value));
-    auto unused_aggregate=std::dynamic_pointer_cast<const c::Aggregate>(unused_project->child());
+    auto unused_project=planning_cast<const c::Project>(build_catalyst_query(connection,unused_value));
+    auto unused_aggregate=planning_cast<const c::Aggregate>(unused_project->child());
     check(unused_aggregate && unused_aggregate->aggregate_expressions().size()==2 &&
         unused_project->references().contains(*unused_aggregate->output()[1]) &&
         !unused_project->references().contains(*unused_aggregate->output()[0]) &&
@@ -309,105 +333,158 @@ void aggregates(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,joined);},"one fixed input");
     auto repeated=query;repeated.native_blocks[0].aggregates.push_back(block.aggregates[0]);
     test::query_outputs(repeated,{{"first",count},{"second",test::aggregate_reference({TypeKind::BigInt},3,false)}});
-    auto repeated_project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,repeated));
-    auto repeated_aggregate=std::dynamic_pointer_cast<const c::Aggregate>(repeated_project->child());
+    auto repeated_project=planning_cast<const c::Project>(build_catalyst_query(connection,repeated));
+    auto repeated_aggregate=planning_cast<const c::Aggregate>(repeated_project->child());
     check(repeated_aggregate->output()[0]->expr_id()!=repeated_aggregate->output()[2]->expr_id(),
         "equal aggregate instructions remain distinct incoming occurrence slots");
 }
 // Deliberately metadata-only scan fixtures: no reader, file discovery or Task.
-struct ReadTrace {
-    std::vector<BoundRelation> relations;
-    std::vector<c::CaseInsensitiveStringMap::Map> options;
-    size_t scans_built = 0;
+class ReadTrace final : public execution::PlanningHeapObject {
+    using Relations=std::vector<c::QualifiedNative<BoundRelation>>;
+    using Options=std::vector<std::vector<std::pair<std::string,std::string>>>;
+    using Fields=c::PlanningFields<Relations,Options,size_t>;
+    struct GCArgs { Fields fields; };
+    friend struct cspark::catalyst::NodeFactory<ReadTrace>;
+    static GCArgs prepare(Access &) { return {Fields(std::make_tuple(Relations{},Options{},size_t{0}))}; }
+public:
+    ReadTrace(Access &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+    ~ReadTrace() noexcept override { ++destroyed_; }
+    static size_t destroyed() { return destroyed_.load(); }
+    void record(BoundRelation relation,const c::CaseInsensitiveStringMap &options) const {
+        fields_.get<0>().push_back(c::qualify_native(std::move(relation)));
+        const auto &map=options.as_case_sensitive_map();
+        fields_.get<1>().emplace_back(map.begin(),map.end());
+    }
+    size_t requests() const { return fields_.get<0>().size(); }
+    size_t scans_built() const { return fields_.get<2>(); }
+    void scan_built() const { ++fields_.get<2>(); }
+    const BoundRelation &relation(size_t index) const { return fields_.get<0>().at(index).get(); }
+    bool same_options(size_t index,const c::CaseInsensitiveStringMap &options) const {
+        const auto &map=options.as_case_sensitive_map();
+        return fields_.get<1>().at(index)==std::vector<std::pair<std::string,std::string>>(map.begin(),map.end());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+private:
+    mutable Fields fields_;
+    inline static std::atomic<size_t> destroyed_{0};
 };
 class FixedReadScan final : public c::Scan {
+    using Fields=c::PlanningFields<c::QualifiedNative<BoundRelation>>;
+    struct GCArgs { Fields fields; };
+    friend struct cspark::catalyst::NodeFactory<FixedReadScan>;
+    static GCArgs prepare(Access &,BoundRelation relation) {
+        return {Fields(std::make_tuple(c::qualify_native(std::move(relation))))};
+    }
 public:
-    explicit FixedReadScan(BoundRelation relation) : relation_(std::move(relation)) {}
-    c::PlanSchema read_schema() const override { return NativeQueryTable(relation_).schema(); }
-    const BoundRelation &relation() const { return relation_; }
+    FixedReadScan(Access &access,GCArgs &&args) noexcept : Scan(access),fields_(std::move(args.fields)) {}
+    c::PlanSchema read_schema() const override { return planning_node<NativeQueryTable>(relation())->schema(); }
+    const BoundRelation &relation() const { return fields_.get<0>().get(); }
+    void Trace(cppgc::Visitor *visitor) const override { Scan::Trace(visitor);fields_.Trace(visitor); }
 private:
-    const BoundRelation relation_;
+    Fields fields_;
 };
 class FixedReadBuilder final : public c::ScanBuilder {
-public:
-    FixedReadBuilder(BoundRelation relation, std::shared_ptr<ReadTrace> trace)
-        : relation_(std::move(relation)), trace_(std::move(trace)) {}
-    c::Scan::Ptr build() override {
-        ++trace_->scans_built;
-        return std::make_shared<FixedReadScan>(relation_);
+    using Fields=c::PlanningFields<c::QualifiedNative<BoundRelation>,cppgc::Member<const ReadTrace>>;
+    struct GCArgs { Fields fields; };
+    friend struct cspark::catalyst::NodeFactory<FixedReadBuilder>;
+    static GCArgs prepare(Access &access,BoundRelation relation,execution::PlanningBorrow<const ReadTrace> trace) {
+        auto stored_trace=access.member(trace);
+        return {Fields(std::make_tuple(c::qualify_native(std::move(relation)),stored_trace))};
     }
+public:
+    FixedReadBuilder(Access &access,GCArgs &&args) noexcept : ScanBuilder(access),fields_(std::move(args.fields)) {}
+    c::Scan::Ptr build() const override {
+        trace()->scan_built();
+        return planning_node<FixedReadScan>(fields_.get<0>().get());
+    }
+    execution::PlanningBorrow<const ReadTrace> trace() const {
+        auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { ScanBuilder::Trace(visitor);fields_.Trace(visitor); }
 private:
-    const BoundRelation relation_;
-    const std::shared_ptr<ReadTrace> trace_;
+    Fields fields_;
 };
-void read_provider(d::Connection &connection) {
+void read_provider(execution::PlanningHeapHost &host,d::Connection &connection) {
     const Schema schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
     TableDefinition definition({"not_opened.parquet"},schema);
     definition.snapshot=SourceSnapshot{"stable-table",17,"hdfs://fixed/metadata.json",42};
     TableCatalog tables{{"left",definition},{"right",definition}};
     auto query=test::join_query_fixture(tables,"left","right");
-    query.relational->relations.pop_back(); query.native_blocks[0].inputs[1].source=1;
-    test::query_outputs(query,{{"left_key",test::query_column(query,1,"k")},
-        {"right_key",test::query_column(query,2,"k")}});
-    auto trace=std::make_shared<ReadTrace>();
-    std::weak_ptr<ReadTrace> lifetime=trace;
-    NativeQueryTable::ReadBuilder provider=[trace](const BoundRelation &relation, const c::CaseInsensitiveStringMap &options) {
-        trace->relations.push_back(relation);
-        trace->options.push_back(options.as_case_sensitive_map());
-        return std::make_unique<FixedReadBuilder>(relation,trace);
-    };
-    std::unique_ptr<c::ScanBuilder> first, second, repeated;
-    c::Scan::Ptr scan;
+    query.relational->relations.pop_back();query.native_blocks[0].inputs[1].source=1;
+    test::query_outputs(query,{{"left_key",test::query_column(query,1,"k")},{"right_key",test::query_column(query,2,"k")}});
     const c::CaseInsensitiveStringMap options({{"BATCH","true"},{"opaque-token","unchanged"}});
-    {
-        auto project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query,provider));
-        check(trace->relations.empty() && trace->scans_built==0,"ingress never calls the read provider or builds scans");
-        provider={}; trace.reset();
-        check(!lifetime.expired(),"permanent relation owns its query read collaborator after ingress returns");
-        auto join=std::dynamic_pointer_cast<const c::Join>(project->child());
+    const auto destroyed_before=ReadTrace::destroyed();
+    execution::PlanningRoot<const c::Project> project_root;
+    execution::PlanningRoot<const FixedReadBuilder> first,second,repeated;
+    execution::PlanningRoot<const FixedReadScan> scan;
+    host.invoke([&](Access &access) {
+        auto trace=planning_node<ReadTrace>();
+        auto provider=NativeQueryTable::ReadBuilder::make(access,std::make_tuple(trace),
+            [](Access &,const std::tuple<execution::PlanningBorrow<const ReadTrace>> &captures,
+               const BoundRelation &relation,const c::CaseInsensitiveStringMap &options)->execution::PlanningBorrow<const c::ScanBuilder> {
+                auto state=std::get<0>(captures);state->record(relation,options);
+                return planning_node<FixedReadBuilder>(relation,state);
+            });
+        auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
+        check(trace->requests()==0 && trace->scans_built()==0,"ingress never calls the read provider or builds scans");
+        project_root=access.export_root(project);
+    });
+    host.collect();
+    check(ReadTrace::destroyed()==destroyed_before,"permanent relation owns its query read collaborator after ingress returns");
+    host.invoke([&](Access &access) {
+        auto project=access.borrow(project_root);
+        auto join=planning_cast<const c::Join>(project->child());
         const auto table_of=[](const c::LogicalPlan::Ptr &node) {
-            auto alias=std::dynamic_pointer_cast<const c::SubqueryAlias>(node);
-            auto relation=std::dynamic_pointer_cast<const c::DataSourceV2Relation>(alias->child());
-            return std::dynamic_pointer_cast<const NativeQueryTable>(relation->table());
+            auto alias=planning_cast<const c::SubqueryAlias>(node);
+            auto relation=planning_cast<const c::DataSourceV2Relation>(alias->child());
+            return planning_cast<const NativeQueryTable>(relation->table());
         };
         auto left=table_of(join->left()),right=table_of(join->right());
         check(left && right && left!=right && left->relation().id==right->relation().id,
             "self join occurrences own distinct Tables with one fixed source identity");
         check(left->capabilities()==std::set<c::TableCapability>{c::TableCapability::BATCH_READ} &&
             right->capabilities()==left->capabilities(),"only a real read provider advertises batch reads");
-        const auto left_id=join->left()->output()[0]->expr_id();
-        const auto right_id=join->right()->output()[0]->expr_id();
+        const auto left_id=join->left()->output()[0]->expr_id(),right_id=join->right()->output()[0]->expr_id();
         query.relational->relations[0].table="changed_after_ingress";
         query.relational->relations[0].definition.snapshot->snapshot_id=99;
-        first=left->new_scan_builder(options);second=right->new_scan_builder(options);repeated=left->new_scan_builder(options);
-        check(first && second && repeated && first.get()!=second.get() && first.get()!=repeated.get(),
+        auto first_builder=planning_cast<const FixedReadBuilder>(left->new_scan_builder(options));
+        auto second_builder=planning_cast<const FixedReadBuilder>(right->new_scan_builder(options));
+        auto repeated_builder=planning_cast<const FixedReadBuilder>(left->new_scan_builder(options));
+        check(first_builder && second_builder && repeated_builder && first_builder!=second_builder && first_builder!=repeated_builder,
             "each occurrence and each construction request obtains a fresh builder");
-        auto kept=lifetime.lock();check(kept && kept->relations.size()==3 && kept->scans_built==0,
+        auto kept=first_builder->trace();check(kept->requests()==3 && kept->scans_built()==0,
             "provider construction does not execute ScanBuilder.build or source IO");
-        for(size_t i=0;i<kept->relations.size();++i) {
-            const auto &fixed=kept->relations[i];
+        for(size_t i=0;i<kept->requests();++i) {
+            const auto &fixed=kept->relation(i);
             check(fixed.table=="left" && fixed.id==1 && fixed.definition.schema==schema && fixed.definition.files.empty(),
                 "provider sees the owned metadata-only relation without an added file list");
             check(fixed.definition.snapshot && fixed.definition.snapshot->table_id=="stable-table" &&
                 fixed.definition.snapshot->catalog_revision==17 && fixed.definition.snapshot->snapshot_id==42 &&
-                fixed.definition.snapshot->metadata_uri=="hdfs://fixed/metadata.json", "provider keeps the original fixed snapshot rather than latest");
-            check(kept->options[i]==options.as_case_sensitive_map(),"provider receives identical opaque options with original spelling");
+                fixed.definition.snapshot->metadata_uri=="hdfs://fixed/metadata.json","provider keeps the original fixed snapshot rather than latest");
+            check(kept->same_options(i,options),"provider receives identical opaque options with original spelling");
         }
         check(join->left()->output()[0]->expr_id()==left_id && join->right()->output()[0]->expr_id()==right_id && left_id!=right_id,
             "read preparation cannot reassign occurrence field identities");
-        rejects([&] { NativeQueryTable(left->relation(),[](const auto &,const auto &) {
-            return std::unique_ptr<c::ScanBuilder>{}; }).new_scan_builder(options); },"returned null ScanBuilder");
-        rejects([&] { NativeQueryTable(left->relation(),[](const auto &,const auto &) -> std::unique_ptr<c::ScanBuilder> {
-            throw std::runtime_error("provider actual failure"); }).new_scan_builder(options); },"provider actual failure");
-    }
-    check(!lifetime.expired(),"returned builders own their required lifetime after the Table is gone");
-    scan=first->build();
-    const auto result=std::dynamic_pointer_cast<const FixedReadScan>(scan);
-    check(result && result->relation().definition.snapshot->snapshot_id==42 && result->read_schema().fields.size()==schema.size(),
-        "scan built after source Table destruction owns its fixed metadata");
-    first.reset();second.reset();repeated.reset();
-    check(lifetime.expired(),"read collaborator state is released when its Table and builders are gone");
-    check(scan->read_schema().fields.size()==schema.size(),"published Scan metadata outlives provider and builder");
+        auto null_provider=NativeQueryTable::ReadBuilder::make(access,std::tuple<>{},
+            [](Access &,const std::tuple<> &,const BoundRelation &,const c::CaseInsensitiveStringMap &)->execution::PlanningBorrow<const c::ScanBuilder> { return {}; });
+        auto throwing_provider=NativeQueryTable::ReadBuilder::make(access,std::tuple<>{},
+            [](Access &,const std::tuple<> &,const BoundRelation &,const c::CaseInsensitiveStringMap &)->execution::PlanningBorrow<const c::ScanBuilder> { throw std::runtime_error("provider actual failure"); });
+        rejects([&] { planning_node<NativeQueryTable>(left->relation(),null_provider)->new_scan_builder(options); },"returned null ScanBuilder");
+        rejects([&] { planning_node<NativeQueryTable>(left->relation(),throwing_provider)->new_scan_builder(options); },"provider actual failure");
+        first=access.export_root(first_builder);second=access.export_root(second_builder);repeated=access.export_root(repeated_builder);
+    });
+    project_root.reset();host.collect();
+    check(ReadTrace::destroyed()==destroyed_before,"returned builders own their required lifetime after the Table is gone");
+    host.invoke([&](Access &access) {
+        auto result=planning_cast<const FixedReadScan>(access.borrow(first)->build());
+        check(result && result->relation().definition.snapshot->snapshot_id==42 && result->read_schema().fields.size()==schema.size(),
+            "scan built after source Table destruction owns its fixed metadata");
+        scan=access.export_root(result);
+    });
+    first.reset();second.reset();repeated.reset();host.collect();
+    check(ReadTrace::destroyed()==destroyed_before+1,"read collaborator state is released when its Table and builders are gone");
+    host.invoke([&](Access &access) { check(access.borrow(scan)->read_schema().fields.size()==schema.size(),"published Scan metadata outlives provider and builder"); });
+    scan.reset();host.collect();
 }
 Expression window_slot(uint32_t slot) {
     BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};
@@ -418,12 +495,13 @@ void ranking_window_ingress(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
     const TableDefinition fixed({"must_not_open_window.parquet"},schema);
     auto query=test::scan_query_fixture("window_source",fixed);
-    size_t splits=0;
-    const auto provider=make_native_fixed_read_builder(TableCatalog{{"window_source",fixed}},
-        [&](physical::SourcePartitionDomain) {
-            ++splits;throw std::runtime_error("Window ingress proof must not plan source partitions");
-            return std::vector<physical::PhysicalSourcePartition>{};
+    auto access=execution::CurrentAccess::get();
+    auto splits=planning_node<SplitCounter>();
+    auto split=SplitClosure::make(access,std::make_tuple(splits),
+        [](Access &,const SplitCaptures &captures,physical::SourcePartitionDomain)->std::vector<physical::PhysicalSourcePartition> {
+            std::get<0>(captures)->increment();throw std::runtime_error("Window ingress proof must not plan source partitions");
         });
+    const auto provider=make_native_fixed_read_builder(access,TableCatalog{{"window_source",fixed}},split);
     const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
     auto &block=query.native_blocks[0];
     block.filter=comparison_expression(">",value,integer_expression(0));
@@ -443,16 +521,16 @@ void ranking_window_ingress(d::Connection &connection) {
                 call.frame_unit=unit;call.order[0].descending=descending;call.order[0].nulls_first=nulls_first;
             }
             const auto plan=build_catalyst_query(connection,input,provider);
-            const auto project=std::dynamic_pointer_cast<const c::Project>(plan);
-            const auto window=project?std::dynamic_pointer_cast<const c::Window>(project->child()):nullptr;
+            const auto project=planning_cast<const c::Project>(plan);
+            const auto window=project?planning_cast<const c::Window>(project->child()):execution::PlanningBorrow<const c::Window>{};
             check(window && project->output().size()==4 && window->output().size()==5 &&
                 window->child()->output().size()==2 && window->window_expressions().size()==3 &&
-                std::dynamic_pointer_cast<const c::Filter>(window->child()) && plan->resolved(),
+                planning_cast<const c::Filter>(window->child()) && plan->resolved(),
                 "Window adapter must retain complete actual common child and separate final Project");
-            const auto a=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[0]);
-            const auto b=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[2]);
-            const auto ar=std::dynamic_pointer_cast<const c::AttributeReference>(a->child());
-            const auto br=std::dynamic_pointer_cast<const c::AttributeReference>(b->child());
+            const auto a=planning_cast<const c::Alias>(project->project_list()[0]);
+            const auto b=planning_cast<const c::Alias>(project->project_list()[2]);
+            const auto ar=planning_cast<const c::AttributeReference>(a->child());
+            const auto br=planning_cast<const c::AttributeReference>(b->child());
             check(ar && br && ar->expr_id()==br->expr_id() &&
                 ar->expr_id()==window->window_expressions()[1]->expr_id() && a->expr_id()!=b->expr_id(),
                 "1-based repeated Window slot identity or public Alias identity changed");
@@ -460,13 +538,13 @@ void ranking_window_ingress(d::Connection &connection) {
                 window->order_spec()[0]->null_ordering().is_nulls_first()==nulls_first,
                 "Window adapter changed resolved ORDER direction or NULL policy");
             for(const auto &named:window->window_expressions()) {
-                const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
-                const auto expression=std::dynamic_pointer_cast<const c::WindowExpression>(alias->child());
-                const auto frame=std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
-                const auto function=std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression->window_function());
+                const auto alias=planning_cast<const c::Alias>(named);
+                const auto expression=planning_cast<const c::WindowExpression>(alias->child());
+                const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+                const auto function=planning_cast<const c::RankingWindowFunction>(expression->window_function());
                 check(frame && frame->frame_type()==c::RowFrame &&
-                    std::dynamic_pointer_cast<const c::UnboundedPreceding>(frame->lower()) &&
-                    std::dynamic_pointer_cast<const c::CurrentRow>(frame->upper()) &&
+                    planning_cast<const c::UnboundedPreceding>(frame->lower()) &&
+                    planning_cast<const c::CurrentRow>(frame->upper()) &&
                     function && function->binding_matches_input() && function->data_type()==d::LogicalType::BIGINT,
                     "Window adapter did not build the complete canonical native ranking expression");
                 const auto compiled=compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(window->child()->output()));
@@ -513,28 +591,28 @@ void ranking_window_ingress(d::Connection &connection) {
     reject_query([](auto &bad){bad.native_blocks[0].aggregation=true;});
     // The real Before proof must still reject an invalid typed Window even
     // when a caller bypasses the DTO adapter. Do not weaken it for ingress.
-    const auto project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query,provider));
-    const auto window=std::dynamic_pointer_cast<const c::Window>(project->child());
-    const auto original_alias=std::dynamic_pointer_cast<const c::Alias>(window->window_expressions()[0]);
-    const auto original=std::dynamic_pointer_cast<const c::WindowExpression>(original_alias->child());
-    auto wrong_spec=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},window->order_spec(),
-        std::make_shared<c::UnspecifiedFrame>());
-    c::Window::WindowExpressions wrong_outputs{std::make_shared<c::Alias>(
-        std::make_shared<c::WindowExpression>(original->window_function(),wrong_spec),"wrong_frame")};
-    auto wrong=std::make_shared<c::Window>(wrong_outputs,c::Expression::Children{},window->order_spec(),window->child());
+    const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
+    const auto window=planning_cast<const c::Window>(project->child());
+    const auto original_alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+    const auto original=planning_cast<const c::WindowExpression>(original_alias->child());
+    auto wrong_spec=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering(window->order_spec().begin(),window->order_spec().end()),
+        planning_node<c::UnspecifiedFrame>());
+    c::Window::WindowExpressions wrong_outputs{planning_node<c::Alias>(
+        planning_node<c::WindowExpression>(original->window_function(),wrong_spec),"wrong_frame")};
+    auto wrong=planning_node<c::Window>(wrong_outputs,c::Expression::Children{},c::SortOrder::Ordering(window->order_spec().begin(),window->order_spec().end()),window->child());
     rejects([&]{validate_native_optimizer_read_plan(connection,wrong,c::OptimizerReadPhase::Before);},"ROWS");
-    c::Window::WindowExpressions unbound_outputs{std::make_shared<c::Alias>(
-        std::make_shared<c::WindowExpression>(std::make_shared<c::RowNumber>(),original->window_spec()),"unbound")};
-    auto unbound=std::make_shared<c::Window>(unbound_outputs,c::Expression::Children{},window->order_spec(),window->child());
+    c::Window::WindowExpressions unbound_outputs{planning_node<c::Alias>(
+        planning_node<c::WindowExpression>(planning_node<c::RowNumber>(),original->window_spec()),"unbound")};
+    auto unbound=planning_node<c::Window>(unbound_outputs,c::Expression::Children{},c::SortOrder::Ordering(window->order_spec().begin(),window->order_spec().end()),window->child());
     rejects([&]{validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before);},"");
-    auto missing_order=bind_native_ranking_window(connection,std::make_shared<c::Rank>());
-    c::Window::WindowExpressions inconsistent_outputs{std::make_shared<c::Alias>(
-        std::make_shared<c::WindowExpression>(missing_order,original->window_spec()),"missing_internal_order")};
-    auto inconsistent=std::make_shared<c::Window>(inconsistent_outputs,c::Expression::Children{},window->order_spec(),window->child());
+    auto missing_order=bind_native_ranking_window(connection,planning_node<c::Rank>());
+    c::Window::WindowExpressions inconsistent_outputs{planning_node<c::Alias>(
+        planning_node<c::WindowExpression>(missing_order,original->window_spec()),"missing_internal_order")};
+    auto inconsistent=planning_node<c::Window>(inconsistent_outputs,c::Expression::Children{},c::SortOrder::Ordering(window->order_spec().begin(),window->order_spec().end()),window->child());
     rejects([&]{validate_native_optimizer_read_plan(connection,inconsistent,c::OptimizerReadPhase::Before);},"ORDER");
     auto unknown=query;unknown.native_blocks[0].windows.clear();
     rejects([&]{build_catalyst_query(connection,unknown,provider);},"");
-    check(splits==0,"Window ingress/Before proof planned fixed source partitions");
+    check(splits->value()==0,"Window ingress/Before proof planned fixed source partitions");
 }
 void partitioned_ranking_window_ingress(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},
@@ -551,12 +629,13 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     }
     test::query_outputs(query,{{"__pg_col_1",payload},{"__pg_col_2",window_slot(2)},
         {"__pg_col_3",window_slot(1)},{"__pg_col_4",window_slot(2)},{"__pg_col_5",window_slot(3)}});
-    size_t splits=0;
-    const auto provider=make_native_fixed_read_builder(TableCatalog{{"partitioned_window_source",fixed}},
-        [&](physical::SourcePartitionDomain) {
-            ++splits;throw std::runtime_error("partitioned Window ingress proof must not discover fixed source partitions");
-            return std::vector<physical::PhysicalSourcePartition>{};
+    auto access=execution::CurrentAccess::get();
+    auto splits=planning_node<SplitCounter>();
+    auto split=SplitClosure::make(access,std::make_tuple(splits),
+        [](Access &,const SplitCaptures &captures,physical::SourcePartitionDomain)->std::vector<physical::PhysicalSourcePartition> {
+            std::get<0>(captures)->increment();throw std::runtime_error("partitioned Window ingress proof must not discover fixed source partitions");
         });
+    const auto provider=make_native_fixed_read_builder(access,TableCatalog{{"partitioned_window_source",fixed}},split);
     for(const auto &ordinals:std::vector<std::vector<size_t>>{{0},{1,0},{0,0,1}})
         for(const auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Range})
             for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
@@ -570,9 +649,9 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
                 auto decorated=std::make_shared<BoundExpression>(*input.native_blocks[0].windows[1].partitions[0]);
                 decorated->qualifier="display_only";input.native_blocks[0].windows[1].partitions[0]=decorated;
                 const auto plan=build_catalyst_query(connection,input,provider);
-                const auto project=std::dynamic_pointer_cast<const c::Project>(plan);
-                const auto window=project?std::dynamic_pointer_cast<const c::Window>(project->child()):nullptr;
-                check(window && std::dynamic_pointer_cast<const c::Filter>(window->child()) &&
+                const auto project=planning_cast<const c::Project>(plan);
+                const auto window=project?planning_cast<const c::Window>(project->child()):execution::PlanningBorrow<const c::Window>{};
+                check(window && planning_cast<const c::Filter>(window->child()) &&
                     window->child()->output().size()==3 && window->output().size()==6 && project->output().size()==5,
                     "partitioned Window adapter must retain hidden partition/order fields and complete common output");
                 const auto actual=window->child()->output();
@@ -581,8 +660,8 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
                     check(window->partition_spec()[i]->fast_equals(*actual[ordinals[i]]),
                         "partitioned Window key did not bind its actual child ordinal");
                 for(const auto &named:window->window_expressions()) {
-                    const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
-                    const auto expression=std::dynamic_pointer_cast<const c::WindowExpression>(alias->child());
+                    const auto alias=planning_cast<const c::Alias>(named);
+                    const auto expression=planning_cast<const c::WindowExpression>(alias->child());
                     const auto &parts=expression->window_spec()->partition_spec();
                     check(parts.size()==window->partition_spec().size(),"ranking function lost its complete common partition tuple");
                     for(size_t i=0;i<parts.size();++i)check(parts[i]->fast_equals(*window->partition_spec()[i]),
@@ -591,10 +670,10 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
                     check(compiled->Partitions().size()==ordinals.size() && compiled->GetReturnType()==d::LogicalType::BIGINT,
                         "partitioned ranking adapter did not use its existing private native definition/tuple compiler");
                 }
-                const auto a=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[1]);
-                const auto b=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[3]);
-                const auto ar=std::dynamic_pointer_cast<const c::AttributeReference>(a->child());
-                const auto br=std::dynamic_pointer_cast<const c::AttributeReference>(b->child());
+                const auto a=planning_cast<const c::Alias>(project->project_list()[1]);
+                const auto b=planning_cast<const c::Alias>(project->project_list()[3]);
+                const auto ar=planning_cast<const c::AttributeReference>(a->child());
+                const auto br=planning_cast<const c::AttributeReference>(b->child());
                 check(ar && br && ar->expr_id()==br->expr_id() && a->expr_id()!=b->expr_id() &&
                     ar->expr_id()==window->window_expressions()[1]->expr_id(),
                     "partitioned Window repeated slot or final public Alias identity changed");
@@ -603,7 +682,7 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
                     window->order_spec()[0]->null_ordering().is_nulls_first()==nulls_first,
                     "partitioned Window changed actual ORDER identity/direction/NULL policy");
                 validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
-                check(plan->resolved() && !plan->analyzed() && !window->analyzed() && splits==0,
+                check(plan->resolved() && !plan->analyzed() && !window->analyzed() && splits->value()==0,
                     "partitioned Window typed ingress/Before proof executed source policy or impersonated Analyzer authority");
             }
     const auto reject=[&](const auto &change,const std::string &expected) {
@@ -629,16 +708,16 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     reject([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};},"native window argument count");
     reject([](auto &bad){bad.native_blocks[0].has_slice=true;bad.native_blocks[0].limit=2;},"one fixed nonaggregate input without terminal clauses");
     reject([](auto &bad){bad.native_blocks[0].windows[1].order[0].descending=true;},"one common ORDER");
-    check(splits==0,"partitioned Window negative contracts called the fixed-input split provider");
+    check(splits->value()==0,"partitioned Window negative contracts called the fixed-input split provider");
 }
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
-    auto project=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query));check(project && project->child()->node_name()=="OneRowRelation" && !project->output()[0]->nullable() && project->output()[1]->nullable(),"source-free query uses permanent OneRowRelation and typed literals");
-    auto alias=std::dynamic_pointer_cast<const c::Alias>(project->project_list()[0]);auto native=CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(alias->child());check(native->GetReturnType()==d::LogicalType::BIGINT,"source-free literal consumed by native compiler");
+    auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));check(project && project->child()->node_name()=="OneRowRelation" && !project->output()[0]->nullable() && project->output()[1]->nullable(),"source-free query uses permanent OneRowRelation and typed literals");
+    auto alias=planning_cast<const c::Alias>(project->project_list()[0]);auto native=CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(alias->child());check(native->GetReturnType()==d::LogicalType::BIGINT,"source-free literal consumed by native compiler");
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database);prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);read_provider(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection);std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }
