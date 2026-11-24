@@ -22,9 +22,21 @@ namespace cspark::catalyst {
 // Analyzer.ResolveFunctions owns traversal; FunctionResolution owns catalog routing/validation.
 class ResolveFunctions final : public Rule<LogicalPlan> {
 public:
-    explicit ResolveFunctions(std::shared_ptr<FunctionResolution>);
+private:
+    struct GCArgs { std::string name; std::tuple<cppgc::Member<const FunctionResolution>> fields; };
+    friend struct NodeFactory<ResolveFunctions>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const FunctionResolution> functions) {
+        auto name = std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveFunctions");
+        if (!functions) throw std::invalid_argument("null ResolveFunctions dependency");
+        return {std::move(name), {access.member(functions)}};
+    }
+public:
+    ResolveFunctions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<FunctionResolution> function_resolution_;
+    PlanningBorrow<const FunctionResolution> function_resolution() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const FunctionResolution>> fields_;
 };
 } // namespace cspark::catalyst

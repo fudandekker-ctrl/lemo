@@ -18,10 +18,6 @@
 #include "cspark/catalyst/analysis/resolve_functions.hpp"
 #include "cspark/catalyst/expressions/higher_order_functions.hpp"
 namespace cspark::catalyst {
-ResolveFunctions::ResolveFunctions(std::shared_ptr<FunctionResolution> functions)
-    : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveFunctions"), function_resolution_(std::move(functions)) {
-    if (!function_resolution_) throw std::invalid_argument("null ResolveFunctions dependency");
-}
 LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolveFunctions plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
@@ -35,19 +31,19 @@ LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
         return node->transform_expressions_up_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_any_pattern({TreePattern::UNRESOLVED_FUNCTION,TreePattern::GENERATOR});
         },rule_id(),[&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            const auto u = std::dynamic_pointer_cast<const UnresolvedFunction>(expression);
-            if (u && FunctionResolution::has_lambda_and_resolved_arguments(u->arguments())) {
+            const auto u = CurrentAccess::get().cast<const UnresolvedFunction>(expression);
+            if (u && FunctionResolution::has_lambda_and_resolved_arguments(u->arguments().to_vector())) {
                 return CurrentOrigin::with_origin(u->origin(),[&]() -> Expression::Ptr {
-                    const auto resolved = function_resolution_->resolve_builtin_or_temp_function(u->name_parts(),u->arguments(),u);
+                    const auto resolved = function_resolution()->resolve_builtin_or_temp_function(u->name_parts(),u->arguments().to_vector(),u);
                     if (!resolved) throw QueryCompilationErrors::unresolved_routine_error(u->name_parts(),{"system.builtin","system.session"},u->origin());
-                    if (!dynamic_cast<const HigherOrderFunction *>(resolved.get()))
+                    if (!dynamic_cast<const HigherOrderFunction *>(&*resolved))
                         throw AnalysisException("INVALID_LAMBDA_FUNCTION_CALL.NON_HIGHER_ORDER_FUNCTION","42K0D",{{"class",resolved->node_name()}},
                             u->origin(),"function does not accept lambda arguments");
                     return resolved;
                 });
             }
             if (!expression->children_resolved()) return expression;
-            if (u) return function_resolution_->resolve_function(u);
+            if (u) return function_resolution()->resolve_function(u);
             return {};
         });
     });
