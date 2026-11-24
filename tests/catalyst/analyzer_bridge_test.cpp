@@ -18,9 +18,11 @@
 #include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
 #include "cspark/catalyst/analysis/analysis_context.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args> auto make(Args&&... args) { auto access=CurrentAccess::get(); return NodeFactory<T>::make(access,std::forward<Args>(args)...); }
 void check(bool v,const char *message) { if (!v) throw std::runtime_error(message); }
 template<class Error,class F> void rejects(F f) { try { f(); } catch (const Error &) { return; } throw std::runtime_error("missing rejection"); }
 void options() {
@@ -40,7 +42,7 @@ void options() {
     check(map==CaseInsensitiveStringMap({{"path","UPPER/Case"},{"enabled","TrUe"},{"number","+17"},{"large","9223372036854775807"}}), "map equality uses folded delegate");
 }
 void relation_and_privileges() {
-    auto relation=std::make_shared<UnresolvedRelation>(std::vector<std::string>{"catalog","a.b","x`y"},CaseInsensitiveStringMap({{"PaTh","s3://Case/Path"}}),true);
+    auto relation=make<UnresolvedRelation>(std::vector<std::string>{"catalog","a.b","x`y"},CaseInsensitiveStringMap({{"PaTh","s3://Case/Path"}}),true);
     check(!relation->resolved() && relation->output().empty() && relation->children().empty() && relation->is_streaming(), "unresolved leaf preserves streaming and has no schema");
     check(relation->table_name()=="catalog.`a.b`.`x``y`" && relation->name()==relation->table_name() && !relation->skip_schema_resolution(), "NamedRelation and source identifier quoting");
     check(relation->has_own_pattern(TreePattern::UNRESOLVED_RELATION), "unresolved relation intrinsic pattern");
@@ -56,23 +58,23 @@ void relation_and_privileges() {
 }
 void bridge_identity_and_context() {
     AnalysisContext::reset();
-    auto bridge=std::make_shared<AnalyzerBridgeState>();
-    auto relation=std::make_shared<UnresolvedRelation>(std::vector<std::string>{"db","table"},CaseInsensitiveStringMap({{"PATH","Location"}}));
-    auto equivalent=std::make_shared<UnresolvedRelation>(std::vector<std::string>{"db","table"},CaseInsensitiveStringMap({{"path","Location"}}));
-    auto value=std::make_shared<OneRowRelation>();
-    auto replacement=std::make_shared<LocalRelation>(LogicalPlan::Attributes{});
-    bridge->relations_with_resolved_metadata.insert_or_assign(relation,value);
-    check(bridge->relations_with_resolved_metadata.at(equivalent)==value, "bridge lookup uses structural relation key rather than node address");
-    bridge->relations_with_resolved_metadata.insert_or_assign(equivalent,replacement);
-    check(bridge->relations_with_resolved_metadata.size()==1 && bridge->relations_with_resolved_metadata.at(relation)==replacement, "equivalent map key overwrite follows Java HashMap contract");
-    auto different=std::make_shared<UnresolvedRelation>(std::vector<std::string>{"DB","table"},equivalent->options());
-    check(!bridge->relations_with_resolved_metadata.count(different), "identifier spelling remains part of unresolved bridge key");
-    auto stream=std::make_shared<UnresolvedRelation>(relation->multipart_identifier(),relation->options(),true);
-    check(!bridge->relations_with_resolved_metadata.count(stream), "streaming bit separates bridge keys");
+    auto bridge=make<AnalyzerBridgeState>();
+    auto relation=make<UnresolvedRelation>(std::vector<std::string>{"db","table"},CaseInsensitiveStringMap({{"PATH","Location"}}));
+    auto equivalent=make<UnresolvedRelation>(std::vector<std::string>{"db","table"},CaseInsensitiveStringMap({{"path","Location"}}));
+    auto value=make<OneRowRelation>();
+    auto replacement=make<LocalRelation>(LogicalPlan::Attributes{});
+    bridge->insert_or_assign(relation,value);
+    check(bridge->relations_with_resolved_metadata().at(equivalent)==value, "bridge lookup uses structural relation key rather than node address");
+    bridge->insert_or_assign(equivalent,replacement);
+    check(bridge->relations_with_resolved_metadata().size()==1 && bridge->relations_with_resolved_metadata().at(relation)==replacement, "equivalent map key overwrite follows Java HashMap contract");
+    auto different=make<UnresolvedRelation>(std::vector<std::string>{"DB","table"},equivalent->options());
+    check(!bridge->relations_with_resolved_metadata().count(different), "identifier spelling remains part of unresolved bridge key");
+    auto stream=make<UnresolvedRelation>(relation->multipart_identifier(),relation->options(),true);
+    check(!bridge->relations_with_resolved_metadata().count(stream), "streaming bit separates bridge keys");
     auto context=AnalysisContext::get();context->set_single_pass_resolver_bridge_state(bridge);
     AnalysisContext::with_new_analysis_context([&] {
         check(AnalysisContext::get()->get_single_pass_resolver_bridge_state()==bridge, "new analysis context carries nonempty bridge owner");
-        check(AnalysisContext::get()->get_single_pass_resolver_bridge_state()->relations_with_resolved_metadata.at(equivalent)==replacement, "nonempty metadata map is available in nested context");
+        check(AnalysisContext::get()->get_single_pass_resolver_bridge_state()->relations_with_resolved_metadata().at(equivalent)==replacement, "nonempty metadata map is available in nested context");
         AnalysisContext::get()->set_single_pass_resolver_bridge_state({});
     });
     check(AnalysisContext::get()==context && context->get_single_pass_resolver_bridge_state()==bridge, "nested bridge replacement does not damage outer context");
@@ -82,6 +84,6 @@ void bridge_identity_and_context() {
 }
 }
 int main() {
-    try { options(); relation_and_privileges(); bridge_identity_and_context(); std::cout << "Analyzer bridge contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost heap; heap.invoke([&](PlanningOwnerAccess &) { options(); relation_and_privileges(); bridge_identity_and_context(); }); std::cout << "Analyzer bridge contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
