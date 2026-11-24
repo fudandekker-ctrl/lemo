@@ -24,7 +24,9 @@
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace cspark;
 namespace c = cspark::catalyst;
 namespace d = duckdb;
@@ -44,143 +46,154 @@ LP read_query(d::Connection &connection) {
 }
 // Metadata collaborators only. No view/catalog lookup is fabricated by the
 // read query, and no testing Analyzer stage or checker replaces the real one.
-class Session final : public c::SessionCatalog {
-public:
-    Session() : SessionCatalog(std::make_shared<c::SimpleFunctionRegistry>()) {}
-    std::string get_current_database() const override { return "default"; }
-    void set_current_database(const std::string &) override { throw std::logic_error("not used"); }
-    void set_current_database_with_name_check(const std::string &, const std::function<void(const std::string &)> &) override { throw std::logic_error("not used"); }
+class Session final:public c::SessionCatalog {
+    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(c::PlanningOwnerAccess &access){return {prepare_base(access,make_node<c::SimpleFunctionRegistry>())};}
+public:Session(c::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
+    std::string get_current_database()const override{return "default";}
+    void set_current_database(const std::string &)const override{throw std::logic_error("not used");}
+    void set_current_database_with_name_check(const std::string &,const std::function<void(const std::string &)> &)const override{throw std::logic_error("not used");}
 };
-class Plugin final : public c::CatalogPlugin {
-public:
-    void initialize(std::string, c::CaseInsensitiveStringMap) override { throw std::logic_error("not used"); }
-    std::string name() const override { return "spark_catalog"; }
+class Plugin final:public c::CatalogPlugin {
+    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(c::PlanningOwnerAccess &){return {};}
+public:Plugin(c::PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
+    void initialize(std::string,c::CaseInsensitiveStringMap)const override{throw std::logic_error("not used");}std::string name()const override{return "spark_catalog";}
 };
-class Handler final : public c::HintErrorHandler {
-public:
-    void hint_not_recognized(const std::string &, const std::vector<c::Expression::Ptr> &) override { throw std::logic_error("unexpected hint"); }
-    void hint_relations_not_found(const std::string &, const std::vector<std::any> &, const std::set<std::vector<std::string>> &) override { throw std::logic_error("unexpected hint"); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { throw std::logic_error("unexpected hint"); }
-    void join_hint_not_supported(const c::HintInfo &, const std::string &) override { throw std::logic_error("unexpected hint"); }
-    void hint_overridden(const c::HintInfo &) override { throw std::logic_error("unexpected hint"); }
+class Handler final:public c::HintErrorHandler {
+    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Handler>;static GCArgs prepare(c::PlanningOwnerAccess &){return {};}
+public:Handler(c::PlanningOwnerAccess &access,GCArgs &&)noexcept:HintErrorHandler(access){}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &)const override{throw std::logic_error("unexpected hint");}
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &)const override{throw std::logic_error("unexpected hint");}
+    void join_not_found_for_join_hint(const c::HintInfo &)const override{throw std::logic_error("unexpected hint");}
+    void join_hint_not_supported(const c::HintInfo &,const std::string &)const override{throw std::logic_error("unexpected hint");}
+    void hint_overridden(const c::HintInfo &)const override{throw std::logic_error("unexpected hint");}
 };
-class AnalyzerHost final : public c::Analyzer {
-public:
-    using Analyzer::Analyzer;
-protected:
-    bool is_view(const std::vector<std::string> &) const override {
-        throw c::UnsupportedAnalysisPath("test has no view lookup");
-    }
+class AnalyzerHost final:public c::Analyzer {
+    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<AnalyzerHost>;static GCArgs prepare(c::PlanningOwnerAccess &access,c::PlanningBorrow<const c::CatalogManager> manager,c::AnalyzerSettings settings){return {prepare_base(access,manager,std::move(settings))};}
+public:AnalyzerHost(c::PlanningOwnerAccess &access,GCArgs &&args)noexcept:Analyzer(access,std::move(args.base)){}
+protected:bool is_view(const std::vector<std::string> &)const override{throw c::UnsupportedAnalysisPath("test has no view lookup");}
 };
-c::AttributeSeq::Resolver names() {
-    return [](const std::string &left, const std::string &right) { return d::Identifier(left) == d::Identifier(right); };
-}
+using Names=c::PlanningClosure<bool(const std::string &,const std::string &)>;
+Names names(){auto access=c::CurrentAccess::get();return Names::make(access,std::tuple<>{},[](c::PlanningOwnerAccess &,const std::tuple<> &,const std::string &left,const std::string &right)->bool{return d::Identifier(left)==d::Identifier(right);});}
+c::AnalyzerSettings native_settings(NativePlanningConnection owner,c::PlanningBorrow<const c::CatalogManager> manager,c::PlanningBorrow<const c::HintErrorHandler> hints,c::NativeSQLConfLease conf,Names resolver){auto access=c::CurrentAccess::get();return make_native_read_analyzer_settings(access,std::move(owner),manager,hints,std::move(conf),std::move(resolver));}
 void factory_contract(d::DuckDB &database) {
-    auto conf = test::initialize_planner_conf();
-    auto manager = std::make_shared<c::CatalogManager>(std::make_shared<Plugin>(), std::make_shared<Session>());
-    auto hints = std::make_shared<Handler>();
-    auto owner = std::make_shared<d::Connection>(database);
-    auto make = [&] { return make_native_read_analyzer_settings(owner, manager, hints, conf, names()); };
-    rejects<std::invalid_argument>([&] { make_native_read_analyzer_settings({}, manager, hints, conf, names()); });
-    rejects<std::invalid_argument>([&] { make_native_read_analyzer_settings(owner, {}, hints, conf, names()); });
-    rejects<std::invalid_argument>([&] { make_native_read_analyzer_settings(owner, manager, {}, conf, names()); });
-    rejects<std::invalid_argument>([&] { make_native_read_analyzer_settings(owner, manager, hints, {}, names()); });
-    rejects<std::invalid_argument>([&] { make_native_read_analyzer_settings(owner, manager, hints, conf, {}); });
-    rejects<std::invalid_argument>([&] { make_native_read_analyzer_settings(owner, manager, hints, conf,
-        [](const std::string &a, const std::string &b) { return a == b; }); });
+    (void)test::initialize_planner_conf();
+    auto conf_lease=c::NativeSQLConfLease::create();auto conf=conf_lease.get();
+    sql::internal::SQLConf::set_sql_conf_getter([conf]{return conf;});
+    execution::PlanningHeapHost heap;
+    auto manager_root=heap.export_root([](c::PlanningOwnerAccess &){return make_node<c::CatalogManager>(make_node<Plugin>(),make_node<Session>());});
+    auto hints_root=heap.export_root([](c::PlanningOwnerAccess &){return make_node<Handler>();});
+    heap.invoke([&](c::PlanningOwnerAccess &access){sql::internal::SQLConf::with_existing_conf(conf,[&]{
+    auto manager=access.borrow(manager_root);auto hints=access.borrow(hints_root);
+    auto owner=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto make=[&]{return native_settings(owner,manager,hints,conf_lease,names());};
+    // Exercise the actual producer with a representable empty lease.
+    rejects<std::logic_error>([&]{native_settings(NativePlanningConnection{},manager,hints,conf_lease,names());});
+    // The typed construction gate is distinct from the producer's empty-lease gate.
+    rejects<std::invalid_argument>([]{NativePlanningConnection::create(std::unique_ptr<d::Connection>{});});
+    rejects<std::invalid_argument>([&]{native_settings(owner,{},hints,conf_lease,names());});
+    rejects<std::invalid_argument>([&]{native_settings(owner,manager,{},conf_lease,names());});
+    // SQLConf's typed provenance gate cannot produce a nullable lease.
+    rejects<std::invalid_argument>([&]{native_settings(owner,manager,hints,c::NativeSQLConfLease::acquire({}),names());});
+    rejects<std::invalid_argument>([&]{native_settings(owner,manager,hints,conf_lease,{});});
+    rejects<std::invalid_argument>([&]{native_settings(owner,manager,hints,conf_lease,Names::make(access,std::tuple<>{},[](c::PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;}));});
     for (bool ansi : {false, true}) {
         conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
         auto settings = make();
-        check(settings.resolution_services->relations && settings.resolution_services->functions &&
+        check(settings.resolution_services->values().relations && settings.resolution_services->values().functions &&
             settings.check_analysis.grouping_type_check && settings.check_analysis.constant_evaluator,
             "factory supplies shared catalog services and real CheckAnalysis dependencies");
-        auto plan = read_query(*owner);
-        AnalyzerHost analyzer(manager, settings);
-        c::QueryPlanningTracker tracker;
-        const auto analyzed = analyzer.execute_and_check(plan, tracker);
-        check(analyzed->analyzed() && analyzer.execute_and_check(analyzed, tracker) == analyzed,
+        auto plan = read_query(*owner.get());
+        auto analyzer=make_node<AnalyzerHost>(manager,settings);
+        auto tracker=make_node<c::QueryPlanningTracker>();
+        const auto analyzed = analyzer->execute_and_check(plan, *tracker);
+        check(analyzed->analyzed() && analyzer->execute_and_check(analyzed, *tracker) == analyzed,
             "factory settings are consumed by original Analyzer and CheckAnalysis without stage overrides");
         auto wrong = std::make_shared<sql::internal::SQLConf>();
         sql::internal::SQLConf::with_existing_conf(wrong, [&] {
-            rejects<c::UnsupportedAnalysisPath>([&] { analyzer.execute_and_check(analyzed, tracker); });
-            rejects<c::UnsupportedAnalysisPath>([&] { analyzer.execute(plan); });
+            rejects<c::UnsupportedAnalysisPath>([&] { analyzer->execute_and_check(analyzed, *tracker); });
+            rejects<c::UnsupportedAnalysisPath>([&] { analyzer->execute(plan); });
         });
         for (const auto &change : std::vector<std::pair<std::string, std::string>>{
                 {"spark.sql.caseSensitive", "true"},
                 {"spark.sql.ansi.enabled", ansi ? "false" : "true"}}) {
             const auto before = conf->get_conf_string(change.first);
             conf->set_conf_string(change.first, change.second);
-            rejects<c::UnsupportedAnalysisPath>([&] { settings.resolution_services->validate_read_plan(plan); });
+            rejects<c::UnsupportedAnalysisPath>([&] { settings.resolution_services->values().validate_read_plan(plan); });
             if (before) conf->set_conf_string(change.first, *before); else conf->unset_conf(change.first);
-            settings.resolution_services->validate_read_plan(plan);
+            settings.resolution_services->values().validate_read_plan(plan);
         }
-        const auto project = std::dynamic_pointer_cast<const c::Project>(plan);
-        auto escaped = std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::AttributeReference>("key", d::LogicalType::BIGINT, false)}, project->child());
-        rejects<std::invalid_argument>([&] { settings.resolution_services->validate_read_plan(escaped); });
+        const auto project = c::CurrentAccess::get().cast<const c::Project>(plan);
+        auto escaped = make_node<c::Project>(c::Project::ProjectList{
+            make_node<c::AttributeReference>("key", d::LogicalType::BIGINT, false)}, project->child());
+        rejects<std::invalid_argument>([&] { settings.resolution_services->values().validate_read_plan(escaped); });
     }
-    // Retaining just one typed borrowed-helper wrapper must suffice; do not
-    // rely on the validator or a hidden owner side-slot to anchor its lifetime.
+    });});
+    // Only an explicit root of the actual helper state crosses owner frames.
+    // End the producer frame before observing liveness or forcing collection.
     std::weak_ptr<d::Connection> weak;
-    c::CastSupport::CastFactory cast;
-    {
-        auto isolated = std::make_shared<d::Connection>(database);
-        weak = isolated;
-        auto settings = make_native_read_analyzer_settings(isolated, manager, hints, conf, names());
-        cast = settings.resolution_services->cast;
-    }
+    auto cast_root=heap.export_root([&](c::PlanningOwnerAccess &access){return sql::internal::SQLConf::with_existing_conf(conf,[&]{
+        auto isolated=NativePlanningConnection::create(std::make_unique<d::Connection>(database));weak=isolated.get();
+        auto settings=native_settings(isolated,access.borrow(manager_root),access.borrow(hints_root),conf_lease,names());
+        return settings.resolution_services->values().cast.state();
+    });});
+    heap.collect();
     check(!weak.expired(), "standalone cast helper retains actual native connection");
-    auto literal = std::make_shared<c::Literal>(d::Value::BIGINT(7));
-    auto bound = cast(literal, d::LogicalType::DOUBLE);
-    check(bound->native_binding().has_value(), "retained cast helper still performs actual native binding");
-    cast = {};
+    auto literal_root=heap.export_root([](c::PlanningOwnerAccess &){return make_node<c::Literal>(d::Value::BIGINT(7));});
+    heap.invoke([&](c::PlanningOwnerAccess &access){
+        c::CastSupport::CastFactory cast(access.borrow(cast_root));
+        auto bound=cast(access.borrow(literal_root),d::LogicalType::DOUBLE);
+        check(bound->native_binding().has_value(), "retained cast helper still performs actual native binding");
+    });
+    cast_root.reset();heap.collect();
     check(weak.expired(), "no hidden cycle retains query connection after final helper release");
-    const auto retained_helper = [&](const auto &extract) {
-        std::function<void()> action;
-        {
-            auto isolated = std::make_shared<d::Connection>(database);
-            weak = isolated;
-            auto plan = read_query(*isolated);
-            auto settings = make_native_read_analyzer_settings(isolated, manager, hints, conf, names());
-            action = extract(settings, plan);
-        }
+    using Action=c::PlanningClosure<void()>;
+    const auto retained_helper=[&](const auto &extract){
+        auto action_root=heap.export_root([&](c::PlanningOwnerAccess &access){return sql::internal::SQLConf::with_existing_conf(conf,[&]{
+            auto isolated=NativePlanningConnection::create(std::make_unique<d::Connection>(database));weak=isolated.get();
+            auto plan=read_query(*isolated.get());
+            auto settings=native_settings(isolated,access.borrow(manager_root),access.borrow(hints_root),conf_lease,names());
+            return extract(access,settings,plan,access.borrow(literal_root)).state();
+        });});
+        heap.collect();
         check(!weak.expired(), "a standalone typed helper owns its borrowed connection");
-        action();
-        action = {};
+        heap.invoke([&](c::PlanningOwnerAccess &access){sql::internal::SQLConf::with_existing_conf(conf,[&]{Action(access.borrow(action_root))();});});
+        action_root.reset();heap.collect();
         check(weak.expired(), "standalone helper releases connection without an owner side-slot");
     };
-    retained_helper([&](const c::AnalyzerSettings &settings, const LP &) -> std::function<void()> {
-        return [evaluate = settings.check_analysis.constant_evaluator, literal] {
-            const auto result = evaluate(literal);
+    retained_helper([](c::PlanningOwnerAccess &access,const c::AnalyzerSettings &settings,const LP &,c::Expression::Ptr literal){
+        using Captures=std::tuple<c::ConstantEvaluator,c::Expression::Ptr>;
+        return Action::make(access,Captures{settings.check_analysis.constant_evaluator,literal},[](c::PlanningOwnerAccess &,const Captures &captured){
+            const auto result=std::get<0>(captured)(std::get<1>(captured));
             check(result.value() && result.value()->GetValue<int64_t>() == 7,
                 "retained constant provider evaluates with native engine");
-        };
+        });
     });
-    retained_helper([](const c::AnalyzerSettings &settings, const LP &) -> std::function<void()> {
-        return [grouping = settings.check_analysis.grouping_type_check] { grouping(d::LogicalType::BIGINT); };
+    retained_helper([](c::PlanningOwnerAccess &access,const c::AnalyzerSettings &settings,const LP &,c::Expression::Ptr){
+        auto grouping=settings.check_analysis.grouping_type_check;
+        return Action::make(access,grouping,[](c::PlanningOwnerAccess &,const decltype(grouping) &captured){captured(d::LogicalType::BIGINT);});
     });
-    retained_helper([&](const c::AnalyzerSettings &settings, const LP &) -> std::function<void()> {
-        return [helper = settings.resolution_services->implicit_casts, literal] {
-            check(helper->apply(literal) == literal, "retained ImplicitTypeCoercion preserves literal");
-        };
+    retained_helper([](c::PlanningOwnerAccess &access,const c::AnalyzerSettings &settings,const LP &,c::Expression::Ptr literal){
+        auto helper=settings.resolution_services->values().implicit_casts;using Captures=std::tuple<decltype(helper),c::Expression::Ptr>;
+        return Action::make(access,Captures{helper,literal},[](c::PlanningOwnerAccess &,const Captures &captured){check(std::get<0>(captured)->apply(std::get<1>(captured))==std::get<1>(captured), "retained ImplicitTypeCoercion preserves literal");});
     });
-    retained_helper([&](const c::AnalyzerSettings &settings, const LP &) -> std::function<void()> {
-        return [helper = settings.resolution_services->string_promotion, literal] {
-            check(helper->apply(literal) == literal, "retained ordinary promotion preserves literal");
-        };
+    retained_helper([](c::PlanningOwnerAccess &access,const c::AnalyzerSettings &settings,const LP &,c::Expression::Ptr literal){
+        auto helper=settings.resolution_services->values().string_promotion;using Captures=std::tuple<decltype(helper),c::Expression::Ptr>;
+        return Action::make(access,Captures{helper,literal},[](c::PlanningOwnerAccess &,const Captures &captured){check(std::get<0>(captured)->apply(std::get<1>(captured))==std::get<1>(captured), "retained ordinary promotion preserves literal");});
     });
-    retained_helper([&](const c::AnalyzerSettings &settings, const LP &) -> std::function<void()> {
-        return [helper = settings.resolution_services->ansi_string_promotion, literal] {
-            check(helper->apply(literal) == literal, "retained ANSI promotion preserves literal");
-        };
+    retained_helper([](c::PlanningOwnerAccess &access,const c::AnalyzerSettings &settings,const LP &,c::Expression::Ptr literal){
+        auto helper=settings.resolution_services->values().ansi_string_promotion;using Captures=std::tuple<decltype(helper),c::Expression::Ptr>;
+        return Action::make(access,Captures{helper,literal},[](c::PlanningOwnerAccess &,const Captures &captured){check(std::get<0>(captured)->apply(std::get<1>(captured))==std::get<1>(captured), "retained ANSI promotion preserves literal");});
     });
-    retained_helper([](const c::AnalyzerSettings &settings, const LP &plan) -> std::function<void()> {
-        return [helper = settings.resolution_services->collation_type_casts, plan] { helper->apply(plan); };
+    retained_helper([](c::PlanningOwnerAccess &access,const c::AnalyzerSettings &settings,const LP &plan,c::Expression::Ptr){
+        auto helper=settings.resolution_services->values().collation_type_casts;using Captures=std::tuple<decltype(helper),LP>;
+        return Action::make(access,Captures{helper,plan},[](c::PlanningOwnerAccess &,const Captures &captured){std::get<0>(captured)->apply(std::get<1>(captured));});
     });
-    retained_helper([](const c::AnalyzerSettings &settings, const LP &plan) -> std::function<void()> {
-        return [validate = settings.resolution_services->validate_read_plan, plan] { validate(plan); };
+    retained_helper([](c::PlanningOwnerAccess &access,const c::AnalyzerSettings &settings,const LP &plan,c::Expression::Ptr){
+        auto validate=settings.resolution_services->values().validate_read_plan;using Captures=std::tuple<decltype(validate),LP>;
+        return Action::make(access,Captures{validate,plan},[](c::PlanningOwnerAccess &,const Captures &captured){std::get<0>(captured)(std::get<1>(captured));});
     });
 }
+
 } // namespace
 int main() {
     try {
