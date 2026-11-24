@@ -28,46 +28,52 @@ const std::string &last_name(const std::vector<std::string> &parts) {
 }
 } // namespace
 void TempVariableManager::create(const std::vector<std::string> &parts, VariableDefinition definition,
-                                 bool override_if_exists) {
-    std::lock_guard<std::mutex> lock(mutex_);
+                                 bool override_if_exists) const {
+    auto access = execution::CurrentAccess::get();
+    auto &variables = fields_.get<0>();
     const auto &name = last_name(parts);
-    if (!override_if_exists && variables_.find(name) != variables_.end()) {
+    if (!override_if_exists && variables.find(name) != variables.end()) {
         const auto quoted = quote_resolution_name({"system", "session", name});
         throw AnalysisException("VARIABLE_ALREADY_EXISTS", "42723", {{"variableName", quoted}},
                                 Origin{}, "Cannot create the variable " + quoted + " because it already exists.");
     }
-    variables_.insert_or_assign(name, std::move(definition));
+    auto stored = FieldCodec<VariableDefinition>::store(access, definition);
+    variables.insert_or_assign(name, std::move(stored));
 }
-void TempVariableManager::set(const std::vector<std::string> &parts, VariableDefinition definition) {
-    std::lock_guard<std::mutex> lock(mutex_);
+void TempVariableManager::set(const std::vector<std::string> &parts, VariableDefinition definition) const {
+    auto access = execution::CurrentAccess::get();
+    auto &variables = fields_.get<0>();
     const auto &name = last_name(parts);
-    if (variables_.find(name) == variables_.end()) {
+    if (variables.find(name) == variables.end()) {
         const auto quoted = quote_resolution_name(parts);
         const auto path = quote_resolution_name({"SYSTEM", "SESSION"});
         throw AnalysisException("UNRESOLVED_VARIABLE", "42883", {{"variableName", quoted}, {"searchPath", path}},
                                 Origin{}, "Cannot resolve variable " + quoted + " on search path " + path + ".");
     }
-    variables_.insert_or_assign(name, std::move(definition));
+    auto stored = FieldCodec<VariableDefinition>::store(access, definition);
+    variables.insert_or_assign(name, std::move(stored));
 }
 std::optional<VariableDefinition> TempVariableManager::get(const std::vector<std::string> &parts) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = variables_.find(last_name(parts));
-    if (it == variables_.end()) return {};
-    return it->second;
+    auto access = execution::CurrentAccess::get();
+    auto &variables = fields_.get<0>();
+    const auto it = variables.find(last_name(parts));
+    if (it == variables.end()) return {};
+    return FieldRead<VariableDefinitionStored>::read(access, it->second);
 }
-bool TempVariableManager::remove(const std::vector<std::string> &parts) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return variables_.erase(last_name(parts)) != 0;
+bool TempVariableManager::remove(const std::vector<std::string> &parts) const {
+    auto &variables = fields_.get<0>();
+    return variables.erase(last_name(parts)) != 0;
 }
-std::shared_ptr<const ResolvedIdentifier> TempVariableManager::qualify(const std::string &name) const {
-    return std::make_shared<ResolvedIdentifier>(FakeSystemCatalog::instance(), Identifier::of({CatalogManager::SESSION_NAMESPACE}, name));
+PlanningBorrow<const ResolvedIdentifier> TempVariableManager::qualify(const std::string &name) const {
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<ResolvedIdentifier>::make(access, FakeSystemCatalog::instance(), Identifier::of({CatalogManager::SESSION_NAMESPACE}, name));
 }
-void TempVariableManager::clear() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    variables_.clear();
+void TempVariableManager::clear() const {
+    auto &variables = fields_.get<0>();
+    variables.clear();
 }
 bool TempVariableManager::is_empty() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return variables_.empty();
+    auto &variables = fields_.get<0>();
+    return variables.empty();
 }
 } // namespace cspark::catalyst

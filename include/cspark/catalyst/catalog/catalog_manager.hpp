@@ -19,38 +19,55 @@
 #include "cspark/catalyst/catalog/catalogs.hpp"
 #include "cspark/catalyst/catalog/session_catalog.hpp"
 #include "cspark/catalyst/catalog/variable_manager.hpp"
-#include <mutex>
+
 namespace cspark::catalyst {
-class CatalogManager {
+class CatalogManager : public execution::PlanningHeapObject {
+    using Plugin = PlanningBorrow<const CatalogPlugin>;
+    using Session = PlanningBorrow<const SessionCatalog>;
+    using Settings = PlanningBorrow<const CatalogManagerSettings>;
+    using CatalogsMap = std::map<std::string, cppgc::Member<const CatalogPlugin>>;
+protected:
+    struct BaseGCArgs {
+        std::tuple<cppgc::Member<const SessionCatalog>, cppgc::Member<const CatalogPlugin>, cppgc::Member<const CatalogManagerSettings>,
+            CatalogsMap, std::optional<std::vector<std::string>>, std::optional<std::string>, cppgc::Member<const TempVariableManager>> fields;
+    };
+    static BaseGCArgs prepare_base(PlanningOwnerAccess &, Plugin, Session, Settings);
+    CatalogManager(PlanningOwnerAccess &, BaseGCArgs &&) noexcept;
+private:
+    struct GCArgs { BaseGCArgs base; };
+    friend struct NodeFactory<CatalogManager>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Plugin plugin, Session session, Settings settings) {
+        return {prepare_base(access, std::move(plugin), std::move(session), std::move(settings))};
+    }
+    static GCArgs prepare(PlanningOwnerAccess &access, Plugin plugin, Session session) {
+        auto settings = NodeFactory<CatalogManagerSettings>::make(access);
+        return prepare(access, std::move(plugin), std::move(session), std::move(settings));
+    }
 public:
     inline static constexpr const char *SESSION_CATALOG_NAME = "spark_catalog";
     inline static constexpr const char *SYSTEM_CATALOG_NAME = "system";
     inline static constexpr const char *SESSION_NAMESPACE = "session";
-    CatalogManager(std::shared_ptr<CatalogPlugin> default_session_catalog,
-                   std::shared_ptr<SessionCatalog> v1_session_catalog,
-                   std::shared_ptr<CatalogManagerSettings> settings = std::make_shared<CatalogManagerSettings>());
+    CatalogManager(PlanningOwnerAccess &access, GCArgs &&args) noexcept : CatalogManager(access, std::move(args.base)) {}
     virtual ~CatalogManager() = default;
-    virtual std::shared_ptr<CatalogPlugin> catalog(const std::string &);
-    virtual bool is_catalog_registered(const std::string &);
-    virtual std::shared_ptr<CatalogPlugin> v2_session_catalog();
-    virtual std::shared_ptr<CatalogPlugin> current_catalog();
-    virtual std::vector<std::string> current_namespace();
-    virtual void set_current_namespace(std::vector<std::string>);
-    virtual void set_current_catalog(const std::string &);
+    virtual Plugin catalog(const std::string &) const;
+    virtual bool is_catalog_registered(const std::string &) const;
+    virtual Plugin v2_session_catalog() const;
+    virtual Plugin current_catalog() const;
+    virtual std::vector<std::string> current_namespace() const;
+    virtual void set_current_namespace(std::vector<std::string>) const;
+    virtual void set_current_catalog(const std::string &) const;
     virtual std::vector<std::string> list_catalogs(std::optional<std::string> pattern = {}) const;
-    virtual void reset();
-    virtual TempVariableManager &temp_variable_manager();
-    const std::shared_ptr<SessionCatalog> v1_session_catalog;
+    virtual void reset() const;
+    virtual PlanningBorrow<const TempVariableManager> temp_variable_manager() const;
+    Session v1_session_catalog() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    Settings settings() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<2>()); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
 private:
-    void assert_namespace_exist(const std::vector<std::string> &);
-    std::shared_ptr<CatalogPlugin> load_v2_session_catalog();
-    const std::shared_ptr<CatalogPlugin> default_session_catalog_;
-    const std::shared_ptr<CatalogManagerSettings> settings_;
-    std::map<std::string, std::shared_ptr<CatalogPlugin>> catalogs_;
-    std::optional<std::vector<std::string>> current_namespace_;
-    std::optional<std::string> current_catalog_name_;
-    TempVariableManager temp_variable_manager_;
-    mutable std::recursive_mutex mutex_;
+    void assert_namespace_exist(const std::vector<std::string> &) const;
+    Plugin load_v2_session_catalog() const;
+    Plugin default_session_catalog() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    mutable PlanningFields<cppgc::Member<const SessionCatalog>, cppgc::Member<const CatalogPlugin>, cppgc::Member<const CatalogManagerSettings>,
+        CatalogsMap, std::optional<std::vector<std::string>>, std::optional<std::string>, cppgc::Member<const TempVariableManager>> fields_;
 };
 // Source equalsIgnoreCase is only ported for the supported ASCII metadata domain.
 bool catalog_name_equals_ignore_case(const std::string &, const std::string &);

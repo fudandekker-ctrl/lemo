@@ -35,92 +35,89 @@ CatalogNotFoundException::CatalogNotFoundException(const std::string &name)
     : NameResolutionError("CATALOG_NOT_FOUND", "42P08",
         {{"catalogName", quote_resolution_name(AttributeNameParser::parse_attribute_name(name))},
          {"config", "\"spark.sql.catalog." + name + "\""}}) {}
-std::shared_ptr<CatalogPlugin> Catalogs::load(const std::string &name, const CatalogManagerSettings &settings) {
-    auto entry = settings.registrations.find(name);
+PlanningBorrow<const CatalogPlugin> Catalogs::load(const std::string &name, const CatalogManagerSettings &settings) {
+    auto entry = settings.registration(name);
     // Source SPARK-39079: configuration existence precedes dotted-name validation.
-    if (entry == settings.registrations.end()) throw CatalogNotFoundException(name);
+    if (!entry) throw CatalogNotFoundException(name);
     if (name.find('.') != std::string::npos) throw UnsupportedMetadataOperation("configured catalog name contains dot: " + name);
-    const auto registration = entry->second;
-    if (!registration.factory) throw std::invalid_argument("empty catalog plugin factory: " + name);
-    auto plugin = registration.factory();
+    if (!entry->factory) throw std::invalid_argument("empty catalog plugin factory: " + name);
+    auto plugin = entry->factory();
     if (!plugin) throw std::invalid_argument("catalog plugin factory returned null: " + name);
-    plugin->initialize(name, registration.options);
+    plugin->initialize(name, entry->options);
     return plugin;
 }
-CatalogManager::CatalogManager(std::shared_ptr<CatalogPlugin> default_catalog,
-    std::shared_ptr<SessionCatalog> session, std::shared_ptr<CatalogManagerSettings> settings)
-    : v1_session_catalog(std::move(session)), default_session_catalog_(std::move(default_catalog)), settings_(std::move(settings)) {
-    if (!v1_session_catalog || !default_session_catalog_ || !settings_) throw std::invalid_argument("null CatalogManager dependency");
+CatalogManager::BaseGCArgs CatalogManager::prepare_base(PlanningOwnerAccess &access, Plugin default_catalog,
+        Session session, Settings settings) {
+    if (!session || !default_catalog || !settings) throw std::invalid_argument("null CatalogManager dependency");
+    auto variables = NodeFactory<TempVariableManager>::make(access);
+    return {{access.member(session), access.member(default_catalog), access.member(settings), CatalogsMap{},
+        std::nullopt, std::nullopt, access.member(variables)}};
 }
-std::shared_ptr<CatalogPlugin> CatalogManager::catalog(const std::string &name) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
+CatalogManager::CatalogManager(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+CatalogManager::Plugin CatalogManager::catalog(const std::string &name) const {
+    auto access = execution::CurrentAccess::get();
     if (catalog_name_equals_ignore_case(name, SESSION_CATALOG_NAME)) return v2_session_catalog();
-    auto found = catalogs_.find(name);
-    if (found != catalogs_.end()) return found->second;
-    auto plugin = Catalogs::load(name, *settings_);
-    catalogs_.emplace(name, plugin);
+    auto &catalogs = fields_.get<3>();
+    auto found = catalogs.find(name);
+    if (found != catalogs.end()) return access.local(found->second);
+    auto plugin = Catalogs::load(name, *settings());
+    catalogs.emplace(name, access.member(plugin));
     return plugin;
 }
-bool CatalogManager::is_catalog_registered(const std::string &name) {
+bool CatalogManager::is_catalog_registered(const std::string &name) const {
     try { catalog(name); return true; }
     catch (const CatalogNotFoundException &) { return false; }
 }
-std::shared_ptr<CatalogPlugin> CatalogManager::load_v2_session_catalog() {
+CatalogManager::Plugin CatalogManager::load_v2_session_catalog() const {
     throw UnsupportedMetadataOperation("V2_SESSION_CATALOG implementation/CatalogExtension");
 }
-std::shared_ptr<CatalogPlugin> CatalogManager::v2_session_catalog() {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (settings_->v2_session_catalog_implementation == "builtin") return default_session_catalog_;
+CatalogManager::Plugin CatalogManager::v2_session_catalog() const {
+    if (settings()->v2_session_catalog_implementation() == "builtin") return default_session_catalog();
     return load_v2_session_catalog();
 }
-std::shared_ptr<CatalogPlugin> CatalogManager::current_catalog() {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    return catalog(current_catalog_name_.value_or(settings_->default_catalog));
+CatalogManager::Plugin CatalogManager::current_catalog() const {
+    return catalog(fields_.get<5>().value_or(settings()->default_catalog()));
 }
-std::vector<std::string> CatalogManager::current_namespace() {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
+std::vector<std::string> CatalogManager::current_namespace() const {
     auto current = current_catalog();
     const auto defaults = current->name() == SESSION_CATALOG_NAME ?
-        std::vector<std::string>{v1_session_catalog->get_current_database()} : current->default_namespace();
-    return current_namespace_.value_or(defaults);
+        std::vector<std::string>{v1_session_catalog()->get_current_database()} : current->default_namespace();
+    return fields_.get<4>().value_or(defaults);
 }
-void CatalogManager::assert_namespace_exist(const std::vector<std::string> &parts) {
-    if (auto *namespaces = dynamic_cast<const SupportsNamespaces *>(current_catalog().get())) {
+void CatalogManager::assert_namespace_exist(const std::vector<std::string> &parts) const {
+    if (auto *namespaces = dynamic_cast<const SupportsNamespaces *>(&*current_catalog())) {
         if (!namespaces->namespace_exists(parts)) {
             auto full = parts; full.insert(full.begin(), current_catalog()->name());
             throw NoSuchNamespaceException(full);
         }
     }
 }
-void CatalogManager::set_current_namespace(std::vector<std::string> parts) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
+void CatalogManager::set_current_namespace(std::vector<std::string> parts) const {
     if (catalog_name_equals_ignore_case(current_catalog()->name(), SESSION_CATALOG_NAME) && parts.size() == 1)
-        v1_session_catalog->set_current_database_with_name_check(parts.front(), [&](const std::string &) { assert_namespace_exist(parts); });
+        v1_session_catalog()->set_current_database_with_name_check(parts.front(), [&](const std::string &) { assert_namespace_exist(parts); });
     else assert_namespace_exist(parts);
-    current_namespace_ = std::move(parts);
+    fields_.get<4>() = std::move(parts);
 }
-void CatalogManager::set_current_catalog(const std::string &name) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
+void CatalogManager::set_current_catalog(const std::string &name) const {
     if (current_catalog()->name() == name) return;
     catalog(name);
-    current_catalog_name_ = name;
-    current_namespace_.reset();
-    v1_session_catalog->set_current_database(settings_->default_database);
+    fields_.get<5>() = name;
+    fields_.get<4>().reset();
+    v1_session_catalog()->set_current_database(settings()->default_database());
 }
 std::vector<std::string> CatalogManager::list_catalogs(std::optional<std::string> pattern) const {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (pattern) throw UnsupportedMetadataOperation("StringUtils.filterPattern catalog listing");
     std::vector<std::string> names{SESSION_CATALOG_NAME};
-    for (const auto &entry : catalogs_) names.push_back(entry.first);
+    for (const auto &entry : fields_.get<3>()) names.push_back(entry.first);
     std::sort(names.begin(), names.end()); names.erase(std::unique(names.begin(), names.end()), names.end());
     return names;
 }
-void CatalogManager::reset() {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    catalogs_.clear(); current_namespace_.reset(); current_catalog_name_.reset();
-    v1_session_catalog->set_current_database(settings_->default_database);
+void CatalogManager::reset() const {
+    fields_.get<3>().clear(); fields_.get<4>().reset(); fields_.get<5>().reset();
+    v1_session_catalog()->set_current_database(settings()->default_database());
 }
-TempVariableManager &CatalogManager::temp_variable_manager() {
-    return temp_variable_manager_;
+PlanningBorrow<const TempVariableManager> CatalogManager::temp_variable_manager() const {
+    auto access = execution::CurrentAccess::get(); return access.local(fields_.get<6>());
 }
 } // namespace cspark::catalyst
