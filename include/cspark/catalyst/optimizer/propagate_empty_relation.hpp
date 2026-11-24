@@ -26,9 +26,20 @@ class PropagateEmptyRelationBase : public Rule<LogicalPlan>, public CastSupport 
 public:
     inline static const TreeNodeTag<std::monostate> root_repartition{"ROOT_REPARTITION"};
     Ptr apply(const Ptr &) const override;
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); CastSupport::Trace(visitor); fields_.Trace(visitor); }
 protected:
-    PropagateEmptyRelationBase(std::string name, CastFactory factory = {}, AliasProjectionOptions projection = {})
-        : Rule(std::move(name)), CastSupport(std::move(factory)), projection_(projection) {}
+    struct BaseGCArgs {
+        std::string name;
+        PreparedCast cast;
+        std::tuple<AliasProjectionOptionsStored> fields;
+    };
+    static BaseGCArgs prepare_base(PlanningOwnerAccess &access, std::string name,
+            CastFactory factory = {}, AliasProjectionOptions projection = {}) {
+        auto prepared_cast = prepare_cast(access, factory);
+        return {std::move(name), std::move(prepared_cast), {FieldCodec<AliasProjectionOptions>::store(access, projection)}};
+    }
+    PropagateEmptyRelationBase(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), CastSupport(access, std::move(args.cast)), fields_(std::move(args.fields)) {}
     virtual bool is_empty(const Ptr &) const;
     virtual bool non_empty(const Ptr &) const;
     Ptr empty(const Ptr &) const;
@@ -40,13 +51,18 @@ private:
     Ptr add_tag_for_root_repartition(const Ptr &) const;
     Project::ProjectList null_value_project_list(const Ptr &) const;
     Ptr project(Project::ProjectList, const Ptr &) const;
-    const AliasProjectionOptions projection_;
+    AliasProjectionOptions projection() const { auto access = CurrentAccess::get(); return FieldRead<AliasProjectionOptionsStored>::read(access, fields_.get<0>()); }
+    PlanningFields<AliasProjectionOptionsStored> fields_;
 };
 class PropagateEmptyRelation final : public PropagateEmptyRelationBase {
+private:
+    using GCArgs = BaseGCArgs;
+    friend struct NodeFactory<PropagateEmptyRelation>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CastFactory factory = {}, AliasProjectionOptions projection = {}) {
+        return prepare_base(access, "org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation", std::move(factory), projection);
+    }
 public:
-    explicit PropagateEmptyRelation(CastFactory factory = {}, AliasProjectionOptions projection = {})
-        : PropagateEmptyRelationBase("org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation",
-                                    std::move(factory), projection) {}
+    PropagateEmptyRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PropagateEmptyRelationBase(access, std::move(args)) {}
 protected:
     Ptr apply_internal(const Ptr &) const override;
 };

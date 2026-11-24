@@ -21,36 +21,36 @@
 #include <algorithm>
 namespace cspark::catalyst {
 bool PropagateEmptyRelationBase::is_empty(const Ptr &plan) const {
-    const auto *local = dynamic_cast<const LocalRelation *>(plan.get());
+    const auto local = CurrentAccess::get().cast<const LocalRelation>(plan);
     return local && local->max_rows() == 0;
 }
 bool PropagateEmptyRelationBase::non_empty(const Ptr &plan) const {
-    const auto *local = dynamic_cast<const LocalRelation *>(plan.get());
+    const auto local = CurrentAccess::get().cast<const LocalRelation>(plan);
     return local && local->max_rows() > 0;
 }
 LogicalPlan::Ptr PropagateEmptyRelationBase::empty(const Ptr &plan) const {
-    return std::make_shared<LocalRelation>(plan->output(), nullptr, plan->is_streaming());
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<LocalRelation>::make(access, plan->output(), nullptr, plan->is_streaming()); }();
 }
 Project::ProjectList PropagateEmptyRelationBase::null_value_project_list(const Ptr &plan) const {
     Project::ProjectList expressions;
     for (const auto &attribute : plan->output()) {
-        auto value = cast(std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::SQLNULL)), attribute->data_type());
-        expressions.push_back(std::make_shared<Alias>(std::move(value), attribute->name(), attribute->expr_id()));
+        auto value = cast([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::SQLNULL)); }(), attribute->data_type());
+        expressions.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, std::move(value), attribute->name(), attribute->expr_id()); }());
     }
     return expressions;
 }
 LogicalPlan::Ptr PropagateEmptyRelationBase::project(Project::ProjectList expressions, const Ptr &child) const {
-    auto options = projection_; options.empty_to_null_ordering_compatible = false;
-    return std::make_shared<Project>(std::move(expressions), child, options);
+    auto options = projection(); options.empty_to_null_ordering_compatible = false;
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(expressions), child, options); }();
 }
 std::optional<LogicalPlan::Ptr> PropagateEmptyRelationBase::common_apply_func(const Ptr &plan) const {
-    if (const auto *u = dynamic_cast<const Union *>(plan.get())) {
+    if (const auto u = CurrentAccess::get().cast<const Union>(plan)) {
         LogicalPlan::Children remaining;
         for (const auto &child : u->children()) if (!is_empty(child)) remaining.push_back(child);
         if (remaining.size() == u->children().size()) return {};
         if (remaining.empty()) return empty(plan);
         Ptr next = remaining.size() == 1 ? remaining.front() :
-            std::make_shared<Union>(std::move(remaining), false, false, u->options());
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<Union>::make(access, std::move(remaining), false, false, u->options()); }();
         const auto before = u->output(), after = next->output();
         const auto width = std::min(before.size(), after.size());
         bool same_ids = true;
@@ -62,13 +62,13 @@ std::optional<LogicalPlan::Ptr> PropagateEmptyRelationBase::common_apply_func(co
             else {
                 std::optional<Metadata> metadata;
                 if (before[i]->metadata() != after[i]->metadata()) metadata = before[i]->metadata();
-                aliases.push_back(std::make_shared<Alias>(after[i], before[i]->name(), before[i]->expr_id(),
-                    std::vector<std::string>{}, std::move(metadata)));
+                aliases.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, after[i], before[i]->name(), before[i]->expr_id(),
+                    std::vector<std::string>{}, std::move(metadata)); }());
             }
         }
         return project(std::move(aliases), next);
     }
-    if (const auto *join = dynamic_cast<const Join *>(plan.get())) {
+    if (const auto join = CurrentAccess::get().cast<const Join>(plan)) {
         if (join->left()->is_streaming() || join->right()->is_streaming()) return {};
         const bool le = is_empty(join->left()), re = is_empty(join->right());
         const bool false_condition = join->condition() && (*join->condition())->fast_equals(*Literal::false_literal());
@@ -105,37 +105,37 @@ std::optional<LogicalPlan::Ptr> PropagateEmptyRelationBase::common_apply_func(co
         }
         return plan;
     }
-    const auto *unary = dynamic_cast<const UnaryNode *>(plan.get());
+    const auto unary = CurrentAccess::get().cast<const UnaryNode>(plan);
     if (!unary || !is_empty(unary->child())) return {};
-    if (dynamic_cast<const Project *>(unary) || dynamic_cast<const Filter *>(unary) ||
-        dynamic_cast<const Sort *>(unary) || dynamic_cast<const Offset *>(unary) ||
-        dynamic_cast<const Sample *>(unary) || dynamic_cast<const Expand *>(unary) || dynamic_cast<const Window *>(unary) ||
-        dynamic_cast<const RebalancePartitions *>(unary)) return empty(plan);
-    if ((dynamic_cast<const GlobalLimit *>(unary) || dynamic_cast<const LocalLimit *>(unary)) && !plan->is_streaming())
+    if (CurrentAccess::get().cast<const Project>(unary) || CurrentAccess::get().cast<const Filter>(unary) ||
+        CurrentAccess::get().cast<const Sort>(unary) || CurrentAccess::get().cast<const Offset>(unary) ||
+        CurrentAccess::get().cast<const Sample>(unary) || CurrentAccess::get().cast<const Expand>(unary) || CurrentAccess::get().cast<const Window>(unary) ||
+        CurrentAccess::get().cast<const RebalancePartitions>(unary)) return empty(plan);
+    if ((CurrentAccess::get().cast<const GlobalLimit>(unary) || CurrentAccess::get().cast<const LocalLimit>(unary)) && !plan->is_streaming())
         return empty(plan);
-    if (dynamic_cast<const RepartitionOperation *>(unary)) {
+    if (CurrentAccess::get().cast<const RepartitionOperation>(unary)) {
         if (!plan->get_tag_value(root_repartition)) return empty(plan);
         plan->unset_tag_value(root_repartition);
         return plan;
     }
-    if (const auto *aggregate = dynamic_cast<const Aggregate *>(unary)) {
+    if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(unary)) {
         if (!aggregate->grouping_expressions().empty() && !plan->is_streaming()) return empty(plan);
     }
-    if (const auto *generate = dynamic_cast<const Generate *>(unary)) {
-        if (dynamic_cast<const Explode *>(generate->generator().get())) return empty(plan);
+    if (const auto generate = CurrentAccess::get().cast<const Generate>(unary)) {
+        if (CurrentAccess::get().cast<const Explode>(generate->generator())) return empty(plan);
     }
     // The typed LogicalQueryStage exists; its empty-propagation branch is not wired yet.
     return plan;
 }
 bool PropagateEmptyRelationBase::user_specified_repartition(const Ptr &plan) const {
-    if (dynamic_cast<const Repartition *>(plan.get())) return true;
-    if (const auto *r = dynamic_cast<const RepartitionByExpression *>(plan.get()))
+    if (CurrentAccess::get().cast<const Repartition>(plan)) return true;
+    if (const auto r = CurrentAccess::get().cast<const RepartitionByExpression>(plan))
         return r->opt_num_partitions().has_value() || !r->partition_expressions().empty();
     return false;
 }
 LogicalPlan::Ptr PropagateEmptyRelationBase::add_tag_for_root_repartition(const Ptr &plan) const {
     if (!plan->tree_pattern_bits().contains_pattern(TreePattern::REPARTITION_OPERATION)) return plan;
-    if (dynamic_cast<const Project *>(plan.get()) || dynamic_cast<const Filter *>(plan.get()))
+    if (CurrentAccess::get().cast<const Project>(plan) || CurrentAccess::get().cast<const Filter>(plan))
         return plan->map_children([&](const Ptr &child) { return add_tag_for_root_repartition(child); });
     if (user_specified_repartition(plan)) plan->set_tag_value(root_repartition, std::monostate{});
     // DeserializeToObject's corresponding source traversal is not ported yet.

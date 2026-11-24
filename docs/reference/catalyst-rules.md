@@ -480,6 +480,8 @@ is_cartesian_product 将 condition 按 And 分解；恰好只有一个 Boolean f
 <a id="propagate-empty"></a>
 ## PropagateEmptyRelation 基类与当前节点分支
 
+整图隔离源码中该实际基类消费 protected BaseGCArgs，Rule 名、CastSupport 的精确闭合工厂和 AliasProjectionOptions 均在 prepare 阶段准备，consume 仅作 noexcept 移动；Trace 合并 Rule、CastSupport 和投影字段。默认空 CastFactory 仍到真正需要 NULL cast 时才拒绝，不为分组/全局空聚合、流标记、root repartition 或原未支持 AQE 分支另加策略。本存储迁移尚未构建或运行。
+
 [PropagateEmptyRelationBase/PropagateEmptyRelation](../../include/cspark/catalyst/optimizer/propagate_empty_relation.hpp)及[实现](../../src/catalyst/optimizer/propagate_empty_relation.cpp)以固定 PropagateEmptyRelation.scala 全文为底稿，实际核读 PropagateEmptyRelationSuite 的 Union/SPARK-32241、Join 空侧矩阵/SPARK-28220、基本一元/分组聚合、流标记守卫及 Repartition/SPARK-39915 场景；同时核读 timeZoneAnalysis.scala 的 CastSupport。当前已接入正式类型分支和基类合同，尚未覆盖整文件全部节点。
 
 基类保留 is_empty/non_empty/can_execute_without_join/apply_internal 覆盖点及 common_apply_func。默认空/非空证明仅来自 LocalRelation 的真实集合长度，不以任意 maxRows=0/1 或叶节点名字代替。empty 使用原 output 和 isStreaming 构造正式 LocalRelation。common_apply_func 区分未匹配与命中但返回原计划，供后续 AQE 分支按源 partial-function 语义组合，不能因“结果没变”把两者合并。

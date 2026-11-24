@@ -22,29 +22,40 @@
 namespace cspark::catalyst {
 // Source Analyzer owns this rule and its CheckAnalysis authority. It is private
 // and assembled only for that Analyzer's synchronous RuleExecutor batch; the
-// reference is not a public detached-rule/checker interface.
+// owner edge is a traced Member, not a public detached-rule/checker interface.
 class Analyzer::HandleSpecialCommand final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string name; std::tuple<cppgc::Member<const Analyzer>> fields; };
+    friend struct NodeFactory<HandleSpecialCommand>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const Analyzer> owner) {
+        auto name = std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$HandleSpecialCommand");
+        if (!owner) throw std::invalid_argument("null HandleSpecialCommand owner");
+        return {std::move(name), {access.member(owner)}};
+    }
 public:
-    explicit HandleSpecialCommand(const Analyzer &owner)
-        : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$HandleSpecialCommand"),owner_(owner) {}
+    HandleSpecialCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &plan) const override {
         if (!plan) throw std::invalid_argument("null HandleSpecialCommand plan");
         return plan->resolve_operators_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_pattern(TreePattern::COMMAND);
         },unknown_rule_id,[&](const Ptr &node) -> std::optional<Ptr> {
-            if (const auto *command=dynamic_cast<const AnalysisOnlyCommand *>(node.get());command && command->resolved()) {
-                owner_.check_analysis(node);
+            if (const auto command=CurrentAccess::get().cast<const AnalysisOnlyCommand>(node);command && command->resolved()) {
+                owner()->check_analysis(node);
                 return command->mark_as_analyzed(*AnalysisContext::get());
             }
-            if (const auto *command=dynamic_cast<const KeepAnalyzedQuery *>(node.get());command && dynamic_cast<const Command *>(node.get()) && node->resolved())
+            if (const auto *command=dynamic_cast<const KeepAnalyzedQuery *>(&*node);command && CurrentAccess::get().cast<const Command>(node) && node->resolved())
                 return command->store_analyzed_query();
             return {};
         });
     }
 private:
-    const Analyzer &owner_;
+    PlanningBorrow<const Analyzer> owner() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const Analyzer>> fields_;
 };
 Analyzer::Batch Analyzer::handle_special_command_batch() const {
-    return {"HandleSpecialCommand",once,{std::make_shared<HandleSpecialCommand>(*this)}};
+    auto access = CurrentAccess::get();
+    return {"HandleSpecialCommand",once,{NodeFactory<HandleSpecialCommand>::make(access, local_self<Analyzer>())}};
 }
 } // namespace cspark::catalyst
