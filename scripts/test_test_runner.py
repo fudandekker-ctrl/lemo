@@ -176,6 +176,28 @@ class Contracts(unittest.TestCase):
         self.assertEqual(runner.parser().parse_args(['--cache-from','/cache/first','--cache-from','/cache/second']).cache_from,
                          [Path('/cache/first'),Path('/cache/second')])
 
+    def test_prepare_entry_keep_going_is_opt_in_and_preserves_failure(self):
+        import prepare_dev
+        for enabled in (False, True):
+            calls = []
+            def capture(command, **kwargs):
+                calls.append(command)
+                return SimpleNamespace(returncode=0 if '--list' in command else 17)
+            arguments = ['--build-jobs', '3', '--prepare-timeout', '123']
+            if enabled:
+                arguments.append('--build-keep-going')
+            with self.subTest(enabled=enabled), \
+                    patch.object(prepare_dev.subprocess, 'run', side_effect=capture), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(prepare_dev.main(arguments), 17)
+            self.assertEqual(len(calls), 2)
+            for command in calls:
+                self.assertEqual('--build-keep-going' in command, enabled)
+                self.assertEqual(command[command.index('--build-jobs') + 1], '3')
+                self.assertEqual(command[command.index('--prepare-timeout') + 1], '123')
+            self.assertIn('--list', calls[0])
+            self.assertIn('--prepare-only', calls[1])
+
     def test_nightly_prepare_preserves_read_only_pg_installation(self):
         import nightly_remote
         class Captured(Exception):
@@ -1167,7 +1189,7 @@ cspark_label_tests(tooling ok bad)
                 env.command(['cmake', '-S', service, '-B', env.metadata, '-G', 'Ninja'])
                 env.command(['cmake', '--build', env.metadata, '-j', str(env.args.build_jobs)])
         def invoke(mode):
-            return self.invoke('--suite', 'it', '--tests', 'metadata_runtime', mode)
+            return self.invoke('--suite', 'it', '--tests', 'metadata_runtime', mode, '--build-keep-going')
         with patch('run_tests.Environment', MetadataEnvironment):
             with self.assertRaisesRegex(runner.EnvironmentError, 'dependencies missing'):
                 invoke('--build-only')
@@ -1177,6 +1199,8 @@ cspark_label_tests(tooling ok bad)
             result, built = invoke('--build-only')
             self.assertEqual(result, 0)
             self.assertFalse(any('output-junit' in c['argv'] for c in built.report['commands']))
+            metadata_build, = [c['argv'] for c in built.report['commands'] if c['argv'][:2] == ['cmake', '--build']]
+            self.assertNotIn('--', metadata_build)
             count = len(calls)
             result, executed = invoke('--execute-only')
             self.assertEqual(result, 0)
@@ -1201,6 +1225,54 @@ cspark_label_tests(tooling ok bad)
         labels.write_text(labels.read_text() + '\n# changed configuration recipe\n')
         _, changed = self.invoke('--tests', 'ok', '--build-only')
         self.assertTrue(any(c['argv'][:2] == ['cmake', '-S'] for c in changed.report['commands']))
+
+    def test_main_build_keep_going_only_adds_native_ninja_options(self):
+        with (self.root / 'CMakeLists.txt').open('a') as stream:
+            stream.write('add_custom_target(fixture_build)\n')
+        with patch.object(runner, 'selected_targets', return_value=['fixture_build']):
+            _, default = self.invoke('--tests', 'ok', '--prepare-only', '--build-jobs', '3')
+            _, enabled = self.invoke('--tests', 'ok', '--prepare-only', '--build-jobs', '3', '--build-keep-going')
+        def build_command(instance):
+            return next(c['argv'] for c in instance.report['commands'] if c['argv'][:2] == ['cmake', '--build'])
+        original = build_command(default)
+        changed = build_command(enabled)
+        self.assertNotIn('--', original)
+        self.assertEqual(changed[:changed.index('--')], original)
+        self.assertEqual(changed[changed.index('--') + 1:], ['-k', '0'])
+        self.assertEqual(changed[changed.index('-j') + 1], '3')
+
+    def test_keep_going_build_failure_keeps_original_report_and_stops_before_tests(self):
+        popen = subprocess.Popen
+        def fail_build(command, **kwargs):
+            if command[:2] == ['cmake', '--build']:
+                return popen([sys.executable, '-c', 'import sys; print("independent build failure"); sys.exit(17)'], **kwargs)
+            return popen(command, **kwargs)
+        with patch.object(runner, 'selected_targets', return_value=['fixture_build']), \
+                patch.object(runner.subprocess, 'Popen', side_effect=fail_build):
+            with self.assertRaisesRegex(environment.EnvironmentError, 'Command failed \\(17\\)'):
+                self.invoke('--tests', 'ok', '--build-keep-going', '--prepare-timeout', '123')
+        report_path, = (self.root / 'runs/test-runner').glob('*/report.json')
+        report = json.loads(report_path.read_text())
+        build, = [c for c in report['commands'] if c['argv'][:2] == ['cmake', '--build']]
+        self.assertEqual(build['returncode'], 17)
+        self.assertEqual(build['argv'][-3:], ['--', '-k', '0'])
+        self.assertIn('independent build failure', Path(build['log']).read_text())
+        self.assertEqual(report['status'], 'environment-failure')
+        self.assertFalse(self.marker.exists())
+        receipt = json.loads((self.root / 'build/test-runner/test-runner.json').read_text())
+        self.assertEqual(receipt['status'], 'configuring')
+
+    def test_keep_going_never_builds_in_read_only_or_execute_only_modes(self):
+        self.invoke('--tests', 'ok', '--prepare-only')
+        original = runner.Runner.command
+        def reject_build(instance, command, **kwargs):
+            self.assertNotEqual(list(command[:2]), ['cmake', '--build'])
+            return original(instance, command, **kwargs)
+        with patch.object(runner.Runner, 'command', reject_build):
+            for mode in ('--list', '--check-only', '--execute-only'):
+                with self.subTest(mode=mode):
+                    result, _ = self.invoke('--tests', 'ok', mode, '--build-keep-going')
+                    self.assertEqual(result, 0)
 
     def test_configuration_replays_options_after_cmake_cache_reset(self):
         original = runner.Runner.command

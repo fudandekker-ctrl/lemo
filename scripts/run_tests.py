@@ -280,6 +280,7 @@ def parser():
     result.add_argument('--case', help='Focused pg_resident --case scenario; requires --tests pg_resident')
     result.add_argument('--jobs', type=positive, default=jobs, help='CTest resource slots (default %(default)s)')
     result.add_argument('--build-jobs', type=positive, default=build_jobs, help='Build parallelism (default %(default)s)')
+    result.add_argument('--build-keep-going', action='store_true', help='Continue independent main-project Ninja build edges after errors; failures still fail preparation')
     modes = result.add_mutually_exclusive_group()
     modes.add_argument('--list', action='store_true', help='Read-only source selection; no preparation or execution')
     modes.add_argument('--check-only', action='store_true', help='Read-only dependency and prepared-build checks')
@@ -531,7 +532,10 @@ class Runner:
                     print('Main CMake configuration unchanged; Ninja checks tracked inputs', flush=True)
                 targets = sorted(set(selected_targets(self.root, commands, selection['main'])) | set(self.args.prepare_target))
                 if targets:
-                    self.command(['cmake', '--build', self.build, '-j', self.args.build_jobs, '--target', *targets])
+                    build_command = ['cmake', '--build', self.build, '-j', self.args.build_jobs, '--target', *targets]
+                    if self.args.build_keep_going:
+                        build_command += ['--', '-k', '0']
+                    self.command(build_command)
                 registrations = json.loads(self.command(['ctest', '--test-dir', self.build, '--show-only=json-v1'], capture=True).stdout)
                 project_build.save(self.build, requested_configuration)
             else:

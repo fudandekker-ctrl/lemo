@@ -14,6 +14,8 @@ python3 scripts/prepare_dev.py
 
 该固定入口先调用 runner 的 `--list`，再以 `--prepare-only` 在同一进程中依次准备依赖和构建 `build/test-runner/cspark` 与 `build/test-runner/cspark_pg.so`，核对 `module_boundaries` 注册，不执行测试。默认 Debug、自动资源预算、已有 ccache 与独立依赖包；不准备 Python 测试包、DuckDB 扩展、Iceberg/Hudi。只需要环境时用 `--phase environment`（兼容 `--dependencies-only`），只构建已有环境用 `--phase build`。只准备环境时它不配置或编译项目，不声明运行制品就绪。可用 `--build-jobs N`、`--build-type TYPE` 覆盖。重复执行走同一构建目录的增量构建，输出总耗时、依赖包命中耗时及独立报告。后续测试仍按所改行为使用 runner 选择，复用同一依赖包；不由模型重新拼装 bootstrap 流程。根 CMake 配置检查 runner 注入的 `CSPARK_MANAGED_BUILD`，拒绝意外绕过；这不是防恶意绕过的安全边界。
 
+集中收集编译错误时，可显式使用 `python3 scripts/prepare_dev.py --build-keep-going`，或在已有 runner 选择上追加 `--build-keep-going`。该开关仅给主工程 Ninja 构建传入 `-- -k 0`，使错误后仍可推进独立构建边；默认命令不变，`--build-jobs`、准备超时和依赖/制品回执校验保持原合同。构建失败仍以非零状态退出并记录原始命令、日志和失败，不执行后续测试；依赖和独立 metadata 等辅助构建不受影响。`--list`、`--check-only`、`--execute-only` 不因此触发构建，nightly/CI 策略不由此改变。
+
 C++/PG 主工程和独立 C++23 metadata 服务共用环境准备、项目构建和测试执行三个阶段：runner 的 `--environment-only` 只准备所选依赖（含 gRPC 安装），`--build-only` 只读核验依赖后配置和编译项目，`--execute-only` 只读核验依赖及构建回执后执行测试。后两种模式缺少或过期的依赖/制品会失败，不隐式补建；原 `--prepare-only` 和默认测试命令保留组合行为。各阶段通过既有校验和构建回执交接，不放宽来源、工具链或文件校验。
 
 metadata 的 Iceberg/Arrow 固定输入准备与校验归环境阶段，服务配置和编译归构建阶段，注册核验与 CTest 执行遵循相同 runner 流程。输入回执记录准备脚本、平台 wheel 清单和实际依赖内容摘要；构建和测试模式只读校验，缺失、过期或修改立即失败。metadata 构建继续使用专属 C++23 编译器与独立目录，保留 `clang++` 驱动调用路径而非替换成链接目标 `clang`；切换编译器导致 CMake 丢弃参数时至多重放一次并核对构建类型、Hudi 路径和 compiler launcher。构建回执记录编译器身份、构建类型、环境参数及服务/测试产物摘要；测试前拒绝源码、配置或产物变化。默认组合入口也调用这些相同实现，不保留环境准备时编译服务的分支。

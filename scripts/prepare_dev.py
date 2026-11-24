@@ -17,6 +17,7 @@ from test_environment import default_jobs
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-jobs', type=positive, default=default_jobs()[1])
+    parser.add_argument('--build-keep-going', action='store_true', help='Continue independent main-project Ninja build edges after errors; failures still fail preparation')
     parser.add_argument('--duckdb-parquet-diagnostics', action='store_true')
     parser.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
     parser.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto')
@@ -51,6 +52,8 @@ def main(argv=None):
                '--build-type', args.build_type, '--compiler-cache', args.compiler_cache, '--dependency-reuse', args.dependency_reuse,
                '--report-dir', str(report), '--jobs', str(args.jobs),
                '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
+    if args.build_keep_going:
+        command += ['--build-keep-going']
     if args.with_hdfs_writer:
         command += ['--with-hdfs-writer']
     if args.with_hdfspp:
