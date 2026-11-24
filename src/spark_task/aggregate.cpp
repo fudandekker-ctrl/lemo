@@ -22,29 +22,29 @@ void require(bool condition,const char *message) { if (!condition) throw std::in
 bool merging(c::AggregateMode mode) { return mode==c::AggregateMode::Final || mode==c::AggregateMode::PartialMerge; }
 bool intermediate(c::AggregateMode mode) { return mode==c::AggregateMode::Partial || mode==c::AggregateMode::PartialMerge; }
 bool prepared_group_key(c::Expression::Ptr expression,const execution::SparkPlan::Ptr &child) {
-    while(auto alias=std::dynamic_pointer_cast<const c::Alias>(expression))expression=alias->child();
-    if(const auto apply=std::dynamic_pointer_cast<const c::ApplyFunctionExpression>(expression))
+    while(auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression))expression=alias->child();
+    if(const auto apply=c::CurrentAccess::get().cast<const c::ApplyFunctionExpression>(expression))
         return is_native_grouping_callable(*apply->function());
-    const auto attribute=std::dynamic_pointer_cast<const c::Attribute>(expression);
+    const auto attribute=c::CurrentAccess::get().cast<const c::Attribute>(expression);
     if(!attribute || !child)return false;
     const auto from_groups=[&](const auto &aggregate){
         for(const auto &group:aggregate.grouping_expressions())
             if(group->expr_id()==attribute->expr_id())return prepared_group_key(group,aggregate.child());
         return false;
     };
-    if(const auto *hash=dynamic_cast<const execution::aggregate::HashAggregateExec *>(child.get()))return from_groups(*hash);
-    if(const auto *sort=dynamic_cast<const execution::aggregate::SortAggregateExec *>(child.get()))return from_groups(*sort);
-    if(const auto *project=dynamic_cast<const execution::ProjectExec *>(child.get())){
+    if(const auto hash=c::CurrentAccess::get().cast<const execution::aggregate::HashAggregateExec>(child))return from_groups(*hash);
+    if(const auto sort=c::CurrentAccess::get().cast<const execution::aggregate::SortAggregateExec>(child))return from_groups(*sort);
+    if(const auto project=c::CurrentAccess::get().cast<const execution::ProjectExec>(child)){
         for(const auto &result:project->project_list())
             if(result->expr_id()==attribute->expr_id())return prepared_group_key(result,project->child());
         return false;
     }
-    if(const auto *expand=dynamic_cast<const execution::ExpandExec *>(child.get())){
+    if(const auto expand=c::CurrentAccess::get().cast<const execution::ExpandExec>(child)){
         const auto output=expand->output();
         for(size_t i=0;i<output.size();++i)if(output[i]->expr_id()==attribute->expr_id()){
             if(expand->projections().empty())return false;
             for(const auto &projection:expand->projections()){
-                const auto literal=std::dynamic_pointer_cast<const c::Literal>(projection[i]);
+                const auto literal=c::CurrentAccess::get().cast<const c::Literal>(projection[i]);
                 if(literal && literal->value().IsNull())continue;
                 if(!prepared_group_key(projection[i],expand->child()))return false;
             }
@@ -54,8 +54,8 @@ bool prepared_group_key(c::Expression::Ptr expression,const execution::SparkPlan
     }
     // Identity-preserving unary transport (Filter, Sort, Exchange) can carry
     // a prepared key. Names and equal physical types alone are insufficient.
-    if((dynamic_cast<const execution::FilterExec *>(child.get()) || dynamic_cast<const execution::SortExec *>(child.get()) ||
-        dynamic_cast<const execution::exchange::Exchange *>(child.get())) && child->children().size()==1){
+    if((c::CurrentAccess::get().cast<const execution::FilterExec>(child) || c::CurrentAccess::get().cast<const execution::SortExec>(child) ||
+        c::CurrentAccess::get().cast<const execution::exchange::Exchange>(child)) && child->children().size()==1){
         for(const auto &input:child->children()[0]->output())
             if(input->expr_id()==attribute->expr_id())return prepared_group_key(expression,child->children()[0]);
     }
@@ -83,7 +83,7 @@ execution::aggregate::HashAggregateSupport qualify_native_hash_aggregate(d::Conn
     }
     for(const auto &aggregate:request.aggregate_expressions){
         require(bool(aggregate),"Native hash aggregate requires aggregate expressions");
-        const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
+        const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
         require(bool(function),"Native hash aggregate requires a frozen native function definition");
         auto bound=restore_native_aggregate_function(connection,*function);
         require(native_aggregate_properties(*bound).has_combine,"Native hash aggregate requires combinable native state");
@@ -131,7 +131,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_aggregate_phase(d::Co
     d::vector<d::unique_ptr<d::Expression>> calls;
     size_t state_offset=static_cast<size_t>(request.initial_input_buffer_offset);
     for (const auto &aggregate:request.aggregate_expressions) {
-        auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
+        auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
         require(bool(function),"Native aggregate phase requires a bound native function definition");
         auto restored=restore_native_aggregate_function(connection,*function,intermediate(aggregate->mode()) && !merging(aggregate->mode()));
         if (merging(aggregate->mode())) {

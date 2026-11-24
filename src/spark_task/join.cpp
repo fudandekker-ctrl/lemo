@@ -24,14 +24,14 @@ namespace c = catalyst;
 namespace j = execution::joins;
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
 d::JoinType native_join_type(const c::JoinType::Ptr &type) {
-    if (dynamic_cast<const c::InnerLike *>(type.get())) return d::JoinType::INNER;
-    if (dynamic_cast<const c::LeftOuter *>(type.get())) return d::JoinType::LEFT;
-    if (dynamic_cast<const c::RightOuter *>(type.get())) return d::JoinType::RIGHT;
-    if (dynamic_cast<const c::FullOuter *>(type.get())) return d::JoinType::OUTER;
-    if (dynamic_cast<const c::LeftSemi *>(type.get())) return d::JoinType::SEMI;
-    if (dynamic_cast<const c::LeftAnti *>(type.get())) return d::JoinType::ANTI;
-    if (dynamic_cast<const c::ExistenceJoin *>(type.get())) return d::JoinType::MARK;
-    if (dynamic_cast<const c::LeftSingle *>(type.get())) return d::JoinType::SINGLE;
+    if (c::CurrentAccess::get().cast<const c::InnerLike>(type)) return d::JoinType::INNER;
+    if (c::CurrentAccess::get().cast<const c::LeftOuter>(type)) return d::JoinType::LEFT;
+    if (c::CurrentAccess::get().cast<const c::RightOuter>(type)) return d::JoinType::RIGHT;
+    if (c::CurrentAccess::get().cast<const c::FullOuter>(type)) return d::JoinType::OUTER;
+    if (c::CurrentAccess::get().cast<const c::LeftSemi>(type)) return d::JoinType::SEMI;
+    if (c::CurrentAccess::get().cast<const c::LeftAnti>(type)) return d::JoinType::ANTI;
+    if (c::CurrentAccess::get().cast<const c::ExistenceJoin>(type)) return d::JoinType::MARK;
+    if (c::CurrentAccess::get().cast<const c::LeftSingle>(type)) return d::JoinType::SINGLE;
     throw std::invalid_argument("Native shuffled join has no qualified backend for this JoinType");
 }
 void validate_input(const execution::SparkPlan &plan, d::LogicalOperator &input) {
@@ -87,7 +87,8 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
             c::same_type_annotations(l->type_annotations(), r->type_annotations()), "Native join keys require matching resolved native types; rebind or coerce the logical plan");
         require(l->references().subset_of(join.left()->output_set()) && r->references().subset_of(join.right()->output_set()),
             "Native join key references escape their planned input side");
-        auto equal = compiler.bind_equality(std::make_shared<c::EqualTo>(l, r));
+        auto access = c::CurrentAccess::get();
+        auto equal = compiler.bind_equality(c::NodeFactory<c::EqualTo>::make(access, l, r));
         auto predicate = rebase(compiler.compile(equal), bindings);
         require(d::BoundComparisonExpression::IsComparison(*predicate), "Native join equality binding lost its comparison role");
         auto &comparison = predicate->Cast<d::BoundFunctionExpression>();
@@ -176,14 +177,14 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_broadcast_nested_loop
         d::Connection &connection, const j::BroadcastNestedLoopJoinExec &join,
         d::unique_ptr<d::LogicalOperator> left, d::unique_ptr<d::LogicalOperator> right) {
     const auto &type = join.join_type();
-    if (dynamic_cast<const c::LeftSingle *>(type.get()) && join.build_side() == c::BuildLeft)
+    if (c::CurrentAccess::get().cast<const c::LeftSingle>(type) && join.build_side() == c::BuildLeft)
         throw std::invalid_argument("BroadcastNestedLoopJoin cannot build left for LeftSingle");
-    const bool independent = dynamic_cast<const c::InnerLike *>(type.get()) ||
-        (dynamic_cast<const c::RightOuter *>(type.get()) && join.build_side() == c::BuildLeft) ||
-        (join.build_side() == c::BuildRight && (dynamic_cast<const c::LeftOuter *>(type.get()) ||
-            dynamic_cast<const c::LeftSemi *>(type.get()) || dynamic_cast<const c::LeftAnti *>(type.get())));
+    const bool independent = c::CurrentAccess::get().cast<const c::InnerLike>(type) ||
+        (c::CurrentAccess::get().cast<const c::RightOuter>(type) && join.build_side() == c::BuildLeft) ||
+        (join.build_side() == c::BuildRight && (c::CurrentAccess::get().cast<const c::LeftOuter>(type) ||
+            c::CurrentAccess::get().cast<const c::LeftSemi>(type) || c::CurrentAccess::get().cast<const c::LeftAnti>(type)));
     if (!independent) {
-        if (join.build_side() == c::BuildRight && (dynamic_cast<const c::LeftSingle *>(type.get()) || dynamic_cast<const c::ExistenceJoin *>(type.get())))
+        if (join.build_side() == c::BuildRight && (c::CurrentAccess::get().cast<const c::LeftSingle>(type) || c::CurrentAccess::get().cast<const c::ExistenceJoin>(type)))
             throw std::invalid_argument("Native keyless MARK/SINGLE backend is not qualified");
         throw std::invalid_argument("BroadcastNestedLoopJoin requires global build-match coordination or an unsupported source mode");
     }

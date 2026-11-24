@@ -37,8 +37,8 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
     std::unordered_map<const e::SparkPlan *,const NativeTaskInputBinding *> boundaries;
     for(const auto &input:inputs){
         require(bool(input.boundary) && bool(input.build),"Native Task input boundary and provider are required");
-        require(!dynamic_cast<const e::PlanLater *>(input.boundary.get()),"PlanLater is unresolved and cannot be a native Task input");
-        require(boundaries.emplace(input.boundary.get(),&input).second,"Duplicate physical identity in native Task input bindings");
+        require(!c::CurrentAccess::get().cast<const e::PlanLater>(input.boundary),"PlanLater is unresolved and cannot be a native Task input");
+        require(boundaries.emplace((input.boundary ? &*input.boundary : nullptr),&input).second,"Duplicate physical identity in native Task input bindings");
     }
     std::unordered_set<uint64_t> indexes;
     std::unordered_set<uint64_t> *provider_reservations=nullptr;
@@ -70,8 +70,8 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
     std::unordered_set<const e::SparkPlan *> used_inputs;
     std::function<d::unique_ptr<d::LogicalOperator>(const e::SparkPlan::Ptr &)> compile;
     compile=[&](const e::SparkPlan::Ptr &node)->d::unique_ptr<d::LogicalOperator>{
-        require(!dynamic_cast<const e::PlanLater *>(node.get()),"PlanLater must be resolved before native Task compilation");
-        if(const auto boundary=boundaries.find(node.get());boundary!=boundaries.end()){
+        require(!c::CurrentAccess::get().cast<const e::PlanLater>(node),"PlanLater must be resolved before native Task compilation");
+        if(const auto boundary=boundaries.find((node ? &*node : nullptr));boundary!=boundaries.end()){
             std::unordered_set<uint64_t> reserved;
             provider_reservations=&reserved;
             d::unique_ptr<d::LogicalOperator> native;
@@ -79,56 +79,56 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             catch(...) { provider_reservations=nullptr;throw; }
             provider_reservations=nullptr;
             require(bool(native),"Native Task input provider returned no subtree");register_input(*native,reserved);
-            used_inputs.insert(node.get());validate_layout(*node,*native);return native;
+            used_inputs.insert((node ? &*node : nullptr));validate_layout(*node,*native);return native;
         }
-        if (const auto *broadcast=dynamic_cast<const e::joins::BroadcastHashJoinExec *>(node.get())) {
+        if (const auto broadcast=c::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
             require(e::exchange::ValidateRequirements::validate_node(*node),"Native broadcast hash join has unmet physical requirements");
             auto left=compile(broadcast->left());auto right=compile(broadcast->right());
             std::optional<NativeJoinIndexes> join_indexes;
-            if(broadcast->is_null_aware_anti_join() || dynamic_cast<const c::ExistenceJoin *>(broadcast->join_type().get())) {
+            if(broadcast->is_null_aware_anti_join() || c::CurrentAccess::get().cast<const c::ExistenceJoin>(broadcast->join_type())) {
                 const auto mark=allocate();const auto projection=allocate();join_indexes=NativeJoinIndexes{mark,projection};
             }
             auto native=compile_native_broadcast_hash_join(connection,*broadcast,std::move(left),std::move(right),join_indexes);
             validate_layout(*node,*native);return native;
         }
-        if (const auto *broadcast=dynamic_cast<const e::joins::BroadcastNestedLoopJoinExec *>(node.get())) {
+        if (const auto broadcast=c::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(node)) {
             require(e::exchange::ValidateRequirements::validate_node(*node),"Native broadcast join has unmet physical requirements");
             auto left=compile(broadcast->left());auto right=compile(broadcast->right());
             auto native=compile_native_broadcast_nested_loop_join(connection,*broadcast,std::move(left),std::move(right));
             validate_layout(*node,*native);return native;
         }
-        if (const auto *cartesian=dynamic_cast<const e::joins::CartesianProductExec *>(node.get())) {
+        if (const auto cartesian=c::CurrentAccess::get().cast<const e::joins::CartesianProductExec>(node)) {
             require(e::exchange::ValidateRequirements::validate_node(*node),"Native CartesianProduct has unmet physical requirements");
             auto left=compile(cartesian->left());auto right=compile(cartesian->right());
             auto native=compile_native_cartesian_product(connection,*cartesian,std::move(left),std::move(right));
             validate_layout(*node,*native);return native;
         }
-        if (dynamic_cast<const e::joins::SortMergeJoinExec *>(node.get()) || dynamic_cast<const e::joins::ShuffledHashJoinExec *>(node.get())) {
+        if (c::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node) || c::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node)) {
             require(e::exchange::ValidateRequirements::validate_node(*node),"Native Task join has unmet physical distribution or ordering requirements");
             require(node->children().size()==2,"Native Task join requires two children");
             auto left=compile(node->children()[0]);auto right=compile(node->children()[1]);
             const auto &join=static_cast<const e::joins::ShuffledJoin &>(*node);
             std::optional<NativeJoinIndexes> join_indexes;
-            if(dynamic_cast<const c::ExistenceJoin *>(join.join_type().get())) {
+            if(c::CurrentAccess::get().cast<const c::ExistenceJoin>(join.join_type())) {
                 const auto mark=allocate();const auto projection=allocate();join_indexes=NativeJoinIndexes{mark,projection};
             }
             auto native=compile_native_shuffled_join(connection,join,std::move(left),std::move(right),join_indexes);
             validate_layout(*node,*native);return native;
         }
-        if(const auto *window=dynamic_cast<const e::window::WindowExec *>(node.get())) {
+        if(const auto window=c::CurrentAccess::get().cast<const e::window::WindowExec>(node)) {
             require(e::exchange::ValidateRequirements::validate_node(*window),
                 "Native Task Window has unmet complete-input or ordering requirements");
             auto child=compile(window->child());
             auto native=compile_native_window(connection,*window,std::move(child),allocate());
             validate_layout(*node,*native);return native;
         }
-        const auto *project=dynamic_cast<const e::ProjectExec *>(node.get());
-        const auto *filter=dynamic_cast<const e::FilterExec *>(node.get());
-        const auto *sort=dynamic_cast<const e::SortExec *>(node.get());
-        const auto *limit=dynamic_cast<const e::BaseLimitExec *>(node.get());
-        const auto *aggregate=dynamic_cast<const e::aggregate::SortAggregateExec *>(node.get());
-        const auto *expand=dynamic_cast<const e::ExpandExec *>(node.get());
-        const auto *hash=dynamic_cast<const e::aggregate::HashAggregateExec *>(node.get());
+        const auto project=c::CurrentAccess::get().cast<const e::ProjectExec>(node);
+        const auto filter=c::CurrentAccess::get().cast<const e::FilterExec>(node);
+        const auto sort=c::CurrentAccess::get().cast<const e::SortExec>(node);
+        const auto limit=c::CurrentAccess::get().cast<const e::BaseLimitExec>(node);
+        const auto aggregate=c::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node);
+        const auto expand=c::CurrentAccess::get().cast<const e::ExpandExec>(node);
+        const auto hash=c::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node);
         if(!project && !filter && !sort && !aggregate && !hash && !expand && !limit)throw std::invalid_argument("Unsupported physical node " + node->node_name() + " in closed native Task region; explicit input binding or implementation required");
         if(!e::exchange::ValidateRequirements::validate_node(*node))throw std::invalid_argument("Native Task region has unmet physical distribution or ordering requirements at " + node->node_name());
         require(node->children().size()==1,"Native unary region node must have one child");
