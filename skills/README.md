@@ -20,6 +20,7 @@
 | 定位错误、错误结果、超时或挂起的原因 | [cspark-diagnose](cspark-diagnose/SKILL.md) | 准备问题用 environment；测量归因用 performance；修复方案用 design |
 | 解释性能数据、找测量瓶颈或设计公平比较 | [cspark-performance](cspark-performance/SKILL.md) | 异常原因用 diagnose；机制方案用 design；运行验证用 testing |
 | 整理最终交付、集成或执行已授权的 Git 发布 | [cspark-delivery](cspark-delivery/SKILL.md) | 验证缺口用 testing；具体缺陷审查用 review；文档同步用 documentation |
+| 盘点磁盘占用、定点清理大文件、测试现场、闲置 worktree 或共享缓存 | [cspark-cleanup](cspark-cleanup/SKILL.md) | 依赖准备状态不明时用 environment；保留政策由测试文档维护 |
 
 例如“挑一个待办修复”直接从 fix 进入已有问题正文；原因不清时再按需用 diagnose，不因需要核对源码而先启动 audit。“巡检找问题并记录”用 audit，“审查 PR”用 review，后两者不自动转入修复或测试。“编译很慢”先用 environment 区分准备阶段，需要测量和比较时再用 performance。“只分析报告”保持只读；明确授权的本地离线执行与禁止联网分别判断。
 

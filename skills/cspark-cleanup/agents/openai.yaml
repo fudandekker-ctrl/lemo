@@ -1,0 +1,4 @@
+interface:
+  display_name: "cspark 空间清理"
+  short_description: "检查并定点清理测试现场、构建暂存和共享缓存，保留在用依赖与必要证据"
+  default_prompt: "Use $cspark-cleanup to inspect the requested paths, reclaim confirmed unused artifacts within the authorized scope, and report retained items and actual disk space."
