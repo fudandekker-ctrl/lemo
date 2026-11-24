@@ -3847,6 +3847,9 @@ native provider沿既有完整kind分派、FunctionBinder、原probes/normalize/
 
 [新测试](../../tests/duckdb/division_type_coercion_test.cpp)覆盖两个源suite主题中七种内部Divide形状（整型、两向Double不对称、Float、Decimal左及两向NULL），保留Cast顺序/身份/原树、tag/alias、FixedPoint、未解析/analyzed、缺坏factory、非numeric保持；真实Combined后继及数值/interval resolver交接。没有据此宣称源主题的SUM包装/FunctionArgumentConversion SUM分支已闭合。分析前置另对raw Add/Subtract/Multiply/Divide、嵌套未resolved节点、stale定义、并发lazy读取/复制/右类型失败/双Decimal拒绝、Alias输出及compile/evaluate/restore拒绝做反证；真实绑定结果覆盖分析左域。原生测试覆盖商/NULL/除零、mode、签名/配置漂移、producer销毁后新实例恢复；[既有完整native Task测试](../../tests/duckdb/binary_arithmetic_test.cpp)新增Divide Project/错误，不增加普通算子间物化。[本批七项报告](../../runs/test-runner/20261123-division-type-coercion-final/report.json)全部通过，包含新Division、既有binary arithmetic（含新增Divide Task）、IntegralDivision、ImplicitTypeCoercion、TypeCoercionRule、date_days及module_boundaries；[日常准备](../../runs/dev-prepare/20261123-division-type-coercion/report.json)prepared。证据只支持所列限定合同，不是完整默认Analyzer/PG/Worker生命周期通过。
 
+规划图迁移分支已完整适配原catalyst_division_type_coercion注册夹具：CastOrder/TypeProbe计数均为受管观察对象，factory显式捕获受控Connection，FixedPoint/Combined持实际规则Member。原8线程读取改经同一Divide Root向owner派发，仍要求两侧各读一次、复制不复用cache、失败后重试；只有bool/整数离开owner。原29处check、20处rejects及全部字符串预期保持，含native配置/NULL/除零/恢复与Decimal未绑定拒绝；未改产品除法、lazy类型或类型策略，尚未编译运行，待除法/条件转换原消费者组集中验证，新独立审查未执行。
+
+
 剩余最终范围（本节及[原表达式owner](catalyst-expressions.md#binary-arithmetic)）：双Decimal分析结果/native类型事实与DecimalPrecision、聚合内/多层分析及父准备、复杂/alias/附件资格、Legacy/TRY及IEEE生产语义配置、interval三分支、NaN/Infinity/更多数值组合、完整QueryContext/配置跨Task与恢复。Source右先求值和native原始表达式/优化SQL的错误域仍按[DivModLike原owner](#integral-division-type-coercion)分层核证，不推定完整默认流水线缺陷。普通/ANSI完整类型序列、Analyzer、正式Session/PG与生产Task生命周期仍未闭合，不以本批原生投影或局部规则通过缩小目标。
 
 <a id="string-promotion-type-coercion"></a>
