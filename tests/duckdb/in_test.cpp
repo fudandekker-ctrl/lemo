@@ -13,11 +13,15 @@
 #include <duckdb/transaction/meta_transaction.hpp>
 #include <iostream>
 #include <limits>
+#include "../planning_fixture.hpp"
 
 namespace {
 namespace c = cspark::catalyst;
 namespace d = duckdb;
 using Expr = c::Expression::Ptr;
+using Access=cspark::execution::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Children = c::Expression::Children;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *text) {
@@ -27,12 +31,12 @@ template<class F> void rejects(F action, const char *text) {
     }
     throw std::runtime_error(std::string("expected rejection: ") + text);
 }
-auto literal(d::Value value) { return std::make_shared<c::Literal>(std::move(value)); }
+auto literal(d::Value value) { return planning_node<c::Literal>(std::move(value)); }
 auto integer(int value) { return literal(d::Value::INTEGER(value)); }
 void contracts(d::Connection &connection) {
     cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     auto one = integer(1), two = integer(2);
-    auto raw = std::make_shared<c::In>(one, Children{two, one, one});
+    auto raw = planning_node<c::In>(one, Children{two, one, one});
     check(raw->children().size() == 4 && raw->list().size() == 3 && raw->value() == one,
         "source value/list/children shape retains order and duplicates");
     check(raw->in_set_convertible() && !raw->resolved() && !raw->deterministic() && !raw->foldable() && raw->throwable(),
@@ -43,28 +47,28 @@ void contracts(d::Connection &connection) {
     check(bound->resolved() && bound->deterministic() && bound->foldable() && !bound->nullable(), "bound native facts");
     check(!bound->null_intolerant(), "IN does not publish a generic all-inputs-null-intolerant proof");
     check(bound->clone()->fast_equals(*bound) && bound->clone()->hash_code() == bound->hash_code(), "clone retains native binding identity");
-    auto reordered = compiler.bind_in(std::make_shared<c::In>(one, Children{one, two, one}));
+    auto reordered = compiler.bind_in(planning_node<c::In>(one, Children{one, two, one}));
     check(bound->semantic_equals(*reordered) && bound->semantic_hash() == reordered->semantic_hash(), "canonical list sorts by hash");
-    check(std::dynamic_pointer_cast<const c::In>(bound->canonicalized())->list().size() == 3,
+    check(planning_cast<const c::In>(bound->canonicalized())->list().size() == 3,
         "canonicalization does not perform OptimizeIn deduplication");
     rejects([&] { bound->with_new_children({one, two}); }, "Incorrect number of children");
-    auto changed_count = std::make_shared<c::In>(one, Children{two}, false, bound->native_binding());
+    auto changed_count = planning_node<c::In>(one, Children{two}, false, bound->native_binding());
     check(!changed_count->resolved() && !changed_count->deterministic() && changed_count->throwable(), "list cardinality changes invalidate type probe facts");
     auto changed_type = bound->with_new_children({one, literal(d::Value::BIGINT(2)), one, one});
     check(!changed_type->resolved() && changed_type->check_input_data_types().message == "DATA_DIFF_TYPES", "type mismatch precedes native binding check");
-    rejects([&] { compiler.bind_in(std::dynamic_pointer_cast<const c::In>(changed_type)); }, "identically typed");
+    rejects([&] { compiler.bind_in(planning_cast<const c::In>(changed_type)); }, "identically typed");
     auto stale = *bound->native_binding(); stale.can_throw = !stale.can_throw;
     rejects([&] { compiler.compile(bound->with_native_binding(stale)); }, "binding changed after analysis");
-    auto legacy = compiler.bind_in(std::make_shared<c::In>(one, Children{two, one, one}, true));
+    auto legacy = compiler.bind_in(planning_node<c::In>(one, Children{two, one, one}, true));
     check(!bound->fast_equals(*legacy), "captured SQL configuration participates in node identity");
-    auto constant_expression = std::make_shared<c::Coalesce>(Children{one, two});
-    check(constant_expression->foldable() && !std::make_shared<c::In>(one, Children{constant_expression})->in_set_convertible(),
+    auto constant_expression = planning_node<c::Coalesce>(Children{one, two});
+    check(constant_expression->foldable() && !planning_node<c::In>(one, Children{constant_expression})->in_set_convertible(),
         "inSetConvertible requires Literal, not just foldable");
-    auto empty = compiler.bind_in(std::make_shared<c::In>(one, Children{}));
+    auto empty = compiler.bind_in(planning_node<c::In>(one, Children{}));
     check(empty->in_set_convertible() && empty->foldable() && !compiler.evaluate_constant(empty).GetValue<bool>(), "empty list is vacuously convertible");
-    rejects([&] { std::make_shared<c::In>(Children{}); }, "requires a value");
-    rejects([&] { std::make_shared<c::In>(Expr{}, Children{}); }, "null In value");
-    rejects([&] { std::make_shared<c::In>(one, Children{nullptr}); }, "null In list child");
+    rejects([&] { planning_node<c::In>(Children{}); }, "requires a value");
+    rejects([&] { planning_node<c::In>(Expr{}, Children{}); }, "null In value");
+    rejects([&] { planning_node<c::In>(one, Children{Expr{}}); }, "null In list child");
     check(bound->sql() == "(1 IN (2, 1, 1))" && bound->arg_string(1).find("2 more fields") != std::string::npos,
         "SQL and truncated list diagnostics");
 }
@@ -73,7 +77,7 @@ void constants(d::Connection &connection) {
     auto null = literal(d::Value(d::LogicalType::INTEGER));
     for (bool legacy : {false, true}) {
         auto evaluate = [&](Expr value, Children list) {
-            return compiler.evaluate_constant(compiler.bind_in(std::make_shared<c::In>(value, std::move(list), legacy)));
+            return compiler.evaluate_constant(compiler.bind_in(planning_node<c::In>(value, std::move(list), legacy)));
         };
         check(evaluate(null, {integer(1), integer(2)}).IsNull(), "NULL input with a nonempty list");
         check(evaluate(integer(1), {integer(1), null}).GetValue<bool>(), "match wins over list NULL");
@@ -85,7 +89,7 @@ void constants(d::Connection &connection) {
     }
     auto evaluate = [&](d::Value value, std::vector<d::Value> list) {
         Children children; for (auto &item : list) children.push_back(literal(std::move(item)));
-        return compiler.evaluate_constant(compiler.bind_in(std::make_shared<c::In>(literal(std::move(value)), std::move(children))));
+        return compiler.evaluate_constant(compiler.bind_in(planning_node<c::In>(literal(std::move(value)), std::move(children))));
     };
     check(evaluate(d::Value(), {d::Value()}).IsNull(), "native NULL type membership");
     const auto float_nan = d::Value::FLOAT(std::numeric_limits<float>::quiet_NaN());
@@ -106,10 +110,10 @@ void constants(d::Connection &connection) {
 }
 void batches(d::Connection &connection) {
     const auto type = d::LogicalType::VARCHAR_COLLATION("nocase");
-    auto left = std::make_shared<c::AttributeReference>("same", type);
-    auto right = std::make_shared<c::AttributeReference>("same", type);
+    auto left = planning_node<c::AttributeReference>("same", type);
+    auto right = planning_node<c::AttributeReference>("same", type);
     cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({left, right}));
-    auto in = compiler.bind_in(std::make_shared<c::In>(left, Children{right}));
+    auto in = compiler.bind_in(planning_node<c::In>(left, Children{right}));
     auto native = compiler.compile(in);
     check(native->GetExpressionType() == d::ExpressionType::COMPARE_IN, "native IN retains its original operator for DuckDB optimization");
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {type, type}); input.SetChildCardinality(3);
@@ -122,7 +126,7 @@ void batches(d::Connection &connection) {
     });
     check(output.GetValue(0).GetValue<bool>() && !output.GetValue(1).GetValue<bool>() && output.GetValue(2).IsNull(),
         "native collation and ExprId-bound duplicate display names in a mixed-NULL batch");
-    auto changed = in->with_new_children({left, std::make_shared<c::AttributeReference>("same", d::LogicalType::VARCHAR)});
+    auto changed = in->with_new_children({left, planning_node<c::AttributeReference>("same", d::LogicalType::VARCHAR)});
     check(!changed->resolved(), "collation changes invalidate membership binding");
 }
 void observable_inputs(d::Connection &connection) {
@@ -180,24 +184,24 @@ void observable_inputs(d::Connection &connection) {
     auto count = connection.Query("SELECT currval('fixture_in_sequence')"); count->Complete(); if (count->HasError()) count->ThrowError();
     check(count->Collection().GetValue(0, 0).GetValue<int64_t>() == 1, "DuckDB vector execution evaluates RHS even after a prior match");
     auto error_function = cspark::bind_native_callable(connection, "main", "error", c::AnnotatedType(d::LogicalType::VARCHAR));
-    auto error = std::make_shared<c::ApplyFunctionExpression>(error_function, Children{literal(d::Value("fixture-volatile-rhs"))});
-    auto error_cast = compiler.bind_cast(std::make_shared<c::Cast>(error, d::LogicalType::INTEGER));
-    auto volatile_in = compiler.bind_in(std::make_shared<c::In>(integer(1), Children{integer(1), error_cast}));
+    auto error = planning_node<c::ApplyFunctionExpression>(error_function, Children{literal(d::Value("fixture-volatile-rhs"))});
+    auto error_cast = compiler.bind_cast(planning_node<c::Cast>(error, d::LogicalType::INTEGER));
+    auto volatile_in = compiler.bind_in(planning_node<c::In>(integer(1), Children{integer(1), error_cast}));
     check(!volatile_in->deterministic() && !volatile_in->foldable() && volatile_in->throwable(), "real native volatile/error child remains conservative in permanent In metadata");
     const auto folding = compiler.evaluate_for_folding(volatile_in);
     check(!folding.value() && !folding.error(), "volatile membership is not evaluated for folding");
     rejects([&] { evaluate(compiler.compile(volatile_in)); }, "fixture-volatile-rhs");
-    auto bad_cast = compiler.bind_cast(std::make_shared<c::Cast>(literal(d::Value("not-an-integer")), d::LogicalType::INTEGER));
-    auto bad_in = compiler.bind_in(std::make_shared<c::In>(integer(1), Children{integer(1), bad_cast}));
+    auto bad_cast = compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("not-an-integer")), d::LogicalType::INTEGER));
+    auto bad_in = compiler.bind_in(planning_node<c::In>(integer(1), Children{integer(1), bad_cast}));
     check(bad_in->throwable(), "native potentially failing RHS remains throwable");
     check(compiler.evaluate_for_folding(bad_in).error() != nullptr, "native RHS error is classified by the shared folding boundary");
-    check(!compiler.evaluate_constant(compiler.bind_in(std::make_shared<c::In>(bad_cast, Children{}))).GetValue<bool>(), "current empty list skips throwing value");
-    check(compiler.evaluate_for_folding(compiler.bind_in(std::make_shared<c::In>(bad_cast, Children{}, true))).error() != nullptr,
+    check(!compiler.evaluate_constant(compiler.bind_in(planning_node<c::In>(bad_cast, Children{}))).GetValue<bool>(), "current empty list skips throwing value");
+    check(compiler.evaluate_for_folding(compiler.bind_in(planning_node<c::In>(bad_cast, Children{}, true))).error() != nullptr,
         "legacy empty list evaluates throwing value to test NULL");
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr); d::Connection connection(database); contracts(connection); constants(connection); batches(connection); observable_inputs(connection);
+    try { cspark::execution::PlanningHeapHost host;host.invoke([](Access &) { d::DuckDB database(nullptr); d::Connection connection(database); contracts(connection); constants(connection); batches(connection); observable_inputs(connection); });host.close();
         std::cout << "In description and native binding/execution passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
