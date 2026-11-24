@@ -1,6 +1,8 @@
 #pragma once
 #include "cspark/execution/planning_rdd.hpp"
 #include "cspark/execution/spark_plan.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
 #include "cspark/rdd/rdd_base.hpp"
 #include "cspark/spark_task/native_rdd_services.hpp"
 #include "cspark/catalyst/analysis/planning_failure.hpp"
