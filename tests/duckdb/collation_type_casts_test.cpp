@@ -180,7 +180,7 @@ class PretendRankingDefinition final : public c::NativeRankingWindowDefinition {
     using Fields=c::PlanningFields<c::QualifiedNative<d::LogicalType>>;
     struct GCArgs { Fields fields; };
     friend struct cspark::catalyst::NodeFactory<PretendRankingDefinition>;
-    static GCArgs prepare(Access &) { return {Fields(std::make_tuple(c::qualify_native(d::LogicalType::BIGINT)))}; }
+    static GCArgs prepare(Access &) { return {Fields(std::make_tuple(c::qualify_native(d::LogicalType(d::LogicalType::BIGINT))))}; }
 public:
     PretendRankingDefinition(Access &access,GCArgs &&args) noexcept : NativeRankingWindowDefinition(access),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { NativeRankingWindowDefinition::Trace(visitor);fields_.Trace(visitor); }

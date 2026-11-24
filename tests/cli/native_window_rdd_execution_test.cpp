@@ -325,10 +325,10 @@ Built compile(const TableDefinition &fixed,Case scenario,bool owner_call=false) 
         map_stage->exchanges.size()==1 && map_stage->exchanges[0].kind==ExchangeKind::Gather && map_stage->exchanges[0].buckets==1,
         "Window EP did not retain its actual complete Gather domain");
     check(bool(window_stage->native_fragment),"Window final stage has no original native region");
-    const auto native=native_output_fragment(*window_stage->native_fragment,execution.query.result_port);
+    const auto native_fragment=native_output_fragment(*window_stage->native_fragment,execution.query.result_port);
     if(scenario.upper==Upper::None) {
-        check(native.window && !native.window_frames && !native.composition &&
-            native.partitioning.scope==NativePartitionScope::Single,
+        check(native_fragment.window && !native_fragment.window_frames && !native_fragment.composition &&
+            native_fragment.partitioning.scope==NativePartitionScope::Single,
             "Window lost its existing Single native-window capability/domain contract");
         for(size_t i=2;i<execution.public_schema.fields.size();++i)
             check(execution.public_schema.fields[i].data_type==d::LogicalType::BIGINT && !execution.public_schema.fields[i].nullable,
@@ -347,11 +347,11 @@ Built compile(const TableDefinition &fixed,Case scenario,bool owner_call=false) 
             !common_windows[0].window_frames && !common_windows[0].composition &&
             common_windows[0].partitioning.scope==NativePartitionScope::Single,
             "upper P/F lost its unique complete Single Window computation");
-        check(native.output_schema==native_rdd_task_output_schema(*root),
+        check(native_fragment.output_schema==native_rdd_task_output_schema(*root),
             "upper Window output confused common and final storage layouts");
         // The actual RDD/Task domain is Single; its P/F kernel is still
         // row-local. Only the complete common Window requires Single capability.
-        check(!native.window && native.partitioning.scope==NativePartitionScope::RowLocal,
+        check(!native_fragment.window && native_fragment.partitioning.scope==NativePartitionScope::RowLocal,
             "upper Window consumer lost its existing row-local native capability");
         check(execution.output_expr_ids.size()==root_output.size(),"upper Window output lost public ExprIds");
         for(size_t i=0;i<root_output.size();++i)

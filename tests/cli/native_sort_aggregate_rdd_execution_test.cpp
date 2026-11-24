@@ -11,11 +11,11 @@
 namespace {
 using namespace cspark;
 namespace f=test::sort_aggregate;
-struct Built {NativeRDDExecution execution;bool complete,empty,enabled;std::weak_ptr<NativePlanningRuntime> runtime;};
+struct Built {std::optional<NativeRDDExecution> execution;bool complete,empty,enabled;std::weak_ptr<NativePlanningRuntime> runtime;};
 Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty,bool cleanup_enabled=true) {
     try {
         cspark::execution::PlanningHeapHost heap;
-        NativeRDDExecution execution;
+        std::optional<NativeRDDExecution> execution;
         std::weak_ptr<NativePlanningRuntime> runtime;
         heap.invoke([&](cspark::execution::PlanningOwnerAccess &access) {
             auto owner_root=util::ThreadContext::bind_root();
@@ -23,19 +23,19 @@ Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty
             runtime=fixture.runtime;
             auto core=cspark::execution::export_execution_rdd(fixture.wrapper);
             f::check(core==fixture.wrapper->sql_core(),"SortAggregate export changed its original SQLExecutionRDD core");
-            execution=lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(211),0},physical::SessionId(212));
+            execution.emplace(lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(211),0},physical::SessionId(212)));
         });
         heap.collect();heap.close();
-        f::check(execution.query.stages.size()==2 && validate_plan(execution.query).size()==2,
+        f::check(execution->query.stages.size()==2 && validate_plan(execution->query).size()==2,
             "aggregate core/local Sort added a materialization Stage");
         unsigned tasks=0;
-        for(const auto &stage:execution.query.stages) {
+        for(const auto &stage:execution->query.stages) {
             tasks+=unsigned(stage.tasks.size());
-            f::check(stage.tasks.size()==size_t(stage.id==execution.query.result_stage?(complete?1:4):3),
+            f::check(stage.tasks.size()==size_t(stage.id==execution->query.result_stage?(complete?1:4):3),
                 "SortAggregate changed the original map/reducer partition domain");
         }
         f::check(tasks==(complete?4U:7U),"core/local Sort dispatched extra Tasks");
-        return {std::move(execution),complete,empty,enabled,std::move(runtime)};
+        return {std::move(*execution),complete,empty,enabled,std::move(runtime)};
     } catch(const std::exception &error) {
         throw std::runtime_error("SortAggregate compile enabled="+std::to_string(enabled)+
             " complete="+std::to_string(complete)+" empty="+std::to_string(empty)+
@@ -111,7 +111,7 @@ OrderObservations execute(const Built &built,const std::string &source,DuckDBExe
         const std::filesystem::path &run_directory,const std::vector<Endpoint> &endpoints,bool require_multiple=false) {
     test::RegisteredCoordinator coordinator(run_directory,endpoints);
     auto observations=std::make_shared<OrderObservations>();
-    auto compiled=built.execution.query;
+    auto compiled=built.execution->query;
     auto native_job=std::make_shared<NativeJobCompilation>(*compiled.native_job);
     SelectedAttempt selected=[&](const TaskIdentity &identity) {
         std::optional<RemoteAttempt> result;

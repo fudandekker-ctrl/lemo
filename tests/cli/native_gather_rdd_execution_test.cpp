@@ -152,7 +152,7 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     }
     if(!hash)e::require_single_coalesced_spec(*shuffle->partition_specs()[0]);
     shuffle->handle()->validate(shuffle->dependency());
-    check(shuffle->dependency()->rdd()==shuffle->parent() && shuffle->dependencies()->size()==1 &&
+    check(shuffle->dependency()->rdd()==shuffle->parent()->native_core() && shuffle->dependencies()->size()==1 &&
         shuffle->dependencies()->at(0).get()==shuffle->dependency().get() &&
         shuffle->dependency()->partitioner()->num_partitions()==int32_t(buckets),
         "Shuffle lost actual typed wide dependency/partitioner identity");

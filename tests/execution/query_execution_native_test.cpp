@@ -158,12 +158,11 @@ public:
     Session(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
     NativeReadSession::Ptr actual() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
     auto conf() const { return fields_.get<1>().get().get(); }
-    const std::shared_ptr<Trace> &trace() const { return fields_.get<2>().get()->trace(); }
+    const std::shared_ptr<test::native_query::Trace> &trace() const { return fields_.get<2>().get()->trace(); }
     Borrow<SplitCounter> splits() const { return e::CurrentAccess::get().local(fields_.get<3>()); }
     void clear_backend() const { fields_.get<4>() = nullptr; }
     void set_adaptive_execution(bool enabled) const {
-        auto access = e::CurrentAccess::get(); auto options = e::NativeBatchPreparationOptions::read(access, fields_.get<5>());
-        options.adaptive_execution = enabled; fields_.get<5>() = e::NativeBatchPreparationOptions::store(access, options);
+        std::get<7>(fields_.get<5>()) = enabled;
     }
     void set_conf_error(c::PlanningFailure::Ptr error) const { conf_error_ = e::CurrentAccess::get().member(error); }
     void set_profile_error(c::PlanningFailure::Ptr error) const { profile_error_ = e::CurrentAccess::get().member(error); }

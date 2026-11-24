@@ -318,7 +318,7 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         while(const auto narrow=cast<NativeNarrowPlanningRDD>(current))current=narrow->parent();
         const auto source=cast<NativeDataSourcePlanningRDD>(current);
         check(bool(source),"Union branch escaped its actual Source/PF domain");
-        if(unique_sources.insert(source.get()).second)inputs.emplace_back(source->input());
+        if(unique_sources.insert(&*source).second)inputs.emplace_back(source->input());
     }
     check(tasks==size_t(actual->get_num_partitions()) && tasks==partitions->size() && splits->value==int(unique_sources.size()),
         "Union deduplicated occurrences or rediscovered an actual SourceRDD");

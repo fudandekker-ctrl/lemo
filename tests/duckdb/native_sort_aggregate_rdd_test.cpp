@@ -105,8 +105,8 @@ void lineage_codec(execution::PlanningBorrow<const NativeAggregatePlanningRDD> r
     f::check(ordinary.format_version==(ordinary.state_codec?40U:39U),
         "local Sort lineage silently reinterpreted the ordinary Sort codec");
     auto illegal=restore_native_task_plan(session->connection(),ordinary);
-    const execution::LocalLimitExec limit(1,rdd->region());
-    illegal.root=compile_native_limit(limit,std::move(illegal.root));
+    auto limit=test::native_rdd::make<execution::LocalLimitExec>(1,rdd->region());
+    illegal.root=compile_native_limit(*limit,std::move(illegal.root));
     f::rejects([&]{serialize_native_local_sort_lineage_fragment(session->connection(),illegal);});
     auto no_order=restore_native_task_plan(session->connection(),ordinary);
     const auto remove_order=[&](const auto &self,duckdb::unique_ptr<duckdb::LogicalOperator> &node)->bool {

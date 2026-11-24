@@ -170,7 +170,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         // Capture its exact identity mapping; unrelated output IDs stay fixed.
         const auto aggregate=cast<c::Aggregate>(logical);
         const auto project=aggregate?cast<c::Project>(aggregate->child()):Borrow<c::Project>{};
-        const auto alias=project?cast<c::Alias>(project->project_list().at(0)):Borrow<c::Alias>{};
+        const auto alias=project?cast<c::Alias>(project->project_list()[0]):Borrow<c::Alias>{};
         const auto attribute=alias?cast<c::Attribute>(alias->child()):Borrow<c::Attribute>{};
         check(attribute && alias->expr_id()==original_output[0]->expr_id() &&
             alias->name()==attribute->name() &&

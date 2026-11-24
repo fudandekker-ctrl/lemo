@@ -247,7 +247,7 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
                         alias_order|=attribute->name()=="renamed" || (scenario.duplicate_alias && attribute->name()=="again");
 
                 check(narrow->get_num_partitions()==narrow->parent()->get_num_partitions() &&
-                    narrow->dependencies()->size()==1 && narrow->dependencies()->at(0)->rdd_node()==narrow->parent(),
+                    narrow->dependencies()->size()==1 && narrow->dependencies()->at(0)->rdd_node()==narrow->parent()->native_core(),
                     "Limit changed real one-to-one parent/domain");
                 if(certificate->scope()==NativeLimitScope::Local)++local;
                 else {++global;check(narrow->get_num_partitions()==1,"Global Limit did not consume a true singleton");

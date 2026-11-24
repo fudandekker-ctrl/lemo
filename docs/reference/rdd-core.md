@@ -868,3 +868,6 @@ Codec双端只在精确actual Window图中认证Order保持完整schema/type/col
 修复后的三份精确失败fixture已核无活动open引用，回收Parquet共87995B；保原报告/失败日志/selected统计，[清理回执](../../runs/cleanup/20261124-native-hash-window-fixtures/report.json)。
 
 Native Result Job B增量为NativeSparkContext增加真实SparkConf(false)/源default ResourceProfile观察（无Spark资源覆盖的native host，源进程首次默认配置仍权威）；cleaner可表达实际absence，未安装Shuffle/driver保护保持。SQLExecutionRDD同时捕获原Context LocalProperties深快照，不在异步执行线程重读ambient属性。入口从actual RDD/dependencies采集readonly Stage provenance及metrics registration Context，不保planningDB；本增量尚待集中构建/运行，完整合同归[调度owner](spark-scheduler.md#native-result-job-handoff)。
+
+
+全图迁移集中消费者构建的native接缝配套（隔离分支，未重新验证）：原固定scan夹具统一给DataSourceV2Relation::create传当前owner；Gather/Limit断言比较实际native dependency与parent.native_core，继续保规划parent独立身份，不混用Borrow和native shared RDD。Sort forced-spill资格仍消费实际规划RDD；SortAggregate非法LocalLimit夹具经NodeFactory构造，lower结果用optional等待真实成功构造，未伪造默认CompiledQuery。Window仅区分局部规划RDD与输出fragment变量名，Union source去重使用owner内Borrow地址；原断言/SQL字符串与数量保留。补完整Shuffle/BuildSide声明及列collation夹具确切LogicalType，QueryExecution native夹具显式类型消除Trace方法遮蔽，仅更新原adaptive标志而不向含不可赋值资格token的Stored整体赋值。未改产品wire、DAG、依赖、布局或错误权威。当前424项集中构建仍在固定collector 4e8556c99收集其他缺口，本包尚未编译/运行，不据此称网络/Worker/恢复场景通过。

@@ -101,7 +101,7 @@ e::PlanningBorrow<const e::datasources::v2::BatchScanExec> scan(const TableDefin
             std::get<0>(capture).get().increment();return physical::fixed_source_domain_partitions(domain);
         });
     auto table=test::native_rdd::make<NativeQueryTable>(relation,make_native_fixed_read_builder(access,{{"window_source",fixed}},split));
-    const auto logical=c::DataSourceV2Relation::create(table);
+    const auto logical=c::DataSourceV2Relation::create(access,table);
     const auto prepared=test::native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(logical);
     const auto source=test::native_rdd::cast<c::DataSourceV2ScanRelation>(prepared);
     check(bool(source),"Window fixture did not obtain an actual fixed Scan");
