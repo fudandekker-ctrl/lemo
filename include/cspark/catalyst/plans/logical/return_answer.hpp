@@ -19,8 +19,17 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
 class ReturnAnswer final : public UnaryNode {
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children; };
+    friend struct NodeFactory<ReturnAnswer>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
+        Children raw_children{std::move(child)};
+        auto origin = capture_origin();
+        return {std::move(origin), UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children))};
+    }
 public:
-    explicit ReturnAnswer(Ptr child) : UnaryNode(std::move(child)) {}
+    ReturnAnswer(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryNode(access, std::move(args.origin), std::move(args.children)) {}
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     std::string node_name() const override { return "ReturnAnswer"; }
@@ -29,10 +38,11 @@ public:
     JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<ReturnAnswer>(children.at(0)); }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<ReturnAnswer>::make(access, children.at(0)); }
     Ptr copy_with_expressions(Expressions expressions) const override {
         if (!expressions.empty()) throw std::invalid_argument("ReturnAnswer has no expression fields");
-        return std::make_shared<ReturnAnswer>(child());
+        auto access = CurrentAccess::get();
+        return NodeFactory<ReturnAnswer>::make(access, child());
     }
     bool same_parameters(const LogicalPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }

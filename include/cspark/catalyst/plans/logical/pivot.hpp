@@ -22,12 +22,23 @@ namespace cspark::catalyst {
 class Pivot final : public UnaryNode {
 public:
     using NamedList = std::vector<Named>;
-    Pivot(std::optional<NamedList> group_by_expressions, Expression::Ptr pivot_column,
-        Expressions pivot_values, Expressions aggregates, Ptr child);
-    const auto &group_by_expressions() const { return groups_; }
-    const auto &pivot_column() const { return column_; }
-    const auto &pivot_values() const { return values_; }
-    const auto &aggregates() const { return aggregates_; }
+private:
+    using StoredGroups = std::vector<cppgc::Member<const NamedExpression>>;
+    using StoredExpressions = std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<std::optional<StoredGroups>, cppgc::Member<const Expression>, StoredExpressions, StoredExpressions> fields;
+    };
+    friend struct NodeFactory<Pivot>;
+    static GCArgs prepare(PlanningOwnerAccess &, std::optional<NamedList>, Expression::Ptr, Expressions, Expressions, Ptr);
+public:
+    Pivot(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    std::optional<NamedList> group_by_expressions() const;
+    Expression::Ptr pivot_column() const;
+    Expressions pivot_values() const;
+    Expressions aggregates() const;
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     bool resolved() const override { return false; }
     Attributes output() const override;
     Attributes metadata_output() const override { return {}; }
@@ -44,8 +55,6 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::PIVOT}; }
 private:
-    const std::optional<NamedList> groups_;
-    const Expression::Ptr column_;
-    const Expressions values_, aggregates_;
+    PlanningFields<std::optional<StoredGroups>, cppgc::Member<const Expression>, StoredExpressions, StoredExpressions> fields_;
 };
 } // namespace cspark::catalyst

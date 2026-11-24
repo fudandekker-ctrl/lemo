@@ -21,33 +21,48 @@ namespace cspark::catalyst {
 // Source pythonLogicalOperators.scala:346–361. This permanent metadata node
 // does not install the internal function, Python API or sequence execution.
 class AttachDistributedSequence final : public UnaryNode {
-public:
-    AttachDistributedSequence(AttributePtr sequence_attr, Ptr child) : UnaryNode(std::move(child)), sequence_(std::move(sequence_attr)) {
-        if (!sequence_) throw std::invalid_argument("null sequence attribute");
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<cppgc::Member<const Attribute>> fields;
+    };
+    friend struct NodeFactory<AttachDistributedSequence>;
+    static GCArgs prepare(PlanningOwnerAccess &access, AttributePtr sequence, Ptr child) {
+        Children raw_children{std::move(child)};
+        auto origin = capture_origin();
+        auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+        if (!sequence) throw std::invalid_argument("null sequence attribute");
+        return {std::move(origin), std::move(children), {access.member(sequence)}};
     }
-    const AttributePtr &sequence_attr() const { return sequence_; }
-    AttributeSet produced_attributes() const override { return AttributeSet(sequence_); }
-    Attributes output() const override { auto result = child()->output(); result.insert(result.begin(), sequence_); return result; }
+public:
+    AttachDistributedSequence(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    AttributePtr sequence_attr() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
+    AttributeSet produced_attributes() const override { return AttributeSet(sequence_attr()); }
+    Attributes output() const override { auto result = child()->output(); result.insert(result.begin(), sequence_attr()); return result; }
     std::string node_name() const override { return "AttachDistributedSequence"; }
     std::string arg_string(size_t max_fields) const override {
         const auto attrs = output(); std::string result = "[";
         for (size_t i = 0; i < attrs.size() && i < max_fields; ++i) { if (i) result += ", "; result += attrs[i]->simple_string(max_fields); }
         if (attrs.size() > max_fields) { if (max_fields) result += ", "; result += "... " + std::to_string(attrs.size() - max_fields) + " more fields"; }
-        return result + "] Index: " + sequence_->simple_string(max_fields);
+        return result + "] Index: " + sequence_attr()->simple_string(max_fields);
     }
     std::string simple_string(size_t max_fields = 25) const override { return node_name() + arg_string(max_fields); }
-    std::string code_arguments() const override { return sequence_->as_code() + ',' + child()->as_code(); }
-    JsonFields json_fields() const override { return {{"sequenceAttr", sequence_->to_json()}}; }
+    std::string code_arguments() const override { return sequence_attr()->as_code() + ',' + child()->as_code(); }
+    JsonFields json_fields() const override { return {{"sequenceAttr", sequence_attr()->to_json()}}; }
 protected:
-    Expressions expression_arguments() const override { return {sequence_}; }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<AttachDistributedSequence>(sequence_, children.at(0)); }
+    Expressions expression_arguments() const override { return {sequence_attr()}; }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<AttachDistributedSequence>::make(access, sequence_attr(), children.at(0)); }
     Ptr copy_with_expressions(Expressions e) const override {
         if (e.size() != 1) throw std::invalid_argument("sequence expression arity");
-        auto attr = std::dynamic_pointer_cast<const Attribute>(e[0]); if (!attr) throw std::invalid_argument("sequence requires Attribute");
-        return std::make_shared<AttachDistributedSequence>(std::move(attr), child());
+        auto access = CurrentAccess::get();
+        auto attr = access.cast<const Attribute>(e[0]); if (!attr) throw std::invalid_argument("sequence requires Attribute");
+        return NodeFactory<AttachDistributedSequence>::make(access, std::move(attr), child());
     }
-    bool same_parameters(const LogicalPlan &p) const override { return sequence_->fast_equals(*static_cast<const AttachDistributedSequence &>(p).sequence_); }
-    size_t parameter_hash() const override { return sequence_->hash_code(); }
-private: const AttributePtr sequence_;
+    bool same_parameters(const LogicalPlan &p) const override { return sequence_attr()->fast_equals(*static_cast<const AttachDistributedSequence &>(p).sequence_attr()); }
+    size_t parameter_hash() const override { return sequence_attr()->hash_code(); }
+private: PlanningFields<cppgc::Member<const Attribute>> fields_;
 };
 } // namespace cspark::catalyst

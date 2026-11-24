@@ -21,27 +21,34 @@
 namespace cspark::catalyst {
 class WithWindowDefinition final : public UnaryNode {
 public:
-    using Definitions = std::map<std::string, std::shared_ptr<const WindowSpecDefinition>>;
-    WithWindowDefinition(Definitions definitions, Ptr child, bool for_pipe_sql)
-        : UnaryNode(std::move(child)), definitions_(std::move(definitions)), for_pipe_sql_(for_pipe_sql) {
-        for (const auto &entry : definitions_) if (!entry.second) throw std::invalid_argument("null window definition");
-    }
-    const Definitions &window_definitions() const { return definitions_; }
-    bool for_pipe_sql() const { return for_pipe_sql_; }
+    using Definitions = std::map<std::string, PlanningBorrow<const WindowSpecDefinition>>;
+private:
+    using StoredDefinitions = std::vector<std::pair<std::string, cppgc::Member<const WindowSpecDefinition>>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<StoredDefinitions, bool> fields;
+    };
+    friend struct NodeFactory<WithWindowDefinition>;
+    static GCArgs prepare(PlanningOwnerAccess &, Definitions, Ptr, bool);
+public:
+    WithWindowDefinition(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Definitions window_definitions() const;
+    bool for_pipe_sql() const { return fields_.get<1>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "WithWindowDefinition"; }
-    std::string arg_string(size_t) const override { return "definitions=" + std::to_string(definitions_.size()); }
+    std::string arg_string(size_t) const override { return "definitions=" + std::to_string(fields_.get<0>().size()); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children c) const override { return std::make_shared<WithWindowDefinition>(definitions_, c.at(0), for_pipe_sql_); }
+    Ptr copy_with_children(Children c) const override { auto access = CurrentAccess::get(); return NodeFactory<WithWindowDefinition>::make(access, window_definitions(), c.at(0), for_pipe_sql()); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::WITH_WINDOW_DEFINITION}; }
 private:
-    const Definitions definitions_;
-    const bool for_pipe_sql_;
+    PlanningFields<StoredDefinitions, bool> fields_;
 };
 } // namespace cspark::catalyst

@@ -23,7 +23,7 @@ namespace cspark::catalyst {
 // abstraction does not introduce a Python evaluator/process or concrete UDTF.
 class BaseEvalUDTF : public UnaryNode {
 public:
-    virtual std::shared_ptr<const Generator> udtf() const = 0;
+    virtual PlanningBorrow<const Generator> udtf() const = 0;
     virtual Attributes required_child_output() const = 0;
     virtual Attributes result_attrs() const = 0;
     Attributes output() const override {
