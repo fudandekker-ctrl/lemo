@@ -24,6 +24,12 @@
 
 namespace cspark::catalyst {
 struct CommutativeOptions { int32_t multi_commutative_op_threshold = 3; };
+// Exact closed settings value: one native integer, no callable or graph field.
+template<> struct PlanningFieldTraits<CommutativeOptions> {
+    static constexpr bool allowed = true, graph_free = true;
+    static void trace(cppgc::Visitor *, const CommutativeOptions &) noexcept {}
+    static void pin_into(PlanningOwnerAccess &, const CommutativeOptions &) noexcept {}
+};
 class CommutativeExpression {
 public:
     virtual ~CommutativeExpression() = default;
