@@ -248,7 +248,7 @@ public:
     DistinctKeys visit_pivot(const Pivot &plan) const override { return visit_default(plan); }
     DistinctKeys visit_project(const Project &project) const override {
         const auto keys = project.child()->distinct_keys(options_);
-        return keys.empty() ? DistinctKeys{} : detail::project_distinct_keys(keys,project.project_list());
+        return keys.empty() ? DistinctKeys{} : detail::project_distinct_keys(keys,project.project_list().to_vector());
     }
     DistinctKeys visit_repartition(const Repartition &plan) const override { return plan.child()->distinct_keys(options_); }
     DistinctKeys visit_repartition_by_expr(const RepartitionByExpression &plan) const override { return plan.child()->distinct_keys(options_); }
