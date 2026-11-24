@@ -1098,8 +1098,13 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
             domain = Domain::Union; boundary = union_rdd->native_core();
         } else {
             const auto actual_inputs = task_inputs();
-            if (actual_inputs.size() == 1 && !e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(actual_inputs.front().owner)) {
-                const auto source = source_rdd();
+            // A single computed input is not a fixed-file boundary (for
+            // example CollectLimit/TakeOrdered phases). Only the actual scan
+            // boundary permits direct source binding; other domains retain
+            // their existing Worker EP/selected Shuffle execution path.
+            const auto source = actual_inputs.size() == 1
+                ? access.cast<const NativeDataSourcePlanningRDD>(boundary_rdd()) : nullptr;
+            if (source) {
                 const auto source_parts = source->partitions();
                 const auto actual_parts = core->partitions();
                 const auto fixed_parts = source->source_partitions();

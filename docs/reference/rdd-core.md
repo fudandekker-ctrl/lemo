@@ -880,3 +880,7 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 
 
 上述ingress/TakeOrdered夹具快照修正在collector b1274c931的[四项寿命报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-runtime-lifetimes-r1/report.json)中构建及原完整场景运行通过，包含原非法Window拒绝、实际SortOrder方向/NULL/ordinal及TopK计算/恢复检查；原r5失败证据保留。该报告不关闭CollectLimit/TakeOrdered EP消费者断言或Worker清理崩溃。
+
+### 全图迁移直接计算封装的固定源资格
+
+r5 CollectLimit/TakeOrdered 实际执行失败已定位 `seal_for_execution`：单输入且非 ShuffledRDD 不能证明固定源，Collect/TopK 的 Candidate/Final 明确消费实际父计算输出，source_rdd() 按合同拒绝。现按真实 boundary_rdd 的 NativeDataSourcePlanningRDD 身份认定直接文件输入，保原分区数量/对象身份校验；其他计算边界仍发布已有拒绝直接 Shuffle IO 的 native capsule 域，由原 Worker EP/内部 Shuffle 执行，不扫回文件源、不增加阶段或状态权威。重新核读固定 Spark 29434ea766b0fc3c3bf6eaadb43a8f931133649e limit.scala 的 CollectLimitExec.doExecute 与 TakeOrderedAndProjectExec 的实际 childRDD/局部候选/Single Shuffle/最终投影结构；JVM suite 未执行，本轮未重读其专属 suite，沿用原 owner 的测试映射。原真实网络 SQL/排序/offset/重放检查保持，修正待集中验证。
