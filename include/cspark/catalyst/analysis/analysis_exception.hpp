@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/trees/origin.hpp"
+#include "cspark/catalyst/analysis/planning_failure.hpp"
 #include <exception>
 #include <map>
 #include <stdexcept>
@@ -26,19 +27,34 @@ namespace cspark::catalyst {
 class AnalysisException : public std::runtime_error {
 public:
     AnalysisException(std::string condition, std::string sql_state, std::map<std::string, std::string> parameters,
-                      Origin origin, std::string message, std::exception_ptr cause = {})
+                      Origin origin, std::string message)
+        : std::runtime_error(std::move(message)), condition(std::move(condition)), sql_state(std::move(sql_state)),
+          parameters(std::move(parameters)), origin(std::move(origin)) {}
+    AnalysisException(std::string condition, std::string sql_state, std::map<std::string, std::string> parameters,
+                      Origin origin, std::string message, std::exception_ptr cause);
+    AnalysisException(std::string condition, std::string sql_state, std::map<std::string, std::string> parameters,
+                      Origin origin, std::string message, PlanningFailureHandle cause)
         : std::runtime_error(std::move(message)), condition(std::move(condition)), sql_state(std::move(sql_state)),
           parameters(std::move(parameters)), origin(std::move(origin)), cause(std::move(cause)) {}
+    explicit AnalysisException(PlanningFailureHandle);
     const std::string condition, sql_state;
     const std::map<std::string, std::string> parameters;
     const Origin origin;
-    const std::exception_ptr cause;
+    // External native handle. Internal planning state stores its record Member.
+    const PlanningFailureHandle cause;
     std::string get_simple_message() const { return what(); }
+    const PlanningFailureHandle &failure() const noexcept { return failure_; }
+private:
+    PlanningFailureHandle failure_;
 };
 class CatalystInternalError : public std::logic_error {
 public:
     CatalystInternalError(std::string message, Origin origin) : std::logic_error(std::move(message)), origin(std::move(origin)) {}
+    explicit CatalystInternalError(PlanningFailureHandle);
     const std::string condition = "INTERNAL_ERROR", sql_state = "XX000";
     const Origin origin;
+    const PlanningFailureHandle &failure() const noexcept { return failure_; }
+private:
+    PlanningFailureHandle failure_;
 };
 } // namespace cspark::catalyst

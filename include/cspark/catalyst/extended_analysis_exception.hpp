@@ -24,9 +24,8 @@ namespace cspark::catalyst {
 class ExtendedAnalysisException : public AnalysisException {
 public:
     ExtendedAnalysisException(const AnalysisException &, LogicalPlan::Ptr);
-    std::string get_message() const { return get_simple_message() + (plan_ ? ";\n" + plan_->tree_string() : ""); }
-    const LogicalPlan::Ptr &plan() const { return plan_; }
-private:
-    const LogicalPlan::Ptr plan_;
+    explicit ExtendedAnalysisException(PlanningFailureHandle);
+    std::string get_message() const;
+    execution::PlanningRoot<const LogicalPlan> plan() const { return failure().plan(); }
 };
 } // namespace cspark::catalyst

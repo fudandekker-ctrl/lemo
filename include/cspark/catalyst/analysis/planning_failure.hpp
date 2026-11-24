@@ -1,0 +1,88 @@
+// Planning-domain adaptation of Spark 4.0.1 LazyTry/ExtendedAnalysisException.
+#pragma once
+#include "cspark/catalyst/analysis/planning_failure_fields.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
+#include <exception>
+#include <memory>
+
+namespace cspark::catalyst {
+class LogicalPlan;
+class AnyTreeNode;
+class PlanningFailure;
+
+// Copyable external facade only. Its native envelope owns one actual record
+// Root and a same-owner dispatcher; managed caches must never store this type.
+class PlanningFailureHandle final {
+    struct Envelope;
+public:
+    PlanningFailureHandle() = default;
+    explicit operator bool() const noexcept { return bool(envelope_); }
+    uint64_t identity() const;
+    PlanningFailureKind kind() const;
+    std::optional<PlanningFailureValue> snapshot() const;
+    std::string simple_message() const;
+    std::string formatted_message() const;
+    execution::PlanningRoot<const LogicalPlan> plan() const;
+    PlanningFailureHandle cause() const;
+    [[noreturn]] void rethrow() const;
+private:
+    friend class PlanningFailure;
+    explicit PlanningFailureHandle(std::shared_ptr<Envelope> envelope) : envelope_(std::move(envelope)) {}
+    execution::PlanningBorrow<const PlanningFailure> local(execution::PlanningOwnerAccess &) const;
+    execution::PlanningDispatcher owner() const;
+    std::shared_ptr<Envelope> envelope_;
+};
+
+// A closed native-error attachment, never a generic exception_ptr field. Only
+// the reviewed graph-free native adapters can create this value.
+class NativePlanningError final {
+public:
+    const std::exception_ptr &exception() const noexcept { return exception_; }
+private:
+    friend class PlanningFailure;
+    explicit NativePlanningError(std::exception_ptr error) noexcept : exception_(std::move(error)) {}
+    std::exception_ptr exception_;
+};
+template<> struct NativeQualification<NativePlanningError> {
+    static void validate(const NativePlanningError &);
+};
+template<> struct PlanningFieldTraits<PlanningFailureValue> {
+    static constexpr bool allowed = true, graph_free = true;
+    static void trace(cppgc::Visitor *, const PlanningFailureValue &) noexcept {}
+    static void pin_into(execution::PlanningOwnerAccess &, const PlanningFailureValue &) noexcept {}
+};
+
+class PlanningFailure final : public execution::PlanningHeapObject {
+public:
+    using Ptr = execution::PlanningBorrow<const PlanningFailure>;
+    using ActualPtr = execution::PlanningBorrow<const AnyTreeNode>;
+    static Ptr capture_current(execution::PlanningOwnerAccess &);
+    static Ptr capture(execution::PlanningOwnerAccess &, std::exception_ptr);
+    static Ptr with_plan(execution::PlanningOwnerAccess &, Ptr, ActualPtr);
+    static PlanningFailureHandle export_handle(execution::PlanningOwnerAccess &, Ptr);
+    [[noreturn]] static void rethrow(execution::PlanningOwnerAccess &, Ptr);
+    uint64_t identity() const { return fields_.get<0>(); }
+    PlanningFailureKind kind() const;
+    const std::optional<PlanningFailureValue> &value() const { return fields_.get<1>(); }
+    const std::string &simple_message() const { return fields_.get<2>(); }
+    ActualPtr actual() const;
+    Ptr cause() const;
+    void Trace(cppgc::Visitor *) const override;
+private:
+    friend struct NodeFactory<PlanningFailure>;
+    using Stored = PlanningFields<uint64_t, std::optional<PlanningFailureValue>, std::string,
+        cppgc::Member<const AnyTreeNode>, cppgc::Member<const PlanningFailure>,
+        std::optional<QualifiedNative<NativePlanningError>>>;
+    using GCArgs = std::tuple<uint64_t, std::optional<PlanningFailureValue>, std::string,
+        cppgc::Member<const AnyTreeNode>, cppgc::Member<const PlanningFailure>,
+        std::optional<QualifiedNative<NativePlanningError>>>;
+    struct Prepared { GCArgs args; };
+    static Prepared prepare(execution::PlanningOwnerAccess &, std::optional<PlanningFailureValue>,
+        std::string, ActualPtr, Ptr, std::optional<QualifiedNative<NativePlanningError>>);
+public:
+    PlanningFailure(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args)) {}
+private:
+    Stored fields_;
+};
+} // namespace cspark::catalyst

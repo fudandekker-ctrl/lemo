@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/analysis/planning_failure.hpp"
 #include <stdexcept>
 #include <string>
 namespace cspark::catalyst {
@@ -25,5 +26,10 @@ class ExplicitlyUnsupportedResolverFeature : public std::runtime_error {
 public:
     explicit ExplicitlyUnsupportedResolverFeature(const std::string &reason)
         : std::runtime_error("The single-pass analyzer cannot process this query or command because it does not yet support " + reason + ".") {}
+    explicit ExplicitlyUnsupportedResolverFeature(PlanningFailureHandle handle)
+        : std::runtime_error(handle.simple_message()), failure_(std::move(handle)) {}
+    const PlanningFailureHandle &failure() const noexcept { return failure_; }
+private:
+    PlanningFailureHandle failure_;
 };
 } // namespace cspark::catalyst
