@@ -17,43 +17,46 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/expression.hpp"
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include <duckdb/common/types/value.hpp>
 
 namespace cspark::catalyst {
 class Literal final : public LeafExpression {
+private:
+    struct GCArgs;
 public:
-    explicit Literal(duckdb::Value value);
-    Literal(duckdb::Value value, TypeAnnotationsPtr annotations);
-    const duckdb::Value &value() const { return value_; }
-    TypeAnnotationsPtr type_annotations() const override { return annotations_; }
-    duckdb::LogicalType data_type() const override { return value_.type(); }
+    Literal(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    const duckdb::Value &value() const { return stored_value(); }
+    TypeAnnotationsPtr type_annotations() const override { return stored_annotations(); }
+    duckdb::LogicalType data_type() const override { return stored_value().type(); }
     bool foldable() const override { return true; }
-    bool nullable() const override { return value_.IsNull(); }
+    bool nullable() const override { return stored_value().IsNull(); }
     std::string node_name() const override { return "Literal"; }
-    std::string simple_string(size_t = 25) const override { return value_.ToString(); }
-    std::string arg_string(size_t) const override { return value_.ToString(); }
-    std::string sql() const override { return value_.ToSQLString(); }
+    std::string simple_string(size_t = 25) const override { return stored_value().ToString(); }
+    std::string arg_string(size_t) const override { return stored_value().ToString(); }
+    std::string sql() const override { return stored_value().ToSQLString(); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
-    static const std::shared_ptr<const Literal> &true_literal();
-    static const std::shared_ptr<const Literal> &false_literal();
+    static execution::PlanningBorrow<const Literal> true_literal();
+    static execution::PlanningBorrow<const Literal> false_literal();
 protected:
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
     Ptr copy_with_children(Children) const override;
     std::vector<TreePattern> node_patterns() const override;
 private:
-    struct Prepared {
-        PreparedOrigin origin;
-        LeafLike<Expression>::PreparedChildren children;
-        duckdb::Value value;
-        TypeAnnotationsPtr annotations;
-    };
-    static Prepared prepare(duckdb::Value &&);
-    static Prepared prepare(duckdb::Value &&, TypeAnnotationsPtr &&);
-    explicit Literal(Prepared &&) noexcept;
-    const duckdb::Value value_;
-    const TypeAnnotationsPtr annotations_;
+    using Fields = PlanningFields<QualifiedNative<duckdb::Value>, QualifiedNative<TypeAnnotationsPtr>>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend class NodeFactory<Literal>;
+    static Prepared prepare(PlanningOwnerAccess &, duckdb::Value);
+    static Prepared prepare(PlanningOwnerAccess &, duckdb::Value, TypeAnnotationsPtr);
+    const Fields fields_;
+    const duckdb::Value &stored_value() const { return fields_.get<0>().get(); }
+    const TypeAnnotationsPtr &stored_annotations() const { return fields_.get<1>().get(); }
+public:
+    void Trace(cppgc::Visitor *visitor) const override { LeafExpression::Trace(visitor); fields_.Trace(visitor); }
+
 };
 // Exact source extractor, not a numeric cast or foldable-expression evaluator.
 struct IntegerLiteral {

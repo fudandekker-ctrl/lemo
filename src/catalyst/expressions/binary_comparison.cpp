@@ -35,8 +35,8 @@ bool BinaryComparison::is_ordering_comparison() const {
         dynamic_cast<const GreaterThan *>(this) || dynamic_cast<const GreaterThanOrEqual *>(this);
 }
 bool BinaryComparison::binding_matches_input() const {
-    return children_resolved() && binding_ && binding_->ordering == is_ordering_comparison() && binding_->input_type.EqualsIncludingCollation(left()->data_type()) &&
-        binding_->input_type.EqualsIncludingCollation(right()->data_type());
+    return children_resolved() && native_binding() && native_binding()->ordering == is_ordering_comparison() && native_binding()->input_type.EqualsIncludingCollation(left()->data_type()) &&
+        native_binding()->input_type.EqualsIncludingCollation(right()->data_type());
 }
 TypeCheckResult BinaryComparison::check_input_data_types() const {
     const auto check = BinaryOperator::check_input_data_types();
@@ -45,33 +45,34 @@ TypeCheckResult BinaryComparison::check_input_data_types() const {
     return {};
 }
 bool BinaryComparison::deterministic() const {
-    return binding_matches_input() && binding_->consistent && !binding_->volatile_expression &&
+    return binding_matches_input() && native_binding()->consistent && !native_binding()->volatile_expression &&
         left()->deterministic() && right()->deterministic();
 }
 bool BinaryComparison::foldable() const { return deterministic() && BinaryExpression::foldable(); }
-bool BinaryComparison::throwable() const { return !binding_matches_input() || binding_->can_throw || left()->throwable() || right()->throwable(); }
-std::shared_ptr<const BinaryComparison> BinaryComparison::with_native_binding(NativeComparisonBinding binding) const {
+bool BinaryComparison::throwable() const { return !binding_matches_input() || native_binding()->can_throw || left()->throwable() || right()->throwable(); }
+execution::PlanningBorrow<const BinaryComparison> BinaryComparison::with_native_binding(NativeComparisonBinding binding) const {
     auto result = CurrentOrigin::with_origin(origin(), [&] { return rebuild(left(), right(), std::move(binding)); });
     result->copy_tags_from(*this);
     return result;
 }
-bool BinaryComparison::same_parameters(const Expression &other) const { return binding_ == static_cast<const BinaryComparison &>(other).binding_; }
-size_t BinaryComparison::parameter_hash() const { return binding_ ? binding_->hash_code() ^ 1 : 0; }
+bool BinaryComparison::same_parameters(const Expression &other) const { return native_binding() == static_cast<const BinaryComparison &>(other).native_binding(); }
+size_t BinaryComparison::parameter_hash() const { return native_binding() ? native_binding()->hash_code() ^ 1 : 0; }
 Expression::Ptr BinaryComparison::copy_with_children(Children children) const {
     if (children.size() != 2) throw std::invalid_argument("BinaryComparison arity");
-    return rebuild(children[0], children[1], binding_);
+    return rebuild(children[0], children[1], native_binding());
 }
 Expression::Ptr BinaryComparison::compute_canonicalized() const {
     auto l = left()->canonicalized(), r = right()->canonicalized();
     // Match Spark's strict hash comparison, including its unchanged tie case.
     if (l->hash_code() > r->hash_code()) {
-        if (dynamic_cast<const LessThan *>(this)) return std::make_shared<GreaterThan>(r,l,binding_);
-        if (dynamic_cast<const GreaterThan *>(this)) return std::make_shared<LessThan>(r,l,binding_);
-        if (dynamic_cast<const LessThanOrEqual *>(this)) return std::make_shared<GreaterThanOrEqual>(r,l,binding_);
-        if (dynamic_cast<const GreaterThanOrEqual *>(this)) return std::make_shared<LessThanOrEqual>(r,l,binding_);
+        auto access = execution::CurrentAccess::get();
+        if (dynamic_cast<const LessThan *>(this)) return NodeFactory<GreaterThan>::make(access, r,l,native_binding());
+        if (dynamic_cast<const GreaterThan *>(this)) return NodeFactory<LessThan>::make(access, r,l,native_binding());
+        if (dynamic_cast<const LessThanOrEqual *>(this)) return NodeFactory<GreaterThanOrEqual>::make(access, r,l,native_binding());
+        if (dynamic_cast<const GreaterThanOrEqual *>(this)) return NodeFactory<LessThanOrEqual>::make(access, r,l,native_binding());
         if (dynamic_cast<const EqualTo *>(this) || dynamic_cast<const EqualNullSafe *>(this)) std::swap(l,r);
     }
-    return rebuild(std::move(l),std::move(r),binding_);
+    return rebuild(std::move(l),std::move(r),native_binding());
 }
 AnyTreeNode::JsonFields BinaryComparison::json_fields() const {
     return {{"left",left()->to_json()},{"right",right()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}};

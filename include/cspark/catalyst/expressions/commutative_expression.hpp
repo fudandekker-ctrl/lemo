@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include "cspark/catalyst/expressions/unevaluable.hpp"
 #include "cspark/catalyst/expressions/expression.hpp"
 #include "cspark/catalyst/expressions/eval_mode.hpp"
@@ -34,13 +35,34 @@ protected:
     static Expression::Ptr build_canonicalized_plan(const Expression &,const Collector &,const Builder &,
         CommutativeOptions,std::optional<EvalMode> = {});
 };
+// std::type_index is a value holding only a const std::type_info identity.
+// It has no expression, heap, callback, or owner lease attachment.
+template<> struct NativeQualification<std::type_index> {
+    static std::type_index prepare(std::type_index value) { validate(value); return value; }
+    static void validate(const std::type_index &) {}
+};
 class MultiCommutativeOp final : public Expression, public detail::UnevaluableMarker {
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>, QualifiedNative<std::type_index>,
+        std::optional<EvalMode>, cppgc::Member<const Expression>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        Fields fields;
+        GCArgs(PreparedOrigin &&origin, Fields &&fields) noexcept
+            : origin(std::move(origin)), fields(std::move(fields)) {}
+        GCArgs(GCArgs &&) noexcept = default;
+        GCArgs(const GCArgs &) = delete;
+    };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<MultiCommutativeOp>;
+    static Prepared prepare(execution::PlanningOwnerAccess &, Children, std::type_index, std::optional<EvalMode>, Ptr);
 public:
-    MultiCommutativeOp(Children operands,std::type_index op_class,std::optional<EvalMode> eval_mode,Ptr original_root);
-    const Children &children() const override { return operands_; }
-    std::type_index op_class() const { return op_class_; }
-    const std::optional<EvalMode> &eval_mode() const { return eval_mode_; }
-    const Ptr &original_root() const { return original_root_; }
+    MultiCommutativeOp(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningChildrenView<const Expression> children() const override;
+    std::type_index op_class() const { return fields_.get<1>().get(); }
+    const std::optional<EvalMode> &eval_mode() const { return fields_.get<2>(); }
+    Ptr original_root() const {
+        auto access = execution::CurrentAccess::get(); return access.local(fields_.get<3>()); }
+    void Trace(cppgc::Visitor *v) const override { Expression::Trace(v); fields_.Trace(v); }
     bool nullable() const override;
     duckdb::LogicalType data_type() const override;
     std::string node_name() const override { return "MultiCommutativeOp"; }
@@ -52,9 +74,6 @@ protected:
     size_t parameter_hash() const override;
     Ptr copy_with_children(Children) const override;
 private:
-    const Children operands_;
-    const std::type_index op_class_;
-    const std::optional<EvalMode> eval_mode_;
-    const Ptr original_root_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

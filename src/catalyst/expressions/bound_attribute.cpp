@@ -20,44 +20,84 @@
 #include "cspark/catalyst/expressions/metadata_attribute.hpp"
 
 namespace cspark::catalyst {
-AttributeSeq::AttributeSeq(std::vector<AttributePtr> attributes) : attributes_(std::move(attributes)) {
-    if (attributes_.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) throw std::invalid_argument("AttributeSeq exceeds ordinal range");
-    for (const auto &attribute : attributes_) {
+FrameLocal<AttributeSeqStored> AttributeSeq::prepare_local(std::vector<AttributePtr> attributes) {
+    auto access = execution::CurrentAccess::get();
+    if (attributes.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        throw std::invalid_argument("AttributeSeq exceeds ordinal range");
+    std::vector<cppgc::Member<const Attribute>> members;
+    members.reserve(attributes.size());
+    bool short_qualifiers = true;
+    for (const auto &attribute : attributes) {
         if (!attribute) throw std::invalid_argument("null AttributeSeq input");
-        has_three_or_less_qualifier_parts_ &= attribute->qualifier().size() <= 3;
+        short_qualifiers &= attribute->qualifier().size() <= 3;
+        members.push_back(access.member(attribute));
     }
+    AttributeSeqStored prepared(std::move(members));
+    prepared.fields_.get<6>() = short_qualifiers;
+    return FrameLocal<AttributeSeqStored>::load(access, prepared);
+}
+AttributeSeq::AttributeSeq(std::vector<AttributePtr> attributes) : local_(prepare_local(std::move(attributes))) {}
+std::vector<AttributePtr> AttributeSeq::attrs() const {
+    auto access = execution::CurrentAccess::get();
+    return FieldRead<std::vector<cppgc::Member<const Attribute>>>::read(access, stored(access).fields_.get<0>());
+}
+AttributePtr AttributeSeq::operator[](size_t ordinal) const {
+    auto access = execution::CurrentAccess::get();
+    return access.local(stored(access).fields_.get<0>().at(ordinal));
+}
+size_t AttributeSeq::size() const {
+    auto access = execution::CurrentAccess::get();
+    return stored(access).fields_.get<0>().size();
 }
 int32_t AttributeSeq::index_of(const ExprId &id) const {
-    std::call_once(index_once_, [&] {
-        for (size_t i = 0; i < attributes_.size(); ++i) index_.emplace(attributes_[i]->expr_id(), static_cast<int32_t>(i));
+    auto access = execution::CurrentAccess::get();
+    const auto &value = stored(access);
+    std::call_once(value.index_once_, [&] {
+        const auto attributes = attrs();
+        for (size_t i = 0; i < attributes.size(); ++i) value.fields_.get<5>().emplace(attributes[i]->expr_id(), static_cast<int32_t>(i));
     });
-    const auto found = index_.find(id);
-    return found == index_.end() ? -1 : found->second;
+    const auto found = value.fields_.get<5>().find(id);
+    return found == value.fields_.get<5>().end() ? -1 : found->second;
 }
-std::string BoundReference::simple_string(size_t) const { return "input[" + std::to_string(ordinal_) + ", " + type_.ToString() + ", " + (nullable_ ? "true" : "false") + ']'; }
+BoundReference::Prepared BoundReference::prepare(PlanningOwnerAccess &access, int32_t ordinal,
+        duckdb::LogicalType type, bool nullable, std::optional<TypeAnnotationsPtr> annotations) {
+    auto origin = capture_origin();
+    auto children = LeafLike<Expression>::prepare_children(access, Children{});
+    auto prepared_annotations = annotations ? *annotations : TypeAnnotations::native_empty(type);
+    validate_type_annotations(type, prepared_annotations);
+    return {{std::move(origin), std::move(children), Fields(std::make_tuple(ordinal,
+        qualify_native(std::move(type)), nullable, qualify_native(std::move(prepared_annotations))))}};
+}
+BoundReference::BoundReference(PlanningOwnerAccess &access, GCArgs &&prepared) noexcept
+    : LeafExpression(access, std::move(prepared.origin), std::move(prepared.children)), fields_(std::move(prepared.fields)) {
+    static_assert(std::is_nothrow_move_constructible_v<Fields>);
+}
+std::string BoundReference::simple_string(size_t) const { return "input[" + std::to_string(stored_ordinal()) + ", " + stored_type().ToString() + ", " + (stored_nullable() ? "true" : "false") + ']'; }
 std::string BoundReference::arg_string(size_t) const { return simple_string(); }
-std::string BoundReference::code_arguments() const { return std::to_string(ordinal_) + ", " + quote_json(type_.ToString()) + ", " + (nullable_ ? "true" : "false"); }
-AnyTreeNode::JsonFields BoundReference::json_fields() const { return {{"ordinal", std::to_string(ordinal_)}, {"dataType", quote_json(type_.ToString())}, {"nullable", nullable_ ? "true" : "false"}}; }
+std::string BoundReference::code_arguments() const { return std::to_string(stored_ordinal()) + ", " + quote_json(stored_type().ToString()) + ", " + (stored_nullable() ? "true" : "false"); }
+AnyTreeNode::JsonFields BoundReference::json_fields() const { return {{"ordinal", std::to_string(stored_ordinal())}, {"dataType", quote_json(stored_type().ToString())}, {"nullable", stored_nullable() ? "true" : "false"}}; }
 bool BoundReference::same_parameters(const Expression &other) const {
     const auto &right = static_cast<const BoundReference &>(other);
-    return ordinal_ == right.ordinal_ && type_.EqualsIncludingCollation(right.type_) && nullable_ == right.nullable_ && same_type_annotations(annotations_, right.annotations_);
+    return stored_ordinal() == right.stored_ordinal() && stored_type().EqualsIncludingCollation(right.stored_type()) && stored_nullable() == right.stored_nullable() && same_type_annotations(stored_annotations(), right.stored_annotations());
 }
-size_t BoundReference::parameter_hash() const { return static_cast<size_t>(type_.Hash()) ^ (std::hash<int32_t>{}(ordinal_) << 1) ^ static_cast<size_t>(nullable_) ^ type_annotations_hash(annotations_); }
+size_t BoundReference::parameter_hash() const { return static_cast<size_t>(stored_type().Hash()) ^ (std::hash<int32_t>{}(stored_ordinal()) << 1) ^ static_cast<size_t>(stored_nullable()) ^ type_annotations_hash(stored_annotations()); }
 Expression::Ptr BoundReference::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("BoundReference leaf arity");
-    return std::make_shared<BoundReference>(ordinal_, type_, nullable_, annotations_);
+    auto access = execution::CurrentAccess::get();
+    return access.cast<const Expression>(NodeFactory<BoundReference>::make(access, stored_ordinal(), stored_type(), stored_nullable(), stored_annotations()));
 }
 Expression::Ptr BindReferences::bind_reference(const Expression::Ptr &expression, const AttributeSeq &input, bool allow_failures) {
     if (!expression) throw std::invalid_argument("null expression to BindReferences");
     return expression->transform([&](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
-        auto attribute = std::dynamic_pointer_cast<const AttributeReference>(node);
+        auto access = execution::CurrentAccess::get();
+        auto attribute = access.cast<const AttributeReference>(node);
         if (!attribute) return {};
         const auto ordinal = input.index_of(attribute->expr_id());
         if (ordinal < 0) {
             if (allow_failures) return {};
             throw std::runtime_error("Couldn't find " + attribute->simple_string() + " in BindReferences input");
         }
-        return std::make_shared<BoundReference>(ordinal, attribute->data_type(), input[static_cast<size_t>(ordinal)]->nullable(), attribute->type_annotations());
+        return access.cast<const Expression>(NodeFactory<BoundReference>::make(access, ordinal, attribute->data_type(), input[static_cast<size_t>(ordinal)]->nullable(), attribute->type_annotations()));
     });
 }
 std::vector<Expression::Ptr> BindReferences::bind_references(const std::vector<Expression::Ptr> &expressions, const AttributeSeq &input) {

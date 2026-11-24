@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include "cspark/catalyst/expressions/in.hpp"
 #include <duckdb/common/types/value.hpp>
 #include <unordered_set>
@@ -48,23 +49,53 @@ private:
     struct Data;
     const std::shared_ptr<const Data> data_;
 };
-class InSet final : public Predicate<UnaryExpression> {
+class InSet;
+// Only InSet preparation can create a payload owner. Copying this value
+// preserves the immutable set identity without accepting a caller control block.
+class NativeLiteralValueSetPayload final {
 public:
-    InSet(Ptr child, std::shared_ptr<const LiteralValueSet> hset,
-        bool legacy_null_in_empty_behavior = false, std::optional<NativeInBinding> binding = {});
-    InSet(Ptr child, LiteralValueSet hset, bool legacy_null_in_empty_behavior = false,
-        std::optional<NativeInBinding> binding = {});
-    const LiteralValueSet &hset() const { return *hset_; }
-    const std::shared_ptr<const LiteralValueSet> &hset_ptr() const { return hset_; }
-    bool legacy_null_in_empty_behavior() const { return legacy_null_in_empty_behavior_; }
-    bool nullable() const override { return child()->nullable() || hset_->has_null(); }
+    NativeLiteralValueSetPayload(const NativeLiteralValueSetPayload &) noexcept = default;
+    NativeLiteralValueSetPayload(NativeLiteralValueSetPayload &&) noexcept = default;
+    const std::shared_ptr<const LiteralValueSet> &value() const { return value_; }
+private:
+    friend class InSet;
+    explicit NativeLiteralValueSetPayload(LiteralValueSet value)
+        : value_(std::make_shared<const LiteralValueSet>(std::move(value))) {}
+    std::shared_ptr<const LiteralValueSet> value_;
+};
+template<> struct NativeQualification<NativeLiteralValueSetPayload> {
+    static NativeLiteralValueSetPayload prepare(NativeLiteralValueSetPayload value) { validate(value); return value; }
+    static void validate(const NativeLiteralValueSetPayload &value) {
+        for (const auto &literal : *value.value()) NativeQualification<duckdb::Value>::validate(literal);
+    }
+};
+class InSet final : public Predicate<UnaryExpression> {
+    using Fields = PlanningFields<QualifiedNative<NativeLiteralValueSetPayload>, bool,
+        std::optional<QualifiedNative<NativeInBinding>>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<InSet>;
+    static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, std::shared_ptr<const LiteralValueSet>,
+                            bool = false, std::optional<NativeInBinding> = {});
+    static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, NativeLiteralValueSetPayload,
+                            bool, std::optional<NativeInBinding>);
+    static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, LiteralValueSet,
+                            bool = false, std::optional<NativeInBinding> = {});
+public:
+    InSet(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Predicate(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    const LiteralValueSet &hset() const { return *hset_ptr(); }
+    const std::shared_ptr<const LiteralValueSet> &hset_ptr() const { return fields_.get<0>().get().value(); }
+    bool legacy_null_in_empty_behavior() const { return fields_.get<1>(); }
+    bool nullable() const override { return child()->nullable() || hset().has_null(); }
+    void Trace(cppgc::Visitor *v) const override { Predicate<UnaryExpression>::Trace(v); fields_.Trace(v); }
     bool deterministic() const override;
     bool foldable() const override;
     bool throwable() const override;
     TypeCheckResult check_input_data_types() const override;
     bool binding_matches_input() const;
-    const std::optional<NativeInBinding> &native_binding() const { return binding_; }
-    std::shared_ptr<const InSet> with_native_binding(NativeInBinding) const;
+    std::optional<NativeInBinding> native_binding() const { const auto &b = fields_.get<2>(); return b ? std::optional<NativeInBinding>(b->get()) : std::nullopt; }
+    execution::PlanningBorrow<const InSet> with_native_binding(NativeInBinding) const;
     std::string node_name() const override { return "InSet"; }
     std::string arg_string(size_t fields) const override;
     std::string simple_string(size_t fields = 25) const override { return arg_string(fields); }
@@ -77,8 +108,6 @@ protected:
     Ptr copy_with_children(Children) const override;
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::INSET}; }
 private:
-    const std::shared_ptr<const LiteralValueSet> hset_;
-    const bool legacy_null_in_empty_behavior_;
-    const std::optional<NativeInBinding> binding_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

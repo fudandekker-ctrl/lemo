@@ -20,13 +20,20 @@
 #include <cctype>
 
 namespace cspark::catalyst {
-Expression::Expression() = default;
-Expression::Expression(PreparedOrigin &&origin) noexcept : TreeNode<Expression>(std::move(origin)) {
+Expression::Expression(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : TreeNode<Expression>(access, std::move(origin)) {
     static_assert(std::is_nothrow_default_constructible_v<std::once_flag>);
-    static_assert(std::is_nothrow_default_constructible_v<std::unique_ptr<AttributeSet>>);
-    static_assert(std::is_nothrow_default_constructible_v<Ptr>);
+    static_assert(std::is_nothrow_default_constructible_v<std::unique_ptr<AttributeSetStored>>);
+    static_assert(std::is_nothrow_default_constructible_v<cppgc::Member<const Expression>>);
 }
 Expression::~Expression() = default;
+void PlanningFieldTraits<std::unique_ptr<AttributeSetStored>>::trace(cppgc::Visitor *visitor,
+        const std::unique_ptr<AttributeSetStored> &value) { if (value) value->Trace(visitor); }
+void PlanningFieldTraits<std::unique_ptr<AttributeSetStored>>::pin_into(PlanningOwnerAccess &access,
+        const std::unique_ptr<AttributeSetStored> &value) { if (value) value->pin_into(access); }
+void Expression::Trace(cppgc::Visitor *visitor) const {
+    TreeNode<Expression>::Trace(visitor);
+    graph_cache_.Trace(visitor);
+}
 bool Expression::deterministic() const {
     std::call_once(deterministic_once_, [&] { deterministic_ = std::all_of(children().begin(), children().end(), [](const auto &c) { return c->deterministic(); }); });
     return deterministic_;
@@ -41,8 +48,13 @@ bool Expression::resolved() const {
     return resolved_;
 }
 AttributeSet Expression::references() const {
-    std::call_once(references_once_, [&] { references_ = std::make_unique<AttributeSet>(AttributeSet::from_expressions(children())); });
-    return *references_;
+    std::call_once(references_once_, [&] { auto access = execution::CurrentAccess::get();
+        auto value = AttributeSet::from_expressions(Children(children().begin(), children().end()));
+        auto stored = FieldCodec<AttributeSet>::store(access, std::move(value));
+        graph_cache_.get<0>() = std::make_unique<AttributeSetStored>(std::move(stored)); });
+    auto access = execution::CurrentAccess::get();
+    graph_cache_.get<0>()->pin_into(access);
+    return FieldRead<AttributeSetStored>::read(access, *graph_cache_.get<0>());
 }
 Expression::Ptr Expression::compute_canonicalized() const {
     Children canonical;
@@ -53,11 +65,12 @@ Expression::Ptr Expression::canonicalized() const {
     std::call_once(canonical_once_, [&] {
         auto result = compute_canonicalized();
         if (!result) throw std::invalid_argument("null canonical expression");
-        // Canonical leaves commonly return this; retaining self would leak a
-        // shared_ptr cycle. A null cache represents this, never a failed rule.
-        if (result.get() != this) canonical_ = std::move(result);
+        // Self is a real traced graph edge; cppgc can collect canonical cycles.
+        auto access = execution::CurrentAccess::get();
+        graph_cache_.get<1>() = access.member(result);
     });
-    return canonical_ ? canonical_ : self();
+    auto access = execution::CurrentAccess::get();
+    return access.local(graph_cache_.get<1>());
 }
 bool Expression::semantic_equals(const Expression &other) const {
     return deterministic() && other.deterministic() && canonicalized()->fast_equals(*other.canonicalized());
@@ -68,7 +81,8 @@ Expression::Ptr Expression::fresh_copy_if_contains_stateful_expression() const {
     bool changed = stateful();
     for (const auto &child : children()) {
         auto copy = child->fresh_copy_if_contains_stateful_expression();
-        changed |= copy.get() != child.get();
+        auto access = execution::CurrentAccess::get();
+        changed |= !access.same_identity(copy, child);
         replacement.push_back(std::move(copy));
     }
     // Bypass structural equality: an equal stateful leaf must still be fresh.

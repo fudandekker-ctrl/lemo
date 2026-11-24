@@ -26,33 +26,44 @@ size_t NativeLeastBinding::hash_code() const {
     return input_type.Hash() ^ (static_cast<size_t>(consistent) << 1) ^
         (static_cast<size_t>(volatile_expression) << 2) ^ (static_cast<size_t>(can_throw) << 3);
 }
-Least::Least(Children children, std::optional<NativeLeastBinding> binding)
-    : children_(std::move(children)), binding_(std::move(binding)) {
-    for (const auto &child : children_) if (!child) throw std::invalid_argument("null Least child");
+Least::Prepared Least::prepare(execution::PlanningOwnerAccess &access, Children pins,
+                              std::optional<NativeLeastBinding> binding) {
+    auto origin = capture_origin();
+    std::vector<cppgc::Member<const Expression>> children;
+    children.reserve(pins.size());
+    for (const auto &child : pins) {
+        if (!child) throw std::invalid_argument("null Least child");
+        children.push_back(access.member(child));
+    }
+    std::optional<QualifiedNative<NativeLeastBinding>> native;
+    if (binding) native.emplace(qualify_native(std::move(*binding)));
+    Fields fields(std::make_tuple(std::move(children), std::move(native)));
+    return {{std::move(origin), std::move(fields)}, std::move(pins)};
 }
 bool Least::binding_matches_input() const {
-    return binding_ && children_.size() > 1 && children_resolved() &&
-        std::all_of(children_.begin(), children_.end(), [&](const auto &child) {
-            return child->data_type().EqualsIncludingCollation(binding_->input_type);
+    return native_binding() && this->children().size() > 1 && children_resolved() &&
+        std::all_of(this->children().begin(), this->children().end(), [&](const auto &child) {
+            return child->data_type().EqualsIncludingCollation(native_binding()->input_type);
         });
 }
-std::shared_ptr<const Least> Least::with_native_binding(NativeLeastBinding binding) const {
-    auto result = CurrentOrigin::with_origin(origin(), [&] { return std::make_shared<Least>(children_, std::move(binding)); });
+execution::PlanningBorrow<const Least> Least::with_native_binding(NativeLeastBinding binding) const {
+    auto access = execution::CurrentAccess::get();
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<Least>::make(access, Children(this->children().begin(), this->children().end()), std::move(binding)); });
     result->copy_tags_from(*this);
     return result;
 }
 bool Least::nullable() const {
-    return std::all_of(children_.begin(), children_.end(), [](const auto &child) { return child->nullable(); });
+    return std::all_of(this->children().begin(), this->children().end(), [](const auto &child) { return child->nullable(); });
 }
 bool Least::foldable() const {
-    return std::all_of(children_.begin(), children_.end(), [](const auto &child) { return child->foldable(); });
+    return std::all_of(this->children().begin(), this->children().end(), [](const auto &child) { return child->foldable(); });
 }
 bool Least::deterministic() const {
-    return binding_matches_input() && binding_->consistent && !binding_->volatile_expression && Expression::deterministic();
+    return binding_matches_input() && native_binding()->consistent && !native_binding()->volatile_expression && Expression::deterministic();
 }
-bool Least::throwable() const { return !binding_matches_input() || binding_->can_throw || Expression::throwable(); }
+bool Least::throwable() const { return !binding_matches_input() || native_binding()->can_throw || Expression::throwable(); }
 TypeCheckResult Least::check_input_data_types() const {
-    if (children_.size() <= 1) throw std::invalid_argument("WRONG_NUM_ARGS.WITHOUT_SUGGESTION: least requires > 1 inputs");
+    if (this->children().size() <= 1) throw std::invalid_argument("WRONG_NUM_ARGS.WITHOUT_SUGGESTION: least requires > 1 inputs");
     const auto types = input_types_for_merging();
     for (const auto &type : types) if (!type.EqualsIncludingCollation(types[0])) {
         std::string names = "[";
@@ -62,26 +73,27 @@ TypeCheckResult Least::check_input_data_types() const {
     if (!binding_matches_input()) return {TypeCheckResult::Kind::Failure, "Least requires native ordering/builtin qualification for current inputs", {}};
     return {};
 }
-bool Least::same_parameters(const Expression &other) const { return binding_ == static_cast<const Least &>(other).binding_; }
+bool Least::same_parameters(const Expression &other) const { return native_binding() == static_cast<const Least &>(other).native_binding(); }
 Expression::Ptr Least::compute_canonicalized() const {
-    return std::make_shared<Least>(order_commutative(*this, [](const Expression &node) -> std::optional<Children> {
-        if (const auto *least = dynamic_cast<const Least *>(&node)) return least->children();
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<Least>::make(access, order_commutative(*this, [](const Expression &node) -> std::optional<Children> {
+        if (const auto *least = dynamic_cast<const Least *>(&node)) return Children(least->children().begin(), least->children().end());
         return {};
-    }), binding_);
+    }), native_binding());
 }
 std::string Least::arg_string(size_t fields) const {
     std::string text;
-    for (const auto &child : children_) { if (!text.empty()) text += ", "; text += child->simple_string(fields); }
+    for (const auto &child : this->children()) { if (!text.empty()) text += ", "; text += child->simple_string(fields); }
     return text;
 }
 std::string Least::code_arguments() const {
     std::string text = "Seq(";
-    for (size_t i = 0; i < children_.size(); ++i) { if (i) text += ','; text += children_[i]->as_code(); }
+    for (size_t i = 0; i < this->children().size(); ++i) { if (i) text += ','; text += this->children()[i]->as_code(); }
     return text + ')';
 }
 AnyTreeNode::JsonFields Least::json_fields() const {
     std::string text = "[";
-    for (size_t i = 0; i < children_.size(); ++i) { if (i) text += ','; text += children_[i]->to_json(); }
+    for (size_t i = 0; i < this->children().size(); ++i) { if (i) text += ','; text += this->children()[i]->to_json(); }
     return {{"children", text + ']'}, {"nativeBound", binding_matches_input() ? "true" : "false"}};
 }
 } // namespace cspark::catalyst

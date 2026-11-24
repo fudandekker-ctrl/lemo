@@ -21,63 +21,61 @@
 #include <type_traits>
 
 namespace cspark::catalyst {
-Literal::Prepared Literal::prepare(duckdb::Value &&value) {
+Literal::Prepared Literal::prepare(PlanningOwnerAccess &access, duckdb::Value value) {
     auto origin = capture_origin();
-    auto children = LeafLike<Expression>::prepare_children(Children{});
-    // Keep the original single-argument precedence: native annotations before
-    // Value domain validation. All fallible work precedes the consuming ctor.
+    auto children = LeafLike<Expression>::prepare_children(access, Children{});
     auto annotations = TypeAnnotations::native_empty(value.type());
     if (!value.IsValid()) throw std::invalid_argument("Literal requires a valid DuckDB Value");
-    return {std::move(origin), std::move(children), std::move(value), std::move(annotations)};
+    return {{std::move(origin), std::move(children), Fields(std::make_tuple(
+        qualify_native(std::move(value)), qualify_native(std::move(annotations))))}};
 }
-Literal::Prepared Literal::prepare(duckdb::Value &&value, TypeAnnotationsPtr &&annotations) {
+Literal::Prepared Literal::prepare(PlanningOwnerAccess &access, duckdb::Value value, TypeAnnotationsPtr annotations) {
     auto origin = capture_origin();
-    auto children = LeafLike<Expression>::prepare_children(Children{});
+    auto children = LeafLike<Expression>::prepare_children(access, Children{});
     validate_type_annotations(value.type(), annotations);
     if (!value.IsValid()) throw std::invalid_argument("Literal requires a valid DuckDB Value");
-    return {std::move(origin), std::move(children), std::move(value), std::move(annotations)};
+    return {{std::move(origin), std::move(children), Fields(std::make_tuple(
+        qualify_native(std::move(value)), qualify_native(std::move(annotations))))}};
 }
-Literal::Literal(duckdb::Value value) : Literal(prepare(std::move(value))) {}
-Literal::Literal(duckdb::Value value, TypeAnnotationsPtr annotations)
-    : Literal(prepare(std::move(value), std::move(annotations))) {}
-Literal::Literal(Prepared &&prepared) noexcept
-    : LeafExpression(std::move(prepared.origin), std::move(prepared.children)),
-      value_(std::move(prepared.value)), annotations_(std::move(prepared.annotations)) {
-    // DuckDB 2.0.0 Value.hpp and value.cpp:184-187: moves of type_/value_info_
-    // and a scalar tag/union copy, with an explicit noexcept contract.
-    static_assert(std::is_nothrow_move_constructible_v<duckdb::Value>);
-    static_assert(std::is_nothrow_move_constructible_v<PreparedOrigin>);
-    static_assert(std::is_nothrow_move_constructible_v<LeafLike<Expression>::PreparedChildren>);
-    static_assert(std::is_nothrow_move_constructible_v<TypeAnnotationsPtr>);
+Literal::Literal(PlanningOwnerAccess &access, GCArgs &&prepared) noexcept
+    : LeafExpression(access, std::move(prepared.origin), std::move(prepared.children)), fields_(std::move(prepared.fields)) {
+    static_assert(std::is_nothrow_move_constructible_v<Fields>);
 }
 bool Literal::same_parameters(const Expression &other) const {
     const auto &right = static_cast<const Literal &>(other);
     // Constants must have the same representation, including nested VARIANT
     // payload types; SQL value equality alone is insufficient for substitution.
-    return same_type_annotations(annotations_, right.annotations_) &&
-        duckdb::BoundConstantExpression(value_).Equals(duckdb::BoundConstantExpression(right.value_));
+    return same_type_annotations(stored_annotations(), right.stored_annotations()) &&
+        duckdb::BoundConstantExpression(stored_value()).Equals(duckdb::BoundConstantExpression(right.stored_value()));
 }
 size_t Literal::parameter_hash() const {
-    return static_cast<size_t>(duckdb::BoundConstantExpression(value_).Hash()) ^ type_annotations_hash(annotations_);
+    return static_cast<size_t>(duckdb::BoundConstantExpression(stored_value()).Hash()) ^ type_annotations_hash(stored_annotations());
 }
 Expression::Ptr Literal::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("Literal leaf arity");
-    return std::make_shared<Literal>(value_, annotations_);
+    auto access = execution::CurrentAccess::get();
+    return access.cast<const Expression>(NodeFactory<Literal>::make(access, stored_value(), stored_annotations()));
 }
 std::vector<TreePattern> Literal::node_patterns() const {
-    if (value_.IsNull()) return {TreePattern::LITERAL, TreePattern::NULL_LITERAL};
-    if (value_.type().id() == duckdb::LogicalTypeId::BOOLEAN) return {TreePattern::LITERAL, TreePattern::TRUE_OR_FALSE_LITERAL};
+    if (stored_value().IsNull()) return {TreePattern::LITERAL, TreePattern::NULL_LITERAL};
+    if (stored_value().type().id() == duckdb::LogicalTypeId::BOOLEAN) return {TreePattern::LITERAL, TreePattern::TRUE_OR_FALSE_LITERAL};
     return {TreePattern::LITERAL};
 }
-std::string Literal::code_arguments() const { return quote_json(value_.ToString()) + ", " + quote_json(value_.type().ToString()); }
+std::string Literal::code_arguments() const { return quote_json(stored_value().ToString()) + ", " + quote_json(stored_value().type().ToString()); }
 AnyTreeNode::JsonFields Literal::json_fields() const {
-    return {{"value", value_.IsNull() ? "null" : quote_json(value_.ToString())}, {"dataType", quote_json(value_.type().ToString())}};
+    return {{"value", stored_value().IsNull() ? "null" : quote_json(stored_value().ToString())}, {"dataType", quote_json(stored_value().type().ToString())}};
 }
-const std::shared_ptr<const Literal> &Literal::true_literal() {
-    static const auto literal = std::make_shared<const Literal>(duckdb::Value::BOOLEAN(true)); return literal;
+execution::PlanningBorrow<const Literal> Literal::true_literal() {
+    auto access = execution::CurrentAccess::get();
+    return access.host_service<Literal>("cspark.catalyst.Literal.true", [](PlanningOwnerAccess &owner) {
+        return NodeFactory<Literal>::make(owner, duckdb::Value::BOOLEAN(true));
+    });
 }
-const std::shared_ptr<const Literal> &Literal::false_literal() {
-    static const auto literal = std::make_shared<const Literal>(duckdb::Value::BOOLEAN(false)); return literal;
+execution::PlanningBorrow<const Literal> Literal::false_literal() {
+    auto access = execution::CurrentAccess::get();
+    return access.host_service<Literal>("cspark.catalyst.Literal.false", [](PlanningOwnerAccess &owner) {
+        return NodeFactory<Literal>::make(owner, duckdb::Value::BOOLEAN(false));
+    });
 }
 std::optional<int32_t> IntegerLiteral::unapply(const Expression &expression) {
     const auto *literal=dynamic_cast<const Literal *>(&expression);

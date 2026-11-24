@@ -26,12 +26,23 @@ public:
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
 protected:
-    explicit TaggingExpression(Ptr child) : UnaryExpression(std::move(child)) {}
+    TaggingExpression(execution::PlanningOwnerAccess &access, PreparedOrigin &&origin, UnaryLike<Expression>::PreparedChildren &&children) noexcept
+        : UnaryExpression(access, std::move(origin), std::move(children)) {}
 };
 
 class KnownFloatingPointNormalized final : public TaggingExpression {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<KnownFloatingPointNormalized>;
+    static Prepared prepare(execution::PlanningOwnerAccess &access, Ptr child) {
+        auto origin = capture_origin();
+        Children pins{std::move(child)};
+        auto children = UnaryLike<Expression>::prepare_children(access, pins);
+        return {{std::move(origin), std::move(children)}, std::move(pins)};
+    }
 public:
-    explicit KnownFloatingPointNormalized(Ptr child) : TaggingExpression(std::move(child)) {}
+    KnownFloatingPointNormalized(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TaggingExpression(access, std::move(args.origin), std::move(args.children)) {}
     std::string node_name() const override { return "KnownFloatingPointNormalized"; }
     std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }

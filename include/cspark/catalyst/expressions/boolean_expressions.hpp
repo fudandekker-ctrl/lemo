@@ -24,8 +24,18 @@
 
 namespace cspark::catalyst {
 class Not final : public ImplicitCastInputTypesExpression<Predicate<UnaryExpression>> {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<Not>;
+    static Prepared prepare(execution::PlanningOwnerAccess &access, Ptr child) {
+        auto origin = capture_origin();
+        Children pins{std::move(child)};
+        auto children = UnaryLike<Expression>::prepare_children(access, pins);
+        return {{std::move(origin), std::move(children)}, std::move(pins)};
+    }
 public:
-    explicit Not(Ptr child) : ImplicitCastInputTypesExpression<Predicate<UnaryExpression>>(std::move(child)) {}
+    Not(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ImplicitCastInputTypesExpression<Predicate<UnaryExpression>>(access, std::move(args.origin), std::move(args.children)) {}
     InputTypes input_types() const override { return {NativeInputType::exact(duckdb::LogicalType::BOOLEAN)}; }
     bool null_intolerant() const override { return true; }
     std::string node_name() const override { return "Not"; }
@@ -37,15 +47,24 @@ protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if (children.size() != 1) throw std::invalid_argument("Not arity");
-        return std::make_shared<Not>(children[0]);
+        return NodeFactory<Not>::make(access, children[0]);
     }
     Ptr compute_canonicalized() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::NOT}; }
 };
 class And final : public Predicate<BinaryOperator>, public CommutativeExpression {
+    struct GCArgs {
+        PreparedOrigin origin;
+        BinaryLike<Expression>::PreparedChildren children;
+        PlanningFields<int32_t> fields;
+    };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<And>;
+    static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, Ptr, CommutativeOptions = {});
 public:
-    And(Ptr left,Ptr right,CommutativeOptions options = {});
+    And(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
     NativeInputType input_type() const override { return NativeInputType::exact(duckdb::LogicalType::BOOLEAN); }
     std::string symbol() const override { return "&&"; }
     std::string sql_operator() const override { return "AND"; }
@@ -56,24 +75,27 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children c) const override { return std::make_shared<And>(c.at(0),c.at(1),options_); }
+    Ptr copy_with_children(Children c) const override {
+        auto access = execution::CurrentAccess::get(); return NodeFactory<And>::make(access, c.at(0),c.at(1),options()); }
     Ptr compute_canonicalized() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::AND}; }
 private:
-    // Internal legacy shared-child preparation, consumed once by delegation.
-    // It is not a GC argument pack or a separately constructible graph node.
-    struct Prepared {
-        PreparedOrigin origin;
-        BinaryLike<Expression>::PreparedChildren children;
-        CommutativeOptions options;
-    };
-    static Prepared prepare(Ptr, Ptr, CommutativeOptions);
-    explicit And(Prepared &&) noexcept;
-    const CommutativeOptions options_;
+    const PlanningFields<int32_t> fields_;
+    CommutativeOptions options() const { return {fields_.get<0>()}; }
+public:
+    void Trace(cppgc::Visitor *v) const override { Predicate<BinaryOperator>::Trace(v); fields_.Trace(v); }
 };
 class Or final : public Predicate<BinaryOperator>, public CommutativeExpression {
+    struct GCArgs {
+        PreparedOrigin origin;
+        BinaryLike<Expression>::PreparedChildren children;
+        PlanningFields<int32_t> fields;
+    };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<Or>;
+    static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, Ptr, CommutativeOptions = {});
 public:
-    Or(Ptr left,Ptr right,CommutativeOptions options = {}) : Predicate(std::move(left),std::move(right)),options_(options) {}
+    Or(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
     NativeInputType input_type() const override { return NativeInputType::exact(duckdb::LogicalType::BOOLEAN); }
     std::string symbol() const override { return "||"; }
     std::string sql_operator() const override { return "OR"; }
@@ -84,11 +106,15 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children c) const override { return std::make_shared<Or>(c.at(0),c.at(1),options_); }
+    Ptr copy_with_children(Children c) const override {
+        auto access = execution::CurrentAccess::get(); return NodeFactory<Or>::make(access, c.at(0),c.at(1),options()); }
     Ptr compute_canonicalized() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::OR}; }
 private:
-    const CommutativeOptions options_;
+    const PlanningFields<int32_t> fields_;
+    CommutativeOptions options() const { return {fields_.get<0>()}; }
+public:
+    void Trace(cppgc::Visitor *v) const override { Predicate<BinaryOperator>::Trace(v); fields_.Trace(v); }
 };
 class PredicateHelper : public AliasHelper {
 public:

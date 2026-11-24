@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/expression.hpp"
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 
 namespace cspark::catalyst {
 class ConditionalExpression : public Expression {
@@ -27,6 +28,9 @@ public:
     virtual Children always_evaluated_inputs() const = 0;
     virtual Ptr with_new_always_evaluated_inputs(Children) const = 0;
     virtual std::vector<Children> branch_groups() const = 0;
+protected:
+    ConditionalExpression(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
+        : Expression(access, std::move(origin)) {}
 };
 // Scala trait composition with a single Expression subobject. Children must
 // already have the same DuckDB type; coercion belongs to native binding, not
@@ -35,9 +39,9 @@ template<class ExpressionBase = Expression> class ComplexTypeMergingExpression :
 public:
     virtual std::vector<duckdb::LogicalType> input_types_for_merging() const {
         std::call_once(input_types_once_, [&] {
-            input_types_ = compute_input_types_for_merging();
+            type_cache_.template get<0>() = qualify_native(compute_input_types_for_merging());
         });
-        return input_types_;
+        return type_cache_.template get<0>()->get();
     }
     void data_type_check() const {
         const auto types = input_types_for_merging();
@@ -48,14 +52,19 @@ public:
     duckdb::LogicalType data_type() const override {
         std::call_once(type_once_, [&] {
             data_type_check();
-            type_ = std::make_unique<duckdb::LogicalType>(input_types_for_merging()[0]);
+            type_cache_.template get<1>() = qualify_native(input_types_for_merging()[0]);
         });
-        return *type_;
+        return type_cache_.template get<1>()->get();
     }
+    void Trace(cppgc::Visitor *visitor) const override { ExpressionBase::Trace(visitor); type_cache_.Trace(visitor); }
     TypeAnnotationsPtr type_annotations() const override {
         return merge_common_type_annotations(data_type(), compute_inputs_for_type_annotations());
     }
 protected:
+    template<class... Args>
+    ComplexTypeMergingExpression(PlanningOwnerAccess &access, Args &&...args) noexcept
+        : ExpressionBase(access, std::forward<Args>(args)...) {
+    }
     virtual std::vector<AnnotatedType> compute_inputs_for_type_annotations() const {
         std::vector<AnnotatedType> types;
         for (const auto &child : this->children()) types.emplace_back(child->data_type(), child->type_annotations());
@@ -68,7 +77,9 @@ protected:
     }
 private:
     mutable std::once_flag input_types_once_, type_once_;
-    mutable std::vector<duckdb::LogicalType> input_types_;
-    mutable std::unique_ptr<duckdb::LogicalType> type_;
+    mutable PlanningFields<std::optional<QualifiedNative<std::vector<duckdb::LogicalType>>>,
+        std::optional<QualifiedNative<duckdb::LogicalType>>> type_cache_ {
+        std::tuple<std::optional<QualifiedNative<std::vector<duckdb::LogicalType>>>,
+            std::optional<QualifiedNative<duckdb::LogicalType>>>{}};
 };
 } // namespace cspark::catalyst

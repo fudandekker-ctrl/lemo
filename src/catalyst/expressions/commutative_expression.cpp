@@ -26,45 +26,61 @@ Expression::Children CommutativeExpression::gather_commutative(const Expression:
     std::deque<Expression::Ptr> queue{expression};
     while (!queue.empty()) {
         auto current=std::move(queue.front()); queue.pop_front();
-        auto operands=dynamic_cast<const CommutativeExpression *>(current.get()) ? collect(*current) : std::nullopt;
+        auto operands=dynamic_cast<const CommutativeExpression *>(current.operator->()) ? collect(*current) : std::nullopt;
         if (operands) queue.insert(queue.end(),operands->begin(),operands->end());
         else result.push_back(current->canonicalized());
     }
     return result;
 }
 Expression::Children CommutativeExpression::order_commutative(const Expression &root, const Collector &collect) {
-    auto operands = gather_commutative(root.shared_from_this(), collect);
+    auto operands = gather_commutative(root.self(), collect);
     std::stable_sort(operands.begin(), operands.end(), [](const auto &l, const auto &r) { return l->hash_code() < r->hash_code(); });
     return operands;
 }
 Expression::Ptr CommutativeExpression::build_canonicalized_plan(const Expression &root,const Collector &collect,
     const Builder &build,CommutativeOptions options,std::optional<EvalMode> mode) {
+        auto access = execution::CurrentAccess::get();
     auto operands = order_commutative(root, collect);
     if (static_cast<int64_t>(operands.size())<options.multi_commutative_op_threshold) {
         auto result=operands.at(0);
         for (size_t i=1;i<operands.size();++i) result=build(std::move(result),operands[i]);
         return result;
     }
-    // Scala can retain originalRoot through GC. C++ uses a fresh same-fields
-    // copy so root -> canonical cache -> Multi -> root never forms a cycle.
-    return std::make_shared<MultiCommutativeOp>(std::move(operands),typeid(root),mode,root.make_copy(root.children()));
+    // The original root is a traced strong edge; canonical cycles are collector-owned.
+    return NodeFactory<MultiCommutativeOp>::make(access, std::move(operands),typeid(root),mode,root.self());
 }
-MultiCommutativeOp::MultiCommutativeOp(Children operands,std::type_index op_class,std::optional<EvalMode> mode,Ptr root)
-    : operands_(std::move(operands)),op_class_(op_class),eval_mode_(mode),original_root_(std::move(root)) {
-    if (!original_root_) throw std::invalid_argument("null MultiCommutativeOp original root");
-    for (const auto &operand : operands_) if (!operand) throw std::invalid_argument("null MultiCommutativeOp operand");
+MultiCommutativeOp::Prepared MultiCommutativeOp::prepare(execution::PlanningOwnerAccess &access,
+    Children operands, std::type_index op_class, std::optional<EvalMode> mode, Ptr root) {
+    auto origin = capture_origin();
+    if (!root) throw std::invalid_argument("null MultiCommutativeOp original root");
+    Children pins = operands;
+    pins.push_back(root);
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(operands.size());
+    for (const auto &operand : operands) {
+        if (!operand) throw std::invalid_argument("null MultiCommutativeOp operand");
+        stored.push_back(access.member(operand));
+    }
+    auto native_class = qualify_native(std::move(op_class));
+    Fields fields(std::make_tuple(std::move(stored), std::move(native_class), mode, access.member(root)));
+    return {{std::move(origin), std::move(fields)}, std::move(pins)};
 }
-bool MultiCommutativeOp::nullable() const { return std::any_of(operands_.begin(),operands_.end(),[](const auto &e) { return e->nullable(); }); }
+MultiCommutativeOp::MultiCommutativeOp(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : Expression(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+PlanningChildrenView<const Expression> MultiCommutativeOp::children() const {
+    return member_view(fields_.get<0>());
+}
+bool MultiCommutativeOp::nullable() const { return std::any_of(children().begin(),children().end(),[](const auto &e) { return e->nullable(); }); }
 duckdb::LogicalType MultiCommutativeOp::data_type() const {
     // Native arithmetic currently admits only a proven commutative pair;
     // arbitrary Decimal reduction and reassociation require engine proof.
-    if (dynamic_cast<const And *>(original_root_.get()) || dynamic_cast<const Or *>(original_root_.get())) return original_root_->data_type();
-    if (const auto *arithmetic = dynamic_cast<const BinaryArithmetic *>(original_root_.get())) {
-        if (!arithmetic->can_commute() || operands_.size() != 2)
+    if (dynamic_cast<const And *>(original_root().operator->()) || dynamic_cast<const Or *>(original_root().operator->())) return original_root()->data_type();
+    if (const auto *arithmetic = dynamic_cast<const BinaryArithmetic *>(original_root().operator->())) {
+        if (!arithmetic->can_commute() || children().size() != 2)
             throw std::logic_error("native arithmetic reassociation is not proven");
         const auto inputs = arithmetic->function()->input_types();
-        for (size_t i = 0; i < operands_.size(); ++i)
-            if (!(AnnotatedType{operands_[i]->data_type(), operands_[i]->type_annotations()} == inputs[i]))
+        for (size_t i = 0; i < children().size(); ++i)
+            if (!(AnnotatedType{children()[i]->data_type(), children()[i]->type_annotations()} == inputs[i]))
                 throw std::logic_error("native arithmetic canonical operand type changed");
         return arithmetic->data_type();
     }
@@ -72,24 +88,25 @@ duckdb::LogicalType MultiCommutativeOp::data_type() const {
 }
 bool MultiCommutativeOp::same_parameters(const Expression &other) const {
     const auto &m=static_cast<const MultiCommutativeOp &>(other);
-    if (op_class_ != m.op_class_ || eval_mode_ != m.eval_mode_) return false;
-    const auto *a = dynamic_cast<const BinaryArithmetic *>(original_root_.get());
-    const auto *b = dynamic_cast<const BinaryArithmetic *>(m.original_root_.get());
+    if (op_class() != m.op_class() || eval_mode() != m.eval_mode()) return false;
+    const auto *a = dynamic_cast<const BinaryArithmetic *>(original_root().operator->());
+    const auto *b = dynamic_cast<const BinaryArithmetic *>(m.original_root().operator->());
     if (bool(a) != bool(b)) return false;
     return !a || (a->binding_matches_input() && b->binding_matches_input() && a->function()->equals(*b->function()));
 }
 size_t MultiCommutativeOp::parameter_hash() const {
-    size_t hash = op_class_.hash_code() ^ (eval_mode_ ? static_cast<size_t>(*eval_mode_) + 1 : 0);
-    if (const auto *arithmetic = dynamic_cast<const BinaryArithmetic *>(original_root_.get()))
+    size_t hash = op_class().hash_code() ^ (eval_mode() ? static_cast<size_t>(*eval_mode()) + 1 : 0);
+    if (const auto *arithmetic = dynamic_cast<const BinaryArithmetic *>(original_root().operator->()))
         if (arithmetic->function()) hash ^= arithmetic->function()->hash_code();
     return hash;
 }
-Expression::Ptr MultiCommutativeOp::copy_with_children(Children children) const { return std::make_shared<MultiCommutativeOp>(std::move(children),op_class_,eval_mode_,original_root_); }
-std::string MultiCommutativeOp::arg_string(size_t) const { return original_root_->node_name()+", "+std::to_string(operands_.size())+" operands"; }
+Expression::Ptr MultiCommutativeOp::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get(); return NodeFactory<MultiCommutativeOp>::make(access, std::move(children),op_class(),eval_mode(),original_root()); }
+std::string MultiCommutativeOp::arg_string(size_t) const { return original_root()->node_name()+", "+std::to_string(children().size())+" operands"; }
 std::string MultiCommutativeOp::code_arguments() const { return arg_string(0); }
 AnyTreeNode::JsonFields MultiCommutativeOp::json_fields() const {
     std::string operands="[";
-    for (size_t i=0;i<operands_.size();++i) { if(i)operands+=','; operands+=operands_[i]->to_json(); }
-    return {{"operands",operands+']'},{"opClass",quote_json(original_root_->node_name())},{"evalMode",eval_mode_?quote_json(*eval_mode_==EvalMode::Legacy?"LEGACY":*eval_mode_==EvalMode::Ansi?"ANSI":"TRY"):"null"}};
+    for (size_t i=0;i<children().size();++i) { if(i)operands+=','; operands+=children()[i]->to_json(); }
+    return {{"operands",operands+']'},{"opClass",quote_json(original_root()->node_name())},{"evalMode",eval_mode()?quote_json(*eval_mode()==EvalMode::Legacy?"LEGACY":*eval_mode()==EvalMode::Ansi?"ANSI":"TRY"):"null"}};
 }
 } // namespace cspark::catalyst

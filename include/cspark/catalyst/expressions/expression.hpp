@@ -18,10 +18,19 @@
 #pragma once
 #include "cspark/catalyst/expressions/struct_field.hpp"
 #include "cspark/catalyst/trees/tree_node.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include <duckdb/common/types.hpp>
 
 namespace cspark::catalyst {
 class AttributeSet;
+class AttributeSetStored;
+// This exact native owner contains a traced AttributeSet, never an opaque leaf.
+template<> struct PlanningFieldTraits<std::unique_ptr<AttributeSetStored>> {
+    static constexpr bool allowed = true;
+    static constexpr bool graph_free = false;
+    static void trace(cppgc::Visitor *, const std::unique_ptr<AttributeSetStored> &);
+    static void pin_into(PlanningOwnerAccess &, const std::unique_ptr<AttributeSetStored> &);
+};
 struct TypeCheckResult {
     enum class Kind { Success, Failure, DataTypeMismatch, InvalidFormat };
     Kind kind = Kind::Success;
@@ -33,6 +42,8 @@ struct TypeCheckResult {
 class Expression : public TreeNode<Expression> {
 public:
     ~Expression() override;
+    Ptr self() const { return TreeNode<Expression>::self(); }
+    void Trace(cppgc::Visitor *) const override;
     virtual bool foldable() const { return false; }
     virtual bool deterministic() const;
     virtual bool nullable() const = 0;
@@ -53,14 +64,13 @@ public:
     virtual std::string sql() const;
     std::string verbose_string(size_t fields) const final { return simple_string(fields); }
 protected:
-    Expression();
-    explicit Expression(PreparedOrigin &&) noexcept;
+    Expression(PlanningOwnerAccess &, PreparedOrigin &&) noexcept;
     virtual Ptr compute_canonicalized() const;
 private:
     mutable std::once_flag deterministic_once_, throwable_once_, resolved_once_, references_once_, canonical_once_;
     mutable bool deterministic_ = false, throwable_ = false, resolved_ = false;
-    mutable std::unique_ptr<AttributeSet> references_;
-    mutable Ptr canonical_;
+    mutable PlanningFields<std::unique_ptr<AttributeSetStored>, cppgc::Member<const Expression>> graph_cache_ {
+        std::tuple<std::unique_ptr<AttributeSetStored>, cppgc::Member<const Expression>>{}};
 };
 // Scala LeafExpression trait identity, including named leaf expressions.
 // LeafLike alone (e.g. DropField) deliberately does not implement this marker.
@@ -70,39 +80,40 @@ public:
 };
 class LeafExpression : public LeafLike<Expression>, public LeafExpressionMarker {
 protected:
-    LeafExpression() : LeafLike(Children{}) {}
-    LeafExpression(PreparedOrigin &&origin, LeafLike<Expression>::PreparedChildren &&children) noexcept
-        : LeafLike(std::move(origin), std::move(children)) {}
+    LeafExpression(PlanningOwnerAccess &access, PreparedOrigin &&origin, LeafLike<Expression>::PreparedChildren &&children) noexcept
+        : LeafLike(access, std::move(origin), std::move(children)) {}
 };
 class UnaryExpression : public UnaryLike<Expression> {
 public:
     bool foldable() const override { return child()->foldable(); }
     bool nullable() const override { return child()->nullable(); }
 protected:
-    explicit UnaryExpression(Ptr child) : UnaryLike(Children{std::move(child)}) {}
+    UnaryExpression(PlanningOwnerAccess &access, PreparedOrigin &&origin, UnaryLike<Expression>::PreparedChildren &&children) noexcept
+        : UnaryLike(access, std::move(origin), std::move(children)) {}
 };
 class BinaryExpression : public BinaryLike<Expression> {
 public:
     bool foldable() const override { return left()->foldable() && right()->foldable(); }
     bool nullable() const override { return left()->nullable() || right()->nullable(); }
 protected:
-    BinaryExpression(Ptr left, Ptr right) : BinaryLike(Children{std::move(left), std::move(right)}) {}
-    BinaryExpression(PreparedOrigin &&origin, BinaryLike<Expression>::PreparedChildren &&children) noexcept
-        : BinaryLike(std::move(origin), std::move(children)) {}
+    BinaryExpression(PlanningOwnerAccess &access, PreparedOrigin &&origin, BinaryLike<Expression>::PreparedChildren &&children) noexcept
+        : BinaryLike(access, std::move(origin), std::move(children)) {}
 };
 class TernaryExpression : public TernaryLike<Expression> {
 public:
     bool foldable() const override { return std::all_of(children().begin(), children().end(), [](const auto &c) { return c->foldable(); }); }
     bool nullable() const override { return std::any_of(children().begin(), children().end(), [](const auto &c) { return c->nullable(); }); }
 protected:
-    TernaryExpression(Ptr a, Ptr b, Ptr c) : TernaryLike(Children{std::move(a), std::move(b), std::move(c)}) {}
+    TernaryExpression(PlanningOwnerAccess &access, PreparedOrigin &&origin, TernaryLike<Expression>::PreparedChildren &&children) noexcept
+        : TernaryLike(access, std::move(origin), std::move(children)) {}
 };
 class QuaternaryExpression : public QuaternaryLike<Expression> {
 public:
     bool foldable() const override { return std::all_of(children().begin(), children().end(), [](const auto &c) { return c->foldable(); }); }
     bool nullable() const override { return std::any_of(children().begin(), children().end(), [](const auto &c) { return c->nullable(); }); }
 protected:
-    QuaternaryExpression(Ptr a, Ptr b, Ptr c, Ptr d) : QuaternaryLike(Children{std::move(a), std::move(b), std::move(c), std::move(d)}) {}
+    QuaternaryExpression(PlanningOwnerAccess &access, PreparedOrigin &&origin, QuaternaryLike<Expression>::PreparedChildren &&children) noexcept
+        : QuaternaryLike(access, std::move(origin), std::move(children)) {}
 };
 // Generator's planning contract; actual row production and termination belong
 // to the DuckDB task backend, as do eval/codegen for every expression.
@@ -115,6 +126,7 @@ public:
     TypeAnnotationsPtr type_annotations() const override;
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::LIST(element_schema()); }
 protected:
+    Generator(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : Expression(access, std::move(origin)) {}
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::GENERATOR}; }
 };
 } // namespace cspark::catalyst

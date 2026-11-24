@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include "cspark/catalyst/expressions/conditional_expression.hpp"
 #include "cspark/catalyst/expressions/commutative_expression.hpp"
 
@@ -28,13 +29,32 @@ struct NativeLeastBinding {
     bool operator==(const NativeLeastBinding &) const;
     size_t hash_code() const;
 };
+template<> struct NativeQualification<NativeLeastBinding> {
+    static NativeLeastBinding prepare(NativeLeastBinding value) { validate(value); return value; }
+    static void validate(const NativeLeastBinding &value) {
+        NativeQualification<duckdb::LogicalType>::validate(value.input_type);
+    }
+};
 class Least final : public ComplexTypeMergingExpression<>, public CommutativeExpression {
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>,
+        std::optional<QualifiedNative<NativeLeastBinding>>>;
+    struct GCArgs {
+        PreparedOrigin origin; Fields fields;
+        GCArgs(PreparedOrigin &&o, Fields &&f) noexcept : origin(std::move(o)), fields(std::move(f)) {}
+        GCArgs(GCArgs &&) noexcept = default;
+        GCArgs(const GCArgs &) = delete;
+    };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<Least>;
+    static Prepared prepare(execution::PlanningOwnerAccess &, Children, std::optional<NativeLeastBinding> = {});
 public:
-    explicit Least(Children children, std::optional<NativeLeastBinding> binding = {});
-    const Children &children() const override { return children_; }
-    const auto &native_binding() const { return binding_; }
+    Least(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ComplexTypeMergingExpression(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    std::optional<NativeLeastBinding> native_binding() const { const auto &b = fields_.get<1>(); return b ? std::optional<NativeLeastBinding>(b->get()) : std::nullopt; }
+    void Trace(cppgc::Visitor *v) const override { ComplexTypeMergingExpression::Trace(v); fields_.Trace(v); }
     bool binding_matches_input() const;
-    std::shared_ptr<const Least> with_native_binding(NativeLeastBinding) const;
+    execution::PlanningBorrow<const Least> with_native_binding(NativeLeastBinding) const;
     bool nullable() const override;
     bool foldable() const override;
     bool deterministic() const override;
@@ -45,12 +65,11 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Least>(std::move(children), binding_); }
+    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<Least>::make(access, std::move(children), native_binding()); }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return binding_ ? binding_->hash_code() ^ 1 : 0; }
+    size_t parameter_hash() const override { return native_binding() ? native_binding()->hash_code() ^ 1 : 0; }
     Ptr compute_canonicalized() const override;
 private:
-    const Children children_;
-    const std::optional<NativeLeastBinding> binding_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

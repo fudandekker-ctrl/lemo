@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include "cspark/catalyst/expressions/predicates.hpp"
 
 namespace cspark::catalyst {
@@ -28,25 +29,44 @@ struct NativeInBinding {
     bool operator==(const NativeInBinding &) const;
     size_t hash_code() const;
 };
+template<> struct NativeQualification<NativeInBinding> {
+    static NativeInBinding prepare(NativeInBinding value) { validate(value); return value; }
+    static void validate(const NativeInBinding &value) {
+        NativeQualification<duckdb::LogicalType>::validate(value.input_type);
+    }
+};
 class In final : public Predicate<Expression> {
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>,
+        std::vector<cppgc::Member<const Expression>>, bool, std::optional<QualifiedNative<NativeInBinding>>>;
+    struct GCArgs {
+        PreparedOrigin origin; Fields fields;
+        GCArgs(PreparedOrigin &&o, Fields &&f) noexcept : origin(std::move(o)), fields(std::move(f)) {}
+        GCArgs(GCArgs &&) noexcept = default;
+        GCArgs(const GCArgs &) = delete;
+    };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<In>;
+    static Prepared prepare(execution::PlanningOwnerAccess &, Ptr, Children, bool = false,
+                            std::optional<NativeInBinding> = {});
+    static Prepared prepare(execution::PlanningOwnerAccess &, Children, bool = false,
+                            std::optional<NativeInBinding> = {});
 public:
-    In(Ptr value, Children list, bool legacy_null_in_empty_behavior = false,
-        std::optional<NativeInBinding> binding = {});
-    explicit In(Children expressions, bool legacy_null_in_empty_behavior = false,
-        std::optional<NativeInBinding> binding = {});
-    const Ptr &value() const { return children_.at(0); }
-    const Children &list() const { return list_; }
-    const Children &children() const override { return children_; }
+    In(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Predicate(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    Ptr value() const { return children()[0]; }
+    PlanningChildrenView<const Expression> list() const { return member_view(fields_.get<1>()); }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *v) const override { Predicate<Expression>::Trace(v); fields_.Trace(v); }
     bool in_set_convertible() const;
-    bool legacy_null_in_empty_behavior() const { return legacy_null_in_empty_behavior_; }
+    bool legacy_null_in_empty_behavior() const { return fields_.get<2>(); }
     bool nullable() const override;
     bool deterministic() const override;
     bool foldable() const override;
     bool throwable() const override;
     TypeCheckResult check_input_data_types() const override;
     bool binding_matches_input() const;
-    const std::optional<NativeInBinding> &native_binding() const { return binding_; }
-    std::shared_ptr<const In> with_native_binding(NativeInBinding) const;
+    std::optional<NativeInBinding> native_binding() const { const auto &b = fields_.get<3>(); return b ? std::optional<NativeInBinding>(b->get()) : std::nullopt; }
+    execution::PlanningBorrow<const In> with_native_binding(NativeInBinding) const;
     std::string node_name() const override { return "In"; }
     std::string arg_string(size_t fields) const override;
     std::string simple_string(size_t fields = 25) const override { return arg_string(fields); }
@@ -60,8 +80,6 @@ protected:
     Ptr compute_canonicalized() const override;
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::IN}; }
 private:
-    const Children children_, list_;
-    const bool legacy_null_in_empty_behavior_;
-    const std::optional<NativeInBinding> binding_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

@@ -19,20 +19,37 @@
 #include "cspark/catalyst/expressions/unevaluable.hpp"
 namespace cspark::catalyst {
 class NamedArgumentExpression final : public UnevaluableExpression<UnaryExpression> {
+private:
+    struct GCArgs;
 public:
-    NamedArgumentExpression(std::string key, Ptr value) : UnevaluableExpression(std::move(value)), key_(std::move(key)) {}
-    const std::string &key() const { return key_; }
-    const Ptr &value() const { return child(); }
+    NamedArgumentExpression(PlanningOwnerAccess &access, GCArgs &&prepared) noexcept
+        : UnevaluableExpression(access, std::move(prepared.origin), std::move(prepared.children)), fields_(std::move(prepared.fields)) {
+        static_assert(std::is_nothrow_move_constructible_v<Fields>);
+    }
+    const std::string &key() const { return fields_.get<0>(); }
+    Ptr value() const { return child(); }
     duckdb::LogicalType data_type() const override { return value()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return value()->type_annotations(); }
     std::string node_name() const override { return "NamedArgumentExpression"; }
-    std::string arg_string(size_t max_fields) const override { return key_ + " => " + value()->simple_string(max_fields); }
-    std::string code_arguments() const override { return quote_json(key_) + ',' + value()->as_code(); }
-    JsonFields json_fields() const override { return {{"key", quote_json(key_)}, {"value", value()->to_json()}}; }
+    std::string arg_string(size_t max_fields) const override { return key() + " => " + value()->simple_string(max_fields); }
+    std::string code_arguments() const override { return quote_json(key()) + ',' + value()->as_code(); }
+    JsonFields json_fields() const override { return {{"key", quote_json(key())}, {"value", value()->to_json()}}; }
 protected:
-    bool same_parameters(const Expression &e) const override { return key_ == static_cast<const NamedArgumentExpression &>(e).key_; }
-    size_t parameter_hash() const override { return std::hash<std::string>{}(key_); }
-    Ptr copy_with_children(Children c) const override { return std::make_shared<NamedArgumentExpression>(key_, c.at(0)); }
-private: const std::string key_;
+    bool same_parameters(const Expression &e) const override { return key() == static_cast<const NamedArgumentExpression &>(e).key(); }
+    size_t parameter_hash() const override { return std::hash<std::string>{}(key()); }
+    Ptr copy_with_children(Children c) const override { auto access = execution::CurrentAccess::get(); return access.cast<const Expression>(NodeFactory<NamedArgumentExpression>::make(access, key(), c.at(0))); }
+private:
+    using Fields = PlanningFields<std::string>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend class NodeFactory<NamedArgumentExpression>;
+    static Prepared prepare(PlanningOwnerAccess &access, std::string key, Ptr value) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(value)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(std::move(key)))}};
+    }
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *visitor) const override { UnevaluableExpression::Trace(visitor); fields_.Trace(visitor); }
 };
 } // namespace cspark::catalyst

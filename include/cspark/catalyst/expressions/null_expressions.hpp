@@ -20,8 +20,18 @@
 
 namespace cspark::catalyst {
 class IsNull final : public Predicate<UnaryExpression> {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<IsNull>;
+    static Prepared prepare(execution::PlanningOwnerAccess &access, Ptr child) {
+        auto origin = capture_origin();
+        Children pins{std::move(child)};
+        auto children = UnaryLike<Expression>::prepare_children(access, pins);
+        return {{std::move(origin), std::move(children)}, std::move(pins)};
+    }
 public:
-    explicit IsNull(Ptr child) : Predicate(std::move(child)) {}
+    IsNull(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Predicate<UnaryExpression>(access, std::move(args.origin), std::move(args.children)) {}
     bool nullable() const override { return false; }
     std::string sql() const override { return '(' + child()->sql() + " IS NULL)"; }
     std::string node_name() const override { return "IsNull"; }
@@ -32,14 +42,25 @@ protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if (children.size() != 1) throw std::invalid_argument("IsNull arity");
-        return std::make_shared<IsNull>(children[0]);
+        return NodeFactory<IsNull>::make(access, children[0]);
     }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::NULL_CHECK}; }
 };
 class IsNotNull final : public Predicate<UnaryExpression> {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; Children pins; };
+    friend struct NodeFactory<IsNotNull>;
+    static Prepared prepare(execution::PlanningOwnerAccess &access, Ptr child) {
+        auto origin = capture_origin();
+        Children pins{std::move(child)};
+        auto children = UnaryLike<Expression>::prepare_children(access, pins);
+        return {{std::move(origin), std::move(children)}, std::move(pins)};
+    }
 public:
-    explicit IsNotNull(Ptr child) : Predicate(std::move(child)) {}
+    IsNotNull(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Predicate<UnaryExpression>(access, std::move(args.origin), std::move(args.children)) {}
     bool nullable() const override { return false; }
     std::string sql() const override { return '(' + child()->sql() + " IS NOT NULL)"; }
     std::string node_name() const override { return "IsNotNull"; }
@@ -50,8 +71,9 @@ protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if (children.size() != 1) throw std::invalid_argument("IsNotNull arity");
-        return std::make_shared<IsNotNull>(children[0]);
+        return NodeFactory<IsNotNull>::make(access, children[0]);
     }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::NULL_CHECK}; }
 };

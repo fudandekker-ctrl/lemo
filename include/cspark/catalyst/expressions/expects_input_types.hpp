@@ -98,14 +98,12 @@ template<class ExpressionBase, class InputTrait = ExpectsInputTypes>
 class InputTypesExpression : public ExpressionBase, public InputTrait {
 public:
     TypeCheckResult check_input_data_types() const override {
-        return ExpectsInputTypes::check_input_data_types(this->children(), this->input_types());
+        return ExpectsInputTypes::check_input_data_types(Expression::Children(this->children().begin(), this->children().end()), this->input_types());
     }
 protected:
-    template<class... Args> explicit InputTypesExpression(Args &&...args) : ExpressionBase(std::forward<Args>(args)...) {}
-    template<class PreparedBase = ExpressionBase, std::enable_if_t<
-        std::is_same_v<PreparedBase, BinaryExpression> && std::is_same_v<InputTrait, ExpectsInputTypes>, int> = 0>
-    InputTypesExpression(typename PreparedBase::PreparedOrigin &&origin, typename PreparedBase::PreparedChildren &&children) noexcept
-        : ExpressionBase(std::move(origin), std::move(children)) {}
+    template<class... Args> explicit InputTypesExpression(PlanningOwnerAccess &access, Args &&...args) noexcept
+        : ExpressionBase(access, std::forward<Args>(args)...) {
+    }
 };
 template<class ExpressionBase> using ImplicitCastInputTypesExpression = InputTypesExpression<ExpressionBase, ImplicitCastInputTypes>;
 } // namespace cspark::catalyst

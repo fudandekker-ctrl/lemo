@@ -24,8 +24,9 @@ template<class Base> class NonSQLExpression : public Base {
 public:
     std::string sql() const final {
         auto pretty = this->transform([](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
-            if (const auto *attribute = dynamic_cast<const Attribute *>(node.get())) return std::make_shared<PrettyAttribute>(*attribute);
-            if (const auto *alias = dynamic_cast<const Alias *>(node.get())) return std::make_shared<PrettyAttribute>(alias->sql(), alias->data_type());
+            auto access = execution::CurrentAccess::get();
+            if (auto attribute = access.template cast<const Attribute>(node)) return NodeFactory<PrettyAttribute>::make(access, *attribute);
+            if (auto alias = access.template cast<const Alias>(node)) return NodeFactory<PrettyAttribute>::make(access, alias->sql(), alias->data_type());
             // PythonFuncExpression belongs to the unported Python execution domain.
             return {};
         });

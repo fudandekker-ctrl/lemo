@@ -62,70 +62,94 @@ bool LiteralValueSet::operator==(const LiteralValueSet &other) const {
     // different native contract. Use our constant-description comparator.
     return std::all_of(begin(), end(), [&](const auto &value) { return other.contains_literal(value); });
 }
-InSet::InSet(Ptr child, std::shared_ptr<const LiteralValueSet> hset, bool legacy, std::optional<NativeInBinding> binding)
-    : Predicate(std::move(child)), hset_(std::move(hset)), legacy_null_in_empty_behavior_(legacy), binding_(std::move(binding)) {
-    if (!this->child()) throw std::invalid_argument("null InSet child");
-    if (!hset_) throw std::invalid_argument("null InSet hset");
+InSet::Prepared InSet::prepare(execution::PlanningOwnerAccess &access, Ptr child,
+    std::shared_ptr<const LiteralValueSet> hset, bool legacy, std::optional<NativeInBinding> binding) {
+    auto origin = capture_origin();
+    Children pins{std::move(child)};
+    auto children = UnaryLike<Expression>::prepare_children(access, pins);
+    if (!hset) throw std::invalid_argument("null InSet hset");
+    // Copy the final value's private, internally-created Data owner. Never
+    // retain a caller's aliasing/control-block owner inside the managed node.
+    auto native_set = qualify_native(NativeLiteralValueSetPayload(LiteralValueSet(*hset)));
+    std::optional<QualifiedNative<NativeInBinding>> native;
+    if (binding) native.emplace(qualify_native(std::move(*binding)));
+    Fields fields(std::make_tuple(std::move(native_set), legacy, std::move(native)));
+    return {{std::move(origin), std::move(children), std::move(fields)}, std::move(pins)};
 }
-InSet::InSet(Ptr child, LiteralValueSet hset, bool legacy, std::optional<NativeInBinding> binding)
-    : InSet(std::move(child), std::make_shared<const LiteralValueSet>(std::move(hset)), legacy, std::move(binding)) {}
+InSet::Prepared InSet::prepare(execution::PlanningOwnerAccess &access, Ptr child,
+    NativeLiteralValueSetPayload payload, bool legacy, std::optional<NativeInBinding> binding) {
+    auto origin = capture_origin();
+    Children pins{std::move(child)};
+    auto children = UnaryLike<Expression>::prepare_children(access, pins);
+    auto native_set = qualify_native(std::move(payload));
+    std::optional<QualifiedNative<NativeInBinding>> native;
+    if (binding) native.emplace(qualify_native(std::move(*binding)));
+    Fields fields(std::make_tuple(std::move(native_set), legacy, std::move(native)));
+    return {{std::move(origin), std::move(children), std::move(fields)}, std::move(pins)};
+}
+InSet::Prepared InSet::prepare(execution::PlanningOwnerAccess &access, Ptr child,
+    LiteralValueSet hset, bool legacy, std::optional<NativeInBinding> binding) {
+    return prepare(access, std::move(child), std::make_shared<const LiteralValueSet>(std::move(hset)), legacy, std::move(binding));
+}
 bool InSet::binding_matches_input() const {
-    if (!child()->resolved() || !binding_ || binding_->list_size != hset_->size() ||
-        binding_->legacy_null_in_empty_behavior != legacy_null_in_empty_behavior_ ||
-        !binding_->input_type.EqualsIncludingCollation(child()->data_type())) return false;
-    return std::all_of(hset_->begin(), hset_->end(), [&](const auto &value) {
-        return value.type().EqualsIncludingCollation(binding_->input_type);
+    if (!child()->resolved() || !native_binding() || native_binding()->list_size != hset().size() ||
+        native_binding()->legacy_null_in_empty_behavior != legacy_null_in_empty_behavior() ||
+        !native_binding()->input_type.EqualsIncludingCollation(child()->data_type())) return false;
+    return std::all_of(hset().begin(), hset().end(), [&](const auto &value) {
+        return value.type().EqualsIncludingCollation(native_binding()->input_type);
     });
 }
 TypeCheckResult InSet::check_input_data_types() const {
-    for (const auto &value : *hset_) if (!value.type().EqualsIncludingCollation(child()->data_type()))
+    for (const auto &value : hset()) if (!value.type().EqualsIncludingCollation(child()->data_type()))
         return {TypeCheckResult::Kind::DataTypeMismatch, "DATA_DIFF_TYPES", {{"functionName", "inset"},
             {"dataType", '[' + child()->data_type().ToString() + ", " + value.type().ToString() + ']'}}};
     if (!binding_matches_input()) return {TypeCheckResult::Kind::Failure, "InSet requires native binding for identically typed operands", {}};
     return {};
 }
 bool InSet::deterministic() const {
-    return binding_matches_input() && binding_->consistent && !binding_->volatile_expression && child()->deterministic();
+    return binding_matches_input() && native_binding()->consistent && !native_binding()->volatile_expression && child()->deterministic();
 }
 bool InSet::foldable() const { return deterministic() && UnaryExpression::foldable(); }
-bool InSet::throwable() const { return !binding_matches_input() || binding_->can_throw || child()->throwable(); }
-std::shared_ptr<const InSet> InSet::with_native_binding(NativeInBinding binding) const {
+bool InSet::throwable() const { return !binding_matches_input() || native_binding()->can_throw || child()->throwable(); }
+execution::PlanningBorrow<const InSet> InSet::with_native_binding(NativeInBinding binding) const {
+    auto access = execution::CurrentAccess::get();
     auto result = CurrentOrigin::with_origin(origin(), [&] {
-        return std::make_shared<InSet>(child(), hset_, legacy_null_in_empty_behavior_, std::move(binding));
+        return NodeFactory<InSet>::make(access, child(), fields_.get<0>().get(), legacy_null_in_empty_behavior(), std::move(binding));
     });
     result->copy_tags_from(*this);
     return result;
 }
 bool InSet::same_parameters(const Expression &other) const {
     const auto &that = static_cast<const InSet &>(other);
-    return legacy_null_in_empty_behavior_ == that.legacy_null_in_empty_behavior_ && binding_ == that.binding_ && *hset_ == *that.hset_;
+    return legacy_null_in_empty_behavior() == that.legacy_null_in_empty_behavior() && native_binding() == that.native_binding() && hset() == that.hset();
 }
 size_t InSet::parameter_hash() const {
-    size_t hash = hset_->hash_code();
-    hash ^= static_cast<size_t>(legacy_null_in_empty_behavior_) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
-    hash ^= (binding_ ? binding_->hash_code() ^ 1 : 0) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+    size_t hash = hset().hash_code();
+    hash ^= static_cast<size_t>(legacy_null_in_empty_behavior()) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+    hash ^= (native_binding() ? native_binding()->hash_code() ^ 1 : 0) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
     return hash;
 }
 Expression::Ptr InSet::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("InSet arity");
-    return std::make_shared<InSet>(children[0], hset_, legacy_null_in_empty_behavior_, binding_);
+    return NodeFactory<InSet>::make(access, children[0], fields_.get<0>().get(), legacy_null_in_empty_behavior(), native_binding());
 }
 std::string InSet::arg_string(size_t fields) const {
     if (!child()->resolved()) return child()->simple_string(fields) + " INSET (values with unresolved data types)";
     std::vector<std::string> values;
-    for (const auto &value : *hset_) {
+    for (const auto &value : hset()) {
         if (values.size() >= fields) break;
         values.push_back(value.ToString());
     }
-    if (hset_->size() <= fields) std::sort(values.begin(), values.end());
+    if (hset().size() <= fields) std::sort(values.begin(), values.end());
     std::string result = child()->simple_string(fields) + " INSET ";
     for (size_t i = 0; i < values.size(); ++i) { if (i) result += ", "; result += values[i]; }
-    if (values.size() < hset_->size()) result += ", ... " + std::to_string(hset_->size() - values.size()) + " more fields";
+    if (values.size() < hset().size()) result += ", ... " + std::to_string(hset().size() - values.size()) + " more fields";
     return result;
 }
 std::string InSet::sql() const {
     std::vector<std::string> values;
-    for (const auto &value : *hset_) values.push_back(value.ToSQLString());
+    for (const auto &value : hset()) values.push_back(value.ToSQLString());
     std::sort(values.begin(), values.end());
     std::string result = '(' + child()->sql() + " IN (";
     for (size_t i = 0; i < values.size(); ++i) { if (i) result += ", "; result += values[i]; }
@@ -133,21 +157,21 @@ std::string InSet::sql() const {
 }
 std::string InSet::code_arguments() const {
     std::vector<std::string> values;
-    for (const auto &value : *hset_) values.push_back(quote_json(value.ToString()) + ":" + quote_json(value.type().ToString()));
+    for (const auto &value : hset()) values.push_back(quote_json(value.ToString()) + ":" + quote_json(value.type().ToString()));
     std::sort(values.begin(), values.end());
     std::string result = child()->as_code() + ",{";
     for (size_t i = 0; i < values.size(); ++i) { if (i) result += ','; result += values[i]; }
-    return result + "}," + (legacy_null_in_empty_behavior_ ? "true" : "false");
+    return result + "}," + (legacy_null_in_empty_behavior() ? "true" : "false");
 }
 AnyTreeNode::JsonFields InSet::json_fields() const {
     std::vector<std::string> values;
-    for (const auto &value : *hset_) values.push_back("{\"value\":" + (value.IsNull() ? std::string("null") : quote_json(value.ToString())) +
+    for (const auto &value : hset()) values.push_back("{\"value\":" + (value.IsNull() ? std::string("null") : quote_json(value.ToString())) +
         ",\"dataType\":" + quote_json(value.type().ToString()) + '}');
     std::sort(values.begin(), values.end());
     std::string set = "[";
     for (size_t i = 0; i < values.size(); ++i) { if (i) set += ','; set += values[i]; }
     return {{"child", child()->to_json()}, {"hset", set + ']'},
-        {"legacyNullInEmptyBehavior", legacy_null_in_empty_behavior_ ? "true" : "false"},
+        {"legacyNullInEmptyBehavior", legacy_null_in_empty_behavior() ? "true" : "false"},
         {"nativeBound", binding_matches_input() ? "true" : "false"}};
 }
 } // namespace cspark::catalyst

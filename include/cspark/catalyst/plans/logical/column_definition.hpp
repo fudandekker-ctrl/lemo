@@ -20,9 +20,19 @@
 namespace cspark::catalyst {
 class ColumnDefaultValue;
 class DefaultValueExpression final : public UnevaluableExpression<UnaryExpression> {
+    using Shape = UnevaluableExpression<UnaryExpression>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; PlanningFields<std::string> fields; };
+    friend struct NodeFactory<DefaultValueExpression>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, std::string original_sql) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {std::move(origin), std::move(children), PlanningFields<std::string>(std::make_tuple(std::move(original_sql)))};
+    }
 public:
-    DefaultValueExpression(Ptr child, std::string original_sql) : UnevaluableExpression(std::move(child)), sql_(std::move(original_sql)) {}
-    const std::string &original_sql() const { return sql_; }
+    DefaultValueExpression(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Shape::Trace(visitor); fields_.Trace(visitor); }
+    const std::string &original_sql() const { return fields_.get<0>(); }
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     bool nullable() const override { return child()->nullable(); }
@@ -30,14 +40,14 @@ public:
         throw std::logic_error("Unsupported DefaultValueExpression V2 column default metadata conversion");
     }
     std::string node_name() const override { return "DefaultValueExpression"; }
-    std::string arg_string(size_t) const override { return sql_; }
-    std::string code_arguments() const override { return child()->as_code() + ',' + quote_json(sql_); }
-    JsonFields json_fields() const override { return {{"originalSQL", quote_json(sql_)}, {"child", child()->to_json()}}; }
+    std::string arg_string(size_t) const override { return fields_.get<0>(); }
+    std::string code_arguments() const override { return child()->as_code() + ',' + quote_json(fields_.get<0>()); }
+    JsonFields json_fields() const override { return {{"originalSQL", quote_json(fields_.get<0>())}, {"child", child()->to_json()}}; }
 protected:
-    Ptr copy_with_children(Children c) const override { if (c.size() != 1) throw std::invalid_argument("DefaultValueExpression arity"); return std::make_shared<DefaultValueExpression>(c[0], sql_); }
-    bool same_parameters(const Expression &e) const override { return sql_ == static_cast<const DefaultValueExpression &>(e).sql_; }
-    size_t parameter_hash() const override { return std::hash<std::string>{}(sql_); }
+    Ptr copy_with_children(Children c) const override { if (c.size() != 1) throw std::invalid_argument("DefaultValueExpression arity"); auto access = execution::CurrentAccess::get(); return NodeFactory<DefaultValueExpression>::make(access, c[0], fields_.get<0>()); }
+    bool same_parameters(const Expression &e) const override { return fields_.get<0>() == static_cast<const DefaultValueExpression &>(e).fields_.get<0>(); }
+    size_t parameter_hash() const override { return std::hash<std::string>{}(fields_.get<0>()); }
 private:
-    const std::string sql_;
+    const PlanningFields<std::string> fields_;
 };
 } // namespace cspark::catalyst

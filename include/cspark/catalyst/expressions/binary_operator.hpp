@@ -34,9 +34,9 @@ public:
     }
     std::string sql() const override { return '(' + left()->sql() + ' ' + sql_operator() + ' ' + right()->sql() + ')'; }
 protected:
-    BinaryOperator(Ptr left,Ptr right) : InputTypesExpression(std::move(left),std::move(right)) {}
-    BinaryOperator(PreparedOrigin &&origin, BinaryLike<Expression>::PreparedChildren &&children) noexcept
-        : InputTypesExpression(std::move(origin), std::move(children)) {}
+    BinaryOperator(PlanningOwnerAccess &access, PreparedOrigin &&origin,
+            BinaryLike<Expression>::PreparedChildren &&children) noexcept
+        : InputTypesExpression(access, std::move(origin), std::move(children)) {}
     virtual bool same_type(const duckdb::LogicalType &left,const duckdb::LogicalType &right) const {
         return left.EqualsIncludingCollation(right);
     }

@@ -23,45 +23,50 @@
 
 namespace cspark::catalyst {
 Expression::Ptr Not::compute_canonicalized() const {
+    auto access = execution::CurrentAccess::get();
     auto canonical = child()->canonicalized();
-    const auto *comparison = dynamic_cast<const BinaryComparison *>(canonical.get());
+    const auto *comparison = dynamic_cast<const BinaryComparison *>(canonical.operator->());
     if (comparison) {
         auto l = comparison->left(), r = comparison->right();
         auto binding = comparison->native_binding();
-        if (dynamic_cast<const GreaterThan *>(comparison)) return std::make_shared<LessThanOrEqual>(l,r,binding);
-        if (dynamic_cast<const LessThan *>(comparison)) return std::make_shared<GreaterThanOrEqual>(l,r,binding);
-        if (dynamic_cast<const GreaterThanOrEqual *>(comparison)) return std::make_shared<LessThan>(l,r,binding);
-        if (dynamic_cast<const LessThanOrEqual *>(comparison)) return std::make_shared<GreaterThan>(l,r,binding);
+        if (dynamic_cast<const GreaterThan *>(comparison)) return NodeFactory<LessThanOrEqual>::make(access, l,r,binding);
+        if (dynamic_cast<const LessThan *>(comparison)) return NodeFactory<GreaterThanOrEqual>::make(access, l,r,binding);
+        if (dynamic_cast<const GreaterThanOrEqual *>(comparison)) return NodeFactory<LessThan>::make(access, l,r,binding);
+        if (dynamic_cast<const LessThanOrEqual *>(comparison)) return NodeFactory<GreaterThan>::make(access, l,r,binding);
     }
-    return std::make_shared<Not>(canonical);
+    return NodeFactory<Not>::make(access, canonical);
 }
 
-And::Prepared And::prepare(Ptr left, Ptr right, CommutativeOptions options) {
-    Children raw_children{std::move(left), std::move(right)};
+And::Prepared And::prepare(execution::PlanningOwnerAccess &access, Ptr left, Ptr right, CommutativeOptions options) {
     auto origin = capture_origin();
-    auto children = BinaryLike<Expression>::prepare_children(std::move(raw_children));
-    return {std::move(origin), std::move(children), options};
+    Children pins{std::move(left), std::move(right)};
+    auto children = BinaryLike<Expression>::prepare_children(access, pins);
+    return {{std::move(origin), std::move(children), PlanningFields<int32_t>(std::make_tuple(options.multi_commutative_op_threshold))}, std::move(pins)};
 }
-And::And(Ptr left, Ptr right, CommutativeOptions options)
-    : And(prepare(std::move(left), std::move(right), options)) {}
-And::And(Prepared &&prepared) noexcept
-    : Predicate(std::move(prepared.origin), std::move(prepared.children)), options_(prepared.options) {
-    static_assert(std::is_nothrow_move_constructible_v<PreparedOrigin>);
-    static_assert(std::is_nothrow_move_constructible_v<BinaryLike<Expression>::PreparedChildren>);
-    static_assert(std::is_nothrow_copy_constructible_v<CommutativeOptions>);
+And::And(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : Predicate(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+Or::Prepared Or::prepare(execution::PlanningOwnerAccess &access, Ptr left, Ptr right, CommutativeOptions options) {
+    auto origin = capture_origin();
+    Children pins{std::move(left), std::move(right)};
+    auto children = BinaryLike<Expression>::prepare_children(access, pins);
+    return {{std::move(origin), std::move(children), PlanningFields<int32_t>(std::make_tuple(options.multi_commutative_op_threshold))}, std::move(pins)};
 }
+Or::Or(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : Predicate(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 
 Expression::Ptr And::compute_canonicalized() const {
     return build_canonicalized_plan(*this,[](const Expression &e)->std::optional<Children> {
-        if (const auto *a=dynamic_cast<const And *>(&e)) return a->children();
+        if (const auto *a=dynamic_cast<const And *>(&e)) return Children(a->children().begin(), a->children().end());
         return {};
-    },[this](Ptr l,Ptr r){return std::make_shared<And>(std::move(l),std::move(r),options_);},options_);
+    },[this](Ptr l,Ptr r){
+        auto access = execution::CurrentAccess::get();return NodeFactory<And>::make(access, std::move(l),std::move(r),options());},options());
 }
 Expression::Ptr Or::compute_canonicalized() const {
     return build_canonicalized_plan(*this,[](const Expression &e)->std::optional<Children> {
-        if (const auto *o=dynamic_cast<const Or *>(&e)) return o->children();
+        if (const auto *o=dynamic_cast<const Or *>(&e)) return Children(o->children().begin(), o->children().end());
         return {};
-    },[this](Ptr l,Ptr r){return std::make_shared<Or>(std::move(l),std::move(r),options_);},options_);
+    },[this](Ptr l,Ptr r){
+        auto access = execution::CurrentAccess::get();return NodeFactory<Or>::make(access, std::move(l),std::move(r),options());},options());
 }
 Expression::Ptr PredicateHelper::build_balanced_predicate(Expression::Children current, const PredicateBuilder &op) {
     if (current.empty()) throw std::invalid_argument("balanced predicate requires nonempty expressions");
@@ -78,14 +83,14 @@ bool PredicateHelper::is_null_intolerant(const Expression::Ptr &expression) {
     return expression->null_intolerant() && std::all_of(expression->children().begin(),expression->children().end(),is_null_intolerant);
 }
 Expression::Children PredicateHelper::split_conjunctive_predicates(const Expression::Ptr &expression) {
-    if (const auto *a=dynamic_cast<const And *>(expression.get())) {
+    if (const auto *a=dynamic_cast<const And *>(expression.operator->())) {
         auto left=split_conjunctive_predicates(a->left()),right=split_conjunctive_predicates(a->right());
         left.insert(left.end(),right.begin(),right.end()); return left;
     }
     return {expression};
 }
 Expression::Children PredicateHelper::split_disjunctive_predicates(const Expression::Ptr &expression) {
-    if (const auto *o=dynamic_cast<const Or *>(expression.get())) {
+    if (const auto *o=dynamic_cast<const Or *>(expression.operator->())) {
         auto left=split_disjunctive_predicates(o->left()),right=split_disjunctive_predicates(o->right());
         left.insert(left.end(),right.begin(),right.end()); return left;
     }
@@ -94,17 +99,19 @@ Expression::Children PredicateHelper::split_disjunctive_predicates(const Express
 std::optional<Expression::Ptr> PredicateHelper::extract_predicates_within_output_set(
     const Expression::Ptr &condition, const AttributeSet &output, CommutativeOptions options) {
     if (!condition) throw std::invalid_argument("null predicate extraction condition");
-    if (const auto *conjunction = dynamic_cast<const And *>(condition.get())) {
+    if (const auto *conjunction = dynamic_cast<const And *>(condition.operator->())) {
+        auto access = execution::CurrentAccess::get();
         const auto left = extract_predicates_within_output_set(conjunction->left(), output, options);
         const auto right = extract_predicates_within_output_set(conjunction->right(), output, options);
-        if (left && right) return std::make_shared<And>(*left, *right, options);
+        if (left && right) return NodeFactory<And>::make(access, *left, *right, options);
         return left ? left : right;
     }
-    if (const auto *disjunction = dynamic_cast<const Or *>(condition.get())) {
+    if (const auto *disjunction = dynamic_cast<const Or *>(condition.operator->())) {
+        auto access = execution::CurrentAccess::get();
         const auto left = extract_predicates_within_output_set(disjunction->left(), output, options);
         if (!left) return {};
         const auto right = extract_predicates_within_output_set(disjunction->right(), output, options);
-        if (right) return std::make_shared<Or>(*left, *right, options);
+        if (right) return NodeFactory<Or>::make(access, *left, *right, options);
         return {};
     }
     // Source assumes BooleanSimplification has already pushed NOT beneath

@@ -16,68 +16,75 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/expressions/attribute_set.hpp"
-
 namespace cspark::catalyst {
 bool AttributeEquals::operator()(const AttributePtr &a, const AttributePtr &b) const {
-    const auto *left = dynamic_cast<const AttributeReference *>(a.get());
-    const auto *right = dynamic_cast<const AttributeReference *>(b.get());
+    auto access = execution::CurrentAccess::get();
+    const auto left = access.cast<const AttributeReference>(a), right = access.cast<const AttributeReference>(b);
     return left && right ? left->expr_id() == right->expr_id() : a->fast_equals(*b);
 }
 size_t AttributeHash::operator()(const AttributePtr &attribute) const {
-    if (const auto *ref = dynamic_cast<const AttributeReference *>(attribute.get())) return ref->expr_id().hash_code();
+    auto access = execution::CurrentAccess::get();
+    if (auto ref = access.cast<const AttributeReference>(attribute)) return ref->expr_id().hash_code();
     return attribute->hash_code();
 }
-void AttributeSet::add(AttributePtr attribute) {
-    if (!attribute) throw std::invalid_argument("null AttributeSet member");
-    if (members_.insert(attribute).second) ordered_.push_back(std::move(attribute));
+bool AttributeEquals::operator()(const cppgc::Member<const Attribute> &a, const cppgc::Member<const Attribute> &b) const {
+    auto access = execution::CurrentAccess::get(); return (*this)(access.local(a), access.local(b));
 }
-AttributeSet::AttributeSet(AttributePtr attribute) { add(std::move(attribute)); }
-AttributeSet AttributeSet::from_expressions(const std::vector<Expression::Ptr> &expressions) {
-    AttributeSet result;
-    for (const auto &expression : expressions) {
-        const auto references = expression->references();
-        for (const auto &attribute : references.ordered_) result.add(attribute);
+size_t AttributeHash::operator()(const cppgc::Member<const Attribute> &a) const {
+    auto access = execution::CurrentAccess::get(); return (*this)(access.local(a));
+}
+AttributeSet AttributeSet::from_items(const std::vector<AttributePtr> &items) {
+    auto access = execution::CurrentAccess::get(); AttributeSetStored stored;
+    for (const auto &item : items) {
+        if (!item) throw std::invalid_argument("null AttributeSet member");
+        auto member = access.member(item);
+        if (stored.fields_.get<1>().insert(member).second) stored.fields_.get<0>().push_back(member);
     }
-    return result;
+    return AttributeSet(FrameLocal<AttributeSetStored>::load(access, stored));
+}
+AttributeSet::AttributeSet() : AttributeSet(from_items({})) {}
+AttributeSet::AttributeSet(AttributePtr attribute) : AttributeSet(from_items({std::move(attribute)})) {}
+std::vector<AttributePtr> AttributeSet::iterator() const {
+    auto access = execution::CurrentAccess::get(); const auto &stored = state(access);
+    stored.pin_into(access);
+    return FieldRead<std::vector<cppgc::Member<const Attribute>>>::read(access, stored.fields_.get<0>());
+}
+size_t AttributeSet::size() const { auto access = execution::CurrentAccess::get(); return state(access).fields_.get<0>().size(); }
+AttributeSet AttributeSet::from_expressions(const std::vector<Expression::Ptr> &expressions) {
+    std::vector<AttributePtr> items;
+    for (const auto &expression : expressions) {
+        auto refs = expression->references().iterator(); items.insert(items.end(), refs.begin(), refs.end());
+    }
+    return from_items(items);
 }
 AttributeSet AttributeSet::from_attribute_sets(const std::vector<AttributeSet> &sets) {
-    AttributeSet result;
-    for (const auto &set : sets) for (const auto &attribute : set.ordered_) result.add(attribute);
-    return result;
+    std::vector<AttributePtr> items;
+    for (const auto &set : sets) { auto refs = set.iterator(); items.insert(items.end(), refs.begin(), refs.end()); }
+    return from_items(items);
 }
-bool AttributeSet::contains(const NamedExpression &expression) const { return members_.count(expression.to_attribute()); }
+bool AttributeSet::contains(const NamedExpression &expression) const {
+    auto access = execution::CurrentAccess::get(); const auto &stored = state(access); stored.pin_into(access);
+    return stored.fields_.get<1>().count(access.member(expression.to_attribute()));
+}
 std::vector<AttributePtr> AttributeSet::to_seq() const {
-    auto result = ordered_;
+    auto result = iterator();
     std::stable_sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
         return a->name() != b->name() ? a->name() < b->name() : a->expr_id().id < b->expr_id().id;
-    });
-    return result;
+    }); return result;
 }
-AttributeSet AttributeSet::added(AttributePtr attribute) const { auto result = *this; result.add(std::move(attribute)); return result; }
+AttributeSet AttributeSet::added(AttributePtr attribute) const { auto items = iterator(); items.push_back(std::move(attribute)); return from_items(items); }
 AttributeSet AttributeSet::removed(AttributePtr attribute) const { return difference(AttributeSet(std::move(attribute))); }
 AttributeSet AttributeSet::united(const AttributeSet &other) const {
-    auto result = *this;
-    for (const auto &attribute : other.ordered_) result.add(attribute);
-    return result;
+    auto items = iterator(), more = other.iterator(); items.insert(items.end(), more.begin(), more.end()); return from_items(items);
 }
-AttributeSet AttributeSet::difference(const AttributeSet &other) const {
-    return filter([&](const auto &attribute) { return !other.members_.count(attribute); });
-}
-AttributeSet AttributeSet::intersect(const AttributeSet &other) const {
-    return filter([&](const auto &attribute) { return other.members_.count(attribute); });
-}
+AttributeSet AttributeSet::difference(const AttributeSet &other) const { return filter([&](const auto &a) { return !other.contains(*a); }); }
+AttributeSet AttributeSet::intersect(const AttributeSet &other) const { return filter([&](const auto &a) { return other.contains(*a); }); }
 AttributeSet AttributeSet::filter(const std::function<bool(const AttributePtr &)> &predicate) const {
-    AttributeSet result;
-    for (const auto &attribute : ordered_) if (predicate(attribute)) result.add(attribute);
-    return result;
+    std::vector<AttributePtr> items; for (auto a : iterator()) if (predicate(a)) items.push_back(std::move(a)); return from_items(items);
 }
 bool AttributeSet::subset_of(const AttributeSet &other) const {
-    return std::all_of(ordered_.begin(), ordered_.end(), [&](const auto &attribute) { return other.members_.count(attribute); });
+    for (const auto &a : iterator()) if (!other.contains(*a)) return false; return true;
 }
 bool AttributeSet::operator==(const AttributeSet &other) const { return size() == other.size() && subset_of(other); }
-size_t AttributeSet::hash_code() const {
-    size_t result = 0;
-    for (const auto &attribute : ordered_) result += AttributeHash{}(attribute);
-    return result;
-}
+size_t AttributeSet::hash_code() const { size_t result = 0; for (const auto &a : iterator()) result += AttributeHash{}(a); return result; }
 } // namespace cspark::catalyst

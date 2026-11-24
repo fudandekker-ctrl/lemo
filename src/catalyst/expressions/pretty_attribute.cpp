@@ -23,12 +23,22 @@ namespace {
     throw std::logic_error("PrettyAttribute is a printing placeholder");
 }
 }
-PrettyAttribute::PrettyAttribute(const Attribute &attribute) : name_(attribute.name()),
-    type_(dynamic_cast<const AttributeReference *>(&attribute) || dynamic_cast<const PrettyAttribute *>(&attribute)
-        ? attribute.data_type() : duckdb::LogicalType::SQLNULL) {}
+PrettyAttribute::Prepared PrettyAttribute::prepare(PlanningOwnerAccess &, std::string name, duckdb::LogicalType type) {
+    auto origin = capture_origin();
+    return {{std::move(origin), Fields(std::make_tuple(std::move(name), qualify_native(std::move(type))))}};
+}
+PrettyAttribute::Prepared PrettyAttribute::prepare(PlanningOwnerAccess &access, const Attribute &attribute) {
+    return prepare(access, attribute.name(),
+        dynamic_cast<const AttributeReference *>(&attribute) || dynamic_cast<const PrettyAttribute *>(&attribute)
+            ? attribute.data_type() : duckdb::LogicalType::SQLNULL);
+}
+PrettyAttribute::PrettyAttribute(PlanningOwnerAccess &access, GCArgs &&prepared) noexcept
+    : Attribute(access, std::move(prepared.origin)), fields_(std::move(prepared.fields)) {
+    static_assert(std::is_nothrow_move_constructible_v<Fields>);
+}
 ExprId PrettyAttribute::expr_id() const { unsupported_pretty_attribute(); }
 const std::vector<std::string> &PrettyAttribute::qualifier() const { unsupported_pretty_attribute(); }
-std::shared_ptr<const NamedExpression> PrettyAttribute::new_instance() const { unsupported_pretty_attribute(); }
+NamedExpressionPtr PrettyAttribute::new_instance() const { unsupported_pretty_attribute(); }
 AttributePtr PrettyAttribute::with_nullability(bool) const { unsupported_pretty_attribute(); }
 AttributePtr PrettyAttribute::with_name(std::string) const { unsupported_pretty_attribute(); }
 AttributePtr PrettyAttribute::with_qualifier(std::vector<std::string>) const { unsupported_pretty_attribute(); }
@@ -37,15 +47,16 @@ AttributePtr PrettyAttribute::with_expr_id(ExprId) const { unsupported_pretty_at
 AttributePtr PrettyAttribute::with_data_type(duckdb::LogicalType) const { unsupported_pretty_attribute(); }
 bool PrettyAttribute::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const PrettyAttribute &>(expression);
-    return name_ == other.name_ && type_.EqualsIncludingCollation(other.type_);
+    return stored_name() == other.stored_name() && stored_type().EqualsIncludingCollation(other.stored_type());
 }
-size_t PrettyAttribute::parameter_hash() const { return std::hash<std::string>{}(name_) ^ type_.Hash(); }
+size_t PrettyAttribute::parameter_hash() const { return std::hash<std::string>{}(stored_name()) ^ stored_type().Hash(); }
 Expression::Ptr PrettyAttribute::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("PrettyAttribute child arity");
-    return std::make_shared<PrettyAttribute>(name_, type_);
+    auto access = execution::CurrentAccess::get();
+    return access.cast<const Expression>(NodeFactory<PrettyAttribute>::make(access, stored_name(), stored_type()));
 }
-std::string PrettyAttribute::code_arguments() const { return quote_json(name_) + ", " + type_.ToString(); }
+std::string PrettyAttribute::code_arguments() const { return quote_json(stored_name()) + ", " + stored_type().ToString(); }
 PrettyAttribute::JsonFields PrettyAttribute::json_fields() const {
-    return {{"name", quote_json(name_)}, {"dataType", quote_json(type_.ToString())}};
+    return {{"name", quote_json(stored_name())}, {"dataType", quote_json(stored_type().ToString())}};
 }
 } // namespace cspark::catalyst

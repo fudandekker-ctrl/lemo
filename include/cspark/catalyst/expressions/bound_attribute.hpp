@@ -22,47 +22,99 @@
 #include <duckdb/common/identifier.hpp>
 
 namespace cspark::catalyst {
-// Immutable input, first-ExprId index and the source name-candidate phase.
-// Final resolution delegates nested extraction to the supported ExtractValue nodes.
+namespace detail {
+using AttributeNameKey = std::vector<duckdb::Identifier>;
+struct AttributeNameKeyHash { size_t operator()(const AttributeNameKey &) const; };
+struct AttributeNameKeyEqual { bool operator()(const AttributeNameKey &, const AttributeNameKey &) const; };
+}
+template<> struct PlanningNativePolicy<detail::AttributeNameKeyHash> : std::true_type {};
+template<> struct PlanningNativePolicy<detail::AttributeNameKeyEqual> : std::true_type {};
+class AttributeSeq;
+class AttributeSeqStored {
+    using NameIndex = std::unordered_map<detail::AttributeNameKey, std::vector<cppgc::Member<const Attribute>>,
+        detail::AttributeNameKeyHash, detail::AttributeNameKeyEqual>;
+    using IdIndex = std::unordered_map<ExprId, int32_t, ExprIdHash>;
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Attribute>>, NameIndex, NameIndex, NameIndex, NameIndex, IdIndex, bool>;
+private:
+    explicit AttributeSeqStored(std::vector<cppgc::Member<const Attribute>> attributes)
+        : fields_(std::make_tuple(std::move(attributes), NameIndex{}, NameIndex{}, NameIndex{}, NameIndex{}, IdIndex{}, true)) {}
+public:
+    AttributeSeqStored(const AttributeSeqStored &other) : AttributeSeqStored(other.fields_.get<0>()) { fields_.get<6>() = other.fields_.get<6>(); }
+    AttributeSeqStored(AttributeSeqStored &&other) noexcept : fields_(std::move(other.fields_)) {}
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    friend class AttributeSeq;
+    mutable Fields fields_;
+    mutable std::array<std::once_flag, 4> name_index_once_;
+    mutable std::once_flag index_once_;
+    NameIndex &name_index_storage(size_t width) const {
+        switch(width) {
+        case 0: return fields_.get<1>();
+        case 1: return fields_.get<2>();
+        case 2: return fields_.get<3>();
+        case 3: return fields_.get<4>();
+        default: throw std::out_of_range("attribute qualifier width");
+        }
+    }
+};
+template<> struct PlanningFieldTraits<AttributeSeqStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const AttributeSeqStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const AttributeSeqStored &value) { value.pin_into(access); }
+};
+// Owner-frame read envelope. Only AttributeSeqStored may be retained in a graph.
 class AttributeSeq {
 public:
     using Resolver = std::function<bool(const std::string &, const std::string &)>;
     using Candidates = std::pair<std::vector<AttributePtr>, std::vector<std::string>>;
     explicit AttributeSeq(std::vector<AttributePtr> attributes);
-    AttributeSeq(const AttributeSeq &other) : AttributeSeq(other.attributes_) {}
-    const auto &attrs() const { return attributes_; }
-    const AttributePtr &operator[](size_t ordinal) const { return attributes_.at(ordinal); }
-    size_t size() const { return attributes_.size(); }
+    AttributeSeq(const AttributeSeq &) = default;
+    AttributeSeq(AttributeSeq &&) = default;
+    std::vector<AttributePtr> attrs() const;
+    AttributePtr operator[](size_t ordinal) const;
+    size_t size() const;
     int32_t index_of(const ExprId &id) const;
     static AttributeSeq from_normal_output(std::vector<AttributePtr> attributes);
-    Candidates get_candidates_for_resolution(const std::vector<std::string> &name_parts, const Resolver &) const;
-    std::vector<std::shared_ptr<const NamedExpression>> resolve_candidates(const std::vector<std::string> &name_parts,
-        const Resolver &, const std::vector<AttributePtr> &candidates, const std::vector<std::string> &nested_fields) const;
-    std::shared_ptr<const NamedExpression> resolve(const std::vector<std::string> &name_parts, const Resolver &) const;
+    Candidates get_candidates_for_resolution(const std::vector<std::string> &, const Resolver &) const;
+    std::vector<NamedExpressionPtr> resolve_candidates(const std::vector<std::string> &, const Resolver &,
+        const std::vector<AttributePtr> &, const std::vector<std::string> &) const;
+    NamedExpressionPtr resolve(const std::vector<std::string> &, const Resolver &) const;
 private:
-    using NameKey = std::vector<duckdb::Identifier>;
-    struct NameKeyHash { size_t operator()(const NameKey &) const; };
-    struct NameKeyEqual { bool operator()(const NameKey &, const NameKey &) const; };
-    using NameIndex = std::unordered_map<NameKey, std::vector<AttributePtr>, NameKeyHash, NameKeyEqual>;
-    const NameIndex &name_index(size_t qualifier_parts) const;
+    using NameKey = detail::AttributeNameKey;
+    using NameIndex = AttributeSeqStored::NameIndex;
+    const NameIndex &name_index(size_t) const;
     Candidates match_with_three_or_less_qualifier_parts(const std::vector<std::string> &, const Resolver &) const;
     Candidates match_with_four_or_more_qualifier_parts(const std::vector<std::string> &, const Resolver &) const;
-    const std::vector<AttributePtr> attributes_;
-    bool has_three_or_less_qualifier_parts_ = true;
-    mutable std::array<std::once_flag, 4> name_index_once_;
-    mutable std::array<NameIndex, 4> name_indexes_;
-    mutable std::once_flag index_once_;
-    mutable std::unordered_map<ExprId, int32_t, ExprIdHash> index_;
+    explicit AttributeSeq(FrameLocal<AttributeSeqStored> value) : local_(std::move(value)) {}
+    static FrameLocal<AttributeSeqStored> prepare_local(std::vector<AttributePtr>);
+    const AttributeSeqStored &stored(PlanningOwnerAccess &access) const { return local_.checked(access); }
+    FrameLocal<AttributeSeqStored> local_;
+    friend struct FieldRead<AttributeSeqStored>;
+    friend struct FieldCodec<AttributeSeq>;
+};
+template<> struct FieldRead<AttributeSeqStored> {
+    using Local = AttributeSeq;
+    static Local read(PlanningOwnerAccess &access, const AttributeSeqStored &stored) {
+        return AttributeSeq(FrameLocal<AttributeSeqStored>::load(access, stored));
+    }
+};
+template<> struct FieldCodec<AttributeSeq> {
+    using Stored = AttributeSeqStored;
+    static Stored store(PlanningOwnerAccess &access, AttributeSeq value) {
+        return std::move(value.local_).for_fields(access);
+    }
 };
 class BoundReference final : public LeafExpression {
 public:
-    BoundReference(int32_t ordinal, duckdb::LogicalType type, bool nullable, std::optional<TypeAnnotationsPtr> annotations = {})
-        : ordinal_(ordinal), type_(std::move(type)), nullable_(nullable),
-          annotations_(annotations ? *annotations : TypeAnnotations::native_empty(type_)) { validate_type_annotations(type_, annotations_); }
-    int32_t ordinal() const { return ordinal_; }
-    duckdb::LogicalType data_type() const override { return type_; }
-    TypeAnnotationsPtr type_annotations() const override { return annotations_; }
-    bool nullable() const override { return nullable_; }
+private:
+    struct GCArgs;
+public:
+    BoundReference(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    int32_t ordinal() const { return stored_ordinal(); }
+    duckdb::LogicalType data_type() const override { return stored_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return stored_annotations(); }
+    bool nullable() const override { return stored_nullable(); }
     std::string node_name() const override { return "BoundReference"; }
     std::string simple_string(size_t = 25) const override;
     std::string arg_string(size_t) const override;
@@ -73,10 +125,19 @@ protected:
     size_t parameter_hash() const override;
     Ptr copy_with_children(Children) const override;
 private:
-    const int32_t ordinal_;
-    const duckdb::LogicalType type_;
-    const bool nullable_;
-    const TypeAnnotationsPtr annotations_;
+    using Fields = PlanningFields<int32_t, QualifiedNative<duckdb::LogicalType>, bool, QualifiedNative<TypeAnnotationsPtr>>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend class NodeFactory<BoundReference>;
+    static Prepared prepare(PlanningOwnerAccess &, int32_t, duckdb::LogicalType, bool, std::optional<TypeAnnotationsPtr> = {});
+    const Fields fields_;
+    int32_t stored_ordinal() const { return fields_.get<0>(); }
+    const duckdb::LogicalType &stored_type() const { return fields_.get<1>().get(); }
+    bool stored_nullable() const { return fields_.get<2>(); }
+    const TypeAnnotationsPtr &stored_annotations() const { return fields_.get<3>().get(); }
+public:
+    void Trace(cppgc::Visitor *visitor) const override { LeafExpression::Trace(visitor); fields_.Trace(visitor); }
+
 };
 class BindReferences {
 public:

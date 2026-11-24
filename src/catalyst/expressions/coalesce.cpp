@@ -19,7 +19,7 @@
 
 namespace cspark::catalyst {
 TypeCheckResult Coalesce::check_input_data_types() const {
-    if (children_.empty()) throw std::invalid_argument("WRONG_NUM_ARGS.WITHOUT_SUGGESTION: coalesce requires > 0 inputs");
+    if (this->children().empty()) throw std::invalid_argument("WRONG_NUM_ARGS.WITHOUT_SUGGESTION: coalesce requires > 0 inputs");
     const auto types = input_types_for_merging();
     for (const auto &type : types) if (!type.EqualsIncludingCollation(types[0])) {
         std::string names = "(";
@@ -31,17 +31,17 @@ TypeCheckResult Coalesce::check_input_data_types() const {
 }
 std::string Coalesce::arg_string(size_t fields) const {
     std::string result;
-    for (size_t i = 0; i < children_.size(); ++i) { if (i) result += ", "; result += children_[i]->simple_string(fields); }
+    for (size_t i = 0; i < this->children().size(); ++i) { if (i) result += ", "; result += this->children()[i]->simple_string(fields); }
     return result;
 }
 std::string Coalesce::code_arguments() const {
     std::string result = "[";
-    for (size_t i = 0; i < children_.size(); ++i) { if (i) result += ", "; result += children_[i]->as_code(); }
+    for (size_t i = 0; i < this->children().size(); ++i) { if (i) result += ", "; result += this->children()[i]->as_code(); }
     return result + ']';
 }
 AnyTreeNode::JsonFields Coalesce::json_fields() const {
     std::string children = "[";
-    for (size_t i = 0; i < children_.size(); ++i) { if (i) children += ','; children += children_[i]->to_json(); }
+    for (size_t i = 0; i < this->children().size(); ++i) { if (i) children += ','; children += this->children()[i]->to_json(); }
     return {{"children", children + ']'}};
 }
 } // namespace cspark::catalyst

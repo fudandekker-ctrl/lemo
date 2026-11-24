@@ -4,7 +4,8 @@
 
 namespace cspark::catalyst {
 Expression::Ptr KnownFloatingPointNormalized::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("KnownFloatingPointNormalized requires one child");
-    return std::make_shared<KnownFloatingPointNormalized>(std::move(children[0]));
+    return NodeFactory<KnownFloatingPointNormalized>::make(access, std::move(children[0]));
 }
 } // namespace cspark::catalyst

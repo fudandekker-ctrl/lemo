@@ -27,6 +27,7 @@ public:
     duckdb::LogicalType data_type() const override { return replacement()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return replacement()->type_annotations(); }
 protected:
+    RuntimeReplaceable(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : Expression(access, std::move(origin)) {}
     Ptr compute_canonicalized() const override { return replacement()->canonicalized(); }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::RUNTIME_REPLACEABLE}; }
 };

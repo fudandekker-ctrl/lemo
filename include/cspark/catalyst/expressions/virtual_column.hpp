@@ -22,9 +22,11 @@ class VirtualColumn {
 public:
     inline static constexpr const char *hive_grouping_id_name = "grouping__id";
     inline static constexpr const char *grouping_id_name = "spark_grouping_id";
-    static const std::shared_ptr<const UnresolvedAttribute> &grouping_id_attribute() {
-        static const auto attribute = std::make_shared<const UnresolvedAttribute>(std::vector<std::string>{grouping_id_name});
-        return attribute;
+    static execution::PlanningBorrow<const UnresolvedAttribute> grouping_id_attribute() {
+        auto access = execution::CurrentAccess::get();
+        return access.host_service<UnresolvedAttribute>("cspark.catalyst.VirtualColumn.grouping_id", [](PlanningOwnerAccess &owner) {
+            return NodeFactory<UnresolvedAttribute>::make(owner, std::vector<std::string>{grouping_id_name});
+        });
     }
 };
 } // namespace cspark::catalyst

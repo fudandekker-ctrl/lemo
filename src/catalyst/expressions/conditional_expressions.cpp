@@ -46,7 +46,7 @@ Expression::Children flatten(const CaseWhen::Branches &branches, const Expressio
     if (else_value) children.push_back(else_value);
     return children;
 }
-std::string code_children(const Expression::Children &children) {
+template<class Children> std::string code_children(const Children &children) {
     std::string result = "[";
     for (size_t i = 0; i < children.size(); ++i) { if (i) result += ", "; result += children[i]->as_code(); }
     return result + ']';
@@ -60,84 +60,108 @@ TypeCheckResult If::check_input_data_types() const {
 std::string If::arg_string(size_t fields) const {
     return predicate()->simple_string(fields) + ", " + true_value()->simple_string(fields) + ", " + false_value()->simple_string(fields);
 }
-std::string If::code_arguments() const { return code_children(children()); }
+std::string If::code_arguments() const { return code_children(this->children()); }
 AnyTreeNode::JsonFields If::json_fields() const {
     return {{"predicate", predicate()->to_json()}, {"trueValue", true_value()->to_json()}, {"falseValue", false_value()->to_json()}};
 }
 std::string If::sql() const { return "(IF(" + predicate()->sql() + ", " + true_value()->sql() + ", " + false_value()->sql() + "))"; }
-CaseWhen::CaseWhen(Branches branches, Ptr else_value)
-    : branches_(std::move(branches)), else_value_(std::move(else_value)), children_(flatten(branches_, else_value_)) {}
+CaseWhen::Prepared CaseWhen::prepare(execution::PlanningOwnerAccess &access, Branches branches, Ptr fallback) {
+    auto origin = capture_origin();
+    Children pins = flatten(branches, fallback);
+    std::vector<StoredBranch> stored_branches;
+    stored_branches.reserve(branches.size());
+    for (const auto &branch : branches)
+        stored_branches.emplace_back(access.member(branch.first), access.member(branch.second));
+    std::vector<cppgc::Member<const Expression>> children;
+    children.reserve(pins.size());
+    for (const auto &child : pins) children.push_back(access.member(child));
+    auto otherwise = fallback ? access.member(fallback) : cppgc::Member<const Expression>();
+    Fields fields(std::make_tuple(std::move(stored_branches), otherwise, std::move(children)));
+    return {{std::move(origin), std::move(fields)}, std::move(pins)};
+}
+CaseWhen::CaseWhen(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : ComplexTypeMergingExpression(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+CaseWhen::Branches CaseWhen::branches() const {
+    auto access = execution::CurrentAccess::get();
+    Branches result;
+    result.reserve(fields_.get<0>().size());
+    for (const auto &branch : fields_.get<0>()) result.emplace_back(access.local(branch.first), access.local(branch.second));
+    return result;
+}
 std::vector<duckdb::LogicalType> CaseWhen::compute_input_types_for_merging() const {
     std::vector<duckdb::LogicalType> types;
-    for (const auto &branch : branches_) types.push_back(branch.second->data_type());
-    if (else_value_) types.push_back(else_value_->data_type());
+    for (const auto &branch : this->branches()) types.push_back(branch.second->data_type());
+    if (this->else_value()) types.push_back(this->else_value()->data_type());
     return types;
 }
 bool CaseWhen::nullable() const {
     bool nullable = false;
-    for (const auto &branch : branches_) {
+    for (const auto &branch : this->branches()) {
         nullable |= branch.second->nullable();
         if (branch.first->fast_equals(*Literal::true_literal())) return nullable;
     }
-    return nullable || !else_value_ || else_value_->nullable();
+    return nullable || !this->else_value() || this->else_value()->nullable();
 }
 TypeCheckResult CaseWhen::check_input_data_types() const {
     const auto types = input_types_for_merging();
     if (!same_types(types)) return different_types(pretty_name(), types);
-    for (size_t i = 0; i < branches_.size(); ++i) {
-        if (branches_[i].first->data_type() != duckdb::LogicalType::BOOLEAN) return non_boolean(i, branches_[i].first);
+    for (size_t i = 0; i < this->branches().size(); ++i) {
+        if (this->branches()[i].first->data_type() != duckdb::LogicalType::BOOLEAN) return non_boolean(i, this->branches()[i].first);
     }
     return {};
 }
 Expression::Ptr CaseWhen::copy_with_children(Children children) const {
+        auto access = execution::CurrentAccess::get();
     Branches branches;
     for (size_t i = 0; i + 1 < children.size(); i += 2) branches.emplace_back(children[i], children[i + 1]);
     // The upstream even-arity copy retains the existing elseValue. Normal tree
     // replacement preserves arity; the always-evaluated-input method also uses
     // this internal copy and may change the prefix length.
-    return std::make_shared<CaseWhen>(std::move(branches), children.size() % 2 ? children.back() : else_value_);
+    return NodeFactory<CaseWhen>::make(access, std::move(branches), children.size() % 2 ? children.back() : this->else_value());
 }
 Expression::Ptr CaseWhen::with_new_always_evaluated_inputs(Children inputs) const {
-    if (!children_.empty()) inputs.insert(inputs.end(), children_.begin() + 1, children_.end());
+    if (!this->children().empty()) inputs.insert(inputs.end(), std::next(this->children().begin()), this->children().end());
     return copy_with_children(std::move(inputs));
 }
 std::vector<Expression::Children> CaseWhen::branch_groups() const {
     Children conditions, values;
-    if (branches_.size() > 1) for (const auto &branch : branches_) conditions.push_back(branch.first);
-    if (else_value_) {
-        for (const auto &branch : branches_) values.push_back(branch.second);
-        values.push_back(else_value_);
+    if (this->branches().size() > 1) for (const auto &branch : this->branches()) conditions.push_back(branch.first);
+    if (this->else_value()) {
+        for (const auto &branch : this->branches()) values.push_back(branch.second);
+        values.push_back(this->else_value());
     }
     return {conditions, values};
 }
-std::shared_ptr<const CaseWhen> CaseWhen::create_from_parser(Children inputs) {
+execution::PlanningBorrow<const CaseWhen> CaseWhen::create_from_parser(Children inputs) {
+        auto access = execution::CurrentAccess::get();
     Branches branches;
     for (size_t i = 0; i + 1 < inputs.size(); i += 2) branches.emplace_back(inputs[i], inputs[i + 1]);
-    return std::make_shared<CaseWhen>(std::move(branches), inputs.size() % 2 ? inputs.back() : nullptr);
+    return NodeFactory<CaseWhen>::make(access, std::move(branches), inputs.size() % 2 ? inputs.back() : Expression::Ptr{});
 }
 std::string CaseWhen::arg_string(size_t fields) const {
     std::string result;
-    for (const auto &branch : branches_) result += " WHEN " + branch.first->simple_string(fields) + " THEN " + branch.second->simple_string(fields);
-    if (else_value_) result += " ELSE " + else_value_->simple_string(fields);
+    for (const auto &branch : this->branches()) result += " WHEN " + branch.first->simple_string(fields) + " THEN " + branch.second->simple_string(fields);
+    if (this->else_value()) result += " ELSE " + this->else_value()->simple_string(fields);
     return result + " END";
 }
-std::string CaseWhen::code_arguments() const { return code_children(children_); }
+std::string CaseWhen::code_arguments() const { return code_children(this->children()); }
 AnyTreeNode::JsonFields CaseWhen::json_fields() const {
     std::string branches = "[";
-    for (size_t i = 0; i < branches_.size(); ++i) {
+    for (size_t i = 0; i < this->branches().size(); ++i) {
         if (i) branches += ',';
-        branches += '[' + branches_[i].first->to_json() + ',' + branches_[i].second->to_json() + ']';
+        branches += '[' + this->branches()[i].first->to_json() + ',' + this->branches()[i].second->to_json() + ']';
     }
-    return {{"branches", branches + ']'}, {"elseValue", else_value_ ? else_value_->to_json() : "null"}};
+    return {{"branches", branches + ']'}, {"elseValue", this->else_value() ? this->else_value()->to_json() : "null"}};
 }
 std::string CaseWhen::sql() const {
     std::string result = "CASE";
-    for (const auto &branch : branches_) result += " WHEN " + branch.first->sql() + " THEN " + branch.second->sql();
-    if (else_value_) result += " ELSE " + else_value_->sql();
+    for (const auto &branch : this->branches()) result += " WHEN " + branch.first->sql() + " THEN " + branch.second->sql();
+    if (this->else_value()) result += " ELSE " + this->else_value()->sql();
     return result + " END";
 }
-std::shared_ptr<const CaseWhen> CaseKeyWhen::apply(const Expression::Ptr &key, const Expression::Children &branches,
+execution::PlanningBorrow<const CaseWhen> CaseKeyWhen::apply(const Expression::Ptr &key, const Expression::Children &branches,
     const EqualityFactory &equality) {
+    auto access = execution::CurrentAccess::get();
     if (!key) throw std::invalid_argument("null CaseKeyWhen key");
     for (const auto &branch : branches) if (!branch) throw std::invalid_argument("null CaseKeyWhen branch");
     CaseWhen::Branches cases;
@@ -149,6 +173,6 @@ std::shared_ptr<const CaseWhen> CaseKeyWhen::apply(const Expression::Ptr &key, c
             throw std::logic_error("CaseKeyWhen received invalid native equality binding");
         cases.emplace_back(std::move(condition), branches[i + 1]);
     }
-    return std::make_shared<CaseWhen>(std::move(cases), branches.size() % 2 ? branches.back() : nullptr);
+    return NodeFactory<CaseWhen>::make(access, std::move(cases), branches.size() % 2 ? branches.back() : Expression::Ptr{});
 }
 } // namespace cspark::catalyst

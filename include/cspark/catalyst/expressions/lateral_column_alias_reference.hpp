@@ -20,53 +20,68 @@
 namespace cspark::catalyst {
 // namedExpressions.scala:462-479. The three parameters are opaque to child traversal.
 class LateralColumnAliasReference final : public LeafLike<NamedExpression>, public LeafExpressionMarker, public detail::UnevaluableMarker {
+private:
+    struct GCArgs;
 public:
-    LateralColumnAliasReference(std::shared_ptr<const NamedExpression> ne, std::vector<std::string> name_parts, AttributePtr a)
-        : LeafLike(Children{}), ne_(std::move(ne)), name_parts_(std::move(name_parts)), a_(std::move(a)) {
-        if (!ne_ || !a_ || (!ne_->resolved() && !dynamic_cast<const UnresolvedAttribute *>(ne_.get())))
-            throw std::invalid_argument("LCA requires a resolved NamedExpression or UnresolvedAttribute");
+    LateralColumnAliasReference(PlanningOwnerAccess &access, GCArgs &&prepared) noexcept
+        : LeafLike(access, std::move(prepared.origin), std::move(prepared.children)), fields_(std::move(prepared.fields)) {
+        static_assert(std::is_nothrow_move_constructible_v<Fields>);
     }
-    const auto &ne() const { return ne_; }
-    const auto &name_parts() const { return name_parts_; }
-    const auto &a() const { return a_; }
-    const std::string &name() const override { return ne_->name(); }
-    ExprId expr_id() const override { return ne_->expr_id(); }
-    const std::vector<std::string> &qualifier() const override { return ne_->qualifier(); }
-    AttributePtr to_attribute() const override { return ne_->to_attribute(); }
-    bool resolved() const override { return ne_->resolved(); }
-    bool nullable() const override { return ne_->nullable(); }
-    duckdb::LogicalType data_type() const override { return ne_->data_type(); }
-    TypeAnnotationsPtr type_annotations() const override { return ne_->type_annotations(); }
-    std::shared_ptr<const NamedExpression> new_instance() const override {
-        return std::make_shared<LateralColumnAliasReference>(ne_->new_instance(),name_parts_,a_);
+    NamedExpressionPtr ne() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    const auto &name_parts() const { return fields_.get<1>(); }
+    AttributePtr a() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<2>()); }
+    const std::string &name() const override { return ne()->name(); }
+    ExprId expr_id() const override { return ne()->expr_id(); }
+    const std::vector<std::string> &qualifier() const override { return ne()->qualifier(); }
+    AttributePtr to_attribute() const override { return ne()->to_attribute(); }
+    bool resolved() const override { return ne()->resolved(); }
+    bool nullable() const override { return ne()->nullable(); }
+    duckdb::LogicalType data_type() const override { return ne()->data_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return ne()->type_annotations(); }
+    NamedExpressionPtr new_instance() const override {
+        auto access = execution::CurrentAccess::get();
+        return access.cast<const NamedExpression>(NodeFactory<LateralColumnAliasReference>::make(access, ne()->new_instance(), name_parts(), a()));
     }
     std::string node_name() const override { return "LateralColumnAliasReference"; }
     std::string pretty_name() const override { return "lateralAliasReference"; }
     std::string sql() const override { return pretty_name()+"("+name()+")"; }
     std::string arg_string(size_t) const override { return sql(); }
-    std::string code_arguments() const override { return ne_->as_code(); }
+    std::string code_arguments() const override { return ne()->as_code(); }
     JsonFields json_fields() const override {
-        std::string parts="[";for(size_t i=0;i<name_parts_.size();++i){if(i)parts+=',';parts+=quote_json(name_parts_[i]);}
-        return {{"ne",ne_->to_json()},{"nameParts",parts+"]"},{"a",a_->to_json()}};
+        std::string parts="[";for(size_t i=0;i<name_parts().size();++i){if(i)parts+=',';parts+=quote_json(name_parts()[i]);}
+        return {{"ne",ne()->to_json()},{"nameParts",parts+"]"},{"a",a()->to_json()}};
     }
 protected:
     bool same_parameters(const Expression &e) const override {
         const auto &other=static_cast<const LateralColumnAliasReference &>(e);
-        return ne_->fast_equals(*other.ne_) && name_parts_==other.name_parts_ && a_->fast_equals(*other.a_);
+        return ne()->fast_equals(*other.ne()) && name_parts()==other.name_parts() && a()->fast_equals(*other.a());
     }
     size_t parameter_hash() const override {
-        size_t hash=ne_->hash_code();
-        for(const auto &part:name_parts_)hash^=std::hash<std::string>{}(part)+(hash<<6)+(hash>>2);
-        return hash^(a_->hash_code()+(hash<<6)+(hash>>2));
+        size_t hash=ne()->hash_code();
+        for(const auto &part:name_parts())hash^=std::hash<std::string>{}(part)+(hash<<6)+(hash>>2);
+        return hash^(a()->hash_code()+(hash<<6)+(hash>>2));
     }
     Ptr copy_with_children(Children children) const override {
         if(!children.empty())throw std::invalid_argument("LCA leaf arity");
-        return std::make_shared<LateralColumnAliasReference>(ne_,name_parts_,a_);
+        auto access = execution::CurrentAccess::get();
+        return access.cast<const Expression>(NodeFactory<LateralColumnAliasReference>::make(access, ne(), name_parts(), a()));
     }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE}; }
 private:
-    const std::shared_ptr<const NamedExpression> ne_;
-    const std::vector<std::string> name_parts_;
-    const AttributePtr a_;
+    using Fields = PlanningFields<cppgc::Member<const NamedExpression>, std::vector<std::string>, cppgc::Member<const Attribute>>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<NamedExpression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend class NodeFactory<LateralColumnAliasReference>;
+    static Prepared prepare(PlanningOwnerAccess &access, NamedExpressionPtr ne, std::vector<std::string> name_parts, AttributePtr a) {
+        auto origin = capture_origin();
+        auto children = LeafLike<NamedExpression>::prepare_children(access, Children{});
+        if (!ne || !a || (!ne->resolved() && !access.cast<const UnresolvedAttribute>(ne)))
+            throw std::invalid_argument("LCA requires a resolved NamedExpression or UnresolvedAttribute");
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(access.member(ne), std::move(name_parts), access.member(a)))}};
+    }
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *visitor) const override { LeafLike<NamedExpression>::Trace(visitor); fields_.Trace(visitor); }
+
 };
 } // namespace cspark::catalyst

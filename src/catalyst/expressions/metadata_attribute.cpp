@@ -18,12 +18,13 @@
 #include "cspark/catalyst/expressions/metadata_attribute.hpp"
 
 namespace cspark::catalyst {
-std::shared_ptr<const AttributeReference> MetadataAttribute::create(std::string name, duckdb::LogicalType type, bool nullable) {
+execution::PlanningBorrow<const AttributeReference> MetadataAttribute::create(std::string name, duckdb::LogicalType type, bool nullable) {
     auto annotations = metadata(name);
-    return std::make_shared<AttributeReference>(std::move(name), std::move(type), nullable, std::move(annotations));
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<AttributeReference>::make(access, std::move(name), std::move(type), nullable, std::move(annotations));
 }
-std::shared_ptr<const AttributeReference> MetadataAttribute::unapply(const std::shared_ptr<const AttributeReference> &attribute) {
-    return attribute && is_valid(attribute->metadata()) ? attribute : nullptr;
+execution::PlanningBorrow<const AttributeReference> MetadataAttribute::unapply(const execution::PlanningBorrow<const AttributeReference> &attribute) {
+    return attribute && is_valid(attribute->metadata()) ? attribute : execution::PlanningBorrow<const AttributeReference>{};
 }
 Metadata MetadataAttribute::metadata(const std::string &name, const Metadata &source) {
     return MetadataBuilder().with_metadata(source).put(metadata_col_attr_key, name).build();
@@ -37,8 +38,8 @@ bool preserved(const Attribute &attribute, const char *key, bool default_value) 
 bool MetadataAttribute::is_preserved_on_delete(const Attribute &attribute) { return preserved(attribute, "__preserve_on_delete", true); }
 bool MetadataAttribute::is_preserved_on_update(const Attribute &attribute) { return preserved(attribute, "__preserve_on_update", true); }
 bool MetadataAttribute::is_preserved_on_reinsert(const Attribute &attribute) { return preserved(attribute, "__preserve_on_reinsert", false); }
-std::optional<std::pair<std::shared_ptr<const AttributeReference>, std::string>>
-MetadataAttributeWithLogicalName::unapply(const std::shared_ptr<const AttributeReference> &attribute) {
+std::optional<std::pair<execution::PlanningBorrow<const AttributeReference>, std::string>>
+MetadataAttributeWithLogicalName::unapply(const execution::PlanningBorrow<const AttributeReference> &attribute) {
     if (auto matched = MetadataAttribute::unapply(attribute)) return std::make_pair(matched, matched->metadata().get<std::string>(metadata_col_attr_key));
     return {};
 }

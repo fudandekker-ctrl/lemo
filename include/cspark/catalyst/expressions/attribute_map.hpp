@@ -17,62 +17,98 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/named_expression.hpp"
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include <unordered_map>
-
 namespace cspark::catalyst {
+template<class T> class AttributeMap;
+// T denotes the algorithm's local value. Its codec determines the actual field.
+template<class T> class AttributeMapStored {
+    using Value = typename FieldCodec<T>::Stored;
+    using Entry = std::pair<cppgc::Member<const Attribute>, Value>;
+    using Index = std::unordered_map<ExprId, Entry, ExprIdHash>;
+    friend class AttributeMap<T>;
+public:
+    AttributeMapStored() noexcept : fields_(std::tuple<Index>{}) {}
+    AttributeMapStored(const AttributeMapStored &) = default;
+    AttributeMapStored(AttributeMapStored &&) noexcept = default;
+    AttributeMapStored &operator=(AttributeMapStored &&) noexcept = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<decltype(fields_)>::pin_into(access, fields_); }
+private:
+    PlanningFields<Index> fields_;
+};
+template<class T> struct PlanningFieldTraits<AttributeMapStored<T>> {
+    static constexpr bool allowed = PlanningFieldTraits<typename FieldCodec<T>::Stored>::allowed;
+    static constexpr bool graph_free = false;
+    static void trace(cppgc::Visitor *visitor, const AttributeMapStored<T> &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const AttributeMapStored<T> &value) { value.pin_into(access); }
+};
 template<class T> class AttributeMap {
 public:
     using Entries = std::vector<std::pair<AttributePtr, T>>;
-    AttributeMap() = default;
-    explicit AttributeMap(Entries entries) {
-        for (auto &entry : entries) {
-            const auto id = entry.first->expr_id();
-            entries_.insert_or_assign(id, std::move(entry));
-        }
-    }
+    AttributeMap() : AttributeMap(Entries{}) {}
+    explicit AttributeMap(Entries entries) : local_(prepare(std::move(entries))) {}
     std::optional<T> get(const Attribute &key) const {
-        const auto found = entries_.find(key.expr_id());
-        return found == entries_.end() ? std::nullopt : std::optional<T>(found->second.second);
+        auto access = execution::CurrentAccess::get(); const auto &entries = state(access).fields_.template get<0>();
+        auto found = entries.find(key.expr_id());
+        return found == entries.end() ? std::nullopt : std::optional<T>(FieldRead<typename FieldCodec<T>::Stored>::read(access, found->second.second));
     }
-    template<class F> T get_or_else(const Attribute &key, F fallback) const {
-        const auto result = get(key);
-        return result ? *result : fallback();
-    }
-    bool contains(const Attribute &key) const { return entries_.count(key.expr_id()); }
-    size_t size() const { return entries_.size(); }
+    template<class F> T get_or_else(const Attribute &key, F fallback) const { auto result = get(key); return result ? *result : fallback(); }
+    bool contains(const Attribute &key) const { auto access = execution::CurrentAccess::get(); return state(access).fields_.template get<0>().count(key.expr_id()); }
+    size_t size() const { auto access = execution::CurrentAccess::get(); return state(access).fields_.template get<0>().size(); }
     Entries iterator() const {
-        Entries result;
-        for (const auto &entry : entries_) result.push_back(entry.second);
+        auto access = execution::CurrentAccess::get(); Entries result;
+        for (const auto &entry : state(access).fields_.template get<0>())
+            result.push_back({access.local(entry.second.first), FieldRead<typename FieldCodec<T>::Stored>::read(access, entry.second.second)});
         return result;
     }
     AttributeMap added(AttributePtr key, T value) const {
-        auto result = *this;
-        const auto id = key->expr_id();
-        result.entries_.insert_or_assign(id, std::make_pair(std::move(key), std::move(value)));
-        return result;
+        auto access = execution::CurrentAccess::get(); auto stored = state(access);
+        auto id = key->expr_id(); auto member = access.member(key); auto item = FieldCodec<T>::store(access, value);
+        stored.fields_.template get<0>().insert_or_assign(id, std::make_pair(member, std::move(item)));
+        return from_stored(access, stored);
     }
     AttributeMap concat(const AttributeMap &other) const {
-        auto result = *this;
-        for (const auto &entry : other.entries_) result.entries_.insert_or_assign(entry.first, entry.second);
-        return result;
+        auto access = execution::CurrentAccess::get(); auto stored = state(access);
+        for (const auto &entry : other.state(access).fields_.template get<0>()) stored.fields_.template get<0>().insert_or_assign(entry.first, entry.second);
+        return from_stored(access, stored);
     }
-    // Spark updated/removed deliberately return ordinary structurally keyed
-    // maps, unlike +/++. Ordered entries expose that distinction without a
-    // second generic map wrapper or accidentally deduplicating by ExprId.
+    // updated/removed deliberately use structural keys, unlike the ExprId index.
     Entries updated(AttributePtr key, T value) const {
-        auto entries = iterator();
-        for (auto &entry : entries) if (entry.first->fast_equals(*key)) {
+        auto entries = iterator(); for (auto &entry : entries) if (entry.first->fast_equals(*key)) {
             entry = {std::move(key), std::move(value)}; return entries;
         }
-        entries.emplace_back(std::move(key), std::move(value));
-        return entries;
+        entries.emplace_back(std::move(key), std::move(value)); return entries;
     }
     Entries removed(const Attribute &key) const {
-        auto entries = iterator();
-        entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto &entry) { return entry.first->fast_equals(key); }), entries.end());
-        return entries;
+        auto entries = iterator(); entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto &entry) { return entry.first->fast_equals(key); }), entries.end()); return entries;
     }
 private:
-    std::unordered_map<ExprId, std::pair<AttributePtr, T>, ExprIdHash> entries_;
+    friend struct FieldCodec<AttributeMap<T>>;
+    friend struct FieldRead<AttributeMapStored<T>>;
+    explicit AttributeMap(FrameLocal<AttributeMapStored<T>> value) : local_(std::move(value)) {}
+    static FrameLocal<AttributeMapStored<T>> prepare(Entries entries) {
+        auto access = execution::CurrentAccess::get(); AttributeMapStored<T> stored;
+        for (auto &entry : entries) {
+            auto id = entry.first->expr_id(); auto key = access.member(entry.first); auto value = FieldCodec<T>::store(access, entry.second);
+            stored.fields_.template get<0>().insert_or_assign(id, std::make_pair(key, std::move(value)));
+        }
+        return FrameLocal<AttributeMapStored<T>>::load(access, stored);
+    }
+    static AttributeMap from_stored(PlanningOwnerAccess &access, const AttributeMapStored<T> &stored) {
+        return AttributeMap(FrameLocal<AttributeMapStored<T>>::load(access, stored));
+    }
+    const AttributeMapStored<T> &state(PlanningOwnerAccess &access) const { const auto &stored = local_.checked(access); stored.pin_into(access); return stored; }
+    FrameLocal<AttributeMapStored<T>> local_;
+};
+template<class T> struct FieldRead<AttributeMapStored<T>> {
+    using Local = AttributeMap<T>;
+    static Local read(PlanningOwnerAccess &access, const AttributeMapStored<T> &stored) { return Local::from_stored(access, stored); }
+};
+template<class T> struct FieldCodec<AttributeMap<T>> {
+    using Stored = AttributeMapStored<T>;
+    static Stored store(PlanningOwnerAccess &access, const AttributeMap<T> &value) {
+        auto local = value.local_; return std::move(local).for_fields(access);
+    }
 };
 } // namespace cspark::catalyst

@@ -23,8 +23,8 @@ inline constexpr const char *metadata_col_attr_key = "__metadata_col";
 inline constexpr const char *qualified_access_only_key = "__qualified_access_only";
 class MetadataAttribute {
 public:
-    static std::shared_ptr<const AttributeReference> create(std::string name, duckdb::LogicalType type, bool nullable = true);
-    static std::shared_ptr<const AttributeReference> unapply(const std::shared_ptr<const AttributeReference> &);
+    static execution::PlanningBorrow<const AttributeReference> create(std::string name, duckdb::LogicalType type, bool nullable = true);
+    static execution::PlanningBorrow<const AttributeReference> unapply(const execution::PlanningBorrow<const AttributeReference> &);
     static Metadata metadata(const std::string &name, const Metadata &source = {});
     static bool is_valid(const Metadata &metadata) { return metadata.contains(metadata_col_attr_key); }
     static bool is_preserved_on_delete(const Attribute &);
@@ -33,11 +33,11 @@ public:
 };
 class MetadataAttributeWithLogicalName {
 public:
-    static std::optional<std::pair<std::shared_ptr<const AttributeReference>, std::string>>
-        unapply(const std::shared_ptr<const AttributeReference> &);
+    static std::optional<std::pair<execution::PlanningBorrow<const AttributeReference>, std::string>>
+        unapply(const execution::PlanningBorrow<const AttributeReference> &);
 };
 // C++ spelling of the source's implicit extension wrapper. Returning the original
-// shared_ptr on a no-op preserves the Attribute's identity and immutable snapshot.
+// Borrow on a no-op preserves the Attribute's identity and immutable snapshot.
 class MetadataColumnHelper {
 public:
     explicit MetadataColumnHelper(AttributePtr attribute) : attribute_(std::move(attribute)) {

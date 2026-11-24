@@ -29,9 +29,8 @@ template<class ExpressionBase> class Predicate : public ExpressionBase, public P
 public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
 protected:
-    template<class... Args> explicit Predicate(Args &&...args) : ExpressionBase(std::forward<Args>(args)...) {}
-    template<class PreparedBase = ExpressionBase, std::enable_if_t<std::is_same_v<PreparedBase, BinaryOperator>, int> = 0>
-    Predicate(typename PreparedBase::PreparedOrigin &&origin, typename PreparedBase::PreparedChildren &&children) noexcept
-        : ExpressionBase(std::move(origin), std::move(children)) {}
+    template<class... Args> explicit Predicate(PlanningOwnerAccess &access, Args &&...args) noexcept
+        : ExpressionBase(access, std::forward<Args>(args)...) {
+    }
 };
 } // namespace cspark::catalyst

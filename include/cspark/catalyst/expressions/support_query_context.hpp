@@ -18,28 +18,51 @@
 #pragma once
 #include "cspark/catalyst/expressions/expression.hpp"
 #include "cspark/catalyst/trees/query_context.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
+#include <typeinfo>
 
 namespace cspark::catalyst {
+// Only these two fixed final context implementations own native text/Origin.
+// An arbitrary QueryContext subclass is not a qualified native attachment.
+template<> struct NativeQualification<std::shared_ptr<const QueryContext>> {
+    static void validate(const std::shared_ptr<const QueryContext> &context) {
+        if (context && typeid(*context) != typeid(SQLQueryContext) && typeid(*context) != typeid(DataFrameQueryContext))
+            throw std::invalid_argument("unqualified planning query context");
+    }
+};
 class SupportQueryContext {
 public:
+    using PreparedQueryContext = QualifiedNative<std::shared_ptr<const QueryContext>>;
     virtual ~SupportQueryContext() = default;
     virtual std::shared_ptr<const QueryContext> init_query_context() const = 0;
-    std::shared_ptr<const QueryContext> get_context_or_null() const { return query_context_; }
+    std::shared_ptr<const QueryContext> get_context_or_null() const { return context_.get<0>().get(); }
 protected:
-    // C++ cannot dispatch a virtual initializer to the derived class from a
-    // base constructor. Concrete expression constructors call this once after
-    // their constructor parameters have been initialized.
-    void initialize_query_context() { query_context_ = init_query_context(); }
-    mutable std::shared_ptr<const QueryContext> query_context_;
+    static PreparedQueryContext prepare_query_context(bool enabled) {
+        return qualify_native(enabled ? CurrentOrigin::get().context() : std::shared_ptr<const QueryContext>{});
+    }
+    explicit SupportQueryContext(PreparedQueryContext &&context) noexcept
+        : context_(std::make_tuple(std::move(context))) {}
+    void copy_query_context(const SupportQueryContext &other) const {
+        // Native copy may throw, but is a normal owner action, never GC construction.
+        context_.get<0>() = other.context_.get<0>();
+    }
+    void trace_query_context(cppgc::Visitor *visitor) const { context_.Trace(visitor); }
+private:
+    mutable PlanningFields<PreparedQueryContext> context_;
 };
 template<class ExpressionBase> class SupportQueryContextExpression : public ExpressionBase, public SupportQueryContext {
 public:
     void copy_tags_from(const AnyTreeNode &other) const override {
-        if (const auto *context = dynamic_cast<const SupportQueryContext *>(&other))
-            this->query_context_ = context->get_context_or_null();
+        if (const auto *context = dynamic_cast<const SupportQueryContext *>(&other)) this->copy_query_context(*context);
         ExpressionBase::copy_tags_from(other);
     }
+    void Trace(cppgc::Visitor *visitor) const override {
+        ExpressionBase::Trace(visitor);
+        this->trace_query_context(visitor);
+    }
 protected:
-    template<class... Args> explicit SupportQueryContextExpression(Args &&...args) : ExpressionBase(std::forward<Args>(args)...) {}
+    SupportQueryContextExpression(PlanningOwnerAccess &access, typename ExpressionBase::PreparedOrigin &&origin,
+            typename ExpressionBase::PreparedChildren &&children, PreparedQueryContext &&context) noexcept
+        : ExpressionBase(access, std::move(origin), std::move(children)), SupportQueryContext(std::move(context)) {}
 };
 } // namespace cspark::catalyst
