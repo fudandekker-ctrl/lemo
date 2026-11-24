@@ -31,9 +31,9 @@ RemoveRedundantAliases::Mapping::Entries RemoveRedundantAliases::create_attribut
 }
 Expression::Ptr RemoveRedundantAliases::remove_redundant_alias(
     const Expression::Ptr &expression, const AttributeSet &excluded) {
-    const auto *alias = dynamic_cast<const Alias *>(expression.get());
+    const auto alias = CurrentAccess::get().cast<const Alias>(expression);
     if (!alias) return expression;
-    const auto attribute = std::dynamic_pointer_cast<const Attribute>(alias->child());
+    const auto attribute = CurrentAccess::get().cast<const Attribute>(alias->child());
     if (attribute && (alias->metadata() == Metadata{} || alias->metadata() == attribute->metadata()) &&
         alias->name() == attribute->name() && !excluded.contains(*attribute) && !excluded.contains(*alias))
         return attribute;
@@ -41,11 +41,11 @@ Expression::Ptr RemoveRedundantAliases::remove_redundant_alias(
 }
 LogicalPlan::Ptr RemoveRedundantAliases::remove_redundant_aliases(const Ptr &plan, const AttributeSet &excluded) const {
     if (!plan->tree_pattern_bits().contains_pattern(TreePattern::ALIAS)) return plan;
-    if (const auto *subquery = dynamic_cast<const Subquery *>(plan.get()))
+    if (const auto subquery = CurrentAccess::get().cast<const Subquery>(plan))
         return plan->map_children([&](const Ptr &child) {
             return remove_redundant_aliases(child, excluded.united(subquery->child()->output_set()));
         });
-    if (const auto *join = dynamic_cast<const Join *>(plan.get())) {
+    if (const auto join = CurrentAccess::get().cast<const Join>(plan)) {
         // Deliberately sequential: right-side exclusion depends on the new left.
         auto left = remove_redundant_aliases(join->left(), excluded.united(join->right()->output_set()));
         auto right = remove_redundant_aliases(join->right(), excluded.united(left->output_set()));
@@ -55,11 +55,11 @@ LogicalPlan::Ptr RemoveRedundantAliases::remove_redundant_aliases(const Ptr &pla
         const Mapping mapping(std::move(entries));
         auto node = plan->with_new_children({left, right});
         return node->transform_expressions([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            if (const auto *attribute = dynamic_cast<const Attribute *>(expression.get())) return mapping.get(*attribute);
+            if (const auto attribute = CurrentAccess::get().cast<const Attribute>(expression)) return mapping.get(*attribute);
             return {};
         });
     }
-    if (const auto *set = dynamic_cast<const Union *>(plan.get())) {
+    if (const auto set = CurrentAccess::get().cast<const Union>(plan)) {
         bool first = true;
         return plan->map_children([&](const Ptr &child) {
             if (first) {
@@ -72,7 +72,7 @@ LogicalPlan::Ptr RemoveRedundantAliases::remove_redundant_aliases(const Ptr &pla
     AttributeSet subquery_attributes;
     if (exclude_subquery_refs_value()) for (const auto &expression : plan->expressions())
         expression->foreach([&](const Expression::Ptr &node) {
-            if (const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>(node.get()))
+            if (const auto subquery = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(node))
                 subquery_attributes = subquery_attributes.united(subquery->references());
         });
     Mapping::Entries entries;
@@ -83,11 +83,11 @@ LogicalPlan::Ptr RemoveRedundantAliases::remove_redundant_aliases(const Ptr &pla
         return rewritten;
     });
     const Mapping mapping(std::move(entries));
-    const bool clean = dynamic_cast<const Project *>(plan.get()) || dynamic_cast<const Aggregate *>(plan.get()) ||
-        dynamic_cast<const Window *>(plan.get());
+    const bool clean = CurrentAccess::get().cast<const Project>(plan) || CurrentAccess::get().cast<const Aggregate>(plan) ||
+        CurrentAccess::get().cast<const Window>(plan);
     return node->map_expressions([&](const Expression::Ptr &expression) {
         auto rewritten = expression->transform([&](const Expression::Ptr &part) -> std::optional<Expression::Ptr> {
-            if (const auto *attribute = dynamic_cast<const Attribute *>(part.get()))
+            if (const auto attribute = CurrentAccess::get().cast<const Attribute>(part))
                 if (auto replacement = mapping.get(*attribute)) return (*replacement)->with_name(attribute->name());
             return {};
         });

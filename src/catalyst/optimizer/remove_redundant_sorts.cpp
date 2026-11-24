@@ -24,7 +24,7 @@ LogicalPlan::Ptr RemoveRedundantSorts::apply(const Ptr &plan) const {
 }
 LogicalPlan::Ptr RemoveRedundantSorts::recursive_remove_sort(const Ptr &plan, bool optimize_global_sort) const {
     if (!plan->tree_pattern_bits().contains_pattern(TreePattern::SORT)) return plan;
-    if (const auto sort = std::dynamic_pointer_cast<const Sort>(plan)) {
+    if (const auto sort = CurrentAccess::get().cast<const Sort>(plan)) {
         if (!sort->global()) {
             if (SortOrder::ordering_satisfies(sort->child()->output_ordering(), sort->order()))
                 return recursive_remove_sort(sort->child(), false);
@@ -35,9 +35,9 @@ LogicalPlan::Ptr RemoveRedundantSorts::recursive_remove_sort(const Ptr &plan, bo
             // Keep the original range distribution and the query snapshot, but
             // no fixed count/advisory size: source leaves coalescing to AQE.
             return CurrentOrigin::with_origin(sort->origin(), [&]() -> Ptr {
-                return std::make_shared<RepartitionByExpression>(
-                    LogicalPlan::Expressions(sort->order().begin(), sort->order().end()), child,
-                    std::nullopt, std::nullopt, options_value());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<RepartitionByExpression>::make(access,
+                    [&] { const auto values = sort->order(); return LogicalPlan::Expressions(values.begin(), values.end()); }(), child,
+                    std::nullopt, std::nullopt, options_value()); }();
             });
         }
         return sort->with_new_children({child});

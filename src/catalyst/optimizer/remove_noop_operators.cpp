@@ -23,21 +23,21 @@ LogicalPlan::Ptr RemoveNoopOperators::apply(const Ptr &plan) const {
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::PROJECT) || bits.contains_pattern(TreePattern::WINDOW);
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto *project = dynamic_cast<const Project *>(node.get())) {
+        if (const auto project = CurrentAccess::get().cast<const Project>(node)) {
             if (project->child()->same_output(*project)) {
-                const auto &list = project->project_list(); std::vector<std::string> names;
+                const auto &list = project->project_list().to_vector(); std::vector<std::string> names;
                 for (const auto &field : list) names.push_back(field->name());
                 Ptr child = project->child();
-                if (const auto *lower = dynamic_cast<const Project *>(child.get()))
-                    child = std::make_shared<Project>(schema_utils::restore_original_output_names(lower->project_list(), names), lower->child(), lower->projection_options());
-                else if (const auto *aggregate = dynamic_cast<const Aggregate *>(child.get()))
-                    child = std::make_shared<Aggregate>(aggregate->grouping_expressions(), schema_utils::restore_original_output_names(aggregate->aggregate_expressions(), names), aggregate->child(), aggregate->hint());
+                if (const auto lower = CurrentAccess::get().cast<const Project>(child))
+                    child = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, schema_utils::restore_original_output_names(lower->project_list().to_vector(), names), lower->child(), lower->projection_options()); }();
+                else if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(child))
+                    child = [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, aggregate->grouping_expressions(), schema_utils::restore_original_output_names(aggregate->aggregate_expressions(), names), aggregate->child(), aggregate->hint()); }();
                 const auto output = child->output(); bool same_names = true;
                 for (size_t i = 0; i < std::min(output.size(), list.size()); ++i) if (output[i]->name() != list[i]->name()) { same_names = false; break; }
                 return same_names ? child : node;
             }
         }
-        if (const auto *window = dynamic_cast<const Window *>(node.get())) if (window->window_expressions().empty()) return window->child();
+        if (const auto window = CurrentAccess::get().cast<const Window>(node)) if (window->window_expressions().empty()) return window->child();
         return {};
     });
 }

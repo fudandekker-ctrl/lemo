@@ -23,15 +23,15 @@ namespace cspark::catalyst {
 namespace {
 using Ptr=LogicalPlan::Ptr;
 Ptr remove_alias_only_project(const Ptr &plan) {
-    const auto *project=dynamic_cast<const Project *>(plan.get());
+    const auto project = CurrentAccess::get().cast<const Project>(plan);
     if (!project) return plan;
     const auto output=project->child()->output();
-    const auto &list=project->project_list();
+    const auto &list=project->project_list().to_vector();
     if (list.size()!=output.size()) return plan;
     for (size_t i=0;i<list.size();++i) {
-        const Expression *expression=list[i].get();
-        if (const auto *alias=dynamic_cast<const Alias *>(expression)) expression=alias->child().get();
-        const auto *attribute=dynamic_cast<const Attribute *>(expression);
+        Expression::Ptr expression = list[i];
+        if (const auto alias = CurrentAccess::get().cast<const Alias>(expression)) expression = alias->child();
+        const auto attribute = CurrentAccess::get().cast<const Attribute>(expression);
         if (!attribute || !attribute->semantic_equals(*output[i])) return plan;
     }
     return project->child();
@@ -49,7 +49,7 @@ Ptr simplify_union(const Union &u) {
     if (unique.size()==1) return u.children().front();
     // Source u.copy(children=...) may change arity; TreeNode.withNewChildren
     // intentionally requires the same arity and must not be used here.
-    return std::make_shared<Union>(std::move(unique),u.by_name(),u.allow_missing_col(),u.options());
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Union>::make(access, std::move(unique),u.by_name(),u.allow_missing_col(),u.options()); }();
 }
 }
 LogicalPlan::Ptr RemoveNoopUnion::apply(const Ptr &plan) const {
@@ -58,8 +58,8 @@ LogicalPlan::Ptr RemoveNoopUnion::apply(const Ptr &plan) const {
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_all_patterns({TreePattern::DISTINCT_LIKE,TreePattern::UNION});
     },unknown_rule_id,[](const Ptr &node)->std::optional<Ptr> {
-        if (!dynamic_cast<const Distinct *>(node.get()) && !dynamic_cast<const Deduplicate *>(node.get())) return {};
-        const auto *u=dynamic_cast<const Union *>(node->children().front().get());
+        if (!CurrentAccess::get().cast<const Distinct>(node) && !CurrentAccess::get().cast<const Deduplicate>(node)) return {};
+        const auto u = CurrentAccess::get().cast<const Union>(node->children().front());
         if (!u) return {};
         return node->with_new_children({simplify_union(*u)});
     });
