@@ -2629,6 +2629,9 @@ LocalRelationEvaluator是plans层的query-owned语义接口，真实[NativeLocal
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实际核读 Optimizer.scala:2299–2505、ReplaceOperatorSuite.scala:43–57/156–170/197–231/269–298，以及 generators.scala:288–312；SetOperationSuite.scala:237–286 对应 ALL 计划。五条[真实规则](../../include/cspark/catalyst/optimizer/replace_operators.hpp)保留源普通计划遍历、剪枝及输出身份；Deduplicate 使用 transformUpWithNewOutput，将非 key 列变为原生 First(ignore_nulls=false)，重复属性复用同一 Alias，空 key 保留常量分组以维持空输入语义，streaming 不改写。
 
+全图迁移同一424项首次运行中ReplaceOperators报empty planning borrow。源码核对确认Deduplicate.keys按值返回，原any_of及groups构造分别取两个临时keys的begin/end，区间寿命无效。重新实读固定Spark Optimizer.scala的ReplaceDeduplicateWithAggregate（2132–2155行）及ReplaceOperatorSuite的batch/空key/streaming/重复非key属性场景（179–210、246–273行）：源case绑定同一keys，再用于key ExprId和nonemptyKeys。C++最小修正缓存同一keys快照用于两处区间，保非key Alias复用、常量空分组和父映射，不改算法/状态权威；原完整直接夹具全部保留。此修正尚未重跑，不能仅以静态根因核对将本次运行失败关闭。
+
+
 DISTINCT Intersect/Except 降低为 NULL-safe LeftSemi/LeftAnti Join 外包 Distinct，后续沿既有 ReplaceDistinctWithAggregate 继续降低。输入必须已分析、类型对齐及属性去重；不以单 Task/Gather 绕过类型或身份错误。ALL 按原 Union、计数 Aggregate、正数 Filter、ReplicateRows Generate、最终 Project 组合；Intersect ALL 的中间列保持 original output ++ min_count。这里没有强制物化或 Task 切分。
 
 plans 层 SetOperationBackend 是 query-owned 原生语义接缝，只绑定 First/Sum/Count 和比较，结果 LP 不持有连接。DuckDB SUM(BIGINT) 返回 HUGEINT，生成的阈值通过原生 Cast 对齐，保留原生返回类型；ReplicateRows 乘数描述接受原生整数。ALL 目前仅接受无 alias 的原生整数 key：能够比较不等于聚合代表值能直接还原原值，其他域明确拒绝，未通过归一化或 C++ 值计算放行。

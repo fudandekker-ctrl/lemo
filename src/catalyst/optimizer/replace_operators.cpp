@@ -55,8 +55,9 @@ LogicalPlan::Ptr ReplaceDeduplicateWithAggregate::apply(const Ptr &plan) const {
         if (!d || d->child()->is_streaming()) return {};
         std::unordered_map<Expression::Ptr, PlanningBorrow<const Alias>, ExpressionHash, StructuralExpressionEquals> aliases;
         Aggregate::AggregateList outputs;
+        const auto keys = d->keys();
         for (const auto &a : d->child()->output()) {
-            const bool key = std::any_of(d->keys().begin(), d->keys().end(), [&](const auto &k) { return k->expr_id() == a->expr_id(); });
+            const bool key = std::any_of(keys.begin(), keys.end(), [&](const auto &k) { return k->expr_id() == a->expr_id(); });
             if (key) outputs.push_back(a);
             else {
                 auto found = aliases.find(a);
@@ -64,7 +65,7 @@ LogicalPlan::Ptr ReplaceDeduplicateWithAggregate::apply(const Ptr &plan) const {
                 outputs.push_back(found->second);
             }
         }
-        Expression::Children groups(d->keys().begin(), d->keys().end());
+        Expression::Children groups(keys.begin(), keys.end());
         if (groups.empty()) groups.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(1)); }());
         auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, std::move(groups), std::move(outputs), d->child()); }();
         const auto old = d->output(), next = result->output(); LogicalPlan::AttrMapping mapping;
