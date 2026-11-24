@@ -545,3 +545,14 @@ SortAggregate本轮行为里程碑已取得有限闭合证据：8aad1ed3在[最�
 生产同Host贯穿已完成本轮有限关闭：01dda468实现，6f47670f补新增测试完整类型include；[集中r2](../../runs/test-runner/20261124-production-planning-owner-r2/report.json)实际六主项（heap/collector/owner/native_read/native_AQE/module）通过、runner71场景与documentation通过；固定隔离独立复审无剩余finding。首轮[报告](../../runs/test-runner/20261124-production-planning-owner/report.json)总状态environment-failure实际为fixture源码缺include编译失败，未执行测试，不能记bootstrap故障。当前生产NativeRead和observer共享真正HeapHost唯一owner，legacy私有shared图仍未GC化，原Task并发和Job/Attempt/publication权威保持。本轮未重跑PG，不用旧PG结果认证新制品。
 
 下一图接口包已经滚动启动：planning_heap_contract负责人在 `/Users/dekker/.codex/worktrees/spark-planning-graph-handles/cspark` / `codex/planning-graph-handles`（base01dda468）独占heap hpp/cpp、真实heap测试及owner；实现帧内copyable Borrow、owner FramePin、帧退出先失效后撤pin、外部move-only Root retain/cast/export_root、内部Member同heap发布，不开放通用invoke任意图结果。一个子代理仅核下一prepared旧图真实消费前置，TreeNode/各派生家族尚未切换；公共语义与完整分包见[唯一贯穿合同](../reference/spark-aqe.md#planning-graph-api-proposal)。当前集中验证结束后才集成后续包，实施工作区保持隔离。预计句柄包1–3轮实现/集成，完整可构建全家族切换尚无可信时间估算，主要不确定性是隐藏cache/tag/lazy拥有边与prepared不抛构造覆盖。
+
+
+2026-11-24 继续按模块负责人分层推进（主线aa8f6502干净，无活动runner）：
+
+| 模块组 / 负责人 | 当前完整工作包与文件所有权 | 下一就绪 / 实际阻塞 |
+|---|---|---|
+| heap句柄 / planning_heap_contract | 独立graph-handles工作区，独占planning_heap hpp/cpp与heap测试，实现实际帧pins/Borrow复制失效、Root导出及同heap Member发布 | 完整commit后集成；不等待prepared或Task合同。新树Ptr切换须全家族同快照 |
+| prepared生产节点 / planning_compile_context | 新独立planning-prepared-nodes工作区；负责人统一Tree/Expression/LP父链prepared签名，最多2实现代理按文件分工；实际Filter/And/Literal、QueryPlan缓存与CombineFilters/clone/parser消费一包 | 保旧shared生产接口，不切Ptr/tag；QueryPlan七个分配producer须同包去持久闭包且保原atomic首次发布/失败重试，不许Filter-only假noexcept。与heap代码文件独立，可立即实施 |
+| 运行上下文 / aqe_graph_lifetime_evidence | 新独立task-context-contract工作区；仅收敛既有TaskContext身份、body/listener/错误附属合同到原scheduler owner | wire/source多对一映射与异常附件仍需具体公共决定；未授权新协议实现，不受heap实现笼统阻塞 |
+
+主线程负责跨组公共接口/冲突和最终集成，交付就绪优先收敛，不为填额度新增旁支。prepared包预计2–4轮实现/整合（父链构造与缓存并发语义是主要不确定性），heap句柄仍预计1–3轮；这些是工作批次区间，不是整体完成日期。下一主干关闭条件是实际句柄合同加真实旧图prepared消费分别成包、隔离审查及范围匹配集中验证，之后才进入全家族Member/typed缓存/失败链统一可构建切换；不把这两项前置冒充全图已迁移。
