@@ -233,7 +233,7 @@ void catalog_leaf_preserves_actual_plan_cause_and_origin() {
     PlanningHeapHost host;
     PlanningFailureHandle retained;
     uint64_t identity=0, cause_identity=0;
-    execution::PlanningRoot<const LogicalPlan> actual;
+    cspark::execution::PlanningRoot<const LogicalPlan> actual;
     try { host.invoke([&](PlanningOwnerAccess &access) {
         auto plan=NodeFactory<OneRowRelation>::make(access);
         actual=access.export_root(access.cast<const LogicalPlan>(plan));
