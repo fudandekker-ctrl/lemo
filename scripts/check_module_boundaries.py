@@ -10,8 +10,8 @@ ALLOWED = {
     "planning_heap": {"planning_heap", "planning_owner"},
     "configuration": {"configuration"},
     "sql": {"sql", "configuration", "rdd"},
-    "catalyst": {"catalyst", "sql"},
-    "spark_task": {"spark_task", "execution", "catalyst", "duckdb", "native_planning", "common", "task_backend", "executor", "rdd"},
+    "catalyst": {"catalyst", "sql", "planning_heap"},
+    "spark_task": {"planning_heap", "spark_task", "execution", "catalyst", "duckdb", "native_planning", "common", "task_backend", "executor", "rdd"},
     "common": {"common"},
     "duckdb": {"duckdb", "common"},
     "client": {"client", "common", "plan", "protocol", "transport"},
@@ -22,13 +22,13 @@ ALLOWED = {
     "executor": {"executor", "common", "duckdb"},
     "task_backend": {"task_backend", "rdd", "executor"},
     "scheduler": {"scheduler", "rdd"},
-    "execution": {"execution", "catalyst", "rdd", "sql", "planning_owner"},
+    "execution": {"execution", "catalyst", "rdd", "sql", "planning_owner", "planning_heap"},
     "rdd": {"rdd", "configuration"},
-    "execution": {"execution", "catalyst", "rdd", "sql", "planning_owner"},
+    "execution": {"execution", "catalyst", "rdd", "sql", "planning_owner", "planning_heap"},
     "rdd": {"rdd", "configuration"},
     "optimizer": {"optimizer", "plan", "common"},
     "runtime_filter": {"runtime_filter", "master", "plan", "protocol", "common"},
-    "native_planning": {"native_planning", "common", "protocol", "plan", "duckdb", "catalyst", "sql", "configuration"},
+    "native_planning": {"planning_heap", "native_planning", "common", "protocol", "plan", "duckdb", "catalyst", "sql", "configuration"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
     "master": {"result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
@@ -59,7 +59,8 @@ def owner(path):
     # These std/collector foundations keep their public include locations while
     # remaining independent of the Catalyst-dependent execution module.
     for module, basename in (("planning_owner", "planning_owner_executor"),
-                             ("planning_heap", "planning_heap")):
+                             ("planning_heap", "planning_heap"),
+                             ("planning_heap", "planning_member_view")):
         if relative.as_posix() in ("include/cspark/execution/" + basename + ".hpp",
                                    "src/execution/" + basename + ".cpp"):
             return module

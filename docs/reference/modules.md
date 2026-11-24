@@ -31,7 +31,7 @@ Catalyst connector/read角色及DataSourceV2ScanRelation沿现有cspark_catalyst
 
 `cspark_planning_owner` 单独拥有 `execution/planning_owner_executor.hpp/.cpp`，仅依赖标准库与 Threads；`cspark_spark_execution` 链接该基础库，保留原调用入口。目录名不赋予其依赖 Catalyst、RDD 或执行算子的权限，include 检查按这两个精确文件登记独立归属。
 
-`cspark_planning_heap` 的头与实现同样按精确文件归 `planning_heap`，仅允许依赖 `cspark_planning_owner` 及外部 standalone cppgc。它不通过 `cspark_spark_execution` 获得 owner，避免未来 Catalyst 树消费 heap 后形成反向库环。`cspark_entry` 公开链接该宿主：NativeRead 编译及其 AQE observer 共用同一 Control，observer 仅拿无关闭权的 dispatcher/native lease；宿主不反向依赖 entry 或 Catalyst。collector 配方、独立包与 ABI 的准备入口见[runner](../testing/runner.md)；该依赖与宿主接入不证明 TreeNode/LP/PP 全图迁移完成，具体边界与待验证范围归[规划 owner](spark-aqe.md#planning-owner-executor-decision)。
+`cspark_planning_heap` 的头与实现，以及独立通用 `execution/planning_member_view.hpp`，按精确文件归 `planning_heap`，仅允许依赖 `cspark_planning_owner` 及外部 standalone cppgc。它不通过 `cspark_spark_execution` 获得 owner，避免未来 Catalyst 树消费 heap 后形成反向库环。`cspark_entry` 公开链接该宿主：NativeRead 编译及其 AQE observer 共用同一 Control，observer 仅拿无关闭权的 dispatcher/native lease；宿主不反向依赖 entry 或 Catalyst。collector 配方、独立包与 ABI 的准备入口见[runner](../testing/runner.md)；该依赖与宿主接入不证明 TreeNode/LP/PP 全图迁移完成，具体边界与待验证范围归[规划 owner](spark-aqe.md#planning-owner-executor-decision)。
 
 ## 可选执行准备模块
 
@@ -914,3 +914,6 @@ SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatc
 `rdd/native_shuffle_host` 与native Context宿主均归cspark_rdd标准库核心；私有typed identity/weak dependency只描述原注册，不含引擎、codec、执行布局或输出权威。source optional driver hook与完整driver能力分开，见[声明host合同](rdd-core.md#native-context-的-shuffle-声明宿主)。
 
 Native Result Job（B）新增私有依赖 cspark_master→cspark_scheduler_core；scheduler/native_stage_input.hpp、Stage/StageInfo双输入归scheduler_core，仅依赖rdd。cli/native_job_compilation.{hpp,cpp}及native_rdd_execution的actual RDD→source描述捕获归entry；master/native_job.hpp与query/native_job.cpp及Coordinator/DAG接缝归master。头引用边界允许master消费scheduler，未增加scheduler→master/entry反向依赖；Source Stage写口只friend原query owner的NativeJobExecution，不新增调度/输出权威。纯C++编译附件随CompiledQuery/bind_execution传递，不改wire/version。当前实现待集中module与运行验证，合同归[调度owner](spark-scheduler.md#native-result-job-handoff)。
+
+
+全图迁移隔离分支的构建登记：Catalyst公开消费planning_heap，规划相关execution/native_planning/spark_task可直接消费同一heap基础；heap/member-view本身不依赖Catalyst或执行角色。低层planning_failure.cpp归现cspark_catalyst，具体analysis错误重放仍归原analysis层，不新建失败权威或库。新增deferred、managed_rules、planning_sql_conf与failure_record测试沿现UT/resource_1/30秒登记；本登记尚未集中构建验证，不代表完整图生产交接已闭合。

@@ -1,6 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND cspark_label_tests)
 cspark_label_tests(resource_1
+  catalyst_planning_deferred catalyst_managed_rules catalyst_planning_sql_conf planning_failure_record
   planning_collector planning_heap
   task_context
   rdd_core
