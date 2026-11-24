@@ -99,7 +99,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override {
         if (tags_) for (const auto &entry : *tags_) entry.second->Trace(visitor);
     }
-    const Origin &origin() const noexcept { return origin_; }
+    Origin origin() const { return origin_; }
     virtual std::string node_name() const = 0;
     virtual std::string class_name() const { return node_name(); }
     virtual std::string arg_string(size_t max_fields) const = 0;
@@ -240,6 +240,7 @@ protected:
         auto access = CurrentAccess::get();
         return PlanningChildrenView<T>(access.template cast<const execution::PlanningHeapObject>(any_self()), storage);
     }
+    template<class T> PlanningChildrenView<T> member_view(std::vector<cppgc::Member<T>> &&) const = delete;
     virtual AnyPtr any_self() const = 0;
     void mark_rule_as_ineffective(RuleId rule) const {
         if (!rule.known()) return;

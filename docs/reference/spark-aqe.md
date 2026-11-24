@@ -362,6 +362,16 @@ native叶准入逐型取证而非泛化豁免：已核`origin.hpp:29–42`，Ori
 
 NodeFactory不是无消费者通用框架包：第一份实现须与Literal/AttributeReference/And及实际输入LP/Filter工厂同snapshot落地；Tree基座负责人拥有factory准入协议，各族负责人拥有其private GCArgs/prepare/构造和所有new/make_shared/clone调用替换。上述新增头可先在隔离工作区准备，但Tree/Expr/QueryPlan签名切换等主线程建立整图分支并完成文件分工后才编码；本轮仅提交可实施合同。
 
+#### 整图隔离分支的共享基座实施状态
+
+共享基座已在`codex/planning-graph-tree`的`4104e893`及后续同包修订开始实际切换；这是全图隔离开发快照，**未构建/测试、不能独立集成main**，不将现main的原句柄验证认证为本次Tree切换通过。AnyTreeNode现在唯一继承真实PlanningHeapObject；TreeNode::Ptr为Borrow、FixedArity实际tuple存Member children、getter返回parent-pin view，Origin按纯值返回。tags从std::any变为typed独占entry，实际Stored字段由PlanningFields承载，Trace从父直接枚举；copy先完整clone后提交，非空目标仍不合并。
+
+四个新增头已具实际实现：`planning_fields.hpp`包含封闭字段递归Trace/pin、NodeFactory、FieldRead与FrameLocal；`planning_native.hpp`提供未知默认拒绝的validate/QualifiedNative；`planning_children_view.hpp`提供父pin/稳定storage身份forward iterator；`planning_tags.hpp`提供Borrow图tag、递归vector及明确纯值codec。FrameLocal只保存native Stored及weak stamp，所有复制/移动/读取/消费核同一活frame，load先逐Member pin再copy，GCArgs消费只move。unordered容器保原hash/collision机制，policy必须显式资格；不同步引入TraceClosure或开放lambda字段。
+
+heap同时实现CurrentAccess、weak frame stamp、原生record完成阶段与官方GarbageCollectedMixin视图。仅MakeGarbageCollected正常返回后标completed；self拒构造中对象。Mixin local先遍历本heap completed的可信canonical对象做dynamic_cast匹配候选地址，绝不先对foreign Member指向对象作cast或解引用；Persistent registry始终仅存canonical PlanningHeapObject。Borrow协变只允许指针可转换的向上/加const，跨view身份比较canonical对象。成熟机制固定源码为V8 `8ab91836885699b9ef686c3a30df4778501ef7d1`的`garbage-collected.h:80–101`、`trace-trait.h:119–122`以及`garbage-collected-unittest.cc`/`member-unittest.cc`的多继承Mixin夹具；没有复制GC header私有状态或修改collector。
+
+`PlanningHeapObject::member_view`为非Tree真实managed RDD/Failure等提供同一protected view接缝，构造仍不公开；拒绝临时vector传入，以免存储早于view销毁。CurrentAccess::get不创owner，返回当前帧门面；门面失效后不可访问，现Access沿原shared frame表示，失效门面若显式逃逸可暂保native Control（不计roots/borrows、不阻显式close），Borrow/stamp均为weak。原lazy多变换目前仍是帧内局部算法，不因此认定持久iterator/lazy字段已迁移；Expression/LP/PP/QE的全家族同快照闭合由其owner继续完成。
+
 #### 全家族编码使用的精确声明清单（主线程确认方向，尚未实现）
 
 以下声明属于`cspark::catalyst`（heap已有类型仍在其现execution命名空间，调用方按现include引用），不另加Member包装别名。`Access`下列缩写专指现`PlanningOwnerAccess`，非新类型。NodeFactory实现放`planning_fields.hpp`；实际节点private prepare可沿prepared前置的具体参数顺序，不要求统一公开Prepared布局。

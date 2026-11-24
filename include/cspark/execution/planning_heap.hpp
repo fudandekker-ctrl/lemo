@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include <tuple>
+#include <vector>
 
 namespace cspark::catalyst { class AnyTreeNode; template<class> class TreeNode; template<class> class PlanningChildrenView; }
 
@@ -17,6 +18,7 @@ class PlanningOwnerAccess;
 class PlanningHeapObject;
 class CurrentAccess;
 class PlanningFrameStamp;
+class PlanningDispatcher;
 template<class T> class PlanningRoot;
 template<class T> class PlanningBorrow;
 namespace heap_detail {
@@ -83,6 +85,7 @@ protected:
     explicit PlanningHeapObject(PlanningOwnerAccess &) noexcept;
     template<class T> PlanningBorrow<const T> local_self() const;
     template<class T> catalyst::PlanningChildrenView<T> member_view(const std::vector<cppgc::Member<T>> &) const;
+    template<class T> catalyst::PlanningChildrenView<T> member_view(std::vector<cppgc::Member<T>> &&) const = delete;
 private:
     friend class PlanningOwnerAccess;
     void *const heap_record_;
@@ -207,6 +210,7 @@ private:
 
 class PlanningOwnerAccess final {
 public:
+    PlanningDispatcher dispatcher() const;
     PlanningOwnerAccess(const PlanningOwnerAccess &) = delete;
     PlanningOwnerAccess &operator=(const PlanningOwnerAccess &) = delete;
     PlanningFrameStamp frame_stamp() const {
@@ -399,9 +403,15 @@ public:
     }
 private:
     friend class PlanningHeapHost;
+    friend class PlanningOwnerAccess;
     explicit PlanningDispatcher(std::shared_ptr<heap_detail::DispatcherLease> lease) : lease_(std::move(lease)) {}
     std::shared_ptr<heap_detail::DispatcherLease> lease_;
 };
+
+inline PlanningDispatcher PlanningOwnerAccess::dispatcher() const {
+    heap_detail::check_frame(frame_);
+    return PlanningDispatcher(heap_detail::create_dispatcher(heap_detail::control(frame_)));
+}
 
 class PlanningHeapHost final {
 public:

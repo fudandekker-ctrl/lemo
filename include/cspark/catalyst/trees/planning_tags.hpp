@@ -51,14 +51,14 @@ public:
 template<class Local> class TypedPlanningTagEntry final : public PlanningTagEntry {
     using Codec = TagCodec<Local>;
 public:
-    explicit TypedPlanningTagEntry(typename Codec::Stored value) : stored_(std::move(value)) {}
-    Local read(execution::PlanningOwnerAccess &access) const { return Codec::read(access, stored_); }
-    void Trace(cppgc::Visitor *visitor) const override { Codec::trace(visitor, stored_); }
+    explicit TypedPlanningTagEntry(typename Codec::Stored value) : fields_(std::make_tuple(std::move(value))) {}
+    Local read(execution::PlanningOwnerAccess &access) const { return Codec::read(access, fields_.template get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { Codec::trace(visitor, fields_.template get<0>()); }
     std::unique_ptr<PlanningTagEntry> clone() const override {
-        return std::make_unique<TypedPlanningTagEntry>(Codec::copy(stored_));
+        return std::make_unique<TypedPlanningTagEntry>(Codec::copy(fields_.template get<0>()));
     }
 private:
-    typename Codec::Stored stored_;
+    PlanningFields<typename Codec::Stored> fields_;
 };
 using PlanningTagMap = std::map<std::string, std::unique_ptr<PlanningTagEntry>>;
 }

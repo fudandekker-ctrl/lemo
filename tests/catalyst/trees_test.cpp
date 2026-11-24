@@ -19,13 +19,29 @@
 #include "cspark/catalyst/trees/query_context.hpp"
 #include <iostream>
 #include <thread>
+#include <optional>
+
+namespace cspark::catalyst {
+struct FailingCopyTagValue { int value; };
+template<> struct TagCodec<FailingCopyTagValue> {
+    using Stored = int;
+    inline static bool fail_copy = false; // Test-only fault, never a managed payload.
+    static Stored prepare(PlanningOwnerAccess &, const FailingCopyTagValue &value) { return value.value; }
+    static FailingCopyTagValue read(PlanningOwnerAccess &, const Stored &value) { return {value}; }
+    static void trace(cppgc::Visitor *, const Stored &) {}
+    static Stored copy(const Stored &value) {
+        if (fail_copy) throw std::runtime_error("injected tag clone failure");
+        return value;
+    }
+};
+}
+
 
 namespace {
 using namespace cspark::catalyst;
 class Node : public TreeNode<Node> {
 protected:
-    Node() = default;
-    explicit Node(PreparedOrigin &&origin) noexcept : TreeNode(std::move(origin)) {}
+    Node(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : TreeNode(access, std::move(origin)) {}
 };
 using Ptr = Node::Ptr;
 using Children = Node::Children;
@@ -35,65 +51,116 @@ template<class F> void rejects(F action, const std::string &message) {
     catch (const std::exception &error) { if (std::string(error.what()).find(message) != std::string::npos) return; throw; }
     throw std::runtime_error("missing expected error: " + message);
 }
+template<class T, class... Args> auto make_node(Args &&...args) {
+    auto access = CurrentAccess::get();
+    return NodeFactory<T>::make(access, std::forward<Args>(args)...);
+}
 class Number final : public LeafLike<Node> {
+    friend struct cspark::catalyst::NodeFactory<Number>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<int> fields; };
+    struct Prepared { GCArgs args; };
+    static Prepared prepare(PlanningOwnerAccess &access, int value) {
+        auto origin = capture_origin();
+        auto children = prepare_children(access, {});
+        return {{std::move(origin), std::move(children), std::make_tuple(value)}};
+    }
 public:
-    explicit Number(int value) : LeafLike(Children{}), value(value) {}
-    const int value;
+    Number(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    ~Number() noexcept override { ++destroyed; }
+    inline static unsigned destroyed = 0;
+    int value() const { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafLike::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Number"; }
-    std::string arg_string(size_t) const override { return std::to_string(value); }
-    std::string code_arguments() const override { return std::to_string(value); }
-    JsonFields json_fields() const override { return {{"value", std::to_string(value)}}; }
+    std::string arg_string(size_t) const override { return std::to_string(value()); }
+    std::string code_arguments() const override { return std::to_string(value()); }
+    JsonFields json_fields() const override { return {{"value", std::to_string(value())}}; }
 protected:
-    bool same_parameters(const Node &other) const override { return value == dynamic_cast<const Number &>(other).value; }
-    size_t parameter_hash() const override { return std::hash<int>{}(value); }
+    bool same_parameters(const Node &other) const override { return value() == dynamic_cast<const Number &>(other).value(); }
+    size_t parameter_hash() const override { return std::hash<int>{}(value()); }
     Ptr copy_with_children(Children children) const override {
-        check(children.empty(), "Number cannot have children"); return std::make_shared<Number>(value);
+        check(children.empty(), "Number cannot have children"); return make_node<Number>(value());
     }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::LITERAL}; }
+private:
+    PlanningFields<int> fields_;
 };
 class Pair final : public BinaryLike<Node> {
+    friend struct cspark::catalyst::NodeFactory<Pair>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<std::string> fields; };
+    struct Prepared { GCArgs args; };
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, std::string name = "Add") {
+        auto origin = capture_origin();
+        auto children = prepare_children(access, {std::move(left), std::move(right)});
+        return {{std::move(origin), std::move(children), std::make_tuple(std::move(name))}};
+    }
 public:
-    Pair(Ptr left, Ptr right, std::string name = "Add") : BinaryLike({std::move(left), std::move(right)}), name_(std::move(name)) {}
-    std::string node_name() const override { return name_; }
+    Pair(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : BinaryLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { BinaryLike::Trace(visitor); fields_.Trace(visitor); }
+    std::string node_name() const override { return fields_.get<0>(); }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {{"left", "0"}, {"right", "1"}}; }
 protected:
-    bool same_parameters(const Node &other) const override { return name_ == dynamic_cast<const Pair &>(other).name_; }
-    size_t parameter_hash() const override { return std::hash<std::string>{}(name_); }
+    bool same_parameters(const Node &other) const override { return fields_.get<0>() == dynamic_cast<const Pair &>(other).fields_.get<0>(); }
+    size_t parameter_hash() const override { return std::hash<std::string>{}(fields_.get<0>()); }
     Ptr copy_with_children(Children children) const override {
-        check(children.size() == 2, "Pair arity"); return std::make_shared<Pair>(children[0], children[1], name_);
+        check(children.size() == 2, "Pair arity"); return make_node<Pair>(children[0], children[1], fields_.get<0>());
     }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::BINARY_ARITHMETIC}; }
 private:
-    const std::string name_;
+    PlanningFields<std::string> fields_;
 };
 class OptionalNode final : public Node {
-public:
-    explicit OptionalNode(Children children = {}, Ptr non_child = {}) : children_(std::move(children)), non_child_(std::move(non_child)) {
-        check(children_.size() <= 1, "Optional arity");
+    friend struct cspark::catalyst::NodeFactory<OptionalNode>;
+    using Members = std::vector<cppgc::Member<const Node>>;
+    struct GCArgs { PreparedOrigin origin; std::tuple<Members, cppgc::Member<const Node>> fields; };
+    struct Prepared { GCArgs args; };
+    static Prepared prepare(PlanningOwnerAccess &access, Children children = {}, Ptr non_child = {}) {
+        auto origin = capture_origin();
+        check(children.size() <= 1, "Optional arity");
+        Members stored; stored.reserve(children.size());
+        for (const auto &child : children) { check(bool(child), "null Catalyst child"); stored.push_back(access.member(child)); }
+        return {{std::move(origin), std::make_tuple(std::move(stored), access.member(non_child))}};
     }
-    const Children &children() const override { return children_; }
-    std::vector<AnyPtr> inner_children() const override { return non_child_ ? std::vector<AnyPtr>{non_child_} : std::vector<AnyPtr>{}; }
-    Ptr non_child() const { return non_child_; }
+public:
+    OptionalNode(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Node(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Node::Trace(visitor); fields_.Trace(visitor); }
+    PlanningChildrenView<const Node> children() const override { return member_view(fields_.get<0>()); }
+    std::vector<AnyPtr> inner_children() const override { auto inner = non_child(); return inner ? std::vector<AnyPtr>{inner} : std::vector<AnyPtr>{}; }
+    Ptr non_child() const { return CurrentAccess::get().local(fields_.get<1>()); }
     std::string node_name() const override { return "Optional"; }
     std::string arg_string(size_t) const override { return {}; }
-    std::string code_arguments() const override { return children_.empty() ? "None" : children_[0]->as_code(); }
-    JsonFields json_fields() const override { return {{"child", children_.empty() ? "null" : "0"}}; }
+    std::string code_arguments() const override { auto values = children(); return values.empty() ? "None" : values[0]->as_code(); }
+    JsonFields json_fields() const override { return {{"child", children().empty() ? "null" : "0"}}; }
 protected:
     bool same_parameters(const Node &other) const override {
-        const auto &ref = dynamic_cast<const OptionalNode &>(other).non_child_;
-        return (!ref && !non_child_) || (ref && non_child_ && ref->fast_equals(*non_child_));
+        const auto ref = dynamic_cast<const OptionalNode &>(other).non_child();
+        const auto own = non_child();
+        return (!ref && !own) || (ref && own && ref->fast_equals(*own));
     }
-    size_t parameter_hash() const override { return non_child_ ? non_child_->hash_code() : 0; }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<OptionalNode>(std::move(children), non_child_); }
+    size_t parameter_hash() const override { auto own = non_child(); return own ? own->hash_code() : 0; }
+    Ptr copy_with_children(Children children) const override { return make_node<OptionalNode>(std::move(children), non_child()); }
 private:
-    const Children children_;
-    const Ptr non_child_;
+    PlanningFields<Members, cppgc::Member<const Node>> fields_;
 };
 template<size_t N> class FixedNode final : public FixedArityLike<Node, N> {
+    using Base = FixedArityLike<Node, N>;
+    using PreparedOrigin = typename Base::PreparedOrigin;
+    using PreparedChildren = typename Base::PreparedChildren;
+    friend struct cspark::catalyst::NodeFactory<FixedNode<N>>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    static Prepared prepare(PlanningOwnerAccess &access, Children children) {
+        auto origin = Base::capture_origin();
+        auto stored = Base::prepare_children(access, std::move(children));
+        return {{std::move(origin), std::move(stored)}};
+    }
 public:
-    explicit FixedNode(Children children) : FixedArityLike<Node, N>(std::move(children)) {}
+    FixedNode(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access, std::move(args.origin), std::move(args.children)) {}
     std::string node_name() const override { return "Fixed"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
@@ -101,29 +168,23 @@ public:
 protected:
     bool same_parameters(const Node &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<FixedNode>(std::move(children)); }
+    Ptr copy_with_children(Children children) const override { return make_node<FixedNode>(std::move(children)); }
 };
 class PreparedUnary final : public UnaryLike<Node> {
-    using PreparedChildren = typename UnaryLike<Node>::PreparedChildren;
-    struct Prepared {
-        PreparedOrigin origin;
-        PreparedChildren children;
-    };
-    static Prepared prepare(Children children, std::optional<Origin> after_capture) {
+    friend struct cspark::catalyst::NodeFactory<PreparedUnary>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    static Prepared prepare(PlanningOwnerAccess &access, Children children, std::optional<Origin> after_capture = {}) {
         auto origin = capture_origin();
-        // Fixture-only observation: changing CurrentOrigin after capture must
-        // not change the owned snapshot consumed by the actual base chain.
         if (after_capture) CurrentOrigin::set(std::move(*after_capture));
-        auto prepared_children = prepare_children(std::move(children));
-        return {std::move(origin), std::move(prepared_children)};
+        auto prepared_children = prepare_children(access, std::move(children));
+        return {{std::move(origin), std::move(prepared_children)}};
     }
-    explicit PreparedUnary(Prepared &&prepared) noexcept
-        : UnaryLike(std::move(prepared.origin), std::move(prepared.children)) { ++constructed; }
 public:
     inline static unsigned constructed = 0;
-    explicit PreparedUnary(Children children, std::optional<Origin> after_capture = {})
-        : PreparedUnary(prepare(std::move(children), std::move(after_capture))) {}
-    static constexpr bool consuming_is_nothrow() { return noexcept(PreparedUnary(std::declval<Prepared &&>())); }
+    PreparedUnary(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryLike(access, std::move(args.origin), std::move(args.children)) { ++constructed; }
+    static constexpr bool consuming_is_nothrow() { return noexcept(PreparedUnary(std::declval<PlanningOwnerAccess &>(), std::declval<GCArgs &&>())); }
     std::string node_name() const override { return "PreparedUnary"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return child()->as_code(); }
@@ -131,24 +192,23 @@ public:
 protected:
     bool same_parameters(const Node &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children children) const override {
-        return std::make_shared<PreparedUnary>(std::move(children));
-    }
+    Ptr copy_with_children(Children children) const override { return make_node<PreparedUnary>(std::move(children)); }
 };
 static_assert(PreparedUnary::consuming_is_nothrow());
 
-Ptr number(int value) { return std::make_shared<Number>(value); }
-Ptr pair(Ptr a, Ptr b, std::string name = "Add") { return std::make_shared<Pair>(std::move(a), std::move(b), std::move(name)); }
-int value(const Ptr &node) { return dynamic_cast<const Number &>(*node).value; }
+Ptr number(int value) { return make_node<Number>(value); }
+Ptr pair(Ptr a, Ptr b, std::string name = "Add") { return make_node<Pair>(std::move(a), std::move(b), std::move(name)); }
+auto as_number(const Ptr &node) { return CurrentAccess::get().cast<const Number>(node); }
+int value(const Ptr &node) { return as_number(node)->value(); }
 std::optional<Ptr> replace_one(const Ptr &node) {
-    if (const auto *n = dynamic_cast<const Number *>(node.get()); n && n->value == 1) return number(9);
+    if (auto n = as_number(node); n && n->value() == 1) return number(9);
     return {};
 }
 void prepared_base_contracts() {
     const auto child = number(7);
     const auto before = PreparedUnary::constructed;
-    rejects([&] { std::make_shared<PreparedUnary>(Children{}); }, "Incorrect number of children");
-    rejects([&] { std::make_shared<PreparedUnary>(Children{nullptr}); }, "null Catalyst child");
+    rejects([&] { make_node<PreparedUnary>(Children{}); }, "Incorrect number of children");
+    rejects([&] { make_node<PreparedUnary>(Children{Ptr{}}); }, "null Catalyst child");
     check(PreparedUnary::constructed == before, "arity/null preparation failure must precede node construction");
     Origin original;
     original.line = 12;
@@ -160,7 +220,7 @@ void prepared_base_contracts() {
     replacement.line = 99;
     replacement.object_name = u"replacement";
     const auto prepared = CurrentOrigin::with_origin(original, [&] {
-        auto result = std::make_shared<PreparedUnary>(Children{child}, replacement);
+        auto result = make_node<PreparedUnary>(Children{child}, replacement);
         check(CurrentOrigin::get().line == 99, "fixture changes CurrentOrigin between preparation and consumption");
         return result;
     });
@@ -169,7 +229,7 @@ void prepared_base_contracts() {
         prepared->origin().foreign_error_context == original.foreign_error_context,
         "prepared Origin owns copied optional UTF-16 fields rather than rereading current context");
     check(prepared->child() == child && PreparedUnary::constructed == before + 1,
-        "prepared children preserve the actual legacy pointer identity");
+        "prepared children preserve the actual managed object identity");
     TreeNodeTag<std::string> tag{"prepared-base"};
     prepared->set_tag_value(tag, std::string("kept"));
     const auto cloned = prepared->clone();
@@ -179,7 +239,7 @@ void prepared_base_contracts() {
     // A preparation that later fails still captures Origin first, without
     // entering any consuming constructor or changing the existing error text.
     CurrentOrigin::with_origin(original, [&] {
-        rejects([&] { std::make_shared<PreparedUnary>(Children{}, replacement); }, "Incorrect number of children");
+        rejects([&] { make_node<PreparedUnary>(Children{}, replacement); }, "Incorrect number of children");
         check(CurrentOrigin::get().line == 99, "Origin capture precedes fixed-arity validation");
     });
 }
@@ -195,24 +255,24 @@ void structural_contracts() {
     original->transform_up([&](const Ptr &node) -> std::optional<Ptr> { up.push_back(label(node)); return {}; });
     check(down == std::vector<std::string>{"Add", "Number 1", "Multiply", "Number 2", "Number 3"}, "preorder transform");
     check(up == std::vector<std::string>{"Number 1", "Number 2", "Number 3", "Multiply", "Add"}, "postorder transform");
-    check(unchanged.get() == original.get(), "no-op transform must preserve identity");
+    check(unchanged == original, "no-op transform must preserve identity");
     auto equals = original->transform_down([](const Ptr &node) -> std::optional<Ptr> { return node->clone(); });
-    check(equals.get() == original.get(), "structurally equal preorder replacement must preserve identity");
+    check(equals == original, "structurally equal preorder replacement must preserve identity");
     auto changed = original->transform(replace_one);
     check(value(changed->children()[0]) == 9 && changed->children()[1] == original->children()[1], "untouched sibling sharing");
     const auto cloned = original->clone();
-    check(cloned.get() != original.get() && cloned->fast_equals(*original) && cloned->hash_code() == original->hash_code(), "clone equality/hash");
-    auto old_nodes = original->map([](const Ptr &node) { return node.get(); });
-    auto new_nodes = cloned->map([](const Ptr &node) { return node.get(); });
+    check(cloned != original && cloned->fast_equals(*original) && cloned->hash_code() == original->hash_code(), "clone equality/hash");
+    auto old_nodes = original->map([](const Ptr &node) { return node; });
+    auto new_nodes = cloned->map([](const Ptr &node) { return node; });
     for (size_t i = 0; i < old_nodes.size(); ++i) check(old_nodes[i] != new_nodes[i], "deep clone must copy each child occurrence");
     const auto collected = original->collect<int>([](const Ptr &node) -> std::optional<int> {
-        if (const auto *n = dynamic_cast<const Number *>(node.get())) return n->value; return {};
+        if (auto n = as_number(node)) return n->value(); return {};
     });
     check(collected == std::vector<int>{1, 2, 3}, "collect order");
     check(value(original->find([](const Ptr &node) { return node->node_name() == "Number"; })) == 1, "find first");
     check(!original->exists([](const Ptr &node) { return node->node_name() == "Missing"; }), "exists negative");
     check(original->collect_first<int>([](const Ptr &node) -> std::optional<int> {
-        if (const auto *n = dynamic_cast<const Number *>(node.get())) return n->value; return {};
+        if (auto n = as_number(node)) return n->value(); return {};
     }) == 1, "collectFirst order");
     std::vector<std::string> walked;
     original->foreach_up([&](const Ptr &node) { walked.push_back(label(node)); });
@@ -221,22 +281,22 @@ void structural_contracts() {
     rejects([&] { original->with_new_children({number(1)}); }, "Incorrect number");
     rejects([&] { original->map_children([](const Ptr &) -> Ptr { return {}; }); }, "null node");
     rejects([&] { original->transform([](const Ptr &) -> std::optional<Ptr> { return Ptr{}; }); }, "null node");
-    auto optional = std::make_shared<OptionalNode>(Children{number(1)}, number(77));
-    const auto copied = std::dynamic_pointer_cast<const OptionalNode>(optional->clone());
+    auto optional = make_node<OptionalNode>(Children{number(1)}, number(77));
+    const auto copied = CurrentAccess::get().cast<const OptionalNode>(optional->clone());
     check(copied->non_child() == optional->non_child() && copied->children()[0] != optional->children()[0], "non-child clone sharing");
     check(value(optional->transform(replace_one)->children()[0]) == 9, "optional child transform");
-    const auto empty = std::make_shared<OptionalNode>();
+    const auto empty = make_node<OptionalNode>();
     check(empty->transform(replace_one) == empty && empty->make_copy({number(1)})->children().size() == 1, "optional constructor copy");
     auto child = original->children()[0];
     auto remapped = original->map_children([&](const Ptr &node) { return node == child ? node->clone() : number(4); });
     check(remapped->children()[0] == child, "binary mapChildren must preserve equal sibling identity");
     for (size_t count : {3U, 4U}) {
         Children children(count, child);
-        Ptr fixed = count == 3 ? Ptr(std::make_shared<FixedNode<3>>(children)) : Ptr(std::make_shared<FixedNode<4>>(children));
+        Ptr fixed = count == 3 ? Ptr(make_node<FixedNode<3>>(children)) : Ptr(make_node<FixedNode<4>>(children));
         check(fixed->map_children([](const Ptr &node) { return node->clone(); }) == fixed, "arity no-op map");
         check(fixed->clone() != fixed && fixed->clone()->fast_equals(*fixed), "arity clone");
     }
-    check(original->node_numbered(2).get() == original->children()[1].get() && !original->node_numbered(-1) && !original->node_numbered(99), "tree numbering");
+    check(original->node_numbered(2) == original->children()[1] && !original->node_numbered(-1) && !original->node_numbered(99), "tree numbering");
     check(optional->node_numbered(1) == optional->non_child() && optional->node_numbered(2) == optional->children()[0], "inner numbering order");
     check(original->as_code() == "Add(Number(1),Multiply(Number(2),Number(3)))", "code rendering");
     check(original->to_json().find("\"left\":0") != std::string::npos && original->pretty_json().find('\n') != std::string::npos, "JSON fields/pretty");
@@ -278,7 +338,7 @@ void metadata_and_pruning() {
     check(calls == 0, "pattern predicate did not prune whole subtree");
     auto before_after = root->transform_up_with_before_and_after_rule_on_children([](const Ptr &) { return true; }, unknown_rule_id,
         [](const Ptr &before, const Ptr &after) -> std::optional<Ptr> {
-            if (const auto *n = dynamic_cast<const Number *>(before.get()); n && n->value == 1) return number(8);
+            if (auto n = as_number(before); n && n->value() == 1) return number(8);
             if (before->node_name() == "Add") check(value(after->children()[0]) == 8, "before/after did not expose rewritten children");
             return {};
         });
@@ -321,11 +381,11 @@ void metadata_and_pruning() {
 void lazy_contracts() {
     auto original = pair(pair(number(1), number(2)), pair(number(3), number(4)));
     auto rule = [](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
-        if (const auto *n = dynamic_cast<const Number *>(node.get())) {
-            if (n->value == 1) return LazySequence<Ptr>::from_values({number(10), number(11), number(12)});
-            if (n->value == 2) return LazySequence<Ptr>::from_values({number(20), number(21)});
+        if (auto n = as_number(node)) {
+            if (n->value() == 1) return LazySequence<Ptr>::from_values({number(10), number(11), number(12)});
+            if (n->value() == 2) return LazySequence<Ptr>::from_values({number(20), number(21)});
         }
-        if (node->children().size() == 2 && dynamic_cast<const Number *>(node->children()[0].get()) &&
+        if (node->children().size() == 2 && as_number(node->children()[0]) &&
             value(node->children()[0]) == 3) return LazySequence<Ptr>::from_values({number(30), number(31)});
         return {};
     };
@@ -343,25 +403,25 @@ void lazy_contracts() {
         });
     };
     auto limited = pair(number(1), number(2))->multi_transform_down([&](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
-        const auto *n = dynamic_cast<const Number *>(node.get());
-        if (n && n->value == 1) return LazySequence<Ptr>::from_values({number(10), number(11), number(12)});
-        if (n && n->value == 2) return throwing_tail();
+        auto n = as_number(node);
+        if (n && n->value() == 1) return LazySequence<Ptr>::from_values({number(10), number(11), number(12)});
+        if (n && n->value() == 2) return throwing_tail();
         return {};
     });
     check(limited.take(3).size() == 3, "take over-evaluated tail");
     rejects([&] { (void)limited.take(4); }, "lazy tail");
     check(limited.take(3).size() == 3, "memoized prefix lost after tail exception");
     auto pruned = pair(number(1), number(2))->multi_transform_down([](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
-        if (const auto *n = dynamic_cast<const Number *>(node.get())) {
-            if (n->value == 1) return LazySequence<Ptr>([]() -> std::optional<Ptr> { throw std::runtime_error("head evaluated"); });
-            if (n->value == 2) return LazySequence<Ptr>::empty_sequence();
+        if (auto n = as_number(node)) {
+            if (n->value() == 1) return LazySequence<Ptr>([]() -> std::optional<Ptr> { throw std::runtime_error("head evaluated"); });
+            if (n->value() == 2) return LazySequence<Ptr>::empty_sequence();
         }
         return {};
     });
     check(pruned.empty(), "empty tail must prune before evaluating head");
     std::optional<LazySequence<Ptr>> cache;
     auto synchronized = pair(number(1), number(2))->multi_transform_down([&](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
-        if (!dynamic_cast<const Number *>(node.get())) return {};
+        if (!as_number(node)) return {};
         if (cache) return cache;
         return LazySequence<Ptr>([index = 0, &cache]() mutable -> std::optional<Ptr> {
             if (index == 2) { cache.reset(); return {}; }
@@ -378,8 +438,96 @@ void lazy_contracts() {
     }).take(10);
     check(retain.size() == 2 && value(retain[0]) == 100 && retain[1]->node_name() == "Add", "non-leaf original alternative");
 }
+void view_lifetime_contracts() {
+    using View = PlanningChildrenView<const Node>;
+    cspark::execution::PlanningHeapHost host;
+    std::unique_ptr<View> escaped;
+    std::unique_ptr<View::const_iterator> escaped_iterator;
+    auto external = host.export_root([&](PlanningOwnerAccess &) {
+        auto root = pair(number(10), number(11));
+        check(std::all_of(root->children().begin(), root->children().end(), [](const Ptr &child) {
+            return value(child) >= 10;
+        }), "two temporary children views must supply matching iterator storage");
+        Children copied(root->children().begin(), root->children().end());
+        check(copied.size() == 2 && copied[0] == root->children()[0], "temporary view iterator range construction");
+        auto iterator = [&] { auto temporary_view = root->children(); return temporary_view.begin(); }();
+        check(value(*iterator) == 10, "iterator owns parent pin after temporary view destruction");
+        ++iterator;
+        check(value(*iterator) == 11 && ++iterator == root->children().end(), "iterator remains paired with a later view end");
+        auto another = pair(number(12), number(13));
+        rejects([&] { (void)(root->children().begin() == another->children().end()); }, "storage mismatch");
+        escaped = std::make_unique<View>(root->children());
+        escaped_iterator = std::make_unique<View::const_iterator>(root->children().begin());
+        return root;
+    });
+    rejects([&] { (void)escaped->size(); }, "live owner callback scope");
+    rejects([&] { (void)**escaped_iterator; }, "live owner callback scope");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto current = access.borrow(external);
+        check(current->children().size() == 2, "external root can be freshly borrowed in another frame");
+        rejects([&] { (void)escaped->begin(); }, "live owner callback scope");
+        rejects([&] { (void)(*escaped_iterator == current->children().end()); }, "live owner callback scope");
+    });
+    external.reset();
+    host.close(); // Expired native view/iterator copies must not block close.
+    std::thread caller([view = std::move(escaped), iterator = std::move(escaped_iterator)]() mutable {
+        view.reset(); iterator.reset();
+    });
+    caller.join();
+}
+
+void typed_graph_tags_and_atomic_copy() {
+    cspark::execution::PlanningHeapHost host;
+    const auto before = Number::destroyed;
+    TreeNodeTag<Ptr> graph_tag{"a_graph"};
+    TreeNodeTag<Children> hidden_tag{"b_hidden_output"};
+    TreeNodeTag<FailingCopyTagValue> failure_tag{"z_failure"};
+    TreeNodeTag<int> existing_tag{"existing"};
+    auto source = host.export_root([&](PlanningOwnerAccess &) {
+        auto root = number(40);
+        auto hidden = number(41);
+        root->set_tag_value(graph_tag, hidden);
+        root->set_tag_value(hidden_tag, Children{hidden});
+        root->set_tag_value(failure_tag, FailingCopyTagValue{7});
+        return root;
+    });
+    auto target = host.export_root([](PlanningOwnerAccess &) { return number(42); });
+    auto nonempty = host.export_root([](PlanningOwnerAccess &) { return number(43); });
+    host.collect();
+    check(Number::destroyed == before, "typed scalar/vector graph tags trace hidden targets across collection");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto from = access.borrow(source), into = access.borrow(target), occupied = access.borrow(nonempty);
+        check(value(*from->get_tag_value(graph_tag)) == 41 && from->get_tag_value(hidden_tag)->size() == 1,
+            "typed graph tag reads return frame-local values");
+        occupied->set_tag_value(existing_tag, 1);
+        occupied->copy_tags_from(*from);
+        check(!occupied->get_tag_value(graph_tag) && occupied->get_tag_value(existing_tag) == 1,
+            "any existing target tag forbids merging source graph tags");
+        TagCodec<FailingCopyTagValue>::fail_copy = true;
+        rejects([&] { into->copy_tags_from(*from); }, "injected tag clone failure");
+        TagCodec<FailingCopyTagValue>::fail_copy = false;
+        check(into->tags_empty() && !into->get_tag_value(graph_tag), "failed later tag clone must not publish an earlier graph entry");
+        into->copy_tags_from(*from);
+        check(*into->get_tag_value(graph_tag) == *from->get_tag_value(graph_tag), "tag copy preserves hidden object identity");
+        into->set_tag_value(hidden_tag, Children{});
+        check(into->get_tag_value(hidden_tag).has_value() && into->get_tag_value(hidden_tag)->empty(),
+            "present empty hidden output differs from absent tag");
+    });
+    source.reset();
+    host.collect();
+    check(Number::destroyed == before + 1, "copied graph tag retains hidden target after source root retires");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto into = access.borrow(target);
+        check(value(*into->get_tag_value(graph_tag)) == 41, "copied tag survives collection independently of source");
+        into->unset_tag_value(graph_tag);
+    });
+    host.collect();
+    check(Number::destroyed == before + 2, "removing the final hidden edge releases its target");
+    target.reset(); nonempty.reset(); host.close();
+    check(Number::destroyed == before + 4, "last external roots release all actual tag test nodes");
+}
 } // namespace
 int main() {
-    try { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); view_lifetime_contracts(); typed_graph_tags_and_atomic_copy(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
