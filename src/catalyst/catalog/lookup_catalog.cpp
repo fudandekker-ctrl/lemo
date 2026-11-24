@@ -18,16 +18,16 @@
 #include "cspark/catalyst/catalog/lookup_catalog.hpp"
 #include "cspark/catalyst/catalog/catalog_errors.hpp"
 namespace cspark::catalyst {
-LookupCatalog::Catalog LookupCatalog::current_catalog() const { return catalog_manager().current_catalog(); }
+LookupCatalog::Catalog LookupCatalog::current_catalog() const { return catalog_manager()->current_catalog(); }
 std::optional<LookupCatalog::CatalogIdentifier> LookupCatalog::catalog_and_identifier(
     const std::vector<std::string> &parts) const {
     if (parts.empty()) throw std::invalid_argument("empty catalog identifier");
-    if (parts.size() == 1) return CatalogIdentifier{current_catalog(), Identifier::of(catalog_manager().current_namespace(), parts[0])};
-    std::shared_ptr<CatalogPlugin> catalog;
+    if (parts.size() == 1) return CatalogIdentifier{current_catalog(), Identifier::of(catalog_manager()->current_namespace(), parts[0])};
+    Catalog catalog;
     std::vector<std::string> identifier = parts;
-    if (catalog_name_equals_ignore_case(parts[0], settings_.global_temp_database)) catalog = catalog_manager().v2_session_catalog();
+    if (catalog_name_equals_ignore_case(parts[0], lookup_catalog_settings().global_temp_database)) catalog = catalog_manager()->v2_session_catalog();
     else {
-        try { catalog = catalog_manager().catalog(parts[0]); identifier.erase(identifier.begin()); }
+        try { catalog = catalog_manager()->catalog(parts[0]); identifier.erase(identifier.begin()); }
         catch (const CatalogNotFoundException &) { catalog = current_catalog(); }
     }
     auto name = identifier.back(); identifier.pop_back();
@@ -49,7 +49,7 @@ std::pair<LookupCatalog::Catalog, std::vector<std::string>> LookupCatalog::catal
     const std::vector<std::string> &parts) const {
     if (parts.empty()) throw std::invalid_argument("empty catalog namespace");
     try {
-        auto catalog = catalog_manager().catalog(parts[0]);
+        auto catalog = catalog_manager()->catalog(parts[0]);
         return {catalog, {parts.begin() + 1, parts.end()}};
     } catch (const CatalogNotFoundException &) { return {current_catalog(), parts}; }
 }

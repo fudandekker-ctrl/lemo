@@ -261,6 +261,35 @@ private:
     mutable PlanningFields<bool, bool, std::optional<bool>> fields_;
 };
 struct PartitionExpressionOptions { int32_t num_shuffle_partitions=200; };
+class PartitionExpressionOptionsStored {
+    friend struct FieldCodec<PartitionExpressionOptions>;
+    friend struct FieldRead<PartitionExpressionOptionsStored>;
+    explicit PartitionExpressionOptionsStored(int32_t value) noexcept : fields_(std::tuple<int32_t>(value)) {}
+public:
+    PartitionExpressionOptionsStored(PartitionExpressionOptionsStored &&) noexcept = default;
+    PartitionExpressionOptionsStored(const PartitionExpressionOptionsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+private:
+    PlanningFields<int32_t> fields_;
+};
+template<> struct PlanningFieldTraits<PartitionExpressionOptionsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const PartitionExpressionOptionsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const PartitionExpressionOptionsStored &) { (void)access.frame_stamp(); }
+};
+template<> struct FieldCodec<PartitionExpressionOptions> {
+    using Stored = PartitionExpressionOptionsStored;
+    static Stored store(PlanningOwnerAccess &access, PartitionExpressionOptions value) {
+        (void)access.frame_stamp(); return Stored(value.num_shuffle_partitions);
+    }
+};
+template<> struct FieldRead<PartitionExpressionOptionsStored> {
+    using Local = PartitionExpressionOptions;
+    static Local read(PlanningOwnerAccess &access, const PartitionExpressionOptionsStored &value) {
+        (void)access.frame_stamp(); return {value.fields_.get<0>()};
+    }
+};
+
 class RepartitionOperation : public UnaryNode {
 public:
     virtual bool shuffle() const=0;

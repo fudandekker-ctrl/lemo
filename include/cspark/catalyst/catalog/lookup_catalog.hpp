@@ -21,9 +21,38 @@
 namespace cspark::catalyst {
 struct TableIdentifier;
 struct LookupCatalogSettings { std::string global_temp_database = "global_temp"; };
-class LookupCatalog {
+class LookupCatalogSettingsStored {
+    friend struct FieldCodec<LookupCatalogSettings>;
+    friend struct FieldRead<LookupCatalogSettingsStored>;
+    explicit LookupCatalogSettingsStored(std::string value) noexcept : fields_(std::tuple<std::string>(std::move(value))) {}
 public:
-    using Catalog = std::shared_ptr<CatalogPlugin>;
+    LookupCatalogSettingsStored(LookupCatalogSettingsStored &&) noexcept = default;
+    LookupCatalogSettingsStored(const LookupCatalogSettingsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+private:
+    PlanningFields<std::string> fields_;
+};
+template<> struct PlanningFieldTraits<LookupCatalogSettingsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const LookupCatalogSettingsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const LookupCatalogSettingsStored &) { (void)access.frame_stamp(); }
+};
+template<> struct FieldCodec<LookupCatalogSettings> {
+    using Stored = LookupCatalogSettingsStored;
+    static Stored store(PlanningOwnerAccess &access, LookupCatalogSettings value) {
+        (void)access.frame_stamp(); return Stored(std::move(value.global_temp_database));
+    }
+};
+template<> struct FieldRead<LookupCatalogSettingsStored> {
+    using Local = LookupCatalogSettings;
+    static Local read(PlanningOwnerAccess &access, const LookupCatalogSettingsStored &value) {
+        (void)access.frame_stamp(); return {value.fields_.get<0>()};
+    }
+};
+
+class LookupCatalog : public cppgc::GarbageCollectedMixin {
+public:
+    using Catalog = PlanningBorrow<const CatalogPlugin>;
     using CatalogIdentifier = std::pair<Catalog, std::shared_ptr<const Identifier>>;
     virtual ~LookupCatalog() = default;
     Catalog current_catalog() const;
@@ -33,9 +62,19 @@ public:
     std::pair<Catalog, std::vector<std::string>> catalog_and_namespace(const std::vector<std::string> &) const;
     std::optional<std::shared_ptr<const TableIdentifier>> as_table_identifier(const std::vector<std::string> &) const;
 protected:
-    explicit LookupCatalog(LookupCatalogSettings settings = {}) : settings_(std::move(settings)) {}
-    virtual CatalogManager &catalog_manager() const = 0;
+    using LookupBaseGCArgs = LookupCatalogSettingsStored;
+    static LookupBaseGCArgs prepare_lookup_base(PlanningOwnerAccess &access, LookupCatalogSettings settings = {}) {
+        return FieldCodec<LookupCatalogSettings>::store(access, std::move(settings));
+    }
+    LookupCatalog(PlanningOwnerAccess &, LookupBaseGCArgs &&settings) noexcept
+        : fields_(std::tuple<LookupCatalogSettingsStored>(std::move(settings))) {}
+    virtual PlanningBorrow<const CatalogManager> catalog_manager() const = 0;
+    LookupCatalogSettings lookup_catalog_settings() const {
+        auto access = execution::CurrentAccess::get(); return FieldRead<LookupCatalogSettingsStored>::read(access, fields_.get<0>());
+    }
+public:
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
 private:
-    const LookupCatalogSettings settings_;
+    PlanningFields<LookupCatalogSettingsStored> fields_;
 };
 } // namespace cspark::catalyst
