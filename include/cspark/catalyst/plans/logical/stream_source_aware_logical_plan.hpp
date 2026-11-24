@@ -16,16 +16,22 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include <memory>
+#include "cspark/catalyst/trees/planning_fields.hpp"
 namespace cspark::catalyst {
 class LogicalPlan;
 // Opaque source domain until the streaming connector module is ported. No
 // streaming behavior is fabricated by batch planning or local Task execution.
-class SparkDataStream;
+class SparkDataStream : public execution::PlanningHeapObject {
+protected:
+    explicit SparkDataStream(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+public:
+    virtual ~SparkDataStream() = 0;
+};
+inline SparkDataStream::~SparkDataStream() = default;
 class StreamSourceAwareLogicalPlan {
 public:
     virtual ~StreamSourceAwareLogicalPlan() = default;
-    virtual std::shared_ptr<const LogicalPlan> with_stream(std::shared_ptr<SparkDataStream>) const = 0;
-    virtual std::shared_ptr<SparkDataStream> get_stream() const = 0;
+    virtual PlanningBorrow<const LogicalPlan> with_stream(PlanningBorrow<const SparkDataStream>) const = 0;
+    virtual PlanningBorrow<const SparkDataStream> get_stream() const = 0;
 };
 } // namespace cspark::catalyst

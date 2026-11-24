@@ -19,93 +19,108 @@
 #include <limits>
 
 namespace cspark::catalyst {
-LocalRelation::LocalRelation(Attributes output, std::shared_ptr<const LocalRelationData> data, bool streaming, std::shared_ptr<SparkDataStream> stream)
-    : output_(std::move(output)), data_(std::move(data)), streaming_(streaming), stream_(std::move(stream)) {
-    for (const auto &attribute : output_) {
+void LocalRelation::validate_data_output(const Attributes &output, const Data &data) {
+    for (const auto &attribute : output) {
         if (!attribute || !attribute->resolved())
             throw std::invalid_argument("Unresolved attributes found when constructing LocalRelation.");
     }
-    if (data_) {
-        if (data_->types().size() != output_.size()) throw std::invalid_argument("LocalRelation output/data width mismatch");
-        for (size_t i = 0; i < output_.size(); ++i) {
-            if (!output_[i]->data_type().EqualsIncludingCollation(data_->types()[i]))
+    if (data) {
+        if (data->types().size() != output.size()) throw std::invalid_argument("LocalRelation output/data width mismatch");
+        for (size_t i = 0; i < output.size(); ++i) {
+            if (!output[i]->data_type().EqualsIncludingCollation(data->types()[i]))
                 throw std::invalid_argument("LocalRelation output/data type mismatch");
         }
-        if (data_->row_count() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+        if (data->row_count() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
             throw std::overflow_error("LocalRelation row count exceeds maxRows domain");
     }
 }
-std::shared_ptr<const LocalRelation> LocalRelation::from_schema(const PlanSchema &schema) {
+LocalRelation::GCArgs LocalRelation::prepare(PlanningOwnerAccess &access, Attributes output, Data data, bool streaming, Stream stream) {
+    auto origin = capture_origin();
+    auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+    validate_data_output(output, data);
+    StoredOutput stored;
+    stored.reserve(output.size());
+    for (const auto &attribute : output) stored.push_back(access.member(attribute));
+    return {std::move(origin), std::move(children), {std::move(stored), access.member(data), streaming, access.member(stream)}};
+}
+LocalRelation::LocalRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+PlanningBorrow<const LocalRelation> LocalRelation::from_schema(PlanningOwnerAccess &access, const PlanSchema &schema) {
     Attributes output;
     for (const auto &field : schema.fields)
-        output.push_back(std::make_shared<AttributeReference>(field.name, field.data_type, field.nullable, field.metadata, ExprId::new_expr_id(), std::vector<std::string>{}, field.type_annotations));
-    return std::make_shared<LocalRelation>(std::move(output));
+        output.push_back(NodeFactory<AttributeReference>::make(access, field.name, field.data_type, field.nullable, field.metadata, ExprId::new_expr_id(), std::vector<std::string>{}, field.type_annotations));
+    return NodeFactory<LocalRelation>::make(access, std::move(output));
 }
-LogicalPlan::Ptr LocalRelation::with_stream(std::shared_ptr<SparkDataStream> stream) const {
-    auto result = std::make_shared<LocalRelation>(output_, data_, streaming_, std::move(stream));
+LogicalPlan::Ptr LocalRelation::with_stream(Stream stream) const {
+    auto access = CurrentAccess::get();
+    auto result = NodeFactory<LocalRelation>::make(access, this->output(), data(), is_streaming(), std::move(stream));
     result->copy_tags_from(*this);
     return result;
 }
 LogicalPlan::Ptr LocalRelation::new_instance() const {
+    auto access = CurrentAccess::get();
     Attributes output;
-    for (const auto &attribute : output_) {
-        auto fresh = std::dynamic_pointer_cast<const Attribute>(attribute->new_instance());
+    for (const auto &attribute : this->output()) {
+        auto fresh = access.cast<const Attribute>(attribute->new_instance());
         if (!fresh) throw std::logic_error("LocalRelation newInstance lost Attribute");
         output.push_back(std::move(fresh));
     }
-    return std::make_shared<LocalRelation>(std::move(output), data_, streaming_, stream_);
+    return NodeFactory<LocalRelation>::make(access, std::move(output), data(), is_streaming(), get_stream());
 }
 std::optional<int64_t> LocalRelation::max_rows() const {
-    return data_ ? static_cast<int64_t>(data_->row_count()) : 0;
+    return data() ? static_cast<int64_t>(data()->row_count()) : 0;
 }
 Statistics LocalRelation::compute_stats(const StatisticsOptions &options) const {
     const BigInt rows = *max_rows();
     auto count = options.testing && !options.local_relation_row_count_in_tests ?
         std::optional<BigInt>{} : std::optional<BigInt>{rows};
-    return Statistics(EstimationUtils::get_size_per_row(output_) * rows, std::move(count));
+    return Statistics(EstimationUtils::get_size_per_row(this->output()) * rows, std::move(count));
 }
 std::string LocalRelation::arg_string(size_t max_fields) const {
     std::string result = *max_rows() == 0 ? "<empty>, [" : "[";
-    for (size_t i = 0; i < output_.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < this->output().size() && i < max_fields; ++i) {
         if (i) result += ", ";
-        result += output_[i]->simple_string(max_fields);
+        result += this->output()[i]->simple_string(max_fields);
     }
-    if (output_.size() > max_fields) result += "...";
+    if (this->output().size() > max_fields) result += "...";
     return result + ']';
 }
 std::string LocalRelation::code_arguments() const {
-    return arg_string(output_.size()) + ", nativeRows=" + std::to_string(*max_rows()) +
-        ", isStreaming=" + (streaming_ ? "true" : "false");
+    return arg_string(this->output().size()) + ", nativeRows=" + std::to_string(*max_rows()) +
+        ", isStreaming=" + (is_streaming() ? "true" : "false");
 }
 LocalRelation::JsonFields LocalRelation::json_fields() const {
-    return {{"rowCount", std::to_string(*max_rows())}, {"isStreaming", streaming_ ? "true" : "false"}};
+    return {{"rowCount", std::to_string(*max_rows())}, {"isStreaming", is_streaming() ? "true" : "false"}};
 }
 LogicalPlan::Ptr LocalRelation::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != output_.size()) throw std::invalid_argument("LocalRelation output expression arity");
+    auto access = CurrentAccess::get();
+    if (expressions.size() != this->output().size()) throw std::invalid_argument("LocalRelation output expression arity");
     Attributes output;
     for (const auto &expression : expressions) {
-        auto attribute = std::dynamic_pointer_cast<const Attribute>(expression);
+        auto attribute = access.cast<const Attribute>(expression);
         if (!attribute) throw std::invalid_argument("LocalRelation output requires Attributes");
         output.push_back(std::move(attribute));
     }
-    return std::make_shared<LocalRelation>(std::move(output), data_, streaming_, stream_);
+    return NodeFactory<LocalRelation>::make(access, std::move(output), data(), is_streaming(), get_stream());
 }
 LogicalPlan::Ptr LocalRelation::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
     if (!children.empty()) throw std::invalid_argument("LocalRelation has no children");
-    return std::make_shared<LocalRelation>(output_, data_, streaming_, stream_);
+    return NodeFactory<LocalRelation>::make(access, this->output(), data(), is_streaming(), get_stream());
 }
 bool LocalRelation::same_parameters(const LogicalPlan &node) const {
     const auto &other = static_cast<const LocalRelation &>(node);
-    if (stream_ != other.stream_ || streaming_ != other.streaming_ || output_.size() != other.output_.size() || max_rows() != other.max_rows()) return false;
-    for (size_t i = 0; i < output_.size(); ++i) if (!output_[i]->fast_equals(*other.output_[i])) return false;
-    if (*max_rows() == 0 || data_ == other.data_) return true;
-    return data_->equals(*other.data_);
+    if (get_stream() != other.get_stream() || is_streaming() != other.is_streaming() || this->output().size() != other.output().size() || max_rows() != other.max_rows()) return false;
+    for (size_t i = 0; i < this->output().size(); ++i) if (!this->output()[i]->fast_equals(*other.output()[i])) return false;
+    if (*max_rows() == 0 || data() == other.data()) return true;
+    return data()->equals(*other.data());
 }
 size_t LocalRelation::parameter_hash() const {
+    auto access = CurrentAccess::get();
     // Shape-based buckets are deliberate: data equality is still checked by
     // the native ordered comparator, never by a hash-only fingerprint.
-    size_t hash = static_cast<size_t>(*max_rows()) ^ static_cast<size_t>(streaming_) ^ std::hash<const SparkDataStream *>{}(stream_.get());
-    for (const auto &attribute : output_) hash ^= attribute->hash_code() + (hash << 6) + (hash >> 2);
+    size_t hash = static_cast<size_t>(*max_rows()) ^ static_cast<size_t>(is_streaming()) ^ access.identity_hash(get_stream());
+    for (const auto &attribute : this->output()) hash ^= attribute->hash_code() + (hash << 6) + (hash >> 2);
     return hash;
 }
 } // namespace cspark::catalyst

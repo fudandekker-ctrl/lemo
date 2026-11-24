@@ -20,7 +20,9 @@
 namespace cspark::catalyst {
 class AggregateFunction;
 // Query-owned native construction service; no engine context is retained in LP.
-class AsOfJoinBackend {
+class AsOfJoinBackend : public execution::PlanningHeapObject {
+protected:
+    explicit AsOfJoinBackend(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~AsOfJoinBackend() = default;
     virtual Expression::Ptr add(Expression::Ptr,Expression::Ptr) const = 0;

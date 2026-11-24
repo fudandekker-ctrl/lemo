@@ -21,13 +21,15 @@
 #include "cspark/catalyst/expressions/binary_comparison.hpp"
 namespace cspark::catalyst {
 // Query-owned binding only. Native functions/casts retain computational authority.
-class SetOperationBackend {
+class SetOperationBackend : public execution::PlanningHeapObject {
+protected:
+    explicit SetOperationBackend(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~SetOperationBackend() = default;
     virtual void validate_all_keys(const LogicalPlan::Attributes &) const = 0;
-    virtual std::shared_ptr<const AggregateFunction> first(Expression::Ptr) const = 0;
-    virtual std::shared_ptr<const AggregateFunction> sum(Expression::Ptr) const = 0;
-    virtual std::shared_ptr<const AggregateFunction> count(Expression::Ptr) const = 0;
-    virtual std::shared_ptr<const BinaryComparison> comparison(std::shared_ptr<const BinaryComparison>) const = 0;
+    virtual PlanningBorrow<const AggregateFunction> first(Expression::Ptr) const = 0;
+    virtual PlanningBorrow<const AggregateFunction> sum(Expression::Ptr) const = 0;
+    virtual PlanningBorrow<const AggregateFunction> count(Expression::Ptr) const = 0;
+    virtual PlanningBorrow<const BinaryComparison> comparison(PlanningBorrow<const BinaryComparison>) const = 0;
 };
 } // namespace cspark::catalyst

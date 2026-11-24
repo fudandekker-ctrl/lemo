@@ -22,7 +22,9 @@
 namespace cspark::catalyst {
 // Read-only data identity contract. Concrete native storage and scans belong
 // to the upper backend adapter, outside the planning library.
-class LocalRelationData {
+class LocalRelationData : public execution::PlanningHeapObject {
+protected:
+    explicit LocalRelationData(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~LocalRelationData() = default;
     virtual uint64_t row_count() const = 0;
@@ -30,17 +32,27 @@ public:
     virtual bool equals(const LocalRelationData &) const = 0;
 };
 class LocalRelation final : public LeafNode, public MultiInstanceRelation, public StreamSourceAwareLogicalPlan {
+private:
+    using Data = PlanningBorrow<const LocalRelationData>;
+    using Stream = PlanningBorrow<const SparkDataStream>;
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<StoredOutput, cppgc::Member<const LocalRelationData>, bool, cppgc::Member<const SparkDataStream>> fields;
+    };
+    friend struct NodeFactory<LocalRelation>;
+    static GCArgs prepare(PlanningOwnerAccess &, Attributes, Data = {}, bool = false, Stream = {});
 public:
-    // A null data handle denotes the default empty collection, with types
-    // owned by output. No engine connection is required to express emptiness.
-    explicit LocalRelation(Attributes output, std::shared_ptr<const LocalRelationData> data = {},
-                           bool is_streaming = false, std::shared_ptr<SparkDataStream> stream = {});
-    static std::shared_ptr<const LocalRelation> from_schema(const PlanSchema &);
-    Attributes output() const override { return output_; }
-    const std::shared_ptr<const LocalRelationData> &data() const { return data_; }
-    bool is_streaming() const override { return streaming_; }
-    std::shared_ptr<SparkDataStream> get_stream() const override { return stream_; }
-    Ptr with_stream(std::shared_ptr<SparkDataStream>) const override;
+    LocalRelation(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    static void validate_data_output(const Attributes &, const Data &);
+    static PlanningBorrow<const LocalRelation> from_schema(PlanningOwnerAccess &, const PlanSchema &);
+    Attributes output() const override { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<0>()); }
+    Data data() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    bool is_streaming() const override { return fields_.get<2>(); }
+    Stream get_stream() const override { auto access = CurrentAccess::get(); return access.local(fields_.get<3>()); }
+    Ptr with_stream(Stream) const override;
+    void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }
     Ptr new_instance() const final;
     std::optional<int64_t> max_rows() const override;
     Statistics compute_stats(const StatisticsOptions &) const override;
@@ -49,27 +61,26 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return {output_.begin(), output_.end()}; }
+    Expressions expression_arguments() const override { auto attributes = output(); return {attributes.begin(), attributes.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::LOCAL_RELATION}; }
 private:
-    const Attributes output_;
-    const std::shared_ptr<const LocalRelationData> data_;
-    const bool streaming_;
-    const std::shared_ptr<SparkDataStream> stream_;
+    PlanningFields<StoredOutput, cppgc::Member<const LocalRelationData>, bool, cppgc::Member<const SparkDataStream>> fields_;
 };
 class Project;
 class Filter;
 // Query-owned native computation for optimizer-owned LocalRelation data only.
 // No evaluator is stored in the returned logical plan.
-class LocalRelationEvaluator {
+class LocalRelationEvaluator : public execution::PlanningHeapObject {
+protected:
+    explicit LocalRelationEvaluator(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~LocalRelationEvaluator() = default;
-    virtual std::shared_ptr<const LocalRelationData> project(const Project &, const LocalRelation &) const = 0;
-    virtual std::shared_ptr<const LocalRelationData> filter(const Filter &, const LocalRelation &) const = 0;
-    virtual std::shared_ptr<const LocalRelationData> limit(const LocalRelation &, int32_t) const = 0;
+    virtual PlanningBorrow<const LocalRelationData> project(const Project &, const LocalRelation &) const = 0;
+    virtual PlanningBorrow<const LocalRelationData> filter(const Filter &, const LocalRelation &) const = 0;
+    virtual PlanningBorrow<const LocalRelationData> limit(const LocalRelation &, int32_t) const = 0;
 };
 } // namespace cspark::catalyst
