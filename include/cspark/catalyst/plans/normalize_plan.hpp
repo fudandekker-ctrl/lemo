@@ -26,8 +26,8 @@ public:
 };
 class CteIdNormalizer {
 public:
-    std::shared_ptr<const CTERelationDef> normalize_def(const std::shared_ptr<const CTERelationDef> &);
-    std::shared_ptr<const CTERelationRef> normalize_ref(const std::shared_ptr<const CTERelationRef> &) const;
+    PlanningBorrow<const CTERelationDef> normalize_def(const PlanningBorrow<const CTERelationDef> &);
+    PlanningBorrow<const CTERelationRef> normalize_ref(const PlanningBorrow<const CTERelationRef> &) const;
 private:
     int64_t counter_ = 0;
     std::map<int64_t,int64_t> mapping_;

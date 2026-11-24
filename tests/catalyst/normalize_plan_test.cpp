@@ -32,96 +32,100 @@ namespace d = duckdb;
 using Plan = LogicalPlan::Ptr;
 using Names = Project::ProjectList;
 void check(bool v,const char *message) { if (!v) throw std::runtime_error(message); }
-auto attr(const char *name="a") { return std::make_shared<AttributeReference>(name,d::LogicalType::INTEGER); }
-auto input(AttributePtr a) { return std::make_shared<LocalRelation>(LogicalPlan::Attributes{a}); }
+auto attr(const char *name="a") { return NodeFactory<AttributeReference>::make(CurrentAccess::get(),name,d::LogicalType::INTEGER); }
+auto input(AttributePtr a) { return NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{a}); }
 Plan normalize(Plan p) { return NormalizePlan::apply(p); }
 void identity_and_replacement() {
     auto a=attr(), b=attr();
-    auto p=std::make_shared<Project>(Names{std::make_shared<Alias>(a,"result")},input(a));
-    auto q=std::make_shared<Project>(Names{std::make_shared<Alias>(b,"result")},input(b));
+    auto p=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),a,"result")},input(a));
+    auto q=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),b,"result")},input(b));
     check(!p->fast_equals(*q) && normalize(p)->fast_equals(*normalize(q)), "distinct ExprIds normalize to equal source descriptions");
     check(p->output()[0]->expr_id()!=ExprId(0), "normalization never mutates input identity");
-    auto literal=std::make_shared<Literal>(d::Value(1));
-    auto nested=std::make_shared<UnaryPositive>(std::make_shared<UnaryPositive>(literal));
-    auto runtime=std::make_shared<Project>(Names{std::make_shared<Alias>(nested,"v")},std::make_shared<OneRowRelation>());
-    auto replaced=std::dynamic_pointer_cast<const Project>(ReplaceExpressions().apply(runtime));
-    auto alias=std::dynamic_pointer_cast<const Alias>(replaced->project_list()[0]);
+    auto literal=NodeFactory<Literal>::make(CurrentAccess::get(),d::Value(1));
+    auto nested=NodeFactory<UnaryPositive>::make(CurrentAccess::get(),NodeFactory<UnaryPositive>::make(CurrentAccess::get(),literal));
+    auto runtime=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),nested,"v")},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    auto replaced=CurrentAccess::get().cast<const Project>(NodeFactory<ReplaceExpressions>::make(CurrentAccess::get())->apply(runtime));
+    auto alias=CurrentAccess::get().cast<const Alias>(replaced->project_list()[0]);
     check(alias->child()==literal, "ReplaceExpressions recursively lowers replacement rather than using canonicalized");
-    auto plain=std::make_shared<Project>(Names{std::make_shared<Alias>(literal,"v")},std::make_shared<OneRowRelation>());
+    auto plain=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),literal,"v")},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
     check(normalize(runtime)->fast_equals(*normalize(plain)), "replacement precedes identity normalization");
-    auto variable=std::make_shared<NamedLambdaVariable>("x",d::LogicalType::INTEGER,false);
-    auto lambda=std::make_shared<Project>(Names{variable},std::make_shared<OneRowRelation>());
-    auto normalized=std::dynamic_pointer_cast<const Project>(normalize(lambda));
-    auto v=std::dynamic_pointer_cast<const NamedLambdaVariable>(normalized->project_list()[0]);
+    auto variable=NodeFactory<NamedLambdaVariable>::make(CurrentAccess::get(),"x",d::LogicalType::INTEGER,false);
+    auto lambda=NodeFactory<Project>::make(CurrentAccess::get(),Names{variable},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    auto normalized=CurrentAccess::get().cast<const Project>(normalize(lambda));
+    auto v=CurrentAccess::get().cast<const NamedLambdaVariable>(normalized->project_list()[0]);
     check(v && v->expr_id()==ExprId(0) && !v->value_identity() && variable->value_identity(), "lambda clears value identity only in normalized copy");
     auto type=d::LogicalType::STRUCT({{"n",d::LogicalType::INTEGER}});
     auto facts=TypeAnnotations::struct_type(type,{{"n",d::LogicalType::INTEGER,false,MetadataBuilder().put("nested",true).build(),{}}});
-    auto annotated=std::make_shared<AttributeReference>("s",type,false,MetadataBuilder().put("root",true).build(),ExprId::new_expr_id(),std::vector<std::string>{"q"},facts);
+    auto annotated=NodeFactory<AttributeReference>::make(CurrentAccess::get(),"s",type,false,MetadataBuilder().put("root",true).build(),ExprId::new_expr_id(),std::vector<std::string>{"q"},facts);
     auto result=normalize(input(annotated))->output()[0];
     check(result->metadata().empty() && result->qualifier().empty() && same_type_annotations(result->type_annotations(),facts), "source removes root metadata/qualifier but retains nested dataType facts");
 }
 void predicates_and_sample() {
     auto a=attr("a"), b=attr("b");
-    auto relation=std::make_shared<LocalRelation>(LogicalPlan::Attributes{a,b});
-    auto equal=std::make_shared<EqualTo>(a,b);
-    auto safe=std::make_shared<EqualNullSafe>(a,b);
-    auto one=std::make_shared<Filter>(std::make_shared<And>(equal,safe),relation);
-    auto two=std::make_shared<Filter>(std::make_shared<And>(std::make_shared<EqualNullSafe>(b,a),std::make_shared<EqualTo>(b,a)),relation);
+    auto relation=NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{a,b});
+    auto equal=NodeFactory<EqualTo>::make(CurrentAccess::get(),a,b);
+    auto safe=NodeFactory<EqualNullSafe>::make(CurrentAccess::get(),a,b);
+    auto one=NodeFactory<Filter>::make(CurrentAccess::get(),NodeFactory<And>::make(CurrentAccess::get(),equal,safe),relation);
+    auto two=NodeFactory<Filter>::make(CurrentAccess::get(),NodeFactory<And>::make(CurrentAccess::get(),NodeFactory<EqualNullSafe>::make(CurrentAccess::get(),b,a),NodeFactory<EqualTo>::make(CurrentAccess::get(),b,a)),relation);
     check(normalize(one)->fast_equals(*normalize(two)), "conjunction ordering and symmetric comparisons normalize");
-    auto less=std::make_shared<Filter>(std::make_shared<LessThan>(a,b),relation);
-    auto greater=std::make_shared<Filter>(std::make_shared<GreaterThan>(b,a),relation);
+    auto less=NodeFactory<Filter>::make(CurrentAccess::get(),NodeFactory<LessThan>::make(CurrentAccess::get(),a,b),relation);
+    auto greater=NodeFactory<Filter>::make(CurrentAccess::get(),NodeFactory<GreaterThan>::make(CurrentAccess::get(),b,a),relation);
     check(normalize(less)->fast_equals(*normalize(greater)), "reversing inequality operands reverses comparison kind");
     check(!normalize(less)->fast_equals(*normalize(one)), "unequal predicate meaning remains unequal");
-    auto first=std::make_shared<Sample>(0.0,0.5,false,42,relation);
-    auto second=std::make_shared<Sample>(0.0,0.5,false,99,relation);
+    auto first=NodeFactory<Sample>::make(CurrentAccess::get(),0.0,0.5,false,42,relation);
+    auto second=NodeFactory<Sample>::make(CurrentAccess::get(),0.0,0.5,false,99,relation);
     check(normalize(first)->fast_equals(*normalize(second)) && first->seed()==42, "Sample seed normalizes without mutating original");
-    auto join1=std::make_shared<Join>(relation,relation,JoinType::parse("inner"),equal);
-    auto join2=std::make_shared<Join>(relation,relation,JoinType::parse("inner"),std::make_shared<EqualTo>(b,a));
+    auto join1=NodeFactory<Join>::make(CurrentAccess::get(),relation,relation,JoinType::parse("inner"),equal);
+    auto join2=NodeFactory<Join>::make(CurrentAccess::get(),relation,relation,JoinType::parse("inner"),NodeFactory<EqualTo>::make(CurrentAccess::get(),b,a));
     check(normalize(join1)->fast_equals(*normalize(join2)), "Join condition uses same normalization");
-    auto exists1=std::make_shared<ExistenceJoin>(attr("exists"));
-    auto exists2=std::make_shared<ExistenceJoin>(attr("exists"));
-    check(normalize(std::make_shared<Join>(relation,relation,exists1,equal))->fast_equals(*normalize(std::make_shared<Join>(relation,relation,exists2,equal))), "condition-bearing ExistenceJoin normalizes output identity");
+    auto exists1=NodeFactory<ExistenceJoin>::make(CurrentAccess::get(),attr("exists"));
+    auto exists2=NodeFactory<ExistenceJoin>::make(CurrentAccess::get(),attr("exists"));
+    check(normalize(NodeFactory<Join>::make(CurrentAccess::get(),relation,relation,exists1,equal))->fast_equals(*normalize(NodeFactory<Join>::make(CurrentAccess::get(),relation,relation,exists2,equal))), "condition-bearing ExistenceJoin normalizes output identity");
 }
 void subqueries_and_cte() {
     auto a=attr(); auto relation=input(a);
-    auto scalar=std::make_shared<ScalarSubquery>(relation,Expression::Children{},ExprId::new_expr_id(),Expression::Children{},nullptr,true,false);
-    auto list=std::make_shared<ListQuery>(relation,Expression::Children{},ExprId::new_expr_id(),1,Expression::Children{},nullptr,true);
-    auto lateral=std::make_shared<LateralSubquery>(relation);
-    auto exists=std::make_shared<Exists>(relation);
+    auto scalar=NodeFactory<ScalarSubquery>::make(CurrentAccess::get(),relation,Expression::Children{},ExprId::new_expr_id(),Expression::Children{},nullptr,true,false);
+    auto list=NodeFactory<ListQuery>::make(CurrentAccess::get(),relation,Expression::Children{},ExprId::new_expr_id(),1,Expression::Children{},nullptr,true);
+    auto lateral=NodeFactory<LateralSubquery>::make(CurrentAccess::get(),relation);
+    auto exists=NodeFactory<Exists>::make(CurrentAccess::get(),relation);
     for (const Expression::Ptr &e : Expression::Children{scalar,list,lateral,exists}) {
-        auto project=std::make_shared<Project>(Names{std::make_shared<Alias>(e,"sub")},std::make_shared<OneRowRelation>());
-        auto result=std::dynamic_pointer_cast<const Project>(NormalizePlan::normalize_expr_ids(project));
-        auto alias=std::dynamic_pointer_cast<const Alias>(result->project_list()[0]);
-        auto sub=std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(alias->child());
+        auto project=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),e,"sub")},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+        auto result=CurrentAccess::get().cast<const Project>(NormalizePlan::normalize_expr_ids(project));
+        auto alias=CurrentAccess::get().cast<const Alias>(result->project_list()[0]);
+        auto sub=CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(alias->child());
         check(sub && sub->expr_id()==ExprId(0) && sub->plan()->output()[0]->expr_id()==ExprId(0), "concrete subquery identity and embedded plan normalize");
     }
-    auto outer=std::make_shared<Project>(Names{std::make_shared<OuterReference>(a)},std::make_shared<OneRowRelation>());
+    auto outer=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<OuterReference>::make(CurrentAccess::get(),a)},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
     check(normalize(outer)->output()[0]->expr_id()==ExprId(0), "leaf OuterReference wrapper normalizes nested attribute");
     const auto make_cte=[&](int64_t id) -> Plan {
-        auto def=std::make_shared<CTERelationDef>(relation,id);
-        auto ref=std::make_shared<CTERelationRef>(id,true,def->output(),false);
-        return std::make_shared<WithCTE>(ref,WithCTE::Definitions{def});
+        auto def=NodeFactory<CTERelationDef>::make(CurrentAccess::get(),relation,id);
+        auto ref=NodeFactory<CTERelationRef>::make(CurrentAccess::get(),id,true,def->output(),false);
+        return NodeFactory<WithCTE>::make(CurrentAccess::get(),ref,WithCTE::Definitions{def});
     };
     check(normalize(make_cte(100))->fast_equals(*normalize(make_cte(200))), "CTE ids normalize in definition-before-reference order");
     CteIdNormalizer normalizer;
-    auto orphan=std::make_shared<CTERelationRef>(900,true,LogicalPlan::Attributes{a},false);
+    auto orphan=NodeFactory<CTERelationRef>::make(CurrentAccess::get(),900,true,LogicalPlan::Attributes{a},false);
     check(normalizer.normalize_ref(orphan)==orphan, "unknown CTE id retains source identity");
 }
 class NativeDataFixture final : public LocalRelationData {
+    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<NativeDataFixture>;
+    static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
-    uint64_t row_count() const override { return 1; }
-    const d::vector<d::LogicalType> &types() const override { return types_; }
-    bool equals(const LocalRelationData &other) const override { return this==&other; }
-private:
-    const d::vector<d::LogicalType> types_{d::LogicalType::INTEGER};
+    NativeDataFixture(PlanningOwnerAccess &access,GCArgs &&)noexcept:LocalRelationData(access){}
+    uint64_t row_count()const override{return 1;}
+    const d::vector<d::LogicalType> &types()const override{
+        // Fixed builtin metadata only; no caller-owned type payload or graph.
+        static const d::vector<d::LogicalType> types{d::LogicalType::INTEGER};return types;
+    }
+    bool equals(const LocalRelationData &other)const override{return this==&other;}
 };
 void unsupported_data() {
-    auto relation=std::make_shared<LocalRelation>(LogicalPlan::Attributes{attr()},std::make_shared<NativeDataFixture>());
+    auto relation=NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{attr()},NodeFactory<NativeDataFixture>::make(CurrentAccess::get()));
     try { normalize(relation); } catch (const UnsupportedPlanNormalization &) { return; }
     throw std::runtime_error("nonempty native data must not silently compare as normalized rows");
 }
 }
 int main() {
-    try { identity_and_replacement(); predicates_and_sample(); subqueries_and_cte(); unsupported_data(); std::cout << "NormalizePlan contracts passed\n"; return 0; }
+    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){identity_and_replacement();predicates_and_sample();subqueries_and_cte();unsupported_data();}); std::cout << "NormalizePlan contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

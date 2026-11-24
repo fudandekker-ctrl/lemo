@@ -54,6 +54,8 @@ PlanSchema.data_type 的原生视图遵守固定 DuckDB STRUCT/TUPLE 合同：�
 
 [NormalizePlan/CteIdNormalizer](../../include/cspark/catalyst/plans/normalize_plan.hpp)及[实现](../../src/catalyst/plans/normalize_plan.cpp)按固定 Spark 4.0.1 `plans/NormalizePlan.scala` 全文移植当前永久节点域，三阶段顺序保持 `normalizeExpressions → normalizeExprIds → normalizePlan`。它不是QueryPlan.canonicalized，也不是关系优化或执行计划：只为分析结果比较建立独立副本，不把实际计划或原始ExprId改成零。
 
+规划图迁移保持上述算法边界：NormalizePlan各阶段只持当前owner帧的Borrow，节点副本与ReplaceExpressions通过NodeFactory建立，类型视图使用受检cast；无字段纯能力角色在Borrow受检解引用期间作局部reference分类，不保存raw指针。CteIdNormalizer仍只有本次遍历的整数counter/map，不引入额外GC计划或跨帧身份缓存。原hash相等时不交换操作数、AND稳定排序、CTE定义先登记及未知引用同实例返回、NamedLambdaVariable归一副本清空value identity、根metadata/qualifier与嵌套annotation的区别均保留。对应测试已改为真实Host活帧和managed原生data夹具，原非空数据拒绝及比较断言未删；本次迁移尚未构建或执行，旧报告不作为新制品的运行证明。
+
 - 表达式阶段先调用真实[ReplaceExpressions](../../src/catalyst/optimizer/replace_expressions.cpp)，按固定 `optimizer/finishAnalysis.scala:48–60` 的pattern剪枝、递归replacement/children替换RuntimeReplaceable，不以canonicalized代替。随后按源三分支把CommonExpressionDef/Ref的id改为CommonExpressionId(0)，保留其它字段/原生附件；ExpressionWithRandomSeed调用with_new_seed(0)。这些都是比较副本，不将归一id/seed提交为执行计划。
 - 身份阶段按源处理AttributeReference、Alias、叶子OuterReference(Attribute/Alias)、AggregateExpression.resultId、NamedLambdaVariable的ExprId和value identity，以及Scalar/Lateral/Exists/List四类子查询的plan与ExprId。清除源指定的顶层metadata/qualifier，但保留完整原生类型及嵌套TypeAnnotations；不清除其他计划字段。
 - 计划阶段仅在Filter和有condition的Join上拆AND、改写顶层二元比较、稳定按结构hash排序并左结合；等值/NULL安全等值对称，调换不等值操作数时转换比较方向。有condition的ExistenceJoin按源更新exists属性；无condition时不额外处理该字段。Sample.seed归零；CTE定义按遍历顺序从0编号，引用仅映射已登记定义，未知引用保留原ID，保留源definitions先于主体的遍历合同。
