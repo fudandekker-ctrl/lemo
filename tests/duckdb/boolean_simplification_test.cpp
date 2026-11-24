@@ -1,3 +1,6 @@
+#include "../planning_fixture.hpp"
+#include "../execution/managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/boolean_simplification.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
@@ -16,14 +19,16 @@
 #include <limits>
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Plan=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 struct Fixture {d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};};
-auto attr(const char *name,bool nullable=true){return std::make_shared<c::AttributeReference>(name,d::LogicalType::BOOLEAN,nullable);}
-Expr A(Expr a,Expr b){return std::make_shared<c::And>(a,b);}Expr O(Expr a,Expr b){return std::make_shared<c::Or>(a,b);}Expr N(Expr e){return std::make_shared<c::Not>(e);}
-auto project(Expr expression,Plan leaf){return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(expression,"value")},leaf);}
-Expr value(const Plan &p){return std::dynamic_pointer_cast<const c::Alias>(std::dynamic_pointer_cast<const c::Project>(p)->project_list()[0])->child();}
-Expr complement(Expr a,bool truth){return std::make_shared<c::If>(std::make_shared<c::IsNull>(a),std::make_shared<c::Literal>(d::Value(d::LogicalType::BOOLEAN)),truth?c::Literal::true_literal():c::Literal::false_literal());}
+auto attr(const char *name,bool nullable=true){return planning_node<c::AttributeReference>(name,d::LogicalType::BOOLEAN,nullable);}
+Expr A(Expr a,Expr b){return planning_node<c::And>(a,b);}Expr O(Expr a,Expr b){return planning_node<c::Or>(a,b);}Expr N(Expr e){return planning_node<c::Not>(e);}
+auto project(Expr expression,Plan leaf){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(expression,"value")},leaf);}
+Expr value(const Plan &p){return planning_cast<const c::Alias>(planning_cast<const c::Project>(p)->project_list()[0])->child();}
+Expr complement(Expr a,bool truth){return planning_node<c::If>(planning_node<c::IsNull>(a),planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN)),truth?c::Literal::true_literal():c::Literal::false_literal());}
 using Cases=std::vector<std::pair<Expr,Expr>>;
 Cases cases(Expr a,Expr b,Expr c1,Expr d1){
     auto t=c::Literal::true_literal(),f=c::Literal::false_literal();
@@ -35,7 +40,7 @@ Cases cases(Expr a,Expr b,Expr c1,Expr d1){
         {A(O(O(a,b),c1),O(O(a,b),d1)),O(O(a,b),A(c1,d1))},{O(A(A(a,b),c1),A(A(a,b),d1)),A(A(a,b),O(c1,d1))},
         {A(A(a,b),A(a,c1)),A(A(a,b),c1)},{O(O(a,b),O(a,c1)),O(O(a,b),c1)},
         {N(t),f},{N(f),t},{N(O(a,b)),A(N(a),N(b))},{N(A(a,b)),O(N(a),N(b))},{N(N(a)),a},
-        {N(std::make_shared<c::IsNull>(a)),std::make_shared<c::IsNotNull>(a)},{N(std::make_shared<c::IsNotNull>(a)),std::make_shared<c::IsNull>(a)}};
+        {N(planning_node<c::IsNull>(a)),planning_node<c::IsNotNull>(a)},{N(planning_node<c::IsNotNull>(a)),planning_node<c::IsNull>(a)}};
     const std::vector<Expr> inputs{A(a,O(N(a),b)),A(a,O(b,N(a))),A(O(N(a),b),a),A(O(b,N(a)),a),O(a,A(N(a),b)),O(a,A(b,N(a))),O(A(N(a),b),a),O(A(b,N(a)),a)};
     const std::vector<Expr> outputs{A(a,b),A(a,b),A(b,a),A(b,a),O(a,b),O(a,b),O(b,a),O(b,a)};
     for(size_t i=0;i<inputs.size();++i)result.push_back({inputs[i],a->nullable()?inputs[i]:outputs[i]});
@@ -50,54 +55,83 @@ void balanced_contract(){
     bool rejected=false;try{Helper::build_balanced_predicate({},A);}catch(const std::invalid_argument &error){rejected=std::string(error.what()).find("nonempty")!=std::string::npos;}check(rejected,"empty balanced predicate input fails source precondition");
 }
 class StableBatch final:public c::RuleExecutor<c::LogicalPlan>{
-protected:std::string name()const override{return "BooleanOnlyFixedPoint";}std::vector<Batch>batches()const override{return {{"Boolean only",fixed_point(50),{std::make_shared<c::BooleanSimplification>()}}};}
+    struct GCArgs{};friend struct c::NodeFactory<StableBatch>;static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
+public:StableBatch(e::PlanningOwnerAccess &access,GCArgs &&)noexcept:RuleExecutor(access){}
+protected:std::string name()const override{return "BooleanOnlyFixedPoint";}std::vector<Batch>batches()const override{return {{"Boolean only",fixed_point(50),{planning_node<c::BooleanSimplification>()}}};}
 };
 void source_shapes(){
-    c::BooleanSimplification rule;
-    for(bool nullable:{false,true}){auto a=attr("a",nullable),b=attr("b",nullable),c1=attr("c",nullable),d1=attr("d",nullable);auto leaf=std::make_shared<c::LocalRelation>(Attrs{a,b,c1,d1});
+    auto rule=planning_node<c::BooleanSimplification>();
+    for(bool nullable:{false,true}){auto a=attr("a",nullable),b=attr("b",nullable),c1=attr("c",nullable),d1=attr("d",nullable);auto leaf=planning_node<c::LocalRelation>(Attrs{a,b,c1,d1});
         for(const auto &test:cases(a,b,c1,d1)){
-            auto result=rule.apply(project(test.first,leaf));check(value(result)->fast_equals(*test.second),"Boolean source first-pass shape mismatch");
-            auto final=StableBatch().execute(result);check(StableBatch().execute(final)->fast_equals(*final),"Boolean fixed-point stability");
+            auto result=rule->apply(project(test.first,leaf));check(value(result)->fast_equals(*test.second),"Boolean source first-pass shape mismatch");
+            auto final=planning_node<StableBatch>()->execute(result);check(planning_node<StableBatch>()->execute(final)->fast_equals(*final),"Boolean fixed-point stability");
         }
-        auto null=std::make_shared<c::Literal>(d::Value(d::LogicalType::BOOLEAN));auto unchanged=project(A(a,null),leaf);check(rule.apply(unchanged)==unchanged,"typed NULL is not a true/false literal");
+        auto null=planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN));auto unchanged=project(A(a,null),leaf);check(rule->apply(unchanged)==unchanged,"typed NULL is not a true/false literal");
     }
 }
-class Unstable final:public c::UnaryExpression{
-public:explicit Unstable(Ptr child):UnaryExpression(std::move(child)){}bool deterministic()const override{return false;}d::LogicalType data_type()const override{return d::LogicalType::BOOLEAN;}
-    std::string node_name()const override{return "BooleanVolatileFixture";}std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {}; }JsonFields json_fields()const override{return {};}
-protected:Ptr copy_with_children(Children c)const override{return std::make_shared<Unstable>(c.at(0));}bool same_parameters(const c::Expression &)const override{return true;}size_t parameter_hash()const override{return 0;}
-};
-void nondeterminism(){
-    c::BooleanSimplification rule;auto a=attr("a"),b=attr("b"),c1=attr("c");auto leaf=std::make_shared<c::LocalRelation>(Attrs{a,b,c1});auto v=std::make_shared<Unstable>(a);
-    for(const auto &expr:std::vector<Expr>{A(v,v),O(v,v),A(v,N(v)),O(v,N(v)),A(O(v,b),O(v,c1)),O(A(v,b),A(v,c1))}){
-        auto original=project(expr,leaf);check(rule.apply(original)==original,"nondeterministic occurrences do not become semantic common factors or complements");
-    }
-    check(value(rule.apply(project(A(c::Literal::false_literal(),v),leaf)))->fast_equals(*c::Literal::false_literal()),"literal annihilator follows source even with volatile remaining operand");
-    auto renamed=std::dynamic_pointer_cast<const c::Attribute>(a->with_name("A"));
-    check(value(rule.apply(project(O(A(a,b),A(renamed,c1)),leaf)))->fast_equals(*A(a,O(b,c1))),"canonical ExprId identity ignores display name in common factor matching");
-}
-class Input final:public e::LeafExecNode{
+class Unstable final:public c::UnaryExpression {
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct c::NodeFactory<Unstable>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Expr input){return {capture_origin(),prepare_children(access,{input})};}
 public:
-    explicit Input(Attrs output):output_(std::move(output)){}
-    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
-    std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
+    Unstable(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)){}
+    bool deterministic()const override{return false;}
+    d::LogicalType data_type()const override{return d::LogicalType::BOOLEAN;}
+    std::string node_name()const override{return "BooleanVolatileFixture";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
-    Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
-    Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
-    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
-    size_t parameter_hash()const override{return output_.size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
-private:const Attrs output_;
+    Ptr copy_with_children(Children children)const override{return planning_node<Unstable>(children.at(0));}
+    bool same_parameters(const c::Expression &)const override{return true;}size_t parameter_hash()const override{return 0;}
 };
-class Inputs final:public e::SparkStrategy{
+void nondeterminism(){
+    auto rule=planning_node<c::BooleanSimplification>();auto a=attr("a"),b=attr("b"),c1=attr("c");auto leaf=planning_node<c::LocalRelation>(Attrs{a,b,c1});auto v=planning_node<Unstable>(a);
+    for(const auto &expr:std::vector<Expr>{A(v,v),O(v,v),A(v,N(v)),O(v,N(v)),A(O(v,b),O(v,c1)),O(A(v,b),A(v,c1))}){
+        auto original=project(expr,leaf);check(rule->apply(original)==original,"nondeterministic occurrences do not become semantic common factors or complements");
+    }
+    check(value(rule->apply(project(A(c::Literal::false_literal(),v),leaf)))->fast_equals(*c::Literal::false_literal()),"literal annihilator follows source even with volatile remaining operand");
+    auto renamed=planning_cast<const c::Attribute>(a->with_name("A"));
+    check(value(rule->apply(project(O(A(a,b),A(renamed,c1)),leaf)))->fast_equals(*A(a,O(b,c1))),"canonical ExprId identity ignores display name in common factor matching");
+}
+class Input final:public e::LeafExecNode {
+    using Stored=c::FieldCodec<Attrs>::Stored;
+    struct GCArgs{GCBase base;std::tuple<Stored> fields;};friend struct c::NodeFactory<Input>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Attrs output){return {{capture_origin(),prepare_children(access,{})},{c::FieldCodec<Attrs>::store(access,std::move(output))}};}
 public:
-    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
-    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+    Input(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafExecNode(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    Attributes output()const override{auto access=c::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
+    std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
+protected:
+    Expressions expression_arguments()const override{return {};}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return planning_node<Input>(output());}
+    Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
+    bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
+    size_t parameter_hash()const override{return output().size();}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:c::PlanningFields<Stored> fields_;
 };
-class Planner final:public e::SparkPlanner{
-public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+class Inputs final:public e::SparkStrategy {
+public:using Bindings=std::vector<std::pair<Plan,e::SparkPlan::Ptr>>;
+private:
+    using Stored=c::FieldCodec<Bindings>::Stored;
+    struct GCArgs{std::tuple<Stored> fields;};friend struct c::NodeFactory<Inputs>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Bindings values){return {{c::FieldCodec<Bindings>::store(access,std::move(values))}};}
+public:
+    Inputs(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
+    Candidates apply(const Plan &logical)const override{auto access=c::CurrentAccess::get();for(const auto &binding:c::FieldRead<Stored>::read(access,fields_.get<0>()))if(binding.first==logical)return {binding.second};return {};}
+    void Trace(cppgc::Visitor *visitor)const override{SparkStrategy::Trace(visitor);fields_.Trace(visitor);}
+private:c::PlanningFields<Stored> fields_;
+};
+class Planner final:public e::SparkPlanner {
+    using Stored=c::FieldCodec<std::vector<StrategyPtr>>::Stored;
+    struct GCArgs{std::tuple<Stored> fields;};friend struct c::NodeFactory<Planner>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,std::vector<StrategyPtr> values){return {{c::FieldCodec<std::vector<StrategyPtr>>::store(access,std::move(values))}};}
+public:
+    Planner(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
+    std::vector<StrategyPtr> strategies()const override{auto access=c::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
+private:c::PlanningFields<Stored> fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
@@ -109,8 +143,8 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
-    auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
-    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
+    auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
@@ -121,11 +155,11 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 
 void native_three_valued(Fixture &f){
-    c::BooleanSimplification rule;size_t checks=0;
-    for(bool nullable:{false,true}){auto a=attr("a",nullable),b=attr("b",nullable),c1=attr("c",nullable),d1=attr("d",nullable);auto leaf=std::make_shared<c::LocalRelation>(Attrs{a,b,c1,d1});
+    auto rule=planning_node<c::BooleanSimplification>();size_t checks=0;
+    for(bool nullable:{false,true}){auto a=attr("a",nullable),b=attr("b",nullable),c1=attr("c",nullable),d1=attr("d",nullable);auto leaf=planning_node<c::LocalRelation>(Attrs{a,b,c1,d1});
         std::vector<d::Value> values{d::Value::BOOLEAN(false),d::Value::BOOLEAN(true)};if(nullable)values.push_back(d::Value(d::LogicalType::BOOLEAN));Rows rows;
         for(const auto &av:values)for(const auto &bv:values)for(const auto &cv:values)for(const auto &dv:values)rows.push_back({av,bv,cv,dv});
-        for(const auto &test:cases(a,b,c1,d1)){auto original=project(test.first,leaf);auto optimized=rule.apply(original);
+        for(const auto &test:cases(a,b,c1,d1)){auto original=project(test.first,leaf);auto optimized=rule->apply(original);
             auto before=execute_branch(f,original,leaf,rows),after=execute_branch(f,optimized,leaf,rows),expected=execute_branch(f,project(test.second,leaf),leaf,rows);
             check(before==after&&after==expected,"Boolean simplification changed native projection three-valued truth table");++checks;
         }
@@ -133,21 +167,21 @@ void native_three_valued(Fixture &f){
     check(checks==74,"Boolean source matrix scenario count");
 }
 void native_negations(Fixture &f){
-    c::BooleanSimplification rule;
+    auto rule=planning_node<c::BooleanSimplification>();
     for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::DOUBLE}){
-        auto a=std::make_shared<c::AttributeReference>("x",type);auto leaf=std::make_shared<c::LocalRelation>(Attrs{a});auto zero=std::make_shared<c::Literal>(type==d::LogicalType::INTEGER?d::Value::INTEGER(0):d::Value::DOUBLE(0));Rows rows;
+        auto a=planning_node<c::AttributeReference>("x",type);auto leaf=planning_node<c::LocalRelation>(Attrs{a});auto zero=planning_node<c::Literal>(type==d::LogicalType::INTEGER?d::Value::INTEGER(0):d::Value::DOUBLE(0));Rows rows;
         if(type==d::LogicalType::INTEGER)rows={{-1},{0},{1},{d::Value(type)}};else rows={{d::Value::DOUBLE(-0.0)},{d::Value::DOUBLE(1)},{d::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN())},{d::Value::DOUBLE(std::numeric_limits<double>::infinity())},{d::Value(type)}};
-        std::vector<std::shared_ptr<const c::BinaryComparison>> comparisons{std::make_shared<c::GreaterThan>(a,zero),std::make_shared<c::GreaterThanOrEqual>(a,zero),std::make_shared<c::LessThan>(a,zero),std::make_shared<c::LessThanOrEqual>(a,zero)};
-        for(const auto &comparison:comparisons){auto bound=f.compiler.bind_comparison(comparison);auto original=project(N(bound),leaf);auto optimized=rule.apply(original);auto inverse=std::dynamic_pointer_cast<const c::BinaryComparison>(value(optimized));
+        std::vector<e::PlanningBorrow<const c::BinaryComparison>> comparisons{planning_node<c::GreaterThan>(a,zero),planning_node<c::GreaterThanOrEqual>(a,zero),planning_node<c::LessThan>(a,zero),planning_node<c::LessThanOrEqual>(a,zero)};
+        for(const auto &comparison:comparisons){auto bound=f.compiler.bind_comparison(comparison);auto original=project(N(bound),leaf);auto optimized=rule->apply(original);auto inverse=planning_cast<const c::BinaryComparison>(value(optimized));
             check(inverse&&inverse->binding_matches_input()&&inverse->native_binding()==bound->native_binding(),"negation retains valid native ordering-family binding");
-            if(dynamic_cast<const c::GreaterThan *>(bound.get()))check(dynamic_cast<const c::LessThanOrEqual *>(inverse.get()),"GreaterThan inverse type");
-            if(dynamic_cast<const c::GreaterThanOrEqual *>(bound.get()))check(dynamic_cast<const c::LessThan *>(inverse.get()),"GreaterThanOrEqual inverse type");
-            if(dynamic_cast<const c::LessThan *>(bound.get()))check(dynamic_cast<const c::GreaterThanOrEqual *>(inverse.get()),"LessThan inverse type");
-            if(dynamic_cast<const c::LessThanOrEqual *>(bound.get()))check(dynamic_cast<const c::GreaterThan *>(inverse.get()),"LessThanOrEqual inverse type");
+            if(dynamic_cast<const c::GreaterThan *>((&*bound)))check(dynamic_cast<const c::LessThanOrEqual *>((&*inverse)),"GreaterThan inverse type");
+            if(dynamic_cast<const c::GreaterThanOrEqual *>((&*bound)))check(dynamic_cast<const c::LessThan *>((&*inverse)),"GreaterThanOrEqual inverse type");
+            if(dynamic_cast<const c::LessThan *>((&*bound)))check(dynamic_cast<const c::GreaterThanOrEqual *>((&*inverse)),"LessThan inverse type");
+            if(dynamic_cast<const c::LessThanOrEqual *>((&*bound)))check(dynamic_cast<const c::GreaterThan *>((&*inverse)),"LessThanOrEqual inverse type");
             check(execute_branch(f,original,leaf,rows)==execute_branch(f,optimized,leaf,rows),"native NOT ordering comparison differs for NULL/NaN");
         }
-        auto unbound=project(N(comparisons.front()),leaf);check(rule.apply(unbound)==unbound,"unbound ordering comparison does not receive invented native facts");
+        auto unbound=project(N(comparisons.front()),leaf);check(rule->apply(unbound)==unbound,"unbound ordering comparison does not receive invented native facts");
     }
 }
 } // namespace
-int main(){try{Fixture f;balanced_contract();source_shapes();nondeterminism();native_three_valued(f);native_negations(f);std::cout<<"BooleanSimplification source branches, balanced predicate and native truth tables passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){cspark::test::initialize_planner_conf();try{cspark::test::physical::owner_run([]{Fixture f;balanced_contract();source_shapes();nondeterminism();native_three_valued(f);native_negations(f);});std::cout<<"BooleanSimplification source branches, balanced predicate and native truth tables passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -988,6 +988,8 @@ And/Or 公共因子分支按源对偶实现：先拆孩子的另一种操作，�
 
 NOT 分支保留 Boolean literal、四种严格/非严格比较取反、DeMorgan、双重否定和 IsNull/IsNotNull 互换。比较取反复用已匹配的 native ordering 家族绑定，不凭未绑定类型添加事实；操作数和原生错误仍交给 DuckDB。实际核读固定 DuckDB v2.0.0 的 `optimizer/rule/conjunction_simplification.cpp` 和 `not_comparison_simplification.cpp`，其常量 AND/OR 消去及比较取反与本次适配相符；没有添加阻断整条规则的任意 throwable 开关。合取配置通过原 CommutativeOptions 查询快照传递。
 
+原BooleanSimplification注册夹具已迁移真实NodeFactory/受管FixedPoint和LP/PP输入策略；37类表达式×非空/三值输入、原生比较取反及可抛错/非确定性元信息域不缩减。原23处check文本计数、全部字符串预期保留；未改产品规则，尚未构建/运行，待本混合规则组集中验证。
+
 [catalyst_boolean_simplification](../../tests/duckdb/boolean_simplification_test.cpp)逐项检查上述源首轮形状、奇数平衡树、空输入、nullable 反例、typed NULL、非确定性/语义属性身份和重复应用稳定性。37 类表达式分别在四变量的 16 种非空与 81 种三值输入上，经真实 Planner→EnsureRequirements→完整 DuckDB Task 对比原表达式、实际改写和独立预期表达式结果；另对 INTEGER/DOUBLE 的四种比较取反执行 NULL、NaN、无穷与正负零对照。自定义非确定性仅用于规则元信息反例，不声称是原生 Rand 执行。
 
 [catalyst_infer_filters](../../tests/duckdb/infer_filters_from_constraints_test.cpp)已补为源 InferFiltersFromConstraintsSuite 的七规则 FixedPoint(100) 顺序：PushPredicateThroughJoin→PushPredicateThroughNonJoin→InferFiltersFromConstraints→CombineFilters→SimplifyBinaryComparison→BooleanSimplification→PruneFilters。已有多 Join 约束传播/收敛由此实际消费；这不代表源 suite 的全部案例或默认 Optimizer 已执行。NullPropagation 已独立迁入，BooleanSimplificationSuite 自身的完整 Optimize 尚未作为完整 suite 接入，组合案例的全部最终形状不能归功于本规则。
