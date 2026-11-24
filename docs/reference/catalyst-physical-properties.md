@@ -46,7 +46,7 @@ BroadcastMode 的 C++ 比较按动态类型与字段比较，Identity 规范化�
 
 [catalyst_partitioning](../../tests/catalyst/partitioning_test.cpp)按固定 DistributionSuite/ShuffleSpecSuite 的批处理场景覆盖：未知/单分区/广播差异，必需分区数先行，默认工厂和非法空键，全键/子集/顺序匹配，Range 双向前缀及 NULL/方向，coalesced 的原/新数量与 key 改写，混合集合遍历/复制/过滤候选，Hash 重复键位置与跨输入不兼容反例，查询选项、工厂位置重建、不同 reducer 边界、单分区/Range/spec 集合/空集合的独立方法合同，以及首次并发读取 keyPositions。
 
-规划图迁移分支已适配原catalyst_partitioning注册夹具：真实Distribution/Partitioning/ShuffleSpec与自定义Mode经NodeFactory/Member，原45处check、18处rejects及全部字符串预期保持。原4线程各100次keyPositions首次并发读取通过同一Root向owner派发，只有bool离开owner；不声称并行规划。未改属性满足或Shuffle兼容机制，尚未编译运行，待Expand原消费者同组集中验证，新独立审查未执行。
+规划图迁移分支已适配原catalyst_partitioning注册夹具：真实Distribution/Partitioning/ShuffleSpec与自定义Mode经NodeFactory/Member，原45处check、18处rejects及全部字符串预期保持。原4线程各100次keyPositions首次并发读取通过同一Root向owner派发，只有bool离开owner；不声称并行规划。未改属性满足或Shuffle兼容机制；collector1ea3bd1d5的[分布属性/Expand集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-properties-expand-r1/report.json)两项构建及实际执行均通过，含原满足/兼容/工厂拒绝及4×100次同一Root owner派发读取。新独立审查未执行，不扩大为实际数据布局或全恢复域验收。
 
 测试不执行数据路由、Murmur3、原生 hash/Range 采样、广播变换、真实 Shuffle/EnsureRequirements、Task 或 PG SQL。Spark JVM suites 未运行；C++ 源码/单元合同不代替整个物理框架或 AQE 已完成。原生排序的既有独立证据归[表达式模块](catalyst-expressions.md#排序描述与满足关系)。
 
