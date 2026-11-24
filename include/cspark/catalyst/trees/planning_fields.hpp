@@ -178,12 +178,17 @@ private:
 template<class T> struct NodeFactory {
     template<class... Args> static PlanningBorrow<const T> make(PlanningOwnerAccess &access, Args &&...args) {
         auto prepared = T::prepare(access, std::forward<Args>(args)...);
-        static_assert(std::is_same_v<std::decay_t<decltype(prepared.args)>, typename T::GCArgs>,
-                      "factory must consume the node's private GCArgs");
         static_assert(std::is_nothrow_constructible_v<T, PlanningOwnerAccess &, typename T::GCArgs &&>,
                       "managed constructor and prepared move must not throw");
-        auto result = access.template make_local<T>(std::move(prepared.args));
-        return access.template cast<const T>(result);
+        if constexpr (std::is_same_v<std::decay_t<decltype(prepared)>, typename T::GCArgs>) {
+            auto result = access.template make_local<T>(std::move(prepared));
+            return access.template cast<const T>(result);
+        } else {
+            static_assert(std::is_same_v<std::decay_t<decltype(prepared.args)>, typename T::GCArgs>,
+                          "private prepared wrapper must contain the node's exact GCArgs");
+            auto result = access.template make_local<T>(std::move(prepared.args));
+            return access.template cast<const T>(result);
+        }
     }
 };
 
