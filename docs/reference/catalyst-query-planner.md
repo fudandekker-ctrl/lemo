@@ -58,6 +58,9 @@ source Literal.default 使用 Spark 的类型和值规则；本项目的类型/�
 
 [catalyst_equi_join_native](../../tests/duckdb/equi_join_native_test.cpp)把真实提取器产生的 Coalesce/IsNull 键经永久表达式编译器交 DuckDB 执行，使用固定 native Literal 工厂夹具；50 对 INTEGER/VARCHAR/DOUBLE 输入与 DuckDB SQL IS NOT DISTINCT FROM 对照，包含 NULL、0/空串默认值碰撞、正负零、NaN 和 Infinity。它只验证这些类型域的原生键表达式语义，不执行分布式 Join/Shuffle、默认值服务、PG SQL 或上游 JVM suites，不扩大为全类型/全方言/真实 Join 行结果证明。
 
+规划图迁移分支已适配原equi_join_native注册夹具：真实Join/表达式经NodeFactory，DefaultLiteralFactory显式捕获资格化native sentinel，实际NULL-safe双键仍交同一DuckDB compiler。原4处check与全部字符串预期保持，50对INTEGER/VARCHAR/DOUBLE含NULL/default碰撞、NaN/零/Infinity的独立SQL对照不变；未新增类型或分布式Join能力，尚未构建运行，留剩余执行消费者组集中验证，新独立审查未执行。
+
+
 
 ## JoinSelectionHelper 与构建侧选择
 
