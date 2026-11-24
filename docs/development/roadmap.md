@@ -523,4 +523,7 @@ Sort阻断修复2c52a031已集成a45b2510，[r2](../../runs/test-runner/20261124
 
 运行模块独立取证已归[原Task owner](../reference/spark-scheduler.md#worker-task-context-handoff)：生产Worker已执行原TaskRuntime路径，不能靠补空Task.run类减少主干缺口。真前置是actualEP上下文/source多对一映射、非advisory身份、真实metrics与listener边界，当前无完整稳定实现包；不凭task_id/attempt猜source身份，不引第二Attempt状态机。只有Sort lineage协议与collector依赖的具体确认仍pending，未擅自实施；Task Context作为后续合同取证，不再制造并行旁支。
 
-阻塞复核：主分支8fff0c48、Optimizer b28885ae、Sort a99d8231工作区均干净，全部模块交付已集成或明确标为未实现提案，代理无在途工作，本轮无运行中的正式runner。连续接续期间未收到local Sort lineage格式66/Task82或standalone collector新增依赖的具体确认；前者阻塞当前Sort网络正确性，后者阻塞Root/Member/实际失败记录及AQE图回链。六组负责人已按真实消费者核近期队列，无其它已证稳定、无需公共决定的完整实现包；Task Context取证已归原owner，不能拿空wrapper替代。当前应等待上述决定，保完整目标和所有原失败证据，不重复发起相同确认、不擅自装依赖/改协议；任一获确认后从其原负责人包恢复。
+
+用户已明确接受local Sort lineage66/Task82与standalone collector两项具体提案，并将目标恢复active；原权限阻塞解除。Sort负责人在原独立worktree分codec/协议/实际消费/测试四包并行，复用现hash_lineage request仅精确PartitionLocal Sort，旧39/40不变。collector在新独立worktree spark-lp-ep-collector（codex/spark-planning-collector，basef3970c12）分固定GN/cache/runner、owner executor生命周期、真实Heap/opaque根宿主三线滚动。root已统一基础依赖：planning_heap→planning_owner(std/Threads)+cppgc，spark_execution反向消费planning_owner，避免未来Catalyst树依赖execution产生循环。Root/Member/Borrow真实trace、活根close拒绝及独立安全栈teardown，不以sharedptr图桥或多次盲GC代替。
+
+近期关闭条件：Sort双端boundslot lineage/旧Worker隔离/原完整Hash域与网络矩阵，预估1–3轮集成；collector固定来源/GN参数/C++17 ABI实际闭包及Heap root/member/close验证，初次工具链不确定性高，预估2–4轮。均为批次区间而非日期。collector工具检查通过、首次环境在Boost源码网络超时尚未到cppgc编译，负责人按正式缓存入口处理；源码与环境故障分别记录。已有OwnerLifecycle与heap初稿未构建，完整包完成及时提交，主线程统一资源/集成，普通配套无需重复确认。

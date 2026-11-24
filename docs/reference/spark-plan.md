@@ -916,7 +916,7 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 <a id="sort-aggregate-native-handoff-proposal"></a>
 ### SortAggregate 的原生生产交接（分布式 lineage 阻塞）
 
-**状态：原公共backend/phase范围已获批准；既有实现已接源码与测试，两项 RDD 单测在限定复验通过，网络交接仍失败；下述新增 codec 合同尚未确认、未实现。** 本节承接上述聚合交接及[真实 RDD phase 合同](rdd-core.md#native-aggregate-rdd)。`ReplaceHashWithSortAgg` 的准备输出经实际 SortAggregate typed backend、native-ready、phase binding 和 RDD→EP 双 computation 消费；源码接线不等于生产验收通过。
+**状态：原公共backend/phase范围已获批准；既有实现已接源码与测试，两项 RDD 单测在限定复验通过，网络交接仍失败；下述新增 codec 合同已获用户确认、独立工作区实现中，尚未构建验证。** 本节承接上述聚合交接及[真实 RDD phase 合同](rdd-core.md#native-aggregate-rdd)。`ReplaceHashWithSortAgg` 的准备输出经实际 SortAggregate typed backend、native-ready、phase binding 和 RDD→EP 双 computation 消费；源码接线不等于生产验收通过。
 
 #### 已核读的固定机制
 
@@ -955,9 +955,9 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 因此原“独立39/40 Sort 与聚合 core 拆分即可免新增 codec”的推断不足，现应停止于该真实边界，保完整 SortAggregate 目标及真实输入/输出 Sort，不缩减为无序结果，也不增加 Task/Stage 物化绕过。
 
 <a id="local-sort-lineage-codec-decision"></a>
-#### 待确认：local Sort lineage 的明确版本化资格
+#### 已批准、实现中：local Sort lineage 的明确版本化资格
 
-拟新增 **fragment format66 / required Task protocol82**，一个格式以显式 state_codec flag 区分原生 state 与普通值；核查当前 `current_task_protocol=81`、已实现format上限64，未找到Task82实际实现。该分配**待确认，尚非已实现能力**。旧39/40的编码、解码、required protocol49/50及严格拒绝行为保持。SMJ 的format65身份保留，其原稿未实施/发布的required82占位同步改为后续83或更高、必须超过本localSort交付的82；这只调整未实现提案，不改写旧实际wire。Worker沿单调最大task_protocol准入，因此本次使用81之后紧接的82，不跳83留下能力空洞；Worker81在dispatch前拒绝新66/82，Worker82只接已实现准确格式、拒绝未实现SMJ65，不因上限提升就声称支持SMJ。
+拟新增 **fragment format66 / required Task protocol82**，一个格式以显式 state_codec flag 区分原生 state 与普通值；核查当前 `current_task_protocol=81`、已实现format上限64，未找到Task82实际实现。该分配**已获用户确认，尚非已验证能力**。旧39/40的编码、解码、required protocol49/50及严格拒绝行为保持。SMJ 的format65身份保留，其原稿未实施/发布的required82占位同步改为后续83或更高、必须超过本localSort交付的82；这只调整未实现提案，不改写旧实际wire。Worker沿单调最大task_protocol准入，因此本次使用81之后紧接的82，不跳83留下能力空洞；Worker81在dispatch前拒绝新66/82，Worker82只接已实现准确格式、拒绝未实现SMJ65，不因上限提升就声称支持SMJ。
 
 最小资格、证明与消费如下：
 
@@ -977,7 +977,7 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 
 仍需比较的替代是把实际输入 Sort 吸收到一个受认证的 aggregate computation，让该 computation 直接读取原 Shuffle，再在 native 子树内执行该 Sort 与聚合。这样可避开“keyed core 的输入边为 Narrow”，减少一个内部 computation，不能据当前失败断言所有不增加wire字段的方案都不可能。但现普通 aggregate matcher 的 source/row_local 证明不穿 Order，且 SortAggregate 自身输出Order仍须恢复；该替代必须给出输入Sort实际参与执行、原完整group域/Hash family/桶、state、native encode/restore及旧Worker准入的共同证明，不能仅把whole Order+Aggregate交旧codec或去掉Sort。它也会改变原RDD→typed core/Sort分解的编译接缝，尚未实现或证明可在旧能力版本下兼容。
 
-当前推荐显式lineage，是因为它保留真实RegionIR的独立Sort/aggregate组合，把分布键的值身份及逐桶来源作为可持久化、可重放的局部证明扩展；成本是明确的新format/Task能力、严格decoder重证和旧Worker隔离，并非更快的性能结论。另一更小替代仅保Single完整域、继续拒绝多bucket输入Sort→Final，不能关闭已批准完整目标；不携wire证明的driver缓存/反向DuckDB decoder回调也未解决原重放/旧Worker准入，且扩大模块职责。新资格范围与协议影响需集中讨论确认后再实施；未确认前保现错误为可解释的明确拒绝，不改expected或删实际Sort来掩盖。
+当前推荐显式lineage，是因为它保留真实RegionIR的独立Sort/aggregate组合，把分布键的值身份及逐桶来源作为可持久化、可重放的局部证明扩展；成本是明确的新format/Task能力、严格decoder重证和旧Worker隔离，并非更快的性能结论。另一更小替代仅保Single完整域、继续拒绝多bucket输入Sort→Final，不能关闭已批准完整目标；不携wire证明的driver缓存/反向DuckDB decoder回调也未解决原重放/旧Worker准入，且扩大模块职责。用户已明确接受新资格范围与协议影响，正在独立工作区实施；完整重证与网络验收前仍保现错误为可解释的明确拒绝，不改expected或删实际Sort来掩盖。
 
 #### 验证与关闭条件
 

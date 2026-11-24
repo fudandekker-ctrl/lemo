@@ -290,7 +290,7 @@ owner执行切片已实现并完成下述集中验证：NativeReadPlanningApplic
 上述owner执行切片已在d0fe6b14完成一次集中验证与隔离独立审查：[合同/真实AQE报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)、[PG spark-read报告](../../runs/test-runner/20261124-planning-owner-pg-r2/report.json)。覆盖请求并发恢复、close排空/重入、observer独立实例/关闭及原恢复场景；不将其外推为成熟GC或完整AQE控制已完成。固定collector取证确认公开atomic marking/sweeping可用，但Heap析构不是全图终结；后续必须先撤所有根/消息捕获，在owner独立teardown安全栈边界回收并确认归零。完整依赖配方和heap宿主尚未实现。
 
 <a id="planning-collector-dependency-proposal"></a>
-#### 成熟collector依赖与owner heap宿主提案（待确认）
+#### 成熟collector依赖与owner heap宿主（已批准，实现中）
 
 必要性：已批准的规划失败记录和真实LP/PP/QE强回链需要可追踪拥有边及环回收；现shared_ptr与私有observer registry只完成线程隔离，不能承担整图寿命。建议引入固定V8 12.4.254.21 standalone cppgc（8ab91836885699b9ef686c3a30df4778501ef7d1），官方GN目标cppgc、cppgc_is_standalone=true；C++17配置仍须GN参数预检及实际命令证明，不能仅因compiler配置存在defined(use_cxx17)分支就假定裸参数可用；固定Chromium build bca39698b291b392f0b4336857caf929c603ada3。不依赖JS isolate，但实际链接闭包仍含heap_base/libbase/libplatform、生成头和平台设施。当前只读源码证据支持standalone目标；尚未找到use_cxx17的declare_args证明，必要时须先提出最小受记录build overlay。C++17完整构建/链接及ABI尚未实测，不能预先承诺产物闭包。
 
@@ -298,6 +298,6 @@ owner执行切片已实现并完成下述集中验证：NativeReadPlanningApplic
 
 宿主采用官方atomic marking/sweeping与DefaultPlatform，保留完整collector；进程级协调InitializeProcess/ShutdownProcess，heap只在owner创建/访问/销毁。关闭先拒绝外部准入、排空已接纳调用及必要终态交接，撤registry roots并销毁action/future捕获；独立owner teardown无规划栈引用后才使用kNoHeapPointers，强制atomic GC并核计数归零，再reset heap，所有heap退出后关闭进程设施。第一版受管规划类型禁止finalizer/prefinalizer分配、发布Root、复活或回调重入；公共Heap析构不等价internal Terminate，不能依赖若干次ForceGC替代关闭证明。源heap-unittest Cloner覆盖了复活反例，第一包不导入内部Terminate。
 
-影响与替代：新增master规划域运行依赖及GN固定工具来源/缓存维护成本；可能有编译器/ABI不兼容，届时停止接入并保留证据，不另造collector。最小替代是保持现shared_ptr回链保护、推迟实际失败记录及AQE回链，该替代不能完成既定目标。验证需真实collector环回收、根/句柄释放、带活token关闭、迟到回调、重复host和多host进程初始化，并保留现Task并发/AQE恢复/PG入口。首包不迁TreeNode/不解除LogicalQueryStage保护；后续整图迁移仍按原owner验收。此提案等待用户对新增依赖及关闭类型合同确认，尚未安装或改runner。
+影响与替代：新增master规划域运行依赖及GN固定工具来源/缓存维护成本；可能有编译器/ABI不兼容，届时停止接入并保留证据，不另造collector。最小替代是保持现shared_ptr回链保护、推迟实际失败记录及AQE回链，该替代不能完成既定目标。验证需真实collector环回收、根/句柄释放、带活token关闭、迟到回调、重复host和多host进程初始化，并保留现Task并发/AQE恢复/PG入口。首包不迁TreeNode/不解除LogicalQueryStage保护；后续整图迁移仍按原owner验收。用户已明确接受新增依赖及关闭类型合同；固定配方/runner与owner heap正在独立工作区实现，真实构建与生命周期尚待验证，不宣称已迁入完整规划图。
 
 executor捕获释放合同新增修复（已实现，[集中r2](../../runs/test-runner/20261124-module-rollup-r2/report.json)中planning_owner_executor通过）：packaged_task完成发布不保证其callable已析构，因此invoke将真实请求存一次性unique_ptr，owner执行时移入局部作用域，正常返回/异常展开先销毁捕获，再发布future结果。future共享状态仅余空请求包装及原返回值/错误，不将请求捕获留到caller释放。测试源覆盖move-only捕获的成功/原异常/close期间inline路径与析构线程/完成顺序；不提前认证heap关闭hook。依据固定Spark EventLoop与本机libc++ future的callable/完成共享状态合同，未改Task并发。
