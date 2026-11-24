@@ -376,7 +376,7 @@ apply 保留源码 transformWithPruning 的自上而下处理与 UNION/PROJECT �
 
 查询配置适配采用 Project.projection_options 的只读快照：新 Project 保留 alias candidate_limit；Empty2Null 排序兼容性证明属于原孩子关系，换成独立分支时清除该证明，后续须按[原生排序证明边界](catalyst-logical-plan.md#project-alias-ordering)重新取得。未引入第二套类型/计算规则。
 
-原UnionProjection注册夹具现已迁移同owner NodeFactory/Member与受管FixedPoint executor；保实际Source属性、非确定child和单分支fail_output门禁。原别名/位置/分支身份、关闭开关及逐批原生值/NULL/throwable合同完整保留；未改产品规则，尚未构建/运行，列域整批完成后集中验证。
+原UnionProjection注册夹具现已迁移同owner NodeFactory/Member与受管FixedPoint executor；保实际Source属性、非确定child和单分支fail_output门禁。原别名/位置/分支身份、关闭开关及逐批原生值/NULL/throwable合同完整保留；未改本规则；collector `a839e60a7` 的Union/列域首轮四项集中构建通过，本UnionProjection实际运行通过，原23处check、4处rejects文本计数及全部字符串预期保留。实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-union-columns-r1/report.json`。
 
 [catalyst_union_projection](../../tests/duckdb/union_projection_test.cpp)使用正式 Union/Project、真实 FixedPoint(100) RuleExecutor 和 DuckDB 原生表达式编译，验证多分支顶层 Alias 全部独立、首分支身份不变、后续默认字段、位置引用改写、查询快照/证明失效、多层投影引用闭合、规则排除与幂等、非确定性/空与单分支边界、非法映射/列数失败及 Analyzer 误用保护。逐分支原生批次对比规则开启/关闭后的字符串、常量与 NULL/If 结果，并确认确定但可能抛错的 Cast 仍可下推。[FoldablePropagation](#foldable-propagation) 已迁入当前 native 批处理 LP 域；其独立测试另补 SPARK-25450 的原两规则组合。本节测试本身证明身份前提及下推结果，不冒称完整 Optimizer 批次、Union Task/PP 或 PG SQL 路径。Spark JVM suite 未运行。
 
@@ -858,7 +858,7 @@ ExplodeBase 输出只对一个结构嵌套字段做变换；多个字段或零�
 
 实际核读源全文及 NestedColumnAliasingSuite 的部分字段/大小写、整根/全字段、父路径、Map、Generate、Filter、lambda/多引用、聚合排除和单输出字段案例。该 suite 的常规 Optimize 包含 ColumnPruning、CollapseProject、RemoveNoopOperators；直接 helper 案例为 Inline 的 unapply 交接，不能把所有最终形状归给单个 helper。上游 JVM suite 未运行。
 
-原NestedColumnAliasing注册夹具已迁移：helper对象通过NodeFactory、原schema叶节点显式owner构建；GeneratorCase保存实际Borrow，生成输出的临时vector成员改持Borrow值以避免悬垂引用；真实输入/策略/Planner保存traced边。原struct路径/Generator身份及schema门禁和Sort/Project native Task对照保留，未改产品helper，尚未构建/运行。
+原NestedColumnAliasing注册夹具已迁移：helper对象通过NodeFactory、原schema叶节点显式owner构建；GeneratorCase保存实际Borrow，生成输出的临时vector成员改持Borrow值以避免悬垂引用；真实输入/策略/Planner保存traced边。原struct路径/Generator身份及schema门禁和Sort/Project native Task对照保留，未改本helper；collector `a839e60a7` 首轮集中构建及本项实际运行通过（同上述union-columns-r1报告），原39处check、2处rejects及全部字符串预期保留。四份新迁移均完成作者自检，未新增独立审查；后续仅CombineUnions资格helper改变，三项复用首轮证据，不将不同制品拼称全仓同快照通过。
 
 [catalyst_nested_column_aliasing](../../tests/duckdb/nested_column_aliasing_test.cpp)直接验证身份分层、原大小写、叶字段阈值、整根/排除属性、父路径、复杂表达式间隔、lambda/跨根/真实 native AggregateFunction 排除、MapValues 路径、Filter 形状及 Aggregate/Expand 改写。Generator 验证已知/未知附件×Explode/PosExplode、新 schema 属性重建、用户输出名、配置四组合、Inline/多字段/MAP/嵌套数组守卫、裸 Generate 必要输入保护、Stack 控制绑定保持，以及不兼容显式 schema 的失败。
 
@@ -878,7 +878,7 @@ pruned_child 保留输出次序，仅在存在多余列时插 Project；新节�
 
 未迁移的源分支明确为 Python/Arrow 的 FlatMapGroupsInPandas 和本规则对流式 UpdateEventTimeWatermarkColumn 的属性传播；[该永久节点/原Analyzer批清理](#eliminate-event-time-watermark)已另接入，不能据此称本规则的对应分支已迁。未使用 nodeName 无操作占位。AttachDistributedSequence 元信息已移植，但 internal distributed_sequence_id/Scala 内部调用、pandas API 和序号执行仍未接通，不能声称该执行域已获支持。Python/流式未迁部分不计作源 object 无差异移植。
 
-实际核读 ColumnPruning object 全文及 ColumnPruningSuite 的全部测试主体；源 suite 是 PushPredicateThroughNonJoin、ColumnPruning、RemoveNoopOperators、CollapseProject 的组合，不能将组合后的全部形状归给单规则。原ColumnPruning注册夹具已迁移：实际MergeRows/Sequence/Generator/CTE描述与四规则FixedPoint批次使用NodeFactory，输入策略/Planner保存traced LP/PP和字段身份；原Task值、NULL/重复/排序/业务名对照及关闭nested pruning合法路径保留。只适配原夹具，不改产品规则；尚未构建/运行，待Union/列域同快照集中验证。
+实际核读 ColumnPruning object 全文及 ColumnPruningSuite 的全部测试主体；源 suite 是 PushPredicateThroughNonJoin、ColumnPruning、RemoveNoopOperators、CollapseProject 的组合，不能将组合后的全部形状归给单规则。原ColumnPruning注册夹具已迁移：实际MergeRows/Sequence/Generator/CTE描述与四规则FixedPoint批次使用NodeFactory，输入策略/Planner保存traced LP/PP和字段身份；原Task值、NULL/重复/排序/业务名对照及关闭nested pruning合法路径保留。只适配原夹具，不改本规则；collector `a839e60a7` 首轮集中构建及本项实际运行通过（同上述union-columns-r1报告），原45处check、3处rejects及全部字符串预期保留。
 
 [catalyst_column_pruning](../../tests/duckdb/column_pruning_test.cpp)直接验证上述节点、生成索引、保护与清理分支、MergeRows/序号元信息，并使用源顺序 FixedPoint(PushPredicateThroughNonJoin,ColumnPruning,RemoveNoopOperators,CollapseProject) 消费两个 Nested helper及检查幂等；该独立测试批次不代表完整默认 Optimizer。
 
@@ -912,9 +912,9 @@ apply 保留 UNION/DISTINCT_LIKE 模式、固定 ruleId 和向下遍历。flatte
 
 C++ 适配只涉及不可变树复制、原生投影配置及批处理节点域：Union 改变孩子数时重建并保留配置；Project 合并保留下层配置，下推保留原配置，并清除旧 empty-to-null 语义证明。原生 Cast 仍由 DuckDB 绑定和执行；本规则不选类型、不求值、不插入 Gather 或单 task。类型统一、规则展平和物理分布准备分别由各自模块负责，不能据此断言所有类型组合或分布式 Union 已完成。
 
-本轮集中验证中CombineUnions报`vector`异常：`all_output_keys`原先用两次按值`Deduplicate::keys()`返回的vector分别取begin/end，迭代区间不属于同一容器。现仅在同frame保存一次键快照，保原完整键集合比较及全部flattenDistinct/byName/allowMissingCol/空分支门禁；重新核读固定Spark `29434ea` Optimizer.scala的CombineUnions中`AttributeSet(keys) == u.outputSet`，上游同一集合身份语义不变。修复尚未复验，原完整/部分Deduplicate与空分支反例保留，不改expected来接受实际异常。
+本轮集中验证中CombineUnions报`vector`异常：`all_output_keys`原先用两次按值`Deduplicate::keys()`返回的vector分别取begin/end，迭代区间不属于同一容器。现仅在同frame保存一次键快照，保原完整键集合比较及全部flattenDistinct/byName/allowMissingCol/空分支门禁；重新核读固定Spark `29434ea` Optimizer.scala的CombineUnions中`AttributeSet(keys) == u.outputSet`，上游同一集合身份语义不变。修复在collector `52f37a1d3` 的CombineUnions聚焦复验通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-union-columns-r2/report.json`）；原完整/部分Deduplicate与空分支反例保留，不改expected来接受实际异常。
 
-原CombineUnions注册夹具已迁移：实际LP/Expr和子策略使用NodeFactory/Member，原Once→FixedPoint(5)批次使用受管RuleExecutor，Planner保存真实LP/PP绑定，逐分支Task仍走原native region。view仅在原子序列比较处显式快照，不建立另一图；保所有原顺序/重复/Distinct与Deduplicate屏障、decimal转换/相关子查询/关闭规则/逐分支SQL对照。未改产品规则，尚未构建或运行，待Union/列域集中验证。
+原CombineUnions注册夹具已迁移：实际LP/Expr和子策略使用NodeFactory/Member，原Once→FixedPoint(5)批次使用受管RuleExecutor，Planner保存真实LP/PP绑定，逐分支Task仍走原native region。view仅在原子序列比较处显式快照，不建立另一图；保所有原顺序/重复/Distinct与Deduplicate屏障、decimal转换/相关子查询/关闭规则/逐分支SQL对照。本夹具原42处check、2处rejects文本计数及全部字符串预期保留；首轮构建成功但暴露上述真实临时容器缺陷，修复后r2聚焦通过。只证明本原场景，不认证完整SetOperation族或PG集合查询。
 
 实际核读 CombineUnions、PushProjectionThroughUnion helper 全文及 SetOperationSuite 的嵌套顺序、投影、Distinct 作用域、非确定性、标志屏障及 SPARK-37915 类型转换案例。[catalyst_combine_unions](../../tests/duckdb/combine_unions_test.cpp)直接验证上述规则合同、部分键保护、相关子查询/重复消费保护、Alias 身份与配置；原生绑定的多层 decimal Cast 分别验证 Union ALL、Distinct 和 Deduplicate 下的分析后形状，转换保留在每个叶子投影，不代表完整 Analyzer 运行。真实测试现按源 SetOperationSuite 先运行 Once(EliminateSubqueryAliases)，再运行 FixedPoint(5)(CombineUnions→PushProjectionThroughUnion→PushPredicateThroughNonJoin→[PruneFilters](#prune-filters))，补别名清理、true/false 下推及空分支验证；这是该具名测试批次的组合证据，不表示完整默认 Optimizer 或 SetOperationSuite 全部案例已执行。
 
