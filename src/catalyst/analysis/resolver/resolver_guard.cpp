@@ -43,7 +43,7 @@ const IdentifierMap<bool> &unsupported_attribute_names() {
     return names;
 }
 } // namespace
-ResolverGuard::GCArgs ResolverGuard::prepare(PlanningOwnerAccess &access,
+ResolverGuard::BaseGCArgs ResolverGuard::prepare_base(PlanningOwnerAccess &access,
     PlanningBorrow<const CatalogManager> catalog, ResolverGuardSettings settings) {
     if (!catalog) throw std::invalid_argument("null ResolverGuard CatalogManager");
     return {{access.member(catalog), FieldCodec<ResolverGuardSettings>::store(access, std::move(settings))}};

@@ -73,14 +73,21 @@ template<> struct FieldRead<ResolverGuardSettingsStored> {
 
 // Source one-shot shape guard. Acceptance is not native binding or validation.
 class ResolverGuard : public execution::PlanningHeapObject {
-public:
+protected:
+    struct BaseGCArgs { std::tuple<cppgc::Member<const CatalogManager>, ResolverGuardSettingsStored> fields; };
+    static BaseGCArgs prepare_base(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, ResolverGuardSettings = {});
+    ResolverGuard(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
 private:
-    struct GCArgs { std::tuple<cppgc::Member<const CatalogManager>, ResolverGuardSettingsStored> fields; };
+    struct GCArgs { BaseGCArgs base; };
     friend struct NodeFactory<ResolverGuard>;
-    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, ResolverGuardSettings = {});
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const CatalogManager> catalog,
+        ResolverGuardSettings settings = {}) {
+        return {prepare_base(access, catalog, std::move(settings))};
+    }
 public:
     ResolverGuard(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+        : ResolverGuard(access, std::move(args.base)) {}
     void Trace(cppgc::Visitor *visitor) const override;
     virtual ~ResolverGuard() = default;
     virtual bool apply(const LogicalPlan::Ptr &) const;

@@ -82,12 +82,21 @@ template<> struct FieldRead<ResolverSettingsStored> {
 // production catalog binding and full relation families remain unported.
 class Resolver : public execution::PlanningHeapObject,public LogicalPlanResolver,public ResolvesOperatorChildren,public DelegatesResolutionToExtensions {
 public:using Extensions=std::vector<PlanningBorrow<const ResolverExtension>>;
-private:
+protected:
     using StoredExtensions=std::vector<cppgc::Member<const ResolverExtension>>;
-    struct GCArgs{std::tuple<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>> fields;};friend struct NodeFactory<Resolver>;
-    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,Extensions = {},Extensions = {},ResolverSettings = {});
+    struct BaseGCArgs{std::tuple<cppgc::Member<const CatalogManager>,StoredExtensions,StoredExtensions,ResolverSettingsStored,cppgc::Member<const NameScopeStack>,cppgc::Member<const CteRegistry>,cppgc::Member<const PlanLogger>,cppgc::Member<const RelationResolution>,cppgc::Member<const FunctionResolution>,cppgc::Member<const ExpressionResolver>,cppgc::Member<const ProjectResolver>,cppgc::Member<const RelationMetadataProvider>> fields;};
+    static BaseGCArgs prepare_base(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,Extensions = {},Extensions = {},ResolverSettings = {});
+    Resolver(PlanningOwnerAccess &access,BaseGCArgs &&args) noexcept
+        : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+private:
+    struct GCArgs { BaseGCArgs base; };
+    friend struct NodeFactory<Resolver>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,
+        Extensions extensions = {},Extensions metadata_extensions = {},ResolverSettings settings = {}) {
+        return {prepare_base(access,catalog,std::move(extensions),std::move(metadata_extensions),std::move(settings))};
+    }
 public:
-    Resolver(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    Resolver(PlanningOwnerAccess &access,GCArgs &&args) noexcept : Resolver(access,std::move(args.base)) {}
     void Trace(cppgc::Visitor *)const override;
     virtual LogicalPlan::Ptr lookup_metadata_and_resolve(const LogicalPlan::Ptr &,PlanningBorrow<const AnalyzerBridgeState> = {})const;
     LogicalPlan::Ptr resolve(const LogicalPlan::Ptr &)const override;

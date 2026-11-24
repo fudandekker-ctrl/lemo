@@ -42,7 +42,7 @@ std::string expression_list(const std::vector<AttributePtr> &expressions) {
     return result;
 }
 }
-Resolver::GCArgs Resolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,Extensions extensions,Extensions metadata_extensions,ResolverSettings settings){
+Resolver::BaseGCArgs Resolver::prepare_base(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,Extensions extensions,Extensions metadata_extensions,ResolverSettings settings){
     auto scopes=NodeFactory<NameScopeStack>::make(access,settings.name_scope);
     auto ctes=NodeFactory<CteRegistry>::make(access);
     auto logger=NodeFactory<PlanLogger>::make(access,settings.plan_logger);
