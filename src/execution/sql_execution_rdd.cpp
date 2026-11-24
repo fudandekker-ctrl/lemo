@@ -17,6 +17,14 @@
 // C++ adaptation of fixed Spark 4.0.1 SQLExecutionRDD.scala.
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/sql_execution.hpp"
+#include "cspark/execution/spark_plan.hpp"
+#include <stdexcept>
+
+namespace cspark::catalyst {
+template<> struct NativeQualification<execution::SQLRDDCoreAttachment> {
+    static void validate(const execution::SQLRDDCoreAttachment &value) { value.validate(); }
+};
+}
 namespace cspark::execution {
 using sql::internal::SQLConf;
 SQLExecutionRDD::SQLExecutionRDD(std::shared_ptr<BatchRDD> parent, const SQLConf &conf)
@@ -44,5 +52,42 @@ SQLExecutionRDD::IteratorPtr SQLExecutionRDD::compute(const rdd::Partition &spli
         });
     }
     return first_parent<duckdb::DataChunk>()->iterator(split, context);
+}
+
+void SQLRDDCoreAttachment::validate() const {
+    if (!value_ || !parent_ || value_->sql_rdd != parent_ || value_->dependencies()->size() != 1 ||
+            value_->first_parent<duckdb::DataChunk>() != parent_)
+        throw std::logic_error("SQL planning wrapper differs from its actual native one-to-one dependency");
+}
+SQLPlanningRDD::Prepared SQLPlanningRDD::prepare(PlanningOwnerAccess &access, PlanningRDD::Ptr parent,
+        const SQLConf &conf) {
+    if (!parent) throw std::invalid_argument("SQL planning RDD requires its actual prepared parent");
+    Inputs inputs{access.member(parent)};
+    auto actual_parent = parent->core();
+    if (!actual_parent) throw std::invalid_argument("SQL planning RDD parent has no native core");
+    auto core = std::make_shared<SQLExecutionRDD>(actual_parent, conf);
+    auto attachment = catalyst::qualify_native(SQLRDDCoreAttachment(std::move(core), std::move(actual_parent)));
+    return {GCArgs{std::move(inputs), std::move(attachment)}};
+}
+SQLPlanningRDD::SQLPlanningRDD(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningRDD(access), fields_(std::move(args)) {}
+PlanningRDD::Ptr SQLPlanningRDD::sql_rdd() const {
+    return CurrentAccess::get().local(fields_.get<0>().front());
+}
+PlanningBorrow<const SparkPlan> SQLPlanningRDD::region() const { return sql_rdd()->region(); }
+std::shared_ptr<SQLExecutionRDD> SQLPlanningRDD::sql_core() const {
+    const auto &attachment = fields_.get<1>().get();
+    attachment.validate();
+    if (attachment.value()->sql_rdd != sql_rdd()->core())
+        throw std::logic_error("SQL planning view lost its actual native input identity");
+    return attachment.value();
+}
+PlanningRDD::BatchRDDPtr SQLPlanningRDD::core() const { return sql_core(); }
+catalyst::PlanningChildrenView<const PlanningRDD> SQLPlanningRDD::inputs() const {
+    return member_view(fields_.get<0>());
+}
+void SQLPlanningRDD::Trace(cppgc::Visitor *visitor) const {
+    fields_.Trace(visitor);
+    PlanningRDD::Trace(visitor);
 }
 } // namespace cspark::execution

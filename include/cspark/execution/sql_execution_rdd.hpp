@@ -19,6 +19,8 @@
 #pragma once
 #include "cspark/rdd/rdd.hpp"
 #include "cspark/sql/internal/sql_conf.hpp"
+#include "cspark/execution/planning_rdd.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
 namespace duckdb { class DataChunk; }
 namespace duckdb { class DataChunk; }
 namespace cspark::execution {
@@ -46,5 +48,41 @@ private:
     const std::shared_ptr<const rdd::Partitioner> partitioner_;
     mutable std::once_flag conf_once_;
     mutable sql::internal::SQLConf::Ptr executor_conf_;
+};
+
+// Closed native attachment created only while preparing SQLPlanningRDD. It
+// records the real wrapper and its real parent, never a planning view or root.
+class SQLRDDCoreAttachment final {
+public:
+    const std::shared_ptr<SQLExecutionRDD> &value() const noexcept { return value_; }
+    void validate() const;
+private:
+    friend class SQLPlanningRDD;
+    SQLRDDCoreAttachment(std::shared_ptr<SQLExecutionRDD> value, std::shared_ptr<SQLExecutionRDD::BatchRDD> parent) noexcept
+        : value_(std::move(value)), parent_(std::move(parent)) {}
+    const std::shared_ptr<SQLExecutionRDD> value_;
+    const std::shared_ptr<SQLExecutionRDD::BatchRDD> parent_;
+};
+
+// The planning cache owns this managed attachment. The original SQLExecutionRDD
+// remains a native RDD, retains its one-to-one dependency and captured config,
+// and never points back to this view.
+class SQLPlanningRDD final : public PlanningRDD {
+    friend struct catalyst::NodeFactory<SQLPlanningRDD>;
+    using Inputs = std::vector<cppgc::Member<const PlanningRDD>>;
+    using Core = catalyst::QualifiedNative<SQLRDDCoreAttachment>;
+    using GCArgs = std::tuple<Inputs, Core>;
+    struct Prepared { GCArgs args; };
+    static Prepared prepare(PlanningOwnerAccess &, PlanningRDD::Ptr, const sql::internal::SQLConf &);
+public:
+    SQLPlanningRDD(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningBorrow<const SparkPlan> region() const override;
+    BatchRDDPtr core() const override;
+    catalyst::PlanningChildrenView<const PlanningRDD> inputs() const override;
+    PlanningRDD::Ptr sql_rdd() const;
+    std::shared_ptr<SQLExecutionRDD> sql_core() const;
+    void Trace(cppgc::Visitor *) const override;
+private:
+    const catalyst::PlanningFields<Inputs, Core> fields_;
 };
 } // namespace cspark::execution

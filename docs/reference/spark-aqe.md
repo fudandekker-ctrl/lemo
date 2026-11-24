@@ -292,6 +292,16 @@ GCArgs与typed tag/闭包payload使用同一**封闭字段描述**：实际拥�
 - QE逻辑/阶段缓存存Member；owner getter返回局部Borrow，外部getter显式export Root。planning LazyTry的failure槽同批接PlanningFailure Member及外部失败Root，保actual plan/cause身份，不能暂留持Root facade的exception_ptr；Task/Worker原异常、Materialization/MapStats/RDD完成事实继续由原owner管理。Session、tracker、backend及opaque any不自动算安全叶，均核其是否回持图或Host。
 - NativeRead/observer最终接同一HeapHost owner。SQLExecutionRDD与Task iterator保持原并发执行；实际NativeBatchRDD.region/observer所需PP元数据只在owner访问，外发执行制品须为既有不可变native描述或opaque操作，不能把可解引用LP/PP/Borrow留在Task闭包。未来共享cache应选同一Host域并按可达子图保留；当前禁cache注册不能认证跨query缓存。
 
+#### PlanningRDD与原生执行制品交接（已确认，隔离实现中）
+
+`execution::PlanningRDD`是受管的owner局部拥有附件，`Ptr=PlanningBorrow<const PlanningRDD>`，不是第二个RDD/Stage图。`region()`返回实际PP Borrow；`inputs()`精确为`PlanningChildrenView<const PlanningRDD>`，其中Member父边只对应原native core的真实依赖；`core()`返回同一个已核graph-free的原RDD。view不分配RDD ID、不生成分区、不重建依赖和调度。`SparkPlan::execute/do_execute`、backend各typed方法及`QueryExecution::to_rdd`返回局部view，内部缓存存Member；backend自身是owner规划协作者，持图则真实managed，不将其开放shared接口当native叶。
+
+`SQLPlanningRDD`持实际父view的Member，以及同一个真实`SQLExecutionRDD`原生wrapper；wrapper保原一次创建的RDD ID、one-to-one依赖、captured SQLConf及LocalProperties，不反持view。`lower_native_rdd_execution`消费view及实际core，继续原EP/DAG/NativeJob来源身份。外部执行出口单列`export_execution_rdd(view)`：先在owner完成`seal_native_rdd_compute(view)`，再返回同一SQLExecutionRDD core，不让`to_rdd`混合局部规划与外发执行两种语义。
+
+所有PP/Expression及资格证据从native core/binding迁入view/受管binding的Member；native core不得持PP Root/Member/Borrow或回指view。`NativeRDDSealedCompute`仅保存既有sealed TaskComputationBase、source port/ports、纯Schema/layout与执行角色。Range、LocalTable及原支持的单固定源非Shuffle direct compute在owner预seal；Task沿原Context/取消/分区身份校验和输入租约并发消费sealed值，不再编译或访问规划图。原Window/Coalesce/Union/本地Shuffle IO缺失的拒绝边界保持，不能新增Unsupported替代原支持域。Task/Job/Attempt与输出选择发布权威不变，也不把整个RDD迁入GC。
+
+本节是全图切换接口及职责，不是已完成迁移的声明：公共view/SQL wrapper接口正在隔离分支落地，所有NativeRDD具体binding、compiler/lower及observer Root消费者须同批闭合；未构建、未运行，原回链保护继续保留。
+
 #### 可实施分包与首次生产切换门槛
 
 | 包 / 唯一责任 | 精确核心文件与配套范围 | 依赖及可独立交付边界 |
