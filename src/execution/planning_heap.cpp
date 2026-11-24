@@ -11,6 +11,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 
 namespace cspark::execution::heap_detail {
@@ -114,8 +115,20 @@ struct AccessFrame {
     const std::thread::id owner = std::this_thread::get_id();
     std::atomic<bool> active{true};
     ConstructionScope *construction = nullptr;
+    std::vector<uint64_t> pins;
     AccessFrame(std::shared_ptr<Control> value, HeapState *heap) : control(std::move(value)), state(heap) {}
 };
+
+// Cells never own a frame, Control, Persistent or managed object. Frame exit
+// invalidates all leases and withdraws every pin even if native copies escape.
+struct BorrowPin {
+    explicit BorrowPin(const std::shared_ptr<AccessFrame> &value) : frame(value) {}
+    const std::weak_ptr<AccessFrame> frame;
+    uint64_t token = 0;
+};
+namespace {
+thread_local std::weak_ptr<AccessFrame> current_frame;
+}
 
 class DispatcherLease final {
 public:
@@ -131,6 +144,8 @@ public:
         executor_(std::make_unique<PlanningOwnerExecutor>(std::make_unique<Lifecycle>(slot_))) {}
     ~Control() { executor_->close(); }
     void check_call() {
+        if (auto frame = current_frame.lock(); frame && frame->control.get() != this)
+            throw std::logic_error("planning graph calls cannot bridge different owners");
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_ || collecting_) throw std::logic_error("planning heap is closed or collecting");
         if (executor_->is_owner_thread()) (**slot_).assert_mutator();
@@ -140,11 +155,43 @@ public:
         struct Exit { Control &owner; ~Exit() { owner.finish(false); } } exit{*this};
         executor_->invoke([this, action = std::move(action)]() mutable {
             (**slot_).assert_mutator();
+            if (auto frame = current_frame.lock()) {
+                if (frame->control.get() != this) throw std::logic_error("planning owner frame mismatch");
+                check_frame(frame);
+                PlanningOwnerAccess access(frame);
+                action(access);
+                return;
+            }
             auto frame = std::make_shared<AccessFrame>(shared_from_this(), slot_->get());
-            struct EndFrame { std::shared_ptr<AccessFrame> frame; ~EndFrame() { frame->active = false; } } end{frame};
+            current_frame = frame;
+            struct EndFrame {
+                Control &owner;
+                std::shared_ptr<AccessFrame> frame;
+                ~EndFrame() {
+                    // Invalidate before withdrawing any roots. An escaped cell
+                    // cannot access a slot during or after this cleanup.
+                    frame->active.store(false, std::memory_order_release);
+                    current_frame.reset();
+                    owner.clear_frame_pins(*frame);
+                }
+            } end{*this, frame};
             PlanningOwnerAccess access(frame);
             action(access);
         });
+    }
+    void clear_frame_pins(AccessFrame &frame) noexcept {
+        auto &state = *frame.state;
+        if (state.owner != std::this_thread::get_id() || frame.construction) std::terminate();
+        const auto count = frame.pins.size();
+        for (const auto token : frame.pins) {
+            const auto found = state.roots.find(token);
+            if (found == state.roots.end() || !found->second.borrow) std::terminate();
+            state.roots.erase(found);
+        }
+        frame.pins.clear();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (borrows_ < count) std::terminate();
+        borrows_ -= count;
     }
     void collect() {
         admit(true);
@@ -231,6 +278,8 @@ public:
     }
 private:
     void admit(bool collection) {
+        if (auto frame = current_frame.lock(); frame && frame->control.get() != this)
+            throw std::logic_error("planning graph calls cannot bridge different owners");
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_ || collecting_)
             throw std::logic_error("planning heap is closed or collecting");
@@ -283,13 +332,48 @@ void close(const std::shared_ptr<Control> &owner) { owner->close(); }
 void release_root(const std::shared_ptr<Control> &owner, uint64_t token) noexcept {
     try { owner->release(token, false); } catch (...) { std::terminate(); }
 }
-void release_borrow(const std::shared_ptr<AccessFrame> &frame, uint64_t token) noexcept {
-    try { frame->control->release(token, true); } catch (...) { std::terminate(); }
-}
 void check_frame(const std::shared_ptr<AccessFrame> &frame) {
-    if (!frame->active || frame->owner != std::this_thread::get_id())
+    if (!frame || !frame->active.load(std::memory_order_acquire) || frame->owner != std::this_thread::get_id() ||
+            current_frame.lock() != frame)
         throw std::logic_error("planning borrow requires its live owner callback scope");
     frame->state->assert_mutator();
+}
+std::shared_ptr<BorrowPin> pin_local(const std::shared_ptr<AccessFrame> &frame, PlanningHeapObject *object) {
+    check_frame(frame);
+    // All native allocation precedes insertion of the real Persistent. Once
+    // add succeeds, push_back cannot throw and frame cleanup owns the token.
+    auto pin = std::make_shared<BorrowPin>(frame);
+    if (frame->pins.size() == frame->pins.capacity()) {
+        const auto capacity = frame->pins.capacity();
+        const auto limit = frame->pins.max_size();
+        if (capacity == limit) throw std::overflow_error("planning frame pin capacity exhausted");
+        const auto next = capacity ? (capacity > limit / 2 ? limit : capacity * 2) : (limit < 8 ? limit : 8);
+        frame->pins.reserve(next);
+    }
+    const auto token = frame->control->add(*frame->state, object, true);
+    frame->pins.push_back(token);
+    pin->token = token;
+    return pin;
+}
+void check_pin(const std::shared_ptr<BorrowPin> &pin) {
+    if (!pin) throw std::logic_error("empty planning borrow pin");
+    auto frame = pin->frame.lock();
+    check_frame(frame);
+    const auto found = frame->state->roots.find(pin->token);
+    if (found == frame->state->roots.end() || !found->second.borrow)
+        throw std::logic_error("planning borrow pin is no longer registered");
+}
+void check_pin_in(const std::shared_ptr<AccessFrame> &frame, const std::shared_ptr<BorrowPin> &pin) {
+    check_frame(frame);
+    if (!pin) return;
+    check_pin(pin);
+    if (pin->frame.lock() != frame) throw std::logic_error("planning borrow belongs to another frame or heap");
+}
+void check_pin_pair(const std::shared_ptr<BorrowPin> &left, const std::shared_ptr<BorrowPin> &right) {
+    if (left) check_pin(left);
+    if (right) check_pin(right);
+    if (left && right && left->frame.lock() != right->frame.lock())
+        throw std::logic_error("planning borrow assignment crosses frames or heaps");
 }
 const std::shared_ptr<Control> &control(const std::shared_ptr<AccessFrame> &frame) { check_frame(frame); return frame->control; }
 cppgc::AllocationHandle &allocation(const std::shared_ptr<AccessFrame> &frame) {
@@ -371,7 +455,7 @@ void object_destroyed(void *opaque, PlanningHeapObject *object) noexcept {
 namespace cspark::execution {
 PlanningHeapObject::PlanningHeapObject(PlanningOwnerAccess &access) noexcept : heap_record_(heap_detail::object_created(access.frame_, this)) {}
 PlanningHeapObject::~PlanningHeapObject() noexcept { heap_detail::object_destroyed(heap_record_, this); }
-void PlanningOwnerAccess::check_object(PlanningHeapObject *object) const {
+void PlanningOwnerAccess::check_object(const PlanningHeapObject *object) const {
     heap_detail::check_frame(frame_);
     if (!heap_detail::owns(frame_, object))
         throw std::logic_error("planning root promotion requires an object from this owner heap");

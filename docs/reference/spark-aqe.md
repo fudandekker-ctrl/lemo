@@ -233,32 +233,34 @@ standalone依赖配方与独立宿主基础已经实现，TreeNode/Expression/LP
 <a id="planning-heap-host"></a>
 #### 独立heap宿主基础（已实现并通过限定验证）
 
-[PlanningHeap](../../include/cspark/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow在有效owner访问帧内登记临时Persistent pin。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。
+[PlanningHeap](../../include/cspark/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow为可复制/移动的frame-bound局部lease，副本只共享weak native pin-cell；真实Persistent由最外层同Host帧统一登记并在退出时撤销。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。
 
 **受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/cspark/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)覆盖 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，已纳入下述真实宿主验证。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
 
 当前[依赖消费测试](../../tests/catalyst/planning_collector_test.cpp)、[宿主测试](../../tests/execution/planning_heap_test.cpp)及owner测试已在macOS arm64 / CLT 14.3.1 / SDK 13.3下通过[真实C++17构建与链接](../../runs/collector-foundation-build-r2/report.json)及[3项合同执行](../../runs/collector-foundation-final/report.json)。固定collector的完整静态闭包使用匹配主工程的RTTI，保留上游禁exceptions约束；配方按实际能力适配CLT SDK探测及一个LLVM backend调优参数，来源、配置、宏和对象摘要归[正式依赖入口](../testing/runner.md)。本次不证明其它平台、完整上游suite或生产LP/PP图回收；没有据底层对象环夹具解除LogicalQueryStage回链保护。typed tag、lazy/Iterator闭包、失败记录及TreeNode全图的生产消费者仍按本节门槛逐批迁移。
 
 <a id="planning-graph-api-proposal"></a>
-### 下一贯穿迁移：局部句柄、封闭字段与真实消费者（接口提案，未编码）
+### 下一贯穿迁移：局部句柄、封闭字段与真实消费者（包1已实现未验证，整图待迁移）
 
-本节基于与main `146b64b7`一致的heap/owner源码；只补齐下一迁移协议，不重复上面的源关系清单。外部move-only opaque Root、内部traced Member和生产HeapHost唯一owner方向已经明确。**主线程已接受copyable Borrow及下述语义；包1正在隔离工作区实施，当前生产实现仍保持原句柄合同。** 生产同owner贯穿已经集成并完成下述有限验证；本提案不修改它的dispatcher/runner入口，也不把其仍为shared_ptr的旧图计作GC迁移。
+本节基于与main `146b64b7`一致的heap/owner源码；只补齐下一迁移协议，不重复上面的源关系清单。外部move-only opaque Root、内部traced Member和生产HeapHost唯一owner方向已经明确。**copyable Borrow及显式Root签名已由主线程确认；包1已实现、未编译运行，TreeNode现有Ptr/children合同尚未切换。** 生产同owner贯穿已集成并完成下述有限验证；本提案不修改它的dispatcher/runner入口，也不把其仍为shared_ptr的旧图计作GC迁移。
+
 
 #### 句柄职责及copy冲突
 
-当前 `TreeNode::Ptr/Children/Rule/MultiRule`（`tree_node.hpp:242–249`）用同一copyable shared_ptr表示局部值和拥有字段，`self():402`依赖shared_from_this；`apply_rule`的value_or、[CombineFilters](../../src/catalyst/optimizer/combine_filters.cpp)的集合/局部返回、ExpressionSet和Iterator的buffer/next都复制它。当前PlanningRoot不可复制，PlanningBorrow连移动也禁止。因此不能把任一者直接改成Ptr别名，也不能靠给所有调用加std::move解决。
+当前 `TreeNode::Ptr/Children/Rule/MultiRule`（`tree_node.hpp:242–249`）用同一copyable shared_ptr表示局部值和拥有字段，`self():402`依赖shared_from_this；`apply_rule`的value_or、[CombineFilters](../../src/catalyst/optimizer/combine_filters.cpp)的集合/局部返回、ExpressionSet和Iterator的buffer/next都复制它。原宿主PlanningRoot不可复制，PlanningBorrow连移动也禁止；包1已经按下述协议改造Borrow。不能只把任一者直接改成Ptr别名，也不能靠给所有调用加std::move解决。
 
-建议保留外部Root为move-only、不提供解引用；owner内的Ptr改为**可复制/移动的PlanningBorrow局部lease**，内部字段另用真正的cppgc::Member。Borrow副本仅共享native pin-cell，真实Persistent仍只在owner registry；这不是shared_ptr拥有规划对象，也不是将Borrow用作Member。另一方案是保留现noncopy Borrow，将变换返回、optional、vector、集合和cursor改为slot-id/visitor并逐次显式借用；它要求重写上述真实算法和返回协议，不能作为无迁移成本的保守替换。每次Borrow复制登记独立Persistent亦可实现，但增加遍历根操作，当前没有性能依据支持它。
+已确认外部Root保持move-only、不提供解引用；未来owner内的TreeNode::Ptr将使用**可复制/移动的PlanningBorrow局部lease**，内部字段另用真正的cppgc::Member。Borrow副本仅共享native pin-cell，真实Persistent仍只在owner registry；这不是shared_ptr拥有规划对象，也不是将Borrow用作Member。另一方案是保留现noncopy Borrow，将变换返回、optional、vector、集合和cursor改为slot-id/visitor并逐次显式借用；它要求重写上述真实算法和返回协议，不能作为无迁移成本的保守替换。每次Borrow复制登记独立Persistent亦可实现，但增加遍历根操作，当前没有性能依据支持它。
 
-公共操作按以下语义收敛，名称不表示已提交声明：
+包1的公共操作按以下实际名称实现；表中self/children及受限字段发布仍需后续树/字段包接入：
 
 | 操作 | 必须保留的行为 |
 |---|---|
 | `Access.borrow(Root)` / `Access.local(Member)` / `self()` | 核同heap，在当前owner帧登记临时pin；self取得同一对象，不创建外部Root、不clone。节点方法所用current Access仅能来自实际Host入口的受检帧，不能有无owner fallback |
 | `Access.cast<U>(Borrow)` / `same_identity` | 类型转换保留同一对象/pin，动态不匹配返回空；const视图只增加只读限制。身份比较在有效pin下比较对象身份，不比较root/slot token，不用地址复用或结构相等替代引用身份 |
 | `Access.member(Borrow)` / 受限字段发布 | 仅同heap内部强语义边，不能隐式接受Root或任意raw pointer；用cppgc Member/visitor，不注册外部根 |
-| `Access.export_root(Borrow)` / 外部`retain/cast/export`入口 | 显式登记独立外部Root，完成发布后才能撤帧pin；返回既有对象而非clone。继续保留generic invoke的reviewed native结果边界，Root发布需显式接口，不能把任意图类型加进通用结果白名单 |
-| `children()` / 字段读取 | 以持父pin的owner-bound view或Borrow值列表代替内部Member容器的const引用；index/迭代/转换均核帧。view仅用于不可变孩子存储，可变tag/cache读取交付受检值而非容器引用。`get()`用途逐项改为受检cast/identity或实现内短暂访问，不导出可跨调用使用的裸指针 |
+| `Access.export_root(Borrow)` / Host与Dispatcher的`retain_root/cast_root/export_root`入口 | 显式登记独立外部Root，完成发布后才能撤帧pin；返回既有对象而非clone。继续保留generic invoke的reviewed native结果边界，Root发布需显式接口，不能把任意图类型加进通用结果白名单 |
+| `children()` / 字段读取 | 优先以持父pin的owner-bound不可变view代替内部Member容器的const引用；index/迭代/转换均核帧。view仅用于不可变孩子存储，可变tag/cache读取交付受检值而非容器引用。`get()`用途逐项改为受检cast/identity或实现内短暂访问，不导出可跨调用使用的裸指针 |
+
 
 #### Borrow的完整帧协议
 
@@ -268,6 +270,10 @@ standalone依赖配方与独立宿主基础已经实现，TreeNode/Expression/LP
 4. 失效cell不保Control，也不计活borrow；它最后在非owner析构时仅释放native存储，不dispatch、不读GC、不阻止close。需要跨调用保留对象，必须在原帧显式export Root，在新帧重新borrow。异步factory/callback只允许外部native envelope持Root/dispatcher，managed字段不得反向持该envelope。
 5. pin按**调用帧**保留，不是query或全图arena。长变换中的死临时节点可能保留到调用边界，规划峰值和暂停需实际测量；不得宣称及时回收。任何允许的入口取得目标后，先登记pin再交给局部算法；GC构造的新对象在返回局部句柄前亦先pin，发布失败只能留下可回收的fully-constructed对象。
 6. public结果及managed字段默认拒绝Borrow/Root，view不泄出Member容器；普通C++代码仍不得保存实现内raw pointer跨有效期。实际转换/visitor/闭包调用点必须审查，不能声称一个trait能枚举任意C++回调的副作用或捕获。
+
+包1实际API还包括 `Access.make_local`（复用既有不抛构造路径）、`local(Member)`、`member(Borrow)`、受检`cast<U>`与`same_identity`。动态cast不匹配返回空，const视图不可向可写视图转换，retain/cast不按token判断对象相等。Host和Dispatcher仅在显式Root返回入口注册外部根，通用invoke结果白名单不变；旧`root(Member)`入口由`export_root(local(Member))`取代。包1不提供TreeNode shadow节点、GCArgs准入或typed tag假包装，后续实际字段结构仍须满足下述封闭描述。
+
+固定机制依据仍为V8 **12.4.254.21 / 8ab91836885699b9ef686c3a30df4778501ef7d1**：实际核读`include/cppgc/persistent.h:73–89,127`的真实root node登记/清理，以及`member.h:112–145`的成员复制/转换/移动；本适配不改变其collector或写屏障。当前副本共享native cell而非复制Persistent，帧结束由owner统一调用真实Persistent清理；这是源JVM局部引用寿命的C++受限适配，不是上游另有同名Borrow类型。新增真实heap测试覆盖复制/移动、const/identity、外部retain/cast/export、同Host重入及嵌套异常、跨heap/跨帧/异线程拒绝、失效副本存活仍可collect/close和caller析构。**本包未运行构建/测试**，既有3项基础报告仅认证原版本，不能据此宣布新帧协议或规划全图已验证。
 
 #### prepared构造与封闭字段描述
 
@@ -290,7 +296,8 @@ GCArgs与typed tag/闭包payload使用同一**封闭字段描述**：实际拥�
 | 包 / 唯一责任 | 精确核心文件与配套范围 | 依赖及可独立交付边界 |
 |---|---|---|
 | 0. 生产owner贯穿（另一独立包，已有限验证） | planning_heap/owner基础的dispatcher生命周期；`native_read_planning.{hpp,cpp}`、`native_aqe_observer.{hpp,cpp}`、`native_rdd_execution.{hpp,cpp}`及其正式入口接线 | 统一Host、native lease和显式资源释放；可独立生产消费，但旧shared图仍私有，不计GC迁移。本图包不并发修改这些公共入口 |
-| 1. owner局部句柄/发布协议 | `execution/planning_heap.{hpp,cpp}`、`planning_heap_test.cpp` | 公共语义已由主线程裁定（C++导出名为export_root）；与包0串行合并。交付copy/move/失效帧/异线程析构/同Host重入/Root export真实合同，不能只加类型别名 |
+| 1. owner局部句柄/发布协议（已实现未验证） | `execution/planning_heap.{hpp,cpp}`、`planning_heap_test.cpp` | 公共签名已确认；在包0基线上串行实现。实际copy/move/失效帧/异线程析构/同Host重入/Root导出测试已补，尚未编译运行，不复用前一版绿测认证 |
+
 | 2. TreeNode与字段存储 | `trees/tree_node.hpp`、`trees/origin.hpp`、当前typed tag存储及新增封闭字段描述；`tests/catalyst/trees_test.cpp` | prepared基类、Member孩子/view、self/cast/identity和tag Trace/copy。依赖1；不混入Expression/QE实现。全局虚children/AnyTreeNode变更需与派生家族在同一可构建切换快照集成 |
 | 3. Expression家族及集合 | `include/cspark/catalyst/expressions/`与`src/catalyst/expressions/`内现可构造节点、AttributeSet/ExpressionSet/AttributeMap；真实表达式工厂与`src/native_planning/catalyst_expression.cpp`调用方 | 依赖1/2；Literal/AttributeReference/And只是第一消费者闭包，所有会被构建的派生构造/clone/native附件均由此owner覆盖，不允许未迁类shared_ptr桥入GC图 |
 | 4. LP/PP与QueryPlan | `plans/query_plan.hpp`、`plans/expression_fields.hpp`、LP `include/cspark/catalyst/plans/logical/`、`src/catalyst/plans/logical/`与PP `include/cspark/execution/`、`src/execution/`中的节点字段/构造/复制（不与包0/1基础文件重叠） | 包3供表达式边；LP/PP owner可按家族并行，但共享QueryPlan caches统一一人负责。LogicalQueryStage/QueryStage非child plan、PlanExpression跨家族及SparkPlan tags不能遗漏；暂不解除back-link保护 |
@@ -298,6 +305,8 @@ GCArgs与typed tag/闭包payload使用同一**封闭字段描述**：实际拥�
 | 6. QE与实际生产返回 | `execution/query_execution.{hpp,cpp}`、`cli/native_read_session.{hpp,cpp}`、`spark_task/native_rdd.{hpp,cpp}`、`spark_task/native_window_rdd.{hpp,cpp}`、NativeRead构建/prepare/lower实际调用方及observer根存储 | 依赖0–5；同一次切换完成返回Root、内部Member、实际失败缓存和不可变native制品交接。只迁happy-path QE或单个stage不构成闭合 |
 
 包2–6不是可任意混用指针模型的长期中间态；同一AnyTreeNode/Ptr/虚接口的可构造闭包必须在隔离分支成批集成后进入生产。prepared工厂若先被原shared_ptr生产构造消费，可独立提交为准备工作，但仍明确是旧图，不能报GC已迁。首条真实证明消费者选 `CombineFilters → Filter/And → AttributeReference/Literal + 实际输入LP`，覆盖same-object无改写返回、ExpressionSet去重、throwable剩余谓词、Origin/tags和canonical；它是验收入口，不把Filter/And小环当作全派生家族或QE/AQE验收。
+
+包1之后的children/view就绪队列：现QueryPlan等实际使用`all_of(children().begin(), children().end(), ...)`，两次调用不能返回两个Borrow vector临时值，否则iterator不属于同一容器。view的iterator必须自身持父pin与底层不可变容器身份，不引用临时view对象；同一孩子存储的两个临时view所得begin/end仍须合法配对，frame外拒绝。Unary.child等现const引用getter必须改为受检值/稳定view协议，不能返回临时Borrow的引用。该项与全派生家族切换同包，prepared旧图包和当前heap句柄包均不预先改此接口。
 
 最小验证计划（本提案未运行）：帧内复制/移动和重入、帧外/异线程拒绝、失效副本最后在caller释放且close不被卡住；prepared失败与分配触发GC时目标保活；clone/cache重算、typed tag复制、真实规则同identity返回；Iterator单次和Sequence replay区别；实际NativeRead成功及planning失败导出；跨query根保留一子图仍回收其它图、取消迟到回调与最后根撤销。原两类源环及长期cache未闭合前，LogicalQueryStage回链保护继续保留。
 

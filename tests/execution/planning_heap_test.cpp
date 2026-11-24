@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
+#include <vector>
 namespace {
 using namespace cspark::execution;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -58,7 +59,9 @@ private:
     std::array<unsigned char, 16384> allocation_pressure_{};
 };
 static_assert(!std::is_copy_constructible_v<PlanningRoot<Node>>);
-static_assert(!std::is_move_constructible_v<PlanningBorrow<Node>>);
+static_assert(std::is_move_constructible_v<PlanningBorrow<Node>>);
+static_assert(std::is_copy_constructible_v<PlanningBorrow<Node>>);
+static_assert(std::is_nothrow_destructible_v<PlanningBorrow<Node>>);
 static_assert(!PlanningOwnerResultTraits<PlanningRoot<Node>>::value);
 static_assert(!PlanningOwnerResultTraits<PlanningBorrow<Node>>::value);
 template<class T, class = void> struct has_close : std::false_type {};
@@ -191,7 +194,7 @@ void cycles_and_opaque_roots() {
     PlanningRoot<Node> retained;
     host.invoke([&](PlanningOwnerAccess &access) {
         auto original = access.borrow(first);
-        retained = access.root(original->next());
+        retained = access.export_root(access.local(original->next()));
     });
     first.reset(); second.reset();
     host.collect();
@@ -231,8 +234,8 @@ void borrowed_lifetime_and_rejection() {
     });
     host.collect();
     check(facts->destroyed == facts->created && !facts->wrong_owner, "all temporary roots and Borrow pins are released");
-    // Deliberate misuse through a native side effect still fails safely: no
-    // expired-frame dereference and no close/GC while a Borrow pin remains.
+    // Deliberate escape through a native side effect fails safely. Outermost
+    // frame exit withdraws its pin, regardless of the escaped native cell.
     auto escaped_root = host.make_root<Node>(facts, 41);
     std::unique_ptr<PlanningBorrow<Node>> escaped;
     host.invoke([&](PlanningOwnerAccess &access) {
@@ -240,9 +243,10 @@ void borrowed_lifetime_and_rejection() {
     });
     escaped_root.reset();
     rejects([&] { (void)(*escaped)->value(); });
-    rejects([&] { host.close(); });
-    rejects([&] { host.collect(); });
-    escaped.reset();
+    host.collect();
+    check(facts->destroyed == facts->created, "escaped expired cell does not retain its managed object");
+    std::thread release_expired([value = std::move(escaped)]() mutable { value.reset(); });
+    release_expired.join();
     // Failure cannot leak access scope or pin, nor close admission permanently.
     auto again = host.make_root<Node>(facts, 42);
     bool failed = false;
@@ -252,6 +256,141 @@ void borrowed_lifetime_and_rejection() {
     again.reset();
     host.close(); foreign.close();
     check(facts->destroyed == facts->created, "close performs final atomic GC before heap reset");
+}
+
+template<class To, class From, class = void> struct can_borrow_cast : std::false_type {};
+template<class To, class From> struct can_borrow_cast<To, From, std::void_t<decltype(
+    std::declval<PlanningOwnerAccess &>().template cast<To>(std::declval<const PlanningBorrow<From> &>()))>> : std::true_type {};
+static_assert(can_borrow_cast<const Node, Node>::value);
+static_assert(!can_borrow_cast<Node, const Node>::value);
+static_assert(!PlanningOwnerResultTraits<std::vector<PlanningBorrow<Node>>>::value);
+
+void copyable_frame_protocol() {
+    PlanningHeapHost host;
+    PlanningHeapHost foreign;
+    auto facts = std::make_shared<Facts>();
+    auto root = host.make_root<Node>(facts, 81);
+    auto foreign_facts = std::make_shared<Facts>();
+    auto foreign_root = foreign.make_root<Node>(foreign_facts, 82);
+    cppgc::Member<Node> foreign_member;
+    foreign.invoke([&](PlanningOwnerAccess &access) { foreign_member = access.member(access.borrow(foreign_root)); });
+    auto dispatcher = host.dispatcher();
+    std::unique_ptr<PlanningBorrow<Node>> escaped;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto first = access.borrow(root);
+        auto copy = first;
+        auto moved = std::move(copy);
+        check(!copy && access.same_identity(first, moved), "copy/move preserves actual object identity");
+        std::vector<PlanningBorrow<Node>> values{first, moved};
+        PlanningBorrow<Node> assigned;
+        assigned = values.front();
+        assigned = std::move(values.back());
+        auto base = access.cast<PlanningHeapObject>(assigned);
+        auto readonly = access.cast<const Node>(base);
+        check(readonly->value() == 81 && access.same_identity(first, readonly), "const/cast views preserve identity");
+        check(!access.cast<PreparedNode>(base), "wrong dynamic cast is empty rather than a different node");
+        static_assert(std::is_same_v<decltype(access.member(readonly)), cppgc::Member<const Node>>);
+        auto from_member = access.local(access.member(first));
+        check(access.same_identity(first, from_member), "Member promotion uses a real local pin");
+        rejects([&] { auto invalid = access.local(foreign_member); });
+        rejects([&] { foreign.invoke([](PlanningOwnerAccess &) {}); });
+        PlanningBorrow<Node> nested_result;
+        dispatcher.invoke([&](PlanningOwnerAccess &nested) {
+            auto nested_copy = first;
+            nested_result = nested.borrow(root);
+            check(nested.same_identity(nested_copy, nested_result), "same-host inline work reuses outer frame");
+        });
+        bool nested_failed = false;
+        try { dispatcher.invoke([&](PlanningOwnerAccess &nested) { auto value = nested.borrow(root); throw std::runtime_error("nested"); }); }
+        catch (const std::runtime_error &) { nested_failed = true; }
+        check(nested_failed && first->value() == 81 && nested_result->value() == 81,
+            "nested success and exception do not retire outer pins");
+        std::atomic<unsigned> rejected{0};
+        std::thread outsider([&] {
+            try { auto invalid = first; } catch (const std::logic_error &) { ++rejected; }
+            try { auto invalid = std::move(first); } catch (const std::logic_error &) { ++rejected; }
+            try { (void)first->value(); } catch (const std::logic_error &) { ++rejected; }
+        });
+        outsider.join();
+        check(rejected == 3 && first->value() == 81, "off-owner copy/move/deref reject before touching the object");
+        escaped = std::make_unique<PlanningBorrow<Node>>(first);
+        root.reset();
+    });
+    dispatcher = {};
+    host.collect();
+    check(facts->destroyed == 1, "frame exit releases pins even while escaped copies exist");
+    rejects([&] { (void)(*escaped)->value(); });
+    rejects([&] { auto invalid = *escaped; });
+    rejects([&] { auto invalid = std::move(*escaped); });
+    auto fresh = host.make_root<Node>(facts, 83);
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto current = access.borrow(fresh);
+        rejects([&] { current = *escaped; });
+        rejects([&] { *escaped = current; });
+        rejects([&] { current = std::move(*escaped); });
+        check(current->value() == 83, "a new frame cannot renew an expired lease by assignment");
+    });
+    fresh.reset();
+    host.close(); // An invalid native cell has no lease and cannot block close.
+    check(facts->destroyed == 2, "close finalizes new-frame objects without expired-cell retention");
+    std::thread caller([owned = std::move(escaped)]() mutable { owned.reset(); });
+    caller.join();
+    foreign_root.reset(); foreign.close();
+}
+
+void explicit_root_operations() {
+    PlanningHeapHost host;
+    auto facts = std::make_shared<Facts>();
+    auto root = host.make_root<Node>(facts, 91);
+    auto retained = host.retain_root(root);
+    auto readonly = host.cast_root<const Node>(retained);
+    auto base = host.cast_root<PlanningHeapObject>(retained);
+    auto wrong = host.cast_root<PreparedNode>(base);
+    check(!wrong, "wrong external root cast is empty");
+    PlanningRoot<Node> empty;
+    check(!host.retain_root(empty) && !host.cast_root<const Node>(empty), "empty external handles remain empty");
+    auto exported = host.export_root([&](PlanningOwnerAccess &access) { return access.borrow(root); });
+    auto dispatcher = host.dispatcher();
+    auto dispatcher_root = dispatcher.export_root([&](PlanningOwnerAccess &access) { return access.borrow(root); });
+    auto dispatcher_retained = dispatcher.retain_root(dispatcher_root);
+    auto dispatcher_const = dispatcher.cast_root<const Node>(dispatcher_retained);
+    root.reset();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto value = access.borrow(retained);
+        check(access.same_identity(value, access.borrow(readonly)) &&
+              access.same_identity(value, access.borrow(base)) &&
+              access.same_identity(value, access.borrow(exported)) &&
+              access.same_identity(value, access.borrow(dispatcher_const)), "explicit roots share object, not root tokens");
+        auto created = access.make_local<Node>(facts, 92);
+        auto temporary = access.export_root(created);
+        check(access.borrow(temporary)->value() == 92, "existing prepared factory can publish a local node");
+    });
+    retained.reset(); readonly.reset(); base.reset(); exported.reset();
+    dispatcher_root.reset(); dispatcher_retained.reset(); dispatcher_const.reset(); dispatcher = {};
+    host.collect();
+    check(facts->created == 2 && facts->destroyed == 2, "external and local roots retire independently");
+    host.close();
+}
+
+void frame_exception_invalidates_escapes() {
+    PlanningHeapHost host;
+    auto facts = std::make_shared<Facts>();
+    auto root = host.make_root<Node>(facts, 93);
+    std::unique_ptr<PlanningBorrow<Node>> escaped;
+    bool failed = false;
+    try {
+        host.invoke([&](PlanningOwnerAccess &access) {
+            auto local = access.borrow(root);
+            escaped = std::make_unique<PlanningBorrow<Node>>(local);
+            root.reset();
+            throw std::runtime_error("frame body failed");
+        });
+    } catch (const std::runtime_error &error) { failed = std::string(error.what()) == "frame body failed"; }
+    check(failed, "original callback exception is preserved");
+    host.collect(); host.close();
+    check(facts->destroyed == 1, "exceptional frame exit retires all real pins");
+    rejects([&] { (void)(*escaped)->value(); });
+    escaped.reset();
 }
 
 void capture_and_finalizer_boundaries() {
@@ -408,7 +547,7 @@ void dispatcher_cleanup_queues_after_collection() {
 }
 } // namespace
 int main() {
-    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
+    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }
