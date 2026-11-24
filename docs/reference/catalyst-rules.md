@@ -4055,3 +4055,6 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 
 全图迁移集中构建的优化器夹具配套（隔离分支，尚未重验）：真实Optimizer派生夹具显式包含optimizer.hpp，不依赖optimizer_services.hpp曾经的传递包含；Like物理Input的拒绝执行出口使用现有PlanningRDD返回合同，未提供替代计算。Lambda孩子与Semi/Anti Project原表达式保留断言通过成员视图快照比较；EquivalentExpressions修正误写的coalesce头路径。原规则顺序、关闭开关、场景/断言字符串均不改。固定collector 4e8556c99仍在424项原快照构建收集阶段，未执行测试，本包尚未编译/运行；其他未收敛错误仍须沿原消费者完成，不能据include修正宣称整个Optimizer迁移通过。
+
+
+集中注册构建首轮终态：collector 4e8556c99，424个登记选择，`20261125-planning-graph-registered-consumers-r1` 构建64个目标失败、零测试执行；runner environment-failure为真实源码/夹具错误，不是依赖环境故障。后续补齐QueryExecution与SparkPlanner测试封闭native角色的prepare（仍校验其原native宿主）；HybridAnalyzer保同一typed FixedFailure/实际计划Root，改为直接throw后在catch捕获current_exception，避免make_exception_ptr要求复制不可复制的外部Root。NativeCoalesce split闭包显式捕获实际SplitCounter和原row_ranges值，仍生成原分区/rowgroup，原生聚合观察使用成员视图索引。原断言/SQL字符串保留，未修改产品状态权威、计算或恢复机制。此补齐包尚未重验；下一步固定修正快照，以同一424项选择集中构建/运行，不将首轮名单或已提交修正写成验证通过。

@@ -359,7 +359,7 @@ void testing_defaults_and_checked_cause() {
     Fixture f;
     Plan token = one_row();
     auto access=CurrentAccess::get();
-    auto cause=PlanningFailure::capture(access,std::make_exception_ptr(FixedFailure(token)));
+    PlanningFailure::Ptr cause;try { throw FixedFailure(token); } catch (...) { cause=PlanningFailure::capture(access,std::current_exception()); }
     f.legacy->set_checking(closure<AnalyzerProbe::Checking>(cause,[](PlanningOwnerAccess &access,const PlanningFailure::Ptr &captured,const Plan &) {
         throw AnalysisException("CHECK_FAILED", "42601", {}, Origin{}, "check failed", PlanningFailure::export_handle(access,captured));
     }));

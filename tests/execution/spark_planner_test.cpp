@@ -71,7 +71,7 @@ public:
 private:std::shared_ptr<std::atomic<int>> value_;
 };
 } // namespace
-namespace cspark::catalyst {template<>struct NativeQualification<::LifeCount>{static void validate(const ::LifeCount&) {}};}
+namespace cspark::catalyst {template<>struct NativeQualification<::LifeCount>{static ::LifeCount prepare(::LifeCount value){validate(value);return value;}static void validate(const ::LifeCount&) {}};}
 namespace {
 class Planner final:public e::SparkPlanner {
     using StoredStrategies=c::FieldCodec<std::vector<StrategyPtr>>::Stored;

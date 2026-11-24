@@ -179,9 +179,10 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
         make<sql::ExperimentalMethods>(), make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))), make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration, NativeReadSessionOptions{});
     auto splits = make<SplitCounter>();
-    const auto provider = make_native_fixed_read_builder({{"fixed", fixed}}, [splits, scenario](p::SourcePartitionDomain domain) {
-        ++splits->value;
-        if (!scenario.row_ranges) return p::fixed_source_domain_partitions(domain);
+    using SplitCapture=std::tuple<e::PlanningBorrow<const SplitCounter>,bool>;
+    const auto provider = make_native_fixed_read_builder(access,{{"fixed", fixed}}, NativeFixedSplitProvider::make(access,SplitCapture{splits,scenario.row_ranges},[](e::PlanningOwnerAccess &,const SplitCapture &captured,p::SourcePartitionDomain domain) {
+        ++std::get<0>(captured)->value;
+        if (!std::get<1>(captured)) return p::fixed_source_domain_partitions(domain);
         check(domain.ranges.size() == 1 && !domain.empty, "row-range fixture requires one actual file occurrence");
         check(domain.ranges[0].row_groups.size() == 5, "row-range fixture requires five actual row-group boundaries");
         std::vector<p::PhysicalSourcePartition> result;
@@ -189,7 +190,7 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
             result.push_back({101 + i * 7, {{0, domain.ranges[0].row_groups[i].rows}}});
         p::validate_source_domain_partitions(domain, result);
         return result;
-    });
+    }));
     auto query = test::scan_query_fixture("fixed", fixed);
     test::query_outputs(query, {{"key", test::query_column(query, 1, "key")}, {"value", test::query_column(query, 1, "value")}});
     auto projected = cast<const c::Project>(build_catalyst_query(*connection, query, provider));
@@ -255,7 +256,7 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     if (!actual_consumer) {
         std::cerr << "COALESCE_CONSUMER_PLAN consumer=" << int(scenario.consumer) << " requested=" << scenario.requested
             << " source_files=" << files.size() << " lower_pf=" << scenario.project_filter << " consumers=" << consumers
-            << " projects=" << projects << " filters=" << filters << " root=" << root->formatted_class_name() << '\n'
+            << " projects=" << projects << " filters=" << filters << " root=" << root->region()->node_name() << '\n'
             << "excluded=" << conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("") << '\n'
             << "logical:\n" << logical->tree_string() << "optimized:\n" << qe->optimized_plan()->tree_string()
             << "physical:\n" << qe->executed_plan()->tree_string();

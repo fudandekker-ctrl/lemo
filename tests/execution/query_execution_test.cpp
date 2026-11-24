@@ -84,6 +84,7 @@ private:
 }
 namespace cspark::catalyst {
 template<> struct NativeQualification<qe_fixture::NativeTestCore> {
+    static qe_fixture::NativeTestCore prepare(qe_fixture::NativeTestCore value) { validate(value);return value; }
     static void validate(const qe_fixture::NativeTestCore &value) {
         if (!value.get()) throw std::invalid_argument("missing QE fixture core");
     }

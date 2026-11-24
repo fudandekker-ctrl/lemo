@@ -105,7 +105,7 @@ auto execute_grouped(d::Connection &con,cspark::execution::PlanningBorrow<const 
         check(bool(function),"group fixture requires real native aggregate definitions");
         d::unique_ptr<d::Expression> call=cspark::restore_native_aggregate_function(con,*function);
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(call,[&](auto &ref,auto &node){
-            node=compiler.compile(function->children().at(ref.Index()));
+            node=compiler.compile(function->children()[ref.Index()]);
         });
         if (aggregate->filter()) call->Cast<d::BoundAggregateExpression>().GetFilterMutable()=compiler.compile(*aggregate->filter());
         calls.push_back(columns(std::move(call),bindings)); output_attributes.push_back(aggregate->result_attribute());
