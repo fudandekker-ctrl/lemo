@@ -35,9 +35,9 @@ struct PhysicalWindow {
 };
 struct PhysicalAggregation {
     struct Result {
-        std::vector<std::shared_ptr<const NamedExpression>> grouping_expressions;
-        std::vector<std::shared_ptr<const AggregateExpression>> aggregate_expressions;
-        std::vector<std::shared_ptr<const NamedExpression>> result_expressions;
+        std::vector<PlanningBorrow<const NamedExpression>> grouping_expressions;
+        std::vector<PlanningBorrow<const AggregateExpression>> aggregate_expressions;
+        std::vector<PlanningBorrow<const NamedExpression>> result_expressions;
         LogicalPlan::Ptr child;
     };
     static std::optional<Result> unapply(const LogicalPlan::Ptr &);
@@ -67,13 +67,13 @@ struct ExtractSingleColumnNullAwareAntiJoin : PredicateHelper {
     static std::optional<Result> unapply(const Join &, bool optimize_null_aware_anti_join = true);
 };
 struct ExtractFiltersAndInnerJoins : PredicateHelper {
-    using Input = std::pair<LogicalPlan::Ptr, std::shared_ptr<const InnerLike>>;
+    using Input = std::pair<LogicalPlan::Ptr, PlanningBorrow<const InnerLike>>;
     struct Result {
         std::vector<Input> inputs;
         Expression::Children conditions;
     };
     static Result flatten_join(const LogicalPlan::Ptr &,
-        std::shared_ptr<const InnerLike> parent_join_type = std::make_shared<Inner>());
+        PlanningBorrow<const InnerLike> parent_join_type = CurrentAccess::get().cast<const InnerLike>(JoinType::parse("inner")));
     static std::optional<Result> unapply(const LogicalPlan::Ptr &);
 };
 } // namespace cspark::catalyst
