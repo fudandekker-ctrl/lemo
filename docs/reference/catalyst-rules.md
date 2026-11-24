@@ -568,6 +568,9 @@ FindWiderType 从查询绑定环境注入；[上层编译器](../../src/native_p
 
 [catalyst_unpivot_coercion](../../tests/duckdb/unpivot_coercion_test.cpp)通过真实 DuckDB 验证整数宽化、局部无共同类型、Alias 新身份/输出名、无回调/无效工厂拒绝、不提前求值错误输入、同 Schema/NULL/未知附件、TUPLE 空名与 metadata 重建、LIST/ARRAY/Map 递归、实际输入批次 Cast→字段抽取，并用 RuleExecutor 夹具组合 ResolveUnpivot 与 UnpivotCoercion 到 Expand 固定点。对应源码与测试依据仍为前两节列明的固定 TypeCoercionBase/Helper、DatasetUnpivotSuite 和原生 unpivot_types.test；源 SDK 为当前已校验 release 包，没有运行 Spark JVM 或 DuckDB debug 构建。完整 TypeCoercionBase/Analyzer 批次、全部类型/扩展、精确非空证明、PG/原生 Expand/完整 Task 接线仍待闭合。
 
+全图迁移隔离分支已适配Unpivot原完整消费者：NodeFactory创建原图，Resolution Batch强Member持原ResolveUnpivot与UnpivotCoercion；公共类型/正常及坏Cast工厂采用现有确切PlanningClosure。行批次服务显式捕获受控连接和真实输入Attribute列表，保原字段身份与AttributeSeq输入域，不再捕获栈上compiler引用。保留原21处check调用（含辅助函数）、7处rejects调用及全部原字符串，实际类型查询、坏输入不提前求值、局部无公共类型、metadata/NULL/嵌套附件及tuple批次计算场景未缩减。未改产品规则、Expand降低或类型策略；本包尚未编译/运行，待与ResolveUnion/WidenSetOperation集中验证，不作为生产完整Unpivot接线或独立审查证据。
+
+
 
 <a id="cleanup-aliases"></a>
 ## CleanupAliases
