@@ -23,13 +23,13 @@ namespace cspark::catalyst {
 namespace {
 bool supported_null_intolerant(const Expression::Ptr &expression) {
     if (!expression->null_intolerant() || expression->children().empty()) return false;
-    if (dynamic_cast<const Not *>(expression.get())) return true;
-    const bool ordering = dynamic_cast<const GreaterThan *>(expression.get()) ||
-        dynamic_cast<const GreaterThanOrEqual *>(expression.get()) ||
-        dynamic_cast<const LessThan *>(expression.get()) ||
-        dynamic_cast<const LessThanOrEqual *>(expression.get());
+    if (dynamic_cast<const Not *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return true;
+    const bool ordering = dynamic_cast<const GreaterThan *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const GreaterThanOrEqual *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const LessThan *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const LessThanOrEqual *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     // Splitting binary evaluation can skip a later child; native errors must survive.
-    const auto *comparison = dynamic_cast<const BinaryComparison *>(expression.get());
+    const auto *comparison = dynamic_cast<const BinaryComparison *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     return ordering && expression->deterministic() && !expression->throwable() &&
         comparison->native_binding()->non_null_inputs_produce_non_null;
 }
@@ -39,16 +39,16 @@ LogicalPlan::Ptr NullDownPropagation::apply(const Ptr &plan) const {
     const auto has_null_check = [](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::NULL_CHECK); };
     return plan->transform_with_pruning(has_null_check, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
         return node->transform_expressions_down_with_pruning(has_null_check, rule_id(), [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            const bool is_null = dynamic_cast<const IsNull *>(expression.get()) != nullptr;
-            if (!is_null && !dynamic_cast<const IsNotNull *>(expression.get())) return {};
+            const bool is_null = dynamic_cast<const IsNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr;
+            if (!is_null && !dynamic_cast<const IsNotNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return {};
             const auto &input = expression->children()[0];
             if (!supported_null_intolerant(input)) return {};
             Expression::Ptr result;
             for (const auto &child : input->children()) {
-                Expression::Ptr check = is_null ? Expression::Ptr(std::make_shared<IsNull>(child)) : Expression::Ptr(std::make_shared<IsNotNull>(child));
+                Expression::Ptr check = is_null ? Expression::Ptr([&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, child); }()) : Expression::Ptr([&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, child); }());
                 if (!result) result = std::move(check);
-                else if (is_null) result = std::make_shared<Or>(result, check);
-                else result = std::make_shared<And>(result, check);
+                else if (is_null) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Or>::make(access, result, check); }();
+                else result = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, result, check); }();
             }
             return result;
         });
