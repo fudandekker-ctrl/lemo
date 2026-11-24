@@ -144,7 +144,7 @@ void in_shapes(Fixture &f){
     }
     auto in=f.compiler.bind_in(planning_node<c::In>(f.a,c::Expression::Children{},false));auto no_signal=project(in,f.leaf);check(f.rule()->apply(no_signal)==no_signal,"source exact pruning does not independently add IN pattern");
     auto mismatch=f.compiler.bind_in(planning_node<c::In>(null(),c::Expression::Children{},true));rejects([&]{f.rule()->apply(project(mismatch,f.leaf));},"configuration differ");
-    auto inner=planning_node<c::LocalRelation>(Attrs{attr("v")});auto hint=planning_node<c::HintInfo>(c::HintInfo{c::BROADCAST});
+    auto inner=planning_node<c::LocalRelation>(Attrs{attr("v")});auto hint=std::make_shared<c::HintInfo>(c::HintInfo{c::BROADCAST});
     auto q=planning_node<c::ListQuery>(inner,c::Expression::Children{f.a},c::ExprId::new_expr_id(),1,c::Expression::Children{},hint);
     auto predicate=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{null()},q));
     auto result=planning_cast<const c::If>(value(f.rule()->apply(project(predicate,f.leaf))));auto exists=planning_cast<const c::Exists>(result->predicate());
@@ -240,7 +240,7 @@ auto execute_grouped(d::Connection &con,const e::PlanningBorrow<const c::Aggrega
         check(bool(function),"group fixture requires real native aggregate definitions");
         d::unique_ptr<d::Expression> call=cspark::restore_native_aggregate_function(con,*function);
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(call,[&](auto &ref,auto &node){
-            node=compiler.compile(function->children().at(ref.Index()));
+            node=compiler.compile(function->children()[ref.Index()]);
         });
         if (aggregate->filter()) call->Cast<d::BoundAggregateExpression>().GetFilterMutable()=compiler.compile(*aggregate->filter());
         calls.push_back(columns(std::move(call),bindings)); output_attributes.push_back(aggregate->result_attribute());
