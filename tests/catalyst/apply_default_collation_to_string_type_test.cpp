@@ -26,9 +26,12 @@
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/plans/logical/v2_commands.hpp"
 #include "cspark/catalyst/plans/logical/view.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 using Plan = LogicalPlan::Ptr;
 namespace d = duckdb;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -40,28 +43,28 @@ template<class F> void rejects(F action, const std::string &fragment) {
     }
     throw std::runtime_error("expected default-collation refusal");
 }
-Plan projection(Expression::Ptr value, Plan child = std::make_shared<OneRowRelation>()) {
-    return std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(std::move(value),"result")},std::move(child));
+Plan projection(Expression::Ptr value, Plan child = make<OneRowRelation>()) {
+    return make<Project>(Project::ProjectList{make<Alias>(std::move(value),"result")},std::move(child));
 }
 void no_inherited_default() {
     AnalysisContext::reset();
-    ApplyDefaultCollationToStringType rule;
-    auto attribute = std::make_shared<AttributeReference>("s",d::LogicalType::VARCHAR_COLLATION("nocase"),true);
-    auto relation = std::make_shared<LocalRelation>(LogicalPlan::Attributes{attribute});
-    auto filter = std::make_shared<Filter>(std::make_shared<IsNotNull>(attribute),relation);
+    auto rule=make<ApplyDefaultCollationToStringType>();
+    auto attribute = make<AttributeReference>("s",d::LogicalType::VARCHAR_COLLATION("nocase"),true);
+    auto relation = make<LocalRelation>(LogicalPlan::Attributes{attribute});
+    auto filter = make<Filter>(make<IsNotNull>(attribute),relation);
     auto plan = projection(attribute,filter);
-    auto alias = std::dynamic_pointer_cast<const Alias>(std::dynamic_pointer_cast<const Project>(plan)->project_list()[0]);
+    auto alias = planning_cast<const Alias>(planning_cast<const Project>(plan)->project_list()[0]);
     const auto output_id = alias->expr_id();
-    check(rule.apply(plan) == plan && rule.apply(plan)->output()[0]->expr_id() == output_id,
+    check(rule->apply(plan) == plan && rule->apply(plan)->output()[0]->expr_id() == output_id,
         "source None branch preserves tree object and output identity");
     check(alias->child() == attribute && attribute->data_type().EqualsIncludingCollation(d::LogicalType::VARCHAR_COLLATION("nocase")),
         "existing bound native collation is never reset by an absent default");
-    auto literal = std::make_shared<Literal>(d::Value("text"));
+    auto literal = make<Literal>(d::Value("text"));
     auto literal_plan = projection(literal);
-    check(rule.apply(literal_plan) == literal_plan, "ordinary query literals do not acquire a fabricated default collation");
-    auto scalar = projection(std::make_shared<ScalarSubquery>(literal_plan));
-    check(rule.apply(scalar) == scalar, "ordinary expression subquery remains the original permanent tree");
-    rejects([&] { rule.apply({}); },"null ApplyDefaultCollationToStringType");
+    check(rule->apply(literal_plan) == literal_plan, "ordinary query literals do not acquire a fabricated default collation");
+    auto scalar = projection(make<ScalarSubquery>(literal_plan));
+    check(rule->apply(scalar) == scalar, "ordinary expression subquery remains the original permanent tree");
+    rejects([&] { rule->apply({}); },"null ApplyDefaultCollationToStringType");
 }
 CatalogTable view_metadata() {
     return CatalogTable(TableIdentifier("v"),CatalogTableType::VIEW,CatalogStorageFormat{},PlanSchema{},
@@ -69,44 +72,47 @@ CatalogTable view_metadata() {
 }
 void unsupported_metadata_domains() {
     AnalysisContext::reset();
-    ApplyDefaultCollationToStringType rule;
-    auto command = std::make_shared<NoopCommand>("ALTER TABLE",std::vector<std::string>{"t"});
-    rejects([&] { rule.apply(command); },"DDL/command metadata adaptation");
-    auto view = std::make_shared<View>(view_metadata(),false,projection(std::make_shared<Literal>(d::Value("v"))));
-    rejects([&] { rule.apply(view); },"View default-collation adaptation");
-    auto hidden_view = projection(std::make_shared<ScalarSubquery>(view));
-    rejects([&] { rule.apply(hidden_view); },"View default-collation adaptation");
+    auto rule=make<ApplyDefaultCollationToStringType>();
+    auto command = make<NoopCommand>("ALTER TABLE",std::vector<std::string>{"t"});
+    rejects([&] { rule->apply(command); },"DDL/command metadata adaptation");
+    auto view = make<View>(view_metadata(),false,projection(make<Literal>(d::Value("v"))));
+    rejects([&] { rule->apply(view); },"View default-collation adaptation");
+    auto hidden_view = projection(make<ScalarSubquery>(view));
+    rejects([&] { rule->apply(hidden_view); },"View default-collation adaptation");
 }
 // Probe only for source runner ordering. It is not a production type-cast rule.
 class FollowingRule final : public Rule<LogicalPlan> {
+    struct GCArgs{std::string name;std::tuple<int>fields;};friend struct NodeFactory<FollowingRule>;
+    static GCArgs prepare(PlanningOwnerAccess &){return {"test.collation.following",{0}};}
 public:
-    explicit FollowingRule(int &calls) : Rule("test.collation.following",true), calls_(calls) {}
-    Ptr apply(const Ptr &plan) const override { ++calls_; return plan; }
-private:
-    int &calls_;
+    FollowingRule(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Rule(access,std::move(args.name),true),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{Rule<LogicalPlan>::Trace(v);fields_.Trace(v);}
+    Ptr apply(const Ptr &plan)const override{++fields_.get<0>();return plan;}
+    int calls()const{return fields_.get<0>();}
+private:mutable PlanningFields<int>fields_;
 };
 void context_dispatch_and_runner() {
     AnalysisContext::reset();
     auto original = AnalysisContext::get();
-    auto first = std::make_shared<ApplyDefaultCollationToStringType>();
-    int next_calls = 0;
-    CollationRulesRunner runner(first,std::make_shared<FollowingRule>(next_calls));
-    auto plan = projection(std::make_shared<Literal>(d::Value("text")));
-    check(runner.apply(plan) == plan && next_calls == 1,"real first rule enters the existing runner before its next rule");
+    auto first = make<ApplyDefaultCollationToStringType>();
+    auto following=make<FollowingRule>();
+    auto runner=make<CollationRulesRunner>(first,following);
+    auto plan = projection(make<Literal>(d::Value("text")));
+    check(runner->apply(plan) == plan && following->calls() == 1,"real first rule enters the existing runner before its next rule");
     for (const auto &name : {"nocase","UTF8_BINARY",""}) {
         AnalysisContext::ViewMetadata metadata; metadata.collation = std::string(name);
         AnalysisContext::with_analysis_context(metadata,10,[&] {
-            rejects([&] { runner.apply(plan); },"native inherited collation propagation");
-            check(next_calls == 1,"unsupported active context does not run a later rule or pretend None");
+            rejects([&] { runner->apply(plan); },"native inherited collation propagation");
+            check(following->calls() == 1,"unsupported active context does not run a later rule or pretend None");
             check(AnalysisContext::get()->values().collation == metadata.collation,"rule does not mutate its analysis context");
         });
         check(AnalysisContext::get() == original && !original->values().collation,"scoped rejection restores the caller context");
     }
-    check(runner.apply(plan) == plan && next_calls == 2,"same rule handles a later ordinary query without retained context");
+    check(runner->apply(plan) == plan && following->calls() == 2,"same rule handles a later ordinary query without retained context");
 }
 }
 int main() {
-    try { no_inherited_default();unsupported_metadata_domains();context_dispatch_and_runner(); }
+    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){no_inherited_default();unsupported_metadata_domains();context_dispatch_and_runner();}); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n';return 1; }
     return 0;
 }
