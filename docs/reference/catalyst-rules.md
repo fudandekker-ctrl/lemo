@@ -3686,6 +3686,9 @@ INVALID_SQL_ARG保留42K08、name与arg表达式Origin；CheckAnalysis在原seed
 
 [直接测试](../../tests/duckdb/datetime_coercion_test.cpp)连接两个真实规则、原 FixedPoint(3) 夹具、CombinedTypeCoercionRule、CastSupport 与 DuckDB compiler，核 Timestamp精度/时区域、普通String/ANSI保留、typed NULL/坏日期文本错误、日数域不被扩大、身份/tag/原树/固定点、未就绪/analyzed、provider资格/错误、transform生命周期、真实列批次NULL/重复与生产实例销毁后的描述重绑。原类型传播框架仍由既有 type_coercion_rule 测试验证；不把本批局部字段转换当作新类型传播算法。[本批最终四项报告](../../runs/test-runner/20261123-datetime-coercion-final-r3/report.json)通过，范围为两个日期规则/native组合、日期节点、原传播框架与模块边界。首轮因新测试夹具漏实现RuleExecutor.name及误用protected RuleId接口而[编译失败](../../runs/test-runner/20261123-datetime-coercion-final/report.json)，未执行测试；[第二轮](../../runs/test-runner/20261123-datetime-coercion-final-r2/report.json)其余三项通过，新日期coercion测试发现独立规则ID仅在源测试域登记。已据固定 RuleIdCollection.scala:183–206 保留原登记域，通过现有 testing_rules 参数作显式测试模式适配；不能把测试ID移入生产表掩盖问题。最终生产路径须经 Combined.transform，独立规则测试显式开启测试ID。
 
+全图迁移隔离分支已适配Datetime原完整消费者：实际普通/ANSI规则及Batch经NodeFactory/Member持有，Cast服务显式捕获受控连接与真实Attribute输入列表；坏工厂、TRY工厂和计数闭包沿确切PlanningClosure，保Combined顺序及原规则ID域。保原21处check调用（含辅助函数）、8处rejects调用、全部原字符串与SQL，新增独立构造frame退出及GC后producer连接释放检查，再通过显式Root在新实例恢复原日期描述。未改日期策略、类型支持或产品执行机制。本包尚未编译/运行，待window-frame/alias组集中验证，不替代完整注册范围或独立审查。
+
+
 **非阻塞待办，仍属完整目标：** 两个 helper 的 SubtractTimestamps 混合日期/时间戳/NTZ分支，以及普通 helper 的 TimeAdd(String) 分支，依赖相应永久节点，尚未移植；没有按名称或通用函数节点模拟。未定型NULL、[String day/普通StringLiteralCoercion](#string-literal-type-coercion)及ImplicitTypeCasts已有当前节点域，剩余NULL/类型资格及完整 ANSI/普通 combined 列表与 Analyzer默认组装仍须原模块补齐；ANSI String 保持未解析，由其上游源转换负责，compiler明确拒绝未解析描述。完成条件是所有必要原节点/分支、native资格、源序列和真实默认分析/PG交接验证，不以当前两条可运行规则作为整个 TypeCoercion 完成。
 
 
