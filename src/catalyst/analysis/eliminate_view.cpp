@@ -21,7 +21,7 @@ namespace cspark::catalyst {
 LogicalPlan::Ptr EliminateView::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null EliminateView plan");
     return plan->transform_up([](const Ptr &p) -> std::optional<Ptr> {
-        if (const auto view = std::dynamic_pointer_cast<const View>(p)) return view->child();
+        if (const auto view = CurrentAccess::get().cast<const View>(p)) return view->child();
         return {};
     });
 }

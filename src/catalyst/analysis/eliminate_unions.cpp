@@ -23,7 +23,7 @@ LogicalPlan::Ptr EliminateUnions::apply(const Ptr &plan) const {
     return plan->resolve_operators_down_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::UNION);
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto *un = dynamic_cast<const Union *>(node.get())) if (un->children().size() == 1) return un->children().front();
+        if (const auto *un = dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (un->children().size() == 1) return un->children().front();
         return {};
     });
 }

@@ -23,7 +23,7 @@ LogicalPlan::Ptr EliminateLazyExpression::apply(const Ptr &plan) const {
     return plan->resolve_expressions_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::LAZY_EXPRESSION);
     }, unknown_rule_id, [](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (const auto *lazy = dynamic_cast<const LazyExpression *>(expression.get())) return lazy->child();
+        if (const auto *lazy = dynamic_cast<const LazyExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return lazy->child();
         return {};
     });
 }

@@ -23,8 +23,8 @@ LogicalPlan::Ptr EliminateEventTimeWatermark::apply(const Ptr &plan) const {
     return plan->resolve_operators_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::EVENT_TIME_WATERMARK);
     },unknown_rule_id,[](const Ptr &node)->std::optional<Ptr> {
-        if(const auto *watermark=dynamic_cast<const EventTimeWatermark *>(node.get());watermark&&watermark->child()->resolved()&&!watermark->child()->is_streaming())return watermark->child();
-        if(const auto *update=dynamic_cast<const UpdateEventTimeWatermarkColumn *>(node.get());update&&update->child()->resolved()&&!update->child()->is_streaming())return update->child();
+        if(const auto *watermark=dynamic_cast<const EventTimeWatermark *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());watermark&&watermark->child()->resolved()&&!watermark->child()->is_streaming())return watermark->child();
+        if(const auto *update=dynamic_cast<const UpdateEventTimeWatermarkColumn *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());update&&update->child()->resolved()&&!update->child()->is_streaming())return update->child();
         return {};
     });
 }

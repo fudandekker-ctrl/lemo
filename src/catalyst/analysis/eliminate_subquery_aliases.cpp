@@ -21,7 +21,7 @@ namespace cspark::catalyst {
 LogicalPlan::Ptr EliminateSubqueryAliases::apply(const Ptr&plan)const{
     if(!plan)throw std::invalid_argument("null alias elimination plan");
     return AnalysisHelperContext::allow_invoking_transforms_in_analyzer([&]{
-        return plan->transform_up_with_pruning([](const TreePatternBits&){return true;},rule_id(),[](const Ptr&p)->std::optional<Ptr>{if(const auto*a=dynamic_cast<const SubqueryAlias*>(p.get()))return a->child();return {};});
+        return plan->transform_up_with_pruning([](const TreePatternBits&){return true;},rule_id(),[](const Ptr&p)->std::optional<Ptr>{if(const auto*a=dynamic_cast<const SubqueryAlias*>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))return a->child();return {};});
     });
 }
 } // namespace cspark::catalyst
