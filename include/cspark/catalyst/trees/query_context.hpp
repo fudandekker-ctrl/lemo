@@ -34,7 +34,7 @@ public:
 };
 class SQLQueryContext final : public QueryContext {
 public:
-    explicit SQLQueryContext(Origin origin) : origin_(std::move(origin)) {}
+    explicit SQLQueryContext(Origin origin) : origin_(prepare_origin(origin)) {}
     QueryContextType context_type() const override { return QueryContextType::SQL; }
     std::u16string object_type() const override { return origin_.object_type.value_or(u""); }
     std::u16string object_name() const override { return origin_.object_name.value_or(u""); }
