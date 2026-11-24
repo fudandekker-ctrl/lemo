@@ -20,64 +20,66 @@
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace cspark::catalyst;
 void check(bool v,const char *m) { if (!v) throw std::runtime_error(m); }
-auto literal_alias(const char *name) { return std::make_shared<Alias>(std::make_shared<Literal>(duckdb::Value(1)),name); }
+auto literal_alias(const char *name) { return make_node<Alias>(make_node<Literal>(duckdb::Value(1)),name); }
 template<class Error,class F> void rejects(F f) { try { f(); } catch (const Error &) { return; } throw std::runtime_error("missing error"); }
 void chains() {
-    LateralColumnAliasRegistryImpl registry({});
-    auto a=registry.with_new_lca_scope([] { return literal_alias("a"); });
-    auto b=registry.with_new_lca_scope([&] { return std::make_shared<Alias>(*registry.get_attribute("A"),"b"); });
-    auto c=registry.with_new_lca_scope([&] { return std::make_shared<Alias>(*registry.get_attribute("b"),"c"); });
-    auto d=registry.with_new_lca_scope([&] {
-        registry.get_attribute("a");return std::make_shared<Alias>(*registry.get_attribute("c"),"d");
+    auto registry=make_node<LateralColumnAliasRegistryImpl>(std::vector<AttributePtr>{});
+    auto a=registry->with_new_lca_scope([] { return literal_alias("a"); });
+    auto b=registry->with_new_lca_scope([&] { return make_node<Alias>(*registry->get_attribute("A"),"b"); });
+    auto c=registry->with_new_lca_scope([&] { return make_node<Alias>(*registry->get_attribute("b"),"c"); });
+    auto d=registry->with_new_lca_scope([&] {
+        registry->get_attribute("a");return make_node<Alias>(*registry->get_attribute("c"),"d");
     });
-    auto independent=registry.with_new_lca_scope([] { return literal_alias("independent"); });
-    const auto &levels=registry.get_alias_dependency_levels();
+    auto independent=registry->with_new_lca_scope([] { return literal_alias("independent"); });
+    const auto &levels=registry->get_alias_dependency_levels();
     check(levels.size()==4 && levels[0]==std::vector<LateralColumnAliasRegistry::AliasPtr>{a,independent} && levels[1][0]==b && levels[2][0]==c && levels[3][0]==d,"dependency uses maximum referenced level plus one and preserves order");
-    check(!registry.get_attribute("missing") && registry.get_attribute("B").value()->expr_id()==b->expr_id(),"case-insensitive lookup and miss");
-    check(!registry.is_attribute_laterally_referenced(a->to_attribute()),"lookup does not automatically mark referenced alias");
-    registry.mark_attribute_laterally_referenced(a->to_attribute());
-    check(registry.is_attribute_laterally_referenced(a->to_attribute()),"explicit mark uses structural attribute equality");
-    check(!registry.is_attribute_laterally_referenced(a->to_attribute()->with_name("renamed")),"same ExprId with changed name is not equal in source HashSet");
-    check(!registry.is_attribute_laterally_referenced(a->to_attribute()->with_nullability(!a->nullable())),"same ExprId with changed nullability is not equal");
+    check(!registry->get_attribute("missing") && registry->get_attribute("B").value()->expr_id()==b->expr_id(),"case-insensitive lookup and miss");
+    check(!registry->is_attribute_laterally_referenced(a->to_attribute()),"lookup does not automatically mark referenced alias");
+    registry->mark_attribute_laterally_referenced(a->to_attribute());
+    check(registry->is_attribute_laterally_referenced(a->to_attribute()),"explicit mark uses structural attribute equality");
+    check(!registry->is_attribute_laterally_referenced(a->to_attribute()->with_name("renamed")),"same ExprId with changed name is not equal in source HashSet");
+    check(!registry->is_attribute_laterally_referenced(a->to_attribute()->with_nullability(!a->nullable())),"same ExprId with changed nullability is not equal");
 }
 void ambiguity_and_failures() {
-    auto a=std::make_shared<AttributeReference>("a",duckdb::LogicalType::INTEGER);
-    LateralColumnAliasRegistryImpl duplicate({a,a});
-    try { duplicate.get_attribute("A");throw std::runtime_error("ambiguous input accepted"); }
+    auto a=make_node<AttributeReference>("a",duckdb::LogicalType::INTEGER);
+    auto duplicate=make_node<LateralColumnAliasRegistryImpl>(std::vector<AttributePtr>{a,a});
+    try { duplicate->get_attribute("A");throw std::runtime_error("ambiguous input accepted"); }
     catch (const AnalysisException &e) { check(e.condition=="AMBIGUOUS_LATERAL_COLUMN_ALIAS" && e.sql_state=="42702" && e.parameters.at("n")=="2" && e.parameters.at("name")=="`A`","source structured ambiguity including duplicate attributes"); }
     auto generated=a->with_name("__auto_generated_subquery_name.x");
-    LateralColumnAliasRegistryImpl generated_names({generated,generated});
-    try { generated_names.get_attribute(generated->name());throw std::runtime_error("missing generated-name ambiguity"); }
+    auto generated_names=make_node<LateralColumnAliasRegistryImpl>(std::vector<AttributePtr>{generated,generated});
+    try { generated_names->get_attribute(generated->name());throw std::runtime_error("missing generated-name ambiguity"); }
     catch (const AnalysisException &e) { check(e.parameters.at("name")=="`x`","source toSQLId removes generated qualifier in diagnostics"); }
-    LateralColumnAliasRegistryImpl aliases({});
-    aliases.with_new_lca_scope([] { return literal_alias("x"); });
-    aliases.with_new_lca_scope([] { return literal_alias("X"); });
-    rejects<AnalysisException>([&] { aliases.get_attribute("x"); });
-    LateralColumnAliasRegistryImpl registry({});
-    registry.with_new_lca_scope([] { return literal_alias("a"); });
-    rejects<std::runtime_error>([&] { registry.with_new_lca_scope([&]() -> LateralColumnAliasRegistry::AliasPtr { registry.get_attribute("a");throw std::runtime_error("body failed"); }); });
-    check(registry.get_alias_dependency_levels().size()==1,"failed body does not register an alias");
-    auto next=registry.with_new_lca_scope([] { return literal_alias("next"); });
-    check(registry.get_alias_dependency_levels()[0].back()==next,"failed dependency scope is popped before next alias");
-    rejects<UnsupportedMetadataOperation>([&] { registry.get_attribute("中文"); });
-    LateralColumnAliasRegistryImpl nested({});
-    auto outer=nested.with_new_lca_scope([&] { nested.with_new_lca_scope([] { return literal_alias("inner"); });return literal_alias("outer"); });
-    check(nested.get_alias_dependency_levels()[0].size()==2 && nested.get_alias_dependency_levels()[0].back()==outer,"nested alias dependency scopes register in completion order");
+    auto aliases=make_node<LateralColumnAliasRegistryImpl>(std::vector<AttributePtr>{});
+    aliases->with_new_lca_scope([] { return literal_alias("x"); });
+    aliases->with_new_lca_scope([] { return literal_alias("X"); });
+    rejects<AnalysisException>([&] { aliases->get_attribute("x"); });
+    auto registry=make_node<LateralColumnAliasRegistryImpl>(std::vector<AttributePtr>{});
+    registry->with_new_lca_scope([] { return literal_alias("a"); });
+    rejects<std::runtime_error>([&] { registry->with_new_lca_scope([&]() -> LateralColumnAliasRegistry::AliasPtr { registry->get_attribute("a");throw std::runtime_error("body failed"); }); });
+    check(registry->get_alias_dependency_levels().size()==1,"failed body does not register an alias");
+    auto next=registry->with_new_lca_scope([] { return literal_alias("next"); });
+    check(registry->get_alias_dependency_levels()[0].back()==next,"failed dependency scope is popped before next alias");
+    rejects<UnsupportedMetadataOperation>([&] { registry->get_attribute("中文"); });
+    auto nested=make_node<LateralColumnAliasRegistryImpl>(std::vector<AttributePtr>{});
+    auto outer=nested->with_new_lca_scope([&] { nested->with_new_lca_scope([] { return literal_alias("inner"); });return literal_alias("outer"); });
+    check(nested->get_alias_dependency_levels()[0].size()==2 && nested->get_alias_dependency_levels()[0].back()==outer,"nested alias dependency scopes register in completion order");
 }
 void disabled() {
-    LateralColumnAliasProhibitedRegistry registry;int calls=0;
+    auto registry=make_node<LateralColumnAliasProhibitedRegistry>();int calls=0;
     auto alias=literal_alias("a");
-    check(registry.with_new_lca_scope([&] { ++calls;return alias; })==alias && calls==1,"disabled registry evaluates body exactly once without registration");
-    rejects<CatalystInternalError>([&] { registry.get_attribute("a"); });
-    rejects<CatalystInternalError>([&] { registry.get_alias_dependency_levels(); });
-    rejects<CatalystInternalError>([&] { registry.mark_attribute_laterally_referenced(alias->to_attribute()); });
-    rejects<CatalystInternalError>([&] { registry.is_attribute_laterally_referenced(alias->to_attribute()); });
+    check(registry->with_new_lca_scope([&] { ++calls;return alias; })==alias && calls==1,"disabled registry evaluates body exactly once without registration");
+    rejects<CatalystInternalError>([&] { registry->get_attribute("a"); });
+    rejects<CatalystInternalError>([&] { registry->get_alias_dependency_levels(); });
+    rejects<CatalystInternalError>([&] { registry->mark_attribute_laterally_referenced(alias->to_attribute()); });
+    rejects<CatalystInternalError>([&] { registry->is_attribute_laterally_referenced(alias->to_attribute()); });
 }
 }
 int main() {
-    try { chains();ambiguity_and_failures();disabled();std::cout<<"Lateral alias registry contracts passed\n";return 0; }
+    try { cspark::execution::PlanningHeapHost host;host.invoke([](cspark::execution::PlanningOwnerAccess &){chains();ambiguity_and_failures();disabled();});std::cout<<"Lateral alias registry contracts passed\n";return 0; }
     catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

@@ -29,24 +29,26 @@
 #include "cspark/catalyst/expressions/coalesce.hpp"
 #include "cspark/catalyst/expressions/lambda_function.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace cspark::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-auto literal(int n) { return NodeFactory<Literal>::make(CurrentAccess::get(),duckdb::Value::INTEGER(n)); }
-auto name(const std::string &text) { return NodeFactory<UnresolvedAttribute>::make(CurrentAccess::get(),std::vector<std::string>{text}); }
-auto alias(Expression::Ptr child, const std::string &text) { return NodeFactory<Alias>::make(CurrentAccess::get(),std::move(child), text); }
-auto make_resolver(Resolver::Extensions extensions={},Resolver::Extensions metadata={},ResolverSettings settings={}){return NodeFactory<Resolver>::make(CurrentAccess::get(),PlanningBorrow<const CatalogManager>{},std::move(extensions),std::move(metadata),std::move(settings));}
+auto literal(int n) { return make_node<Literal>(duckdb::Value::INTEGER(n)); }
+auto name(const std::string &text) { return make_node<UnresolvedAttribute>(std::vector<std::string>{text}); }
+auto alias(Expression::Ptr child, const std::string &text) { return make_node<Alias>(std::move(child), text); }
+auto make_resolver(Resolver::Extensions extensions={},Resolver::Extensions metadata={},ResolverSettings settings={}){return make_node<Resolver>(PlanningBorrow<const CatalogManager>{},std::move(extensions),std::move(metadata),std::move(settings));}
 bool same_attributes(const LogicalPlan::Attributes &left, const LogicalPlan::Attributes &right) {
     if (left.size() != right.size()) return false;
     for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
 void names_and_ids() {
-    auto attribute = NodeFactory<AttributeReference>::make(CurrentAccess::get(),"col", duckdb::LogicalType::INTEGER);
-    auto input = NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{attribute});
+    auto attribute = make_node<AttributeReference>("col", duckdb::LogicalType::INTEGER);
+    auto input = make_node<LocalRelation>(LogicalPlan::Attributes{attribute});
     auto same_alias = alias(literal(1), "constant");
-    auto inner = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{name("COL"), same_alias}, input);
-    auto outer = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{name("col"), same_alias}, inner);
+    auto inner = make_node<Project>(Project::ProjectList{name("COL"), same_alias}, input);
+    auto outer = make_node<Project>(Project::ProjectList{name("col"), same_alias}, inner);
     outer->set_tag_value(LogicalPlan::plan_id_tag, int64_t{42});
     auto resolver=make_resolver();
     auto result = CurrentAccess::get().cast<const Project>(resolver->resolve(outer));
@@ -59,19 +61,19 @@ void names_and_ids() {
     check(result->get_tag_value(LogicalPlan::plan_id_tag) == 42 &&
           same_attributes(resolver->get_name_scopes()->top()->output(), result->output()),
           "plan tag and final scope expose resolved project identity");
-    NodeFactory<ResolutionValidator>::make(CurrentAccess::get())->validate_plan(result);
+    make_node<ResolutionValidator>()->validate_plan(result);
     auto implicit=make_resolver();
-    auto unresolved = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{NodeFactory<UnresolvedAlias>::make(CurrentAccess::get(),literal(8))},
-                                               NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    auto unresolved = make_node<Project>(Project::ProjectList{make_node<UnresolvedAlias>(literal(8))},
+                                               make_node<OneRowRelation>());
     auto named = CurrentAccess::get().cast<const Project>(implicit->resolve(unresolved));
     check(named->project_list()[0]->name() == "8", "AliasResolver uses real AliasResolution for implicit literal name");
 }
 void subquery_copy_and_attribute_metadata() {
     auto metadata = MetadataBuilder().put("__dataset_id", int64_t{1})
         .put("__col_position", int64_t{0}).put("user_note", std::string("keep")).build();
-    auto attribute = NodeFactory<AttributeReference>::make(CurrentAccess::get(),"x", duckdb::LogicalType::INTEGER, true, metadata);
-    auto input = NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{attribute});
-    auto source = NodeFactory<SubqueryAlias>::make(CurrentAccess::get(),"table_alias", input);
+    auto attribute = make_node<AttributeReference>("x", duckdb::LogicalType::INTEGER, true, metadata);
+    auto input = make_node<LocalRelation>(LogicalPlan::Attributes{attribute});
+    auto source = make_node<SubqueryAlias>("table_alias", input);
     source->set_analyzed();
     auto resolver=make_resolver();
     auto result = CurrentAccess::get().cast<const SubqueryAlias>(resolver->resolve(source));
@@ -81,7 +83,7 @@ void subquery_copy_and_attribute_metadata() {
           "subquery alias exposes qualified output after fresh copy");
     auto reference_resolver=make_resolver();
     auto resolved = CurrentAccess::get().cast<const Project>(reference_resolver->resolve(
-        NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{attribute}, input)));
+        make_node<Project>(Project::ProjectList{attribute}, input)));
     auto output = resolved->output()[0];
     check(output->expr_id() == attribute->expr_id() && output->metadata().contains("user_note") &&
           !output->metadata().contains("__dataset_id") && !output->metadata().contains("__col_position"),
@@ -89,8 +91,8 @@ void subquery_copy_and_attribute_metadata() {
 }
 void lateral_project_chain() {
     auto a = alias(literal(1), "a"), b = alias(name("a"), "b"), c = alias(name("b"), "c");
-    auto input = NodeFactory<OneRowRelation>::make(CurrentAccess::get());
-    auto original = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{a, b, c}, input);
+    auto input = make_node<OneRowRelation>();
+    auto original = make_node<Project>(Project::ProjectList{a, b, c}, input);
     auto resolver=make_resolver();
     auto top = CurrentAccess::get().cast<const Project>(resolver->resolve(original));
     auto level_one = CurrentAccess::get().cast<const Project>(top->child());
@@ -104,7 +106,7 @@ void lateral_project_chain() {
     check(top->output()[0]->expr_id() == a->expr_id() && top->output()[1]->expr_id() == b->expr_id() &&
           top->missing_input().empty() && level_one->missing_input().empty(),
           "LCA layers keep original alias IDs without missing references");
-    NodeFactory<ResolutionValidator>::make(CurrentAccess::get())->validate_plan(top);
+    make_node<ResolutionValidator>()->validate_plan(top);
     check(resolver->get_name_scopes()->top()->output().size() == 3,
           "child scope is restored then overwritten with only final user output");
     ResolverSettings disabled; disabled.name_scope.lateral_column_alias_implicit_enabled = false;
@@ -118,8 +120,8 @@ void diagnostics_and_failure() {
     auto resolver=make_resolver();
     auto outer_scope = resolver->get_name_scopes()->top();
     try {
-        resolver->resolve(NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{alias(missing, "x")},
-                                                  NodeFactory<OneRowRelation>::make(CurrentAccess::get())));
+        resolver->resolve(make_node<Project>(Project::ProjectList{alias(missing, "x")},
+                                                  make_node<OneRowRelation>()));
         throw std::runtime_error("unresolved column was accepted");
     } catch (const AnalysisException &error) {
         check(error.sql_state == "42703" && error.origin.line == 7 && error.origin.start_position == 12,
@@ -128,21 +130,21 @@ void diagnostics_and_failure() {
     check(resolver->get_name_scopes()->top() == outer_scope && !CurrentOrigin::get().line,
           "project failure restores name scope and thread origin; failed resolver is discarded");
     auto bad_filter=make_resolver();
-    try { bad_filter->resolve(NodeFactory<Filter>::make(CurrentAccess::get(),literal(1), NodeFactory<OneRowRelation>::make(CurrentAccess::get())));
+    try { bad_filter->resolve(make_node<Filter>(literal(1), make_node<OneRowRelation>()));
           throw std::runtime_error("nonboolean filter was accepted"); }
     catch (const AnalysisException &error) { check(error.condition == "DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN", "filter rejects nonboolean after child resolution"); }
     auto generic=make_resolver();
-    try { generic->resolve(NodeFactory<Filter>::make(CurrentAccess::get(),NodeFactory<Coalesce>::make(CurrentAccess::get(),Expression::Children{Literal::true_literal()}),
-                                                  NodeFactory<OneRowRelation>::make(CurrentAccess::get())));
+    try { generic->resolve(make_node<Filter>(make_node<Coalesce>(Expression::Children{Literal::true_literal()}),
+                                                  make_node<OneRowRelation>()));
           throw std::runtime_error("generic native type preparation was skipped"); }
     catch (const UnsupportedAnalysisPath &) {}
     auto metadata=make_resolver();
-    try { metadata->lookup_metadata_and_resolve(NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    try { metadata->lookup_metadata_and_resolve(make_node<OneRowRelation>());
           throw std::runtime_error("missing metadata provider was bypassed"); }
     catch (const UnsupportedAnalysisPath &) {}
     auto owner=make_resolver();
-    auto logger=NodeFactory<PlanLogger>::make(CurrentAccess::get());
-    auto expressions=NodeFactory<ExpressionResolver>::make(CurrentAccess::get(),owner->get_name_scopes(),PlanningBorrow<const FunctionResolution>{},logger,true);
+    auto logger=make_node<PlanLogger>();
+    auto expressions=make_node<ExpressionResolver>(owner->get_name_scopes(),PlanningBorrow<const FunctionResolution>{},logger,true);
     check(expressions->get_name_scopes()==owner->get_name_scopes(),"expression resolver borrows actual owner scopes");
     auto already_resolved = literal(4);
     already_resolved->set_tag_value(ExpressionResolver::SINGLE_PASS_SUBTREE_BOUNDARY, std::monostate{});
@@ -152,9 +154,9 @@ void diagnostics_and_failure() {
           already_resolved->get_tag_value(ExpressionResolver::SINGLE_PASS_IS_LCA).has_value() &&
           expressions->get_expression_resolution_context_stack().empty(),
           "real consumer pops only boundary before requiring or pushing operator context");
-    auto input_attr = NodeFactory<AttributeReference>::make(CurrentAccess::get(),"x", duckdb::LogicalType::INTEGER);
+    auto input_attr = make_node<AttributeReference>("x", duckdb::LogicalType::INTEGER);
     owner->get_name_scopes()->overwrite_top({input_attr});
-    try { expressions->resolve_expression_tree_in_operator(name("x"), NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    try { expressions->resolve_expression_tree_in_operator(name("x"), make_node<OneRowRelation>());
           throw std::runtime_error("missing mapping was auto-initialized"); }
     catch (const CatalystInternalError &) {}
 }
@@ -181,13 +183,13 @@ public:
 private:mutable PlanningFields<size_t,size_t> fields_;
 };
 void result_guards() {
-    auto source = NodeFactory<Repartition>::make(CurrentAccess::get(),2, true, NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    auto source = make_node<Repartition>(2, true, make_node<OneRowRelation>());
     for (bool same_name : {false, true}) {
-        auto input = NodeFactory<AttributeReference>::make(CurrentAccess::get(),"x", duckdb::LogicalType::INTEGER);
-        auto missing = NodeFactory<AttributeReference>::make(CurrentAccess::get(),same_name ? "x" : "missing", duckdb::LogicalType::INTEGER);
-        auto broken = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{missing},
-            NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{input}));
-        auto resolver=make_resolver({NodeFactory<ReplaceExtension>::make(CurrentAccess::get(),"broken", broken)});
+        auto input = make_node<AttributeReference>("x", duckdb::LogicalType::INTEGER);
+        auto missing = make_node<AttributeReference>(same_name ? "x" : "missing", duckdb::LogicalType::INTEGER);
+        auto broken = make_node<Project>(Project::ProjectList{missing},
+            make_node<LocalRelation>(LogicalPlan::Attributes{input}));
+        auto resolver=make_resolver({make_node<ReplaceExtension>("broken", broken)});
         try { resolver->resolve(source); throw std::runtime_error("extension missing input was accepted"); }
         catch (const AnalysisException &error) {
             check(error.condition == (same_name ? "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION" :
@@ -196,36 +198,37 @@ void result_guards() {
         }
     }
     auto generic=make_resolver();
-    auto unsupported = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{alias(NodeFactory<Coalesce>::make(CurrentAccess::get(),
-        Expression::Children{literal(1), literal(2)}), "x")}, NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    auto unsupported = make_node<Project>(Project::ProjectList{alias(make_node<Coalesce>(
+        Expression::Children{literal(1), literal(2)}), "x")}, make_node<OneRowRelation>());
     try { generic->resolve(unsupported); throw std::runtime_error("children-resolved was treated as native binding"); }
     catch (const UnsupportedAnalysisPath &) {}
     auto lambda=make_resolver();
-    auto variable = NodeFactory<UnresolvedNamedLambdaVariable>::make(CurrentAccess::get(),std::vector<std::string>{"arg"});
-    try { lambda->resolve(NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{variable}, NodeFactory<OneRowRelation>::make(CurrentAccess::get())));
+    auto variable = make_node<UnresolvedNamedLambdaVariable>(std::vector<std::string>{"arg"});
+    try { lambda->resolve(make_node<Project>(Project::ProjectList{variable}, make_node<OneRowRelation>()));
           throw std::runtime_error("unresolved lambda was accepted"); }
     catch (const ExplicitlyUnsupportedResolverFeature &) {}
 }
 void extensions_and_logging() {
-    auto source = NodeFactory<Repartition>::make(CurrentAccess::get(),2, true, NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
-    auto noop = NodeFactory<ReplaceExtension>::make(CurrentAccess::get(),"none", nullptr);
-    auto first = NodeFactory<ReplaceExtension>::make(CurrentAccess::get(),"first", NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
-    auto second = NodeFactory<ReplaceExtension>::make(CurrentAccess::get(),"second", NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    auto source = make_node<Repartition>(2, true, make_node<OneRowRelation>());
+    auto noop = make_node<ReplaceExtension>("none", nullptr);
+    auto first = make_node<ReplaceExtension>("first", make_node<OneRowRelation>());
+    auto second = make_node<ReplaceExtension>("second", make_node<OneRowRelation>());
     auto ambiguous=make_resolver({noop, first, second});
     try { ambiguous->resolve(source); throw std::runtime_error("ambiguous extensions were accepted"); }
     catch (const AnalysisException &error) { check(error.condition == "AMBIGUOUS_RESOLVER_EXTENSION" &&
           error.parameters.at("extensions") == "first, second", "ambiguous extension names retain source order"); }
     check(noop->calls() == 1 && first->calls() == 1 && second->calls() == 1,
           "each extension is invoked once even after a match");
-    auto output = NodeFactory<AttributeReference>::make(CurrentAccess::get(),"v", duckdb::LogicalType::INTEGER);
-    auto unique = NodeFactory<ReplaceExtension>::make(CurrentAccess::get(),"only", NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{output}));
-    auto counts=NodeFactory<LogCounts>::make(CurrentAccess::get());
+    auto output = make_node<AttributeReference>("v", duckdb::LogicalType::INTEGER);
+    auto unique = make_node<ReplaceExtension>("only", make_node<LocalRelation>(LogicalPlan::Attributes{output}));
+    auto counts=make_node<LogCounts>();
     ResolverSettings settings;
     settings.plan_logger.plan_level = PlanChangeLogLevel::Info;
     settings.plan_logger.expression_level = PlanChangeLogLevel::Debug;
-    settings.plan_logger.sink=PlanningClosure<void(PlanChangeLogLevel,const std::string &)>::make(CurrentAccess::get(),counts,[](PlanningOwnerAccess &,const PlanningBorrow<const LogCounts> &captured,PlanChangeLogLevel level,const std::string &){captured->log(level);});
+    auto access=CurrentAccess::get();
+    settings.plan_logger.sink=PlanningClosure<void(PlanChangeLogLevel,const std::string &)>::make(access,counts,[](PlanningOwnerAccess &,const PlanningBorrow<const LogCounts> &captured,PlanChangeLogLevel level,const std::string &){captured->log(level);});
     auto resolver=make_resolver({unique}, {}, settings);
-    auto result = resolver->resolve(NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{name("v")}, source));
+    auto result = resolver->resolve(make_node<Project>(Project::ProjectList{name("v")}, source));
     check(result->resolved() && unique->calls() == 1 && counts->plans() == 4 && counts->expressions() == 2,
           "extension leaf initializes mapping and scope; plan/expression logging retains separate levels");
 }
