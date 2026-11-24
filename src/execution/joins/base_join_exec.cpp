@@ -27,8 +27,8 @@ std::string field(const std::string &label, const SparkPlan::Expressions &keys) 
 }
 std::string BaseJoinExec::simple_string_with_node_id() const {
     const auto &ids = catalyst::PlanOperatorIds::get();
-    const auto found = ids.find(any_self());
-    const auto op_id = found == ids.end() ? "unknown" : std::to_string(found->second);
+    const auto found = ids->lookup(any_self());
+    const auto op_id = !found ? "unknown" : std::to_string(*found);
     return node_name() + ' ' + join_type()->to_string() + " (" + op_id + ')';
 }
 std::string BaseJoinExec::verbose_string_with_operator_id(size_t) const {

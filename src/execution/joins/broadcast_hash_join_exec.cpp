@@ -22,40 +22,52 @@
 #include <algorithm>
 namespace cspark::execution::joins {
 namespace c = catalyst;
-BroadcastHashJoinExec::BroadcastHashJoinExec(Expressions left_keys, Expressions right_keys, c::JoinType::Ptr type,
-        c::BuildSide side, std::optional<c::Expression::Ptr> condition, Ptr left, Ptr right, bool null_aware, BroadcastHashJoinOptions options)
-    : HashJoin<>(std::move(left), std::move(right)), left_keys_(std::move(left_keys)), right_keys_(std::move(right_keys)),
-      type_(std::move(type)), build_side_(side), condition_(std::move(condition)), null_aware_(null_aware), options_(options) {
-    if (!type_ || (condition_ && !*condition_)) throw std::invalid_argument("BroadcastHashJoin requires non-null fields");
-    for (const auto &key : left_keys_) if (!key) throw std::invalid_argument("null left hash key");
-    for (const auto &key : right_keys_) if (!key) throw std::invalid_argument("null right hash key");
-    if (options_.output_partitioning_expand_limit < 0) throw std::invalid_argument("broadcast output partitioning expansion limit must be non-negative");
-    if (null_aware_ && (left_keys_.size() != 1 || right_keys_.size() != 1 ||
-        !dynamic_cast<const c::LeftAnti *>(type_.get()) || !(side == c::BuildRight) || condition_))
+BroadcastHashJoinExec::Prepared BroadcastHashJoinExec::prepare(PlanningOwnerAccess &access, Expressions left_keys, Expressions right_keys, c::JoinType::Ptr type, c::BuildSide build_side, std::optional<c::Expression::Ptr> condition, Ptr left, Ptr right, bool null_aware, BroadcastHashJoinOptions options) {
+    if (!type || (condition && !*condition)) throw std::invalid_argument("BroadcastHashJoin requires non-null fields");
+    for (auto key : left_keys) if (!key) throw std::invalid_argument("null left hash key");
+    for (auto key : right_keys) if (!key) throw std::invalid_argument("null right hash key");
+    if (options.output_partitioning_expand_limit < 0) throw std::invalid_argument("broadcast output partitioning expansion limit must be non-negative");
+    if (null_aware && (left_keys.size() != 1 || right_keys.size() != 1 ||
+            !dynamic_cast<const c::LeftAnti *>(type.get()) || !(build_side == c::BuildRight) || condition))
         throw std::invalid_argument("null-aware anti join requires one key per side, LeftAnti, BuildRight and no condition");
+    StoredExpressions stored_left, stored_right;
+    stored_left.reserve(left_keys.size()); stored_right.reserve(right_keys.size());
+    for (auto key : left_keys) stored_left.push_back(access.member(key));
+    for (auto key : right_keys) stored_right.push_back(access.member(key));
+    StoredCondition stored_condition;
+    if (condition) stored_condition = access.member(*condition);
+    return {{prepare_base(access, std::move(left), std::move(right)), {std::move(stored_left), std::move(stored_right),
+        access.member(type), std::move(stored_condition), catalyst::qualify_native(build_side), null_aware, options.output_partitioning_expand_limit}}};
 }
-std::vector<std::shared_ptr<const c::Distribution>> BroadcastHashJoinExec::required_child_distribution() const {
+BroadcastHashJoinExec::BroadcastHashJoinExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : HashJoin<>(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
+
+std::vector<PlanningBorrow<const c::Distribution>> BroadcastHashJoinExec::required_child_distribution() const {
+    auto access = c::CurrentAccess::get();
     // UnsafeRow integral packing is a JVM local representation optimization.
     // Preserve native typed slots; no Spark packed hash layout is asserted.
     const auto bound = c::BindReferences::bind_references(build_keys(), c::AttributeSeq(build_output()));
-    auto broadcast = std::make_shared<c::BroadcastDistribution>(std::make_shared<HashedRelationBroadcastMode>(bound, null_aware_));
-    auto unspecified = std::make_shared<c::UnspecifiedDistribution>();
-    if (build_side_ == c::BuildLeft) return {broadcast, unspecified};
+    auto broadcast = c::NodeFactory<c::BroadcastDistribution>::make(access, c::NodeFactory<HashedRelationBroadcastMode>::make(access, bound, is_null_aware_anti_join()));
+    auto unspecified = c::NodeFactory<c::UnspecifiedDistribution>::make(access);
+    if (build_side() == c::BuildLeft) return {broadcast, unspecified};
     return {unspecified, broadcast};
 }
 c::PartitioningPtr BroadcastHashJoinExec::expand(const c::PartitioningPtr &partitioning) const {
-    if (auto collection = std::dynamic_pointer_cast<const c::PartitioningCollection>(partitioning)) {
+    auto access = c::CurrentAccess::get();
+    if (auto collection = c::CurrentAccess::get().cast<const c::PartitioningCollection>(partitioning)) {
+    auto access = c::CurrentAccess::get();
         std::vector<c::PartitioningPtr> values;
         for (const auto &item : collection->partitionings()) {
-            if (std::dynamic_pointer_cast<const c::HashPartitioningLike>(item)) {
-                auto expanded = std::dynamic_pointer_cast<const c::PartitioningCollection>(expand(item));
-                values.insert(values.end(), expanded->partitionings().begin(), expanded->partitionings().end());
-            } else if (std::dynamic_pointer_cast<const c::PartitioningCollection>(item)) values.push_back(expand(item));
+            if (c::CurrentAccess::get().cast<const c::HashPartitioningLike>(item)) {
+                auto expanded = c::CurrentAccess::get().cast<const c::PartitioningCollection>(expand(item));
+                const auto alternatives = expanded->partitionings();
+                values.insert(values.end(), alternatives.begin(), alternatives.end());
+            } else if (c::CurrentAccess::get().cast<const c::PartitioningCollection>(item)) values.push_back(expand(item));
             else values.push_back(item);
         }
-        return std::make_shared<c::PartitioningCollection>(std::move(values));
+        return c::NodeFactory<c::PartitioningCollection>::make(access, std::move(values));
     }
-    auto hash = std::dynamic_pointer_cast<const c::HashPartitioningLike>(partitioning);
+    auto hash = c::CurrentAccess::get().cast<const c::HashPartitioningLike>(partitioning);
     if (!hash) return partitioning;
     std::unordered_map<c::Expression::Ptr, Expressions, c::ExpressionHash, c::StructuralExpressionEquals> mapping;
     const auto &stream = streamed_keys(), &build = build_keys();
@@ -64,58 +76,60 @@ c::PartitioningPtr BroadcastHashJoinExec::expand(const c::PartitioningPtr &parti
         auto found = mapping.find(node->canonicalized()); if (found == mapping.end()) return {};
         Expressions values{node}; values.insert(values.end(), found->second.begin(), found->second.end());
         return c::LazySequence<c::Expression::Ptr>::from_values(std::move(values));
-    }).take(static_cast<size_t>(options_.output_partitioning_expand_limit));
+    }).take(static_cast<size_t>(options().output_partitioning_expand_limit));
     std::vector<c::PartitioningPtr> result;
     for (const auto &expression : alternatives) {
-        auto value = std::dynamic_pointer_cast<const c::HashPartitioningLike>(expression);
+        auto value = c::CurrentAccess::get().cast<const c::HashPartitioningLike>(expression);
         if (!value) throw std::logic_error("broadcast hash expansion lost HashPartitioningLike role");
         result.push_back(value);
     }
-    return std::make_shared<c::PartitioningCollection>(std::move(result));
+    return c::NodeFactory<c::PartitioningCollection>::make(access, std::move(result));
 }
 c::PartitioningPtr BroadcastHashJoinExec::output_partitioning() const {
     auto partitioning = streamed_plan()->output_partitioning();
-    if (dynamic_cast<const c::InnerLike *>(type_.get()) && options_.output_partitioning_expand_limit > 0) return expand(partitioning);
+    if (dynamic_cast<const c::InnerLike *>(join_type().get()) && options().output_partitioning_expand_limit > 0) return expand(partitioning);
     return partitioning;
 }
 SparkPlan::Expressions BroadcastHashJoinExec::expression_arguments() const {
-    return c::collect_expression_arguments(left_keys_, right_keys_, condition_);
+    return c::collect_expression_arguments(left_keys(), right_keys(), condition());
 }
 SparkPlan::Ptr BroadcastHashJoinExec::copy_with_children(Children children) const {
+    auto access = c::CurrentAccess::get();
     if (children.size() != 2) throw std::invalid_argument("BroadcastHashJoinExec requires two children");
-    return std::make_shared<BroadcastHashJoinExec>(left_keys_, right_keys_, type_, build_side_, condition_, children[0], children[1], null_aware_, options_);
+    return c::NodeFactory<BroadcastHashJoinExec>::make(access, left_keys(), right_keys(), join_type(), build_side(), condition(), children[0], children[1], is_null_aware_anti_join(), options());
 }
 SparkPlan::Ptr BroadcastHashJoinExec::copy_with_expressions(Expressions expressions) const {
+    auto access = c::CurrentAccess::get();
     c::ExpressionFieldRewriter r(expressions);
-    auto left_keys = r.rewrite(left_keys_); auto right_keys = r.rewrite(right_keys_); auto condition = r.rewrite(condition_); r.require_consumed();
-    return std::make_shared<BroadcastHashJoinExec>(left_keys, right_keys, type_, build_side_, condition, left(), right(), null_aware_, options_);
+    auto left_keys = r.rewrite(this->left_keys()); auto right_keys = r.rewrite(this->right_keys()); auto condition = r.rewrite(this->condition()); r.require_consumed();
+    return c::NodeFactory<BroadcastHashJoinExec>::make(access, left_keys, right_keys, join_type(), build_side(), condition, left(), right(), is_null_aware_anti_join(), options());
 }
 bool BroadcastHashJoinExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const BroadcastHashJoinExec &>(plan);
-    if (*type_ != *other.type_ || null_aware_ != other.null_aware_ || !(build_side_ == other.build_side_) ||
-        options_.output_partitioning_expand_limit != other.options_.output_partitioning_expand_limit ||
-        left_keys_.size() != other.left_keys_.size() || right_keys_.size() != other.right_keys_.size() || bool(condition_) != bool(other.condition_)) return false;
+    if (*join_type() != *other.join_type() || is_null_aware_anti_join() != other.is_null_aware_anti_join() || !(build_side() == other.build_side()) ||
+        options().output_partitioning_expand_limit != other.options().output_partitioning_expand_limit ||
+        left_keys().size() != other.left_keys().size() || right_keys().size() != other.right_keys().size() || bool(condition()) != bool(other.condition())) return false;
     const auto a = expression_arguments(), b = other.expression_arguments();
     for (size_t i = 0; i < a.size(); ++i) if (!a[i]->fast_equals(*b[i])) return false;
     return true;
 }
 size_t BroadcastHashJoinExec::parameter_hash() const {
-    size_t hash = type_->hash_code();
-    hash = hash * 31 + null_aware_; hash = hash * 31 + options_.output_partitioning_expand_limit;
-    hash = hash * 31 + (build_side_ == c::BuildLeft);
-    hash = hash * 31 + left_keys_.size(); hash = hash * 31 + right_keys_.size(); hash = hash * 31 + bool(condition_);
+    size_t hash = join_type()->hash_code();
+    hash = hash * 31 + is_null_aware_anti_join(); hash = hash * 31 + options().output_partitioning_expand_limit;
+    hash = hash * 31 + (build_side() == c::BuildLeft);
+    hash = hash * 31 + left_keys().size(); hash = hash * 31 + right_keys().size(); hash = hash * 31 + bool(condition());
     for (const auto &expression : expression_arguments()) hash = hash * 31 + expression->hash_code();
     return hash;
 }
 std::string BroadcastHashJoinExec::arg_string(size_t fields) const {
     std::string result = "[";
-    for (size_t i = 0; i < std::min(fields, left_keys_.size()); ++i) { if (i) result += ", "; result += left_keys_[i]->simple_string(fields); }
+    for (size_t i = 0; i < std::min(fields, left_keys().size()); ++i) { if (i) result += ", "; result += left_keys()[i]->simple_string(fields); }
     result += "], [";
-    for (size_t i = 0; i < std::min(fields, right_keys_.size()); ++i) { if (i) result += ", "; result += right_keys_[i]->simple_string(fields); }
-    result += "], " + type_->to_string();
-    result += ", " + build_side_.to_string();
-    if (condition_) result += ", " + (*condition_)->simple_string(fields);
-    return result + (null_aware_ ? ", true" : ", false");
+    for (size_t i = 0; i < std::min(fields, right_keys().size()); ++i) { if (i) result += ", "; result += right_keys()[i]->simple_string(fields); }
+    result += "], " + join_type()->to_string();
+    result += ", " + build_side().to_string();
+    if (condition()) result += ", " + (*condition())->simple_string(fields);
+    return result + (is_null_aware_anti_join() ? ", true" : ", false");
 }
 std::string BroadcastHashJoinExec::code_arguments() const {
     auto codes = [](const Expressions &keys) {
@@ -123,16 +137,16 @@ std::string BroadcastHashJoinExec::code_arguments() const {
         for (size_t i = 0; i < keys.size(); ++i) { if (i) result += ','; result += keys[i]->as_code(); }
         return result + ']';
     };
-    return codes(left_keys_) + ',' + codes(right_keys_) + ',' + quote_json(type_->to_string()) + ',' + build_side_.to_string() + ',' +
-        (condition_ ? "Some(" + (*condition_)->as_code() + ')' : "None") + ',' + left()->as_code() + ',' + right()->as_code() + ',' +
-        (null_aware_ ? "true" : "false");
+    return codes(left_keys()) + ',' + codes(right_keys()) + ',' + quote_json(join_type()->to_string()) + ',' + build_side().to_string() + ',' +
+        (condition() ? "Some(" + (*condition())->as_code() + ')' : "None") + ',' + left()->as_code() + ',' + right()->as_code() + ',' +
+        (is_null_aware_anti_join() ? "true" : "false");
 }
 SparkPlan::JsonFields BroadcastHashJoinExec::json_fields() const {
-    JsonFields fields{{"joinType", quote_json(type_->to_string())}, {"isNullAwareAntiJoin", null_aware_ ? "true" : "false"}};
-    fields.emplace_back("buildSide", quote_json(build_side_.to_string()));
+    JsonFields fields{{"joinType", quote_json(join_type()->to_string())}, {"isNullAwareAntiJoin", is_null_aware_anti_join() ? "true" : "false"}};
+    fields.emplace_back("buildSide", quote_json(build_side().to_string()));
     return fields;
 }
-SparkPlan::BatchRDDPtr BroadcastHashJoinExec::do_execute() const {
+PlanningRDD::Ptr BroadcastHashJoinExec::do_execute() const {
     throw std::logic_error("BroadcastHashJoinExec requires the complete DuckDB Task join backend");
 }
 } // namespace cspark::execution::joins

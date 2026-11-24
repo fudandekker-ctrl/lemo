@@ -20,28 +20,48 @@
 namespace cspark::execution::joins {
 // HashedRelation.scala planning identity only. Native row/hash state is owned
 // by the DuckDB broadcast/Task adapter, not a JVM-compatible C++ hash table.
-class HashedRelationBroadcastMode final : public catalyst::BroadcastMode {
-public:
-    HashedRelationBroadcastMode(catalyst::Expression::Children keys, bool null_aware = false)
-        : keys_(std::move(keys)), null_aware_(null_aware) {
-        for (const auto &key : keys_) if (!key) throw std::invalid_argument("null broadcast hash key");
+class HashedRelationBroadcastMode final : public execution::PlanningHeapObject, public catalyst::BroadcastMode {
+    using StoredKeys = std::vector<cppgc::Member<const catalyst::Expression>>;
+    struct GCArgs { std::tuple<StoredKeys, bool> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<HashedRelationBroadcastMode>;
+    static Prepared prepare(PlanningOwnerAccess &access, catalyst::Expression::Children keys, bool null_aware = false) {
+        StoredKeys stored;
+        stored.reserve(keys.size());
+        for (auto key : keys) {
+            if (!key) throw std::invalid_argument("null broadcast hash key");
+            stored.push_back(access.member(key));
+        }
+        return {{{std::move(stored), null_aware}}};
     }
-    const catalyst::Expression::Children &keys() const { return keys_; }
-    bool is_null_aware() const { return null_aware_; }
+public:
+    HashedRelationBroadcastMode(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    catalyst::Expression::Children keys() const {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredKeys>::read(access, fields_.get<0>());
+    }
+    bool is_null_aware() const { return fields_.get<1>(); }
     Ptr canonicalized() const override {
-        catalyst::Expression::Children keys;
-        for (const auto &key : keys_) keys.push_back(key->canonicalized());
-        return std::make_shared<HashedRelationBroadcastMode>(std::move(keys), null_aware_);
+        auto access = catalyst::CurrentAccess::get();
+        catalyst::Expression::Children normalized;
+        for (auto key : keys()) normalized.push_back(key->canonicalized());
+        return catalyst::NodeFactory<HashedRelationBroadcastMode>::make(access, std::move(normalized), is_null_aware());
+    }
+    void Trace(cppgc::Visitor *visitor) const override {
+        PlanningHeapObject::Trace(visitor);
+        catalyst::BroadcastMode::Trace(visitor);
+        fields_.Trace(visitor);
     }
 protected:
     bool same_parameters(const catalyst::BroadcastMode &mode) const override {
         const auto &other = static_cast<const HashedRelationBroadcastMode &>(mode);
-        if (null_aware_ != other.null_aware_ || keys_.size() != other.keys_.size()) return false;
-        for (size_t i = 0; i < keys_.size(); ++i) if (!keys_[i]->fast_equals(*other.keys_[i])) return false;
+        const auto ours = keys(), theirs = other.keys();
+        if (is_null_aware() != other.is_null_aware() || ours.size() != theirs.size()) return false;
+        for (size_t i = 0; i < ours.size(); ++i) if (!ours[i]->fast_equals(*theirs[i])) return false;
         return true;
     }
 private:
-    const catalyst::Expression::Children keys_;
-    const bool null_aware_;
+    catalyst::PlanningFields<StoredKeys, bool> fields_;
 };
 } // namespace cspark::execution::joins

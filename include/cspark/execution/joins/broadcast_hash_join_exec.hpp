@@ -21,19 +21,34 @@
 namespace cspark::execution::joins {
 struct BroadcastHashJoinOptions { int32_t output_partitioning_expand_limit = 8; };
 class BroadcastHashJoinExec final : public HashJoin<> {
+    using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
+    using StoredCondition = std::optional<cppgc::Member<const catalyst::Expression>>;
+    using Stored = std::tuple<StoredExpressions, StoredExpressions, cppgc::Member<const catalyst::JoinType>, StoredCondition, catalyst::QualifiedNative<catalyst::BuildSide>, bool, int32_t>;
+    struct GCArgs { GCBase base; Stored fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<BroadcastHashJoinExec>;
+    static Prepared prepare(PlanningOwnerAccess &, Expressions, Expressions, catalyst::JoinType::Ptr, catalyst::BuildSide, std::optional<catalyst::Expression::Ptr>, Ptr, Ptr, bool = false, BroadcastHashJoinOptions = {});
 public:
-    BroadcastHashJoinExec(Expressions left_keys, Expressions right_keys, catalyst::JoinType::Ptr,
-        catalyst::BuildSide, std::optional<catalyst::Expression::Ptr> condition, Ptr left, Ptr right,
-        bool null_aware_anti_join = false, BroadcastHashJoinOptions = {});
-    const Expressions &left_keys() const override { return left_keys_; }
-    const Expressions &right_keys() const override { return right_keys_; }
-    const catalyst::JoinType::Ptr &join_type() const override { return type_; }
-    catalyst::BuildSide build_side() const override { return build_side_; }
-    const std::optional<catalyst::Expression::Ptr> &condition() const override { return condition_; }
-    bool is_null_aware_anti_join() const { return null_aware_; }
-    BroadcastHashJoinOptions options() const { return options_; }
+    BroadcastHashJoinExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { HashJoin<>::Trace(visitor); fields_.Trace(visitor); }
+    Expressions left_keys() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredExpressions>::read(access, std::get<0>(fields_.get<0>()));
+    }
+    Expressions right_keys() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredExpressions>::read(access, std::get<1>(fields_.get<0>()));
+    }
+    catalyst::JoinType::Ptr join_type() const override { return catalyst::CurrentAccess::get().local(std::get<2>(fields_.get<0>())); }
+    std::optional<catalyst::Expression::Ptr> condition() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredCondition>::read(access, std::get<3>(fields_.get<0>()));
+    }
+    catalyst::BuildSide build_side() const override { return std::get<4>(fields_.get<0>()).get(); }
+    bool is_null_aware_anti_join() const { return std::get<5>(fields_.get<0>()); }
+    BroadcastHashJoinOptions options() const { return {std::get<6>(fields_.get<0>())}; }
     catalyst::PartitioningPtr output_partitioning() const override;
-    std::vector<std::shared_ptr<const catalyst::Distribution>> required_child_distribution() const override;
+    std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
     std::string node_name() const override { return "BroadcastHashJoin"; }
     std::string arg_string(size_t max_fields = 25) const override;
     std::string code_arguments() const override;
@@ -44,14 +59,9 @@ protected:
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
     catalyst::PartitioningPtr expand(const catalyst::PartitioningPtr &) const;
-    const Expressions left_keys_, right_keys_;
-    const catalyst::JoinType::Ptr type_;
-    const catalyst::BuildSide build_side_;
-    const std::optional<catalyst::Expression::Ptr> condition_;
-    const bool null_aware_;
-    const BroadcastHashJoinOptions options_;
+    catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace cspark::execution::joins

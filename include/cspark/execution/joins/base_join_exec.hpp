@@ -18,17 +18,25 @@
 #pragma once
 #include "cspark/execution/spark_plan.hpp"
 #include "cspark/catalyst/plans/join_types.hpp"
+#include "cspark/catalyst/optimizer/join_selection_helper.hpp"
+
+namespace cspark::catalyst {
+template<> struct NativeQualification<BuildSide> {
+    // The exact final source value contains one Kind enum and no object edge.
+    static void validate(const BuildSide &) {}
+};
+}
 
 namespace cspark::execution::joins {
 class BaseJoinExec : public BinaryExecNode {
 public:
-    virtual const catalyst::JoinType::Ptr &join_type() const = 0;
-    virtual const std::optional<catalyst::Expression::Ptr> &condition() const = 0;
-    virtual const Expressions &left_keys() const = 0;
-    virtual const Expressions &right_keys() const = 0;
+    virtual catalyst::JoinType::Ptr join_type() const = 0;
+    virtual std::optional<catalyst::Expression::Ptr> condition() const = 0;
+    virtual Expressions left_keys() const = 0;
+    virtual Expressions right_keys() const = 0;
     std::string simple_string_with_node_id() const override;
     std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
 protected:
-    BaseJoinExec(Ptr left, Ptr right) : BinaryExecNode(std::move(left), std::move(right)) {}
+    BaseJoinExec(PlanningOwnerAccess &access, GCBase &&base) noexcept : BinaryExecNode(access, std::move(base)) {}
 };
 } // namespace cspark::execution::joins

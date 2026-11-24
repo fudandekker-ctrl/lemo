@@ -28,18 +28,20 @@ bool is_left_outer_or_single(const c::JoinType::Ptr &type) {
 }
 }
 std::string ShuffledJoin::node_name() const { return shuffled_join_node_name() + (is_skew_join() ? "(skew=true)" : ""); }
-std::vector<std::shared_ptr<const c::Distribution>> ShuffledJoin::required_child_distribution() const {
-    if (is_skew_join()) return {std::make_shared<c::UnspecifiedDistribution>(), std::make_shared<c::UnspecifiedDistribution>()};
-    return {std::make_shared<c::ClusteredDistribution>(left_keys(), require_all_cluster_keys_),
-            std::make_shared<c::ClusteredDistribution>(right_keys(), require_all_cluster_keys_)};
+std::vector<PlanningBorrow<const c::Distribution>> ShuffledJoin::required_child_distribution() const {
+    auto access = c::CurrentAccess::get();
+    if (is_skew_join()) return {c::NodeFactory<c::UnspecifiedDistribution>::make(access), c::NodeFactory<c::UnspecifiedDistribution>::make(access)};
+    return {c::NodeFactory<c::ClusteredDistribution>::make(access, left_keys(), require_all_cluster_keys_for_distribution()),
+            c::NodeFactory<c::ClusteredDistribution>::make(access, right_keys(), require_all_cluster_keys_for_distribution())};
 }
 c::PartitioningPtr ShuffledJoin::output_partitioning() const {
+    auto access = c::CurrentAccess::get();
     const auto &type = join_type();
     if (dynamic_cast<const c::InnerLike *>(type.get()))
-        return std::make_shared<c::PartitioningCollection>(std::vector<c::PartitioningPtr>{left()->output_partitioning(), right()->output_partitioning()});
+        return c::NodeFactory<c::PartitioningCollection>::make(access, std::vector<c::PartitioningPtr>{left()->output_partitioning(), right()->output_partitioning()});
     if (is_left_outer_or_single(type)) return left()->output_partitioning();
     if (dynamic_cast<const c::RightOuter *>(type.get())) return right()->output_partitioning();
-    if (dynamic_cast<const c::FullOuter *>(type.get())) return std::make_shared<c::UnknownPartitioning>(left()->output_partitioning()->num_partitions());
+    if (dynamic_cast<const c::FullOuter *>(type.get())) return c::NodeFactory<c::UnknownPartitioning>::make(access, left()->output_partitioning()->num_partitions());
     if (c::LeftExistence::unapply(type)) return left()->output_partitioning();
     throw std::invalid_argument("ShuffledJoin should not take " + type->to_string() + " as the JoinType");
 }

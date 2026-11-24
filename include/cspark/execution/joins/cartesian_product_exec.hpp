@@ -19,12 +19,21 @@
 #include "cspark/execution/joins/base_join_exec.hpp"
 namespace cspark::execution::joins {
 class CartesianProductExec final : public BaseJoinExec {
+    using StoredCondition = std::optional<cppgc::Member<const catalyst::Expression>>;
+    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const catalyst::JoinType>, std::optional<cppgc::Member<const catalyst::Expression>>> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<CartesianProductExec>;
+    static Prepared prepare(PlanningOwnerAccess &, Ptr, Ptr, std::optional<catalyst::Expression::Ptr> = {});
 public:
-    CartesianProductExec(Ptr left, Ptr right, std::optional<catalyst::Expression::Ptr> condition = {});
-    const catalyst::JoinType::Ptr &join_type() const override { return inner_; }
-    const Expressions &left_keys() const override { return no_keys_; }
-    const Expressions &right_keys() const override { return no_keys_; }
-    const std::optional<catalyst::Expression::Ptr> &condition() const override { return condition_; }
+    CartesianProductExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    catalyst::JoinType::Ptr join_type() const override { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
+    Expressions left_keys() const override { return {}; }
+    Expressions right_keys() const override { return {}; }
+    std::optional<catalyst::Expression::Ptr> condition() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredCondition>::read(access, fields_.get<1>());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { BaseJoinExec::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override;
     std::string node_name() const override { return "CartesianProduct"; }
     std::string arg_string(size_t max_fields = 25) const override;
@@ -36,10 +45,8 @@ protected:
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const std::optional<catalyst::Expression::Ptr> condition_;
-    const catalyst::JoinType::Ptr inner_ = std::make_shared<catalyst::Inner>();
-    const Expressions no_keys_;
+    catalyst::PlanningFields<cppgc::Member<const catalyst::JoinType>, std::optional<cppgc::Member<const catalyst::Expression>>> fields_;
 };
 } // namespace cspark::execution::joins

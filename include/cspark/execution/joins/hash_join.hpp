@@ -36,8 +36,8 @@ public:
     virtual catalyst::BuildSide build_side() const = 0;
     std::string simple_string_with_node_id() const override {
         const auto &ids = catalyst::PlanOperatorIds::get();
-        const auto found = ids.find(this->any_self());
-        const auto op_id = found == ids.end() ? "unknown" : std::to_string(found->second);
+        const auto found = ids->lookup(this->any_self());
+        const auto op_id = !found ? "unknown" : std::to_string(*found);
         return this->node_name() + ' ' + this->join_type()->to_string() + ' ' + build_side().to_string() + " (" + op_id + ')';
     }
     Attributes output() const override {
@@ -57,14 +57,17 @@ public:
     }
     catalyst::PartitioningPtr output_partitioning() const override { return property_streamed_plan()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return property_streamed_plan()->output_ordering(); }
+    void Trace(cppgc::Visitor *visitor) const override { PlanBase::Trace(visitor); cache_.Trace(visitor); }
 protected:
-    template<class... Args> explicit HashJoin(Args &&...args) : PlanBase(std::forward<Args>(args)...) {}
-    const Ptr &build_plan() const { initialize_plans(); return build_plan_; }
-    const Ptr &streamed_plan() const { initialize_plans(); return streamed_plan_; }
-    const Expressions &build_keys() const { initialize_keys(); return build_keys_; }
-    const Expressions &streamed_keys() const { initialize_keys(); return streamed_keys_; }
-    const Attributes &build_output() const { initialize_output(); return build_output_; }
-    const Attributes &streamed_output() const { initialize_output(); return streamed_output_; }
+    using GCBase = typename PlanBase::GCBase;
+    HashJoin(PlanningOwnerAccess &access, GCBase &&base) noexcept
+        : PlanBase(access, std::move(base)), cache_(Cache{nullptr, nullptr, {}, {}, {}, {}, false, false, false}) {}
+    Ptr build_plan() const { initialize_plans(); return catalyst::CurrentAccess::get().local(cache_.template get<0>()); }
+    Ptr streamed_plan() const { initialize_plans(); return catalyst::CurrentAccess::get().local(cache_.template get<1>()); }
+    Expressions build_keys() const { initialize_keys(); return read<StoredExpressions>(cache_.template get<2>()); }
+    Expressions streamed_keys() const { initialize_keys(); return read<StoredExpressions>(cache_.template get<3>()); }
+    Attributes build_output() const { initialize_output(); return read<StoredAttributes>(cache_.template get<4>()); }
+    Attributes streamed_output() const { initialize_output(); return read<StoredAttributes>(cache_.template get<5>()); }
 private:
     static void append(Attributes &out, Attributes values, bool nullable = false) {
         for (const auto &attribute : values) out.push_back(nullable ? attribute->with_nullability(true) : attribute);
@@ -79,39 +82,61 @@ private:
             dynamic_cast<const catalyst::LeftSingle *>(type.get()) || catalyst::LeftExistence::unapply(type)) return this->left();
         throw std::invalid_argument("HashJoin should not take " + type->to_string() + " as the JoinType with building right side");
     }
+    using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
+    using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
+    using Cache = std::tuple<cppgc::Member<const SparkPlan>, cppgc::Member<const SparkPlan>,
+        StoredExpressions, StoredExpressions, StoredAttributes, StoredAttributes, bool, bool, bool>;
+    template<class Stored> static auto read(const Stored &stored) {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<Stored>::read(access, stored);
+    }
+    template<class T> static std::vector<cppgc::Member<const T>> store(PlanningOwnerAccess &access,
+            const std::vector<PlanningBorrow<const T>> &values) {
+        std::vector<cppgc::Member<const T>> result;
+        result.reserve(values.size());
+        for (auto value : values) result.push_back(access.member(value));
+        return result;
+    }
     void initialize_plans() const {
-        std::call_once(plans_once_, [&] {
-            if (build_side() == catalyst::BuildLeft) { build_plan_ = this->left(); streamed_plan_ = this->right(); }
-            else { build_plan_ = this->right(); streamed_plan_ = this->left(); }
-        });
+        if (cache_.template get<6>()) return;
+        auto access = catalyst::CurrentAccess::get();
+        auto build = build_side() == catalyst::BuildLeft ? this->left() : this->right();
+        auto streamed = build_side() == catalyst::BuildLeft ? this->right() : this->left();
+        auto stored_build = access.member(build), stored_streamed = access.member(streamed);
+        cache_.template get<0>() = stored_build;
+        cache_.template get<1>() = stored_streamed;
+        cache_.template get<6>() = true;
     }
     void initialize_keys() const {
-        std::call_once(keys_once_, [&] {
-            const auto &left = this->left_keys(); const auto &right = this->right_keys();
-            if (left.size() != right.size()) throw std::invalid_argument("Join keys from two sides should have same length and types");
-            // Source eagerly maps ALL left types, then ALL right types before
-            // structural comparison. Keep this order and exception propagation.
-            std::vector<duckdb::LogicalType> left_types, right_types;
-            for (const auto &key : left) left_types.push_back(key->data_type());
-            for (const auto &key : right) right_types.push_back(key->data_type());
-            for (size_t i = 0; i < left.size(); ++i)
-                if (!left_types[i].EqualsIncludingCollation(right_types[i]))
-                    throw std::invalid_argument("Join keys from two sides should have same length and types");
-            if (build_side() == catalyst::BuildLeft) { build_keys_ = left; streamed_keys_ = right; }
-            else { build_keys_ = right; streamed_keys_ = left; }
-        });
+        if (cache_.template get<7>()) return;
+        auto access = catalyst::CurrentAccess::get();
+        const auto left = this->left_keys(), right = this->right_keys();
+        if (left.size() != right.size()) throw std::invalid_argument("Join keys from two sides should have same length and types");
+        // Preserve source evaluation order: all left types before all right.
+        std::vector<duckdb::LogicalType> left_types, right_types;
+        for (auto key : left) left_types.push_back(key->data_type());
+        for (auto key : right) right_types.push_back(key->data_type());
+        for (size_t i = 0; i < left.size(); ++i)
+            if (!left_types[i].EqualsIncludingCollation(right_types[i]))
+                throw std::invalid_argument("Join keys from two sides should have same length and types");
+        auto build = store(access, build_side() == catalyst::BuildLeft ? left : right);
+        auto streamed = store(access, build_side() == catalyst::BuildLeft ? right : left);
+        cache_.template get<2>().swap(build);
+        cache_.template get<3>().swap(streamed);
+        cache_.template get<7>() = true;
     }
     void initialize_output() const {
-        std::call_once(output_once_, [&] {
-            // These source tuples have independent lazy lifetimes. Accessing
-            // buildOutput must not eagerly validate or bind buildKeys.
-            if (build_side() == catalyst::BuildLeft) { build_output_ = this->left()->output(); streamed_output_ = this->right()->output(); }
-            else { build_output_ = this->right()->output(); streamed_output_ = this->left()->output(); }
-        });
+        if (cache_.template get<8>()) return;
+        auto access = catalyst::CurrentAccess::get();
+        // Outputs remain independent of key validation and plan tuple laziness.
+        auto left = this->left()->output(), right = this->right()->output();
+        auto build = store(access, build_side() == catalyst::BuildLeft ? left : right);
+        auto streamed = store(access, build_side() == catalyst::BuildLeft ? right : left);
+        cache_.template get<4>().swap(build);
+        cache_.template get<5>().swap(streamed);
+        cache_.template get<8>() = true;
     }
-    mutable std::once_flag plans_once_, keys_once_, output_once_;
-    mutable Ptr build_plan_, streamed_plan_;
-    mutable Expressions build_keys_, streamed_keys_;
-    mutable Attributes build_output_, streamed_output_;
+    mutable catalyst::PlanningFields<cppgc::Member<const SparkPlan>, cppgc::Member<const SparkPlan>,
+        StoredExpressions, StoredExpressions, StoredAttributes, StoredAttributes, bool, bool, bool> cache_;
 };
 } // namespace cspark::execution::joins

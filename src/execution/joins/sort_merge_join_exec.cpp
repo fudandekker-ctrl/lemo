@@ -21,52 +21,61 @@
 #include <algorithm>
 namespace cspark::execution::joins {
 namespace c = catalyst;
-SortMergeJoinExec::SortMergeJoinExec(Expressions left_keys, Expressions right_keys, c::JoinType::Ptr type,
-    std::optional<c::Expression::Ptr> condition, Ptr left, Ptr right, bool skew, bool all)
-    : ShuffledJoin(std::move(left), std::move(right), all), left_keys_(std::move(left_keys)),
-      right_keys_(std::move(right_keys)), type_(std::move(type)), condition_(std::move(condition)),
-      skew_(skew)  {
-    if (!type_ || (condition_ && !*condition_)) throw std::invalid_argument("SortMergeJoinExec requires non-null fields");
-    for (const auto &key : left_keys_) if (!key) throw std::invalid_argument("null left join key");
-    for (const auto &key : right_keys_) if (!key) throw std::invalid_argument("null right join key");
+SortMergeJoinExec::Prepared SortMergeJoinExec::prepare(PlanningOwnerAccess &access, Expressions left_keys, Expressions right_keys, c::JoinType::Ptr type, std::optional<c::Expression::Ptr> condition, Ptr left, Ptr right, bool skew, bool all) {
+    if (!type || (condition && !*condition)) throw std::invalid_argument("SortMergeJoinExec requires non-null fields");
+    for (auto key : left_keys) if (!key) throw std::invalid_argument("null left join key");
+    for (auto key : right_keys) if (!key) throw std::invalid_argument("null right join key");
+    StoredExpressions stored_left, stored_right;
+    stored_left.reserve(left_keys.size()); stored_right.reserve(right_keys.size());
+    for (auto key : left_keys) stored_left.push_back(access.member(key));
+    for (auto key : right_keys) stored_right.push_back(access.member(key));
+    StoredCondition stored_condition;
+    if (condition) stored_condition = access.member(*condition);
+    return {{prepare_base(access, std::move(left), std::move(right), all), {std::move(stored_left), std::move(stored_right),
+        access.member(type), std::move(stored_condition), skew}}};
 }
+SortMergeJoinExec::SortMergeJoinExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : ShuffledJoin(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
+
 SparkPlan::Expressions SortMergeJoinExec::expression_arguments() const {
-    return c::collect_expression_arguments(left_keys_, right_keys_, condition_);
+    return c::collect_expression_arguments(left_keys(), right_keys(), condition());
 }
 SparkPlan::Ptr SortMergeJoinExec::copy_with_children(Children children) const {
+    auto access = c::CurrentAccess::get();
     if (children.size() != 2) throw std::invalid_argument("SortMergeJoinExec requires two children");
-    return std::make_shared<SortMergeJoinExec>(left_keys_, right_keys_, type_,  condition_, children[0], children[1], skew_, require_all_cluster_keys_for_distribution());
+    return c::NodeFactory<SortMergeJoinExec>::make(access, left_keys(), right_keys(), join_type(),  condition(), children[0], children[1], is_skew_join(), require_all_cluster_keys_for_distribution());
 }
 SparkPlan::Ptr SortMergeJoinExec::copy_with_expressions(Expressions expressions) const {
+    auto access = c::CurrentAccess::get();
     c::ExpressionFieldRewriter r(expressions);
-    auto left_keys = r.rewrite(left_keys_); auto right_keys = r.rewrite(right_keys_); auto condition = r.rewrite(condition_); r.require_consumed();
-    return std::make_shared<SortMergeJoinExec>(left_keys, right_keys, type_,  condition, left(), right(), skew_, require_all_cluster_keys_for_distribution());
+    auto left_keys = r.rewrite(this->left_keys()); auto right_keys = r.rewrite(this->right_keys()); auto condition = r.rewrite(this->condition()); r.require_consumed();
+    return c::NodeFactory<SortMergeJoinExec>::make(access, left_keys, right_keys, join_type(),  condition, left(), right(), is_skew_join(), require_all_cluster_keys_for_distribution());
 }
 bool SortMergeJoinExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const SortMergeJoinExec &>(plan);
-    if (*type_ != *other.type_ || skew_ != other.skew_ ||
+    if (*join_type() != *other.join_type() || is_skew_join() != other.is_skew_join() ||
         require_all_cluster_keys_for_distribution() != other.require_all_cluster_keys_for_distribution() ||
-        left_keys_.size() != other.left_keys_.size() || right_keys_.size() != other.right_keys_.size() || bool(condition_) != bool(other.condition_)) return false;
+        left_keys().size() != other.left_keys().size() || right_keys().size() != other.right_keys().size() || bool(condition()) != bool(other.condition())) return false;
     const auto a = expression_arguments(), b = other.expression_arguments();
     for (size_t i = 0; i < a.size(); ++i) if (!a[i]->fast_equals(*b[i])) return false;
     return true;
 }
 size_t SortMergeJoinExec::parameter_hash() const {
-    size_t hash = type_->hash_code();
-    hash = hash * 31 + skew_; hash = hash * 31 + require_all_cluster_keys_for_distribution();
+    size_t hash = join_type()->hash_code();
+    hash = hash * 31 + is_skew_join(); hash = hash * 31 + require_all_cluster_keys_for_distribution();
 
-    hash = hash * 31 + left_keys_.size(); hash = hash * 31 + right_keys_.size(); hash = hash * 31 + bool(condition_);
+    hash = hash * 31 + left_keys().size(); hash = hash * 31 + right_keys().size(); hash = hash * 31 + bool(condition());
     for (const auto &expression : expression_arguments()) hash = hash * 31 + expression->hash_code();
     return hash;
 }
 std::string SortMergeJoinExec::arg_string(size_t fields) const {
     std::string result = "[";
-    for (size_t i = 0; i < std::min(fields, left_keys_.size()); ++i) { if (i) result += ", "; result += left_keys_[i]->simple_string(fields); }
+    for (size_t i = 0; i < std::min(fields, left_keys().size()); ++i) { if (i) result += ", "; result += left_keys()[i]->simple_string(fields); }
     result += "], [";
-    for (size_t i = 0; i < std::min(fields, right_keys_.size()); ++i) { if (i) result += ", "; result += right_keys_[i]->simple_string(fields); }
-    result += "], " + type_->to_string();
+    for (size_t i = 0; i < std::min(fields, right_keys().size()); ++i) { if (i) result += ", "; result += right_keys()[i]->simple_string(fields); }
+    result += "], " + join_type()->to_string();
 
-    if (condition_) result += ", " + (*condition_)->simple_string(fields);
+    if (condition()) result += ", " + (*condition())->simple_string(fields);
     return result;
 }
 std::string SortMergeJoinExec::code_arguments() const {
@@ -75,50 +84,54 @@ std::string SortMergeJoinExec::code_arguments() const {
         for (size_t i = 0; i < keys.size(); ++i) { if (i) result += ','; result += keys[i]->as_code(); }
         return result + ']';
     };
-    return codes(left_keys_) + ',' + codes(right_keys_) + ',' + quote_json(type_->to_string()) + ',' +
-        (condition_ ? "Some(" + (*condition_)->as_code() + ')' : "None") + ',' + left()->as_code() + ',' + right()->as_code() + ',' +
-        (skew_ ? "true" : "false");
+    return codes(left_keys()) + ',' + codes(right_keys()) + ',' + quote_json(join_type()->to_string()) + ',' +
+        (condition() ? "Some(" + (*condition())->as_code() + ')' : "None") + ',' + left()->as_code() + ',' + right()->as_code() + ',' +
+        (is_skew_join() ? "true" : "false");
 }
 SparkPlan::JsonFields SortMergeJoinExec::json_fields() const {
-    JsonFields fields{{"joinType", quote_json(type_->to_string())}, {"isSkewJoin", skew_ ? "true" : "false"}};
+    JsonFields fields{{"joinType", quote_json(join_type()->to_string())}, {"isSkewJoin", is_skew_join() ? "true" : "false"}};
 
     return fields;
 }
-SparkPlan::BatchRDDPtr SortMergeJoinExec::do_execute() const {
+PlanningRDD::Ptr SortMergeJoinExec::do_execute() const {
     throw std::logic_error("SortMergeJoinExec requires the complete DuckDB Task join backend");
 }
 c::SortOrder::Ordering SortMergeJoinExec::required_orders(const Expressions &keys) {
+    auto access = c::CurrentAccess::get();
     c::SortOrder::Ordering orders;
-    for (const auto &key : keys) orders.push_back(std::make_shared<c::SortOrder>(key, c::SortDirection::ascending()));
+    for (const auto &key : keys) orders.push_back(c::NodeFactory<c::SortOrder>::make(access, key, c::SortDirection::ascending()));
     return orders;
 }
 std::vector<c::SortOrder::Ordering> SortMergeJoinExec::required_child_ordering() const {
-    return {required_orders(left_keys_), required_orders(right_keys_)};
+    return {required_orders(left_keys()), required_orders(right_keys())};
 }
 c::SortOrder::Ordering SortMergeJoinExec::get_key_ordering(const Expressions &keys, const c::SortOrder::Ordering &child_ordering) {
+    auto access = c::CurrentAccess::get();
     auto required = required_orders(keys);
     if (!c::SortOrder::ordering_satisfies(child_ordering, required)) return required;
     c::SortOrder::Ordering result;
     for (size_t i = 0; i < keys.size(); ++i) {
         auto same = c::ExpressionSet(child_ordering[i]->children()).removed(keys[i]);
-        result.push_back(std::make_shared<c::SortOrder>(keys[i], c::SortDirection::ascending(), same.iterator()));
+        result.push_back(c::NodeFactory<c::SortOrder>::make(access, keys[i], c::SortDirection::ascending(), same.iterator()));
     }
     return result;
 }
 c::SortOrder::Ordering SortMergeJoinExec::output_ordering() const {
-    if (dynamic_cast<const c::InnerLike *>(type_.get())) {
-        auto l = get_key_ordering(left_keys_, left()->output_ordering()), r = get_key_ordering(right_keys_, right()->output_ordering());
+    auto access = c::CurrentAccess::get();
+    if (dynamic_cast<const c::InnerLike *>(join_type().get())) {
+    auto access = c::CurrentAccess::get();
+        auto l = get_key_ordering(left_keys(), left()->output_ordering()), r = get_key_ordering(right_keys(), right()->output_ordering());
         c::SortOrder::Ordering result;
         for (size_t i = 0; i < std::min(l.size(), r.size()); ++i) {
             auto same = c::ExpressionSet(l[i]->same_order_expressions()).concat(r[i]->children());
-            result.push_back(std::make_shared<c::SortOrder>(l[i]->child(), c::SortDirection::ascending(), same.iterator()));
+            result.push_back(c::NodeFactory<c::SortOrder>::make(access, l[i]->child(), c::SortDirection::ascending(), same.iterator()));
         }
         return result;
     }
-    if (dynamic_cast<const c::LeftOuter *>(type_.get()) || c::LeftExistence::unapply(type_))
-        return get_key_ordering(left_keys_, left()->output_ordering());
-    if (dynamic_cast<const c::RightOuter *>(type_.get())) return get_key_ordering(right_keys_, right()->output_ordering());
-    if (dynamic_cast<const c::FullOuter *>(type_.get())) return {};
-    throw std::invalid_argument("SortMergeJoinExec should not take " + type_->to_string() + " as the JoinType");
+    if (dynamic_cast<const c::LeftOuter *>(join_type().get()) || c::LeftExistence::unapply(join_type()))
+        return get_key_ordering(left_keys(), left()->output_ordering());
+    if (dynamic_cast<const c::RightOuter *>(join_type().get())) return get_key_ordering(right_keys(), right()->output_ordering());
+    if (dynamic_cast<const c::FullOuter *>(join_type().get())) return {};
+    throw std::invalid_argument("SortMergeJoinExec should not take " + join_type()->to_string() + " as the JoinType");
 }
 } // namespace cspark::execution::joins

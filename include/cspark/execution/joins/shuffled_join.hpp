@@ -28,15 +28,22 @@ public:
     std::string node_name() const override;
     Attributes output() const override;
     catalyst::PartitioningPtr output_partitioning() const override;
-    std::vector<std::shared_ptr<const catalyst::Distribution>> required_child_distribution() const override;
-    bool require_all_cluster_keys_for_distribution() const { return require_all_cluster_keys_; }
+    std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
+    bool require_all_cluster_keys_for_distribution() const { return fields_.get<0>(); }
 protected:
-    ShuffledJoin(Ptr left, Ptr right, bool require_all_cluster_keys_for_distribution = false)
-        : BaseJoinExec(std::move(left), std::move(right)), require_all_cluster_keys_(require_all_cluster_keys_for_distribution) {}
+    struct GCBase { BaseJoinExec::GCBase base; bool require_all; };
+    static GCBase prepare_base(PlanningOwnerAccess &access, Ptr left, Ptr right, bool require_all = false) {
+        return {BaseJoinExec::prepare_base(access, std::move(left), std::move(right)), require_all};
+    }
+    ShuffledJoin(PlanningOwnerAccess &access, GCBase &&base) noexcept
+        : BaseJoinExec(access, std::move(base.base)), fields_(std::make_tuple(base.require_all)) {}
+public:
+    void Trace(cppgc::Visitor *visitor) const override { BaseJoinExec::Trace(visitor); fields_.Trace(visitor); }
+protected:
     // Source super.nodeName obtains the concrete class name. C++ concrete nodes
     // supply their compiler-known name, without RTTI mangling or name parsing.
     virtual std::string shuffled_join_node_name() const = 0;
 private:
-    const bool require_all_cluster_keys_;
+    catalyst::PlanningFields<bool> fields_;
 };
 } // namespace cspark::execution::joins
