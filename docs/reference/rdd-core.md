@@ -898,3 +898,5 @@ r5 native_shuffle_host 的 unsupported_without_host 仍要求 cleaner() 抛错�
 metadata host/aggregate拒绝夹具对齐已在 collector f4465f6fd 的[三项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-refusal-terminal-diagnostics-r1/report.json)中构建及运行通过（native_shuffle_host 0.56s、spark_aggregate_exec 0.94s）；同报告远程诊断失败及后续补验归Worker owner，不合并成该报告全绿。仅关闭两项旧预期，不外推为新增生产能力，未新增独立审查。
 
 全图r5 native_physical_distribution_contract 在 ordered_local_contract 准备阶段插入分区内 Sort 后，协议-only mock encoder 仍固定 format2；生产 physical_fragment 的 local-role guard 因 expected_local=1/format2 拒绝。夹具现仅对实际选中的 PartitionLocal Sort（无Range角色）标注已有format39；原RowLocal单输入、端口与schema合同保留，未关闭生产guard、不执行伪payload、不据此称原生排序已验证。原有完整排序/隐藏key/输入域/多余Sort拒绝断言保留；此包未重验，拟集中核三组physical contract共用mock消费者。
+
+collector 82adc6e8c 的[三组physical contract集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-physical-local-role-fixture-r1/report.json)全部构建及运行通过：core 1.11s、layout 2.90s、distribution 0.18s。仅关闭协议mock的local Sort角色缺口；生产codec/执行与Shuffle权威未改，不由不执行的payload推出真实Task排序能力，未新增独立审查。
