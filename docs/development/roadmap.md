@@ -438,3 +438,9 @@ Native Job结果交付恢复的Remote retain分支已通过[实际网络](../../
 用户已接受规划失败记录/显式外部句柄方向，规划raw exception_ptr外部持有合同可迁移，Task/Worker保持不变。正在统一实际LazyTry/Sequence、AnalysisException/EAE、Hybrid/Check、PreemptedError、QueryCompilationErrors和QueryExecutionSession错误交接；不以shared_ptr包装伪造Root/Member或提前放开LogicalQueryStage回链。
 
 规划失败接口消费者已固定为LazyTry/Sequence、AnalysisException/EAE、CheckAnalysis deferred槽/两个注释出口、Hybrid/QueryCompilationErrors、Session analysis_error及NameResolution cause，源优先级/类型/实际plan身份必须同批保持。统一heap根提升与内部Member尚无实现，不把失败wrapper作为替代交付；下一步在原AQE owner收敛基础同步/访问/trace协议与可生产消费范围。
+
+2026-11-24 推进节奏调整：用户明确要求滚动并行实现、主线程公共接口/集成、相关完整包先本地提交并标未验证，到主干里程碑集中构建/测试/独立审查，不为提交或填表重复验证。当前关键路径是规划域失败句柄与完整拥有边迁移→统一寿命基础→真实LogicalQueryStage/QE-context回链→完整AQE控制；已有native Result Job/Local及Remote准备失败补算/PG附件成功交付解除对应局部阻塞，不等于完整AQE闭合。
+
+下一核心里程碑暂定“真实QueryExecution失败链具备可追踪plan/cause/cache/closure拥有边”，粗估4–7个完整包：固定collector/thread/dependency核证、纯值错误描述、受限payload/closure、统一Root/Member/Access与工厂、失败记录/typedfacade及分析器调用、lazy/Iterator消费、真实回链/外部根验收（按耦合可合并）。collector/线程协议确定后暂估2–4个集中迭代轮次，不直接折成人日；公共Ptr工厂迁移面与成熟库线程归属为主要不确定性，发现必要扩展及时修订，不将该预算当交付承诺或完成比例。
+
+当前并行分工：collector成熟实现/平台闭包取证；错误纯值结构独立实现；受限payload/closure隔离草稿；下一AQE控制层可独立包取证。主线程统一heap/错误/闭包公共合同并优先集成已交付包，积压时收缩并发。失败/heap未接的草稿不计已实现或运行闭合，不以metadata/test数量衡量总进度。
