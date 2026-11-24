@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class RemoveRepetitionFromGroupExpressions final : public Rule<LogicalPlan> {
 public:
-    RemoveRepetitionFromGroupExpressions() : Rule("org.apache.spark.sql.catalyst.optimizer.RemoveRepetitionFromGroupExpressions") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<RemoveRepetitionFromGroupExpressions>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.RemoveRepetitionFromGroupExpressions"}; }
+public:
+    RemoveRepetitionFromGroupExpressions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class WindowsSubstitution final : public Rule<LogicalPlan> {
 public:
-    WindowsSubstitution() : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$WindowsSubstitution") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<WindowsSubstitution>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$WindowsSubstitution"}; }
+public:
+    WindowsSubstitution(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

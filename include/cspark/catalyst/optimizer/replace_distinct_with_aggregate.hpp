@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class ReplaceDistinctWithAggregate final:public Rule<LogicalPlan>{
 public:
-    ReplaceDistinctWithAggregate():Rule("org.apache.spark.sql.catalyst.optimizer.ReplaceDistinctWithAggregate"){}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ReplaceDistinctWithAggregate>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.ReplaceDistinctWithAggregate"}; }
+public:
+    ReplaceDistinctWithAggregate(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr&)const override;
 };
 } // namespace cspark::catalyst

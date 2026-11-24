@@ -22,7 +22,13 @@
 namespace cspark::catalyst {
 class PushProjectionThroughUnion final : public Rule<LogicalPlan> {
 public:
-    PushProjectionThroughUnion() : Rule("org.apache.spark.sql.catalyst.optimizer.PushProjectionThroughUnion") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<PushProjectionThroughUnion>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.PushProjectionThroughUnion"}; }
+public:
+    PushProjectionThroughUnion(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
     static LogicalPlan::Children push_projection_through_union(const Project::ProjectList &,const Union &,
         AliasProjectionOptions options={});

@@ -39,13 +39,13 @@ Optimizer::FinishAnalysis::FinishAnalysis(const Optimizer &owner, FinishAnalysis
             throw std::invalid_argument("FinishAnalysis requires all native semantic services");
         return RuleList{
             std::make_shared<EliminateResolvedHint>(*hint_errors_, services.pull_hints_into_subqueries),
-            std::make_shared<EliminateSubqueryAliases>(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSubqueryAliases>::make(access); }(),
             std::make_shared<EliminatePipeOperators>(),
-            std::make_shared<EliminateView>(),
-            std::make_shared<EliminateSQLFunctionNode>(),
-            std::make_shared<ReplaceExpressions>(),
-            std::make_shared<RewriteNonCorrelatedExists>(),
-            std::make_shared<PullOutGroupingExpressions>(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateView>::make(access); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSQLFunctionNode>::make(access); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceExpressions>::make(access); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteNonCorrelatedExists>::make(access); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<PullOutGroupingExpressions>::make(access); }(),
             std::make_shared<InsertMapSortInGroupingExpressions>(services.map_sort),
             std::make_shared<InsertMapSortInRepartitionExpressions>(services.map_sort),
             std::make_shared<ComputeCurrentTime>(services.current_time),
@@ -53,7 +53,7 @@ Optimizer::FinishAnalysis::FinishAnalysis(const Optimizer &owner, FinishAnalysis
             std::make_shared<SpecialDatetimeValues>(services.special_datetime),
             std::make_shared<RewriteAsOfJoin>(services.as_of_join),
             std::make_shared<EvalInlineTables>(services.inline_tables),
-            std::make_shared<ReplaceTranspose>(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceTranspose>::make(access); }(),
             std::make_shared<RewriteCollationJoin>(services.collation_join)
         };
     }()) {}

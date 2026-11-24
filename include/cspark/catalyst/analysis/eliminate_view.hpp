@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class EliminateView final : public Rule<LogicalPlan> {
 public:
-    EliminateView() : Rule("org.apache.spark.sql.catalyst.analysis.EliminateView") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<EliminateView>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.EliminateView"}; }
+public:
+    EliminateView(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

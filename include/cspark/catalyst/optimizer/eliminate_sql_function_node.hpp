@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class EliminateSQLFunctionNode final : public Rule<LogicalPlan> {
 public:
-    EliminateSQLFunctionNode() : Rule("org.apache.spark.sql.catalyst.optimizer.EliminateSQLFunctionNode") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<EliminateSQLFunctionNode>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.EliminateSQLFunctionNode"}; }
+public:
+    EliminateSQLFunctionNode(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

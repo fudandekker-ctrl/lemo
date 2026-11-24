@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class EliminateWindowPartitions final : public Rule<LogicalPlan> {
 public:
-    EliminateWindowPartitions() : Rule("org.apache.spark.sql.catalyst.optimizer.EliminateWindowPartitions") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<EliminateWindowPartitions>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.EliminateWindowPartitions"}; }
+public:
+    EliminateWindowPartitions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class RemoveNoopOperators final : public Rule<LogicalPlan> {
 public:
-    RemoveNoopOperators() : Rule("org.apache.spark.sql.catalyst.optimizer.RemoveNoopOperators") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<RemoveNoopOperators>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.RemoveNoopOperators"}; }
+public:
+    RemoveNoopOperators(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

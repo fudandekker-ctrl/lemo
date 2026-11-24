@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class OptimizeRepartition final : public Rule<LogicalPlan> {
 public:
-    OptimizeRepartition() : Rule("org.apache.spark.sql.catalyst.optimizer.OptimizeRepartition") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<OptimizeRepartition>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.OptimizeRepartition"}; }
+public:
+    OptimizeRepartition(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

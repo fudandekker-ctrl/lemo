@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class DeduplicateRelations final : public Rule<LogicalPlan> {
 public:
-    DeduplicateRelations() : Rule("org.apache.spark.sql.catalyst.analysis.DeduplicateRelations") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<DeduplicateRelations>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.DeduplicateRelations"}; }
+public:
+    DeduplicateRelations(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

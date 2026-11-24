@@ -25,7 +25,13 @@
 namespace cspark::catalyst {
 class ConstantPropagation final : public Rule<LogicalPlan> {
 public:
-    ConstantPropagation() : Rule("org.apache.spark.sql.catalyst.optimizer.ConstantPropagation") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ConstantPropagation>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.ConstantPropagation"}; }
+public:
+    ConstantPropagation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 private:
     using Mapping = AttributeMap<std::pair<std::shared_ptr<const Literal>, Expression::Ptr>>;

@@ -40,7 +40,13 @@ private:
 };
 class CleanUpTempCTEInfo final : public Rule<LogicalPlan> {
 public:
-    CleanUpTempCTEInfo() : Rule("org.apache.spark.sql.catalyst.optimizer.CleanUpTempCTEInfo") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<CleanUpTempCTEInfo>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.CleanUpTempCTEInfo"}; }
+public:
+    CleanUpTempCTEInfo(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

@@ -72,10 +72,10 @@ Analyzer::Batch Analyzer::substitution_batch() const {
     return {"Substitution", analyzer_fixed_point(), {
         std::make_shared<OptimizeUpdateFields>(configuration_.update_fields_binder),
         std::make_shared<CTESubstitution>(std::move(cte)),
-        std::make_shared<WindowsSubstitution>(),
-        std::make_shared<EliminateUnions>(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowsSubstitution>::make(access); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateUnions>::make(access); }(),
         std::make_shared<SubstituteUnresolvedOrdinals>(configuration_.unresolved_ordinals),
-        std::make_shared<EliminateLazyExpression>()}};
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateLazyExpression>::make(access); }()}};
 }
 Analyzer::Batch Analyzer::disable_hints_batch() const {
     if (!configuration_.hint_error_handler) throw UnsupportedAnalysisPath("Analyzer requires HintErrorHandler");
@@ -113,10 +113,10 @@ Analyzer::Batch Analyzer::simple_sanity_check_batch() const {
         configuration_.resolver_guard.case_sensitive_analysis, settings.lookup_catalog)}};
 }
 Analyzer::Batch Analyzer::nondeterministic_batch() const {
-    return {"Nondeterministic", once, {std::make_shared<PullOutNondeterministic>()}};
+    return {"Nondeterministic", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<PullOutNondeterministic>::make(access); }()}};
 }
 Analyzer::Batch Analyzer::cleanup_batch() const {
-    return {"Cleanup", analyzer_fixed_point(), {std::make_shared<CleanupAliases>()}};
+    return {"Cleanup", analyzer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<CleanupAliases>::make(access); }()}};
 }
 std::vector<Analyzer::Batch> Analyzer::early_batches() const {
     return {substitution_batch(), disable_hints_batch(), hints_batch(), simple_sanity_check_batch(), keep_legacy_outputs_batch()};
@@ -205,51 +205,51 @@ Analyzer::Batch Analyzer::resolution_batch() const {
     std::vector<std::shared_ptr<const Rule<LogicalPlan>>> rules{
         std::make_shared<ResolveCatalogs>(manager, configuration_.single_pass_resolver.lookup_catalog),
         // Insert/partition/DDL producers are rejected by the read verifier.
-        std::make_shared<ResolveRelations>(s.relations), std::make_shared<AddMetadataColumns>(),
-        std::make_shared<DeduplicateRelations>(),
+        std::make_shared<ResolveRelations>(s.relations), [&] { auto access = CurrentAccess::get(); return NodeFactory<AddMetadataColumns>::make(access); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }(),
         std::make_shared<ResolveReferences>(manager, s.columns, s.collation),
         std::make_shared<ResolveLateralColumnAliasReference>(s.columns.lateral_column_alias_implicit_enabled),
-        std::make_shared<ResolveExpressionsWithNamePlaceholders>()};
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveExpressionsWithNamePlaceholders>::make(access); }()};
     if (s.up_cast) rules.push_back(std::make_shared<ResolveUpCast>(s.up_cast));
     rules.push_back(std::make_shared<ResolveGroupingAnalytics>(manager, s.columns, aggregates, false, subqueries));
-    rules.push_back(std::make_shared<ResolveUnpivot>());
-    rules.push_back(std::make_shared<ResolveOrdinalInOrderByAndGroupBy>());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUnpivot>::make(access); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveOrdinalInOrderByAndGroupBy>::make(access); }());
     rules.push_back(std::make_shared<ExtractGenerator>(conf()->max_to_string_fields()));
-    rules.push_back(std::make_shared<ResolveGenerate>());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveGenerate>::make(access); }());
     rules.push_back(std::make_shared<ResolveFunctions>(s.functions));
     rules.push_back(std::make_shared<ResolveAliases>(s.collation));
     rules.push_back(subqueries);
-    rules.push_back(std::make_shared<ResolveSubqueryColumnAliases>());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveSubqueryColumnAliases>::make(access); }());
     rules.push_back(s.default_collation);
-    rules.push_back(std::make_shared<ResolveWindowOrder>());
-    rules.push_back(std::make_shared<ResolveWindowFrame>());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveWindowOrder>::make(access); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveWindowFrame>::make(access); }());
     rules.push_back(std::make_shared<ResolveNaturalAndUsingJoin>(s.columns.name_comparator));
-    rules.push_back(std::make_shared<ExtractWindowExpressions>());
-    rules.push_back(std::make_shared<GlobalAggregates>());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ExtractWindowExpressions>::make(access); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<GlobalAggregates>::make(access); }());
     rules.push_back(aggregates);
     if (s.inline_table_types) rules.push_back(std::make_shared<ResolveInlineTables>(s.inline_table_types, s.inline_table_evaluator));
     rules.push_back(std::make_shared<ResolveLambdaVariables>(ResolveLambdaVariables::Options{
         configuration_.resolver_guard.case_sensitive_analysis, false}));
     rules.push_back(std::make_shared<ResolveTimeZone>([] { return sql::internal::SQLConf::get()->session_local_time_zone(); }));
     rules.push_back(resolve_random_seed_rule_);
-    rules.push_back(std::make_shared<ResolveBinaryArithmetic>());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveBinaryArithmetic>::make(access); }());
     rules.push_back(std::make_shared<ResolveUnion>(ResolveUnion::Options{
         configuration_.resolver_guard.case_sensitive_analysis}, s.named_struct));
-    rules.push_back(std::make_shared<MoveParameterizedQueriesDown>());
-    rules.push_back(std::make_shared<BindParameters>());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<MoveParameterizedQueriesDown>::make(access); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<BindParameters>::make(access); }());
     auto types = type_coercion_rules();
     rules.insert(rules.end(), types.begin(), types.end());
-    rules.push_back(std::make_shared<ResolveWithCTE>());
-    rules.push_back(std::make_shared<ResolveUpdateEventTimeWatermarkColumn>());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveWithCTE>::make(access); }());
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUpdateEventTimeWatermarkColumn>::make(access); }());
     auto extended = extended_resolution_rules();
     rules.insert(rules.end(), extended.begin(), extended.end());
     return {"Resolution", analyzer_fixed_point(), std::move(rules)};
 }
 Analyzer::Batch Analyzer::remove_temp_resolved_column_batch() const {
-    return {"Remove TempResolvedColumn", once, {std::make_shared<RemoveTempResolvedColumn>()}};
+    return {"Remove TempResolvedColumn", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveTempResolvedColumn>::make(access); }()}};
 }
 Analyzer::Batch Analyzer::post_hoc_resolution_batch() const {
-    std::vector<std::shared_ptr<const Rule<LogicalPlan>>> rules{std::make_shared<ResolveCommandsWithIfExists>()};
+    std::vector<std::shared_ptr<const Rule<LogicalPlan>>> rules{[&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveCommandsWithIfExists>::make(access); }()};
     const auto extensions=post_hoc_resolution_rules();
     rules.insert(rules.end(),extensions.begin(),extensions.end());
     return {"Post-Hoc Resolution",once,std::move(rules)};
@@ -259,7 +259,7 @@ Analyzer::Batch Analyzer::scala_udf_null_handling_batch() const {
     (void)resolution_services();
     // No ScalaUDF producer is admitted before/after this execution. Do not
     // register HandleNullInputsForUDF as an identity stand-in.
-    return {"ScalaUDF Null Handling", analyzer_fixed_point(), {std::make_shared<UpdateAttributeNullability>()}};
+    return {"ScalaUDF Null Handling", analyzer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateAttributeNullability>::make(access); }()}};
 }
 Analyzer::Batch Analyzer::udf_batch() const {
     if (!configuration_.resolution_services) throw UnsupportedAnalysisPath("Analyzer UDF batch: native UDF binding adaptation unavailable");
@@ -272,10 +272,10 @@ Analyzer::Batch Analyzer::dml_rewrite_batch() const {
     return {"DML rewrite", analyzer_fixed_point(), {}};
 }
 Analyzer::Batch Analyzer::subquery_batch() const {
-    return {"Subquery", once, {std::make_shared<UpdateOuterReferences>()}};
+    return {"Subquery", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateOuterReferences>::make(access); }()}};
 }
 Analyzer::Batch Analyzer::remove_watermark_for_batch_query_batch() const {
-    return {"Remove watermark for batch query",once,{std::make_shared<EliminateEventTimeWatermark>()}};
+    return {"Remove watermark for batch query",once,{[&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateEventTimeWatermark>::make(access); }()}};
 }
 LogicalPlan::Ptr Analyzer::execute_and_check(const Ptr &plan, QueryPlanningTracker &tracker) const {
     if (!plan) throw std::invalid_argument("null Analyzer plan");

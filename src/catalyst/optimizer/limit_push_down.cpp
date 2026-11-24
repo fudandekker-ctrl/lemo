@@ -54,7 +54,7 @@ LogicalPlan::Ptr LimitPushDown::group_only_limit_one(const Expression::Ptr &limi
     const std::shared_ptr<const Aggregate> &aggregate) const {
     const auto local = std::make_shared<LocalLimit>(limit, aggregate->child(), projection_options());
     const auto updated = aggregate->with_new_children({local});
-    const auto cleaned = std::dynamic_pointer_cast<const Aggregate>(EliminateSorts().apply(updated));
+    const auto cleaned = std::dynamic_pointer_cast<const Aggregate>([&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSorts>::make(access); }()->apply(updated));
     if (!cleaned) throw std::logic_error("EliminateSorts changed Aggregate node kind");
     return std::make_shared<Project>(cleaned->aggregate_expressions(), cleaned->child(), projection_options());
 }

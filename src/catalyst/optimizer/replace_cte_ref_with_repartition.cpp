@@ -42,7 +42,7 @@ LogicalPlan::Ptr ReplaceCTERefWithRepartition::replace_with_repartition(const Pt
     if (const auto *ref = dynamic_cast<const CTERelationRef *>(plan.get())) {
         const auto &definition = map.at(ref->cte_id());
         if (ref->output_set() == definition->output_set()) return definition;
-        const auto renewed = DeduplicateRelations().apply(std::make_shared<Join>(definition, definition, JoinType::parse("inner")))->children().at(1);
+        const auto renewed = [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }()->apply(std::make_shared<Join>(definition, definition, JoinType::parse("inner")))->children().at(1);
         const auto targets = ref->output(), sources = renewed->output();
         Project::ProjectList projection;
         for (size_t i = 0; i < std::min(targets.size(), sources.size()); ++i)

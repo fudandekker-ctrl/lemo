@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class ResolveSubqueryColumnAliases final : public Rule<LogicalPlan> {
 public:
-    ResolveSubqueryColumnAliases() : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveSubqueryColumnAliases") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ResolveSubqueryColumnAliases>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveSubqueryColumnAliases"}; }
+public:
+    ResolveSubqueryColumnAliases(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

@@ -26,7 +26,7 @@ public:
 protected:
     std::string name() const override { return "org.apache.spark.sql.catalyst.analysis.resolver.ResolverRunner"; }
     std::vector<Batch> batches() const override {
-        return {{"Post-process", once, {std::make_shared<CleanupAliases>()}}};
+        return {{"Post-process", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<CleanupAliases>::make(access); }()}}};
     }
     RuleExecutorSettings settings() const override { return settings_; }
 private:

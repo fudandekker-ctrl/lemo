@@ -41,7 +41,7 @@ LogicalPlan::Ptr move_generator(const Generate &generator, const LogicalPlan::Pt
 }
 std::shared_ptr<const UnaryNode> OptimizeOneRowRelationSubquery::OneRowSubquery::unapply(
     const Ptr &plan, const OptimizeOneRowRelationSubqueryOptions &options) {
-    auto collapsed = CollapseProject(options.collapse_project).apply(EliminateSubqueryAliases().apply(plan), options.always_inline);
+    auto collapsed = CollapseProject(options.collapse_project).apply([&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSubqueryAliases>::make(access); }()->apply(plan), options.always_inline);
     if (const auto project = std::dynamic_pointer_cast<const Project>(collapsed)) {
         if (dynamic_cast<const OneRowRelation *>(project->child().get())) return project;
         if (const auto *generate = dynamic_cast<const Generate *>(project->child().get()))

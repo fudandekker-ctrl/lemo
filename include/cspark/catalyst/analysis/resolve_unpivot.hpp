@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class ResolveUnpivot final : public Rule<LogicalPlan> {
 public:
-    ResolveUnpivot() : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveUnpivot") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ResolveUnpivot>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveUnpivot"}; }
+public:
+    ResolveUnpivot(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
     std::optional<Ptr> apply_locally(const Ptr &) const;
 };

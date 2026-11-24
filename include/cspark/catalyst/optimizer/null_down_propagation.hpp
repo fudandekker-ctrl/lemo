@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class NullDownPropagation final : public Rule<LogicalPlan> {
 public:
-    NullDownPropagation() : Rule("org.apache.spark.sql.catalyst.optimizer.NullDownPropagation") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<NullDownPropagation>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.NullDownPropagation"}; }
+public:
+    NullDownPropagation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

@@ -40,8 +40,13 @@ private:
 };
 class PushLeftSemiLeftAntiThroughJoin final : public Rule<LogicalPlan>, public PredicateHelper {
 public:
-    PushLeftSemiLeftAntiThroughJoin()
-        : Rule("org.apache.spark.sql.catalyst.optimizer.PushLeftSemiLeftAntiThroughJoin") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<PushLeftSemiLeftAntiThroughJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.PushLeftSemiLeftAntiThroughJoin"}; }
+public:
+    PushLeftSemiLeftAntiThroughJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &plan) const override;
 private:
     enum class PushdownDirection { ToLeftBranch, ToRightBranch, None };

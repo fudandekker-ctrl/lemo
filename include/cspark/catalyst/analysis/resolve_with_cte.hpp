@@ -22,7 +22,13 @@
 namespace cspark::catalyst {
 class ResolveWithCTE final : public Rule<LogicalPlan> {
 public:
-    ResolveWithCTE() : Rule("org.apache.spark.sql.catalyst.analysis.ResolveWithCTE") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ResolveWithCTE>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.ResolveWithCTE"}; }
+public:
+    ResolveWithCTE(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
     static void check_if_self_reference_is_placed_correctly(const Ptr &, int64_t cte_id, bool allow_recursive_ref = true);
 private:

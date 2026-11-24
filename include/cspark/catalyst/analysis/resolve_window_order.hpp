@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class ResolveWindowOrder final : public Rule<LogicalPlan> {
 public:
-    ResolveWindowOrder() : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveWindowOrder") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ResolveWindowOrder>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveWindowOrder"}; }
+public:
+    ResolveWindowOrder(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

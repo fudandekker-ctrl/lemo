@@ -100,7 +100,7 @@ LogicalPlan::Ptr InlineCTE::inline_cte(const Ptr &plan, CTEMap &map) const {
         if (!info.should_inline) return plan;
         if (ref->output_set() == info.cte_def->output_set()) return info.cte_def->child();
         const auto &child = info.cte_def->child();
-        const auto cte_plan = DeduplicateRelations().apply(std::make_shared<Join>(child, child, JoinType::parse("inner")))->children().at(1);
+        const auto cte_plan = [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }()->apply(std::make_shared<Join>(child, child, JoinType::parse("inner")))->children().at(1);
         const auto targets = ref->output(), sources = cte_plan->output();
         Project::ProjectList projection;
         for (size_t i = 0; i < std::min(targets.size(), sources.size()); ++i) {

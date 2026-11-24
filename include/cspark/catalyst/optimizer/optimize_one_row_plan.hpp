@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class OptimizeOneRowPlan final : public Rule<LogicalPlan> {
 public:
-    OptimizeOneRowPlan() : Rule("org.apache.spark.sql.catalyst.optimizer.OptimizeOneRowPlan") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<OptimizeOneRowPlan>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.OptimizeOneRowPlan"}; }
+public:
+    OptimizeOneRowPlan(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

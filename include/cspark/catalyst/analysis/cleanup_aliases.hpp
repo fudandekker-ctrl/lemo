@@ -22,7 +22,13 @@
 namespace cspark::catalyst {
 class CleanupAliases final : public Rule<LogicalPlan>, public AliasHelper {
 public:
-    CleanupAliases() : Rule("org.apache.spark.sql.catalyst.analysis.CleanupAliases") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<CleanupAliases>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.CleanupAliases"}; }
+public:
+    CleanupAliases(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
     std::optional<Ptr> apply_locally(const Ptr &) const;
 };

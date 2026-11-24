@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class GlobalAggregates final : public Rule<LogicalPlan> {
 public:
-    GlobalAggregates() : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$GlobalAggregates") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<GlobalAggregates>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$GlobalAggregates"}; }
+public:
+    GlobalAggregates(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
     static bool contains_aggregates(const Expression::Children &expressions);
 };

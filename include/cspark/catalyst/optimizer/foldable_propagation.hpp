@@ -22,7 +22,13 @@
 namespace cspark::catalyst {
 class FoldablePropagation final : public Rule<LogicalPlan> {
 public:
-    FoldablePropagation() : Rule("org.apache.spark.sql.catalyst.optimizer.FoldablePropagation") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<FoldablePropagation>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.FoldablePropagation"}; }
+public:
+    FoldablePropagation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 private:
     using Foldables = AttributeMap<std::shared_ptr<const Alias>>;

@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class RemoveLiteralFromGroupExpressions final : public Rule<LogicalPlan> {
 public:
-    RemoveLiteralFromGroupExpressions() : Rule("org.apache.spark.sql.catalyst.optimizer.RemoveLiteralFromGroupExpressions") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<RemoveLiteralFromGroupExpressions>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.RemoveLiteralFromGroupExpressions"}; }
+public:
+    RemoveLiteralFromGroupExpressions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

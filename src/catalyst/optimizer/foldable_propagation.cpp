@@ -98,6 +98,6 @@ std::pair<LogicalPlan::Ptr, FoldablePropagation::Foldables> FoldablePropagation:
 }
 LogicalPlan::Ptr FoldablePropagation::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null FoldablePropagation plan");
-    return CleanupAliases().apply(propagate_foldables(plan).first);
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<CleanupAliases>::make(access); }()->apply(propagate_foldables(plan).first);
 }
 } // namespace cspark::catalyst

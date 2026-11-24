@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class ExtractWindowExpressions final : public Rule<LogicalPlan> {
 public:
-    ExtractWindowExpressions() : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ExtractWindowExpressions") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ExtractWindowExpressions>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$ExtractWindowExpressions"}; }
+public:
+    ExtractWindowExpressions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 private:
     using NamedExpressions = std::vector<LogicalPlan::Named>;

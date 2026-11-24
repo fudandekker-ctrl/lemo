@@ -22,7 +22,13 @@
 namespace cspark::catalyst {
 class EliminateSorts final : public Rule<LogicalPlan> {
 public:
-    EliminateSorts() : Rule("org.apache.spark.sql.catalyst.optimizer.EliminateSorts") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<EliminateSorts>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.EliminateSorts"}; }
+public:
+    EliminateSorts(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &plan) const override;
 private:
     static Ptr recursive_remove_sort(const Ptr &, bool can_remove_global_sort);

@@ -22,12 +22,24 @@
 namespace cspark::catalyst {
 class MoveParameterizedQueriesDown final : public Rule<LogicalPlan> {
 public:
-    MoveParameterizedQueriesDown() : Rule("org.apache.spark.sql.catalyst.analysis.MoveParameterizedQueriesDown") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<MoveParameterizedQueriesDown>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.MoveParameterizedQueriesDown"}; }
+public:
+    MoveParameterizedQueriesDown(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 class BindParameters final : public Rule<LogicalPlan> {
 public:
-    BindParameters() : Rule("org.apache.spark.sql.catalyst.analysis.BindParameters") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<BindParameters>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.BindParameters"}; }
+public:
+    BindParameters(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

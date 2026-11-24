@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class RemoveTempResolvedColumn final : public Rule<LogicalPlan> {
 public:
-    RemoveTempResolvedColumn():Rule("org.apache.spark.sql.catalyst.analysis.RemoveTempResolvedColumn"){}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<RemoveTempResolvedColumn>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.RemoveTempResolvedColumn"}; }
+public:
+    RemoveTempResolvedColumn(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

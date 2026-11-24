@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class ResolveBinaryArithmetic final : public Rule<LogicalPlan> {
 public:
-    ResolveBinaryArithmetic() : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveBinaryArithmetic") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ResolveBinaryArithmetic>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveBinaryArithmetic"}; }
+public:
+    ResolveBinaryArithmetic(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

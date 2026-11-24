@@ -27,8 +27,13 @@ namespace cspark::catalyst {
 // This rule neither resets existing collations nor supplies an identity backend.
 class ApplyDefaultCollationToStringType final : public Rule<LogicalPlan> {
 public:
-    ApplyDefaultCollationToStringType()
-        : Rule("org.apache.spark.sql.catalyst.analysis.ApplyDefaultCollationToStringType") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ApplyDefaultCollationToStringType>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.ApplyDefaultCollationToStringType"}; }
+public:
+    ApplyDefaultCollationToStringType(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 private:
     static void check_native_read_domain(const Ptr &);

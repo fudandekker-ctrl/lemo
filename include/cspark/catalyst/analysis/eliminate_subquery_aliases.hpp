@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class EliminateSubqueryAliases final:public Rule<LogicalPlan>{
 public:
-    EliminateSubqueryAliases():Rule("org.apache.spark.sql.catalyst.analysis.EliminateSubqueryAliases"){}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<EliminateSubqueryAliases>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.EliminateSubqueryAliases"}; }
+public:
+    EliminateSubqueryAliases(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr&)const override;
 };
 } // namespace cspark::catalyst

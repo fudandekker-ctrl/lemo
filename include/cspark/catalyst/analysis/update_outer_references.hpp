@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class UpdateOuterReferences final : public Rule<LogicalPlan> {
 public:
-    UpdateOuterReferences() : Rule("org.apache.spark.sql.catalyst.analysis.UpdateOuterReferences") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<UpdateOuterReferences>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.UpdateOuterReferences"}; }
+public:
+    UpdateOuterReferences(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

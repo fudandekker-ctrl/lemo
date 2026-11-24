@@ -21,7 +21,13 @@
 namespace cspark::catalyst {
 class ResolveCommandsWithIfExists final : public Rule<LogicalPlan> {
 public:
-    ResolveCommandsWithIfExists() : Rule("org.apache.spark.sql.catalyst.analysis.ResolveCommandsWithIfExists") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ResolveCommandsWithIfExists>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.ResolveCommandsWithIfExists"}; }
+public:
+    ResolveCommandsWithIfExists(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

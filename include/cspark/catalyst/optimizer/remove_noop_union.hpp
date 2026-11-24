@@ -23,7 +23,13 @@ namespace cspark::catalyst {
 // node outside the assigned batch-SQL porting scope, not an alias of Deduplicate.
 class RemoveNoopUnion final : public Rule<LogicalPlan> {
 public:
-    RemoveNoopUnion() : Rule("org.apache.spark.sql.catalyst.optimizer.RemoveNoopUnion") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<RemoveNoopUnion>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.RemoveNoopUnion"}; }
+public:
+    RemoveNoopUnion(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

@@ -22,8 +22,13 @@
 namespace cspark::catalyst {
 class ResolveOrdinalInOrderByAndGroupBy final : public Rule<LogicalPlan>, private AliasHelper {
 public:
-    ResolveOrdinalInOrderByAndGroupBy()
-        : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveOrdinalInOrderByAndGroupBy") {}
+    private:
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ResolveOrdinalInOrderByAndGroupBy>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveOrdinalInOrderByAndGroupBy"}; }
+public:
+    ResolveOrdinalInOrderByAndGroupBy(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 private:
     static Expression::Ptr resolve_group_by_expression_ordinal(const Expression::Ptr &, const LogicalPlan::Expressions &);
