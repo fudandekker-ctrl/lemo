@@ -919,7 +919,10 @@ void cbo_configuration_profile(Fixture &f) {
     check(f.splits->value()==0,"CBO configuration/DP must not split or read fixed sources");
 }
 void factory_contract(Fixture &f) {
-    rejects<std::invalid_argument>([&] { native_settings({}, f.manager, f.hints, f.conf); });
+    rejects<std::logic_error>([&] { native_settings({}, f.manager, f.hints, f.conf); });
+    // Construction rejects a null native owner before the producer can run;
+    // keep this gate separate from the actual empty-Lease producer call above.
+    rejects<std::invalid_argument>([] { NativePlanningConnection::create(nullptr); });
     const auto configured = f.conf->get_all_confs();
     auto settings = f.settings();
     check(f.conf->get_all_confs() == configured, "factory never implicitly edits SQLConf exclusions");
