@@ -103,7 +103,9 @@ LogicalPlan::Ptr InsertMapSortInGroupingExpressions::apply(const Ptr &plan) cons
     if (!plan->tree_pattern_bits().contains_pattern(TreePattern::AGGREGATE)) return plan;
     const bool rewrite = plan->exists([&](const Ptr &p) {
         const auto agg = CurrentAccess::get().cast<const Aggregate>(p);
-        return agg && std::any_of(agg->grouping_expressions().begin(), agg->grouping_expressions().end(),
+        if (!agg) return false;
+        const auto groups = agg->grouping_expressions();
+        return std::any_of(groups.begin(), groups.end(),
             [&](const Expression::Ptr &e) { return needs_sort(e, *backend()); });
     });
     if (!rewrite) return plan;
