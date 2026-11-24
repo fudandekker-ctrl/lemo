@@ -3791,6 +3791,9 @@ Empty先保持；config=false时按源map(dataType).forall的**先完整读取�
 
 [直接测试](../../tests/duckdb/concat_type_coercion_test.cpp)在真实FixedPoint(3)/Combined中覆盖数字/Boolean/Decimal/日期时间/BLOB转文本、empty及两种配置、未解析/analyzed、逐项None/异常顺序、配置短路与完整类型扫描、目标同型复用、alias身份/tag/原树、坏provider/TRY拒绝；断言通用implicit cost为负但CONCAT专用资格成功。真实原生重绑/执行分别核Operator/Function、typed NULL/ALL NULL、BLOB签名失效、数组None保持、原始错误延迟传播、custom cast拒绝、描述跨实例恢复及helper闭包寿命，与独立DuckDB SQL比较类型和值。[本批五项最终报告](../../runs/test-runner/20261123-concat-type-coercion-final/report.json)通过，另外为前一FunctionArgumentConversion、CombineConcats、TypeCoercionRule及module_boundaries；[日常准备](../../runs/dev-prepare/20261123-concat-type-coercion/report.json)prepared。
 
+规划图迁移分支已完整适配原catalyst_concat_type_coercion注册夹具：配置短路/逐项None/抛错次数由受管Observations记录，ImplicitCast闭包持真实native服务/受控Connection及观察Member，FixedPoint/Combined保原规则。原29处check、9处rejects与全部字符串预期保留，新增一处producer弱连接释放检查，GC后在新实例恢复原Cast描述；原Binary/Function/NULL/数组、custom cast/TRY/坏回调拒绝保持。未新增CONCAT类型策略，尚未编译运行，与普通/ANSI promotion及Stack同组集中验证，新独立审查未执行。
+
+
 源Concat测试主题在TypeCoercionSuiteBase:295–347，显式使用普通TypeCoercion.ConcatCoercion；ANSI suite虽继承base，继承执行的仍是普通规则，不称独立ANSI Concat主题。已核主题与两个源列表，未运行JVM。未核复杂/别名/collation/custom Cast完整资格及更多编码/时区/类型组合，留本节及原[Concat表达式owner](catalyst-expressions.md)相关待办。完整FunctionArgument helper/默认array公共类型、普通/ANSI默认类型序列、Analyzer统一native父准备与生产PG/完整Task仍未闭合；本批是原规则结构和限定native表达式交接，不证明数据读写/Shuffle/多机/spill。
 
 
