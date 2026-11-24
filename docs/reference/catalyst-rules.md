@@ -454,7 +454,7 @@ apply 保留源码 transformWithPruning 的自上而下改写、FILTER pattern �
 
 C++ 必要配置适配：规则持有查询的 CommutativeOptions 快照供新 And 使用；Filter.projection_options 暴露只读快照，新建层保留相应 alias candidate_limit，条件/输入关系变化时清除 Empty2Null 原生排序兼容证明。确定性与 throwable 来自实际表达式/后端事实，不在规则中定义类型转换、UDF 或异常表。
 
-原CombineFilters注册夹具已迁移到真实NodeFactory/Member和同owner RuleExecutor，Source/Flagged保原字段与资格。QueryPlan.expressions现按值返回受检Member view，旧“取容器地址”断言不再适用；依据实际每个QueryPlan独有cache_fields及clone重建合同，改为同时持有原/clone view、重写clone派生计划后核原与clone缓存仍指向a、派生计划指向b，继续核独立schema缓存地址。原32处check、4处rejects文本计数及全部字符串预期保留；Boolean/NULL的27组合及原错误门禁未减少。仅夹具适配、未改产品规则，尚未构建/运行。
+原CombineFilters注册夹具已迁移到真实NodeFactory/Member和同owner RuleExecutor，Source/Flagged保原字段与资格。QueryPlan.expressions现按值返回受检Member view，旧“取容器地址”断言不再适用；依据实际每个QueryPlan独有cache_fields及clone重建合同，改为同时持有原/clone view、重写clone派生计划后核原与clone缓存仍指向a、派生计划指向b，继续核独立schema缓存地址。原32处check、4处rejects文本计数及全部字符串预期保留；Boolean/NULL的27组合及原错误门禁未减少。仅夹具适配、未改产品规则；collector `7eecf89d7` 的两项集中验证已通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-filter-rules-r1/report.json`），覆盖全部原三值逻辑、配置/异常/clone边界。作者自检完成，未新增独立审查，不认证完整默认规则族。
 
 [catalyst_combine_filters](../../tests/duckdb/combine_filters_test.cpp)使用正式 Filter、真实 FixedPoint(100) RuleExecutor 和原生比较/CAST 绑定，验证语义重复/反向等式、只消除外层冗余、危险/非确定 rest 的顺序和重复次数、可抛错内层、不可移动外层、相邻性/Limit 边界、多层固定点、Or 不拆分、配置/证明失效、规则排除、幂等及 Analyzer 误用保护。用 DuckDB ExpressionExecutor.SelectExpression 和 DataChunk.Slice 执行 27 种 Boolean/NULL 组合，逐行对照原两层选择与合并后的行身份/顺序；规划器没有行值计算或新编码层。Flagged 谓词仅为资格测试夹具；真实原生 Cast 的异常属性另行验证。局部选择向量对照不证明完整 Filter Task、所有异常次序、完整优化器、PG 或恢复边界；Spark JVM suite 未运行。
 
@@ -830,7 +830,7 @@ NonJoin 使用普通向下 transform，公开 apply_locally 区分不匹配与�
 
 PushDownPredicates 使用 FILTER/JOIN 任一模式剪枝、unknown_rule_id 和向下遍历，逐节点按 CombineFilters→NonJoin→Join 短路；返回原节点也代表已匹配，不按 fast_equals 继续后面的规则。树遍历不在当前改写根再次应用同一组合：连续 Projects 可单轮穿透，但 CombineFilters 在某层命中后，不能假设同轮又在合并根执行 NonJoin。
 
-原NonJoin注册夹具已迁移到同owner真实NodeFactory：Facts与GeneratorMetadata保存实际traced child，Input/Inputs/Planner保存实际属性、LP/PP绑定和策略，Once批次通过受管RuleExecutor执行。原Aggregate/Window/Union/十类Unary门禁、深Project组合、NULL/重复行Task前后等价断言保留；没有新增计算后端或改变规则。尚未构建/运行，不外推未提供后端的Generator等元信息场景。
+原NonJoin注册夹具已迁移到同owner真实NodeFactory：Facts与GeneratorMetadata保存实际traced child，Input/Inputs/Planner保存实际属性、LP/PP绑定和策略，Once批次通过受管RuleExecutor执行。原Aggregate/Window/Union/十类Unary门禁、深Project组合、NULL/重复行Task前后等价断言保留；没有新增计算后端或改变规则。collector `7eecf89d7` 的两项集中验证已通过（同上述filter-rules-r1实际报告），包括本NonJoin全部原场景；原34处check、2处rejects文本计数和全部字符串预期保留。作者自检完成，未新增独立审查；不外推未提供后端的Generator等元信息场景。
 
 [验证](../../tests/duckdb/push_predicate_non_join_test.cpp)覆盖上述引用、别名、聚合常量/真实 Count、真实 throwable Cast、Window 全项分组、Union 首 ExprId 位置及越界失败、10 类 Unary、非确定性投影/普通表达式保护、Limit 拒绝、原样返回，以及真实 Once(ReorderJoin,PushDownPredicates) 深投影/短路行为。AppendColumns 使用原生 volatile callable 元信息验证 expressions 与节点 deterministic 的差别，没有执行该 callable。Generate、Pivot、Window、Script 部分是规划元信息断言，不证明对应计算后端。
 
