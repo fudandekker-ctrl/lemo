@@ -18,6 +18,7 @@
 // map/flatMap semantics also follow Scala 2.13.16 Iterator.scala.
 // Copyright EPFL and Lightbend, Inc. dba Akka (Apache-2.0).
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -29,6 +30,7 @@ namespace cspark::catalyst {
 // map.hasNext delegates availability; map's function runs only at next().
 // Copies share a cursor. This is not a concurrent or replayable collection.
 template<class T> class Iterator {
+    static_assert(LegacyDeferredValueAllowed<T>::value, "planning graph values require the planning deferred facade");
 public:
     using Producer=std::function<std::optional<T>()>;
     explicit Iterator(Producer producer):state_(producer_state(std::move(producer))) {}
@@ -91,5 +93,120 @@ private:
     }
     explicit Iterator(std::shared_ptr<State> state):state_(std::move(state)) {}
     std::shared_ptr<State> state_;
+};
+} // namespace cspark::catalyst
+
+#include "cspark/catalyst/trees/planning_callable.hpp"
+namespace cspark::catalyst {
+template<class T> class PlanningIterator;
+template<class T> struct PlanningIteratorField {
+    cppgc::Member<typename PlanningIterator<T>::State> state;
+};
+template<class T> struct PlanningFieldTraits<PlanningIteratorField<T>> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *v, const PlanningIteratorField<T> &x) { v->Trace(x.state); }
+    static void pin_into(PlanningOwnerAccess &a, const PlanningIteratorField<T> &x) { (void)a.local(x.state); }
+};
+template<class T> class PlanningIterator {
+public:
+    class State : public execution::PlanningHeapObject {
+    public:
+        explicit State(PlanningOwnerAccess &a) noexcept : PlanningHeapObject(a) {}
+        virtual bool has_next(PlanningOwnerAccess &) = 0;
+        virtual T next(PlanningOwnerAccess &) = 0;
+    };
+    explicit PlanningIterator(PlanningBorrow<State> state) : state_(std::move(state)) {}
+    PlanningBorrow<State> state() const { return state_; }
+    bool has_next() const { auto a=execution::CurrentAccess::get(); return state_->has_next(a); }
+    T next() const {
+        auto a=execution::CurrentAccess::get();
+        if (!state_->has_next(a)) throw std::out_of_range("next on empty planning iterator");
+        return state_->next(a);
+    }
+    static PlanningIterator from_values(PlanningOwnerAccess &a, const std::vector<T> &values) {
+        auto stored=FieldCodec<std::vector<T>>::store(a,values);
+        return PlanningIterator(a.template make_local<Values>(std::move(stored)));
+    }
+    static PlanningIterator singleton(PlanningOwnerAccess &a,T value) { return from_values(a,{std::move(value)}); }
+    static PlanningIterator empty_iterator(PlanningOwnerAccess &a) { return from_values(a,{}); }
+    template<class U,class Captures,class F> PlanningIterator<U> map(PlanningOwnerAccess &a,
+            const Captures &captures,F function) const {
+        using Closure=PlanningClosure<U(const T &)>;
+        auto mapper=Closure::make(a,captures,function);
+        using Node=Mapped<U>;
+        return PlanningIterator<U>(a.template make_local<Node>(a.member(state_),FieldCodec<Closure>::store(a,mapper)));
+    }
+    template<class U,class Captures,class F> PlanningIterator<U> flat_map(PlanningOwnerAccess &a,
+            const Captures &captures,F function) const {
+        using Closure=PlanningClosure<PlanningIterator<U>(const T &)>;
+        auto mapper=Closure::make(a,captures,function);
+        using Node=Flattened<U>;
+        return PlanningIterator<U>(a.template make_local<Node>(a.member(state_),FieldCodec<Closure>::store(a,mapper)));
+    }
+private:
+    using Stored=typename FieldCodec<T>::Stored;
+    class Values final : public State {
+    public:
+        Values(PlanningOwnerAccess &a,std::vector<Stored> &&values) noexcept
+            : State(a),fields_(std::tuple<std::vector<Stored>,size_t>(std::move(values),0)) {}
+        bool has_next(PlanningOwnerAccess &) override { return fields_.template get<1>()<fields_.template get<0>().size(); }
+        T next(PlanningOwnerAccess &a) override {
+            auto result=FieldRead<Stored>::read(a,fields_.template get<0>().at(fields_.template get<1>()));
+            ++fields_.template get<1>(); return result;
+        }
+        void Trace(cppgc::Visitor *v) const override { fields_.Trace(v); }
+    private: PlanningFields<std::vector<Stored>,size_t> fields_;
+    };
+    template<class U> class Mapped final : public PlanningIterator<U>::State {
+        using Base=typename PlanningIterator<U>::State;
+        using C=PlanningClosure<U(const T &)>;
+        using CF=typename FieldCodec<C>::Stored;
+    public:
+        Mapped(PlanningOwnerAccess &a,cppgc::Member<State> input,CF mapper) noexcept
+            : Base(a),fields_(std::tuple<cppgc::Member<State>,CF>(input,std::move(mapper))) {}
+        bool has_next(PlanningOwnerAccess &a) override { return a.local(fields_.template get<0>())->has_next(a); }
+        U next(PlanningOwnerAccess &a) override {
+            auto input=a.local(fields_.template get<0>());auto value=input->next(a);
+            return FieldRead<CF>::read(a,fields_.template get<1>())(value);
+        }
+        void Trace(cppgc::Visitor *v) const override { fields_.Trace(v); }
+    private: PlanningFields<cppgc::Member<State>,CF> fields_;
+    };
+    template<class U> class Flattened final : public PlanningIterator<U>::State {
+        using Base=typename PlanningIterator<U>::State;
+        using C=PlanningClosure<PlanningIterator<U>(const T &)>;
+        using CF=typename FieldCodec<C>::Stored;
+        using Inner=cppgc::Member<typename PlanningIterator<U>::State>;
+    public:
+        Flattened(PlanningOwnerAccess &a,cppgc::Member<State> input,CF mapper) noexcept
+            : Base(a),fields_(std::tuple<cppgc::Member<State>,CF,Inner,bool>(input,std::move(mapper),{},false)) {}
+        bool has_next(PlanningOwnerAccess &a) override {
+            if (fields_.template get<3>()) return true;
+            auto &inner=fields_.template get<2>();
+            while (!inner || !a.local(inner)->has_next(a)) {
+                auto input=a.local(fields_.template get<0>());
+                if (!input->has_next(a)) { inner=nullptr; return false; }
+                auto value=input->next(a);
+                auto mapped=FieldRead<CF>::read(a,fields_.template get<1>())(value);
+                inner=a.member(mapped.state());
+            }
+            fields_.template get<3>()=true;return true;
+        }
+        U next(PlanningOwnerAccess &a) override {
+            fields_.template get<3>()=false;
+            return a.local(fields_.template get<2>())->next(a);
+        }
+        void Trace(cppgc::Visitor *v) const override { fields_.Trace(v); }
+    private: PlanningFields<cppgc::Member<State>,CF,Inner,bool> fields_;
+    };
+    PlanningBorrow<State> state_;
+};
+template<class T> struct FieldCodec<PlanningIterator<T>> {
+    using Stored=PlanningIteratorField<T>;
+    static Stored store(PlanningOwnerAccess &a,const PlanningIterator<T> &x) { return {a.member(x.state())}; }
+};
+template<class T> struct FieldRead<PlanningIteratorField<T>> {
+    using Local=PlanningIterator<T>;
+    static Local read(PlanningOwnerAccess &a,const PlanningIteratorField<T> &x) { return Local(a.local(x.state)); }
 };
 } // namespace cspark::catalyst
