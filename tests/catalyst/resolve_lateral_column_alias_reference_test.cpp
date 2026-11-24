@@ -31,45 +31,57 @@
 #include "cspark/catalyst/rules/rule_executor.hpp"
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace cspark::catalyst;
 namespace d=duckdb;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F> void error(F action,const std::string &condition){try{action();}catch(const AnalysisException &e){check(e.condition==condition,"unexpected analysis error");return;}throw std::runtime_error("missing error");}
-class Session final:public SessionCatalog {
+class Session final : public SessionCatalog {
+    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
 public:
+    Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
     std::string get_current_database()const override{return "default";}
-    void set_current_database(const std::string &)override{}
-    void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)override{f(s);}
+    void set_current_database(const std::string &)const override{}
+    void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)const override{f(s);}
 };
-class Plugin final:public CatalogPlugin {
+class Plugin final : public CatalogPlugin {
+    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
-    void initialize(std::string,CaseInsensitiveStringMap)override{}
+    Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
+    void initialize(std::string,CaseInsensitiveStringMap)const override{}
     std::string name()const override{return "spark_catalog";}
 };
+ColumnResolutionSettings exact_settings(){auto access=CurrentAccess::get();return {PlanningClosure<bool(const std::string &,const std::string &)>::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;}),true};}
 // Metadata only. There is no C++ RNG, UDF evaluator or partition state.
 class RandomFixture final : public NondeterministicExpression<LeafExpression> {
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<int64_t> fields;};friend struct cspark::catalyst::NodeFactory<RandomFixture>;static GCArgs prepare(PlanningOwnerAccess &access,int64_t seed){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{}),{seed}};}
 public:
-    explicit RandomFixture(int64_t seed) : seed_(seed) {}
+    RandomFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:NondeterministicExpression<LeafExpression>(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{NondeterministicExpression<LeafExpression>::Trace(v);fields_.Trace(v);}
     bool nullable() const override { return false; }
     d::LogicalType data_type() const override { return d::LogicalType::DOUBLE; }
     std::string node_name() const override { return "MetadataRandomFixture"; }
-    std::string arg_string(size_t) const override { return std::to_string(seed_); }
+    std::string arg_string(size_t) const override { return std::to_string(fields_.get<0>()); }
     std::string code_arguments() const override { return arg_string(0); }
     JsonFields json_fields() const override { return {}; }
 protected:
-    bool same_parameters(const Expression &e) const override { return seed_ == static_cast<const RandomFixture &>(e).seed_; }
-    size_t parameter_hash() const override { return std::hash<int64_t>{}(seed_); }
-    Ptr copy_with_children(Children) const override { return std::make_shared<RandomFixture>(seed_); }
+    bool same_parameters(const Expression &e) const override { return fields_.get<0>() == static_cast<const RandomFixture &>(e).fields_.get<0>(); }
+    size_t parameter_hash() const override { return std::hash<int64_t>{}(fields_.get<0>()); }
+    Ptr copy_with_children(Children) const override { return make_node<RandomFixture>(fields_.get<0>()); }
 private:
-    int64_t seed_;
+    PlanningFields<int64_t> fields_;
 };
 // Describes a resolved aggregate only. No kernel or state implementation is supplied.
 // Reference resolution must never request execution state from this fixture.
 class Function final : public AggregateFunction {
+    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const Expression>>> fields;};friend struct cspark::catalyst::NodeFactory<Function>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Children args){auto origin=capture_origin();return {std::move(origin),{FieldCodec<Children>::store(access,std::move(args))}};}
 public:
-    explicit Function(Children args) : args_(std::move(args)) {}
-    const Children &children() const override { return args_; }
+    Function(PlanningOwnerAccess &access,GCArgs &&args)noexcept:AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{AggregateFunction::Trace(v);fields_.Trace(v);}
+    PlanningChildrenView<const Expression> children()const override{return this->member_view(fields_.get<0>());}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
     duckdb::LogicalType agg_buffer_schema() const override { throw std::logic_error("execution state requested during reference resolution"); }
@@ -82,137 +94,138 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children args) const override { return std::make_shared<Function>(std::move(args)); }
+    Ptr copy_with_children(Children args) const override { return make_node<Function>(std::move(args)); }
 private:
-    const Children args_;
+    PlanningFields<std::vector<cppgc::Member<const Expression>>> fields_;
 };
-auto integer(){return std::make_shared<Literal>(duckdb::Value::INTEGER(1));}
-auto name(const std::string &value){return std::make_shared<UnresolvedAttribute>(std::vector<std::string>{value});}
-auto alias(Expression::Ptr child,const std::string &value){return std::make_shared<Alias>(std::move(child),value);}
-auto leaf(){return std::make_shared<OneRowRelation>();}
+auto integer(){return make_node<Literal>(duckdb::Value::INTEGER(1));}
+auto name(const std::string &value){return make_node<UnresolvedAttribute>(std::vector<std::string>{value});}
+auto alias(Expression::Ptr child,const std::string &value){return make_node<Alias>(std::move(child),value);}
+auto leaf(){return make_node<OneRowRelation>();}
 struct Fixture {
-    std::shared_ptr<CatalogManager> manager=std::make_shared<CatalogManager>(std::make_shared<Plugin>(),std::make_shared<Session>());
-    ColumnResolutionSettings settings{[](const std::string &a,const std::string &b){return a==b;},true};
-    std::shared_ptr<ResolveReferences> refs=std::make_shared<ResolveReferences>(manager,settings,nullptr,false);
-    std::shared_ptr<ResolveLateralColumnAliasReference> lca=std::make_shared<ResolveLateralColumnAliasReference>();
+    PlanningBorrow<const CatalogManager> manager=make_node<CatalogManager>(make_node<Plugin>(),make_node<Session>());
+    ColumnResolutionSettings settings=exact_settings();
+    PlanningBorrow<const ResolveReferences> refs=make_node<ResolveReferences>(manager,settings,nullptr,false);
+    PlanningBorrow<const ResolveLateralColumnAliasReference> lca=make_node<ResolveLateralColumnAliasReference>();
 };
 // Exact adjacent-rule fixture; not a default Analyzer or full CheckAnalysis.
 class Executor final:public RuleExecutor<LogicalPlan> {
-public:explicit Executor(Fixture &f):refs_(f.refs),lca_(f.lca){}
+    struct GCArgs{std::tuple<cppgc::Member<const ResolveReferences>,cppgc::Member<const ResolveLateralColumnAliasReference>> fields;};friend struct cspark::catalyst::NodeFactory<Executor>;static GCArgs prepare(PlanningOwnerAccess &access,Fixture &f){return {{access.member(f.refs),access.member(f.lca)}};}
+public:Executor(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor<LogicalPlan>(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{RuleExecutor<LogicalPlan>::Trace(v);fields_.Trace(v);}
 protected:
     std::string name()const override{return "LCAResolutionFixture";}
     RuleExecutorSettings settings()const override{RuleExecutorSettings s;s.testing=true;return s;}
-    std::vector<Batch>batches()const override{return {{"LCA fixture",fixed_point(20,true),{refs_,lca_}}};}
-private:std::shared_ptr<const ResolveReferences>refs_;std::shared_ptr<const ResolveLateralColumnAliasReference>lca_;
+    std::vector<Batch>batches()const override{auto access=CurrentAccess::get();return {{"LCA fixture",fixed_point(20,true),{access.local(fields_.get<0>()),access.local(fields_.get<1>())}}};}
+private:PlanningFields<cppgc::Member<const ResolveReferences>,cppgc::Member<const ResolveLateralColumnAliasReference>> fields_;
 };
 void marker_contracts(){
-    auto a=std::make_shared<AttributeReference>("a",duckdb::LogicalType::INTEGER);
-    auto marker=std::make_shared<LateralColumnAliasReference>(a,std::vector<std::string>{"a"},a);
+    auto a=make_node<AttributeReference>("a",duckdb::LogicalType::INTEGER);
+    auto marker=make_node<LateralColumnAliasReference>(a,std::vector<std::string>{"a"},a);
     check(marker->children().empty() && marker->references().empty() && marker->resolved() && !marker->foldable(),"LCA hidden leaf contract");
-    auto fresh=std::dynamic_pointer_cast<const LateralColumnAliasReference>(marker->new_instance());
+    auto fresh=CurrentAccess::get().cast<const LateralColumnAliasReference>(marker->new_instance());
     check(fresh->expr_id()!=marker->expr_id() && fresh->a()==a,"newInstance changes ne only");
-    auto different=std::make_shared<LateralColumnAliasReference>(a,std::vector<std::string>{"x"},a);
-    auto different_a=std::make_shared<LateralColumnAliasReference>(a,std::vector<std::string>{"a"},a->with_expr_id(ExprId::new_expr_id()));
-    auto equal=std::make_shared<LateralColumnAliasReference>(a,std::vector<std::string>{"a"},a);
+    auto different=make_node<LateralColumnAliasReference>(a,std::vector<std::string>{"x"},a);
+    auto different_a=make_node<LateralColumnAliasReference>(a,std::vector<std::string>{"a"},a->with_expr_id(ExprId::new_expr_id()));
+    auto equal=make_node<LateralColumnAliasReference>(a,std::vector<std::string>{"a"},a);
     check(!marker->fast_equals(*different) && !marker->fast_equals(*different_a) && marker->fast_equals(*equal) && marker->hash_code()==equal->hash_code(),"all hidden fields participate in structural equality/hash");
     size_t visits=0;marker->foreach([&](const Expression::Ptr &){++visits;});check(visits==1,"leaf traversal hides payload");
 }
 void project_contracts(){
-    Fixture f;Executor executor(f);
+    Fixture f;auto executor=make_node<Executor>(f);
     auto a=alias(integer(),"a"),b=alias(name("a"),"b"),c=alias(name("b"),"c");
-    auto input=std::make_shared<Project>(Project::ProjectList{a,b,c},leaf());
-    auto result=executor.execute(input);
+    auto input=make_node<Project>(Project::ProjectList{a,b,c},leaf());
+    auto result=executor->execute(input);
     check(result->resolved() && !result->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE) && !result->analyzed(),"adjacent rules resolve chained aliases without accepting analysis");
     auto output=result->output();check(output.size()==3 && output[0]->expr_id()==a->expr_id() && output[1]->expr_id()==b->expr_id() && output[2]->expr_id()==c->expr_id(),"public output identities survive projection splitting");
-    check(executor.execute(result)->fast_equals(*result),"resolved project is stable");
-    auto column=std::make_shared<AttributeReference>("a",duckdb::LogicalType::INTEGER);
-    auto data=std::make_shared<LocalRelation>(LogicalPlan::Attributes{column});
-    auto shadow=std::dynamic_pointer_cast<const Project>(f.refs->apply(std::make_shared<Project>(Project::ProjectList{a,b},data)));
-    check(std::dynamic_pointer_cast<const Alias>(shadow->project_list()[1])->child()->fast_equals(*column),"input column precedes LCA");
-    auto random=std::make_shared<RandomFixture>(9);
-    auto once=executor.execute(std::make_shared<Project>(Project::ProjectList{alias(random,"r"),alias(name("r"),"s")},leaf()));
-    size_t count=0;once->foreach([&](const LogicalPlan::Ptr &p){for(const auto &e:p->expressions())e->foreach([&](const Expression::Ptr &x){if(dynamic_cast<const RandomFixture *>(x.get()))++count;});});
+    check(executor->execute(result)->fast_equals(*result),"resolved project is stable");
+    auto column=make_node<AttributeReference>("a",duckdb::LogicalType::INTEGER);
+    auto data=make_node<LocalRelation>(LogicalPlan::Attributes{column});
+    auto shadow=CurrentAccess::get().cast<const Project>(f.refs->apply(make_node<Project>(Project::ProjectList{a,b},data)));
+    check(CurrentAccess::get().cast<const Alias>(shadow->project_list()[1])->child()->fast_equals(*column),"input column precedes LCA");
+    auto random=make_node<RandomFixture>(9);
+    auto once=executor->execute(make_node<Project>(Project::ProjectList{alias(random,"r"),alias(name("r"),"s")},leaf()));
+    size_t count=0;once->foreach([&](const LogicalPlan::Ptr &p){for(const auto &e:p->expressions())e->foreach([&](const Expression::Ptr &x){if(CurrentAccess::get().cast<const RandomFixture>(x))++count;});});
     check(count==1,"alias computation is pushed once rather than inlined at references");
     auto duplicate=alias(integer(),"a");
-    auto duplicates=std::make_shared<Project>(Project::ProjectList{a,duplicate},leaf());
+    auto duplicates=make_node<Project>(Project::ProjectList{a,duplicate},leaf());
     check(f.refs->apply(duplicates)->resolved(),"unreferenced duplicate aliases are legal");
-    error([&]{f.refs->apply(std::make_shared<Project>(Project::ProjectList{a,duplicate,alias(name("a"),"z")},leaf()));},"AMBIGUOUS_LATERAL_COLUMN_ALIAS");
-    auto unparsed=std::make_shared<UnresolvedFunction>(std::vector<std::string>{"missing"},Expression::Children{},false);
-    auto wrapped=std::dynamic_pointer_cast<const Project>(f.refs->apply(std::make_shared<Project>(Project::ProjectList{alias(unparsed,"a"),b},leaf())));
-    auto marker=std::dynamic_pointer_cast<const LateralColumnAliasReference>(std::dynamic_pointer_cast<const Alias>(wrapped->project_list()[1])->child());
+    error([&]{f.refs->apply(make_node<Project>(Project::ProjectList{a,duplicate,alias(name("a"),"z")},leaf()));},"AMBIGUOUS_LATERAL_COLUMN_ALIAS");
+    auto unparsed=make_node<UnresolvedFunction>(std::vector<std::string>{"missing"},Expression::Children{},false);
+    auto wrapped=CurrentAccess::get().cast<const Project>(f.refs->apply(make_node<Project>(Project::ProjectList{alias(unparsed,"a"),b},leaf())));
+    auto marker=CurrentAccess::get().cast<const LateralColumnAliasReference>(CurrentAccess::get().cast<const Alias>(wrapped->project_list()[1])->child());
     check(marker && !marker->resolved(),"unresolved prior alias still becomes hidden LCA");
-    AnalysisContext::with_outer_plan(std::make_shared<Project>(Project::ProjectList{column},data),[&]{
-        auto protected_plan=f.refs->apply(std::make_shared<Project>(wrapped->project_list(),leaf()));
+    AnalysisContext::with_outer_plan(make_node<Project>(Project::ProjectList{column},data),[&]{
+        auto protected_plan=f.refs->apply(make_node<Project>(wrapped->project_list(),leaf()));
         check(!protected_plan->resolved() && !protected_plan->tree_pattern_bits().contains_pattern(TreePattern::OUTER_REFERENCE),"unresolved LCA is not captured by outer scope");
     });
-    auto structure=alias(std::make_shared<Literal>(duckdb::Value::STRUCT({{"field",duckdb::Value::INTEGER(1)}})),"s");
-    auto field=alias(std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"s","field"}),"f");
-    check(f.refs->apply(std::make_shared<Project>(Project::ProjectList{structure,field},leaf()))->resolved(),"nested fields resolve through existing native struct metadata");
-    const auto phase1=f.refs->apply(std::make_shared<Project>(Project::ProjectList{a,b},leaf()));
-    check(ResolveLateralColumnAliasReference(false).apply(phase1)==phase1,"disabled phase2 is stable");
+    auto structure=alias(make_node<Literal>(duckdb::Value::STRUCT({{"field",duckdb::Value::INTEGER(1)}})),"s");
+    auto field=alias(make_node<UnresolvedAttribute>(std::vector<std::string>{"s","field"}),"f");
+    check(f.refs->apply(make_node<Project>(Project::ProjectList{structure,field},leaf()))->resolved(),"nested fields resolve through existing native struct metadata");
+    const auto phase1=f.refs->apply(make_node<Project>(Project::ProjectList{a,b},leaf()));
+    check(make_node<ResolveLateralColumnAliasReference>(false)->apply(phase1)==phase1,"disabled phase2 is stable");
     auto disabled_settings=f.settings;disabled_settings.lateral_column_alias_implicit_enabled=false;
-    ResolveReferences disabled_refs(f.manager,disabled_settings,nullptr,false);
-    check(!disabled_refs.apply(std::make_shared<Project>(Project::ProjectList{a,b},leaf()))->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"phase1 switch retains unresolved names without markers");
-    auto array=std::make_shared<Literal>(duckdb::Value::LIST(duckdb::LogicalType::INTEGER,{duckdb::Value::INTEGER(1)}));
-    auto generator_alias=alias(std::make_shared<Explode>(array),"generated");
-    auto generator_project=f.refs->apply(std::make_shared<Project>(Project::ProjectList{generator_alias,alias(name("generated"),"copy")},leaf()));
+    auto disabled_refs=make_node<ResolveReferences>(f.manager,disabled_settings,PlanningBorrow<const CollationRulesRunner>{},false);
+    check(!disabled_refs->apply(make_node<Project>(Project::ProjectList{a,b},leaf()))->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"phase1 switch retains unresolved names without markers");
+    auto array=make_node<Literal>(duckdb::Value::LIST(duckdb::LogicalType::INTEGER,{duckdb::Value::INTEGER(1)}));
+    auto generator_alias=alias(make_node<Explode>(array),"generated");
+    auto generator_project=f.refs->apply(make_node<Project>(Project::ProjectList{generator_alias,alias(name("generated"),"copy")},leaf()));
     check(!generator_project->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"aliased Generator waits for ExtractGenerator rather than capturing stale output IDs");
 
-    auto guarded=std::make_shared<Project>(Project::ProjectList{alias(std::make_shared<TempResolvedColumn>(a->to_attribute(),std::vector<std::string>{"a"}),"temp")},phase1);
+    auto guarded=make_node<Project>(Project::ProjectList{alias(make_node<TempResolvedColumn>(a->to_attribute(),std::vector<std::string>{"a"}),"temp")},phase1);
     check(f.lca->apply(guarded)==guarded,"TEMP_RESOLVED_COLUMN guards entire plan");
 }
 void aggregate_contracts(){
-    Fixture f;Executor executor(f);
-    auto a=std::make_shared<AttributeReference>("a",duckdb::LogicalType::INTEGER),b=std::make_shared<AttributeReference>("b",duckdb::LogicalType::INTEGER);
-    auto data=std::make_shared<LocalRelation>(LogicalPlan::Attributes{a,b});
+    Fixture f;auto executor=make_node<Executor>(f);
+    auto a=make_node<AttributeReference>("a",duckdb::LogicalType::INTEGER),b=make_node<AttributeReference>("b",duckdb::LogicalType::INTEGER);
+    auto data=make_node<LocalRelation>(LogicalPlan::Attributes{a,b});
     auto g=alias(a,"g"),h=alias(name("g"),"h");
-    auto input=std::make_shared<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,h},data);
-    auto outer_aggregate=std::make_shared<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g},data);
-    auto outer_having=std::make_shared<UnresolvedHaving>(integer(),outer_aggregate);
+    auto input=make_node<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,h},data);
+    auto outer_aggregate=make_node<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g},data);
+    auto outer_having=make_node<UnresolvedHaving>(integer(),outer_aggregate);
     AnalysisContext::with_outer_plan(outer_having,[&]{
-        auto from_input=std::dynamic_pointer_cast<const Project>(f.refs->apply(std::make_shared<Project>(Project::ProjectList{alias(name("a"),"x")},leaf())));
-        auto from_output=std::dynamic_pointer_cast<const Project>(f.refs->apply(std::make_shared<Project>(Project::ProjectList{alias(name("g"),"x")},leaf())));
-        auto input_ref=std::dynamic_pointer_cast<const OuterReference>(std::dynamic_pointer_cast<const Alias>(from_input->project_list()[0])->child());
-        auto output_ref=std::dynamic_pointer_cast<const OuterReference>(std::dynamic_pointer_cast<const Alias>(from_output->project_list()[0])->child());
+        auto from_input=CurrentAccess::get().cast<const Project>(f.refs->apply(make_node<Project>(Project::ProjectList{alias(name("a"),"x")},leaf())));
+        auto from_output=CurrentAccess::get().cast<const Project>(f.refs->apply(make_node<Project>(Project::ProjectList{alias(name("g"),"x")},leaf())));
+        auto input_ref=CurrentAccess::get().cast<const OuterReference>(CurrentAccess::get().cast<const Alias>(from_input->project_list()[0])->child());
+        auto output_ref=CurrentAccess::get().cast<const OuterReference>(CurrentAccess::get().cast<const Alias>(from_output->project_list()[0])->child());
         check(input_ref && input_ref->expr_id()==a->expr_id() && output_ref && output_ref->expr_id()==g->expr_id(),"HAVING outer scope resolves Aggregate input then output");
     });
 
-    auto result=executor.execute(input);
-    check(dynamic_cast<const Project *>(result.get()) && result->resolved() && !result->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"eligible Aggregate lifts expression references to Project");
+    auto result=executor->execute(input);
+    check(CurrentAccess::get().cast<const Project>(result) && result->resolved() && !result->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"eligible Aggregate lifts expression references to Project");
     check(result->output()[0]->expr_id()==g->expr_id() && result->output()[1]->expr_id()==h->expr_id(),"aggregate output ExprIds retained");
-    auto aggregate_one=std::make_shared<AggregateExpression>(std::make_shared<Function>(Expression::Children{b}),AggregateMode::Complete,false);
-    auto aggregate_two=std::make_shared<AggregateExpression>(std::make_shared<Function>(Expression::Children{b}),AggregateMode::Complete,false);
+    auto aggregate_one=make_node<AggregateExpression>(make_node<Function>(Expression::Children{b}),AggregateMode::Complete,false);
+    auto aggregate_two=make_node<AggregateExpression>(make_node<Function>(Expression::Children{b}),AggregateMode::Complete,false);
     auto sum=alias(aggregate_one,"total");
-    auto sums=std::make_shared<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{sum,alias(name("total"),"again"),alias(aggregate_two,"duplicate")},data);
+    auto sums=make_node<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{sum,alias(name("total"),"again"),alias(aggregate_two,"duplicate")},data);
     auto lifted=f.lca->apply(f.refs->apply(sums));
-    auto lower=std::dynamic_pointer_cast<const Aggregate>(std::dynamic_pointer_cast<const Project>(lifted)->child());
+    auto lower=CurrentAccess::get().cast<const Aggregate>(CurrentAccess::get().cast<const Project>(lifted)->child());
     check(lower && lower->aggregate_expressions().size()==1,"canonicalized aggregates with different result IDs share one extracted computation");
-    error([&]{f.refs->apply(std::make_shared<Aggregate>(LogicalPlan::Expressions{name("h")},Aggregate::AggregateList{g,h},data));},"UNSUPPORTED_FEATURE.LATERAL_COLUMN_ALIAS_IN_GROUP_BY");
-    auto frame=std::make_shared<SpecifiedWindowFrame>(RowFrame,std::make_shared<UnboundedPreceding>(),std::make_shared<UnboundedFollowing>());
-    auto spec=std::make_shared<WindowSpecDefinition>(Expression::Children{},SortOrder::Ordering{},frame);
-    auto grouped_window=std::make_shared<WindowExpression>(std::make_shared<AggregateExpression>(std::make_shared<Function>(Expression::Children{a}),AggregateMode::Complete,false),spec);
-    auto window_input=std::make_shared<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,h,alias(grouped_window,"window")},data);
+    error([&]{f.refs->apply(make_node<Aggregate>(LogicalPlan::Expressions{name("h")},Aggregate::AggregateList{g,h},data));},"UNSUPPORTED_FEATURE.LATERAL_COLUMN_ALIAS_IN_GROUP_BY");
+    auto frame=make_node<SpecifiedWindowFrame>(RowFrame,make_node<UnboundedPreceding>(),make_node<UnboundedFollowing>());
+    auto spec=make_node<WindowSpecDefinition>(Expression::Children{},SortOrder::Ordering{},frame);
+    auto grouped_window=make_node<WindowExpression>(make_node<AggregateExpression>(make_node<Function>(Expression::Children{a}),AggregateMode::Complete,false),spec);
+    auto window_input=make_node<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,h,alias(grouped_window,"window")},data);
     auto window_phase1=f.refs->apply(window_input);
     check(!window_phase1->resolved(),"Aggregate with resolved Window expressions is not a resolved operator");
     auto window_lift=f.lca->apply(window_phase1);
-    check(dynamic_cast<const Project *>(window_lift.get()) && dynamic_cast<const Aggregate *>(window_lift->children()[0].get()),"Window-ready exception permits Aggregate lifting before window extraction");
-    auto lca_spec=std::make_shared<WindowSpecDefinition>(Expression::Children{name("g")},SortOrder::Ordering{},frame);
-    auto bad_window=std::make_shared<Project>(Project::ProjectList{g,alias(std::make_shared<WindowExpression>(integer(),lca_spec),"bad")},data);
+    check(CurrentAccess::get().cast<const Project>(window_lift) && CurrentAccess::get().cast<const Aggregate>(window_lift->children()[0]),"Window-ready exception permits Aggregate lifting before window extraction");
+    auto lca_spec=make_node<WindowSpecDefinition>(Expression::Children{name("g")},SortOrder::Ordering{},frame);
+    auto bad_window=make_node<Project>(Project::ProjectList{g,alias(make_node<WindowExpression>(integer(),lca_spec),"bad")},data);
     error([&]{f.refs->apply(bad_window);},"UNSUPPORTED_FEATURE.LATERAL_COLUMN_ALIAS_IN_WINDOW");
-    auto invalid=std::make_shared<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,h,b},data);
+    auto invalid=make_node<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,h,b},data);
     auto invalid_phase1=f.refs->apply(invalid);
-    check(dynamic_cast<const Aggregate *>(f.lca->apply(invalid_phase1).get()),"ungrouped attribute prevents lifting and preserves later error shape");
-    auto invalid_function=std::make_shared<AggregateExpression>(std::make_shared<Function>(Expression::Children{name("g")}),AggregateMode::Complete,false);
-    auto aggregate_lca=std::make_shared<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,alias(invalid_function,"bad")},data);
+    check(bool(CurrentAccess::get().cast<const Aggregate>(f.lca->apply(invalid_phase1))),"ungrouped attribute prevents lifting and preserves later error shape");
+    auto invalid_function=make_node<AggregateExpression>(make_node<Function>(Expression::Children{name("g")}),AggregateMode::Complete,false);
+    auto aggregate_lca=make_node<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,alias(invalid_function,"bad")},data);
     error([&]{f.lca->apply(f.refs->apply(aggregate_lca));},"UNSUPPORTED_FEATURE.LATERAL_COLUMN_ALIAS_IN_AGGREGATE_FUNC");
-    auto inner=f.refs->apply(std::make_shared<Project>(Project::ProjectList{a,alias(integer(),"r"),alias(name("r"),"s")},data));
-    auto marker=std::make_shared<LateralColumnAliasReference>(g->to_attribute(),std::vector<std::string>{"g"},g->to_attribute());
-    auto top=std::make_shared<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,alias(marker,"h")},inner);
-    auto having=std::make_shared<UnresolvedHaving>(std::make_shared<Literal>(duckdb::Value::BOOLEAN(true)),top);
-    auto rewritten=std::dynamic_pointer_cast<const UnresolvedHaving>(f.lca->apply(having));
-    auto preserved=rewritten?std::dynamic_pointer_cast<const Aggregate>(rewritten->child()):nullptr;
+    auto inner=f.refs->apply(make_node<Project>(Project::ProjectList{a,alias(integer(),"r"),alias(name("r"),"s")},data));
+    auto marker=make_node<LateralColumnAliasReference>(g->to_attribute(),std::vector<std::string>{"g"},g->to_attribute());
+    auto top=make_node<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{g,alias(marker,"h")},inner);
+    auto having=make_node<UnresolvedHaving>(make_node<Literal>(duckdb::Value::BOOLEAN(true)),top);
+    auto rewritten=CurrentAccess::get().cast<const UnresolvedHaving>(f.lca->apply(having));
+    auto preserved=rewritten?CurrentAccess::get().cast<const Aggregate>(rewritten->child()):nullptr;
     check(preserved && !rewritten->resolved() && rewritten->output().empty(),"Having keeps direct Aggregate and unresolved node shape");
     check(preserved->aggregate_expressions()[1]->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE) && !preserved->child()->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"Having protects only direct Aggregate, children still resolve");
 }
 }
-int main(){try{marker_contracts();project_contracts();aggregate_contracts();std::cout<<"LCA two-phase contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){marker_contracts();project_contracts();aggregate_contracts();});std::cout<<"LCA two-phase contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
