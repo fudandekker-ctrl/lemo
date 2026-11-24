@@ -286,6 +286,12 @@ Built compile(const TableDefinition &fixed,Case scenario,
     }
     std::cerr << "NATIVE_AQE compile_step=execute_plan\n";
     const auto qe=session->execute_plan(logical);
+    std::cerr << "NATIVE_AQE compile_step=optimized_plan\n";
+    (void)qe->optimized_plan();
+    std::cerr << "NATIVE_AQE compile_step=spark_plan\n";
+    (void)qe->spark_plan();
+    std::cerr << "NATIVE_AQE compile_step=executed_plan\n";
+    (void)qe->executed_plan();
     std::cerr << "NATIVE_AQE compile_step=to_rdd\n";
     const auto view=qe->to_rdd();
     const auto wrapper=e::export_execution_rdd(view);
