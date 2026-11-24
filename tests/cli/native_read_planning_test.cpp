@@ -25,6 +25,7 @@
 #include "cspark/rdd/dynamic_variable.hpp"
 #include "cspark/common/cancellation.hpp"
 #include "cspark/cli/query_planning.hpp"
+#include "cspark/spark_task/native_rdd_services.hpp"
 #include <thread>
 #include <future>
 #include <mutex>
@@ -86,6 +87,19 @@ void actual_native_owner_provenance() {
         "native Context provenance checks both the actual pointer and its original factory control block");
     check(context->new_rdd_id() == 0 && same_context->new_rdd_id() == 1 && context->new_shuffle_id() == 0,
         "qualification does not clone Context counters or create replacement source identities");
+    auto services = NativePlanningServicesAttachment::create_runtime(same_runtime, same_context);
+    auto prepared = c::qualify_native(services);
+    check(prepared.get().context() == context && prepared.get().get()->spark_context() == context &&
+        context->new_rdd_id() == 2,
+        "the actual native services source preserves Context identity without allocating an RDD");
+    duckdb::Connection original(runtime->database());
+    auto created = original.Query("CREATE TABLE native_services_same_database(i INTEGER)");
+    check(created && !created->HasError(), "native services fixture must create its table in the actual Runtime");
+    auto compile_session = services.get()->open_compile_session();
+    auto observed = compile_session->connection().Query("SELECT * FROM native_services_same_database");
+    check(observed && !observed->HasError(), "compile services must use the original Runtime database");
+    rejects<std::invalid_argument>([&] { NativePlanningServicesAttachment::create_runtime(wrong_runtime, context); });
+    rejects<std::invalid_argument>([&] { NativePlanningServicesAttachment::create_runtime(runtime, wrong_context); });
     auto ordinary_context = std::make_shared<NativeSparkContext>(&native_provenance_call_site);
     check(!NativeSparkContext::is_native_safe(ordinary_context),
         "ordinary native constructors do not automatically qualify managed-field backing");
