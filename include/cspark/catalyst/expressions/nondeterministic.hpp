@@ -43,5 +43,9 @@ public:
 };
 // Typed backend counterpart of PythonUDTF in the source rule's dedicated-UDTF
 // exemption. Native table-function evaluation/lowering remains backend-owned.
-class UserDefinedGenerator : public Generator, public UserDefinedExpression {};
+class UserDefinedGenerator : public Generator, public UserDefinedExpression {
+protected:
+    UserDefinedGenerator(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
+        : Generator(access, std::move(origin)) {}
+};
 } // namespace cspark::catalyst
