@@ -3771,6 +3771,9 @@ Concat的C++ native definition额外保存Operator/Function种类，二者NULL�
 
 [本批测试](../../tests/duckdb/function_argument_type_coercion_test.cpp)通过真实FixedPoint(3)/Combined接入CreateArray/Map/Coalesce原生完整表达式，与独立DuckDB SQL比类型和值（含Decimal/NULL/String literal）；验证目标同型孩子复用、配置/alias身份/标签、未解析/analyzed门禁、空/单/奇数、Map键值None/调用与Cast顺序及后组错误、Coalesce短路错误、原生重复key错误、Least独立服务及INTEGER列批次/NULL、类型附件sameType元信息、collation拒绝、坏provider与描述跨实例重绑/闭包寿命。数组Concat夹具额外断言旧proof失效、kind保留，显式重绑后比较两种NULL行为；该段为alternate provider的限定交接，非默认数组能力。字段名resolver组合、其余probe/类型域未验证。
 
+全图迁移隔离分支已适配FunctionArgument原完整消费者：实际规则和FixedPoint Batch经NodeFactory分配，Batch用Member持规则；Map事件/调用计数改由owner内托管对象持有，公共类型与Cast闭包显式捕获实际服务及该对象。数组Concat限定provider显式持原服务和受控native连接，仍保默认provider拒绝及Operator/Function重绑。保原30处check调用（含辅助函数）、9处rejects调用、全部原断言字符串和SQL；另加独立构造frame退出及GC后producer弱连接释放检查，再以显式Root在新实例计算原数组描述。未改产品规则或默认类型能力。本包尚未构建/执行，待与IN及Implicit消费者集中验证；不替代最终注册范围核对或独立审查。
+
+
 [首轮六项报告](../../runs/test-runner/20261123-function-argument-type-coercion-final/report.json)中其余五项通过，新测试因把AnalysisException的condition当作what文本而失败；按既有错误合同改查condition与SQLSTATE后，[最终新测试单项报告](../../runs/test-runner/20261123-function-argument-type-coercion-final-r2/report.json)通过。修订仅新夹具，生产及其余测试未变；源码指纹/最终制品与其余四个C++测试制品摘要配对后复用五项证据（含module_boundaries），不将首轮整份写成通过。[日常准备](../../runs/dev-prepare/20261123-function-argument-type-coercion/report.json)prepared。源普通suite的Coalesce:958–1013、Array:1015–1053、Map:1055–1114、Greatest/Least:1116–1164及ANSI:392–600主题已核；源String/Decimal预期不冒充native oracle，未运行JVM。
 
 待办/完成条件（原owner本节；不从最终范围删除）：
