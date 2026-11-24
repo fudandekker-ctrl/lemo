@@ -247,7 +247,8 @@ standalone依赖配方与独立宿主基础已经实现，TreeNode/Expression/LP
 
 #### 句柄职责及copy冲突
 
-当前 `TreeNode::Ptr/Children/Rule/MultiRule`（`tree_node.hpp:242–249`）用同一copyable shared_ptr表示局部值和拥有字段，`self():402`依赖shared_from_this；`apply_rule`的value_or、[CombineFilters](../../src/catalyst/optimizer/combine_filters.cpp)的集合/局部返回、ExpressionSet和Iterator的buffer/next都复制它。原宿主PlanningRoot不可复制，PlanningBorrow连移动也禁止；包1已经按下述协议改造Borrow。不能只把任一者直接改成Ptr别名，也不能靠给所有调用加std::move解决。
+当前 `TreeNode::Ptr/Children/Rule/MultiRule`（`tree_node.hpp:242–249`）用同一copyable shared_ptr表示局部值和拥有字段，`self():402`依赖shared_from_this；`apply_rule`的value_or、[CombineFilters](../../src/catalyst/optimizer/combine_filters.cpp)的集合/局部返回、ExpressionSet和Iterator的buffer/next都复制它。原接口对比时PlanningRoot不可复制、PlanningBorrow不可移动；包1已补后者的帧绑定复制/移动，仍不能直接替换内部拥有字段。因此不能把任一者直接改成Ptr别名，也不能靠给所有调用加std::move解决。
+
 
 已确认外部Root保持move-only、不提供解引用；未来owner内的TreeNode::Ptr将使用**可复制/移动的PlanningBorrow局部lease**，内部字段另用真正的cppgc::Member。Borrow副本仅共享native pin-cell，真实Persistent仍只在owner registry；这不是shared_ptr拥有规划对象，也不是将Borrow用作Member。另一方案是保留现noncopy Borrow，将变换返回、optional、vector、集合和cursor改为slot-id/visitor并逐次显式借用；它要求重写上述真实算法和返回协议，不能作为无迁移成本的保守替换。每次Borrow复制登记独立Persistent亦可实现，但增加遍历根操作，当前没有性能依据支持它。
 
@@ -307,6 +308,34 @@ GCArgs与typed tag/闭包payload使用同一**封闭字段描述**：实际拥�
 包2–6不是可任意混用指针模型的长期中间态；同一AnyTreeNode/Ptr/虚接口的可构造闭包必须在隔离分支成批集成后进入生产。prepared工厂若先被原shared_ptr生产构造消费，可独立提交为准备工作，但仍明确是旧图，不能报GC已迁。首条真实证明消费者选 `CombineFilters → Filter/And → AttributeReference/Literal + 实际输入LP`，覆盖same-object无改写返回、ExpressionSet去重、throwable剩余谓词、Origin/tags和canonical；它是验收入口，不把Filter/And小环当作全派生家族或QE/AQE验收。
 
 包1之后的children/view就绪队列：现QueryPlan等实际使用`all_of(children().begin(), children().end(), ...)`，两次调用不能返回两个Borrow vector临时值，否则iterator不属于同一容器。view的iterator必须自身持父pin与底层不可变容器身份，不引用临时view对象；同一孩子存储的两个临时view所得begin/end仍须合法配对，frame外拒绝。Unary.child等现const引用getter必须改为受检值/稳定view协议，不能返回临时Borrow的引用。该项与全派生家族切换同包，prepared旧图包和当前heap句柄包均不预先改此接口。
+
+#### Tree字段切换的下一实施合同（提案，公共签名待主线程确认）
+
+包1已由主线程集成为`bd10b6d8`，本节不变更其实现或借用验证结论。下一包不能先给shared节点挂GC外壳：`AnyTreeNode`成为唯一managed基类，去掉`enable_shared_from_this`，所有可实例化派生节点在同一隔离快照使用真实受管分配。prepared旧图前置仍由独立owner完成；下面只定义其后接缝，不覆盖正在修改的Tree文件。
+
+**实际字段而非镜像描述。** 建议`PlanningFields<Ts...>`实际只拥有`std::tuple<Ts...> values_`；构造只接已准备tuple的不抛移动，`Trace(visitor)`用`std::apply`逐字段调用封闭`PlanningFieldTraits<T>::trace`。准入同时递归检查tuple/vector/optional/pair及明确叶类型，未登记类型编译拒绝；Member调用visitor原生Trace，vector逐元素枚举，native叶无边。禁止另列一份指向隐藏成员的描述tuple再保留原成员。每一继承层各拥有一个实际fields状态，并显式先Trace基类、再Trace该层状态；最终节点不能另有未描述拥有字段。`const`节点逻辑不变性与mutable缓存分开，不能把cppgc写屏障需要的Member存储强制cast成可写。
+
+描述tuple只保存内部表示：children为`vector<Member<const Base>>`，condition/project_list/plan/canonical cache同样按实际表达式或计划类型持Member。局部`Children=vector<Ptr>`仍是算法工作集，不能被字段trait接受。Origin、bitset及明确纯值缓存是native叶；现`once_flag`属于owner独占同步状态而非图边。QueryPlan七缓存、Expression canonical、PlanExpression跨族字段和QE lazy失败须分别列进其真实状态，不能因为基类Trace了children便跳过。开放`std::any`和任意producer闭包不在准入域内。
+
+**children和引用getter。** 建议公共`Ptr=PlanningBorrow<const Base>`、`Children=vector<Ptr>`，`virtual ChildrenView children() const=0`；`copy_with_children(Children)`/Rule仍接受局部Borrow算法值。`PlanningChildrenView<const Base>`只持父Borrow和不可变Member存储地址，提供size/empty/index/begin/end，index与iterator解引用按值返回Borrow。iterator自身保存父Borrow、storage身份和index，不保存view地址；复制/移动/比较/步进/解引用先核活帧，再读storage，比较核同一底层容器（不能比较不同pin token）。同一对象两次`children()`的begin/end可配对，异容器不可配对；临时view析构不影响iterator。采用forward iterator即可覆盖当前any_of/all_of、range-for和vector范围构造，不预先承诺随机访问或可写reference；`operator*`的reference类型就是Borrow值，禁止导出Member引用。`Unary.child/Binary.left/right/Ternary/Quaternary`按Ptr值返回；AnyTreeNode.display_children/inner_children、Alias.child、BaseSubqueryExec.child、QueryStage.plan/canonicalized_plan及LogicalQueryStage两计划getter须同期改为Borrow值或等价稳定view。当前`tree_node.hpp`的contains_child/display_children和`query_plan.hpp`的children_resolved已证明两临时view兼容是实际要求。
+
+**self与隐式调用帧。** 建议仅树基类可调用受限`CurrentAccess::local_self(const PlanningHeapObject&)`，从包1 TLS当前frame取得access，先验证同线程/活帧，再用native对象登记核同heap和真实对象身份，最后登记帧pin并返回const Borrow；无帧、错owner、构造尚未发布对象均拒绝。不提供公共raw pointer或任意reference转Borrow入口，也不靠shared_from_this或在对象中保存Access/Root/Borrow。`self()`只经此入口；受检cast/identity替换原`.get()`的类型转换/指针集合键，普通值比较仍保持fast_equals/semantic_equals原语义。节点工厂及规则必须已处于显式Host/Dispatcher invoke，CurrentAccess不能悄悄创建heap/延长frame。
+
+**typed tag的生产闭包。** 建议`TreeNodeTag<Local>`绑定封闭`TagCodec<Local>`，codec公开Local、内部Stored及prepare/store/load/trace/copy；节点实际map为name到独占native typed entry，entry只拥有已准入Stored tuple并提供虚Trace/clone，绝不保存Local Borrow、Root、任意std::any或shared图。图Local在GC前逐项转同heap Member，读出逐项转帧Borrow；native entry的分配/clone可抛但在map提交前完成。`set_tag_value/get_tag_value/unset_tag_value`保留名字与类型不匹配的明确失败，owner内读值不返回entry/容器引用。copy_tags_from先检查目标任意tag非空则完全不合并；空目标先完整clone源entries，成功才一次提交，复制的是Member身份边而非深克隆节点，失败目标不变。实际必迁`Project::hidden_output_tag`（Attributes向量，resolve_natural_and_using_join.cpp:91写，basic_logical_operators.cpp:34读）与`processedJoinCondition`（push_extra_predicate_through_join.cpp:21,44,88附近，Expression单边）；后者防规则重复执行的semantic_equals比较及前者存在空向量的含义均保留。仅支持标量tag不构成这个包完成。
+
+**prepared工厂与首个可构造闭包。** 复用prepared组的校验顺序和native载荷；工厂`make_node<T>(CurrentAccess&, PreparedInput)`先完成Origin/arity/null/类型与同heap检查、所有容器/载荷分配，将局部Borrow转Member组成实际fields tuple，输入pins持续到`Access.make_local<T>(move(gc_args))`成功发布。GCArgs准入递归封闭，最终构造及整条基类链仅不抛移动；不把原shared节点或shared children存入native附件，make_shared不再构造任何迁移节点。clone/with_new_children/canonical路径走同一工厂，原生Literal值附件须证明无规划引用；全局Literal静态shared实例改Host缓存根。
+
+首个真实规则闭包仍为CombineFilters，但不能只迁Filter/And：输入的具体LP叶、AttributeReference/Literal及其父链、Alias/表达式集合、Filter条件/输出字段和会参与canonical/clone的实际节点都必须可由该工厂构造。模块构建中其余同一Ptr家族的具体派生构造/签名也须在隔离分支同期切换或明确保持该分支不可集成，禁止用legacy shared桥维持编译。跨族PlanExpression使表达式、QueryPlan、LP、PP并非四个可独立上线的heap岛；第一规则闭包是验收入口，不是免除余下可构造节点的依据。
+
+| 同期负责人 | 必须随共享基座修改的真实接口/状态 |
+|---|---|
+| Tree共享基座 | AnyTreeNode managed继承/Trace，tuple字段准入与typed entry，children view/iterator、self和ref identity；trees_test真实派生夹具，禁止新增无消费者shadow树 |
+| Expression | 全派生prepared工厂/child getter，AttributeSet/ExpressionSet/Map的Borrow局部键，canonical Member，Literal Host缓存；PlanExpression与subquery plan字段和类型转换与LP/PP协同 |
+| QueryPlan与LP | 七个lazy缓存实际状态/Trace，expression_fields读取不泄Member容器，所有LP copy/输出映射/非child字段；Project hidden_output和Join processed tag的分析/规则读写消费者 |
+| PP | SparkPlan继承/clone、表达式和LP tag、BaseSubqueryExec/QueryStage getter与非child plan、物理子查询以及stage缓存；保持现回链拒绝保护 |
+| QE/生产入口及lazy | 阶段getter外部Root、内部Member，observer registry根替换，规划Iterator/Sequence显式捕获状态、LazyTry失败记录；native制品与图对象边界不保legacy shared图 |
+
+上述是可实施分包提案，尚未改字段或运行验证。主线程须先确认字段/TagCodec/CurrentAccess/view公共签名并划定同一可构建切换快照，之后各族可并行编码；现prepared包不扩大到这些签名。验收须覆盖两临时view迭代、iterator离开view仍有效/离开frame拒绝、tag隐藏边跨GC保活与复制原子失败、self同identity及构造未发布拒绝，再以真实CombineFilters和QE两源环验证；不能用小环代替全字段漏边检查。
 
 最小验证计划（本提案未运行）：帧内复制/移动和重入、帧外/异线程拒绝、失效副本最后在caller释放且close不被卡住；prepared失败与分配触发GC时目标保活；clone/cache重算、typed tag复制、真实规则同identity返回；Iterator单次和Sequence replay区别；实际NativeRead成功及planning失败导出；跨query根保留一子图仍回收其它图、取消迟到回调与最后根撤销。原两类源环及长期cache未闭合前，LogicalQueryStage回链保护继续保留。
 
