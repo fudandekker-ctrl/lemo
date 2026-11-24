@@ -888,3 +888,5 @@ r5 CollectLimit/TakeOrdered 实际执行失败已定位 `seal_for_execution`：�
 旧 physical_layout_contract 的容量诊断夹具仍按 1000000 entries/101 个节点构造越界，而现 `plan/capacity.hpp` 为 4000000，故原输入实际未越界。夹具现用实际容量常量构造 crossing_node（当前401），保每节点10000分区、低于阈值正例、首次越界拒绝、累计前后值/跨越节点/top贡献者全部原断言与消息；没有修改生产容量或校验。此独立配套包未构建/运行，待后续集中验证。
 
 collector 0663d74e0 的[七项固定源边界报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-direct-source-boundary-r1/report.json)全部构建，直接RDD/Limit/聚合/Union/Window 五项通过；Collect/TopK 两项越过原source_rdd拒绝，停在 export compilation count 夹具，尚未关闭。原夹具假设source_parts==1时为计算阶段额外编译文件源capsule，与该阶段既有 computed-output/Worker-only direct契约冲突；现收紧为 export 不增加任何直接文件源编译，保原断言字符串、调用数和全部后续真实Worker SQL/排序/offset/重放检查。修订待同两项补验，相邻五项产品制品无变化可复用，不额外重跑。
+
+collector a7e429ba0 的[三项集中补验](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-computed-limit-boundaries-r2/report.json)全部构建及运行通过：CollectLimit 17.64s、TakeOrdered 31.23s、physical_layout_contract 2.93s。原真实Worker SQL/offset/排序/输出与重放场景通过，容量夹具实际覆盖400万阈值与401节点首次越界诊断；原七项中的五项相邻执行按未变产品制品复用。关闭这三项已定位触发，不宣称不同快照拼成全424通过；整图生产默认装配、最终集成与审查状态仍开放，未新增独立审查。
