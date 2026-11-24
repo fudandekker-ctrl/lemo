@@ -21,6 +21,8 @@
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "../planning_fixture.hpp"
+#include <atomic>
 #include <type_traits>
 #include <iostream>
 #include <thread>
@@ -30,6 +32,8 @@
 namespace {
 using namespace cspark::catalyst;
 using Ptr = Expression::Ptr;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 void check(bool value, const std::string &message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &message) {
     try { action(); }
@@ -38,14 +42,25 @@ template<class F> void rejects(F action, const std::string &message) {
 }
 // Planning-property fixtures; they perform no SQL value calculation.
 class PropertyLeaf final : public LeafExpression {
+    using Fields = PlanningFields<bool, bool, bool>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<Expression>::PreparedChildren children; Fields fields; };
+    friend struct cspark::catalyst::NodeFactory<PropertyLeaf>;
+    static GCArgs prepare(PlanningOwnerAccess &access, bool deterministic = true, bool stateful = false, bool throwable = false) {
+        auto origin = capture_origin();
+        auto children = LeafLike<Expression>::prepare_children(access, Children{});
+        return {std::move(origin), std::move(children), Fields(std::make_tuple(deterministic, stateful, throwable))};
+    }
 public:
-    PropertyLeaf(bool deterministic = true, bool stateful = false, bool throwable = false)
-        : deterministic_(deterministic), stateful_(stateful), throwable_(throwable) {}
-    bool deterministic() const override { return deterministic_; }
-    bool stateful() const override { return stateful_; }
-    bool throwable() const override { return throwable_; }
+    PropertyLeaf(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafExpression(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    ~PropertyLeaf() noexcept override { ++destroyed_; }
+    static size_t destroyed() { return destroyed_.load(); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafExpression::Trace(visitor); fields_.Trace(visitor); }
+    bool deterministic() const override { return fields_.get<0>(); }
+    bool stateful() const override { return fields_.get<1>(); }
+    bool throwable() const override { return fields_.get<2>(); }
     bool nullable() const override { return false; }
-    bool foldable() const override { return deterministic_; }
+    bool foldable() const override { return fields_.get<0>(); }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     std::string node_name() const override { return "PropertyLeaf"; }
     std::string arg_string(size_t) const override { return {}; }
@@ -54,33 +69,50 @@ public:
 protected:
     bool same_parameters(const Expression &expression) const override {
         const auto &other = dynamic_cast<const PropertyLeaf &>(expression);
-        return deterministic_ == other.deterministic_ && stateful_ == other.stateful_ && throwable_ == other.throwable_;
+        return fields_.get<0>() == other.fields_.get<0>() && fields_.get<1>() == other.fields_.get<1>() && fields_.get<2>() == other.fields_.get<2>();
     }
-    size_t parameter_hash() const override { return deterministic_ + 2 * stateful_ + 4 * throwable_; }
-    Ptr copy_with_children(Children) const override { return std::make_shared<PropertyLeaf>(deterministic_, stateful_, throwable_); }
+    size_t parameter_hash() const override { return fields_.get<0>() + 2 * fields_.get<1>() + 4 * fields_.get<2>(); }
+    Ptr copy_with_children(Children) const override { return planning_node<PropertyLeaf>(fields_.get<0>(), fields_.get<1>(), fields_.get<2>()); }
 private:
-    const bool deterministic_, stateful_, throwable_;
+    const Fields fields_;
+    inline static std::atomic<size_t> destroyed_{0};
 };
 class Pair final : public BinaryExpression {
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; PlanningFields<bool> fields; };
+    friend struct cspark::catalyst::NodeFactory<Pair>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr a, Ptr b, bool valid = true) {
+        Children raw{std::move(a), std::move(b)};
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, std::move(raw));
+        return {std::move(origin), std::move(children), PlanningFields<bool>(std::make_tuple(valid))};
+    }
 public:
-    Pair(Ptr a, Ptr b, bool valid = true) : BinaryExpression(std::move(a), std::move(b)), valid_(valid) {}
+    Pair(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : BinaryExpression(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { BinaryExpression::Trace(visitor); fields_.Trace(visitor); }
     duckdb::LogicalType data_type() const override { return left()->data_type(); }
-    TypeCheckResult check_input_data_types() const override { return valid_ ? TypeCheckResult{} : TypeCheckResult{TypeCheckResult::Kind::DataTypeMismatch, "fixture mismatch", {{"parameter", "left"}}}; }
+    TypeCheckResult check_input_data_types() const override { return fields_.get<0>() ? TypeCheckResult{} : TypeCheckResult{TypeCheckResult::Kind::DataTypeMismatch, "fixture mismatch", {{"parameter", "left"}}}; }
     std::string node_name() const override { return "Pair"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return left()->as_code() + ',' + right()->as_code(); }
     JsonFields json_fields() const override { return {{"left", "0"}, {"right", "1"}}; }
 protected:
-    bool same_parameters(const Expression &other) const override { return valid_ == dynamic_cast<const Pair &>(other).valid_; }
-    size_t parameter_hash() const override { return valid_; }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Pair>(children[0], children[1], valid_); }
+    bool same_parameters(const Expression &other) const override { return fields_.get<0>() == dynamic_cast<const Pair &>(other).fields_.get<0>(); }
+    size_t parameter_hash() const override { return fields_.get<0>(); }
+    Ptr copy_with_children(Children children) const override { return planning_node<Pair>(children[0], children[1], fields_.get<0>()); }
 private:
-    const bool valid_;
+    const PlanningFields<bool> fields_;
 };
-auto attribute(std::string name, int64_t id) { return std::make_shared<AttributeReference>(std::move(name), duckdb::LogicalType::INTEGER, true, Metadata{}, ExprId(id)); }
+auto attribute(std::string name, int64_t id) { return planning_node<AttributeReference>(std::move(name), duckdb::LogicalType::INTEGER, true, Metadata{}, ExprId(id)); }
 class TestGenerator final : public Generator {
+    using StoredChildren = std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin; };
+    friend struct cspark::catalyst::NodeFactory<TestGenerator>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {capture_origin()}; }
 public:
-    const Children &children() const override { return children_; }
+    TestGenerator(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Generator(access, std::move(args.origin)) {}
+    PlanningChildrenView<const Expression> children() const override { return member_view(children_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { Generator::Trace(visitor); children_.Trace(visitor); }
     duckdb::LogicalType element_schema() const override {
         return duckdb::LogicalType::STRUCT({{"column", duckdb::LogicalType::INTEGER}});
     }
@@ -91,9 +123,9 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children) const override { return std::make_shared<TestGenerator>(); }
+    Ptr copy_with_children(Children) const override { return planning_node<TestGenerator>(); }
 private:
-    const Children children_;
+    const PlanningFields<StoredChildren> children_{std::tuple<StoredChildren>{}};
 };
 void identity_and_names() {
     auto id = ExprId::new_expr_id(), next = ExprId::new_expr_id();
@@ -112,24 +144,24 @@ void identity_and_names() {
     check(upper->semantic_equals(*lower) && !upper->semantic_equals(*fake), "canonical attribute identity");
     auto renamed = upper->with_name("a")->with_nullability(false)->with_qualifier({"db", "t.x"});
     check(renamed->expr_id() == upper->expr_id() && renamed->qualified_name() == "db.`t.x`.a", "cosmetic copy identity/quoting");
-    check(upper->with_name("A").get() == upper.get() && upper->with_expr_id(ExprId(1)).get() == upper.get(), "no-op attribute copy");
+    check(upper->with_name("A") == upper && upper->with_expr_id(ExprId(1)) == upper, "no-op attribute copy");
     check(upper->new_instance()->expr_id() != upper->expr_id() && upper->clone()->fast_equals(*upper), "newInstance vs clone");
-    auto alias = std::make_shared<Alias>(upper, "out", ExprId(20), std::vector<std::string>{"q"});
+    auto alias = planning_node<Alias>(upper, "out", ExprId(20), std::vector<std::string>{"q"});
     check(!alias->foldable() && alias->resolved() && alias->to_attribute()->expr_id() == ExprId(20) && alias->references().contains(*upper), "Alias output vs input references");
-    auto alias_copy = std::dynamic_pointer_cast<const Alias>(alias->with_new_children({fake}));
+    auto alias_copy = planning_cast<const Alias>(alias->with_new_children({fake}));
     check(alias_copy->expr_id() == alias->expr_id() && alias_copy->qualifier() == alias->qualifier() && alias_copy->child() == fake, "Alias otherCopyArgs");
     check(alias->new_instance()->expr_id() != alias->expr_id() && alias->with_name("other")->expr_id() == alias->expr_id(), "Alias newInstance/rename");
-    auto generator = std::make_shared<TestGenerator>();
-    check(generator->resolved() && !std::make_shared<Alias>(generator, "generated")->resolved(), "Generator Alias requires Generate lowering");
-    auto unresolved = std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"x.y"});
-    auto unresolved_alias = std::make_shared<Alias>(unresolved, "a.b");
+    auto generator = planning_node<TestGenerator>();
+    check(generator->resolved() && !planning_node<Alias>(generator, "generated")->resolved(), "Generator Alias requires Generate lowering");
+    auto unresolved = planning_node<UnresolvedAttribute>(std::vector<std::string>{"x.y"});
+    auto unresolved_alias = planning_node<Alias>(unresolved, "a.b");
     check(!unresolved_alias->resolved() && !unresolved_alias->to_attribute()->resolved() &&
         dynamic_cast<const UnresolvedAttribute &>(*unresolved_alias->to_attribute()).name_parts() == std::vector<std::string>{"a.b"}, "unresolved alias must retain one quoted part");
     rejects([&] { unresolved->data_type(); }, "unresolved attribute");
-    check(unresolved->new_instance().get() == unresolved.get() && AttributeSet(unresolved).contains(*unresolved), "unresolved structural set fallback");
-    auto outer = std::make_shared<OuterReference>(upper);
+    check(unresolved->new_instance() == unresolved && AttributeSet(unresolved).contains(*unresolved), "unresolved structural set fallback");
+    auto outer = planning_node<OuterReference>(upper);
     check(outer->references().empty() && outer->children().empty() && outer->to_attribute()->expr_id() == upper->expr_id(), "outer reference must not appear as local child/reference");
-    auto outer_clone = std::dynamic_pointer_cast<const OuterReference>(outer->clone());
+    auto outer_clone = planning_cast<const OuterReference>(outer->clone());
     check(outer_clone->expression() == upper && outer->new_instance()->expr_id() != upper->expr_id(), "outer non-child clone/new identity");
     check(alias->tree_pattern_bits().contains_all_patterns({TreePattern::ALIAS, TreePattern::ATTRIBUTE_REFERENCE}), "expression pattern union");
 }
@@ -139,7 +171,7 @@ void attribute_containers() {
     check(a.contains(*lower) && !a.contains(*fake) && !a.contains(*b), "set id membership");
     check(a.added(lower).size() == 1 && a.united(bs).size() == 2, "set dedup/union");
     check(a.subset_of(a.united(bs)) && !a.united(bs).subset_of(a) && a == AttributeSet(lower), "set equality/subset");
-    auto pair = std::make_shared<Pair>(upper, std::make_shared<Alias>(b, "out"));
+    auto pair = planning_node<Pair>(upper, planning_node<Alias>(b, "out"));
     check(AttributeSet::from_expressions({pair}) == a.united(bs), "recursive references must include Alias child");
     auto both = a.united(bs);
     check(both.difference(bs) == a && both.intersect(bs) == bs && both.removed(lower) == bs, "set difference/intersection");
@@ -155,28 +187,28 @@ void attribute_containers() {
     check(map.concat(AttributeMap<int>({{lower, 30}, {b, 40}})).size() == 2, "map concat");
     check(map.updated(lower, 20).size() == 2 && map.removed(*lower).size() == 1 && map.removed(*upper).empty(), "ordinary structural updated/removed distinction");
     auto process = ExprId::current_process_id(); process[0] ^= 1;
-    auto other_process = std::make_shared<AttributeReference>("A", duckdb::LogicalType::INTEGER, true, Metadata{}, ExprId(1, process));
+    auto other_process = planning_node<AttributeReference>("A", duckdb::LogicalType::INTEGER, true, Metadata{}, ExprId(1, process));
     check(!a.contains(*other_process) && !map.contains(*other_process), "container must not drop UUID from identity");
 }
 void properties_and_fresh_copy() {
-    auto leaf = std::make_shared<PropertyLeaf>(), random = std::make_shared<PropertyLeaf>(false, true, true);
-    auto pure = std::make_shared<Pair>(leaf, leaf);
-    auto mixed = std::make_shared<Pair>(leaf, random);
+    auto leaf = planning_node<PropertyLeaf>(), random = planning_node<PropertyLeaf>(false, true, true);
+    auto pure = planning_node<Pair>(leaf, leaf);
+    auto mixed = planning_node<Pair>(leaf, random);
     check(pure->foldable() && pure->deterministic() && pure->resolved() && !pure->throwable(), "default child properties");
     check(!mixed->foldable() && !mixed->deterministic() && mixed->throwable() && !random->semantic_equals(*random), "nondeterminism must prohibit semantic equality");
-    check(!std::make_shared<Pair>(leaf, leaf, false)->resolved(), "type check participates in resolution");
-    check(pure->fresh_copy_if_contains_stateful_expression().get() == pure.get(), "stateless freshness preserves identity");
+    check(!planning_node<Pair>(leaf, leaf, false)->resolved(), "type check participates in resolution");
+    check(pure->fresh_copy_if_contains_stateful_expression() == pure, "stateless freshness preserves identity");
     Origin source; source.line = 1; source.start_position = 1;
-    Ptr root = CurrentOrigin::with_origin(source, [&] { return std::make_shared<Pair>(leaf, mixed); });
+    Ptr root = CurrentOrigin::with_origin(source, [&] { return planning_node<Pair>(leaf, mixed); });
     TreeNodeTag<std::string> tag{"fresh"}; root->set_tag_value(tag, std::string("retained"));
     auto after = root->fresh_copy_if_contains_stateful_expression();
-    check(root->fast_equals(*after) && root.get() != after.get() && after->origin().line == 1 && after->get_tag_value(tag) == "retained", "fresh-copy structural equality/origin/tags");
+    check(root->fast_equals(*after) && root != after && after->origin().line == 1 && after->get_tag_value(tag) == "retained", "fresh-copy structural equality/origin/tags");
     check(after->children()[0] == leaf && after->children()[1]->children()[1] != random, "fresh-copy stateful descendants only");
     root->set_tag_value(TreeNodeTag<std::string>{"functionAliasName"}, std::string("sql_alias"));
     check(root->pretty_name() == "sql_alias", "function alias tag");
-    std::weak_ptr<const Expression> weak;
-    { auto temporary = std::make_shared<PropertyLeaf>(); weak = temporary; temporary->canonicalized(); temporary->references(); }
-    check(weak.expired(), "self-canonicalization shared_ptr cycle");
+    auto temporary = planning_node<PropertyLeaf>();
+    check(temporary->canonicalized() == temporary, "canonical self retains actual identity as a traced edge");
+    temporary->references();
 }
 void prepared_named_real_entry() {
     static_assert(std::is_nothrow_move_constructible_v<duckdb::LogicalType>);
@@ -187,61 +219,63 @@ void prepared_named_real_entry() {
     static_assert(!std::is_nothrow_constructible_v<Alias, Ptr, std::string>);
     const auto list_type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);
     const auto metadata = MetadataBuilder().put("keep", std::string("source")).put("drop", int64_t(7)).build();
+    // Ingress now owns a value-equivalent annotation snapshot, not the caller's
+    // shared control block; expression identity and ExprIds remain exact.
     const auto annotations = TypeAnnotations::collection(list_type, false);
     Origin origin;
     origin.line = 57;
     origin.object_name = std::u16string(1024, u'a');
     auto input = CurrentOrigin::with_origin(origin, [&] {
-        return std::make_shared<AttributeReference>("items", list_type, false, metadata, ExprId(701),
+        return planning_node<AttributeReference>("items", list_type, false, metadata, ExprId(701),
             std::vector<std::string>{"db", "source"}, annotations);
     });
     origin.object_name = u"caller changed";
     check(input->origin().line == 57 && input->origin().object_name == std::u16string(1024, u'a') &&
-        input->type_annotations() == annotations && input->metadata() == metadata && !input->nullable() && input->children().empty(),
+        same_type_annotations(input->type_annotations(), annotations) && input->metadata() == metadata && !input->nullable() && input->children().empty(),
         "AttributeReference real entry retains prepared Origin, explicit annotations, metadata and leaf shape");
-    auto native_annotations = std::make_shared<AttributeReference>("native", list_type);
-    auto unknown_annotations = std::make_shared<AttributeReference>("unknown", list_type, true, Metadata{}, ExprId(702),
+    auto native_annotations = planning_node<AttributeReference>("native", list_type);
+    auto unknown_annotations = planning_node<AttributeReference>("unknown", list_type, true, Metadata{}, ExprId(702),
         std::vector<std::string>{}, TypeAnnotationsPtr{});
     check(native_annotations->type_annotations() && native_annotations->type_annotations()->contains_null() == true &&
         !unknown_annotations->type_annotations(), "absent annotations create native schema facts while explicit nullptr remains unknown");
     const auto tag = TreeNodeTag<std::string>{"prepared-named-clone"};
     input->set_tag_value(tag, std::string("kept"));
-    const auto copy = std::dynamic_pointer_cast<const AttributeReference>(input->clone());
+    const auto copy = planning_cast<const AttributeReference>(input->clone());
     check(copy && copy != input && copy->fast_equals(*input) && copy->origin().object_name == input->origin().object_name &&
-        copy->get_tag_value(tag) == "kept" && copy->type_annotations() == annotations,
+        copy->get_tag_value(tag) == "kept" && same_type_annotations(copy->type_annotations(), annotations),
         "AttributeReference clone preserves ExprId, annotations, Origin and tags through the ordinary constructor");
-    const auto canonical = std::dynamic_pointer_cast<const AttributeReference>(input->canonicalized());
+    const auto canonical = planning_cast<const AttributeReference>(input->canonicalized());
     check(canonical && canonical == input->canonicalized() && canonical->name() == "none" && canonical->nullable() &&
         canonical->qualifier().empty() && canonical->metadata().empty() && canonical->expr_id() == input->expr_id() &&
-        canonical->type_annotations() == annotations, "AttributeReference canonical cache keeps identity while clearing cosmetic fields");
-    check(input->with_nullability(false).get() == input.get() && input->with_name("items").get() == input.get() &&
-        input->with_qualifier(input->qualifier()).get() == input.get() && input->with_expr_id(input->expr_id()).get() == input.get(),
-        "no-op AttributeReference with methods preserve original shared identity");
+        same_type_annotations(canonical->type_annotations(), annotations), "AttributeReference canonical cache keeps identity while clearing cosmetic fields");
+    check(input->with_nullability(false) == input && input->with_name("items") == input &&
+        input->with_qualifier(input->qualifier()) == input && input->with_expr_id(input->expr_id()) == input,
+        "no-op AttributeReference with methods preserve original object identity");
     const auto cosmetic = input->with_name("renamed")->with_nullability(true)->with_qualifier({"other"});
     check(cosmetic->expr_id() == input->expr_id() && cosmetic->metadata() == metadata &&
-        cosmetic->type_annotations() == annotations && cosmetic->nullable(), "cosmetic attribute changes preserve explicit identity and native annotations");
+        same_type_annotations(cosmetic->type_annotations(), annotations) && cosmetic->nullable(), "cosmetic attribute changes preserve explicit identity and native annotations");
     const auto changed_type = input->with_data_type(duckdb::LogicalType::LIST(duckdb::LogicalType::BIGINT));
     check(changed_type->expr_id() == input->expr_id() && !changed_type->type_annotations() && changed_type->metadata() == metadata,
         "with_data_type keeps ExprId but explicitly drops incompatible annotation facts");
     const auto before_attribute = ExprId::new_expr_id();
-    const auto generated = std::make_shared<AttributeReference>("generated", duckdb::LogicalType::INTEGER);
+    const auto generated = planning_node<AttributeReference>("generated", duckdb::LogicalType::INTEGER);
     const auto after_attribute = ExprId::new_expr_id();
     check(generated->expr_id().id == before_attribute.id + 1 && after_attribute.id == before_attribute.id + 2,
         "AttributeReference public default ExprId is evaluated exactly once across preparation");
     const auto before_alias = ExprId::new_expr_id();
-    const auto generated_alias = std::make_shared<Alias>(input, "generated alias");
+    const auto generated_alias = planning_node<Alias>(input, "generated alias");
     check(generated_alias->expr_id().id == before_alias.id + 1 && ExprId::new_expr_id().id == before_alias.id + 2,
         "Alias public default ExprId is evaluated exactly once across preparation");
-    auto alias = std::make_shared<Alias>(input, "out", ExprId(705), std::vector<std::string>{"scope"},
+    auto alias = planning_node<Alias>(input, "out", ExprId(705), std::vector<std::string>{"scope"},
         std::nullopt, std::vector<std::string>{"drop"});
     check(alias->child() == input && alias->metadata().contains("keep") && !alias->metadata().contains("drop"),
-        "Alias preserves its exact shared child and inherited metadata exclusions");
-    auto explicit_empty = std::make_shared<Alias>(input, "empty", ExprId(703), std::vector<std::string>{}, Metadata{});
+        "Alias preserves its exact child identity and inherited metadata exclusions");
+    auto explicit_empty = planning_node<Alias>(input, "empty", ExprId(703), std::vector<std::string>{}, Metadata{});
     check(explicit_empty->explicit_metadata().has_value() && explicit_empty->metadata().empty(),
         "Alias explicit empty metadata continues to override inherited metadata");
     const auto output = alias->to_attribute();
     check(output->expr_id() == alias->expr_id() && output->name() == "out" && output->qualifier() == alias->qualifier() &&
-        output->type_annotations() == annotations && output->metadata() == alias->metadata(),
+        same_type_annotations(output->type_annotations(), annotations) && output->metadata() == alias->metadata(),
         "Alias to_attribute forwards actual identity, type annotations, qualifier and metadata");
     Origin call_origin; call_origin.line = 61;
     const auto fresh = CurrentOrigin::with_origin(call_origin, [&] { return input->new_instance(); });
@@ -249,22 +283,22 @@ void prepared_named_real_entry() {
     check(fresh->expr_id() != input->expr_id() && fresh->metadata() == metadata && fresh->origin().line == 61 &&
         renamed->expr_id() == alias->expr_id() && renamed->origin().line == 61,
         "new_instance and with_name keep their original caller-Origin and new/preserved ExprId contracts");
-    auto origin_alias = CurrentOrigin::with_origin(origin, [&] { return std::make_shared<Alias>(input, "origin alias"); });
+    auto origin_alias = CurrentOrigin::with_origin(origin, [&] { return planning_node<Alias>(input, "origin alias"); });
     origin_alias->set_tag_value(tag, std::string("alias kept"));
-    const auto alias_copy = std::dynamic_pointer_cast<const Alias>(origin_alias->clone());
+    const auto alias_copy = planning_cast<const Alias>(origin_alias->clone());
     check(alias_copy && alias_copy != origin_alias && alias_copy->fast_equals(*origin_alias) &&
         alias_copy->origin().object_name == origin_alias->origin().object_name && alias_copy->get_tag_value(tag) == "alias kept" &&
         alias_copy->explicit_metadata() == origin_alias->explicit_metadata(),
         "Alias clone reconstructs through preparation without losing Origin, tags or other copy arguments");
-    rejects([&] { std::make_shared<AttributeReference>("bad", duckdb::LogicalType::INTEGER, true, metadata, ExprId(704),
+    rejects([&] { planning_node<AttributeReference>("bad", duckdb::LogicalType::INTEGER, true, metadata, ExprId(704),
         std::vector<std::string>{}, annotations); }, "annotations differ from native type");
     const auto before_bad_alias = ExprId::new_expr_id();
-    rejects([&] { std::make_shared<Alias>(Ptr{}, "bad"); }, "null Alias child");
+    rejects([&] { planning_node<Alias>(Ptr{}, "bad"); }, "null Alias child");
     check(ExprId::new_expr_id().id == before_bad_alias.id + 2,
         "failed Alias preparation still evaluates the public default ExprId only once");
-    auto unresolved = std::make_shared<Alias>(UnresolvedAttribute::quoted("still_unbound"), "future");
+    auto unresolved = planning_node<Alias>(UnresolvedAttribute::quoted("still_unbound"), "future");
     check(!unresolved->resolved() && !unresolved->to_attribute()->resolved() &&
-        std::make_shared<Alias>(input, "after failure")->to_attribute()->resolved(),
+        planning_node<Alias>(input, "after failure")->to_attribute()->resolved(),
         "preparation does not add eager child type checks and later ordinary named construction remains usable");
 }
 
@@ -273,18 +307,18 @@ void prepared_and_real_entry() {
     // children. No reusable public prepared token can bypass child validation.
     static_assert(!std::is_nothrow_constructible_v<And, Ptr, Ptr>);
     auto left = Literal::true_literal(), right = Literal::false_literal();
-    rejects([&] { std::make_shared<And>(Ptr{}, right); }, "null Catalyst child");
-    rejects([&] { std::make_shared<And>(left, Ptr{}); }, "null Catalyst child");
-    auto unresolved = std::make_shared<And>(UnresolvedAttribute::quoted("not_yet_bound"), left);
+    rejects([&] { planning_node<And>(Ptr{}, right); }, "null Catalyst child");
+    rejects([&] { planning_node<And>(left, Ptr{}); }, "null Catalyst child");
+    auto unresolved = planning_node<And>(UnresolvedAttribute::quoted("not_yet_bound"), left);
     check(!unresolved->resolved(), "And preparation validates children without eagerly requiring resolution or Boolean input types");
-    auto integers = std::make_shared<And>(std::make_shared<Literal>(duckdb::Value::INTEGER(1)), left);
+    auto integers = planning_node<And>(planning_node<Literal>(duckdb::Value::INTEGER(1)), left);
     check(integers->check_input_data_types().is_failure(), "And still constructs ill-typed descriptions for the normal analyzer to reject");
     Origin origin;
     origin.line = 29;
     origin.object_type = std::u16string(512, u't');
     origin.object_name = std::u16string(512, u'n');
     origin.foreign_error_context = std::make_pair(std::u16string(512, u'f'), std::u16string(512, u'c'));
-    auto actual = CurrentOrigin::with_origin(origin, [&] { return std::make_shared<And>(left, right); });
+    auto actual = CurrentOrigin::with_origin(origin, [&] { return planning_node<And>(left, right); });
     origin.object_name = u"caller changed";
     check(actual->left() == left && actual->right() == right && actual->origin().line == 29 &&
         actual->origin().object_name == std::u16string(512, u'n') &&
@@ -298,19 +332,19 @@ void prepared_and_real_entry() {
         "real And clone delegates through preparation while preserving Origin, tags and structure");
     const auto canonical = actual->canonicalized();
     check(canonical == actual->canonicalized() &&
-        canonical->fast_equals(*std::make_shared<And>(right, left)->canonicalized()),
+        canonical->fast_equals(*planning_node<And>(right, left)->canonicalized()),
         "real And canonical builder uses the ordinary prepared constructor and retains commutative identity");
 }
 
 void metadata_and_expression_set() {
     Metadata metadata = MetadataBuilder().put("keep", std::string("yes")).put("drop", int64_t(10))
         .put("array", std::vector<int64_t>{1, 2}).put("nested", MetadataBuilder().put("flag", true).build()).build();
-    auto base = std::make_shared<AttributeReference>("a", duckdb::LogicalType::DECIMAL(18, 3), false, metadata);
-    auto inherited = std::make_shared<Alias>(base, "a", ExprId(30), std::vector<std::string>{}, std::nullopt, std::vector<std::string>{"drop"});
+    auto base = planning_node<AttributeReference>("a", duckdb::LogicalType::DECIMAL(18, 3), false, metadata);
+    auto inherited = planning_node<Alias>(base, "a", ExprId(30), std::vector<std::string>{}, std::nullopt, std::vector<std::string>{"drop"});
     check(!inherited->metadata().contains("drop") && inherited->metadata().get<std::string>("keep") == "yes" &&
         inherited->data_type() == duckdb::LogicalType::DECIMAL(18, 3), "DuckDB type / inherited metadata");
     auto explicit_metadata = MetadataBuilder().put("drop", int64_t(20)).build();
-    auto overridden = std::make_shared<Alias>(base, "a", ExprId(30), std::vector<std::string>{}, explicit_metadata, std::vector<std::string>{"drop"});
+    auto overridden = planning_node<Alias>(base, "a", ExprId(30), std::vector<std::string>{}, explicit_metadata, std::vector<std::string>{"drop"});
     check(overridden->metadata() == explicit_metadata && overridden->metadata().get<int64_t>("drop") == 20, "explicit metadata wins exclusions");
     auto snapshot = MetadataBuilder().with_metadata(metadata).build();
     check(snapshot == metadata && snapshot.hash_code() == metadata.hash_code() &&
@@ -321,7 +355,7 @@ void metadata_and_expression_set() {
     check(MetadataBuilder().put("double", std::vector<double>{0.0}).build() !=
         MetadataBuilder().put("double", std::vector<double>{-0.0}).build(), "Java double-array signed zero distinction");
     auto upper = attribute("A", 1), lower = attribute("a", 1), b = attribute("b", 2);
-    auto random = std::make_shared<PropertyLeaf>(false, true);
+    auto random = planning_node<PropertyLeaf>(false, true);
     ExpressionSet set({upper, lower, b, random, random});
     check(set.size() == 4 && set.contains(lower) && !set.contains(random), "ExpressionSet canonical determinism");
     check(set.removed(lower).size() == 3 && set.removed(random).size() == 4 && set.added(random).size() == 5, "ExpressionSet nondeterministic multiplicity/removal");
@@ -332,8 +366,50 @@ void metadata_and_expression_set() {
     check(ExpressionSet({upper}).map([&](const Ptr &) -> Ptr { return b; }).contains(b), "ExpressionSet map");
     check(ExpressionSet({upper}).flat_map([&](const Ptr &) { return std::vector<Ptr>{b, b}; }).size() == 1, "ExpressionSet flatMap dedup");
 }
+void real_heap_lifetime_and_frame_boundaries() {
+    cspark::execution::PlanningHeapHost host;
+    cspark::execution::PlanningRoot<const Alias> retained;
+    cspark::execution::PlanningBorrow<const Alias> expired;
+    std::optional<AttributeSet> expired_set;
+    const auto destroyed_before = PropertyLeaf::destroyed();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto child = planning_node<PropertyLeaf>();
+        auto alias = planning_node<Alias>(child, "retained");
+        check(child->canonicalized() == child, "real self canonical edge is traced");
+        (void)alias->canonicalized();
+        retained = access.export_root(alias);
+        expired = alias;
+        expired_set.emplace(attribute("frame_only", 9001));
+    });
+    host.collect();
+    check(PropertyLeaf::destroyed() == destroyed_before, "retained real Alias keeps its child across atomic GC");
+    rejects([&] { host.close(); }, "external roots");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto alias = access.borrow(retained);
+        check(alias->name() == "retained" && alias->child()->canonicalized() == alias->child(),
+            "exported root reborrows the same canonical child in a new frame");
+        rejects([&] { (void)expired->name(); }, "scope");
+        rejects([&] { (void)expired_set->size(); }, "frame");
+        rejects([&] { AttributeSet copy(*expired_set); (void)copy; }, "frame");
+    });
+    retained.reset();
+    host.collect();
+    check(PropertyLeaf::destroyed() == destroyed_before + 1,
+        "dropping the last root collects the real canonical cycle despite expired native copies");
+    host.close();
+    expired.reset();
+    expired_set.reset();
+}
 } // namespace
 int main() {
-    try { identity_and_names(); attribute_containers(); properties_and_fresh_copy(); prepared_named_real_entry(); prepared_and_real_entry(); metadata_and_expression_set(); std::cout << "Catalyst expression contracts passed\n"; return 0; }
-    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    try {
+        cspark::execution::PlanningHeapHost host;
+        host.invoke([](PlanningOwnerAccess &) {
+            identity_and_names(); attribute_containers(); properties_and_fresh_copy();
+            prepared_named_real_entry(); prepared_and_real_entry(); metadata_and_expression_set();
+        });
+        host.close();
+        real_heap_lifetime_and_frame_boundaries();
+        std::cout << "Catalyst expression contracts passed\n"; return 0;
+    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
