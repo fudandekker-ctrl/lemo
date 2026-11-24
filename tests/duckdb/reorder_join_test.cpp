@@ -3,28 +3,33 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "../planning_fixture.hpp"
+#include <algorithm>
 #include <iostream>
+#include <tuple>
 namespace {
 namespace c = cspark::catalyst; namespace d = duckdb;
 using Plan = c::LogicalPlan::Ptr; using Expr = c::Expression::Ptr;
 using Input = c::ReorderJoin::Input;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-auto attr(const char *name) { return std::make_shared<c::AttributeReference>(name, d::LogicalType::INTEGER); }
-auto relation(c::LogicalPlan::Attributes output) { return std::make_shared<c::LocalRelation>(std::move(output)); }
-auto join(Plan left, Plan right, c::JoinType::Ptr type = std::make_shared<c::Inner>(), std::optional<Expr> condition = {}) {
-    return std::make_shared<c::Join>(std::move(left), std::move(right), std::move(type), std::move(condition));
+auto attr(const char *name) { return planning_node<c::AttributeReference>(name, d::LogicalType::INTEGER); }
+auto relation(c::LogicalPlan::Attributes output) { return planning_node<c::LocalRelation>(std::move(output)); }
+auto join(Plan left, Plan right, c::JoinType::Ptr type = planning_node<c::Inner>(), std::optional<Expr> condition = {}) {
+    return planning_node<c::Join>(std::move(left), std::move(right), std::move(type), std::move(condition));
 }
-Expr both(Expr a, Expr b) { return std::make_shared<c::And>(std::move(a), std::move(b)); }
+Expr both(Expr a, Expr b) { return planning_node<c::And>(std::move(a), std::move(b)); }
 Plan preserve_output(const Plan &original, Plan result) {
     const auto output = original->output();
-    return std::make_shared<c::Project>(c::Project::ProjectList(output.begin(), output.end()), std::move(result));
+    return planning_node<c::Project>(c::Project::ProjectList(output.begin(), output.end()), std::move(result));
 }
 void check_predicates(const Plan &result, const c::Expression::Children &expected) {
     c::Expression::Children actual;
     result->foreach([&](const Plan &node) {
         std::optional<Expr> condition;
-        if (auto j = dynamic_cast<const c::Join *>(node.get())) condition = j->condition();
-        if (auto f = dynamic_cast<const c::Filter *>(node.get())) condition = f->condition();
+        if (auto j = planning_cast<const c::Join>(node)) condition = j->condition();
+        if (auto f = planning_cast<const c::Filter>(node)) condition = f->condition();
         if (condition) {
             auto parts = c::PredicateHelper::split_conjunctive_predicates(*condition);
             actual.insert(actual.end(), parts.begin(), parts.end());
@@ -40,124 +45,158 @@ void check_predicates(const Plan &result, const c::Expression::Children &expecte
 struct Fixture {
     d::DuckDB database{nullptr}; d::Connection connection{database};
     cspark::CatalystExpressionCompiler compiler{connection, c::AttributeSeq({})};
-    Expr eq(Expr a, Expr b) { return compiler.bind_equality(std::make_shared<c::EqualTo>(a, b)); }
+    Expr eq(Expr a, Expr b) { return compiler.bind_equality(planning_node<c::EqualTo>(a, b)); }
 };
 void source_plans(Fixture &f) {
     auto a = attr("x.a"), b = attr("x.b"), xc = attr("x.c"), yd = attr("y.d"), za = attr("z.a"), zb = attr("z.b"), zc = attr("z.c");
     auto x = relation({a, b, xc}), y = relation({yd}), z = relation({za, zb, zc});
     auto xz = f.eq(b, zb), yz = f.eq(yd, za);
     for (bool cross : {false, true}) {
-        c::JoinType::Ptr type = cross ? c::JoinType::Ptr(std::make_shared<c::Cross>()) : c::JoinType::Ptr(std::make_shared<c::Inner>());
-        auto original = std::make_shared<c::Filter>(both(xz, yz), join(join(x, y, type), z, type));
+        c::JoinType::Ptr type = cross ? c::JoinType::Ptr(planning_node<c::Cross>()) : c::JoinType::Ptr(planning_node<c::Inner>());
+        auto original = planning_node<c::Filter>(both(xz, yz), join(join(x, y, type), z, type));
         auto expected = preserve_output(original, join(join(x, z, type, xz), y, type, yz));
-        auto result = c::ReorderJoin().apply(original);
+        auto result = planning_node<c::ReorderJoin>()->apply(original);
         check(result->fast_equals(*expected), "JoinOptimizationSuite ordinary/all-Cross fixture compares full plan, predicates, types and output projection");
         check(result->same_output(*original), "source output sequence is preserved after picking later right input");
         check_predicates(result, {xz, yz});
-        check(c::ReorderJoin().apply(result)->fast_equals(*result), "source position reorder is stable when every lower join already has a condition");
+        check(planning_node<c::ReorderJoin>()->apply(result)->fast_equals(*result), "source position reorder is stable when every lower join already has a condition");
     }
     auto xza = f.eq(b, za);
-    auto mixed = std::make_shared<c::Filter>(xza, join(join(x, y), z, std::make_shared<c::Cross>()));
-    auto expected = preserve_output(mixed, join(join(x, z, std::make_shared<c::Cross>(), xza), y));
-    check(c::ReorderJoin().apply(mixed)->fast_equals(*expected), "mixed Inner then Cross source fixture preserves selected-right tag and resets joined tag");
-    check(c::ReorderJoin().apply(x) == x && c::ReorderJoin().apply(join(x, y)) != nullptr, "pruning leaf and two-item guard remain valid");
+    auto mixed = planning_node<c::Filter>(xza, join(join(x, y), z, planning_node<c::Cross>()));
+    auto expected = preserve_output(mixed, join(join(x, z, planning_node<c::Cross>(), xza), y));
+    check(planning_node<c::ReorderJoin>()->apply(mixed)->fast_equals(*expected), "mixed Inner then Cross source fixture preserves selected-right tag and resets joined tag");
+    check(planning_node<c::ReorderJoin>()->apply(x) == x && planning_node<c::ReorderJoin>()->apply(join(x, y)) != nullptr, "pruning leaf and two-item guard remain valid");
     auto no_condition = join(join(x, y), z);
-    check(c::ReorderJoin().apply(no_condition) == no_condition, "three-item conditionless join is unchanged");
-    auto two_items = std::make_shared<c::Filter>(xz, join(x, z));
-    check(c::ReorderJoin().apply(two_items) == two_items, "rule requires more than two inputs, independent of direct constructor helper");
-    auto connected = join(join(x, y, std::make_shared<c::Inner>(), f.eq(a, yd)), z, std::make_shared<c::Inner>(), xz);
-    check(c::ReorderJoin().apply(connected)->fast_equals(*connected), "already connected positional ordering and predicates remain equal");
+    check(planning_node<c::ReorderJoin>()->apply(no_condition) == no_condition, "three-item conditionless join is unchanged");
+    auto two_items = planning_node<c::Filter>(xz, join(x, z));
+    check(planning_node<c::ReorderJoin>()->apply(two_items) == two_items, "rule requires more than two inputs, independent of direct constructor helper");
+    auto connected = join(join(x, y, planning_node<c::Inner>(), f.eq(a, yd)), z, planning_node<c::Inner>(), xz);
+    check(planning_node<c::ReorderJoin>()->apply(connected)->fast_equals(*connected), "already connected positional ordering and predicates remain equal");
 }
 void predicate_and_identity_boundaries(Fixture &f) {
     auto a = attr("a"), b = attr("b"), cc = attr("c"), other = attr("outside");
     auto x = relation({a}), y = relation({b}), z = relation({cc});
-    auto input = std::vector<Input>{{x, std::make_shared<c::Inner>()}, {y, std::make_shared<c::Inner>()}, {z, std::make_shared<c::Cross>()}};
+    auto input = std::vector<Input>{{x, planning_node<c::Inner>()}, {y, planning_node<c::Inner>()}, {z, planning_node<c::Cross>()}};
     auto xz = f.eq(a, cc);
-    auto exists = std::make_shared<c::Exists>(x);
+    auto exists = planning_node<c::Exists>(x);
     auto result = c::ReorderJoin::create_ordered_join(input, {xz, exists});
-    auto filter = dynamic_cast<const c::Filter *>(result.get());
+    auto filter = planning_cast<const c::Filter>(result);
     check(filter && filter->condition() == exists, "predicate subquery stays in Filter rather than Join");
-    auto outer = dynamic_cast<const c::Join *>(filter->child().get());
-    auto lower = dynamic_cast<const c::Join *>(outer->left().get());
-    check(lower && lower->right() == y && dynamic_cast<const c::Cross *>(outer->join_type().get()),
+    auto outer = planning_cast<const c::Join>(filter->child());
+    auto lower = planning_cast<const c::Join>(outer->left());
+    check(lower && lower->right() == y && planning_cast<const c::Cross>(outer->join_type()),
         "empty-reference Exists participates in source candidate choice even though it stays in Filter");
     check_predicates(result, {xz, exists});
-    auto correlated = std::make_shared<c::Exists>(x, c::Expression::Children{cc});
+    auto correlated = planning_node<c::Exists>(x, c::Expression::Children{cc});
     auto connected = c::ReorderJoin::create_ordered_join(input, {xz, correlated});
-    const auto *connected_filter = dynamic_cast<const c::Filter *>(connected.get());
-    const auto *connected_outer = dynamic_cast<const c::Join *>(connected_filter->child().get());
-    const auto *connected_lower = dynamic_cast<const c::Join *>(connected_outer->left().get());
+    const auto connected_filter = planning_cast<const c::Filter>(connected);
+    const auto connected_outer = planning_cast<const c::Join>(connected_filter->child());
+    const auto connected_lower = planning_cast<const c::Join>(connected_outer->left());
     check(connected_filter->condition() == correlated && connected_lower->right() == z &&
-        dynamic_cast<const c::Cross *>(connected_lower->join_type().get()), "referenced subquery does not falsely connect an unrelated candidate; correlated predicate still stays in Filter");
+        planning_cast<const c::Cross>(connected_lower->join_type()), "referenced subquery does not falsely connect an unrelated candidate; correlated predicate still stays in Filter");
     check_predicates(connected, {xz, correlated});
     // An empty-reference predicate participates in finding a conditional input;
     // source does not discard it, even if a later input has a real equality.
     auto t = c::Literal::true_literal();
     auto with_constant = c::ReorderJoin::create_ordered_join(input, {xz, t});
-    auto constant_outer = dynamic_cast<const c::Join *>(with_constant.get());
-    auto constant_lower = dynamic_cast<const c::Join *>(constant_outer->left().get());
+    auto constant_outer = planning_cast<const c::Join>(with_constant);
+    auto constant_lower = planning_cast<const c::Join>(constant_outer->left());
     check(constant_lower->right() == y && constant_lower->condition() == t, "constant with empty references keeps first candidate eligible");
     check_predicates(with_constant, {xz, t});
     // The two-item source terminal branch only checks canEvaluateWithinJoin;
     // reference validation belongs to Analyzer, not an added helper restriction.
     auto outside = f.eq(a, other);
-    auto terminal = c::ReorderJoin::create_ordered_join({{x, std::make_shared<c::Inner>()}, {y, std::make_shared<c::Inner>()}}, {outside});
-    check(dynamic_cast<const c::Join *>(terminal.get())->condition() == outside, "terminal source branch has no new scope predicate");
+    auto terminal = c::ReorderJoin::create_ordered_join({{x, planning_node<c::Inner>()}, {y, planning_node<c::Inner>()}}, {outside});
+    check(planning_cast<const c::Join>(terminal)->condition() == outside, "terminal source branch has no new scope predicate");
     for (bool left_cross : {false, true}) for (bool right_cross : {false, true}) {
-        auto type = [](bool cross) -> std::shared_ptr<const c::InnerLike> { return cross ? std::shared_ptr<const c::InnerLike>(std::make_shared<c::Cross>()) : std::shared_ptr<const c::InnerLike>(std::make_shared<c::Inner>()); };
+        auto type = [](bool cross) -> c::PlanningBorrow<const c::InnerLike> { return cross ? c::PlanningBorrow<const c::InnerLike>(planning_node<c::Cross>()) : c::PlanningBorrow<const c::InnerLike>(planning_node<c::Inner>()); };
         auto pair = c::ReorderJoin::create_ordered_join({{x, type(left_cross)}, {y, type(right_cross)}}, {});
-        const auto *j = dynamic_cast<const c::Join *>(pair.get());
-        check(bool(dynamic_cast<const c::Cross *>(j->join_type().get())) == (left_cross || right_cross), "terminal Cross if either input tag is Cross");
+        const auto j = planning_cast<const c::Join>(pair);
+        check(bool(planning_cast<const c::Cross>(j->join_type())) == (left_cross || right_cross), "terminal Cross if either input tag is Cross");
     }
     auto same_shape_distinct_identity = relation({b});
-    auto repeated = c::ReorderJoin::create_ordered_join({{x, std::make_shared<c::Inner>()}, {y, std::make_shared<c::Inner>()},
-        {y, std::make_shared<c::Inner>()}, {same_shape_distinct_identity, std::make_shared<c::Inner>()}}, {f.eq(a, b)});
-    const auto *j = dynamic_cast<const c::Join *>(repeated.get());
-    check(j && j->right() == same_shape_distinct_identity && dynamic_cast<const c::Join *>(j->left().get())->right() == y,
+    auto repeated = c::ReorderJoin::create_ordered_join({{x, planning_node<c::Inner>()}, {y, planning_node<c::Inner>()},
+        {y, planning_node<c::Inner>()}, {same_shape_distinct_identity, planning_node<c::Inner>()}}, {f.eq(a, b)});
+    const auto j = planning_cast<const c::Join>(repeated);
+    check(j && j->right() == same_shape_distinct_identity && planning_cast<const c::Join>(j->left())->right() == y,
         "remove all reference-identical chosen right inputs but retain distinct structurally equal plan");
 }
 class Source final : public c::LeafNode {
+private:
+    using StoredOutput = c::FieldCodec<Attributes>::Stored;
+    using StoredStats = c::FieldCodec<c::AttributeMap<c::ColumnStat>>::Stored;
+    struct GCArgs {
+        PreparedOrigin origin;
+        PreparedChildren children;
+        std::tuple<StoredOutput, int, StoredStats, int> fields;
+    };
+    friend struct c::NodeFactory<Source>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, Attributes output, int rows,
+                          c::AttributeMap<c::ColumnStat> stats) {
+        return {capture_origin(), prepare_children(access, {}),
+            {c::FieldCodec<Attributes>::store(access, std::move(output)), rows,
+             c::FieldCodec<c::AttributeMap<c::ColumnStat>>::store(access, std::move(stats)), 0}};
+    }
+    c::AttributeMap<c::ColumnStat> column_stats() const {
+        auto access = c::CurrentAccess::get();
+        return c::FieldRead<StoredStats>::read(access, fields_.get<2>());
+    }
 public:
-    Source(Attributes output, int rows, c::AttributeMap<c::ColumnStat> stats) : output_(std::move(output)), rows_(rows), stats_(std::move(stats)) {}
-    Attributes output() const override { return output_; }
-    c::Statistics stats(const c::StatisticsOptions &) const override { ++reads; return c::Statistics(100, c::BigInt(rows_), stats_); }
-    mutable int reads = 0;
+    Source(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }
+    Attributes output() const override {
+        auto access = c::CurrentAccess::get();
+        return c::FieldRead<StoredOutput>::read(access, fields_.get<0>());
+    }
+    c::Statistics stats(const c::StatisticsOptions &) const override {
+        ++reads();
+        return c::Statistics(100, c::BigInt(fields_.get<1>()), column_stats());
+    }
+    int &reads() const { return fields_.get<3>(); }
     std::string node_name() const override { return "ReorderSource"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children) const override { return std::make_shared<Source>(output_, rows_, stats_); }
+    Ptr copy_with_children(Children) const override {
+        return planning_node<Source>(output(), fields_.get<1>(), column_stats());
+    }
     Ptr copy_with_expressions(Expressions) const override { return copy_with_children({}); }
     bool same_parameters(const LogicalPlan &other) const override { return this == &other; }
     size_t parameter_hash() const override { return 0; }
-private: const Attributes output_; const int rows_; const c::AttributeMap<c::ColumnStat> stats_;
+private:
+    mutable c::PlanningFields<StoredOutput, int, StoredStats, int> fields_;
 };
 void star_consumer(Fixture &f) {
     auto a = attr("fact1"), b = attr("fact2"), cc = attr("fact3"), d1 = attr("dim1"), d2 = attr("dim2"), d3 = attr("dim3");
     auto column = [](int count) { c::ColumnStat s; s.distinct_count = count; s.null_count = 0; return s; };
-    auto fact = std::make_shared<Source>(c::LogicalPlan::Attributes{a,b,cc}, 6, c::AttributeMap<c::ColumnStat>({{a,column(3)},{b,column(3)},{cc,column(4)}}));
-    auto dim1 = std::make_shared<Source>(c::LogicalPlan::Attributes{d1}, 4, c::AttributeMap<c::ColumnStat>({{d1,column(4)}}));
-    auto dim2 = std::make_shared<Source>(c::LogicalPlan::Attributes{d2}, 3, c::AttributeMap<c::ColumnStat>({{d2,column(3)}}));
-    auto dim3 = std::make_shared<Source>(c::LogicalPlan::Attributes{d3}, 5, c::AttributeMap<c::ColumnStat>({{d3,column(5)}}));
-    auto c1 = f.eq(a,d1), c2 = f.eq(b,d2), c3 = f.eq(cc,d3), local = f.eq(d2,std::make_shared<c::Literal>(d::Value::INTEGER(2)));
-    auto original = std::make_shared<c::Filter>(both(both(c2,c1),both(c3,local)), join(join(join(dim1,dim2),fact),dim3));
+    auto fact = planning_node<Source>(c::LogicalPlan::Attributes{a,b,cc}, 6, c::AttributeMap<c::ColumnStat>({{a,column(3)},{b,column(3)},{cc,column(4)}}));
+    auto dim1 = planning_node<Source>(c::LogicalPlan::Attributes{d1}, 4, c::AttributeMap<c::ColumnStat>({{d1,column(4)}}));
+    auto dim2 = planning_node<Source>(c::LogicalPlan::Attributes{d2}, 3, c::AttributeMap<c::ColumnStat>({{d2,column(3)}}));
+    auto dim3 = planning_node<Source>(c::LogicalPlan::Attributes{d3}, 5, c::AttributeMap<c::ColumnStat>({{d3,column(5)}}));
+    auto c1 = f.eq(a,d1), c2 = f.eq(b,d2), c3 = f.eq(cc,d3), local = f.eq(d2,planning_node<c::Literal>(d::Value::INTEGER(2)));
+    auto original = planning_node<c::Filter>(both(both(c2,c1),both(c3,local)), join(join(join(dim1,dim2),fact),dim3));
     c::ReorderJoinOptions options; options.star_schema_detection = true;
-    auto result = c::ReorderJoin(options).apply(original);
-    auto expected = preserve_output(original, join(join(join(fact,dim2,std::make_shared<c::Inner>(),both(c2,local)),dim1,std::make_shared<c::Inner>(),c1),dim3,std::make_shared<c::Inner>(),c3));
+    auto result = planning_node<c::ReorderJoin>(options)->apply(original);
+    auto expected = preserve_output(original, join(join(join(fact,dim2,planning_node<c::Inner>(),both(c2,local)),dim1,planning_node<c::Inner>(),c1),dim3,planning_node<c::Inner>(),c3));
     check(result->fast_equals(*expected) && result->same_output(*original), "real ReorderJoin consumes source star helper and restores original output ordering");
     check_predicates(result,{c1,c2,c3,local});
-    fact->reads = dim1->reads = dim2->reads = dim3->reads = 0;
+    fact->reads() = dim1->reads() = dim2->reads() = dim3->reads() = 0;
     options.star_schema.statistics.cbo_enabled = true;
-    auto position = c::ReorderJoin(options).apply(original);
-    check(!position->fast_equals(*result) && fact->reads == 0 && dim1->reads == 0 && dim2->reads == 0 && dim3->reads == 0,
+    auto position = planning_node<c::ReorderJoin>(options)->apply(original);
+    check(!position->fast_equals(*result) && fact->reads() == 0 && dim1->reads() == 0 && dim2->reads() == 0 && dim3->reads() == 0,
         "CBO enabled bypasses heuristic star helper and all of its statistics reads");
     check_predicates(position,{c1,c2,c3,local});
 }
 }
 int main() {
-    try { Fixture f; source_plans(f); predicate_and_identity_boundaries(f); star_consumer(f);
+    try { cspark::execution::PlanningHeapHost host;
+        host.invoke([](c::PlanningOwnerAccess &) {
+            Fixture f; source_plans(f); predicate_and_identity_boundaries(f); star_consumer(f);
+        });
+        host.close();
         std::cout << "ReorderJoin source topology, exact predicates/Cross/output, subquery Filter and star consumer passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -744,6 +744,8 @@ apply 依固定 TreeNode 委托执行 down/pruning，使用已登记的 ReorderJ
 
 [验证](../../tests/duckdb/reorder_join_test.cpp)使用真实 DuckDB 比较绑定，将普通 Inner、全 Cross、混合标签三个源例子作完整树比较，独立检查每个谓词的出现次数/原绑定身份、Join 类型和输出列顺序，不沿用忽略条件的上游星型比较 helper。还覆盖规则 guard、重跑稳定、两项四种标签、终结分支范围边界、同指针全部移除、无引用 EXISTS/常量对选序的影响、相关 EXISTS 保留 Filter，以及真实 star consumer 和 CBO 门禁。部分重复实例/越界引用 fixture 仅验证源 helper 合同，不作为合法 SQL 能力证据。
 
+该原夹具的图对象和规则现在通过当前 owner frame 的 `NodeFactory` 构造，读取使用受检 Borrow；统计 Source 的属性、列统计和读数存于实际 traced tuple。`output()` 不读取列统计，CBO 门禁的零次统计读取断言保持；完整树、谓词出现次数、native binding 身份和引用相同/结构相等不同实例的断言均保留。此次夹具适配仅完成固定源对照和静态 diff 核对，尚未构建或运行。实际注册消费者横跨 `tests/catalyst`、`tests/duckdb` 与 `tests/native_planning`；单目录的静态盘点不作为本模块全部注册夹具已迁移或已通过的证据。
+
 源依据实际核读 `JoinOptimizationSuite.scala:50–126` 的 extractor 直接断言及组合规则完整计划期望、`joins.scala:45–122` 与 `predicates.scala:203–222`；上游 JVM suites 未运行。尚未默认安装到完整 Optimizer，未执行 PG SQL、分布式 Join 或恢复验收；必要准备和单机计算仍由其原 owner 负责。
 
 
