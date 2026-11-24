@@ -3807,6 +3807,9 @@ hasFoldableNumRows保留精确INTEGER和foldable条件；index0控制表达式�
 
 [直接测试](../../tests/duckdb/stack_type_coercion_test.cpp)按普通suite:1255–1314与ANSI:691–750各九项的共同正数主题核Integer/Double/String/全NULL、两列交错NULL、真实native Subtract(3,1)控制；分别保留两suite归属，不拿继承主题冒充独立测试。另核懒绑定/返回描述复用、控制身份、原始值不求值、未解析/analyzed、空/arity/参数类型、typed/nonliteral及带别名SQLNULL不匹配、坏提供者、缺服务、INT_MAX只构造metadata、复杂NULL附件及跨实例描述/闭包寿命。实际后继为规则→native控制事实→ResolveGenerate完整带附件输出属性；typed Literal独立交DuckDB常量执行器。没有安装Stack行生产或把Generator当Scalar执行；scalar compiler仍明确拒绝。[首轮五项报告](../../runs/test-runner/20261123-stack-type-coercion-final/report.json)通过；精确NullType匹配收紧后，[新增测试最终复验](../../runs/test-runner/20261123-stack-type-coercion-final-r4/report.json)通过，其余生成器/ResolveGenerate/TypeCoercionRule三个未变化制品及模块边界证据限定复用。补充别名夹具的r2/r3由runner记为environment-failure，实际是本批测试代码编译错误（LogicalTypeId/WithAlias接口使用），不是外部环境故障；修正后r4完成构建和执行。未以失败报告替代验证。
 
+规划图迁移分支已完整适配原catalyst_stack_type_coercion注册夹具：Stack binder显式持受控Connection与受管BindCount，FixedPoint/Combined及ResolveGenerate保实际Member；无新行生成能力。原29处check、8处rejects及全部字符串预期保留，新增一处producer弱连接检查，在构造frame结束并collect后核释放，再核保留row facts与typed NULL跨实例执行。原懒绑定次数/控制身份、NULL精确匹配及坏binder边界保持；尚未编译运行，与字符串/Concat消费者组集中验证，新独立审查未执行。
+
+
 剩余最终范围（原owner本节及生成器owner）：非法行数NULL诊断域、更多复杂类型/附件及控制环境/共享计划组合，默认类型序列与Analyzer统一native准备；真正GenerateExec/Stack完整原生Task行生成、输入数据/Shuffle/写出、取消/恢复及跨实例环境资格仍缺。保留所有目标，不以正数metadata/规则验证代替模块或集成完成；未运行JVM suite、PG SQL或多机执行。
 
 <a id="integral-division-type-coercion"></a>
