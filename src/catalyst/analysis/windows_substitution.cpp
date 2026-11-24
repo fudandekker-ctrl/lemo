@@ -24,15 +24,16 @@ LogicalPlan::Ptr WindowsSubstitution::apply(const Ptr &plan) const {
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_any_pattern({TreePattern::WITH_WINDOW_DEFINITION, TreePattern::UNRESOLVED_WINDOW_EXPRESSION});
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        const auto *with = dynamic_cast<const WithWindowDefinition *>(node.get());
+        const auto with = CurrentAccess::get().cast<const WithWindowDefinition>(node);
         if (!with) return {};
         const Expression::Rule resolve = [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            const auto *window = dynamic_cast<const UnresolvedWindowExpression *>(expression.get());
+            const auto window = CurrentAccess::get().cast<const UnresolvedWindowExpression>(expression);
             if (!window) return {};
-            const auto found = with->window_definitions().find(window->window_spec().name);
-            if (found == with->window_definitions().end())
+            const auto definitions = with->window_definitions();
+            const auto found = definitions.find(window->window_spec().name);
+            if (found == definitions.end())
                 throw QueryCompilationErrors::window_specification_not_defined_error(window->window_spec().name);
-            return std::make_shared<WindowExpression>(window->child(), found->second);
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowExpression>::make(access, window->child(), found->second); }();
         };
         return with->for_pipe_sql() ? with->child()->transform_expressions(resolve) : with->child()->resolve_expressions(resolve);
     });

@@ -23,18 +23,18 @@ LogicalPlan::Ptr ResolveWindowOrder::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null window order resolution plan");
     return plan->resolve_expressions_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::WINDOW_EXPRESSION); },
         rule_id(), [](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            const auto window = std::dynamic_pointer_cast<const WindowExpression>(expression);
+            const auto window = CurrentAccess::get().cast<const WindowExpression>(expression);
             if (!window) return {};
             const auto spec = window->window_spec();
-            if (std::dynamic_pointer_cast<const WindowFunction>(window->window_function()) && spec->order_spec().empty()) {
+            if (CurrentAccess::get().cast<const WindowFunction>(window->window_function()) && spec->order_spec().empty()) {
                 throw QueryCompilationErrors::window_function_with_window_frame_not_ordered_error(*window->window_function());
             }
-            if (const auto rank = std::dynamic_pointer_cast<const RankLike>(window->window_function()); rank && spec->resolved()) {
+            if (const auto rank = CurrentAccess::get().cast<const RankLike>(window->window_function()); rank && spec->resolved()) {
                 Expression::Children order;
                 for (const auto &item : spec->order_spec()) order.push_back(item->child());
-                auto updated = std::dynamic_pointer_cast<const Expression>(rank->with_order(order));
+                auto updated = CurrentAccess::get().cast<const Expression>(rank->with_order(order));
                 if (!updated) throw std::logic_error("RankLike.with_order did not return an Expression");
-                return std::make_shared<WindowExpression>(updated, spec);
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowExpression>::make(access, updated, spec); }();
             }
             return {};
         });
