@@ -22,7 +22,7 @@ LogicalPlan::Ptr UpdateAttributeNullability::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null UpdateAttributeNullability plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &) { return true; },
         rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-            if (!node->resolved() || dynamic_cast<const LeafNode *>(node.get())) return node;
+            if (!node->resolved() || CurrentAccess::get().cast<const LeafNode>(node)) return node;
             if (!node->children_resolved()) return {};
             std::unordered_map<ExprId, bool, ExprIdHash> nullabilities;
             for (const auto &child : node->children()) {
@@ -32,7 +32,7 @@ LogicalPlan::Ptr UpdateAttributeNullability::apply(const Ptr &plan) const {
                 }
             }
             return node->transform_expressions([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-                const auto attribute = std::dynamic_pointer_cast<const Attribute>(expression);
+                const auto attribute = CurrentAccess::get().cast<const Attribute>(expression);
                 if (!attribute) return {};
                 const auto found = nullabilities.find(attribute->expr_id());
                 if (found == nullabilities.end()) return {};

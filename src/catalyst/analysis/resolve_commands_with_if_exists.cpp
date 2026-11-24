@@ -25,13 +25,13 @@ LogicalPlan::Ptr ResolveCommandsWithIfExists::apply(const Ptr &plan) const {
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::COMMAND);
     },unknown_rule_id,[](const Ptr &node)->std::optional<Ptr> {
-        if(const auto *uncache=dynamic_cast<const UncacheTable *>(node.get());uncache&&uncache->if_exists()) {
-            if(const auto *relation=dynamic_cast<const UnresolvedRelation *>(uncache->table().get()))
-                return std::make_shared<NoopCommand>("UNCACHE TABLE",relation->multipart_identifier());
+        if(const auto uncache = CurrentAccess::get().cast<const UncacheTable>(node);uncache&&uncache->if_exists()) {
+            if(const auto relation = CurrentAccess::get().cast<const UnresolvedRelation>(uncache->table()))
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<NoopCommand>::make(access, "UNCACHE TABLE",relation->multipart_identifier()); }();
         }
-        if(const auto *drop=dynamic_cast<const DropFunction *>(node.get());drop&&drop->if_exists()) {
-            if(const auto *function=dynamic_cast<const UnresolvedFunctionName *>(drop->child().get()))
-                return std::make_shared<NoopCommand>("DROP FUNCTION",function->multipart_identifier());
+        if(const auto drop = CurrentAccess::get().cast<const DropFunction>(node);drop&&drop->if_exists()) {
+            if(const auto function = CurrentAccess::get().cast<const UnresolvedFunctionName>(drop->child()))
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<NoopCommand>::make(access, "DROP FUNCTION",function->multipart_identifier()); }();
         }
         return {};
     });

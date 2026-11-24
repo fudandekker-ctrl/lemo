@@ -24,14 +24,14 @@ LogicalPlan::Ptr ResolveUpdateEventTimeWatermarkColumn::apply(const Ptr &plan) c
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::UPDATE_EVENT_TIME_WATERMARK_COLUMN);
     },rule_id(),[](const Ptr &node)->std::optional<Ptr> {
-        const auto *update=dynamic_cast<const UpdateEventTimeWatermarkColumn *>(node.get());
+        const auto update = CurrentAccess::get().cast<const UpdateEventTimeWatermarkColumn>(node);
         if(!update||update->delay()||!update->children_resolved())return {};
         const auto delays=update->child()->collect<duckdb::interval_t>([](const Ptr &child)->std::optional<duckdb::interval_t> {
-            if(const auto *watermark=dynamic_cast<const EventTimeWatermark *>(child.get()))return watermark->delay();
+            if(const auto watermark = CurrentAccess::get().cast<const EventTimeWatermark>(child))return watermark->delay();
             return {};
         });
         if(delays.empty())throw QueryCompilationErrors::cannot_assign_event_time_column();
-        return std::make_shared<UpdateEventTimeWatermarkColumn>(update->event_time(),delays.front(),update->child());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateEventTimeWatermarkColumn>::make(access, update->event_time(),delays.front(),update->child()); }();
     });
 }
 } // namespace cspark::catalyst

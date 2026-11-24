@@ -25,7 +25,7 @@ LogicalPlan::Ptr ResolveSubqueryColumnAliases::apply(const Ptr &plan) const {
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::UNRESOLVED_SUBQUERY_COLUMN_ALIAS);
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        const auto aliases = std::dynamic_pointer_cast<const UnresolvedSubqueryColumnAliases>(node);
+        const auto aliases = CurrentAccess::get().cast<const UnresolvedSubqueryColumnAliases>(node);
         if (!aliases || !aliases->child()->resolved()) return {};
         const auto output = aliases->child()->output();
         const auto &names = aliases->output_column_names();
@@ -33,8 +33,8 @@ LogicalPlan::Ptr ResolveSubqueryColumnAliases::apply(const Ptr &plan) const {
             throw QueryCompilationErrors::alias_number_not_match_column_number_error(names.size(), output.size(), aliases->origin());
         }
         Project::ProjectList projected;
-        for (size_t i = 0; i < names.size(); ++i) projected.push_back(std::make_shared<Alias>(output[i], names[i]));
-        return std::make_shared<Project>(std::move(projected), aliases->child());
+        for (size_t i = 0; i < names.size(); ++i) projected.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, output[i], names[i]); }());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projected), aliases->child()); }();
     });
 }
 } // namespace cspark::catalyst

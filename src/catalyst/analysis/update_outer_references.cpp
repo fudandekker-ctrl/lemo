@@ -26,24 +26,24 @@ LogicalPlan::Ptr UpdateOuterReferences::apply(const Ptr &plan) const {
         return bits.contains_pattern(TreePattern::PLAN_EXPRESSION) && bits.contains_pattern(TreePattern::FILTER) &&
             bits.contains_pattern(TreePattern::AGGREGATE);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto filter = std::dynamic_pointer_cast<const Filter>(node);
+        const auto filter = CurrentAccess::get().cast<const Filter>(node);
         if (!filter || !filter->resolved()) return {};
-        const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(filter->child());
+        const auto aggregate = CurrentAccess::get().cast<const Aggregate>(filter->child());
         if (!aggregate) return {};
-        std::vector<std::shared_ptr<const Alias>> aliases;
+        std::vector<PlanningBorrow<const Alias>> aliases;
         for (const auto &output : aggregate->aggregate_expressions()) {
-            if (const auto alias = std::dynamic_pointer_cast<const Alias>(output)) aliases.push_back(alias);
+            if (const auto alias = CurrentAccess::get().cast<const Alias>(output)) aliases.push_back(alias);
         }
         return filter->transform_expressions_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_pattern(TreePattern::PLAN_EXPRESSION);
         }, rule_id(), [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            const auto subquery = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(expression);
+            const auto subquery = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(expression);
             if (!subquery || subquery->children().empty()) return {};
             const auto updated = subquery->plan()->resolve_expressions([&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
                 if (!e->tree_pattern_bits().contains_pattern(TreePattern::OUTER_REFERENCE)) return {};
                 const auto stripped = SubExprUtils::strip_outer_reference(*e);
                 for (const auto &alias : aliases) {
-                    if (alias->child()->semantic_equals(*stripped)) return std::make_shared<OuterReference>(alias->to_attribute());
+                    if (alias->child()->semantic_equals(*stripped)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<OuterReference>::make(access, alias->to_attribute()); }();
                 }
                 return {};
             });

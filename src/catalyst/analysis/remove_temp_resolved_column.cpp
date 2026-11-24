@@ -23,8 +23,8 @@ LogicalPlan::Ptr RemoveTempResolvedColumn::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null temporary-column cleanup plan");
     return plan->resolve_expressions_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::TEMP_RESOLVED_COLUMN);},unknown_rule_id,
         [](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
-            if(const auto temp=std::dynamic_pointer_cast<const TempResolvedColumn>(e)) {
-                if(temp->has_tried())return std::make_shared<UnresolvedAttribute>(temp->name_parts());
+            if(const auto temp=CurrentAccess::get().cast<const TempResolvedColumn>(e)) {
+                if(temp->has_tried())return [&] { auto access = CurrentAccess::get(); return NodeFactory<UnresolvedAttribute>::make(access, temp->name_parts()); }();
                 return temp->child();
             }
             return {};

@@ -28,15 +28,16 @@ LogicalPlan::Ptr ResolveExpressionsWithNamePlaceholders::apply(const Ptr &plan) 
         // The permanent ArraysZip node and native binding have not been ported.
         if (expression->has_own_pattern(TreePattern::ARRAYS_ZIP))
             throw UnsupportedAnalysisPath("ResolveExpressionsWithNamePlaceholders ArraysZip descriptor unavailable");
-        const auto *structure = dynamic_cast<const CreateNamedStruct *>(expression.get());
+        const auto structure = CurrentAccess::get().cast<const CreateNamedStruct>(expression);
         if (!structure || structure->resolved()) return {};
-        auto children = structure->children();
+        const auto children_view = structure->children();
+        Expression::Children children(children_view.begin(), children_view.end());
         for (size_t i = 0; i + 1 < children.size(); i += 2) {
-            const auto *value = dynamic_cast<const NamedExpression *>(children[i + 1].get());
-            if (dynamic_cast<const NamePlaceholder *>(children[i].get()) && value && value->resolved())
-                children[i] = std::make_shared<Literal>(duckdb::Value(value->name()));
+            const auto value = CurrentAccess::get().cast<const NamedExpression>(children[i + 1]);
+            if (CurrentAccess::get().cast<const NamePlaceholder>(children[i]) && value && value->resolved())
+                children[i] = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(value->name())); }();
         }
-        return std::make_shared<CreateNamedStruct>(std::move(children));
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<CreateNamedStruct>::make(access, std::move(children)); }();
     });
 }
 } // namespace cspark::catalyst
