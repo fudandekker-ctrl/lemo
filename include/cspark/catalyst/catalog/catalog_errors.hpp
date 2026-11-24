@@ -19,14 +19,32 @@
 #include "cspark/catalyst/analysis/name_resolution_error.hpp"
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
 namespace cspark::catalyst {
+class CatalogNotFoundException;
+template<> struct NativeQualification<CatalogNotFoundException> {
+    static CatalogNotFoundException prepare(CatalogNotFoundException);
+    static void validate(const CatalogNotFoundException &);
+};
 // Source CatalogNotFoundException is a SparkException, not AnalysisException.
 class CatalogNotFoundException : public NameResolutionError {
 public:
     explicit CatalogNotFoundException(const std::string &name);
+    bool is_exact_native_type() const noexcept override {
+        return PlanningNativeErrorAdapter<CatalogNotFoundException>::is_exact(*this);
+    }
+    void validate_native_error() const override {
+        PlanningNativeErrorAdapter<CatalogNotFoundException>::validate(*this);
+    }
 };
+inline CatalogNotFoundException NativeQualification<CatalogNotFoundException>::prepare(CatalogNotFoundException value) { return value; }
+// No extra fields beyond the base's standard native diagnostic strings/maps.
+inline void NativeQualification<CatalogNotFoundException>::validate(const CatalogNotFoundException &) {}
 class Identifier;
 class NoSuchTableException : public AnalysisException {
 public:
+    bool is_exact_failure_source() const noexcept override { return typeid(*this) == typeid(NoSuchTableException); }
+    PlanningFailure::Ptr capture_into(execution::PlanningOwnerAccess &access) const override {
+        return capture_exact<NoSuchTableException>(access);
+    }
     using AnalysisException::AnalysisException;
     explicit NoSuchTableException(const std::vector<std::string> &parts)
         : AnalysisException("TABLE_OR_VIEW_NOT_FOUND", "42P01", {{"relationName", quote_resolution_name(parts)}},
@@ -37,6 +55,10 @@ public:
 };
 class NoSuchFunctionException : public AnalysisException {
 public:
+    bool is_exact_failure_source() const noexcept override { return typeid(*this) == typeid(NoSuchFunctionException); }
+    PlanningFailure::Ptr capture_into(execution::PlanningOwnerAccess &access) const override {
+        return capture_exact<NoSuchFunctionException>(access);
+    }
     using AnalysisException::AnalysisException;
     NoSuchFunctionException(const std::string &db, const std::string &function)
         : AnalysisException("ROUTINE_NOT_FOUND", "42883", {{"routineName", quote_resolution_name({db, function})}},
@@ -45,10 +67,19 @@ public:
 };
 class NoSuchDatabaseException : public AnalysisException {
 public:
+    bool is_exact_failure_source() const noexcept override { return typeid(*this) == typeid(NoSuchDatabaseException); }
+    PlanningFailure::Ptr capture_into(execution::PlanningOwnerAccess &access) const override {
+        return capture_exact<NoSuchDatabaseException>(access);
+    }
     using AnalysisException::AnalysisException;
 };
 class NoSuchNamespaceException : public NoSuchDatabaseException {
 public:
+    bool is_exact_failure_source() const noexcept override { return typeid(*this) == typeid(NoSuchNamespaceException); }
+    PlanningFailure::Ptr capture_into(execution::PlanningOwnerAccess &access) const override {
+        return capture_exact<NoSuchNamespaceException>(access);
+    }
+    explicit NoSuchNamespaceException(PlanningFailureHandle handle) : NoSuchDatabaseException(std::move(handle)) {}
     explicit NoSuchNamespaceException(const std::vector<std::string> &parts)
         : NoSuchDatabaseException("SCHEMA_NOT_FOUND", "42704", {{"schemaName", quote_resolution_name(parts)}},
                                   Origin{}, "Schema not found: " + quote_resolution_name(parts)) {}
