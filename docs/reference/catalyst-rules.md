@@ -3900,6 +3900,9 @@ Equality特例先于通用comparison finder，覆盖EqualTo/EqualNullSafe两方�
 
 [新测试](../../tests/duckdb/ansi_string_promotion_type_coercion_test.cpp)验证源声明Long目标下的原顺序/双查询、None/坏服务/typed NULL拒绝与wrapper、Abs新建和Minus复制差异、DateAdd/Sub双string两次迭代、原生Cast/一元/日期结果及错误/NULL、public wider API与实际arithmetic/comparison上下文、Alias与Cast字面量区分、类型查询不解锁Divide执行，以及producer销毁后的描述恢复；native目标与独立SQL对照，源结构fixture不冒称默认native Long政策。真实Combined后继以及[既有完整native Task测试](../../tests/duckdb/binary_arithmetic_test.cpp)新增ANSI输入签名算术/日期Cast流水线，无普通算子间物化。[首轮十项报告](../../runs/test-runner/20261123-ansi-string-promotion-type-coercion-final/report.json)九项通过、新测试因直接读取未登记子规则ID失败；补齐原ANSI Combined身份后，后续夹具把native String+INTEGER literal当作唯一INTEGER而[失败](../../runs/test-runner/20261123-ansi-string-promotion-type-coercion-final-r3/report.json)，真实SQL同样歧义；修正候选区分后，[除法夹具](../../runs/test-runner/20261123-ansi-string-promotion-type-coercion-final-r4/report.json)也暴露INTERVAL/DOUBLE歧义。正向夹具改用具有独立native SQL依据的乘法及DOUBLE左侧除法，保留加法歧义错误断言；未把actual改作expected或解除执行配置保护。[最终十项聚焦](../../runs/test-runner/20261123-ansi-string-promotion-type-coercion-final-r6/report.json)覆盖新ANSI、既有完整Task、conditional/IN/function-argument/普通字符串提升、Division/IntegralDivision、TypeCoercionRule和模块边界。最终结果以该报告为准，不把首轮混合报告写为全过。
 
+规划图迁移分支已完整适配原catalyst_ansi_string_promotion_type_coercion注册夹具：普通/ANSI Combined身份保原不同role，事件/调用次数由受管Events记录，BinaryType/Cast闭包显式保实际服务和观察对象，native服务取同一受控Connection。原37处check、11处rejects与全部字符串预期保持，新增一处producer弱连接释放检查，GC后在新实例恢复原生算术描述；未新增ANSI类型策略或扩大执行模式，尚未构建运行，待字符串/Concat/Stack组齐集中验证，新独立审查未执行。
+
+
 **完整helper仍未闭合。** SubtractDates、TimeAdd、SubtractTimestamps永久节点及对应源分支仍未迁；目前这些输入由其真实算术resolver明确拒绝，不使用通用函数名字模拟节点。其它BinaryOperator、异型原生签名、更多Decimal/atomic/附件/registered Cast身份/配置环境、非literal NullType消除、Legacy/TRY及完整异常上下文仍属最终目标。完成条件为补齐必要原节点/分支和资格、外部wider消费者及普通/ANSI完整类型序列、Analyzer/native父准备和生产PG/Session/Task交接；本批不缩小这些范围。
 
 <a id="string-literal-type-coercion"></a>
