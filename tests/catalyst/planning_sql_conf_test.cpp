@@ -83,7 +83,7 @@ void warning_routing_and_cycles() {
             a->lease().get()->set_conf_string(deprecated,"8");
             check(a->count()==1 && a->has_deprecation(),"real deprecated set did not reach typed warning");
             {
-                PlanningSQLConfWarningScope nested(b->lease(),b->warning());
+                auto nested=std::make_unique<PlanningSQLConfWarningScope>(b->lease(),b->warning());
                 a->lease().get()->unset_conf(deprecated);
                 b->lease().get()->set_conf_string(deprecated,"9");
                 check(a->count()==2 && b->count()==1,"different SQLConf scope swallowed the outer identity warning");
