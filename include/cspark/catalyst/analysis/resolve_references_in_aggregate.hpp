@@ -21,12 +21,19 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
 // Source virtual rule, owned by ResolveReferences rather than an independent batch.
-class ResolveReferencesInAggregate final : public ColumnResolutionHelper, private AliasHelper {
+class ResolveReferencesInAggregate final : public execution::PlanningHeapObject, public ColumnResolutionHelper, private AliasHelper {
 public:
-    ResolveReferencesInAggregate(std::shared_ptr<CatalogManager> catalog, ColumnResolutionSettings settings,
-        bool group_by_aliases = true)
-        : ColumnResolutionHelper(std::move(catalog), std::move(settings)), group_by_aliases_(group_by_aliases) {}
-    std::shared_ptr<const Aggregate> apply(const std::shared_ptr<const Aggregate> &) const;
+private:
+    struct GCArgs { GCBase base; std::tuple<bool> fields; };
+    friend struct NodeFactory<ResolveReferencesInAggregate>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const CatalogManager> catalog, ColumnResolutionSettings settings, bool aliases = true) {
+        return {prepare_base(access, std::move(catalog), std::move(settings)), {aliases}};
+    }
+public:
+    ResolveReferencesInAggregate(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), ColumnResolutionHelper(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); ColumnResolutionHelper::Trace(visitor); fields_.Trace(visitor); }
+    PlanningBorrow<const Aggregate> apply(const PlanningBorrow<const Aggregate> &) const;
     static void check_unresolved_group_by_all(const LogicalPlan::Ptr &);
 private:
     using Expressions = Expression::Children;
@@ -36,6 +43,7 @@ private:
     static std::optional<Expressions> expand_group_by_all(const SelectList &);
     static bool is_group_by_all(const Expressions &);
     static bool contains_attribute(const Expression::Ptr &);
-    const bool group_by_aliases_;
+    bool group_by_aliases() const { return fields_.get<0>(); }
+    PlanningFields<bool> fields_;
 };
 } // namespace cspark::catalyst

@@ -16,28 +16,65 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/catalog/catalog_manager.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
 namespace cspark::catalyst {
 class VariableReference;
 struct ColumnResolutionSettings {
-    AttributeSeq::Resolver name_comparator;
+    PlanningClosure<bool(const std::string &, const std::string &)> name_comparator;
     bool lateral_column_alias_implicit_enabled = true;
 };
+class ColumnResolutionSettingsStored {
+    friend struct FieldCodec<ColumnResolutionSettings>;
+    friend struct FieldRead<ColumnResolutionSettingsStored>;
+    using S0 = typename FieldCodec<decltype(ColumnResolutionSettings::name_comparator)>::Stored;
+    using S1 = typename FieldCodec<decltype(ColumnResolutionSettings::lateral_column_alias_implicit_enabled)>::Stored;
+    using Fields = PlanningFields<S0, S1>;
+    explicit ColumnResolutionSettingsStored(std::tuple<S0, S1> &&values) noexcept : fields_(std::move(values)) {}
+public:
+    ColumnResolutionSettingsStored(ColumnResolutionSettingsStored &&) noexcept = default;
+    ColumnResolutionSettingsStored(const ColumnResolutionSettingsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<ColumnResolutionSettingsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const ColumnResolutionSettingsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const ColumnResolutionSettingsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<ColumnResolutionSettings> {
+    using Stored = ColumnResolutionSettingsStored;
+    static Stored store(PlanningOwnerAccess &access, ColumnResolutionSettings value) {
+        return Stored({FieldCodec<decltype(ColumnResolutionSettings::name_comparator)>::store(access, std::move(value.name_comparator)),
+            FieldCodec<decltype(ColumnResolutionSettings::lateral_column_alias_implicit_enabled)>::store(access, std::move(value.lateral_column_alias_implicit_enabled))});
+    }
+};
+template<> struct FieldRead<ColumnResolutionSettingsStored> {
+    using Local = ColumnResolutionSettings;
+    static Local read(PlanningOwnerAccess &access, const ColumnResolutionSettingsStored &value) {
+        value.pin_into(access);
+        return {FieldRead<typename FieldCodec<decltype(ColumnResolutionSettings::name_comparator)>::Stored>::read(access, value.fields_.get<0>()),
+            FieldRead<typename FieldCodec<decltype(ColumnResolutionSettings::lateral_column_alias_implicit_enabled)>::Stored>::read(access, value.fields_.get<1>())};
+    }
+};
+
 // ColumnResolutionHelper.scala's shared fixed-point analyzer trait.
 class ColumnResolutionHelper {
 public:
-    ColumnResolutionHelper(std::shared_ptr<CatalogManager>, ColumnResolutionSettings);
+
     virtual ~ColumnResolutionHelper() = default;
     Expression::Ptr resolve_expression_by_plan_output(const Expression::Ptr &, const LogicalPlan::Ptr &,
         bool throws = false, bool include_last_resort = false) const;
     Expression::Ptr resolve_expression_by_plan_children(const Expression::Ptr &, const LogicalPlan::Ptr &,
         bool include_last_resort = false) const;
     std::optional<Expression::Ptr> try_resolve_column_by_plan_children(
-        const std::shared_ptr<const UnresolvedAttribute> &, const LogicalPlan::Ptr &, bool include_last_resort = false) const;
+        const PlanningBorrow<const UnresolvedAttribute> &, const LogicalPlan::Ptr &, bool include_last_resort = false) const;
     Expression::Ptr resolve_expr_in_assignment(const Expression::Ptr &, const LogicalPlan::Ptr &) const;
-    std::optional<std::shared_ptr<const VariableReference>> lookup_variable(const std::vector<std::string> &) const;
+    std::optional<PlanningBorrow<const VariableReference>> lookup_variable(const std::vector<std::string> &) const;
 protected:
     using Exprs = std::vector<Expression::Ptr>;
     std::pair<Exprs, LogicalPlan::Ptr> resolve_exprs_and_add_missing_attrs(const Exprs &, const LogicalPlan::Ptr &) const;
@@ -46,15 +83,18 @@ protected:
     Expression::Ptr resolve_col_with_agg(const Expression::Ptr &, const LogicalPlan::Ptr &) const;
     Exprs resolve_lateral_column_alias(const Exprs &) const;
     Expression::Ptr resolve_cols_last_resort(const Expression::Ptr &) const;
-    CatalogManager &catalog_manager() const { return *catalog_manager_; }
-    const ColumnResolutionSettings &column_resolution_settings() const { return settings_; }
+    using GCBase = std::tuple<cppgc::Member<const CatalogManager>, ColumnResolutionSettingsStored>;
+    static GCBase prepare_base(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, ColumnResolutionSettings);
+    ColumnResolutionHelper(PlanningOwnerAccess &, GCBase &&base) noexcept : fields_(std::move(base)) {}
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    PlanningBorrow<const CatalogManager> catalog_manager() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    ColumnResolutionSettings column_resolution_settings() const { auto access = CurrentAccess::get(); return FieldRead<ColumnResolutionSettingsStored>::read(access, fields_.get<1>()); }
 private:
     using ByName = std::function<std::optional<Expression::Ptr>(const std::vector<std::string> &)>;
     Expression::Ptr resolve_expression(const Expression::Ptr &, const ByName &,
         const std::function<LogicalPlan::Attributes()> &, bool throws, bool include_last_resort) const;
     Expression::Ptr try_resolve_data_frame_columns(const Expression::Ptr &, const std::vector<LogicalPlan::Ptr> &) const;
     std::optional<Expression::Ptr> resolve_literal_function(const std::vector<std::string> &) const;
-    const std::shared_ptr<CatalogManager> catalog_manager_;
-    const ColumnResolutionSettings settings_;
+    PlanningFields<cppgc::Member<const CatalogManager>, ColumnResolutionSettingsStored> fields_;
 };
 } // namespace cspark::catalyst

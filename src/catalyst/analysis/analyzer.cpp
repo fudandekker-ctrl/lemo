@@ -207,11 +207,11 @@ Analyzer::Batch Analyzer::resolution_batch() const {
         // Insert/partition/DDL producers are rejected by the read verifier.
         std::make_shared<ResolveRelations>(s.relations), [&] { auto access = CurrentAccess::get(); return NodeFactory<AddMetadataColumns>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }(),
-        std::make_shared<ResolveReferences>(manager, s.columns, s.collation),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveReferences>::make(access, manager, s.columns, s.collation); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveLateralColumnAliasReference>::make(access, s.columns.lateral_column_alias_implicit_enabled); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveExpressionsWithNamePlaceholders>::make(access); }()};
     if (s.up_cast) rules.push_back(std::make_shared<ResolveUpCast>(s.up_cast));
-    rules.push_back(std::make_shared<ResolveGroupingAnalytics>(manager, s.columns, aggregates, false, subqueries));
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveGroupingAnalytics>::make(access, manager, s.columns, aggregates, false, subqueries); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUnpivot>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveOrdinalInOrderByAndGroupBy>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ExtractGenerator>::make(access, conf()->max_to_string_fields()); }());

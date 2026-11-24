@@ -20,10 +20,20 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
 // Source virtual rule owned by ResolveReferences, not an independent rule batch.
-class ResolveReferencesInSort final : public ColumnResolutionHelper {
+class ResolveReferencesInSort final : public execution::PlanningHeapObject, public ColumnResolutionHelper {
 public:
-    using ColumnResolutionHelper::ColumnResolutionHelper;
-    LogicalPlan::Ptr apply(const std::shared_ptr<const Sort> &) const;
+private:
+    struct GCArgs { GCBase base;  };
+    friend struct NodeFactory<ResolveReferencesInSort>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const CatalogManager> catalog, ColumnResolutionSettings settings) {
+        return {prepare_base(access, std::move(catalog), std::move(settings))};
+    }
+public:
+    ResolveReferencesInSort(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), ColumnResolutionHelper(access, std::move(args.base)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); ColumnResolutionHelper::Trace(visitor); }
+
+    LogicalPlan::Ptr apply(const PlanningBorrow<const Sort> &) const;
 private:
     SortOrder::Ordering resolve_order_by_all(bool global, const LogicalPlan::Ptr &, const SortOrder::Ordering &) const;
 };

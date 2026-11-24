@@ -24,23 +24,24 @@
 #include "cspark/catalyst/errors/query_compilation_errors.hpp"
 #include "cspark/catalyst/util/pretty_expression.hpp"
 namespace cspark::catalyst {
-ResolveGroupingAnalytics::ResolveGroupingAnalytics(std::shared_ptr<CatalogManager> catalog,
-    ColumnResolutionSettings settings, std::shared_ptr<const ResolveAggregateFunctions> aggregate_functions,
-    bool legacy_integer_grouping_id, std::shared_ptr<const ResolveSubquery> subqueries)
-    : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveGroupingAnalytics"),
-      ColumnResolutionHelper(std::move(catalog), std::move(settings)),
-      aggregate_functions_(std::move(aggregate_functions)), integer_grouping_id_(legacy_integer_grouping_id), subqueries_(std::move(subqueries)) {
-    if (!aggregate_functions_) throw std::invalid_argument("missing ResolveAggregateFunctions");
+ResolveGroupingAnalytics::GCArgs ResolveGroupingAnalytics::prepare(PlanningOwnerAccess &access,
+    PlanningBorrow<const CatalogManager> catalog, ColumnResolutionSettings settings,
+    PlanningBorrow<const ResolveAggregateFunctions> aggregate_functions, bool legacy_integer_grouping_id,
+    PlanningBorrow<const ResolveSubquery> subqueries) {
+    auto name = std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveGroupingAnalytics");
+    auto base = prepare_base(access, std::move(catalog), std::move(settings));
+    if (!aggregate_functions) throw std::invalid_argument("missing ResolveAggregateFunctions");
+    return {std::move(name), std::move(base), {access.member(aggregate_functions), legacy_integer_grouping_id, access.member(subqueries)}};
 }
 bool ResolveGroupingAnalytics::has_grouping_function(const Expression::Ptr &expression) {
     return expression->exists([](const Expression::Ptr &e) {
-        return bool(std::dynamic_pointer_cast<const Grouping>(e)) || bool(std::dynamic_pointer_cast<const GroupingID>(e));
+        return bool(CurrentAccess::get().cast<const Grouping>(e)) || bool(CurrentAccess::get().cast<const GroupingID>(e));
     });
 }
 Expression::Ptr ResolveGroupingAnalytics::replace_grouping_func(const Expression::Ptr &expression,
     const Exprs &groups, const Expression::Ptr &gid) const {
     return expression->transform_down([&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-        if (const auto grouping = std::dynamic_pointer_cast<const GroupingID>(e)) {
+        if (const auto grouping = CurrentAccess::get().cast<const GroupingID>(e)) {
             const auto &args = grouping->group_by_exprs();
             bool matches = args.empty() || args.size() == groups.size();
             if (!args.empty() && matches) {
@@ -49,9 +50,9 @@ Expression::Ptr ResolveGroupingAnalytics::replace_grouping_func(const Expression
                 }
             }
             if (!matches) throw QueryCompilationErrors::grouping_id_mismatch_error(*grouping, groups);
-            return std::make_shared<Alias>(gid, to_pretty_sql(e));
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, gid, to_pretty_sql(e)); }();
         }
-        if (const auto grouping = std::dynamic_pointer_cast<const Grouping>(e)) {
+        if (const auto grouping = CurrentAccess::get().cast<const Grouping>(e)) {
             if (std::none_of(groups.begin(), groups.end(), [&](const auto &g) { return g->semantic_equals(*grouping->child()); })) {
                 throw QueryCompilationErrors::grouping_col_invalid_error(*grouping->child(), groups);
             }
@@ -65,15 +66,15 @@ Expression::Ptr ResolveGroupingAnalytics::replace_grouping_func(const Expression
 ResolveGroupingAnalytics::Aliases ResolveGroupingAnalytics::construct_group_by_alias(const Exprs &groups) {
     Aliases result;
     for (const auto &e : groups) {
-        if (const auto named = std::dynamic_pointer_cast<const NamedExpression>(e)) {
-            result.push_back(std::make_shared<Alias>(e, named->name(), ExprId::new_expr_id(), named->qualifier()));
+        if (const auto named = CurrentAccess::get().cast<const NamedExpression>(e)) {
+            result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, e, named->name(), ExprId::new_expr_id(), named->qualifier()); }());
         } else {
-            result.push_back(std::make_shared<Alias>(e, e->simple_string()));
+            result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, e, e->simple_string()); }());
         }
     }
     return result;
 }
-std::shared_ptr<const Expand> ResolveGroupingAnalytics::construct_expand(const BaseGroupingSets::Groups &selected,
+PlanningBorrow<const Expand> ResolveGroupingAnalytics::construct_expand(const BaseGroupingSets::Groups &selected,
     const Ptr &child, const Aliases &aliases, const AttributePtr &gid) {
     LogicalPlan::Attributes expanded;
     for (const auto &alias : aliases) {
@@ -101,37 +102,37 @@ Aggregate::AggregateList ResolveGroupingAnalytics::construct_aggregate_exprs(con
     const Aggregate::AggregateList &aggregations, const Aliases &aliases, const Exprs &attrs, const AttributePtr &gid) const {
     std::function<Expression::Ptr(const Expression::Ptr &)> replace = [&](const Expression::Ptr &e) -> Expression::Ptr {
         // Aggregate arguments must keep reading the original, never NULL-expanded, input.
-        if (std::dynamic_pointer_cast<const AggregateExpression>(e)) return e;
+        if (CurrentAccess::get().cast<const AggregateExpression>(e)) return e;
         for (size_t i = 0; i < aliases.size(); ++i) if (aliases[i]->child()->semantic_equals(*e)) return attrs.at(i);
         return e->map_children(replace);
     };
     Aggregate::AggregateList result;
     for (const auto &e : aggregations) {
-        auto named = std::dynamic_pointer_cast<const NamedExpression>(replace(replace_grouping_func(e, groups, gid)));
+        auto named = CurrentAccess::get().cast<const NamedExpression>(replace(replace_grouping_func(e, groups, gid)));
         if (!named) throw std::logic_error("grouping rewrite lost NamedExpression");
         result.push_back(std::move(named));
     }
     return result;
 }
-std::shared_ptr<const Aggregate> ResolveGroupingAnalytics::construct_aggregate(const GroupingAnalytics::Result &groups,
+PlanningBorrow<const Aggregate> ResolveGroupingAnalytics::construct_aggregate(const GroupingAnalytics::Result &groups,
     const Aggregate::AggregateList &aggregations, const Ptr &child) const {
-    const size_t limit = integer_grouping_id_ ? 32 : 64;
+    const size_t limit = integer_grouping_id() ? 32 : 64;
     if (groups.group_by_exprs.size() > limit) throw QueryCompilationErrors::grouping_size_too_large_error(limit);
     const auto aliases = construct_group_by_alias(groups.group_by_exprs);
-    auto gid = std::make_shared<AttributeReference>(VirtualColumn::grouping_id_name,
-        GroupingID::grouping_id_type(integer_grouping_id_), false);
+    auto gid = [&] { auto access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(access, VirtualColumn::grouping_id_name,
+        GroupingID::grouping_id_type(integer_grouping_id()), false); }();
     const auto expand = construct_expand(groups.selected_group_by_exprs, child, aliases, gid);
     const auto output = expand->output();
     Exprs attrs(output.begin() + child->output().size(), output.end());
-    return std::make_shared<Aggregate>(attrs,
-        construct_aggregate_exprs(groups.group_by_exprs, aggregations, aliases, attrs, gid), expand);
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, attrs,
+        construct_aggregate_exprs(groups.group_by_exprs, aggregations, aliases, attrs, gid), expand); }();
 }
 ResolveGroupingAnalytics::Exprs ResolveGroupingAnalytics::find_grouping_exprs(const Ptr &plan) {
     auto result = plan->collect_first<Exprs>([](const Ptr &node) -> std::optional<Exprs> {
-        const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(node);
+        const auto aggregate = CurrentAccess::get().cast<const Aggregate>(node);
         if (!aggregate) return {};
         const auto &groups = aggregate->grouping_expressions();
-        const auto gid = groups.empty() ? nullptr : std::dynamic_pointer_cast<const AttributeReference>(groups.back());
+        const auto gid = groups.empty() ? nullptr : CurrentAccess::get().cast<const AttributeReference>(groups.back());
         if (!gid || gid->name() != VirtualColumn::grouping_id_name) {
             throw QueryCompilationErrors::grouping_must_with_grouping_sets_or_cube_or_rollup_error();
         }
@@ -140,26 +141,27 @@ ResolveGroupingAnalytics::Exprs ResolveGroupingAnalytics::find_grouping_exprs(co
     if (!result) throw QueryCompilationErrors::grouping_must_with_grouping_sets_or_cube_or_rollup_error();
     return *result;
 }
-LogicalPlan::Ptr ResolveGroupingAnalytics::try_resolve_having_condition(const std::shared_ptr<const UnresolvedHaving> &having,
-    const std::shared_ptr<const Aggregate> &aggregate, const GroupingAnalytics::Result &groups) const {
-    const auto resolving = std::make_shared<Aggregate>(groups.group_by_exprs,
-        aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint());
+LogicalPlan::Ptr ResolveGroupingAnalytics::try_resolve_having_condition(const PlanningBorrow<const UnresolvedHaving> &having,
+    const PlanningBorrow<const Aggregate> &aggregate, const GroupingAnalytics::Result &groups) const {
+    const auto resolving = [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, groups.group_by_exprs,
+        aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint()); }();
     const auto col_resolved = having->map_expressions([&](const auto &e) {
         return resolve_expression_by_plan_output(resolve_col_with_agg(e, resolving), resolving, false, true);
     });
-    auto condition = std::dynamic_pointer_cast<const UnresolvedHaving>(col_resolved)->having_condition();
+    auto condition = CurrentAccess::get().cast<const UnresolvedHaving>(col_resolved)->having_condition();
     if (SubqueryExpression<LogicalPlan>::has_subquery(*condition)) {
-        if (!subqueries_) throw UnsupportedAnalysisPath("ResolveGroupingAnalytics HAVING ResolveSubquery is not configured");
-        const auto fake = std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(condition, "fake")}, aggregate->child());
-        const auto resolved_project = std::dynamic_pointer_cast<const Project>(subqueries_->apply(fake));
+        if (!subqueries()) throw UnsupportedAnalysisPath("ResolveGroupingAnalytics HAVING ResolveSubquery is not configured");
+        const auto fake = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList{[&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, condition, "fake"); }()}, aggregate->child()); }();
+        const auto resolved_project = CurrentAccess::get().cast<const Project>(subqueries()->apply(fake));
         if (!resolved_project || resolved_project->project_list().size() != 1) throw std::logic_error("ResolveSubquery changed fake Project shape");
-        const auto resolved_alias = std::dynamic_pointer_cast<const Alias>(resolved_project->project_list().front());
+        const auto resolved_alias = CurrentAccess::get().cast<const Alias>(resolved_project->project_list().front());
         if (!resolved_alias) throw std::logic_error("ResolveSubquery lost fake Project alias");
         condition = resolved_alias->child();
     }
     if (!condition->resolved()) return col_resolved;
-    const auto resolved = aggregate_functions_->resolve_exprs_with_aggregate({condition}, resolving);
-    auto aggregates = aggregate->aggregate_expressions();
+    const auto resolved = aggregate_functions()->resolve_exprs_with_aggregate({condition}, resolving);
+    const auto original_aggregates = aggregate->aggregate_expressions();
+    Aggregate::AggregateList aggregates(original_aggregates.begin(), original_aggregates.end());
     aggregates.insert(aggregates.end(), resolved.first.begin(), resolved.first.end());
     const auto child = construct_aggregate(groups, aggregates, aggregate->child());
     auto old_output = resolving->output();
@@ -169,45 +171,45 @@ LogicalPlan::Ptr ResolveGroupingAnalytics::try_resolve_having_condition(const st
     for (size_t i = 0; i < std::min(old_output.size(), new_output.size()); ++i) entries.emplace_back(old_output[i], new_output[i]);
     const AttributeMap<AttributePtr> attr_map(std::move(entries));
     const auto new_condition = resolved.second.at(0)->transform_down([&](const auto &e) -> std::optional<Expression::Ptr> {
-        if (const auto a = std::dynamic_pointer_cast<const AttributeReference>(e)) return attr_map.get_or_else(*a, [&] { return a; });
+        if (const auto a = CurrentAccess::get().cast<const AttributeReference>(e)) return attr_map.get_or_else(*a, [&] { return a; });
         return {};
     });
-    const auto filtered = std::make_shared<Filter>(new_condition, child);
+    const auto filtered = [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, new_condition, child); }();
     if (resolved.first.empty()) return filtered;
-    return std::make_shared<Project>(Project::ProjectList(new_output.begin(), new_output.end() - resolved.first.size()), filtered);
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(new_output.begin(), new_output.end() - resolved.first.size()), filtered); }();
 }
 LogicalPlan::Ptr ResolveGroupingAnalytics::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null grouping analytics plan");
     return plan->resolve_operators_down_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::GROUPING_ANALYTICS);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto h = std::dynamic_pointer_cast<const UnresolvedHaving>(node)) {
-            if (const auto a = std::dynamic_pointer_cast<const Aggregate>(h->child())) {
-                const auto groups = GroupingAnalytics::unapply(a->grouping_expressions());
+        if (const auto h = CurrentAccess::get().cast<const UnresolvedHaving>(node)) {
+            if (const auto a = CurrentAccess::get().cast<const Aggregate>(h->child())) {
+                const auto groups = GroupingAnalytics::unapply([&] { const auto view = a->grouping_expressions(); return Expression::Children(view.begin(), view.end()); }());
                 if (groups && a->children_resolved() && std::all_of(a->aggregate_expressions().begin(), a->aggregate_expressions().end(),
                     [](const auto &e) { return e->resolved(); })) return try_resolve_having_condition(h, a, *groups);
             }
         }
         if (!node->children_resolved()) return {};
-        if (const auto a = std::dynamic_pointer_cast<const Aggregate>(node)) {
-            const auto groups = GroupingAnalytics::unapply(a->grouping_expressions());
+        if (const auto a = CurrentAccess::get().cast<const Aggregate>(node)) {
+            const auto groups = GroupingAnalytics::unapply([&] { const auto view = a->grouping_expressions(); return Expression::Children(view.begin(), view.end()); }());
             if (groups && std::all_of(a->aggregate_expressions().begin(), a->aggregate_expressions().end(),
                 [](const auto &e) { return e->resolved(); })) return construct_aggregate(*groups, a->aggregate_expressions(), a->child());
         }
-        if (const auto f = std::dynamic_pointer_cast<const Filter>(node); f && has_grouping_function(f->condition()) && f->condition()->resolved()) {
-            return std::make_shared<Filter>(replace_grouping_func(f->condition(), find_grouping_exprs(f->child()), VirtualColumn::grouping_id_attribute()), f->child());
+        if (const auto f = CurrentAccess::get().cast<const Filter>(node); f && has_grouping_function(f->condition()) && f->condition()->resolved()) {
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, replace_grouping_func(f->condition(), find_grouping_exprs(f->child()), VirtualColumn::grouping_id_attribute()), f->child()); }();
         }
-        if (const auto s = std::dynamic_pointer_cast<const Sort>(node); s &&
+        if (const auto s = CurrentAccess::get().cast<const Sort>(node); s &&
             std::any_of(s->order().begin(), s->order().end(), [](const auto &e) { return has_grouping_function(e); }) &&
             std::all_of(s->order().begin(), s->order().end(), [](const auto &e) { return e->resolved(); })) {
             const auto groups = find_grouping_exprs(s->child());
             SortOrder::Ordering order;
             for (const auto &e : s->order()) {
-                const auto rewritten = std::dynamic_pointer_cast<const SortOrder>(replace_grouping_func(e, groups, VirtualColumn::grouping_id_attribute()));
+                const auto rewritten = CurrentAccess::get().cast<const SortOrder>(replace_grouping_func(e, groups, VirtualColumn::grouping_id_attribute()));
                 if (rewritten == e) order.push_back(e);
-                else order.push_back(std::make_shared<SortOrder>(rewritten->child(), rewritten->direction(), rewritten->null_ordering(), rewritten->same_order_expressions()));
+                else order.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<SortOrder>::make(access, rewritten->child(), rewritten->direction(), rewritten->null_ordering(), rewritten->same_order_expressions()); }());
             }
-            return std::make_shared<Sort>(std::move(order), s->global(), s->child(), s->hint());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Sort>::make(access, std::move(order), s->global(), s->child(), s->hint()); }();
         }
         return {};
     });

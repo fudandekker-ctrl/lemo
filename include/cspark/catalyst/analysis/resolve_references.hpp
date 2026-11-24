@@ -24,8 +24,16 @@
 namespace cspark::catalyst {
 class ResolveReferences final : public Rule<LogicalPlan>, public ColumnResolutionHelper {
 public:
-    ResolveReferences(std::shared_ptr<CatalogManager>, ColumnResolutionSettings,
-        std::shared_ptr<const CollationRulesRunner> = {}, bool run_collation_before_alias_assignment = true, bool group_by_aliases = true);
+private:
+    using Fields = PlanningFields<cppgc::Member<const ResolveReferencesInAggregate>, cppgc::Member<const ResolveReferencesInSort>, cppgc::Member<const CollationRulesRunner>, bool>;
+    struct GCArgs { std::string name; GCBase base; std::tuple<cppgc::Member<const ResolveReferencesInAggregate>, cppgc::Member<const ResolveReferencesInSort>, cppgc::Member<const CollationRulesRunner>, bool> fields; };
+    friend struct NodeFactory<ResolveReferences>;
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, ColumnResolutionSettings,
+        PlanningBorrow<const CollationRulesRunner> = {}, bool run_collation = true, bool group_by_aliases = true);
+public:
+    ResolveReferences(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), ColumnResolutionHelper(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); ColumnResolutionHelper::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
     Ptr do_apply(const Ptr &) const;
     bool has_conflicting_attrs(const Ptr &) const;
@@ -34,9 +42,10 @@ public:
 private:
     std::vector<LogicalPlan::Named> expand(const Star &, const LogicalPlan::Ptr &) const;
     std::vector<LogicalPlan::Named> build_expanded_project_list(const std::vector<LogicalPlan::Named> &, const LogicalPlan::Ptr &) const;
-    const ResolveReferencesInAggregate resolve_references_in_aggregate_;
-    const ResolveReferencesInSort resolve_references_in_sort_;
-    const std::shared_ptr<const CollationRulesRunner> collation_;
-    const bool run_collation_;
+    PlanningBorrow<const ResolveReferencesInAggregate> aggregate_resolver() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningBorrow<const ResolveReferencesInSort> sort_resolver() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    PlanningBorrow<const CollationRulesRunner> collation() const { auto access = CurrentAccess::get(); return access.local(fields_.get<2>()); }
+    bool run_collation() const { return fields_.get<3>(); }
+    Fields fields_;
 };
 } // namespace cspark::catalyst

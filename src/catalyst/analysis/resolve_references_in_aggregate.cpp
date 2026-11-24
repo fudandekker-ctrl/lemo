@@ -22,16 +22,16 @@
 #include "cspark/catalyst/plans/logical/object.hpp"
 #include <limits>
 namespace cspark::catalyst {
-std::shared_ptr<const Aggregate> ResolveReferencesInAggregate::apply(const std::shared_ptr<const Aggregate> &a) const {
+PlanningBorrow<const Aggregate> ResolveReferencesInAggregate::apply(const PlanningBorrow<const Aggregate> &a) const {
     if (!a) throw std::invalid_argument("null ResolveReferencesInAggregate input");
-    const auto plan = dynamic_cast<const AppendColumns *>(a->child().get()) ? a->child() : a;
+    const auto plan = dynamic_cast<const AppendColumns *>([&] { const auto planning_checked_borrow = a->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ? a->child() : a;
     Expressions grouping_basic, select_basic;
     for (const auto &e : a->grouping_expressions()) grouping_basic.push_back(resolve_expression_by_plan_children(e, plan));
     for (const auto &e : a->aggregate_expressions()) select_basic.push_back(resolve_expression_by_plan_children(e, plan));
     const auto with_lca = resolve_lateral_column_alias(select_basic);
     SelectList select;
     for (const auto &e : with_lca) {
-        const auto named = std::dynamic_pointer_cast<const NamedExpression>(resolve_cols_last_resort(e));
+        const auto named = CurrentAccess::get().cast<const NamedExpression>(resolve_cols_last_resort(e));
         if (!named) throw std::logic_error("Aggregate select expression must stay named");
         select.push_back(named);
     }
@@ -44,16 +44,16 @@ std::shared_ptr<const Aggregate> ResolveReferencesInAggregate::apply(const std::
                 "Lateral column alias in GROUP BY is unsupported");
     }
     for (auto &e : grouping) if (e->resolved()) e = trim_aliases(e);
-    return std::make_shared<Aggregate>(std::move(grouping), std::move(select), a->child(), a->hint());
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, std::move(grouping), std::move(select), a->child(), a->hint()); }();
 }
 ResolveReferencesInAggregate::Expressions ResolveReferencesInAggregate::resolve_group_by_alias(
         const SelectList &select, const Expressions &groups) const {
-    if (!group_by_aliases_) return groups;
+    if (!group_by_aliases()) return groups;
     Expressions result;
     for (const auto &e : groups) result.push_back(e->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::UNRESOLVED_ATTRIBUTE);
     }, unknown_rule_id, [&](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
-        if (const auto u = std::dynamic_pointer_cast<const UnresolvedAttribute>(node))
+        if (const auto u = CurrentAccess::get().cast<const UnresolvedAttribute>(node))
             for (const auto &candidate : select)
                 if (column_resolution_settings().name_comparator(candidate->name(), u->name())) return candidate;
         return {};
@@ -70,7 +70,7 @@ ResolveReferencesInAggregate::Expressions ResolveReferencesInAggregate::resolve_
         const auto &e = expanded->at(i);
         if (IntegerLiteral::unapply(*trim_aliases(e))) {
             if (i >= static_cast<size_t>(std::numeric_limits<int32_t>::max())) throw std::overflow_error("GROUP BY ALL ordinal exceeds INTEGER domain");
-            result.push_back(std::make_shared<Literal>(duckdb::Value::INTEGER(static_cast<int32_t>(i + 1))));
+            result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(static_cast<int32_t>(i + 1))); }());
         } else result.push_back(e);
     }
     return result;
@@ -83,20 +83,20 @@ std::optional<ResolveReferencesInAggregate::Expressions> ResolveReferencesInAggr
 }
 bool ResolveReferencesInAggregate::is_group_by_all(const Expressions &expressions) {
     if (expressions.size() != 1) return false;
-    const auto u = std::dynamic_pointer_cast<const UnresolvedAttribute>(expressions[0]);
+    const auto u = CurrentAccess::get().cast<const UnresolvedAttribute>(expressions[0]);
     if (!u || u->name_parts().size() != 1) return false;
     const auto &name = u->name_parts()[0];
     return name.size() == 3 && (name[0] == 'A' || name[0] == 'a') &&
         (name[1] == 'L' || name[1] == 'l') && (name[2] == 'L' || name[2] == 'l');
 }
 bool ResolveReferencesInAggregate::contains_attribute(const Expression::Ptr &e) {
-    if (dynamic_cast<const AggregateExpression *>(e.get())) return false;
-    if (dynamic_cast<const Attribute *>(e.get())) return true;
+    if (dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
+    if (dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return true;
     return std::any_of(e->children().begin(), e->children().end(), [](const auto &child) { return contains_attribute(child); });
 }
 void ResolveReferencesInAggregate::check_unresolved_group_by_all(const LogicalPlan::Ptr &plan) {
     if (!plan) throw std::invalid_argument("null GROUP BY ALL check plan");
-    const auto a = std::dynamic_pointer_cast<const Aggregate>(plan);
+    const auto a = CurrentAccess::get().cast<const Aggregate>(plan);
     if (a && std::all_of(a->aggregate_expressions().begin(), a->aggregate_expressions().end(), [](const auto &e) { return e->resolved(); }) &&
         is_group_by_all(a->grouping_expressions()) && !expand_group_by_all(a->aggregate_expressions()))
         throw AnalysisException("UNRESOLVED_ALL_IN_GROUP_BY", "42803", {}, a->origin(), "Cannot infer GROUP BY ALL grouping columns");

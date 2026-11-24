@@ -24,27 +24,35 @@
 namespace cspark::catalyst {
 class ResolveGroupingAnalytics final : public Rule<LogicalPlan>, private ColumnResolutionHelper {
 public:
-    ResolveGroupingAnalytics(std::shared_ptr<CatalogManager>, ColumnResolutionSettings,
-        std::shared_ptr<const ResolveAggregateFunctions>, bool legacy_integer_grouping_id = false,
-        std::shared_ptr<const ResolveSubquery> subqueries = {});
+private:
+    struct GCArgs { std::string name; GCBase base; std::tuple<cppgc::Member<const ResolveAggregateFunctions>, bool, cppgc::Member<const ResolveSubquery>> fields; };
+    friend struct NodeFactory<ResolveGroupingAnalytics>;
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, ColumnResolutionSettings,
+        PlanningBorrow<const ResolveAggregateFunctions>, bool legacy_integer_grouping_id = false,
+        PlanningBorrow<const ResolveSubquery> = {});
+public:
+    ResolveGroupingAnalytics(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), ColumnResolutionHelper(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); ColumnResolutionHelper::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
     static bool has_grouping_function(const Expression::Ptr &);
 private:
     using Exprs = Expression::Children;
-    using Aliases = std::vector<std::shared_ptr<const Alias>>;
+    using Aliases = std::vector<PlanningBorrow<const Alias>>;
     Expression::Ptr replace_grouping_func(const Expression::Ptr &, const Exprs &, const Expression::Ptr &) const;
     static Aliases construct_group_by_alias(const Exprs &);
-    static std::shared_ptr<const Expand> construct_expand(const BaseGroupingSets::Groups &,
+    static PlanningBorrow<const Expand> construct_expand(const BaseGroupingSets::Groups &,
         const Ptr &, const Aliases &, const AttributePtr &);
     Aggregate::AggregateList construct_aggregate_exprs(const Exprs &, const Aggregate::AggregateList &,
         const Aliases &, const Exprs &, const AttributePtr &) const;
-    std::shared_ptr<const Aggregate> construct_aggregate(const GroupingAnalytics::Result &,
+    PlanningBorrow<const Aggregate> construct_aggregate(const GroupingAnalytics::Result &,
         const Aggregate::AggregateList &, const Ptr &) const;
     static Exprs find_grouping_exprs(const Ptr &);
-    Ptr try_resolve_having_condition(const std::shared_ptr<const UnresolvedHaving> &,
-        const std::shared_ptr<const Aggregate> &, const GroupingAnalytics::Result &) const;
-    const std::shared_ptr<const ResolveAggregateFunctions> aggregate_functions_;
-    const bool integer_grouping_id_;
-    const std::shared_ptr<const ResolveSubquery> subqueries_;
+    Ptr try_resolve_having_condition(const PlanningBorrow<const UnresolvedHaving> &,
+        const PlanningBorrow<const Aggregate> &, const GroupingAnalytics::Result &) const;
+    PlanningBorrow<const ResolveAggregateFunctions> aggregate_functions() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    bool integer_grouping_id() const { return fields_.get<1>(); }
+    PlanningBorrow<const ResolveSubquery> subqueries() const { auto access = CurrentAccess::get(); return access.local(fields_.get<2>()); }
+    PlanningFields<cppgc::Member<const ResolveAggregateFunctions>, bool, cppgc::Member<const ResolveSubquery>> fields_;
 };
 } // namespace cspark::catalyst
