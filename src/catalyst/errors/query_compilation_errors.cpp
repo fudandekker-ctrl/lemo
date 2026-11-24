@@ -51,7 +51,7 @@ std::string grouping_expr_names(const Expression::Children &expressions) {
 }
 }
 AnalysisException QueryCompilationErrors::grouping_id_mismatch_error(const GroupingID &grouping, const Expression::Children &groups) {
-    return {"GROUPING_ID_COLUMN_MISMATCH", "42803", {{"groupingIdColumn", grouping_expr_names(grouping.group_by_exprs())},
+    return {"GROUPING_ID_COLUMN_MISMATCH", "42803", {{"groupingIdColumn", grouping_expr_names(grouping.group_by_exprs().to_vector())},
         {"groupByColumns", grouping_expr_names(groups)}}, CurrentOrigin::get(), "Grouping ID columns do not match group by columns"};
 }
 AnalysisException QueryCompilationErrors::grouping_col_invalid_error(const Expression &column, const Expression::Children &groups) {
@@ -81,7 +81,7 @@ AnalysisException QueryCompilationErrors::window_function_with_window_frame_not_
     return {"_LEGACY_ERROR_TEMP_1037", "", {{"wf", function.simple_string()}}, CurrentOrigin::get(), "Window function requires window to be ordered"};
 }
 AnalysisException QueryCompilationErrors::nested_generator_error(const Expression &expression) {
-    return {"UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS", "42K0E", {{"expression", std::string("\"") + to_pretty_sql(expression.shared_from_this()) + "\""}},
+    return {"UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS", "42K0E", {{"expression", std::string("\"") + to_pretty_sql(expression.self()) + "\""}},
         CurrentOrigin::get(), "Generator nested in an expression"};
 }
 AnalysisException QueryCompilationErrors::more_than_one_generator_error(const Expression::Children &expressions) {
