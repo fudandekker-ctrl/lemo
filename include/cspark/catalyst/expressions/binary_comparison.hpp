@@ -34,7 +34,11 @@ struct NativeComparisonBinding {
     size_t hash_code() const;
 };
 template<> struct NativeQualification<NativeComparisonBinding> {
-    static NativeComparisonBinding prepare(NativeComparisonBinding value) { validate(value); return value; }
+    static NativeComparisonBinding prepare(NativeComparisonBinding value) {
+        validate(value);
+        value.input_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.input_type));
+        return value;
+    }
     static void validate(const NativeComparisonBinding &value) {
         NativeQualification<duckdb::LogicalType>::validate(value.input_type);
     }

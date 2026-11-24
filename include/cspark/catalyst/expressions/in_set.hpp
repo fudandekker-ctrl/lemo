@@ -51,7 +51,8 @@ private:
 };
 class InSet;
 // Only InSet preparation can create a payload owner. Copying this value
-// preserves the immutable set identity without accepting a caller control block.
+// preserves the already normalized immutable set identity without accepting a
+// caller control block. External LiteralValueSet inputs are rebuilt first.
 class NativeLiteralValueSetPayload final {
 public:
     NativeLiteralValueSetPayload(const NativeLiteralValueSetPayload &) noexcept = default;
@@ -64,7 +65,12 @@ private:
     std::shared_ptr<const LiteralValueSet> value_;
 };
 template<> struct NativeQualification<NativeLiteralValueSetPayload> {
-    static NativeLiteralValueSetPayload prepare(NativeLiteralValueSetPayload value) { validate(value); return value; }
+    static NativeLiteralValueSetPayload prepare(NativeLiteralValueSetPayload value) {
+        // Only InSet can construct this payload after normalizing each Value.
+        // Rewrites reuse that owned payload rather than changing set identity.
+        validate(value);
+        return value;
+    }
     static void validate(const NativeLiteralValueSetPayload &value) {
         for (const auto &literal : *value.value()) NativeQualification<duckdb::Value>::validate(literal);
     }

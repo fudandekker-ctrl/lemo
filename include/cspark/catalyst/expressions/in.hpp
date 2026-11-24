@@ -30,7 +30,11 @@ struct NativeInBinding {
     size_t hash_code() const;
 };
 template<> struct NativeQualification<NativeInBinding> {
-    static NativeInBinding prepare(NativeInBinding value) { validate(value); return value; }
+    static NativeInBinding prepare(NativeInBinding value) {
+        validate(value);
+        value.input_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.input_type));
+        return value;
+    }
     static void validate(const NativeInBinding &value) {
         NativeQualification<duckdb::LogicalType>::validate(value.input_type);
     }

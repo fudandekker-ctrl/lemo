@@ -192,7 +192,12 @@ struct NativeRangeFrameBinding {
     }
 };
 template<> struct NativeQualification<NativeRangeFrameBinding> {
-    static NativeRangeFrameBinding prepare(NativeRangeFrameBinding value) { validate(value); return value; }
+    static NativeRangeFrameBinding prepare(NativeRangeFrameBinding value) {
+        validate(value);
+        value.order_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.order_type));
+        value.offset_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.offset_type));
+        return value;
+    }
     static void validate(const NativeRangeFrameBinding &value) {
         NativeQualification<duckdb::LogicalType>::validate(value.order_type);
         NativeQualification<duckdb::LogicalType>::validate(value.offset_type);

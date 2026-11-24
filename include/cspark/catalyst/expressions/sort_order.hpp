@@ -50,7 +50,12 @@ struct NativeOrderingBinding {
     }
 };
 template<> struct NativeQualification<NativeOrderingBinding> {
-    static NativeOrderingBinding prepare(NativeOrderingBinding value) { validate(value); return value; }
+    static NativeOrderingBinding prepare(NativeOrderingBinding value) {
+        validate(value);
+        value.input_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.input_type));
+        value.prepared_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.prepared_type));
+        return value;
+    }
     static void validate(const NativeOrderingBinding &binding) {
         NativeQualification<duckdb::LogicalType>::validate(binding.input_type);
         NativeQualification<duckdb::LogicalType>::validate(binding.prepared_type);

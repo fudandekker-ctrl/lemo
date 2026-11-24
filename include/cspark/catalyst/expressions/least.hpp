@@ -30,7 +30,11 @@ struct NativeLeastBinding {
     size_t hash_code() const;
 };
 template<> struct NativeQualification<NativeLeastBinding> {
-    static NativeLeastBinding prepare(NativeLeastBinding value) { validate(value); return value; }
+    static NativeLeastBinding prepare(NativeLeastBinding value) {
+        validate(value);
+        value.input_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.input_type));
+        return value;
+    }
     static void validate(const NativeLeastBinding &value) {
         NativeQualification<duckdb::LogicalType>::validate(value.input_type);
     }

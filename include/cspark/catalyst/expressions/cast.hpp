@@ -26,7 +26,12 @@ namespace cspark::catalyst {
 // Other abstract targets are unrepresentable rather than accepted unchecked.
 enum class DecimalUpCastTarget { AnyPrecisionAndScale };
 template<> struct NativeQualification<std::variant<duckdb::LogicalType, DecimalUpCastTarget>> {
-    static std::variant<duckdb::LogicalType, DecimalUpCastTarget> prepare(std::variant<duckdb::LogicalType, DecimalUpCastTarget> value) { validate(value); return value; }
+    static std::variant<duckdb::LogicalType, DecimalUpCastTarget> prepare(std::variant<duckdb::LogicalType, DecimalUpCastTarget> value) {
+        validate(value);
+        if (auto *type = std::get_if<duckdb::LogicalType>(&value))
+            *type = NativeQualification<duckdb::LogicalType>::prepare(std::move(*type));
+        return value;
+    }
     static void validate(const std::variant<duckdb::LogicalType, DecimalUpCastTarget> &value) {
         if (const auto *type = std::get_if<duckdb::LogicalType>(&value))
             NativeQualification<duckdb::LogicalType>::validate(*type);
@@ -81,7 +86,12 @@ struct NativeCastBinding {
     size_t hash_code() const;
 };
 template<> struct NativeQualification<NativeCastBinding> {
-    static NativeCastBinding prepare(NativeCastBinding value) { validate(value); return value; }
+    static NativeCastBinding prepare(NativeCastBinding value) {
+        validate(value);
+        value.source_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.source_type));
+        value.target_type = NativeQualification<duckdb::LogicalType>::prepare(std::move(value.target_type));
+        return value;
+    }
     static void validate(const NativeCastBinding &value) {
         NativeQualification<duckdb::LogicalType>::validate(value.source_type);
         NativeQualification<duckdb::LogicalType>::validate(value.target_type);

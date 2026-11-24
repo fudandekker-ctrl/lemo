@@ -68,9 +68,13 @@ InSet::Prepared InSet::prepare(execution::PlanningOwnerAccess &access, Ptr child
     Children pins{std::move(child)};
     auto children = UnaryLike<Expression>::prepare_children(access, pins);
     if (!hset) throw std::invalid_argument("null InSet hset");
-    // Copy the final value's private, internally-created Data owner. Never
-    // retain a caller's aliasing/control-block owner inside the managed node.
-    auto native_set = qualify_native(NativeLiteralValueSetPayload(LiteralValueSet(*hset)));
+    // Rebuild external sets from owned native values: copying LiteralValueSet
+    // would retain its Data and every Value/type-info control block.
+    std::vector<duckdb::Value> values;
+    values.reserve(hset->size());
+    for (const auto &value : *hset)
+        values.push_back(NativeQualification<duckdb::Value>::prepare(value));
+    auto native_set = qualify_native(NativeLiteralValueSetPayload(LiteralValueSet(std::move(values))));
     std::optional<QualifiedNative<NativeInBinding>> native;
     if (binding) native.emplace(qualify_native(std::move(*binding)));
     Fields fields(std::make_tuple(std::move(native_set), legacy, std::move(native)));
