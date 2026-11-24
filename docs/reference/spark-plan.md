@@ -290,6 +290,8 @@ Expand 可改变同一输出位置的值，准备键资格不能套普通 unary 
 实际读取 `RewriteDistinctAggregatesSuite.scala` 的 multiple distinct groups、混合普通聚合及三域 Expand 结构用例。[spark_native_expand](../../tests/duckdb/spark_expand_test.cpp)执行普通两投影、NULL 域、全 NULL 投影、空输入、零列三投影的 CountStar=9、复制/references、空集合拒绝及准备/原始键混合资格；还验证真实 LP Project/Filter/Sort→BasicOperators→区域执行，以及真实多 DISTINCT rewrite→SparkPlanner/Hash/Expand 和展开九行。未准备的 DISTINCT 物理树仍因 requirements 不满足而拒绝；接入[普通 EnsureRequirements](#ensure-requirements)后，真实多 DISTINCT 物理树通过完整 ValidateRequirements：键控 Shuffle 保持 7 分区，只有最终全局聚合使用必要 SinglePartition。实际 Exchange/Stage 输入输出未接通，原生封闭区域仍拒绝未绑定 Exchange，不能据计划准备或展开成功宣称全局去重数据执行完成。生产默认策略仍待接通。
 
 <a id="shuffle-exchange-plan"></a>
+规划图迁移分支已适配原spark_native_expand注册夹具：输入/策略/Planner持真实Member，原max/first/equality绑定显式捕获受控Connection与实际输入属性，Aggregation由同一受管Backend构造原HashAggregateExec与native资格，未建立第二套聚合状态。原19处check、6处rejects及全部字符串预期保持，覆盖空/零列Expand行袋、prepared key/NULL证明、多DISTINCT原Rewrite到Expand、真实七桶Shuffle及仅最终Single Gather。未改产品Expand/Distinct/Shuffle机制，尚未编译运行，待分布属性包同组集中验证，新独立审查未执行。
+
 ## ShuffleExchange 永久计划描述
 
 [ShuffleExchangeExec/ShuffleExchangeLike](../../include/cspark/execution/exchange/shuffle_exchange_exec.hpp)及[实现](../../src/execution/exchange/shuffle_exchange_exec.cpp)按固定 Spark 4.0.1 `ShuffleExchangeExec.scala:188–193,263–264` 移植四个构造字段：outputPartitioning、child、shuffleOrigin、advisoryPartitionSize。保留原继承角色，当前 ShuffleExchangeLike 仅有规划部分；提交、MapOutputStatistics Future、Shuffle ID、实际 mapper/reducer 数、取消及 getShuffleRDD 尚未移植，不能把目标分区数当作运行时实测 reducer 数。
