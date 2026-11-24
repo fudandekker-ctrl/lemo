@@ -40,42 +40,42 @@ bool formatted_note(const std::string &text) {
     return text.find("    ") != std::string::npos && text.size() >= 2 && text.compare(text.size() - 2, 2, "  ") == 0;
 }
 }
-ExpressionInfo::ExpressionInfo(std::optional<std::string> cls, std::optional<std::string> db, std::string name,
-    std::optional<std::string> usage, std::string arguments, std::string examples, std::string note,
-    std::string group, std::string since, std::string deprecated, std::string source)
-    : class_name_(std::move(cls)), db_(std::move(db)), usage_(std::move(usage)), name_(std::move(name)),
-      arguments_(std::move(arguments)), examples_(std::move(examples)), note_(std::move(note)), group_(std::move(group)),
-      since_(std::move(since)), deprecated_(std::move(deprecated)), source_(std::move(source)), extended_(arguments_ + examples_) {
-    if (!examples_.empty() && examples_.find("    Examples:") == std::string::npos) throw std::invalid_argument("ExpressionInfo examples require Examples heading");
-    if (extended_.empty()) extended_ = "\n    No example/argument for _FUNC_.\n";
-    if (!note_.empty()) {
-        if (!formatted_note(note_)) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3201", {{"exprName", name_}, {"note", note_}});
-        extended_ += "\n    Note:\n      " + java_trim(note_) + "\n";
+ExpressionInfo::GCArgs ExpressionInfo::prepare(PlanningOwnerAccess &, std::optional<std::string> cls, std::optional<std::string> db,
+        std::string name, std::optional<std::string> usage, std::string arguments, std::string examples, std::string note,
+        std::string group, std::string since, std::string deprecated, std::string source) {
+    auto extended = arguments + examples;
+    if (!examples.empty() && examples.find("    Examples:") == std::string::npos) throw std::invalid_argument("ExpressionInfo examples require Examples heading");
+    if (extended.empty()) extended = "\n    No example/argument for _FUNC_.\n";
+    if (!note.empty()) {
+        if (!formatted_note(note)) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3201", {{"exprName", name}, {"note", note}});
+        extended += "\n    Note:\n      " + java_trim(note) + "\n";
     }
-    if (!group_.empty() && !groups.count(group_)) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3202", {{"exprName", name_}, {"validGroups", set_text(groups)}, {"group", group_}});
-    if (!source_.empty() && !sources.count(source_)) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3203", {{"exprName", name_}, {"validSources", set_text(sources)}, {"source", source_}});
-    if (!since_.empty()) {
-        const auto first = since_.substr(0, since_.find('.'));
+    if (!group.empty() && !groups.count(group)) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3202", {{"exprName", name}, {"validGroups", set_text(groups)}, {"group", group}});
+    if (!source.empty() && !sources.count(source)) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3203", {{"exprName", name}, {"validSources", set_text(sources)}, {"source", source}});
+    if (!since.empty()) {
+        const auto first = since.substr(0, since.find('.'));
         size_t offset = !first.empty() && (first[0] == '+' || first[0] == '-') ? 1 : 0;
         if (offset == first.size()) throw std::invalid_argument("invalid ExpressionInfo since major");
         for (size_t i = offset; i < first.size(); ++i) if (first[i] < '0' || first[i] > '9') throw std::invalid_argument("invalid ExpressionInfo since major");
         size_t count = 0; const auto major = std::stoll(first, &count);
         if (major < std::numeric_limits<int32_t>::min() || major > std::numeric_limits<int32_t>::max()) throw std::out_of_range("ExpressionInfo since major overflow");
-        if (major < 0) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3204", {{"exprName", name_}, {"since", since_}});
-        extended_ += "\n    Since: " + since_ + "\n";
+        if (major < 0) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3204", {{"exprName", name}, {"since", since}});
+        extended += "\n    Since: " + since + "\n";
     }
-    if (!deprecated_.empty()) {
-        if (!formatted_note(deprecated_)) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3205", {{"exprName", name_}, {"deprecated", deprecated_}});
-        extended_ += "\n    Deprecated:\n      " + java_trim(deprecated_) + "\n";
+    if (!deprecated.empty()) {
+        if (!formatted_note(deprecated)) throw ExpressionInfoError("_LEGACY_ERROR_TEMP_3205", {{"exprName", name}, {"deprecated", deprecated}});
+        extended += "\n    Deprecated:\n      " + java_trim(deprecated) + "\n";
     }
+    return {Fields(std::make_tuple(std::move(cls), std::move(db), std::move(usage), std::move(name), std::move(arguments),
+        std::move(examples), std::move(note), std::move(group), std::move(since), std::move(deprecated), std::move(source), std::move(extended)))};
 }
 std::string ExpressionInfo::replace_function_name(const std::optional<std::string> &text) const {
     if (!text) return "N/A.";
     if (text->find("_FUNC_") == std::string::npos) return *text;
-    if (name_.find_first_of("$\\") != std::string::npos)
+    if (fields_.get<3>().find_first_of("$\\") != std::string::npos)
         throw std::logic_error("Unsupported ExpressionInfo Java replacement metacharacters in function name");
     std::string result = *text; size_t offset = 0;
-    while ((offset = result.find("_FUNC_", offset)) != std::string::npos) { result.replace(offset, 6, name_); offset += name_.size(); }
+    while ((offset = result.find("_FUNC_", offset)) != std::string::npos) { result.replace(offset, 6, fields_.get<3>()); offset += fields_.get<3>().size(); }
     return result;
 }
 } // namespace cspark::catalyst

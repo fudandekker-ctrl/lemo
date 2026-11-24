@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -29,35 +30,40 @@ public:
     const std::map<std::string, std::string> parameters;
 };
 // Documentation metadata only: no signature, binding proof or computation.
-class ExpressionInfo {
+class ExpressionInfo : public execution::PlanningHeapObject {
+    using Fields = PlanningFields<std::optional<std::string>, std::optional<std::string>, std::optional<std::string>, std::string, std::string, std::string, std::string, std::string, std::string, std::string, std::string, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct NodeFactory<ExpressionInfo>;
+    static GCArgs prepare(PlanningOwnerAccess &, std::optional<std::string>, std::optional<std::string>, std::string,
+        std::optional<std::string>, std::string, std::string, std::string, std::string, std::string, std::string, std::string);
+    static GCArgs prepare(PlanningOwnerAccess &access, std::optional<std::string> cls, std::string name) {
+        return prepare(access, std::move(cls), {}, std::move(name), {}, "", "", "", "", "", "", "");
+    }
+    static GCArgs prepare(PlanningOwnerAccess &access, std::optional<std::string> cls, std::optional<std::string> db, std::string name) {
+        return prepare(access, std::move(cls), std::move(db), std::move(name), {}, "", "", "", "", "", "", "");
+    }
+    static GCArgs prepare(PlanningOwnerAccess &access, std::optional<std::string> cls, std::optional<std::string> db,
+            std::string name, std::optional<std::string> usage, std::string extended) {
+        return prepare(access, std::move(cls), std::move(db), std::move(name), std::move(usage), std::move(extended), "", "", "", "", "", "");
+    }
 public:
-    ExpressionInfo(std::optional<std::string> class_name, std::optional<std::string> db, std::string name,
-        std::optional<std::string> usage, std::string arguments, std::string examples, std::string note,
-        std::string group, std::string since, std::string deprecated, std::string source);
-    ExpressionInfo(std::optional<std::string> class_name, std::string name)
-        : ExpressionInfo(std::move(class_name), {}, std::move(name), {}, "", "", "", "", "", "", "") {}
-    ExpressionInfo(std::optional<std::string> class_name, std::optional<std::string> db, std::string name)
-        : ExpressionInfo(std::move(class_name), std::move(db), std::move(name), {}, "", "", "", "", "", "", "") {}
-    ExpressionInfo(std::optional<std::string> class_name, std::optional<std::string> db, std::string name,
-        std::optional<std::string> usage, std::string extended)
-        : ExpressionInfo(std::move(class_name), std::move(db), std::move(name), std::move(usage), std::move(extended), "", "", "", "", "", "") {}
-    const auto &get_class_name() const { return class_name_; }
-    const auto &get_db() const { return db_; }
-    const auto &get_name() const { return name_; }
-    std::string get_usage() const { return replace_function_name(usage_); }
-    std::string get_extended() const { return replace_function_name(extended_); }
-    const auto &get_arguments() const { return arguments_; }
-    const auto &get_original_examples() const { return examples_; }
-    std::string get_examples() const { return replace_function_name(examples_); }
-    const auto &get_note() const { return note_; }
-    const auto &get_group() const { return group_; }
-    const auto &get_since() const { return since_; }
-    const auto &get_deprecated() const { return deprecated_; }
-    const auto &get_source() const { return source_; }
+    ExpressionInfo(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+    const auto &get_class_name() const { return fields_.get<0>(); }
+    const auto &get_db() const { return fields_.get<1>(); }
+    const auto &get_name() const { return fields_.get<3>(); }
+    std::string get_usage() const { return replace_function_name(fields_.get<2>()); }
+    std::string get_extended() const { return replace_function_name(fields_.get<11>()); }
+    const auto &get_arguments() const { return fields_.get<4>(); }
+    const auto &get_original_examples() const { return fields_.get<5>(); }
+    std::string get_examples() const { return replace_function_name(fields_.get<5>()); }
+    const auto &get_note() const { return fields_.get<6>(); }
+    const auto &get_group() const { return fields_.get<7>(); }
+    const auto &get_since() const { return fields_.get<8>(); }
+    const auto &get_deprecated() const { return fields_.get<9>(); }
+    const auto &get_source() const { return fields_.get<10>(); }
 private:
     std::string replace_function_name(const std::optional<std::string> &) const;
-    const std::optional<std::string> class_name_, db_, usage_;
-    const std::string name_, arguments_, examples_, note_, group_, since_, deprecated_, source_;
-    std::string extended_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst
