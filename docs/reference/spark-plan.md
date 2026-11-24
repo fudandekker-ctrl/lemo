@@ -913,6 +913,46 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 
 首EP域为global/单group普通Partial/Final；复合Final当前codec资格尚未证明，保vector接口且明确拒绝；公开HUGEINT等需要private carrier恢复的结果在最终输出资格处拒绝，不能把UUID交用户或偷偷cast SUM。[最终聚合两项](../../runs/test-runner/20261123-native-aggregate-lineage-r5/report.json)通过：global/单group、空/非空及projection/bare共8种组合另加同EP重放，COUNT(v)/COUNTSTAR独立DuckDB行袋相符；global固定2Stage/3map+1reducer，grouped固定2Stage/3map+4reducers（含空桶），共48 selected Tasks，编译session/runtime已释放；HUGEINT SUM必须命中实际public-result资格拒绝，不用泛化Unsupported吞掉其它失败。原container format26的flag不是输出state能力，验证须按native_output_fragment的权威output port取真实输出；legacy format3隐含state能力，后继codec用explicit flag。复用[首轮十项中的八项](../../runs/test-runner/20261123-native-aggregate-lineage/report.json)及[QueryExecution补验](../../runs/test-runner/20261123-native-aggregate-lineage-r2/report.json)；[Source输出角色的三项](../../runs/test-runner/20261123-native-aggregate-lineage-r4/report.json)通过，最终聚合两项覆盖后续Partial编码修订，未把所有历史通过项称最终全量重跑。旧source-free错误文字及container/format3 flag夹具按原协议修正；[flag诊断](../../runs/test-runner/20261123-native-aggregate-binding-diagnostic/report.json)、真实Source输出schema交接及Hash lineage错误保留报告。普通本地Partial并未继承桶布局，已移除误用的aggregate_lineage/format56承诺，保持原PartialAggregate capability；真实后续Hash writer按所选键重新分桶，不放松typed validation。b7babb54固定快照独立静态审查未发现可操作问题（未自行运行测试）。PG Aggregate、复合Final、其它phase、SortAggregate、source-free与取消/恢复未验，不升级整个Aggregate/Session模块。
 
+<a id="sort-aggregate-native-handoff-proposal"></a>
+### 待确认：SortAggregate 的原生生产交接
+
+**状态：具体实施提案，尚未批准公共 backend/phase-binding 扩展，未实现或运行验证。** 本节承接上述真实聚合交接及[现有 RDD phase 合同](rdd-core.md#native-aggregate-rdd)，不把 Task 内局部编译能力登记为生产能力。当前 `ReplaceHashWithSortAgg` 可在 `native_preparations.cpp` 的真实准备链产出 SortAggregate，且输出 requirements 校验允许它；但 `QueryExecution` 的 native-ready、`SparkPlanRDDBackend`、`NativeAggregatePhaseBinding` 和 RDD→EP encoder 只接 HashAggregate Partial/Final，`SortAggregateExec::do_execute` 仍拒绝。因此只扩大 ready 白名单不能闭合该开关。
+
+#### 已核读的固定机制
+
+| 固定源码及实际读取位置 | 本提案保留的语义与差异 |
+|---|---|
+| Spark **4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e**，[SortAggregateExec.scala:50–85](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/SortAggregateExec.scala#L50)、[SortBasedAggregationIterator.scala:107–149](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/SortBasedAggregationIterator.scala#L107) | 输入 grouping 升序、默认 NULLS FIRST，逐原分区消费连续的相同 grouping key；NULL key 属于可分组值。保留输入分布/顺序要求及实际输出 ordering，不照搬 JVM 行执行器。grouping 非空的真实空分区输出零行，无 grouping 空输入输出初始化结果；后者及零 Task 不由本提案开放 |
+| 同提交 [AggregationIterator.scala:162–201,234–286](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggregationIterator.scala#L162) | Partial/Complete 更新原行，PartialMerge/Final 合并 buffer；FILTER 只用于更新路径；Partial 输出 buffer，Final/Complete 求值后按 resultExpressions 输出。沿用 DuckDB 原生 state/export/combine/finalize，不引入 UnsafeRow buffer 或通用 serde |
+| 同提交 [ReplaceHashWithSortAgg.scala:67–104](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/ReplaceHashWithSortAgg.scala#L67)、[ReplaceHashWithSortAggSuite.scala:39–132](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/ReplaceHashWithSortAggSuite.scala#L39) | 只在已满足排序时替换；相邻 Partial/Final 且 logicalLink.sameResult 时直接融合 Complete、消费原 child 原行。生产开关闭合必须覆盖单阶段替换及该 Complete 融合，关闭开关仍保留合法 Hash 计划 |
+| DuckDB **v2.0.0**，[plan_aggregate.cpp:249–327](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/physical_plan/plan_aggregate.cpp#L249)、[physical_hash_aggregate.hpp:110–111](https://github.com/duckdb/duckdb/blob/v2.0.0/src/include/duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp#L110)、[physical_perfecthash_aggregate.hpp:46–47](https://github.com/duckdb/duckdb/blob/v2.0.0/src/include/duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp#L46) | 原生 planner 按资格选择 Ungrouped/Partitioned/PerfectHash/Hash，Hash/PerfectHash 明确 NO_ORDER；函数自身 ORDER BY 的 sorted-aggregate binding 不等于 Spark 按 grouping 的流式算法。继续让 DuckDB 选择本地算法，显式恢复所声明的输出顺序，不承诺具有 Spark SortAggregate 的内存/性能特征 |
+
+固定 Spark 源码与 SHA 清单见[取证清单](../../runs/spark-porting-source/sort-aggregate-spark-evidence/manifest.json)，DuckDB 官方固定 tag 文件与 SHA 见[取证清单](../../runs/spark-porting-source/cppgc-runtime-evidence/sort-aggregate-duckdb/manifest.json)；后者包含两项测试路径 404 的明确记录，不据此声称读取了相应测试。已读本地 `spark_task/aggregate.cpp:97–198`、`spark_task/region.cpp:131–160` 及 `tests/duckdb/spark_unary_test.cpp` 的 SortAggregate/Complete 和 enabled/disabled 场景；当前局部 compiler 已按真实 request 处理上述 phase，并补 LogicalOrder 恢复输出顺序。未运行上游或本地测试，未核全 DuckDB 聚合测试/溢写实现，不作性能或完整聚合内核迁移结论。
+
+#### 最小完整域与接口影响
+
+拟限定现有 native 资格的非流、非 DISTINCT、uniform、顺序无关的已绑定聚合函数及已支持单标量 grouping；保留原函数身份、FILTER、resultId、input buffer offset、输出 ExprId/ordinal。覆盖 **Partial、Final、Complete**：Partial 可独立替换；Final 保留实际 Partial→Hash/Single Shuffle、完整 map/bucket 域、相同 state 与 producer buffer occurrence；Complete 从实际融合后的原行 child 直接计算，单独验证其完整 Single/Clustered 域，不套用 Final 的“必须经 Partial Shuffle”前提。仍拒绝 PartialMerge、混合 mode、grouping-only、零 grouping 扩展、零 RDD partition/零 Task 及其终端发布/恢复；真实非零分区域内的空分区仍须遵守正常 grouping 语义，不制造行、文件或 selected attempt。
+
+| 现有文件 / 接口 owner | 拟作的最小兼容扩展 |
+|---|---|
+| `execution/spark_plan_rdd_backend.hpp`、`execution/aggregate/sort_aggregate_exec.cpp`、`execution/query_execution.cpp` | 增加实际 SortAggregate 的 typed backend 消费入口及相同范围的 ready 校验，保真实对象类型；不转成伪 HashAggregate 绕过资格。这是待讨论的公共 backend 合同变化 |
+| `spark_task/native_rdd.hpp/.cpp` / NativeAggregatePhaseBinding、NativeAggregateRDD | 将共同 request/state/布局证明与 Hash/Sort 实际类型证明区分；Sort 分支冻结原节点、实际 parent、输入 ordering 与输出 ordering，保 clone/revalidate 身份。Complete 新增原行证明；Final 的生产 state/Shuffle 约束不弱化。这是待讨论的 phase-binding 合同扩展 |
+| `cli/native_rdd_execution.cpp` / 实际 RDD region selector 与 encoder | 为同一个真实 SortAggregate 产生聚合 core 及必要的输出 local Sort 两个 typed computation；内部 core 使用同一冻结 layout 的值描述，最终 RDD output 映射到 Sort endpoint，不伪造第二个 RDD owner，不以 alias/相同 carrier 推定 state 等价 |
+| `spark_task/aggregate.cpp`、`spark_task/region.cpp` / 本地计算边界 | 复用现有 `compile_native_aggregate_phase` 直接生成已认证 core，输出 Sort 单独编码；不全局关闭现 region compiler 的排序恢复。若必须新增 core 编译接口，应绑定准确实际 aggregate/request 与 layout，禁止一般性的“跳过 ordering 校验”开关 |
+
+#### 聚合 core → PartitionLocal Sort 的既有 codec 路径
+
+拟使用原 PartialAggregate/FinalAggregate/CompleteAggregate 的完整域及 state 证明编码 core，随后用实际 `SortAggregateExec::output_ordering()` 和输出列对应生成 PartitionLocal Sort。只有实际声明非空输出 ordering 时生成该节点；resultExpressions/alias 丢失 key 时按原 alias-aware 合同处理，不能发明输出 key。原 child 的 required ordering 仍在准备及 RDD phase 资格处验证，输入 Sort 不因原生 core 可能使用 Hash 就被绕过；当前完整 Task compiler 的输出 Order 也不能直接交给普通 aggregate codec 冒充 core。
+
+此拆分已有两项源码可表达性依据，但尚未验证实现：
+
+- `native_planning/fragment.cpp::local_pipeline_contract` 只允许 P/F/Order/Limit 到唯一 GET，`serialize_native_local_pipeline_fragment` 不排除 state codec；`native_planning/task.cpp` 及 `master/planning/physical_fragment.cpp` 已对应 **39/40** 的 PartitionLocal Sort，其中 40 可携 native state。state 只能作为非排序 payload，`plan/physical_nodes.cpp::check_order` 仍禁止 AggregateState 当 key；Sort 输入输出须保相同 ValueId/ordinal、类型及完整 state signature，继续由原生适配搬运，不新增状态解释/serde。
+- `master/planning/physical_fragment.cpp` 已有 synthetic SortSpec，`native_planning/physical.cpp` 核真实 selected Spec 并生成 local Sort；`master/planning/physical_regions.cpp:103–150,347–409` 按真实 narrow 一对一分区映射融合为 NativeTaskRegion，`plan/physical_properties.cpp:396–453` 保留聚合完整输入域、Sort 的原分布及输出 ordering。core→Sort 应在同一原 Stage/Task 融合，真实 Exchange 仍是原物化边界；不新增 Task/Stage、IO 物化、输出权威或 Task 协议/格式版本，不放宽现 serializer/validator。若不能证明该双 computation 满足现融合条件，应停在具体反例，不把新增物化当作隐式实现选择。
+
+#### 接受与关闭条件
+
+公共 backend/phase-binding 扩展讨论确认前不实施。实现后须以实际默认准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；最终范围匹配的验证与独立审查完成前，现 SortAggregate 生产拒绝保持。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。
+
 <a id="ordered-hash-join-codec-decision"></a>
 ### 待确认：SMJ 的显式 ordered Hash Join codec
 
