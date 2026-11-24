@@ -483,7 +483,7 @@ PrettyAttribute 只移植打印占位合同，不是可绑定列；exprId、qual
 
 [catalyst_alias_resolution](../../tests/duckdb/alias_resolution_test.cpp)覆盖占位拒绝/复制、具名与未解析孩子优先级、两种 Generator 路径、空 MultiAlias、真实 DuckDB Cast 绑定及用户 tag 保留、struct/array 字段名称、extractOnly、回调顺序、metadata 类型、fresh ExprId、嵌套底向上解析，以及 RuntimeReplaceable 的参数/分析孩子分离、原生 Schema 注释、规范化语义相等和自定义打印。GeneratorFixture 仅提供 Schema，不执行行生成；没有完整 ResolveAliases/Analyzer、PG 或 Task 验证。已核读 Analyzer.ResolveAliases 的 Aggregate/Pivot/Unpivot/Project/CollectMetrics 分支及 collation 前置调用；[Pivot 描述](catalyst-logical-plan.md#pivot-node)与 [ResolveAliases 独立规则及 collation 次序](catalyst-rules.md#resolve-aliases)已另行接入；native collation 提供者和真实 Analyzer 批次仍未闭合。
 
-全图迁移隔离分支已适配上述Alias原完整消费者：真实节点与Schema-only Generator夹具经NodeFactory创建；RuntimeReplaceable夹具打印参数以Member列表追踪，replacement继续沿原Unary孩子合同，未把打印参数改作分析孩子。AliasFunction确切PlanningClosure捕获owner内计数对象，PrettyAttribute等占位仍走真实实现。保原41处check调用（含辅助函数）、11处rejects调用和全部原字符串/输出预期；未改命名优先级、ExprId、metadata、打印或产品生成/计算支持域。本包尚未编译/执行，待datetime/window-frame组集中验证，不替代完整注册核对或独立审查。
+全图迁移隔离分支已适配上述Alias原完整消费者：真实节点与Schema-only Generator夹具经NodeFactory创建；RuntimeReplaceable夹具打印参数以Member列表追踪，replacement继续沿原Unary孩子合同，未把打印参数改作分析孩子。AliasFunction确切PlanningClosure捕获owner内计数对象，PrettyAttribute等占位仍走真实实现。保原41处check调用（含辅助函数）、11处rejects调用和全部原字符串/输出预期；未改命名优先级、ExprId、metadata、打印或产品生成/计算支持域。首轮仅Alias夹具将临时CurrentAccess传入要求左值的闭包工厂导致编译失败，零测试执行；605d66125改用当前frame的access变量，未改产品机制。collector ea46417f1的[三项重跑报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-datetime-window-alias-r2/report.json)集中构建及原完整场景全部通过，包括原Alias全部场景；保留[首轮编译失败报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-datetime-window-alias-r1/report.json)，runner的environment-failure实际为源码错误。不替代完整注册核对或独立审查。
 
 
 
