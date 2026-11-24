@@ -187,6 +187,7 @@ class Contracts(unittest.TestCase):
             if enabled:
                 arguments.append('--build-keep-going')
             with self.subTest(enabled=enabled), \
+                    patch.object(prepare_dev, 'default_jobs', return_value=(1, 1)), \
                     patch.object(prepare_dev.subprocess, 'run', side_effect=capture), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(prepare_dev.main(arguments), 17)
