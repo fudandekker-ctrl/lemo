@@ -673,7 +673,7 @@ DuckDB侧实际核读固定2.0.0的`LogicalColumnDataGet`、`plan_column_data_ge
 
 
 <a id="empty-relation"></a>
-规划图迁移分支已适配原spark_native_local_table_scan注册夹具：Planner/LP/PP/data走NodeFactory及原受控Connection，UnknownData仅保原INTEGER/VARCHAR元数据并继续拒绝计算。独立target寿命场景在独立source owner收集/关闭后再核原weak Connection过期及target执行，不以块内Borrow离开代替GC释放。原检查计数、全部字符串预期、跨chunk切片、零列/宽度/类型/未知provider拒绝保持；未改产品LocalTableScan或多slice生产支持域。collector2e89a208a首轮三项构建成功，Range/Sort通过；Local触发跨owner嵌套调用门禁，夹具改为在外层owner回调之外运行独立source-owner场景，保原执行顺序及释放断言，待聚焦复验，不放宽产品门禁；新独立审查未执行。
+规划图迁移分支已适配原spark_native_local_table_scan注册夹具：Planner/LP/PP/data走NodeFactory及原受控Connection，UnknownData仅保原INTEGER/VARCHAR元数据并继续拒绝计算。独立target寿命场景在独立source owner收集/关闭后再核原weak Connection过期及target执行，不以块内Borrow离开代替GC释放。原检查计数、全部字符串预期、跨chunk切片、零列/宽度/类型/未知provider拒绝保持；未改产品LocalTableScan或多slice生产支持域。collector2e89a208a首轮三项构建成功，Range/Sort通过；Local触发跨owner嵌套调用门禁，夹具改为在外层owner回调之外运行独立source-owner场景，保原执行顺序及释放断言，collector b93a41ad4的[Local聚焦复验](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-range-local-sort-r2/report.json)构建及原场景全部通过；保原source弱引用过期与target执行结果，不放宽产品门禁，新独立审查未执行。
 
 ## EmptyRelation保留计划与原生空结果
 
@@ -769,7 +769,7 @@ StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins
 
 
 <a id="native-task-shuffle-handoff"></a>
-规划图迁移分支已适配原spark_native_range注册夹具：LP/RangeExec/Planner统一经NodeFactory，原分片选择保持同frame Borrow，native输入绑定仍同步编译原Task Region。原8处check、8处rejects及全部字符串预期保留，覆盖正负步长、稀疏分片、极值/饱和、多批次和streaming/类型/容量拒绝。未改产品Range或默认值/多slice生产支持域；尚未编译运行，留下一原生算子组集中验证，新独立审查未执行。
+规划图迁移分支已适配原spark_native_range注册夹具：LP/RangeExec/Planner统一经NodeFactory，原分片选择保持同frame Borrow，native输入绑定仍同步编译原Task Region。原8处check、8处rejects及全部字符串预期保留，覆盖正负步长、稀疏分片、极值/饱和、多批次和streaming/类型/容量拒绝。未改产品Range或默认值/多slice生产支持域；collector2e89a208a的[Range/Local/Sort首轮报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-range-local-sort-r1/report.json)中Range构建及原完整场景通过；Local单独后继修正不影响本项源码，新独立审查未执行。
 
 ## 完整原生Task到既有Shuffle writer的交接验证
 

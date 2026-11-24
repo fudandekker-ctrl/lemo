@@ -200,6 +200,8 @@ validConstraints 取孩子 constraints 与拆分后的 conjuncts 并集，排除
 
 正式 Filter 已由[CombineFilters](catalyst-rules.md#combinefilters)消费，规则的逐 conjunct 确定性/异常门禁及原生选择向量对照见该 owner；完整谓词下推与 Task backend 尚未接通。
 
+规划图迁移分支已适配原catalyst_filter注册夹具：Source输出与Statistics通过FieldCodec/Trace，相关Query保原SubqueryExpression的真实计划及outer attrs，Filter/Boolean/比较节点统一NodeFactory。原39处check、3处rejects和全部字符串预期保留，包括相关子查询排除、默认/关闭缓存、任意精度统计、Boolean/NULL原生真值表和抛错子项；未改产品规则，尚未编译运行，与后续原生/LP消费者集中验证，新独立审查未执行。
+
 ## Join 逻辑节点
 
 [Join 声明](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)及[join.cpp](../../src/catalyst/plans/logical/join.cpp)按固定 basicLogicalOperators.scala 的 Join companion 与 case class 移植，仍继承 BinaryNode/PredicateHelper，持有 left/right、独立 JoinType 描述、可选 condition 和 JoinHint。没有把 JoinType 压成局部执行枚举，亦不在 LP 选择 Join 算法、分布、Gather 或 task 数。
@@ -238,7 +240,7 @@ Limit.apply 保留 GlobalLimit(expr, LocalLimit(expr, child))；unapply 要求�
 已核读固定 Sort 类全文、LogicalPlanSuite 的 SPARK-37961 local/global 边界、Basic/SizeOnly/DistinctKeyVisitor 的 Sort 分支及原 SortOrder 合同。catalyst_sort 使用正式 Sort 与测试数据源验证绑定门禁、输出/元信息、全局/局部边界、排序描述、约束/统计/唯一键透传、复制/提示保留、空 order、非法表达式替换及 Project 别名投影的绑定事实。原生复杂类型证据仅为能力分派，不是实际复杂数据排序验收；没有 Spark JVM、PG、分布式物理 Sort 或 Task 排序的运行证据。
 
 
-规划图迁移分支已完成原catalyst_sort注册夹具适配：Source输出经FieldCodec/Trace，Sort/SortOrder及原生绑定节点均使用真实NodeFactory；SortHint同样以受管对象保原元数据身份。原18处check、4处rejects和全部字符串预期保持，未改产品排序机制或类型覆盖；尚未构建/运行，与原生算子后续包集中验证，新独立审查未执行。
+规划图迁移分支已完成原catalyst_sort注册夹具适配：Source输出经FieldCodec/Trace，Sort/SortOrder及原生绑定节点均使用真实NodeFactory；SortHint同样以受管对象保原元数据身份。原18处check、4处rejects和全部字符串预期保持，未改产品排序机制或类型覆盖；collector2e89a208a的Range/Local/Sort首轮报告中本项构建及原场景执行通过；与Local后继修正无源依赖变化，复用本项证据，不代替完整排序族，新独立审查未执行。
 
 ## Aggregate 逻辑节点
 
