@@ -15,11 +15,15 @@
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include "cspark/duckdb/expression_definition.hpp"
+#include "../planning_fixture.hpp"
 
 namespace {
 namespace c = cspark::catalyst;
 namespace d = duckdb;
 using cspark::CatalystExpressionCompiler;
+using Access=cspark::execution::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &text) {
     try { action(); } catch (const std::exception &error) { if (std::string(error.what()).find(text) != std::string::npos) return; throw; }
@@ -68,11 +72,11 @@ void core_builtin_least_export() {
 void native_compilation() {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    auto a = std::make_shared<c::AttributeReference>("same", d::LogicalType::BOOLEAN);
-    auto b = std::make_shared<c::AttributeReference>("same", d::LogicalType::VARCHAR);
+    auto a = planning_node<c::AttributeReference>("same", d::LogicalType::BOOLEAN);
+    auto b = planning_node<c::AttributeReference>("same", d::LogicalType::VARCHAR);
     c::AttributeSeq input({a, b});
     CatalystExpressionCompiler compiler(connection, input);
-    auto expression = std::make_shared<c::Alias>(std::make_shared<c::IsNotNull>(b), "output");
+    auto expression = planning_node<c::Alias>(planning_node<c::IsNotNull>(b), "output");
     auto native = compiler.compile(expression);
     check(native->GetReturnType() == d::LogicalType::BOOLEAN && native->GetAlias().GetIdentifierName() == "output", "native output type/name retained");
     check(!cspark::native_expression_properties(*native).foldable, "native input dependency retained");
@@ -94,13 +98,13 @@ void native_compilation() {
     check(!output.GetValue(0).GetValue<bool>() && output.GetValue(1).GetValue<bool>() && !output.GetValue(2).GetValue<bool>(),
         "native vector execution uses ExprId-bound second slot, not duplicate display name");
     CatalystExpressionCompiler constants(connection, c::AttributeSeq(std::vector<c::AttributePtr>{}));
-    auto null = std::make_shared<c::Literal>(d::Value(d::LogicalType::INTEGER));
-    check(constants.evaluate_constant(std::make_shared<c::IsNull>(null)).GetValue<bool>(), "native NULL check constant evaluation");
-    check(!constants.evaluate_constant(std::make_shared<c::IsNotNull>(null)).GetValue<bool>(), "native NOT NULL check constant evaluation");
-    auto literal = std::make_shared<c::Literal>(d::Value::INTEGER(42));
+    auto null = planning_node<c::Literal>(d::Value(d::LogicalType::INTEGER));
+    check(constants.evaluate_constant(planning_node<c::IsNull>(null)).GetValue<bool>(), "native NULL check constant evaluation");
+    check(!constants.evaluate_constant(planning_node<c::IsNotNull>(null)).GetValue<bool>(), "native NOT NULL check constant evaluation");
+    auto literal = planning_node<c::Literal>(d::Value::INTEGER(42));
     check(constants.evaluate_constant(literal).GetValue<int>() == 42, "native constant value preserved without SQL generation");
-    auto fallback = std::make_shared<c::Literal>(d::Value("fallback"));
-    auto choose = compiler.compile(std::make_shared<c::Coalesce>(c::Expression::Children{b, fallback}));
+    auto fallback = planning_node<c::Literal>(d::Value("fallback"));
+    auto choose = compiler.compile(planning_node<c::Coalesce>(c::Expression::Children{b, fallback}));
     connection.context->RunFunctionInTransaction([&] {
         d::ExpressionExecutor executor(*connection.context, *choose);
         d::Vector selected(d::LogicalType::VARCHAR);
@@ -108,8 +112,8 @@ void native_compilation() {
         check(selected.GetValue(0).GetValue<std::string>() == "fallback" && selected.GetValue(1).GetValue<std::string>() == "present" &&
             selected.GetValue(2).GetValue<std::string>() == "fallback", "native Coalesce handles mixed NULL rows and variable-width values");
     });
-    auto typed_null = std::make_shared<c::Literal>(d::Value(d::LogicalType::INTEGER));
-    auto coalesce = constants.compile(std::make_shared<c::Coalesce>(c::Expression::Children{literal, typed_null}));
+    auto typed_null = planning_node<c::Literal>(d::Value(d::LogicalType::INTEGER));
+    auto coalesce = constants.compile(planning_node<c::Coalesce>(c::Expression::Children{literal, typed_null}));
     // Inject a native-only CAST fixture to probe engine short-circuit behavior;
     // formal Catalyst Cast binding is covered separately by catalyst_cast.
     auto &coalesce_children = coalesce->Cast<d::BoundOperatorExpression>().GetChildrenMutable();
@@ -117,10 +121,10 @@ void native_compilation() {
     check(cspark::evaluate_native_constant(connection, *coalesce).GetValue<int>() == 42, "unselected failing native branch is not evaluated");
     coalesce_children[0] = d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::INTEGER));
     rejects([&] { cspark::evaluate_native_constant(connection, *coalesce); }, "Could not convert");
-    auto integer_input = std::make_shared<c::AttributeReference>("i", d::LogicalType::INTEGER);
-    auto text_input = std::make_shared<c::AttributeReference>("s", d::LogicalType::VARCHAR);
+    auto integer_input = planning_node<c::AttributeReference>("i", d::LogicalType::INTEGER);
+    auto text_input = planning_node<c::AttributeReference>("s", d::LogicalType::VARCHAR);
     CatalystExpressionCompiler row_compiler(connection, c::AttributeSeq({integer_input, text_input}));
-    auto row_choose = row_compiler.compile(std::make_shared<c::Coalesce>(c::Expression::Children{integer_input, typed_null}));
+    auto row_choose = row_compiler.compile(planning_node<c::Coalesce>(c::Expression::Children{integer_input, typed_null}));
     row_choose->Cast<d::BoundOperatorExpression>().GetChildrenMutable()[1] =
         cspark::bind_native_cast(connection, row_compiler.compile(text_input), d::LogicalType::INTEGER);
     d::DataChunk rows;
@@ -148,12 +152,12 @@ void native_compilation() {
     rows.data[0].SetValue(2, d::Value(d::LogicalType::INTEGER));
     rejects(execute_rows, "Could not convert");
     rejects([&] { constants.compile(a); }, "Couldn't find");
-    rejects([&] { compiler.compile(std::make_shared<c::BoundReference>(2, d::LogicalType::BOOLEAN, true)); }, "outside input layout");
-    rejects([&] { compiler.compile(std::make_shared<c::BoundReference>(-1, d::LogicalType::BOOLEAN, true)); }, "outside input layout");
-    rejects([&] { compiler.compile(std::make_shared<c::BoundReference>(0, d::LogicalType::INTEGER, true)); }, "type differs");
-    rejects([&] { compiler.compile(std::make_shared<c::OuterReference>(a)); }, "Unsupported Catalyst expression");
-    rejects([&] { compiler.compile(std::make_shared<c::UnresolvedAlias>(literal)); }, "resolved expression");
-    rejects([&] { compiler.compile(std::make_shared<c::MultiAlias>(literal, std::vector<std::string>{"x"})); }, "resolved expression");
+    rejects([&] { compiler.compile(planning_node<c::BoundReference>(2, d::LogicalType::BOOLEAN, true)); }, "outside input layout");
+    rejects([&] { compiler.compile(planning_node<c::BoundReference>(-1, d::LogicalType::BOOLEAN, true)); }, "outside input layout");
+    rejects([&] { compiler.compile(planning_node<c::BoundReference>(0, d::LogicalType::INTEGER, true)); }, "type differs");
+    rejects([&] { compiler.compile(planning_node<c::OuterReference>(a)); }, "Unsupported Catalyst expression");
+    rejects([&] { compiler.compile(planning_node<c::UnresolvedAlias>(literal)); }, "resolved expression");
+    rejects([&] { compiler.compile(planning_node<c::MultiAlias>(literal, std::vector<std::string>{"x"})); }, "resolved expression");
 }
 void native_conditionals() {
     d::DuckDB database(nullptr);
@@ -164,27 +168,27 @@ void native_conditionals() {
     auto batch = values->Fetch();
     check(batch && batch->size() == 1, "native typed-value batch");
     const std::vector<c::Expression::Ptr> conditions{c::Literal::true_literal(), c::Literal::false_literal(),
-        std::make_shared<c::Literal>(d::Value(d::LogicalType::BOOLEAN))};
+        planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN))};
     for (d::idx_t column = 0; column < batch->ColumnCount(); ++column) {
         auto value = batch->GetValue(column, 0);
-        auto literal = std::make_shared<c::Literal>(value);
-        auto null = std::make_shared<c::Literal>(d::Value(value.type()));
+        auto literal = planning_node<c::Literal>(value);
+        auto null = planning_node<c::Literal>(d::Value(value.type()));
         for (size_t i = 0; i < conditions.size(); ++i) {
             auto expected = i == 0 ? value : d::Value(value.type());
-            auto actual = constants.evaluate_constant(std::make_shared<c::If>(conditions[i], literal, null));
+            auto actual = constants.evaluate_constant(planning_node<c::If>(conditions[i], literal, null));
             check(d::Value::NotDistinctFrom(actual, expected), "If native scalar/nested result and NULL condition");
-            actual = constants.evaluate_constant(std::make_shared<c::CaseWhen>(c::CaseWhen::Branches{{conditions[i], literal}}));
+            actual = constants.evaluate_constant(planning_node<c::CaseWhen>(c::CaseWhen::Branches{{conditions[i], literal}}));
             check(d::Value::NotDistinctFrom(actual, expected), "CaseWhen implicit ELSE native typed NULL");
         }
     }
-    auto first = std::make_shared<c::AttributeReference>("c1", d::LogicalType::BOOLEAN);
-    auto second = std::make_shared<c::AttributeReference>("c2", d::LogicalType::BOOLEAN);
-    auto text = std::make_shared<c::AttributeReference>("s", d::LogicalType::VARCHAR);
+    auto first = planning_node<c::AttributeReference>("c1", d::LogicalType::BOOLEAN);
+    auto second = planning_node<c::AttributeReference>("c2", d::LogicalType::BOOLEAN);
+    auto text = planning_node<c::AttributeReference>("s", d::LogicalType::VARCHAR);
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq({first, second, text}));
-    auto one = std::make_shared<c::Literal>(d::Value::INTEGER(1));
-    auto two = std::make_shared<c::Literal>(d::Value::INTEGER(2));
-    auto zero = std::make_shared<c::Literal>(d::Value::INTEGER(0));
-    auto tree = std::make_shared<c::CaseWhen>(c::CaseWhen::Branches{{first, one}, {second, two}}, zero);
+    auto one = planning_node<c::Literal>(d::Value::INTEGER(1));
+    auto two = planning_node<c::Literal>(d::Value::INTEGER(2));
+    auto zero = planning_node<c::Literal>(d::Value::INTEGER(0));
+    auto tree = planning_node<c::CaseWhen>(c::CaseWhen::Branches{{first, one}, {second, two}}, zero);
     d::DataChunk rows;
     rows.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BOOLEAN, d::LogicalType::BOOLEAN, d::LogicalType::VARCHAR});
     rows.SetChildCardinality(6);
@@ -206,12 +210,12 @@ void native_conditionals() {
     };
     auto native = compiler.compile(tree);
     execute(*native, {d::Value::INTEGER(1), d::Value::INTEGER(1), d::Value::INTEGER(2), d::Value::INTEGER(0), d::Value::INTEGER(2), d::Value::INTEGER(0)});
-    auto no_else = compiler.compile(std::make_shared<c::CaseWhen>(tree->branches()));
+    auto no_else = compiler.compile(planning_node<c::CaseWhen>(tree->branches()));
     execute(*no_else, {d::Value::INTEGER(1), d::Value::INTEGER(1), d::Value::INTEGER(2), d::Value(d::LogicalType::INTEGER), d::Value::INTEGER(2), d::Value(d::LogicalType::INTEGER)});
-    auto if_native = compiler.compile(std::make_shared<c::If>(first, two, one));
+    auto if_native = compiler.compile(planning_node<c::If>(first, two, one));
     execute(*if_native, {d::Value::INTEGER(2), d::Value::INTEGER(2), d::Value::INTEGER(1), d::Value::INTEGER(1), d::Value::INTEGER(1), d::Value::INTEGER(1)});
-    auto null_result = compiler.compile(std::make_shared<c::CaseWhen>(c::CaseWhen::Branches{
-        {first, std::make_shared<c::Literal>(d::Value(d::LogicalType::INTEGER))}, {second, two}}, zero));
+    auto null_result = compiler.compile(planning_node<c::CaseWhen>(c::CaseWhen::Branches{
+        {first, planning_node<c::Literal>(d::Value(d::LogicalType::INTEGER))}, {second, two}}, zero));
     execute(*null_result, {d::Value(d::LogicalType::INTEGER), d::Value(d::LogicalType::INTEGER), d::Value::INTEGER(2), d::Value::INTEGER(0), d::Value::INTEGER(2), d::Value::INTEGER(0)});
     // Native-only CAST probes; formal Cast has its dedicated binding/execution suite.
     native->Cast<d::BoundCaseExpression>().CaseChecksMutable()[1].then_expr = cspark::bind_native_cast(connection, compiler.compile(text), d::LogicalType::INTEGER);
@@ -225,8 +229,8 @@ void native_conditionals() {
     execute(*conditions_native, {d::Value::INTEGER(1), d::Value::INTEGER(1), d::Value::INTEGER(2), d::Value::INTEGER(0), d::Value::INTEGER(2), d::Value::INTEGER(0)});
     rows.data[0].SetValue(0, d::Value::BOOLEAN(false));
     rejects([&] { execute(*conditions_native, cast_expected); }, "Could not convert");
-    rejects([&] { constants.compile(std::make_shared<c::If>(one, two, zero)); }, "resolved expression");
-    rejects([&] { constants.compile(std::make_shared<c::CaseWhen>(c::CaseWhen::Branches{{conditions[0], one}}, conditions[1])); }, "resolved expression");
+    rejects([&] { constants.compile(planning_node<c::If>(one, two, zero)); }, "resolved expression");
+    rejects([&] { constants.compile(planning_node<c::CaseWhen>(c::CaseWhen::Branches{{conditions[0], one}}, conditions[1])); }, "resolved expression");
 }
 
 void native_struct_fields() {
@@ -240,14 +244,14 @@ void native_struct_fields() {
     check(!values->HasError(), "native structured-value fixture");
     auto batch = values->Fetch();
     check(batch && batch->size() == 4, "native struct fixture rows");
-    auto input = std::make_shared<c::AttributeReference>("s", batch->data[0].GetType());
+    auto input = planning_node<c::AttributeReference>("s", batch->data[0].GetType());
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq({input}));
     d::DataChunk rows;
     rows.Initialize(d::Allocator::DefaultAllocator(), {input->data_type()});
     rows.SetChildCardinality(batch->size());
     for (d::idx_t i = 0; i < batch->size(); ++i) rows.data[0].SetValue(i, batch->GetValue(0, i));
     for (int32_t ordinal = 0; ordinal < 3; ++ordinal) {
-        auto field = std::make_shared<c::GetStructField>(input, ordinal, "not_the_actual_field_name");
+        auto field = planning_node<c::GetStructField>(input, ordinal, "not_the_actual_field_name");
         auto native = compiler.compile(field);
         connection.context->RunFunctionInTransaction([&] {
             d::ExpressionExecutor executor(*connection.context, *native);
@@ -257,7 +261,7 @@ void native_struct_fields() {
                 check(d::Value::NotDistinctFrom(output.GetValue(i), batch->GetValue(ordinal + 1, i)), "positional field extraction preserves mixed NULL parent/field and native nested/variable-width values");
         });
     }
-    auto nested = std::make_shared<c::GetStructField>(std::make_shared<c::GetStructField>(input, 2), 0);
+    auto nested = planning_node<c::GetStructField>(planning_node<c::GetStructField>(input, 2), 0);
     auto native = compiler.compile(nested);
     connection.context->RunFunctionInTransaction([&] {
         d::ExpressionExecutor executor(*connection.context, *native);
@@ -266,16 +270,16 @@ void native_struct_fields() {
         check(output.GetValue(0).GetValue<int>() == 7 && output.GetValue(1).IsNull() && output.GetValue(2).IsNull() && output.GetValue(3).IsNull(), "nested extraction propagates NULL at either level");
     });
     CatalystExpressionCompiler constants(connection, c::AttributeSeq(std::vector<c::AttributePtr>{}));
-    auto literal = std::make_shared<c::Literal>(batch->GetValue(0, 0));
-    check(constants.evaluate_constant(std::make_shared<c::GetStructField>(literal, 0)).GetValue<int>() == 1, "field constants evaluated by native engine");
+    auto literal = planning_node<c::Literal>(batch->GetValue(0, 0));
+    check(constants.evaluate_constant(planning_node<c::GetStructField>(literal, 0)).GetValue<int>() == 1, "field constants evaluated by native engine");
     auto tuple_result = connection.Query("SELECT row(4, 'tuple')");
     check(!tuple_result->HasError(), "native unnamed tuple fixture");
     auto tuple_batch = tuple_result->Fetch();
-    auto tuple = std::make_shared<c::Literal>(tuple_batch->GetValue(0, 0));
-    auto tuple_field = std::make_shared<c::GetStructField>(tuple, 1);
+    auto tuple = planning_node<c::Literal>(tuple_batch->GetValue(0, 0));
+    auto tuple_field = planning_node<c::GetStructField>(tuple, 1);
     check(tuple_field->extract_field_name() == "element2" && constants.evaluate_constant(tuple_field).GetValue<std::string>() == "tuple", "native TUPLE positional extraction and synthesized diagnostic name");
-    rejects([&] { compiler.compile(std::make_shared<c::GetStructField>(input, -1)); }, "ordinal outside");
-    rejects([&] { compiler.compile(std::make_shared<c::GetStructField>(input, 3)); }, "ordinal outside");
+    rejects([&] { compiler.compile(planning_node<c::GetStructField>(input, -1)); }, "ordinal outside");
+    rejects([&] { compiler.compile(planning_node<c::GetStructField>(input, 3)); }, "ordinal outside");
 }
 
 void native_array_struct_fields() {
@@ -293,7 +297,7 @@ void native_array_struct_fields() {
     check(batch && batch->size() == 5, "mixed array rows including more than one native element batch");
     auto type = batch->data[0].GetType();
     auto element_type = d::ListType::GetChildType(type);
-    auto input = std::make_shared<c::AttributeReference>("items", type);
+    auto input = planning_node<c::AttributeReference>("items", type);
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq({input}));
     d::DataChunk rows;
     rows.Initialize(d::Allocator::DefaultAllocator(), {type});
@@ -302,11 +306,11 @@ void native_array_struct_fields() {
     std::vector<c::Expression::Ptr> extracts;
     for (int32_t ordinal = 0; ordinal < 3; ++ordinal) {
         c::StructField field{"display_name", d::StructType::GetChildType(element_type, ordinal), true, {}};
-        extracts.push_back(std::make_shared<c::GetArrayStructFields>(input, field, ordinal, 3, true));
+        extracts.push_back(planning_node<c::GetArrayStructFields>(input, field, ordinal, 3, true));
     }
     auto resolved_nested = c::AttributeSeq({input}).resolve({"items", "nested", "a"},
         [](const std::string &left, const std::string &right) { return d::Identifier(left) == d::Identifier(right); });
-    check(bool(std::dynamic_pointer_cast<const c::Alias>(resolved_nested)), "final nested name resolution produces permanent Alias/extraction tree");
+    check(bool(planning_cast<const c::Alias>(resolved_nested)), "final nested name resolution produces permanent Alias/extraction tree");
     extracts.push_back(resolved_nested);
     auto execute = [&](const std::vector<d::idx_t> &order) {
         for (size_t column = 0; column < extracts.size(); ++column) {
@@ -327,25 +331,25 @@ void native_array_struct_fields() {
     rows.SetChildCardinality(4);
     execute({4,2,0,4});
     CatalystExpressionCompiler constants(connection, c::AttributeSeq(std::vector<c::AttributePtr>{}));
-    auto literal = std::make_shared<c::Literal>(batch->GetValue(0, 0));
+    auto literal = planning_node<c::Literal>(batch->GetValue(0, 0));
     auto field = c::StructField{"not_a_lookup_key", d::LogicalType::INTEGER, true, {}};
-    auto constant = std::make_shared<c::GetArrayStructFields>(literal, field, 0, 3, true);
+    auto constant = planning_node<c::GetArrayStructFields>(literal, field, 0, 3, true);
     check(d::Value::NotDistinctFrom(constants.evaluate_constant(constant), batch->GetValue(1, 0)), "native lambda constant foldability and execution");
     auto fixed_result = connection.Query("SELECT [{'n':4},{'n':5}]::STRUCT(n INTEGER)[2]");
     check(!fixed_result->HasError(), "fixed-size native array fixture");
     auto fixed_batch = fixed_result->Fetch();
-    auto fixed = std::make_shared<c::Literal>(fixed_batch->GetValue(0, 0));
-    auto fixed_extract = std::make_shared<c::GetArrayStructFields>(fixed, field, 0, 1, true);
+    auto fixed = planning_node<c::Literal>(fixed_batch->GetValue(0, 0));
+    auto fixed_extract = planning_node<c::GetArrayStructFields>(fixed, field, 0, 1, true);
     auto expected_fixed = d::Value::LIST(d::LogicalType::INTEGER, {d::Value::INTEGER(4),d::Value::INTEGER(5)});
     check(d::Value::NotDistinctFrom(constants.evaluate_constant(fixed_extract), expected_fixed), "native fixed ARRAY to LIST adaptation belongs to DuckDB binding");
-    rejects([&] { compiler.compile(std::make_shared<c::GetArrayStructFields>(input, field, 0, 2, true)); }, "numFields differs");
-    rejects([&] { compiler.compile(std::make_shared<c::GetArrayStructFields>(input, field, -1, 3, true)); }, "ordinal outside");
-    rejects([&] { compiler.compile(std::make_shared<c::GetArrayStructFields>(input, field, 3, 3, true)); }, "ordinal outside");
-    rejects([&] { compiler.compile(std::make_shared<c::GetArrayStructFields>(input, field, 1, 3, true)); }, "field type differs");
-    auto integer = std::make_shared<c::Literal>(d::Value::INTEGER(1));
-    rejects([&] { constants.compile(std::make_shared<c::GetArrayStructFields>(integer, field, 0, 1, true)); }, "LIST/ARRAY child");
-    auto list_integer = std::make_shared<c::Literal>(expected_fixed);
-    rejects([&] { constants.compile(std::make_shared<c::GetArrayStructFields>(list_integer, field, 0, 1, true)); }, "STRUCT/TUPLE elements");
+    rejects([&] { compiler.compile(planning_node<c::GetArrayStructFields>(input, field, 0, 2, true)); }, "numFields differs");
+    rejects([&] { compiler.compile(planning_node<c::GetArrayStructFields>(input, field, -1, 3, true)); }, "ordinal outside");
+    rejects([&] { compiler.compile(planning_node<c::GetArrayStructFields>(input, field, 3, 3, true)); }, "ordinal outside");
+    rejects([&] { compiler.compile(planning_node<c::GetArrayStructFields>(input, field, 1, 3, true)); }, "field type differs");
+    auto integer = planning_node<c::Literal>(d::Value::INTEGER(1));
+    rejects([&] { constants.compile(planning_node<c::GetArrayStructFields>(integer, field, 0, 1, true)); }, "LIST/ARRAY child");
+    auto list_integer = planning_node<c::Literal>(expected_fixed);
+    rejects([&] { constants.compile(planning_node<c::GetArrayStructFields>(list_integer, field, 0, 1, true)); }, "STRUCT/TUPLE elements");
 }
 
 void native_map_values() {
@@ -362,11 +366,11 @@ void native_map_values() {
     check(!values->HasError(), "native map lookup fixture");
     auto batch = values->Fetch();
     check(batch && batch->size() == 6, "native map fixture rows");
-    auto map = std::make_shared<c::AttributeReference>("m", batch->data[0].GetType());
-    auto key = std::make_shared<c::AttributeReference>("k", batch->data[1].GetType());
+    auto map = planning_node<c::AttributeReference>("m", batch->data[0].GetType());
+    auto key = planning_node<c::AttributeReference>("k", batch->data[1].GetType());
     c::AttributeSeq input({map, key});
     CatalystExpressionCompiler compiler(connection, input);
-    auto native = compiler.compile(std::make_shared<c::GetMapValue>(map, key));
+    auto native = compiler.compile(planning_node<c::GetMapValue>(map, key));
     d::DataChunk rows;
     rows.Initialize(d::Allocator::DefaultAllocator(), {map->data_type(), key->data_type()});
     rows.SetChildCardinality(batch->size());
@@ -401,12 +405,12 @@ void native_map_values() {
         auto result = connection.Query(query);
         check(!result->HasError(), "native map key/value fixture");
         auto fixture = result->Fetch();
-        auto map_literal = std::make_shared<c::Literal>(fixture->GetValue(0,0));
-        auto key_literal = std::make_shared<c::Literal>(fixture->GetValue(1,0));
-        auto actual = constants.evaluate_constant(std::make_shared<c::GetMapValue>(map_literal,key_literal));
+        auto map_literal = planning_node<c::Literal>(fixture->GetValue(0,0));
+        auto key_literal = planning_node<c::Literal>(fixture->GetValue(1,0));
+        auto actual = constants.evaluate_constant(planning_node<c::GetMapValue>(map_literal,key_literal));
         check(d::Value::NotDistinctFrom(actual,fixture->GetValue(2,0)), "native key equality and lookup for integral/list/tuple/NaN keys and nested map values");
     }
-    rejects([&] { compiler.compile(std::make_shared<c::GetMapValue>(map,c::Literal::true_literal())); }, "resolved expression");
+    rejects([&] { compiler.compile(planning_node<c::GetMapValue>(map,c::Literal::true_literal())); }, "resolved expression");
 }
 
 void native_order_descriptions() {
@@ -415,8 +419,8 @@ void native_order_descriptions() {
     auto setting = connection.Query("SET default_null_order='NULLS_LAST'");
     check(!setting->HasError(), "native session NULL policy fixture");
     auto type = d::LogicalType::VARCHAR_COLLATION("nocase");
-    auto key = std::make_shared<c::AttributeReference>("key", type);
-    auto equivalent = std::make_shared<c::AttributeReference>("proof_only", type);
+    auto key = planning_node<c::AttributeReference>("key", type);
+    auto equivalent = planning_node<c::AttributeReference>("proof_only", type);
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq({key}));
     d::DataChunk rows;
     rows.Initialize(d::Allocator::DefaultAllocator(),{type}); rows.SetChildCardinality(4);
@@ -424,8 +428,8 @@ void native_order_descriptions() {
     rows.data[0].SetValue(2,d::Value(d::LogicalType::VARCHAR)); rows.data[0].SetValue(3,d::Value("A"));
     for (auto direction : {c::SortDirection::ascending(),c::SortDirection::descending()}) {
         for (auto null_order : {c::NullOrdering::nulls_first(),c::NullOrdering::nulls_last()}) {
-            c::SortOrder description(key,direction,null_order,{equivalent});
-            auto bound = compiler.compile_order(*compiler.bind_order(std::make_shared<c::SortOrder>(key,direction,null_order,c::Expression::Children{equivalent})));
+            auto description=planning_node<c::SortOrder>(key,direction,null_order,c::Expression::Children{equivalent});
+            auto bound = compiler.compile_order(*compiler.bind_order(planning_node<c::SortOrder>(key,direction,null_order,c::Expression::Children{equivalent})));
             check(bound.type == (direction.is_ascending()?d::OrderType::ASCENDING:d::OrderType::DESCENDING) &&
                 bound.null_order == (null_order.is_nulls_first()?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST), "bound order always carries explicit source modifiers");
             // The native sort-key primitive tests key preparation, not a migrated Sort operator.
@@ -460,18 +464,49 @@ void native_order_descriptions() {
             check(d::Value::NotDistinctFrom(sorted_keys,ordered_expected->GetValue(0,0)), "engine-sorted prepared keys agree with SQL ORDER BY under all explicit modifiers");
         }
     }
-    c::SortOrder default_order(key,c::SortDirection::ascending());
-    check(compiler.compile_order(*compiler.bind_order(std::make_shared<c::SortOrder>(key,default_order.direction()))).null_order == d::OrderByNullType::NULLS_FIRST, "session NULLS LAST does not replace explicit Spark default");
-    c::SortOrder missing_primary(equivalent,c::SortDirection::ascending(),c::Expression::Children{key});
-    rejects([&] { compiler.compile_order(*compiler.bind_order(std::make_shared<c::SortOrder>(missing_primary.child(),missing_primary.direction(),missing_primary.null_ordering(),missing_primary.same_order_expressions()))); }, "Couldn't find");
-    auto unresolved = std::make_shared<c::UnresolvedAlias>(key);
-    c::SortOrder unresolved_order(unresolved,c::SortDirection::ascending());
-    rejects([&] { compiler.compile_order(unresolved_order); }, "resolved key descriptions");
-    rejects([&] { compiler.compile(std::make_shared<c::SortOrder>(key,c::SortDirection::ascending())); }, "resolved expression");
+    auto default_order=planning_node<c::SortOrder>(key,c::SortDirection::ascending());
+    check(compiler.compile_order(*compiler.bind_order(planning_node<c::SortOrder>(key,default_order->direction()))).null_order == d::OrderByNullType::NULLS_FIRST, "session NULLS LAST does not replace explicit Spark default");
+    auto missing_primary=planning_node<c::SortOrder>(equivalent,c::SortDirection::ascending(),c::Expression::Children{key});
+    rejects([&] { compiler.compile_order(*compiler.bind_order(planning_node<c::SortOrder>(missing_primary->child(),missing_primary->direction(),missing_primary->null_ordering(),missing_primary->same_order_expressions()))); }, "Couldn't find");
+    auto unresolved = planning_node<c::UnresolvedAlias>(key);
+    auto unresolved_order=planning_node<c::SortOrder>(unresolved,c::SortDirection::ascending());
+    rejects([&] { compiler.compile_order(*unresolved_order); }, "resolved key descriptions");
+    rejects([&] { compiler.compile(planning_node<c::SortOrder>(key,c::SortDirection::ascending())); }, "resolved expression");
+}
+
+void native_collection_boundary(cspark::execution::PlanningHeapHost &host) {
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    cspark::execution::PlanningRoot<const c::SortOrder> order_root;
+    cspark::execution::PlanningRoot<const c::Coalesce> constant_root;
+    host.invoke([&](Access &access) {
+        auto input=planning_node<c::AttributeReference>("retained",d::LogicalType::VARCHAR_COLLATION("nocase"));
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq({input}));
+        auto order=compiler.bind_order(planning_node<c::SortOrder>(input,c::SortDirection::descending(),c::NullOrdering::nulls_first()));
+        order_root=access.export_root(order);
+        auto constant=planning_node<c::Coalesce>(c::Expression::Children{
+            planning_node<c::Literal>(d::Value(d::LogicalType::INTEGER)),
+            planning_node<c::Literal>(d::Value::INTEGER(17))});
+        constant_root=access.export_root(constant);
+    });
+    host.collect();
+    host.invoke([&](Access &access) {
+        auto order=access.borrow(order_root);
+        auto input=planning_cast<const c::AttributeReference>(order->child());
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq({input}));
+        check(order->native_binding() && order->binding_matches_input(),"bound order graph and exact native type facts survive atomic collection");
+        auto compiled=compiler.compile_order(*order);
+        check(compiled.type==d::OrderType::DESCENDING && compiled.null_order==d::OrderByNullType::NULLS_FIRST,
+              "native compilation after collection preserves explicit ordering modifiers");
+        CatalystExpressionCompiler constants(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
+        check(constants.evaluate_constant(access.borrow(constant_root)).GetValue<int32_t>()==17,
+              "retained collection graph compiles and executes its native null/value semantics in a later frame");
+    });
+    order_root.reset();constant_root.reset();host.collect();
 }
 
 }
 int main() {
-    try { core_builtin_least_export(); native_compilation(); native_conditionals(); native_struct_fields(); native_array_struct_fields(); native_map_values(); native_order_descriptions(); std::cout << "Catalyst/native expression adapter passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost host; host.invoke([](Access &) { core_builtin_least_export(); native_compilation(); native_conditionals(); native_struct_fields(); native_array_struct_fields(); native_map_values(); native_order_descriptions(); }); native_collection_boundary(host); host.close(); std::cout << "Catalyst/native expression adapter passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
