@@ -30,91 +30,111 @@
 
 namespace cspark::catalyst {
 class AnalyzerBridgeState;
-
-class AnalysisContext {
+class AnalysisContextSlot;
+using AnalysisCacheStoredTime=std::tuple<size_t,int64_t,std::string>;
+using AnalysisCacheStoredKey=std::pair<std::vector<std::string>,std::optional<AnalysisCacheStoredTime>>;
+struct AnalysisCacheKeyLess { bool operator()(const AnalysisCacheStoredKey &a,const AnalysisCacheStoredKey &b) const { return a<b; } };
+template<> struct PlanningNativePolicy<AnalysisCacheKeyLess> : std::true_type {};
+class AnalysisRelationCache final : public execution::PlanningHeapObject {
 public:
-    using Ptr = std::shared_ptr<AnalysisContext>;
-    using Names = std::vector<std::string>;
-    using RelationCacheKey = std::pair<Names, std::optional<TimeTravelSpec>>;
-    using RelationCache = std::map<RelationCacheKey, LogicalPlan::Ptr>;
-    // Snapshot of the CatalogTable view getters used by Analyzer.scala. The
-    // catalog adapter owns extraction; this context performs no catalog I/O.
-    struct ViewMetadata {
-        Names catalog_and_namespace;
-        std::vector<Names> referred_temp_view_names;
-        std::set<std::string> referred_temp_function_names;
-        std::vector<Names> referred_temp_variable_names;
-        std::optional<std::string> collation;
-    };
+    using Names=std::vector<std::string>;
+    using Key=std::pair<Names,std::optional<TimeTravelSpec>>;
+private:
+    // optional/variant comparison is index-first; the inactive payload is empty.
+    using StoredTime=AnalysisCacheStoredTime;
+    using StoredKey=AnalysisCacheStoredKey;
+    using Entries=std::map<StoredKey,cppgc::Member<const LogicalPlan>,AnalysisCacheKeyLess>;
+    struct GCArgs { std::tuple<Entries> fields; };
+    friend struct NodeFactory<AnalysisRelationCache>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {{Entries{}}}; }
+    static StoredKey store_key(const Key &key) {
+        std::optional<StoredTime> time;
+        if (key.second) { if (const auto *timestamp=std::get_if<AsOfTimestamp>(&*key.second)) time=StoredTime{0,timestamp->timestamp,{}};else time=StoredTime{1,0,std::get<AsOfVersion>(*key.second).version}; }
+        return {key.first,std::move(time)};
+    }
+public:
+    AnalysisRelationCache(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); }
+    std::optional<LogicalPlan::Ptr> lookup(const Key &key) const { auto access=CurrentAccess::get();const auto &entries=fields_.get<0>();const auto found=entries.find(store_key(key));if (found==entries.end()) return {};return access.local(found->second); }
+    LogicalPlan::Ptr at(const Key &key) const { auto access=CurrentAccess::get();return access.local(fields_.get<0>().at(store_key(key))); }
+    void insert_or_assign(const Key &key,LogicalPlan::Ptr plan) const { auto access=CurrentAccess::get();fields_.get<0>().insert_or_assign(store_key(key),access.member(plan)); }
+    bool emplace(const Key &key,LogicalPlan::Ptr plan) const { auto access=CurrentAccess::get();return fields_.get<0>().emplace(store_key(key),access.member(plan)).second; }
+    size_t size() const { return fields_.get<0>().size(); }
+    bool empty() const { return fields_.get<0>().empty(); }
+private:mutable PlanningFields<Entries> fields_;
+};
+class AnalysisFunctionNames final : public execution::PlanningHeapObject {
+    struct GCArgs { std::tuple<std::set<std::string>> fields; };
+    friend struct NodeFactory<AnalysisFunctionNames>;
+    static GCArgs prepare(PlanningOwnerAccess &,std::set<std::string> names={}) { return {{std::move(names)}}; }
+public:
+    AnalysisFunctionNames(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); }
+    size_t count(const std::string &name) const { return fields_.get<0>().count(name); }
+    bool insert(const std::string &name) const { return fields_.get<0>().insert(name).second; }
+    bool empty() const { return fields_.get<0>().empty(); }
+    size_t size() const { return fields_.get<0>().size(); }
+    bool operator==(const std::set<std::string> &names) const { return fields_.get<0>()==names; }
+private:mutable PlanningFields<std::set<std::string>> fields_;
+};
+class AnalysisContext : public execution::PlanningHeapObject {
+public:
+    using Ptr=PlanningBorrow<const AnalysisContext>;
+    using Names=std::vector<std::string>;
+    using RelationCacheKey=AnalysisRelationCache::Key;
+    using RelationCache=AnalysisRelationCache;
+    struct ViewMetadata { Names catalog_and_namespace;std::vector<Names> referred_temp_view_names;std::set<std::string> referred_temp_function_names;std::vector<Names> referred_temp_variable_names;std::optional<std::string> collation; };
+    // Frame-local recipe only. The persistent representation is the tuple below.
     struct Values {
         Names catalog_and_namespace;
-        int nested_view_depth = 0;
-        int max_nested_view_depth = -1;
-        std::shared_ptr<RelationCache> relation_cache = std::make_shared<RelationCache>();
+        int nested_view_depth=0,max_nested_view_depth=-1;
+        PlanningBorrow<const RelationCache> relation_cache;
         std::vector<Names> referred_temp_view_names;
-        std::shared_ptr<std::set<std::string>> referred_temp_function_names = std::make_shared<std::set<std::string>>();
+        PlanningBorrow<const AnalysisFunctionNames> referred_temp_function_names;
         std::vector<Names> referred_temp_variable_names;
         LogicalPlan::Ptr outer_plan;
-        bool is_execute_immediate = false;
+        bool is_execute_immediate=false;
         std::optional<std::string> collation;
     };
-    AnalysisContext() = default;
-    const Values &values() const { return values_; }
-    void set_single_pass_resolver_bridge_state(std::shared_ptr<AnalyzerBridgeState> state) { bridge_state_ = std::move(state); }
-    const std::shared_ptr<AnalyzerBridgeState> &get_single_pass_resolver_bridge_state() const { return bridge_state_; }
+private:
+    using Fields=PlanningFields<Names,int,int,cppgc::Member<const RelationCache>,std::vector<Names>,cppgc::Member<const AnalysisFunctionNames>,std::vector<Names>,cppgc::Member<const LogicalPlan>,bool,std::optional<std::string>,cppgc::Member<const AnalyzerBridgeState>>;
+    struct GCArgs { Fields fields; };
+    friend struct NodeFactory<AnalysisContext>;
+    static GCArgs prepare(PlanningOwnerAccess &,Values,PlanningBorrow<const AnalyzerBridgeState> = {});
+    static GCArgs prepare(PlanningOwnerAccess &access) { return prepare(access,Values{}); }
+public:
+    AnalysisContext(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *) const override;
+    Values values() const;
+    void set_single_pass_resolver_bridge_state(PlanningBorrow<const AnalyzerBridgeState>) const;
+    PlanningBorrow<const AnalyzerBridgeState> get_single_pass_resolver_bridge_state() const;
     static Ptr get();
     static void reset();
-
-    template<class F> static decltype(auto) with_new_analysis_context(F &&action) {
-        RestoreScope scope;
-        reset();
-        return std::forward<F>(action)();
-    }
-    template<class F> static decltype(auto) with_outer_plan(LogicalPlan::Ptr plan, F &&action) {
-        RestoreScope scope;
-        auto context = std::make_shared<AnalysisContext>(*get());
-        context->values_.outer_plan = std::move(plan);
-        set(std::move(context));
-        return std::forward<F>(action)();
+    template<class F> static decltype(auto) with_new_analysis_context(F &&action) { RestoreScope scope;reset();return std::forward<F>(action)(); }
+    template<class F> static decltype(auto) with_outer_plan(LogicalPlan::Ptr plan,F &&action) {
+        RestoreScope scope;auto previous=get();auto value=previous->values();value.outer_plan=std::move(plan);auto access=CurrentAccess::get();
+        set(NodeFactory<AnalysisContext>::make(access,std::move(value),previous->get_single_pass_resolver_bridge_state()));return std::forward<F>(action)();
     }
     template<class F> static decltype(auto) with_execute_immediate_context(F &&action) {
-        RestoreScope scope;
-        auto context = std::make_shared<AnalysisContext>(*get());
-        context->values_.is_execute_immediate = true;
-        set(std::move(context));
-        return std::forward<F>(action)();
+        RestoreScope scope;auto previous=get();auto value=previous->values();value.is_execute_immediate=true;auto access=CurrentAccess::get();
+        set(NodeFactory<AnalysisContext>::make(access,std::move(value),previous->get_single_pass_resolver_bridge_state()));return std::forward<F>(action)();
     }
-    template<class F> static decltype(auto) with_analysis_context(
-        const ViewMetadata &view, int configured_max_nested_view_depth, F &&action) {
-        RestoreScope scope;
-        const auto original = get();
-        auto context = std::make_shared<AnalysisContext>();
-        auto &value = context->values_;
-        value.catalog_and_namespace = view.catalog_and_namespace;
-        value.nested_view_depth = original->values_.nested_view_depth + 1;
-        value.max_nested_view_depth = original->values_.max_nested_view_depth == -1 ?
-            configured_max_nested_view_depth : original->values_.max_nested_view_depth;
-        value.relation_cache = original->values_.relation_cache;
-        value.referred_temp_view_names = view.referred_temp_view_names;
-        value.referred_temp_function_names = std::make_shared<std::set<std::string>>(view.referred_temp_function_names);
-        value.referred_temp_variable_names = view.referred_temp_variable_names;
-        value.is_execute_immediate = original->values_.is_execute_immediate;
-        value.collation = view.collation;
-        set(std::move(context));
-        return std::forward<F>(action)();
+    template<class F> static decltype(auto) with_analysis_context(const ViewMetadata &view,int configured_max_nested_view_depth,F &&action) {
+        RestoreScope scope;const auto original=get()->values();Values value;auto access=CurrentAccess::get();
+        value.catalog_and_namespace=view.catalog_and_namespace;value.nested_view_depth=original.nested_view_depth+1;
+        value.max_nested_view_depth=original.max_nested_view_depth==-1?configured_max_nested_view_depth:original.max_nested_view_depth;
+        value.relation_cache=original.relation_cache;value.referred_temp_view_names=view.referred_temp_view_names;
+        value.referred_temp_function_names=NodeFactory<AnalysisFunctionNames>::make(access,view.referred_temp_function_names);
+        value.referred_temp_variable_names=view.referred_temp_variable_names;value.is_execute_immediate=original.is_execute_immediate;value.collation=view.collation;
+        set(NodeFactory<AnalysisContext>::make(access,std::move(value)));return std::forward<F>(action)();
     }
 private:
     class RestoreScope {
     public:
-        RestoreScope() : previous_(get()) {}
-        ~RestoreScope() { set(std::move(previous_)); }
-        RestoreScope(const RestoreScope &) = delete;
-        RestoreScope &operator=(const RestoreScope &) = delete;
-    private:
-        Ptr previous_;
+        RestoreScope();~RestoreScope();RestoreScope(const RestoreScope &)=delete;RestoreScope &operator=(const RestoreScope &)=delete;
+    private:PlanningBorrow<const AnalysisContextSlot> slot_;Ptr previous_;
     };
     static void set(Ptr);
-    Values values_;
-    std::shared_ptr<AnalyzerBridgeState> bridge_state_;
+    mutable Fields fields_;
 };
 } // namespace cspark::catalyst

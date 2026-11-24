@@ -19,18 +19,40 @@
 #include "cspark/catalyst/analysis/unresolved_relation.hpp"
 #include <unordered_map>
 namespace cspark::catalyst {
-class AnalyzerBridgeState {
+struct AnalyzerBridgeRelationHash {
+    using Relation=PlanningBorrow<const UnresolvedRelation>;
+    size_t operator()(const Relation &p) const { return p?p->hash_code():0; }
+    size_t operator()(const cppgc::Member<const UnresolvedRelation> &p) const { auto access=CurrentAccess::get();return (*this)(access.local(p)); }
+};
+struct AnalyzerBridgeRelationEquals {
+    using Relation=PlanningBorrow<const UnresolvedRelation>;
+    bool operator()(const Relation &a,const Relation &b) const { return a==b || (a && b && a->fast_equals(*b)); }
+    bool operator()(const cppgc::Member<const UnresolvedRelation> &a,const cppgc::Member<const UnresolvedRelation> &b) const { auto access=CurrentAccess::get();return (*this)(access.local(a),access.local(b)); }
+};
+template<> struct PlanningNativePolicy<AnalyzerBridgeRelationHash> : std::true_type {};
+template<> struct PlanningNativePolicy<AnalyzerBridgeRelationEquals> : std::true_type {};
+class AnalyzerBridgeState final : public execution::PlanningHeapObject {
 public:
-    struct RelationHash {
-        size_t operator()(const std::shared_ptr<const UnresolvedRelation> &p) const { return p?p->hash_code():0; }
-    };
-    struct RelationEquals {
-        bool operator()(const std::shared_ptr<const UnresolvedRelation> &a,const std::shared_ptr<const UnresolvedRelation> &b) const {
-            return a==b || (a && b && a->fast_equals(*b));
-        }
-    };
-    using RelationsWithResolvedMetadata = std::unordered_map<std::shared_ptr<const UnresolvedRelation>,LogicalPlan::Ptr,RelationHash,RelationEquals>;
-    explicit AnalyzerBridgeState(RelationsWithResolvedMetadata relations = {}) : relations_with_resolved_metadata(std::move(relations)) {}
-    RelationsWithResolvedMetadata relations_with_resolved_metadata;
+    using RelationHash=AnalyzerBridgeRelationHash;
+    using RelationEquals=AnalyzerBridgeRelationEquals;
+    using Relation=PlanningBorrow<const UnresolvedRelation>;
+    using RelationsWithResolvedMetadata=std::unordered_map<Relation,LogicalPlan::Ptr,RelationHash,RelationEquals>;
+private:
+    using Entries=std::unordered_map<cppgc::Member<const UnresolvedRelation>,cppgc::Member<const LogicalPlan>,RelationHash,RelationEquals>;
+    struct GCArgs { std::tuple<Entries> fields; };
+    friend struct NodeFactory<AnalyzerBridgeState>;
+    static GCArgs prepare(PlanningOwnerAccess &access,RelationsWithResolvedMetadata relations={}) {
+        Entries stored;for (const auto &entry:relations) stored.emplace(access.member(entry.first),access.member(entry.second));
+        return {{std::move(stored)}};
+    }
+public:
+    AnalyzerBridgeState(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); }
+    RelationsWithResolvedMetadata relations_with_resolved_metadata() const {
+        auto access=CurrentAccess::get();RelationsWithResolvedMetadata result;
+        for (const auto &entry:fields_.get<0>()) result.emplace(access.local(entry.first),access.local(entry.second));return result;
+    }
+    void insert_or_assign(Relation relation,LogicalPlan::Ptr plan) const { auto access=CurrentAccess::get();fields_.get<0>().insert_or_assign(access.member(relation),access.member(plan)); }
+private:mutable PlanningFields<Entries> fields_;
 };
 } // namespace cspark::catalyst
