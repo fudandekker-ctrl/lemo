@@ -376,6 +376,8 @@ apply 保留源码 transformWithPruning 的自上而下处理与 UNION/PROJECT �
 
 查询配置适配采用 Project.projection_options 的只读快照：新 Project 保留 alias candidate_limit；Empty2Null 排序兼容性证明属于原孩子关系，换成独立分支时清除该证明，后续须按[原生排序证明边界](catalyst-logical-plan.md#project-alias-ordering)重新取得。未引入第二套类型/计算规则。
 
+原UnionProjection注册夹具现已迁移同owner NodeFactory/Member与受管FixedPoint executor；保实际Source属性、非确定child和单分支fail_output门禁。原别名/位置/分支身份、关闭开关及逐批原生值/NULL/throwable合同完整保留；未改产品规则，尚未构建/运行，列域整批完成后集中验证。
+
 [catalyst_union_projection](../../tests/duckdb/union_projection_test.cpp)使用正式 Union/Project、真实 FixedPoint(100) RuleExecutor 和 DuckDB 原生表达式编译，验证多分支顶层 Alias 全部独立、首分支身份不变、后续默认字段、位置引用改写、查询快照/证明失效、多层投影引用闭合、规则排除与幂等、非确定性/空与单分支边界、非法映射/列数失败及 Analyzer 误用保护。逐分支原生批次对比规则开启/关闭后的字符串、常量与 NULL/If 结果，并确认确定但可能抛错的 Cast 仍可下推。[FoldablePropagation](#foldable-propagation) 已迁入当前 native 批处理 LP 域；其独立测试另补 SPARK-25450 的原两规则组合。本节测试本身证明身份前提及下推结果，不冒称完整 Optimizer 批次、Union Task/PP 或 PG SQL 路径。Spark JVM suite 未运行。
 
 ## 批处理 RemoveNoopUnion
