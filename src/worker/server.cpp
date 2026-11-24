@@ -473,7 +473,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             if(whole && !artifacts->revoke_locked(key))continue;
             remove_attempt_files(key,entry,whole,cleanup);
         }
-        cleanup.run([&] {return broadcast_cache->reap_failed();});
+        if(broadcast_cache)cleanup.run([&] {return broadcast_cache->reap_failed();});
     }
 
     // Caller holds state; the cleanup claim keeps identities resident while I/O
@@ -1624,8 +1624,14 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         transport.join();
         resources->join();
         for (auto &thread : execution_threads) if (thread.joinable()) thread.join();
-        // No execution or transport reader remains. Make one final cleanup
-        // attempt; failures stay in diagnostics and are not claimed reclaimed.
+        // Resident local inputs can still own transport reader leases. Release
+        // them while artifact_drained can still access results and receipts;
+        // implicit member destruction would destroy attempts before the cache.
+        // No task or request can acquire another cache entry after these joins.
+        broadcast_cache.reset();
+        // Cache destruction also joins its loaders and drains resident leases.
+        // Make one final cleanup attempt; failures stay in diagnostics and are
+        // not claimed reclaimed.
         try {
             std::unique_lock<std::mutex> lock(mutex);results->reap_locked(lock);reap_attempts(lock);
             lock.unlock();node->reap_remote_results();lock.lock();results->reap_locked(lock);
