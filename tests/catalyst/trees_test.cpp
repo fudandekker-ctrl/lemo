@@ -378,17 +378,51 @@ void metadata_and_pruning() {
     rejects([] { RuleIdCollection().get_rule_id("missing"); }, "not registered");
     rejects([] { (void)RuleId(192); }, "invalid"); rejects([] { (void)RuleId(-2); }, "invalid");
 }
+using Sequence = PlanningSequence<Ptr>;
+using MultiRule = Node::MultiRule;
+class SynchronizedCache final : public cspark::execution::PlanningHeapObject {
+public:
+    explicit SynchronizedCache(PlanningOwnerAccess &access) noexcept
+        : PlanningHeapObject(access), fields_(std::tuple<cppgc::Member<Sequence::State>>{}) {}
+    std::optional<Sequence> get(PlanningOwnerAccess &access) const {
+        const auto &stored = fields_.get<0>();
+        return stored ? std::optional<Sequence>(Sequence(access.local(stored))) : std::optional<Sequence>{};
+    }
+    void set(PlanningOwnerAccess &access, const Sequence &sequence) { fields_.get<0>() = access.member(sequence.state()); }
+    void clear() { fields_.get<0>() = nullptr; }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+private:
+    PlanningFields<cppgc::Member<Sequence::State>> fields_;
+};
+class SynchronizedSource final : public cspark::execution::PlanningHeapObject {
+public:
+    SynchronizedSource(PlanningOwnerAccess &access, cppgc::Member<SynchronizedCache> cache) noexcept
+        : PlanningHeapObject(access), fields_(std::make_tuple(std::move(cache), size_t{0})) {}
+    std::optional<Ptr> next(PlanningOwnerAccess &access) {
+        auto cache = access.local(fields_.get<0>());
+        auto &index = fields_.get<1>();
+        if (index == 2) { cache->clear(); return {}; }
+        auto next = number(static_cast<int>(++index));
+        cache->set(access, Sequence::singleton(access, next));
+        return next;
+    }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+private:
+    PlanningFields<cppgc::Member<SynchronizedCache>, size_t> fields_;
+};
 void lazy_contracts() {
+    auto access = CurrentAccess::get();
     auto original = pair(pair(number(1), number(2)), pair(number(3), number(4)));
-    auto rule = [](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
-        if (auto n = as_number(node)) {
-            if (n->value() == 1) return LazySequence<Ptr>::from_values({number(10), number(11), number(12)});
-            if (n->value() == 2) return LazySequence<Ptr>::from_values({number(20), number(21)});
-        }
-        if (node->children().size() == 2 && as_number(node->children()[0]) &&
-            value(node->children()[0]) == 3) return LazySequence<Ptr>::from_values({number(30), number(31)});
-        return {};
-    };
+    auto rule = MultiRule::make(access, std::tuple<>{},
+        [](PlanningOwnerAccess &owner, const std::tuple<> &, const Ptr &node) -> std::optional<Sequence> {
+            if (auto n = as_number(node)) {
+                if (n->value() == 1) return Sequence::from_values(owner, {number(10), number(11), number(12)});
+                if (n->value() == 2) return Sequence::from_values(owner, {number(20), number(21)});
+            }
+            if (node->children().size() == 2 && as_number(node->children()[0]) && value(node->children()[0]) == 3)
+                return Sequence::from_values(owner, {number(30), number(31)});
+            return {};
+        });
     auto alternatives = original->multi_transform_down(rule).take(100);
     check(alternatives.size() == 12, "lazy Cartesian cardinality");
     size_t index = 0;
@@ -396,48 +430,103 @@ void lazy_contracts() {
         auto expected = pair(pair(number(a), number(b)), number(right));
         check(alternatives[index++]->fast_equals(*expected), "lazy Cartesian order");
     }
-    const auto throwing_tail = [] {
-        return LazySequence<Ptr>([count = 0]() mutable -> std::optional<Ptr> {
-            if (count++ == 0) return number(20);
-            throw std::runtime_error("lazy tail evaluated");
+    auto limited_rule = MultiRule::make(access, std::tuple<>{},
+        [](PlanningOwnerAccess &owner, const std::tuple<> &, const Ptr &node) -> std::optional<Sequence> {
+            auto n = as_number(node);
+            if (n && n->value() == 1) return Sequence::from_values(owner, {number(10), number(11), number(12)});
+            if (n && n->value() == 2) {
+                return Sequence::from_producer(owner, std::tuple<>{},
+                    [](PlanningOwnerAccess &, const std::tuple<> &, size_t &cursor) -> std::optional<Ptr> {
+                        if (cursor++ == 0) return number(20);
+                        // Exact std::runtime_error is the reviewed replayable
+                        // native failure domain, unlike bad_alloc/unknown types.
+                        throw std::runtime_error("lazy tail evaluated");
+                    });
+            }
+            return {};
         });
-    };
-    auto limited = pair(number(1), number(2))->multi_transform_down([&](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
-        auto n = as_number(node);
-        if (n && n->value() == 1) return LazySequence<Ptr>::from_values({number(10), number(11), number(12)});
-        if (n && n->value() == 2) return throwing_tail();
-        return {};
-    });
+    auto limited = pair(number(1), number(2))->multi_transform_down(limited_rule);
     check(limited.take(3).size() == 3, "take over-evaluated tail");
     rejects([&] { (void)limited.take(4); }, "lazy tail");
     check(limited.take(3).size() == 3, "memoized prefix lost after tail exception");
-    auto pruned = pair(number(1), number(2))->multi_transform_down([](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
-        if (auto n = as_number(node)) {
-            if (n->value() == 1) return LazySequence<Ptr>([]() -> std::optional<Ptr> { throw std::runtime_error("head evaluated"); });
-            if (n->value() == 2) return LazySequence<Ptr>::empty_sequence();
-        }
-        return {};
-    });
-    check(pruned.empty(), "empty tail must prune before evaluating head");
-    std::optional<LazySequence<Ptr>> cache;
-    auto synchronized = pair(number(1), number(2))->multi_transform_down([&](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
-        if (!as_number(node)) return {};
-        if (cache) return cache;
-        return LazySequence<Ptr>([index = 0, &cache]() mutable -> std::optional<Ptr> {
-            if (index == 2) { cache.reset(); return {}; }
-            auto next = number(++index);
-            cache = LazySequence<Ptr>::singleton(next);
-            return next;
+    auto pruned_rule = MultiRule::make(access, std::tuple<>{},
+        [](PlanningOwnerAccess &owner, const std::tuple<> &, const Ptr &node) -> std::optional<Sequence> {
+            if (auto n = as_number(node)) {
+                if (n->value() == 1) {
+                    return Sequence::from_producer(owner, std::tuple<>{},
+                        [](PlanningOwnerAccess &, const std::tuple<> &, size_t &) -> std::optional<Ptr> {
+                            throw std::runtime_error("head evaluated");
+                        });
+                }
+                if (n->value() == 2) return Sequence::empty_sequence(owner);
+            }
+            return {};
         });
-    }).take(10);
+    auto pruned = pair(number(1), number(2))->multi_transform_down(pruned_rule);
+    check(pruned.empty(), "empty tail must prune before evaluating head");
+    auto cache = access.make_local<SynchronizedCache>();
+    using CacheCapture = std::tuple<PlanningBorrow<SynchronizedCache>>;
+    auto synchronized_rule = MultiRule::make(access, CacheCapture(cache),
+        [](PlanningOwnerAccess &owner, const CacheCapture &data, const Ptr &node) -> std::optional<Sequence> {
+            if (!as_number(node)) return {};
+            const auto &shared = std::get<0>(data);
+            if (auto cached = shared->get(owner)) return cached;
+            auto source = owner.make_local<SynchronizedSource>(owner.member(shared));
+            using SourceCapture = std::tuple<PlanningBorrow<SynchronizedSource>>;
+            return Sequence::from_producer(owner, SourceCapture(source),
+                [](PlanningOwnerAccess &access, const SourceCapture &captured, size_t &) -> std::optional<Ptr> {
+                    return std::get<0>(captured)->next(access);
+                });
+        });
+    auto synchronized = pair(number(1), number(2))->multi_transform_down(synchronized_rule).take(10);
     check(synchronized.size() == 2 && synchronized[0]->fast_equals(*pair(number(1), number(1))) &&
         synchronized[1]->fast_equals(*pair(number(2), number(2))), "non-Cartesian synchronized generators");
-    auto retain = pair(number(1), number(2))->multi_transform_down([](const Ptr &node) -> std::optional<LazySequence<Ptr>> {
-        if (node->node_name() == "Add") return LazySequence<Ptr>::from_values({number(100), node});
-        return {};
-    }).take(10);
+    auto retain_rule = MultiRule::make(access, std::tuple<>{},
+        [](PlanningOwnerAccess &owner, const std::tuple<> &, const Ptr &node) -> std::optional<Sequence> {
+            if (node->node_name() == "Add") return Sequence::from_values(owner, {number(100), node});
+            return {};
+        });
+    auto retain = pair(number(1), number(2))->multi_transform_down(retain_rule).take(10);
     check(retain.size() == 2 && value(retain[0]) == 100 && retain[1]->node_name() == "Add", "non-leaf original alternative");
 }
+void deferred_capture_lifetimes() {
+    cspark::execution::PlanningHeapHost host;
+    using Captures = std::tuple<Ptr>;
+    std::unique_ptr<Captures> expired_capture;
+    auto sequence_root = host.export_root([&](PlanningOwnerAccess &access) {
+        auto input = pair(number(1), number(2));
+        expired_capture = std::make_unique<Captures>(input);
+        auto rule = MultiRule::make(access, std::tuple<>{},
+            [](PlanningOwnerAccess &owner, const std::tuple<> &, const Ptr &node) -> std::optional<Sequence> {
+                if (auto n = as_number(node); n && n->value() == 1)
+                    return Sequence::from_values(owner, {number(9), number(10)});
+                return {};
+            });
+        auto sequence = input->multi_transform_down(rule);
+        check(sequence.take(1).front()->fast_equals(*pair(number(9), number(2))), "first deferred tree result");
+        return sequence.state();
+    });
+    host.collect();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        Sequence sequence(access.borrow(sequence_root));
+        auto replayed = sequence.take(2);
+        check(replayed.size() == 2 && replayed[0]->fast_equals(*pair(number(9), number(2))) &&
+            replayed[1]->fast_equals(*pair(number(10), number(2))),
+            "rooted sequence retains actual tree/callback fields across collection and resumes in a new frame");
+        rejects([&] {
+            (void)MultiRule::make(access, *expired_capture,
+                [](PlanningOwnerAccess &owner, const Captures &data, const Ptr &) -> std::optional<Sequence> {
+                    return Sequence::singleton(owner, std::get<0>(data));
+                });
+        }, "live owner callback scope");
+    });
+    expired_capture.reset();
+    sequence_root.reset();
+    host.close();
+}
+static_assert(!LegacyDeferredValueAllowed<Ptr>::value);
+static_assert(!LegacyDeferredValueAllowed<std::vector<Ptr>>::value);
+
 void view_lifetime_contracts() {
     using View = PlanningChildrenView<const Node>;
     cspark::execution::PlanningHeapHost host;
@@ -476,6 +565,31 @@ void view_lifetime_contracts() {
     caller.join();
 }
 
+void metadata_owner_boundaries() {
+    cspark::execution::PlanningHeapHost host, foreign;
+    const AnyTreeNode *raw_local = nullptr, *raw_foreign = nullptr;
+    auto local = host.export_root([&](PlanningOwnerAccess &) {
+        auto node = number(1);
+        raw_local = &*node; // Test-only raw ingress: every metadata API must validate before reading fields.
+        return node;
+    });
+    auto other = foreign.export_root([&](PlanningOwnerAccess &) {
+        auto node = number(2); raw_foreign = &*node; return node;
+    });
+    TreeNodeTag<int> tag{"owner-checked"};
+    rejects([&] { (void)raw_local->tags_empty(); }, "live owner callback scope");
+    rejects([&] { raw_local->set_tag_value(tag, 1); }, "live owner callback scope");
+    rejects([&] { (void)raw_local->get_tag_value(tag); }, "live owner callback scope");
+    rejects([&] { raw_local->unset_tag_value(tag); }, "live owner callback scope");
+    rejects([&] { raw_local->copy_tags_from(*raw_local); }, "live owner callback scope");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto target = access.borrow(local);
+        rejects([&] { target->copy_tags_from(*raw_foreign); }, "completed object from this owner heap");
+        rejects([&] { raw_foreign->set_tag_value(tag, 1); }, "completed object from this owner heap");
+        check(target->tags_empty(), "foreign metadata ingress must reject before any target mutation");
+    });
+    local.reset(); other.reset(); host.close(); foreign.close();
+}
 void typed_graph_tags_and_atomic_copy() {
     cspark::execution::PlanningHeapHost host;
     const auto before = Number::destroyed;
@@ -557,6 +671,6 @@ void origin_owns_native_control_blocks() {
 
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); view_lifetime_contracts(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); deferred_capture_lifetimes(); view_lifetime_contracts(); metadata_owner_boundaries(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -186,31 +186,37 @@ public:
         return output;
     }
     bool tags_empty() const {
+        (void)CurrentAccess::local_self(*this);
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         return !tags_ || tags_->empty();
     }
     template<class T> void set_tag_value(const TreeNodeTag<T> &tag, T value) const {
+        auto access = CurrentAccess::get();
+        (void)CurrentAccess::local_self(*this);
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         if (!tags_) tags_ = std::make_unique<PlanningTagMap>();
-        auto access = CurrentAccess::get();
         auto prepared = std::make_unique<TypedPlanningTagEntry<T>>(TagCodec<T>::prepare(access, value));
         (*tags_)[tag.name] = std::move(prepared);
     }
     template<class T> std::optional<T> get_tag_value(const TreeNodeTag<T> &tag) const {
+        auto access = CurrentAccess::get();
+        (void)CurrentAccess::local_self(*this);
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         if (!tags_) return {};
         const auto found = tags_->find(tag.name);
         if (found == tags_->end()) return {};
         auto *entry = dynamic_cast<const TypedPlanningTagEntry<T> *>(found->second.get());
         if (!entry) throw std::bad_cast();
-        auto access = CurrentAccess::get();
         return entry->read(access);
     }
     template<class T> void unset_tag_value(const TreeNodeTag<T> &tag) const {
+        (void)CurrentAccess::local_self(*this);
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         if (tags_) tags_->erase(tag.name);
     }
     virtual void copy_tags_from(const AnyTreeNode &other) const {
+        (void)CurrentAccess::local_self(*this);
+        (void)CurrentAccess::local_self(other);
         if (this == &other) return;
         std::scoped_lock lock(metadata_mutex_, other.metadata_mutex_);
         if ((!tags_ || tags_->empty()) && other.tags_ && !other.tags_->empty())
@@ -241,6 +247,7 @@ protected:
         return PlanningChildrenView<T>(access.template cast<const execution::PlanningHeapObject>(any_self()), storage);
     }
     template<class T> PlanningChildrenView<T> member_view(std::vector<cppgc::Member<T>> &&) const = delete;
+    template<class T> PlanningChildrenView<T> member_view(const std::vector<cppgc::Member<T>> &&) const = delete;
     virtual AnyPtr any_self() const = 0;
     void mark_rule_as_ineffective(RuleId rule) const {
         if (!rule.known()) return;
@@ -288,7 +295,8 @@ public:
     using Children = std::vector<Ptr>;
     using Rule = std::function<std::optional<Ptr>(const Ptr &)>;
     using Condition = std::function<bool(const TreePatternBits &)>;
-    using MultiRule = std::function<std::optional<LazySequence<Ptr>>(const Ptr &)>;
+    using MultiRule = PlanningClosure<std::optional<PlanningSequence<Ptr>>(const Ptr &)>;
+    using MultiCondition = PlanningClosure<bool(const TreePatternBits &)>;
     virtual PlanningChildrenView<const BaseType> children() const = 0;
     bool fast_equals(const BaseType &other) const {
         if (this == &other) return true;
@@ -416,28 +424,44 @@ public:
         else after->copy_tags_from(*this);
         return after;
     }
-    LazySequence<Ptr> multi_transform_down(const MultiRule &rule) const {
-        return multi_transform_down_with_pruning(always_process, unknown_rule_id, rule);
+    PlanningSequence<Ptr> multi_transform_down(const MultiRule &rule) const {
+        auto access = CurrentAccess::get();
+        auto condition = MultiCondition::make(access, std::tuple<>{},
+            [](PlanningOwnerAccess &, const std::tuple<> &, const TreePatternBits &bits) { return always_process(bits); });
+        return multi_transform_down_with_pruning(std::move(condition), unknown_rule_id, rule);
     }
-    LazySequence<Ptr> multi_transform_down_with_pruning(Condition condition, RuleId id, MultiRule rule) const {
-        if (!condition(tree_pattern_bits()) || is_rule_ineffective(id)) return LazySequence<Ptr>::singleton(self());
+    PlanningSequence<Ptr> multi_transform_down_with_pruning(MultiCondition condition, RuleId id, MultiRule rule) const {
+        auto access = CurrentAccess::get();
+        if (!condition(tree_pattern_bits()) || is_rule_ineffective(id)) return PlanningSequence<Ptr>::singleton(access, self());
         auto alternatives = CurrentOrigin::with_origin(origin(), [&] { return rule(self()); });
-        if (!alternatives) { mark_rule_as_ineffective(id); alternatives = LazySequence<Ptr>::singleton(self()); }
-        else if (alternatives->empty()) return LazySequence<Ptr>::empty_sequence();
-        auto root = self();
-        return alternatives->template map<Ptr>([root](const Ptr &after) {
-            require_node(after);
-            if (root->fast_equals(*after)) return root;
-            after->copy_tags_from(*root); return after;
-        }).template flat_map<Ptr>([condition, id, rule](const Ptr &after) {
-            std::vector<std::function<LazySequence<Ptr>()>> providers;
-            for (const auto &child : after->children()) providers.push_back([child, condition, id, rule] {
-                return child->multi_transform_down_with_pruning(condition, id, rule);
+        if (!alternatives) { mark_rule_as_ineffective(id); alternatives = PlanningSequence<Ptr>::singleton(access, self()); }
+        else if (alternatives->empty()) return PlanningSequence<Ptr>::empty_sequence(access);
+        using RootCapture = std::tuple<Ptr>;
+        using RuleCaptures = std::tuple<MultiCondition, int, MultiRule>;
+        return alternatives->template map<Ptr>(access, RootCapture(self()),
+            [](PlanningOwnerAccess &, const RootCapture &data, const Ptr &after) -> Ptr {
+                require_node(after);
+                const auto &root = std::get<0>(data);
+                if (root->fast_equals(*after)) return root;
+                after->copy_tags_from(*root); return after;
+            }).template flat_map<Ptr>(access, RuleCaptures(condition, id.value(), rule),
+            [](PlanningOwnerAccess &owner, const RuleCaptures &data, const Ptr &after) {
+                using Provider = PlanningClosure<PlanningSequence<Ptr>()>;
+                using ChildCaptures = std::tuple<Ptr, MultiCondition, int, MultiRule>;
+                std::vector<Provider> providers;
+                for (auto child : after->children()) {
+                    providers.push_back(Provider::make(owner,
+                        ChildCaptures(child, std::get<0>(data), std::get<1>(data), std::get<2>(data)),
+                        [](PlanningOwnerAccess &, const ChildCaptures &captured) {
+                            return std::get<0>(captured)->multi_transform_down_with_pruning(
+                                std::get<1>(captured), RuleId(std::get<2>(captured)), std::get<3>(captured));
+                        }));
+                }
+                return generate_cartesian_product<Ptr>(owner, std::move(providers)).template map<Ptr>(owner, RootCapture(after),
+                    [](PlanningOwnerAccess &, const RootCapture &captured, const Children &children) {
+                        return std::get<0>(captured)->with_new_children(children);
+                    });
             });
-            return generate_cartesian_product<Ptr>(std::move(providers)).template map<Ptr>([after](const Children &children) {
-                return after->with_new_children(children);
-            });
-        });
     }
     std::vector<AnyPtr> display_children() const final { return {children().begin(), children().end()}; }
 protected:

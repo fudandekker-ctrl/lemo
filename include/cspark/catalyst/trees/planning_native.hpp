@@ -28,7 +28,7 @@ private:
 };
 template<class T> class Storage<T, false, true> {
 public:
-    explicit Storage(T &&value) : value_(std::make_unique<const T>(std::move(value))) {}
+    explicit Storage(T &&value) : value_(std::make_unique<const T>(std::move_if_noexcept(value))) {}
     Storage(const Storage &other) : value_(std::make_unique<const T>(other.get())) {}
     Storage &operator=(const Storage &other) {
         if (this != &other) { auto prepared = std::make_unique<const T>(other.get()); value_ = std::move(prepared); }
@@ -54,6 +54,8 @@ private:
 } // namespace native_detail
 
 template<class T> class QualifiedNative final {
+    static_assert(std::is_nothrow_move_constructible_v<native_detail::Storage<T>>,
+        "qualified native backing must move without throwing");
 public:
     QualifiedNative(const QualifiedNative &) = default;
     QualifiedNative(QualifiedNative &&) noexcept = default;

@@ -104,6 +104,7 @@ protected:
     template<class T> PlanningBorrow<const T> local_self() const;
     template<class T> catalyst::PlanningChildrenView<T> member_view(const std::vector<cppgc::Member<T>> &) const;
     template<class T> catalyst::PlanningChildrenView<T> member_view(std::vector<cppgc::Member<T>> &&) const = delete;
+    template<class T> catalyst::PlanningChildrenView<T> member_view(const std::vector<cppgc::Member<T>> &&) const = delete;
 private:
     friend class PlanningOwnerAccess;
     void *const heap_record_;

@@ -372,7 +372,9 @@ NodeFactory不是无消费者通用框架包：第一份实现须与Literal/Attr
 
 heap同时实现CurrentAccess、weak frame stamp、原生record完成阶段与官方GarbageCollectedMixin视图。仅MakeGarbageCollected正常返回后标completed；self拒构造中对象。Mixin local先遍历本heap completed的可信canonical对象做dynamic_cast匹配候选地址，绝不先对foreign Member指向对象作cast或解引用；Persistent registry始终仅存canonical PlanningHeapObject。Borrow协变只允许指针可转换的向上/加const，跨view身份比较canonical对象。成熟机制固定源码为V8 `8ab91836885699b9ef686c3a30df4778501ef7d1`的`garbage-collected.h:80–101`、`trace-trait.h:119–122`以及`garbage-collected-unittest.cc`/`member-unittest.cc`的多继承Mixin夹具；没有复制GC header私有状态或修改collector。
 
-`PlanningHeapObject::member_view`为非Tree真实managed RDD/Failure等提供同一protected view接缝，构造仍不公开；拒绝临时vector传入，以免存储早于view销毁。CurrentAccess::get不创owner，返回当前帧门面；门面失效后不可访问，现Access沿原shared frame表示，失效门面若显式逃逸可暂保native Control（不计roots/borrows、不阻显式close），Borrow/stamp均为weak。原lazy多变换目前仍是帧内局部算法，不因此认定持久iterator/lazy字段已迁移；Expression/LP/PP/QE的全家族同快照闭合由其owner继续完成。
+native资格接口已在`4551d2ab`进一步落实`prepare(T)->T`前置规范化和非nothrowmove附件的准备期独占backing，既不伪标AnnotatedType等原T移动不抛，也不按最终pointee类型豁免外来shared控制块。Tree的`prepare_origin`对sql_text与stack_trace内容建立自有shared分配，capture_origin和SQLQueryContext构造都调用；新增实际Root藏在外来附件deleter的反例覆盖该接缝。`Access.identity_hash`及显式BorrowIdentityHash/Equal仅为帧内集合提供受检canonical对象身份，不暴露raw对象或建立新根。
+
+`PlanningHeapObject::member_view`为非Tree真实managed RDD/Failure等提供同一protected view接缝，构造仍不公开；拒绝临时vector传入，以免存储早于view销毁。CurrentAccess::get不创owner，返回当前帧门面；门面失效后不可访问，现Access沿原shared frame表示，失效门面若显式逃逸可暂保native Control（不计roots/borrows、不阻显式close），Borrow/stamp均为weak。Tree多变换已对接deferred包的真实PlanningSequence/PlanningClosure：MultiRule返回optional序列，MultiCondition为受管闭包，递归provider/map/flat_map捕获全部经tuple codec存内部Member，不再持久捕获Borrow/std::function；普通同步Rule/Condition仍仅在调用栈执行。原lazy测试的共享同步生成cache也改为显式受管状态，新增真实序列State Root跨GC/新帧继续和旧Borrow捕获拒绝测试；这些尚未执行，不外推其它iterator/lazy或全家族完成。Expression/LP/PP/QE的同快照闭合由其owner继续完成。
 
 #### 全家族编码使用的精确声明清单（主线程确认方向，尚未实现）
 
@@ -431,10 +433,12 @@ template<class Local> struct TagCodec; // 默认未定义
 // trees/planning_native.hpp
 // 由附件owner显式specialize；validate必须拒绝未知动态类型/附件域。
 template<class T> struct NativeQualification; // 默认未定义，无safe=true后门
+// specialization: static T prepare(T); // 重建自有native backings/控制块
 // specialization: static void validate(const T &); // 不合格抛明确unsupported错误
 // specialization需要源码证据且不能只验证对象指针非空。
 template<class T> class QualifiedNative; // 只含T；private构造，无任意unwrap修改
-// get() const返回const T&；nothrow move、copy能力随T，字段只接受此已资格包装。
+// get() const返回const T&；wrapper move真正nothrow，copy能力随T。
+// T非nothrowmove时，qualify准备期独占unique_ptr<constT>，GC构造不搬T。
 template<class T> QualifiedNative<std::decay_t<T>> qualify_native(T &&);
 // validate发生在GC前；不抛move不等于validate通过或图封闭。
 ```
