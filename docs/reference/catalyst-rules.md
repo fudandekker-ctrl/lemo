@@ -948,6 +948,8 @@ Join 的 baseConstraints 是左右约束与 ON 合取项的集合，加一遍 in
 
 必要 C++ 适配是查询级 constraints/合取/新投影配置和 DuckDB 原生 NULL-safe equality 服务。已有 Filter 改写保留预算；新侧 Filter 使用查询配置，均清除旧 empty-to-null 证明。相等替换资格、CAST/null-intolerance 事实与约束 lazy snapshot 沿原生语义层和既有 ConstraintHelper，不从类型名猜等价，不吞服务错误；关闭配置不会读取服务。框架规则不求值、不插入 Gather、不变更分区或 Task。
 
+原InferFilters注册夹具已迁移：受管选项/七规则FixedPoint批次、事实child、输入LP/PP策略及JoinSelection backend均保真实图边；NULL-safe equality使用显式受控原Connection捕获，不保存Fixture引用。原37处check、2处rejects文本计数、全部字符串预期、九类Join/关闭开关/服务错误与45组native前后等价保持；未改产品规则，尚未构建/运行，待本关系规则组集中验证。
+
 [catalyst_infer_filters](../../tests/duckdb/infer_filters_from_constraints_test.cpp)检查 Filter 差集与幂等、九类 Join 方向矩阵及 condition/hint 保留、原有约束/无条件/纯非等值描述、非确定性和无引用项、Alias 常量传播及缺服务错误。源 CAST 高类型常量向 cast-of-attribute 的单向替换、反向不推、嵌套字段非空层级和 SPARK-43095 Alias 稳定性也由真实原生比较绑定描述参与验证。源 suite 的真实组合包含 PushPredicateThroughJoin→PushPredicateThroughNonJoin→InferFiltersFromConstraints→CombineFilters→SimplifyBinaryComparison→BooleanSimplification→PruneFilters；本地 FixedPoint(100) 已按上述七规则顺序消费 [SimplifyBinaryComparison](#simplify-binary-comparison) 和 [BooleanSimplification](#boolean-simplification)，验证多 Join 约束传播与收敛，不声称完整源批次或默认 Optimizer 完成。
 
 45 组原生对照为九类 Join ×（等值/等值含单侧常量/等值含非等值条件/左空/右空），含 NULL、重复与未匹配行，经过真实 Planner/JoinSelection→EnsureRequirements→完整 DuckDB Task，比较推导前后结果行袋。仅叶子提供原生输入夹具，两侧源各构造一次，普通算子间不物化；纯非等值案例只验证规则描述。此为单 Task 组合证据，未运行上游 JVM suite、生产 PG SQL、Shuffle、多 Worker、取消/恢复或默认全局入口切换。
