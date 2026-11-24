@@ -884,3 +884,5 @@ r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window
 ### 全图迁移直接计算封装的固定源资格
 
 r5 CollectLimit/TakeOrdered 实际执行失败已定位 `seal_for_execution`：单输入且非 ShuffledRDD 不能证明固定源，Collect/TopK 的 Candidate/Final 明确消费实际父计算输出，source_rdd() 按合同拒绝。现按真实 boundary_rdd 的 NativeDataSourcePlanningRDD 身份认定直接文件输入，保原分区数量/对象身份校验；其他计算边界仍发布已有拒绝直接 Shuffle IO 的 native capsule 域，由原 Worker EP/内部 Shuffle 执行，不扫回文件源、不增加阶段或状态权威。重新核读固定 Spark 29434ea766b0fc3c3bf6eaadb43a8f931133649e limit.scala 的 CollectLimitExec.doExecute 与 TakeOrderedAndProjectExec 的实际 childRDD/局部候选/Single Shuffle/最终投影结构；JVM suite 未执行，本轮未重读其专属 suite，沿用原 owner 的测试映射。原真实网络 SQL/排序/offset/重放检查保持，修正待集中验证。
+
+旧 physical_layout_contract 的容量诊断夹具仍按 1000000 entries/101 个节点构造越界，而现 `plan/capacity.hpp` 为 4000000，故原输入实际未越界。夹具现用实际容量常量构造 crossing_node（当前401），保每节点10000分区、低于阈值正例、首次越界拒绝、累计前后值/跨越节点/top贡献者全部原断言与消息；没有修改生产容量或校验。此独立配套包未构建/运行，待后续集中验证。
