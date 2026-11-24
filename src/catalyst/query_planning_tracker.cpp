@@ -18,33 +18,40 @@
 #include "cspark/catalyst/query_planning_tracker.hpp"
 
 namespace cspark::catalyst {
-namespace { thread_local QueryPlanningTracker *current_tracker = nullptr; }
-QueryPlanningTracker *QueryPlanningTracker::get() { return current_tracker; }
-QueryPlanningTracker::Scope::Scope(QueryPlanningTracker &tracker) : previous_(current_tracker) { current_tracker = &tracker; }
+namespace { thread_local const QueryPlanningTracker *current_tracker = nullptr; }
+const QueryPlanningTracker *QueryPlanningTracker::get() { return current_tracker; }
+QueryPlanningTracker::Scope::Scope(const QueryPlanningTracker &tracker)
+    : previous_(current_tracker), current_(tracker.local_self<QueryPlanningTracker>()) { current_tracker = &tracker; }
 QueryPlanningTracker::Scope::~Scope() { current_tracker = previous_; }
 int64_t QueryPlanningTracker::time_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
-void QueryPlanningTracker::finish_phase(const std::string &phase, int64_t start) {
+void QueryPlanningTracker::finish_phase(const std::string &phase, int64_t start) const {
     const auto found = phases_.find(phase);
     phases_[phase] = {found == phases_.end() ? start : found->second.start_time_ms, time_ms()};
 }
-void QueryPlanningTracker::record_rule_invocation(const std::string &rule, int64_t time_ns, bool effective) {
+void QueryPlanningTracker::record_rule_invocation(const std::string &rule, int64_t time_ns, bool effective) const {
     auto &summary = rules_[rule];
     summary.total_time_ns += time_ns;
     ++summary.num_invocations;
     summary.num_effective_invocations += effective ? 1 : 0;
 }
-void QueryPlanningTracker::set_analysis_failed(const std::shared_ptr<const LogicalPlan> &plan) {
-    if (callback_) callback_->analysis_failed(*this, plan);
+void QueryPlanningTracker::set_analysis_failed(LogicalPtr plan) const {
+    auto access = execution::CurrentAccess::get();
+    auto callback = access.local(callback_);
+    if (callback) callback->analysis_failed(*this, std::move(plan));
 }
-void QueryPlanningTracker::set_analyzed(const std::shared_ptr<const LogicalPlan> &plan) {
-    if (callback_) callback_->analyzed(*this, plan);
+void QueryPlanningTracker::set_analyzed(LogicalPtr plan) const {
+    auto access = execution::CurrentAccess::get();
+    auto callback = access.local(callback_);
+    if (callback) callback->analyzed(*this, std::move(plan));
 }
-void QueryPlanningTracker::set_ready_for_execution() {
+void QueryPlanningTracker::set_ready_for_execution() const {
     if (!ready_for_execution_) {
         ready_for_execution_ = true;
-        if (callback_) callback_->ready_for_execution(*this);
+        auto access = execution::CurrentAccess::get();
+        auto callback = access.local(callback_);
+        if (callback) callback->ready_for_execution(*this);
     }
 }
 std::vector<std::pair<std::string, QueryPlanningTracker::RuleSummary>> QueryPlanningTracker::top_rules_by_time(int count) const {
