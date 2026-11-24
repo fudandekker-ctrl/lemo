@@ -414,6 +414,7 @@ void generation_recovery(const Directory &directory) {
         }
         return true;
     };
+    {
     test::RegisteredCoordinator coordinator(directory.path/"generation-recovery",
         {first.endpoint(),second.endpoint()},{},hooks);
     const auto result=coordinator.execute(built.execution.query);
@@ -452,11 +453,13 @@ void generation_recovery(const Directory &directory) {
         [&](const auto &stage){return stage.id==built.execution.query.result_stage;});
     check(original!=built.execution.query.stages.end() && original->tasks.size()==4,
         "recovery mutated original replayable reducer definition");
+    std::cout<<"NATIVE_AQE_GENERATION_RECOVERY fetch_failed=1 map_attempt=1 reducer_attempt=1 generations="
+        <<before.source->generation<<"->"<<after.source->generation<<" numeric_turns="<<observed->views<<'\n';
+    }
     std::weak_ptr<const scheduler::ActiveJob> released_job=observed->jobs.front();
     observed->jobs.clear();
     check(released_job.expired(),"recovery source Job remained in an ownership cycle after test root release");
-    std::cout<<"NATIVE_AQE_GENERATION_RECOVERY fetch_failed=1 map_attempt=1 reducer_attempt=1 generations="
-        <<before.source->generation<<"->"<<after.source->generation<<" numeric_turns="<<observed->views<<'\n';
+
 }
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());

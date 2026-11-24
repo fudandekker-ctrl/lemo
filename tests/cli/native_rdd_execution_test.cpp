@@ -478,6 +478,7 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed) {
 }
 int main() {
     try {
+        auto thread_root=util::ThreadContext::bind_root();
         Directory directory;DuckDBExecutor writer((directory.path/"writer").string());
         const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+

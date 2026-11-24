@@ -422,3 +422,5 @@ B必要provider影响已只读界定：真实host配置/default ResourceProfile�
 全部当前代码/测试/文档作为本地Git提交保存；本节为唯一既有路线图内交接，不新增第二套进度文件。收尾后等待用户在新账号继续。
 
 2026-11-24 用户恢复推进Native Result Job B验证。968b637c完整35文件固定worktree独立审查已完成，未发现确认产品缺陷；owner实施前现状描述P3已修，运行证据尚待。集中runner在交互中断后会话丢失，原cmake/ninja子进程仍运行；没有重复启动或将preparing/results空当通过。后续须等待原子进程退出，再经正式runner补齐测试终态与报告，原报告保留中断边界。
+
+Native Result Job恢复验证：[集中报告](../../runs/test-runner/20261124-native-result-job-resume-r2/report.json)15main及documentation通过，native_rdd_execution缺请求线程绑定、AQE恢复weak过期断言早于Coordinator析构两项夹具失败。只修测试入口bind_root及Coordinator作用域、不改产品后，[两项及documentation补验](../../runs/test-runner/20261124-native-result-job-fixtures/report.json)通过；其余15main复用同产品证据。968b637c完整35文件独立固定源码审查未发现确认产品缺陷，旧owner现状P3已修；实际取消排空、末端download/retain故障与listener重入取消仍缺新路径直接运行证据，不宣称本批全合同闭合，计数仍3。

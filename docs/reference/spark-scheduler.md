@@ -454,3 +454,5 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 **待补及完成条件：** 源构造的默认properties与默认TaskMetrics序列化便捷形态未提供；当前必须显式交接这些引用，不默认填fake bytes或新指标。完成须接原注册/原生恢复provider后验证正确来源、独立实例恢复及真实Task下游。完整run、native线程signal安装、Task函数/序列化/TaskEndReason与已批准终态清理是主干；计时/日志格式、额外参数重载与非阻塞类型分支归本节后补，不缩减最终目标。生产C++/DuckDB内存与spill职责不改变。
 
 **本批验证：** [task_core/task_set/dag_scheduler_event/module_boundaries](../../runs/test-runner/20261122-task-core/report.json)四项通过，[文档检查](../../runs/test-runner/20261122-task-core-docs/report.json)记录最终静态结果。实际方法/必要内部组合与直接消费者固定完整源码做独立审查；Task基类不升级runtime-scheduler状态。未运行上游Scala、实际Task.run/metrics恢复、Worker线程取消、数据IO、PG/SQL、恢复或nightly。
+
+Native Job B恢复运行记录：[17main集中](../../runs/test-runner/20261124-native-result-job-resume-r2/report.json)15main及documentation通过，两个新增fixture错误按真实ThreadContext和Coordinator持有寿命修正后，[两项补验](../../runs/test-runner/20261124-native-result-job-fixtures/report.json)通过。产品未改；metadata unit与真实AQE Job/receipt/恢复运行范围分别保留，未覆盖实际取消排空、末端download/retain丢失及重入取消的完整验收。35文件固定源码独立审查无确认产品finding，文档实施前现状P3已修，fixture修订另待delta复审。
