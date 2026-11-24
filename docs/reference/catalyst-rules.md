@@ -1026,6 +1026,8 @@ Expand 只遍历 projections，保留显式 output，并返回原 child map；�
 
 Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅两侧均流式时阻断该分支。先用完整左右 map 改写 ON，再删除向上传播中来自 nullable 一侧的项：LeftOuter/LeftSingle 右侧、RightOuter 左侧、FullOuter 双侧；InnerLike/LeftExistence 不剔除。最后统一调用 CleanupAliases 清理非顶层 Alias；不在传播规则里提前展开 literal 或运行计算。foldable 事实来自永久表达式/native 函数绑定，不额外加入源不存在的 throwable 门禁。
 
+原FoldablePropagation注册夹具已迁移同owner NodeFactory/Member，两个真实FixedPoint executor、LP/PP输入策略及JoinSelection backend保原合同。原Join/streaming矩阵、Union Alias屏障、名字/NULL/重复/空输入Task对照保留；原Fixture三个NullPropagation helper在该TU从未调用，删除这些失效旧接口便捷方法，不把它们登记为NullPropagation迁移证据，相关规则另有原owner。只适配夹具，尚未构建/运行，待本组关系规则集中验证。
+
 [catalyst_foldable_propagation](../../tests/duckdb/foldable_propagation_test.cpp)覆盖 SELECT/WHERE/ORDER BY/聚合输出与分组/SubqueryAlias/Rebalance、Union 屏障、Expand 输出保护、九种 Join 描述、streaming OR 真值矩阵、SPARK-32635 隐藏同 ExprId 作用域及 SPARK-48419 消费者名字；源 FixedPoint(20) 单规则批次实际收敛，内部仍调用 CleanupAliases。另补源 FixedPoint(100)[PushProjectionThroughUnion,FoldablePropagation] 组合，验证 SPARK-25450 分支 Alias 独立与右侧常量传播。
 
 原生验证为7种 Join×双方非空/左空/右空共21个封闭 Task 对照，显式使用 Shuffle Hash 提示隔离传播机制；检查输出类型与结果多重集，含重复行和外连接 NULL。12个 Project/Filter 场景覆盖 literal/typed NULL/foldable Coalesce、空/非空输入。Union 组合只有两个分支独立 Task 与预期值对照，未执行完整 Union 后端；聚合本轮只有永久树改写断言，未扩称完整聚合 Task 验证。完整默认 Optimizer/Analyzer、生产 SQL 入口、Shuffle 多分区、AQE/恢复及任意 UDF 副作用未由本增量证明。
