@@ -37,7 +37,22 @@ std::string joined(const std::vector<std::string> &values, const std::string &se
     return result;
 }
 std::string quoted_supported(const std::vector<std::string> &values) { return "'" + joined(values, "', '") + "'"; }
-template<class Type> JoinType::Ptr singleton() { static const auto value = std::make_shared<const Type>(); return value; }
+template<class Type> JoinType::Ptr singleton() {
+    auto access = CurrentAccess::get();
+    const std::string key = [] {
+        if constexpr (std::is_same_v<Type, Inner>) return "join_type.inner";
+        else if constexpr (std::is_same_v<Type, Cross>) return "join_type.cross";
+        else if constexpr (std::is_same_v<Type, LeftOuter>) return "join_type.left_outer";
+        else if constexpr (std::is_same_v<Type, RightOuter>) return "join_type.right_outer";
+        else if constexpr (std::is_same_v<Type, FullOuter>) return "join_type.full_outer";
+        else if constexpr (std::is_same_v<Type, LeftSemi>) return "join_type.left_semi";
+        else if constexpr (std::is_same_v<Type, LeftAnti>) return "join_type.left_anti";
+        else { static_assert(std::is_same_v<Type, LeftSingle>); return "join_type.left_single"; }
+    }();
+    return access.template host_service<Type>(key, [](PlanningOwnerAccess &owner) {
+        return NodeFactory<Type>::make(owner);
+    });
+}
 bool natural_supported(const JoinType &type) {
     return dynamic_cast<const Inner *>(&type) || dynamic_cast<const LeftOuter *>(&type) ||
         dynamic_cast<const RightOuter *>(&type) || dynamic_cast<const FullOuter *>(&type);
@@ -65,36 +80,45 @@ JoinType::Ptr JoinType::parse(const std::string &type) {
     if (token == "cross") return singleton<Cross>();
     throw JoinTypeAnalysisError("UNSUPPORTED_JOIN_TYPE", "0A000", {{"typ", type}, {"supported", quoted_supported(supported())}});
 }
-ExistenceJoin::ExistenceJoin(AttributePtr exists) : exists_(std::move(exists)) {
-    if (!exists_) throw std::invalid_argument("null ExistenceJoin attribute");
+ExistenceJoin::GCArgs ExistenceJoin::prepare(PlanningOwnerAccess &access, AttributePtr exists) {
+    if (!exists) throw std::invalid_argument("null ExistenceJoin attribute");
+    return {{access.member(exists)}};
 }
+ExistenceJoin::ExistenceJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : JoinType(access), fields_(std::move(args.fields)) {}
 std::string ExistenceJoin::sql() const { throw std::logic_error("ExistenceJoin is an internal join type without SQL generation"); }
-std::string ExistenceJoin::to_string() const { return "ExistenceJoin(" + exists_->simple_string() + ')'; }
-bool ExistenceJoin::same_parameters(const JoinType &other) const { return exists_->fast_equals(*static_cast<const ExistenceJoin &>(other).exists_); }
-size_t ExistenceJoin::parameter_hash() const { return exists_->hash_code(); }
-NaturalJoin::NaturalJoin(Ptr type) : type_(std::move(type)) {
-    if (!type_ || !natural_supported(*type_)) throw std::invalid_argument("Unsupported natural join type " + (type_ ? type_->to_string() : "null"));
+std::string ExistenceJoin::to_string() const { return "ExistenceJoin(" + exists()->simple_string() + ')'; }
+bool ExistenceJoin::same_parameters(const JoinType &other) const { return exists()->fast_equals(*static_cast<const ExistenceJoin &>(other).exists()); }
+size_t ExistenceJoin::parameter_hash() const { return exists()->hash_code(); }
+NaturalJoin::GCArgs NaturalJoin::prepare(PlanningOwnerAccess &access, Ptr type) {
+    if (!type || !natural_supported(*type)) throw std::invalid_argument("Unsupported natural join type " + (type ? type->to_string() : "null"));
+    return {{access.member(type)}};
 }
-bool NaturalJoin::same_parameters(const JoinType &other) const { return *type_ == *static_cast<const NaturalJoin &>(other).type_; }
-UsingJoin::UsingJoin(Ptr type, std::vector<std::string> using_columns) : type_(std::move(type)), using_columns_(std::move(using_columns)) {
-    if (!type_ || !(natural_supported(*type_) || dynamic_cast<const LeftSemi *>(type_.get()) || dynamic_cast<const LeftAnti *>(type_.get()) || dynamic_cast<const Cross *>(type_.get())))
-        throw std::invalid_argument("Unsupported using join type " + (type_ ? type_->to_string() : "null"));
+NaturalJoin::NaturalJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : JoinType(access), fields_(std::move(args.fields)) {}
+bool NaturalJoin::same_parameters(const JoinType &other) const { return *type() == *static_cast<const NaturalJoin &>(other).type(); }
+UsingJoin::GCArgs UsingJoin::prepare(PlanningOwnerAccess &access, Ptr type, std::vector<std::string> columns) {
+    if (!type || !(natural_supported(*type) || dynamic_cast<const LeftSemi *>(&*type) || dynamic_cast<const LeftAnti *>(&*type) || dynamic_cast<const Cross *>(&*type)))
+        throw std::invalid_argument("Unsupported using join type " + (type ? type->to_string() : "null"));
+    return {{access.member(type), std::move(columns)}};
 }
-std::string UsingJoin::to_string() const { return "UsingJoin(" + type_->to_string() + ", [" + joined(using_columns_, ", ") + "])"; }
+UsingJoin::UsingJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : JoinType(access), fields_(std::move(args.fields)) {}
+std::string UsingJoin::to_string() const { return "UsingJoin(" + type()->to_string() + ", [" + joined(using_columns(), ", ") + "])"; }
 bool UsingJoin::same_parameters(const JoinType &other) const {
     const auto &right = static_cast<const UsingJoin &>(other);
-    return *type_ == *right.type_ && using_columns_ == right.using_columns_;
+    return *type() == *right.type() && using_columns() == right.using_columns();
 }
 size_t UsingJoin::parameter_hash() const {
-    auto result = type_->hash_code();
-    for (const auto &column : using_columns_) result = combine(result, std::hash<std::string>{}(column));
+    auto result = type()->hash_code();
+    for (const auto &column : using_columns()) result = combine(result, std::hash<std::string>{}(column));
     return result;
 }
 JoinType::Ptr LeftSemiOrAnti::unapply(const JoinType::Ptr &type) {
-    return dynamic_cast<const LeftSemi *>(type.get()) || dynamic_cast<const LeftAnti *>(type.get()) ? type : nullptr;
+    return dynamic_cast<const LeftSemi *>((type ? &*type : nullptr)) || dynamic_cast<const LeftAnti *>((type ? &*type : nullptr)) ? type : JoinType::Ptr{};
 }
 JoinType::Ptr LeftExistence::unapply(const JoinType::Ptr &type) {
-    return LeftSemiOrAnti::unapply(type) || dynamic_cast<const ExistenceJoin *>(type.get()) ? type : nullptr;
+    return LeftSemiOrAnti::unapply(type) || dynamic_cast<const ExistenceJoin *>((type ? &*type : nullptr)) ? type : JoinType::Ptr{};
 }
 const std::vector<std::string> &LateralJoinType::supported() {
     static const std::vector<std::string> values{"inner", "leftouter", "left", "left_outer", "cross"}; return values;

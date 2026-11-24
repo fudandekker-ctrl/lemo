@@ -31,9 +31,9 @@ private:
     std::string condition_, sql_state_;
     std::map<std::string, std::string> parameters_;
 };
-class JoinType {
+class JoinType : public execution::PlanningHeapObject {
 public:
-    using Ptr = std::shared_ptr<const JoinType>;
+    using Ptr = PlanningBorrow<const JoinType>;
     virtual ~JoinType() = default;
     virtual std::string sql() const = 0;
     virtual std::string to_string() const = 0;
@@ -46,7 +46,7 @@ protected:
     virtual bool same_parameters(const JoinType &) const { return true; }
     virtual size_t parameter_hash() const { return 0; }
 private:
-    JoinType() = default;
+    explicit JoinType(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
     JoinType(const JoinType &) = delete;
     JoinType &operator=(const JoinType &) = delete;
     friend class InnerLike;
@@ -58,24 +58,39 @@ class InnerLike : public JoinType {
 public:
     virtual bool explicit_cartesian() const = 0;
 private:
-    InnerLike() = default;
+    explicit InnerLike(PlanningOwnerAccess &access) noexcept : JoinType(access) {}
     friend class Inner; friend class Cross;
 };
 class Inner final : public InnerLike {
+private:
+    struct GCArgs {};
+    friend struct NodeFactory<Inner>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
 public:
+    Inner(PlanningOwnerAccess &access, GCArgs &&) noexcept : InnerLike(access) {}
     bool explicit_cartesian() const override { return false; }
     std::string sql() const override { return "INNER"; }
     std::string to_string() const override { return "Inner"; }
 };
 class Cross final : public InnerLike {
+private:
+    struct GCArgs {};
+    friend struct NodeFactory<Cross>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
 public:
+    Cross(PlanningOwnerAccess &access, GCArgs &&) noexcept : InnerLike(access) {}
     bool explicit_cartesian() const override { return true; }
     std::string sql() const override { return "CROSS"; }
     std::string to_string() const override { return "Cross"; }
 };
 #define CSPARK_SIMPLE_JOIN_TYPE(Name, Sql) \
 class Name final : public JoinType { \
+private: \
+    struct GCArgs {}; \
+    friend struct NodeFactory<Name>; \
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; } \
 public: \
+    Name(PlanningOwnerAccess &access, GCArgs &&) noexcept : JoinType(access) {} \
     std::string sql() const override { return Sql; } \
     std::string to_string() const override { return #Name; } \
 };
@@ -87,42 +102,56 @@ CSPARK_SIMPLE_JOIN_TYPE(LeftAnti, "LEFT ANTI")
 CSPARK_SIMPLE_JOIN_TYPE(LeftSingle, "LEFT SINGLE")
 #undef CSPARK_SIMPLE_JOIN_TYPE
 class ExistenceJoin final : public JoinType {
+private:
+    struct GCArgs { std::tuple<cppgc::Member<const Attribute>> fields; };
+    friend struct NodeFactory<ExistenceJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &, AttributePtr);
 public:
-    explicit ExistenceJoin(AttributePtr exists);
-    const AttributePtr &exists() const { return exists_; }
+    ExistenceJoin(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    AttributePtr exists() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
     std::string sql() const override;
     std::string to_string() const override;
 protected:
     bool same_parameters(const JoinType &) const override;
     size_t parameter_hash() const override;
 private:
-    const AttributePtr exists_;
+    PlanningFields<cppgc::Member<const Attribute>> fields_;
 };
 class NaturalJoin final : public JoinType {
+private:
+    struct GCArgs { std::tuple<cppgc::Member<const JoinType>> fields; };
+    friend struct NodeFactory<NaturalJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr);
 public:
-    explicit NaturalJoin(Ptr type);
-    const Ptr &type() const { return type_; }
-    std::string sql() const override { return "NATURAL " + type_->sql(); }
-    std::string to_string() const override { return "NaturalJoin(" + type_->to_string() + ')'; }
+    NaturalJoin(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Ptr type() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+    std::string sql() const override { return "NATURAL " + type()->sql(); }
+    std::string to_string() const override { return "NaturalJoin(" + type()->to_string() + ')'; }
 protected:
     bool same_parameters(const JoinType &) const override;
-    size_t parameter_hash() const override { return type_->hash_code(); }
+    size_t parameter_hash() const override { return type()->hash_code(); }
 private:
-    const Ptr type_;
+    PlanningFields<cppgc::Member<const JoinType>> fields_;
 };
 class UsingJoin final : public JoinType {
+private:
+    struct GCArgs { std::tuple<cppgc::Member<const JoinType>, std::vector<std::string>> fields; };
+    friend struct NodeFactory<UsingJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, std::vector<std::string>);
 public:
-    UsingJoin(Ptr type, std::vector<std::string> using_columns);
-    const Ptr &type() const { return type_; }
-    const auto &using_columns() const { return using_columns_; }
-    std::string sql() const override { return "USING " + type_->sql(); }
+    UsingJoin(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Ptr type() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    const auto &using_columns() const { return fields_.get<1>(); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+    std::string sql() const override { return "USING " + type()->sql(); }
     std::string to_string() const override;
 protected:
     bool same_parameters(const JoinType &) const override;
     size_t parameter_hash() const override;
 private:
-    const Ptr type_;
-    const std::vector<std::string> using_columns_;
+    PlanningFields<cppgc::Member<const JoinType>, std::vector<std::string>> fields_;
 };
 struct LeftExistence { static JoinType::Ptr unapply(const JoinType::Ptr &type); };
 struct LeftSemiOrAnti { static JoinType::Ptr unapply(const JoinType::Ptr &type); };
