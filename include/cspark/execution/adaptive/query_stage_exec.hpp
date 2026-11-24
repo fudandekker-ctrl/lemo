@@ -153,6 +153,7 @@ public:
 } // namespace cspark::execution::adaptive
 namespace cspark::catalyst {
 template<> struct NativeQualification<execution::adaptive::NativeShuffleRuntime> {
+    static execution::adaptive::NativeShuffleRuntime prepare(execution::adaptive::NativeShuffleRuntime value) { return value; }
     // Only an already qualified concrete provider can construct this witness.
     static void validate(const execution::adaptive::NativeShuffleRuntime &value) {
         if (!value.get()) throw std::invalid_argument("invalid native Shuffle runtime witness");

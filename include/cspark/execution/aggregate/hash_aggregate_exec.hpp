@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/execution/aggregate/base_aggregate_exec.hpp"
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 namespace cspark::execution::aggregate {
 // Backend qualification replacing source UnsafeRow mutability/binary-stability
 // checks. Immutable type facts only, never an engine context or callable kernel.
@@ -93,6 +94,17 @@ private:
 
 namespace cspark::catalyst {
 template<> struct NativeQualification<execution::aggregate::HashAggregateSupport> {
+    static execution::aggregate::HashAggregateSupport prepare(execution::aggregate::HashAggregateSupport support) {
+        const auto own_types = [](std::vector<AnnotatedType> &types) {
+            std::vector<AnnotatedType> owned;
+            owned.reserve(types.size());
+            for (const auto &type : types) owned.push_back(NativeQualification<AnnotatedType>::prepare(type));
+            types.swap(owned);
+        };
+        own_types(support.grouping_types);
+        own_types(support.buffer_types);
+        return support;
+    }
     static void validate(const execution::aggregate::HashAggregateSupport &support) {
         if (!support.supported || support.engine_build.empty() || support.dialect < 0)
             throw std::invalid_argument("HashAggregate requires qualified native type facts");

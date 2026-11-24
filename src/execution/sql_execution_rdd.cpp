@@ -22,6 +22,7 @@
 
 namespace cspark::catalyst {
 template<> struct NativeQualification<execution::SQLRDDCoreAttachment> {
+    static execution::SQLRDDCoreAttachment prepare(execution::SQLRDDCoreAttachment value) { return value; }
     static void validate(const execution::SQLRDDCoreAttachment &value) { value.validate(); }
 };
 }

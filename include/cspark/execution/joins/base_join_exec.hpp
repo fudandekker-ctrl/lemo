@@ -22,6 +22,7 @@
 
 namespace cspark::catalyst {
 template<> struct NativeQualification<BuildSide> {
+    static BuildSide prepare(BuildSide value) { return value; }
     // The exact final source value contains one Kind enum and no object edge.
     static void validate(const BuildSide &) {}
 };

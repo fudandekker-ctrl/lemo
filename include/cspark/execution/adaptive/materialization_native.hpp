@@ -26,6 +26,7 @@ private:
 } // namespace cspark::execution::adaptive
 namespace cspark::catalyst {
 template<> struct NativeQualification<execution::adaptive::NativeMaterializationMapStats> {
+    static execution::adaptive::NativeMaterializationMapStats prepare(execution::adaptive::NativeMaterializationMapStats value) { return value; }
     static void validate(const execution::adaptive::NativeMaterializationMapStats &) noexcept {}
 };
 } // namespace cspark::catalyst
