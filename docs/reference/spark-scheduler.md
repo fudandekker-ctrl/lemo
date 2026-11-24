@@ -388,6 +388,85 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 **本批验证：** [task_set/dag_scheduler_event/module_boundaries](../../runs/test-runner/20261122-task-set/report.json)三项通过；[文档检查](../../runs/test-runner/20261122-task-set-docs/report.json)记录最终文档静态结果。代码与测试固定完整源码快照进行独立审查；这些证据不认证Task执行、真实调度或上述Task.run前置已闭合，未运行上游Scala、PG/SQL、故障恢复或nightly。
 
 
+<a id="worker-task-context-proposal"></a>
+### Worker TaskContext 的最小生产贯穿提案（待讨论，未实施）
+
+**取证基线：`aa8f6502`。本节只提出公共合同，不授权新增协议、修改 TaskContext 身份语义或错误传播；`Task.run` 及 metrics 恢复仍按[Task 基类状态](#task-core)明确拒绝。** 目标是给现有 Worker 的一次真实 EP Task 安装上下文与原 body/listener 生命周期，不增加 Task 类壳、第二 Attempt/指标权威或逐条 RDD 解释执行。生产当前不调用 `scheduler::Task::run`：`WorkerServer::Impl::grow_threads → execute → WorkerNode::execute → execute_task` 已完成 DuckDB 计算，Unsupported 不能解释成生产执行中断。唯一状态/发布/资源退出 owner 仍见[Worker 合同](../design/worker.md#task-execution-contract)。
+
+**固定上游依据。** Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，本次复核 `Task.scala:95–169`、`TaskContext.scala:164–191`、`TaskContextImpl.scala:141–146,203–265`、`Executor.scala:640–695,772–815,868–875` 及 `TaskContextSuite.scala:153–272`。`runTaskWithListeners` 只包含预中断检查、body、failure/completion；body 原 Throwable 保持身份，监听器错误附属到它，finally 再次 markCompleted 但不重跑已完成监听器。body 成功而 completion 失败时，failure listeners 也必须运行，整体失败。CPU/环境登记、metrics 恢复、TLS、plugin、外层内存清理、结果前再查取消及宿主运行登记不属于该 helper。现有原生代码只能适配这些实际宿主，不能据 helper 完成宣称整个 Task.run/Executor 已迁入；JVM closure、unroll 内存和 GC 指标不照搬。
+
+#### 身份与字段来源：先决定 Context 描述什么
+
+[NativeCompiledStage](../../include/cspark/master/native_job.hpp) 明确允许多个 source Stage 共享一个 execution Stage；`PlanTask.partition_id` 是 parent-RDD 域，尤其不等于 Union Task ID。[Native Stage Domain](../../src/master/query/native_job.cpp) 验证冻结 Task 及可选 original partition，只提供 provenance，不认证 Shuffle read coverage。因此，一个 Worker EP Attempt 既不天然对应唯一 source Task，也不能从整数相同推出身份相同。
+
+| 字段/事实 | 唯一现有来源 | 最小生产范围是否需要新传输 |
+|---|---|---|
+| query、实际 EP stage/task/attempt | `TaskIdentity`；TaskSetManager 分配并保持原 Attempt，Worker TaskRuntime 按规范请求去重 | 已在 TaskSpec 内；直接借用，不重新分配 ID |
+| EP Stage round | DAGScheduler 的 `StageExecutionIdentity`，TaskSetManager 的 `execution_` | 最小范围不消费该字段。RemoteTask.log_context 虽传 round，但明确排除 canonical/replay；若升级为运行合同，必须新增 canonical 元数据，不能复用日志字段 |
+| source Stage/Shuffle 与 EP 坐标 | NativeJobCompilation/NativeCompiledStage 的显式映射 | 最小范围不要求 source getter；以后必须传可证明的映射，不能任取 source Stage |
+| 原 RDD partition、分区域 | 固定 ExecutionPlanSnapshot/PlanTask.partition_id 及源 RDD 域；并非 task ID 或仅缺失任务数 | 当前 `typed_execution.cpp::task_binding` 未传 partition_id；仅在 source consumer 启用时增加明确描述 |
+| source stage-attempt、全局 taskAttemptId、attempt number | 必须来自真实 source Task 宿主及其绑定；现 EP round/Attempt 不是自动等价物 | 当前没有完整可直接复用的映射；不能哈希/拼整数或在 Worker 新开计数器伪造 |
+| LocalProperties | NativeJobCompilation 的 properties；源 TaskSet 保留其原属性引用 | 当前未传 Worker；最小范围不声称提供属性查询，真实 consumer 需要时规范传输其快照 |
+| cpus/resources | 真正调度分配及 Worker 资源 owner | slot、DuckDB threads、内存上限都不能自行解释成 Spark cpus/resources；最小范围不开放假值 |
+| 原 TaskMetrics/accumulator 身份 | driver 的实际 metrics provider/注册元数据，之后由原 Task 结果消费者接纳 | 当前缺恢复/回传组合；Worker AttemptSummary 仍是独立诊断，不伪装成 source TaskMetrics |
+| 当前取消、连接停止、执行退出 | AttemptReceipt 的取消 token、TaskRuntime、实际 DuckDBExecutor、原 execution_exited_locked | 全部本地复用；不增加 wire，不新增取消/终态 ledger |
+
+**建议首选、需要先讨论的 API 适配：同一个 TaskContext 显式区分 SourceTask 与 NativeExecution 身份域。** 新增只读 native execution identity 访问，返回现有四元身份；源域保留原 getter 合同，native 域中没有映射的 stage/partition/taskAttemptId、properties、metrics、cpus/resources getter 明确 Unsupported，不能填 0、空 metrics 或 EP 数字。原 source TaskContextImpl 的构造和消费者继续按 source 域工作；Worker 不构造一个假 source Task。采用这一方案后，生产宿主可直接消费 Context 的取消、TLS、资源/监听器生命周期子合同；它不等于完整 Spark Task.run，`Task.run` 仍需其真实 source Task/metrics 宿主。native getter 的准确签名、类型放置和依赖方向须经模块边界核对后确定，不能让 rdd_core 依赖 Worker/transport 实现。
+
+**现消费者的安全限制（不能据 NativeExecution 类型存在放行所有回调）。** 当前 `NativeBatchRDD::compute`（`src/spark_task/native_rdd.cpp`）读取 partition_id 校验真实分区；`ShuffleWriteProcessor::create_metrics_reporter` 读取 task_metrics；`Task::collect_accumulator_updates` 读取 task_metrics，`Task::kill` 的不可中断日志读取 task_attempt_id；`SQLExecutionRDD::compute` 查询 local properties。上述 source 路径不能改用不完整 native Context。`NativeTaskIterator` 自身只依赖 create_resource_uninterruptibly/中断检查/完成监听器，但其现 NativeBatchRDD 调用方仍需 source partition，不能仅因 iterator 可用就声称整条 RDD 路径兼容。
+
+另外有**自动 TLS 消费者**：`src/sql/internal/sql_conf_scope.cpp::SQLConf::get` 发现 TaskContext 后构造 ReadOnlySQLConf，后者立即读取 get_local_properties；`src/rdd/accumulator.cpp::read_object` 会向当前 Context 注册真实 accumulator。没有 properties/metrics 的 native Context 会使这些路径明确失败，不能静默跳过或造 empty metrics 修补。当前核对 Worker→task_execution→fragment/Executor、storage/transport 路径未发现上述 source 调用；这只支持现固定 native body 的候选安装域，不保证未来 plugin/监听器任意调用安全。实施前须对实际可注册回调及自动 TLS 消费者完成跨模块反例验证；触发上述路径则必须先接真实来源或缩小安装域，不能以 Unsupported 作为生产兼容证明。已安装的 source Context/已有 listener 不能原地降级为 native 域；并行/嵌套 scope 退出恢复原同一 Context。
+
+**最小替代：维持 TaskContext 只接受完整 source 身份。** 那么 Worker 暂不安装它，继续现有生产执行；先补 source→EP Task 映射、真实 attempt/资源与 metrics 宿主，再传输完整描述。仅迁入 `run_task_with_listeners(Context&, body)` 可验证原 listener 控制流，并供现有直接 NativeRDD/NativeTaskIterator Context 路径使用，但该路径不是 Worker 生产消费者，不能作为生产 Task.run 完成条件。不能通过新建另一个只含回调的 Task 或把 Context 当任意可选字段包规避上述选择。
+
+#### 真正 body 边界与宿主接口
+
+若身份域方案获准，最小宿主接口只交接：借用本次规范 EP identity；持有同一 Context 与本轮错误附件；原 Attempt 的取消观察/停止适配；调用原准备和计算 body 并返回已准备候选。Context 不提供 admit/start/retry/succeed/publish/release-slot。工作线程入口建立 scope，退出恢复原 TLS，不能在 Query/规划线程串行持有所有 Task；并行执行线程各有独立 Context。native 取消适配只映射原 Attempt token 的观察，原请求仍由 TaskRuntime 取消及实际 executor 停止；不允许 `Task.kill` 产生另一条绕开原 Attempt 的生产裁决路径。生产接入不需要 `scheduler::Task` 派生包装。
+
+| 原 Worker 阶段 | 提议归属及必须保留的顺序 |
+|---|---|
+| admit/start_next、运行登记 | 原 TaskRuntime；成功接纳和启动不代表计算已开始。预取消排队项仍走原路径，不强行构造 Context |
+| `Impl::execute` 首次 check_cancel、输入准备、实际连接与停止绑定 | 属于本次 body；Context scope 在首次检查前建立。输入准备失败也触发必要 failure/completion，原 RAII 和预算 owner 保持 |
+| `node->execute` 与 task_execution 原生计算/写出 | 属于 body，继续单一 DuckDB 连接/流与原 stop handler；不改成逐 RDD 执行，不把现有可靠 RAII 迁成测试用 listener |
+| 异常后的 check_cancel、finish_inputs、精确 Shuffle failure 选择 | 仍在 body，先由原逻辑确定要传播的异常。取消优先及 selected-block FetchFailed 恢复身份不能被 listener wrapper 覆盖 |
+| 正常 finish_inputs、read_result_manifest、materialize_shuffle_outputs | 仍在 body；下载校验/排空、Writer 与计算句柄必须按原合同退出，得到尚未服务发布的候选后才调用成功 completion。只包 node->execute 会把迟到 FetchFailed 错记为成功 |
+| failure/completion 与 TLS scope 退出 | body 的本地 RAII 先退出；所有 listener 必须结束，附属错误已归属。body 成功但 listener 失败禁止进入服务发布。Context completed 是资源生命周期事实，不是 Attempt succeeded |
+| 最后取消检查、artifacts->publish_locked、succeed_locked | 原 WorkerServer 锁内裁决；允许 body/Context 已完成后因取消或发布失败转为原宿主失败，与 Spark Executor 的 body 后失败边界同类。不得为了使 Context 状态等于 Attempt 状态重跑监听器 |
+| 外层 catch 分类、execution_exited_locked、清理与槽位归还 | 原 grow_threads/TaskRuntime；监听器失败也必须经过它。不是 completion callback；保留本次资源/候选的独立持有直至原 owner 退出 |
+
+这里的“返回已准备候选”只是现 `execute` 末尾服务发布之前的内部函数边界，可用原有 ResultManifest/MaterializedShuffleBlock 值，无新增执行阶段/网络往返。拆分时必须保留现 catch 的变量寿命、连接/输入租约及候选 artifact 持有；不能把 `std::function` 闭包捕获 Context 或 entry 的永久环带入 receipt。实际 producer 是 Worker 本轮 body；实际终态消费者仍是原 grow_threads 分类和 Artifact/TaskRuntime；不是计划期的假 Task 调用。
+
+#### 原异常与附属错误的拥有交接
+
+仍以[错误附属信息接缝](#task-error-attachment-adaptation)为唯一错误适配合同。本提案建议 scope 持有本次 error sidecar：主 `exception_ptr` 为 body 原异常，附属列表只收集 failure/completion 的实际异常与原 ListenerError 嵌套结构；不使用通用 wrapper 改变 catch 类型，不修改原 Worker 已有取消/FetchFailed 裁决，也不新增全局异常表。正常 body 的 completion 失败以现 TaskCompletionListenerException 为失败。重复 markCompleted 不重复回调；自身附加、重复附加及嵌套聚合的保留规则需按固定源明确，不用去重损失重复发生的错误。
+
+sidecar 只在本轮 scope/结束诊断期间拥有异常；Context 释放前移交给外层错误诊断消费者，不能只打印后丢弃再声称完整 source 异常附件已交付。最小生产交付可以复用现 Worker 日志记录所有附属诊断，并继续原 TaskFailure category/message/engine/shuffle；是否必须让 master/TaskEndReason 结构化取得附件是单独裁定点。选择仅本地日志时，要明确它不提供完整 source TaskEndReason 附件回传；选择远程结构化附件则需要版本化失败协议与有界值快照，不能序列化 exception_ptr。取消状态下原 failure.reset 仍有效，附件只能作为诊断独立保留，不能使 cancelled 重新成为 failed。
+
+#### 是否需要 Task82 之外的新 wire
+
+**建议的最小 NativeExecution 生命周期范围不需要新增 wire。** 四元执行身份、原取消和 Worker 本地资源已存在，source getters 保持明确未支持；不消费 advisory round、不开放 properties/metrics。Task82 的 Sort 能力提案不因此改变，也不占用另一个 Task 版本号。
+
+若要求 round、source provenance、properties 或 metrics 描述成为 Worker 运行依据，则它们必须进入 canonical 请求、snapshot、重放一致性和能力协商；当前 RemoteTask.log_context 及 sender-local hold 均不合适。优先扩展 RemoteTask 的执行封套/对应 Remote 能力，不把每次 Attempt 元数据放入 TaskComputationBase 或使同一 Stage 计算缓存失效；此选择可以避免改变 TaskSpec 计算版本，但**仍是新的版本化 wire 合同**，不是“无需协议变更”。TaskSpec 直接执行入口若同样要求这些信息，则必须明确其本地 host 参数或共同封套，不能只改 Remote。仅本轮失败日志附件不需要 wire；结构化远程附件需按失败协议单独协商。具体版本号由统一协议 owner 决定，不在本提案分配。
+
+**现封套实际入口与版本成本。** `src/protocol/remote_task.cpp::write_remote_task` 按功能选择 CSPARK_REMOTE 文本版本（当前最高14），decoder 只接受明确列出的版本，尾部 finish 拒绝额外正文；`make_task_replay` 复用同一 canonical writer，不能只加普通 encode 而遗漏共享 computation/replay 路径。`src/protocol/worker_wire.cpp::remote_from_wire` 则从 Protobuf RemoteTask 的已知字段重建，`proto/values.proto::RemoteTask` 没有同等文本版本头。生产 `WorkerServer::SubmitTask` 经 protobuf::from_wire→handle(Submit)→make_task_replay→TaskRuntime.admit；SubmitDefinitionTask 的绑定和 broadcast metadata 复用也必须保留新增运行字段。新字段若只加 Protobuf schema，不能证明旧 Worker 会拒绝：旧 receiver 并无本次所需字段的语义校验。
+
+当前可复用的能力门禁是 WorkerInventory.remote_protocol（server 当前报告14）、TaskSetManager 派发的 protocol_ok、NetworkClient::submit 的 inventory 检查及 async/definition 提交同类检查。若采用额外 Context 元数据，建议沿此机制增加 Remote 封套版本/能力，在全部正式 sender 路径选 Worker/发送前拒绝旧能力，更新文本 decoder、Protobuf 转换、snapshot 和 canonical replay；不是复用14而悄悄改变其语义，也无需把独立执行元数据挤进 Task82 Sort computation。成本包含 proto/values.proto、worker_wire.cpp、worker/client.cpp、worker/server.cpp 以及 master 门禁，而不只是 remote_task.cpp。
+
+这种门禁证明的是**正式入口不会把必需 Context 任务发给旧 Worker**，不能夸大为任意绕开客户端的 Protobuf RPC 都被旧 receiver 拒绝。若要求 receiver 本身对未识别的必需 Context 合同也确定拒绝，可选择独立提交 RPC（旧服务明确 UNIMPLEMENTED，新服务强制校验）；这扩大公共 API 和 definition fallback 工作，需另行裁定。当前没有可直接放入任意 canonical 扩展字段的通用机制；日志字段和广播 metadata cache 均不能替代它。是否接受既有 sender 能力围栏，还是新增 receiver 级拒绝入口，是启用新元数据前必须定下的兼容范围；本次最小零 wire 范围不触发这项扩展。
+
+#### 实现文件、关闭条件与必要验证
+
+获准后最小实现只涉及 `include/cspark/rdd/task_context.hpp` / `src/rdd/task_context.cpp` 的身份域、只读 EP identity/原 helper 与错误附件；`src/worker/server.cpp` 的实际 scope/body/发布边界；必要的 `src/worker/task_runtime.hpp` / `.cpp` 取消观察交接和 `src/worker/task_execution.cpp` 原 body 的接缝。原 TaskRuntime 状态转换和 Task execution RAII 不因接 Context 重写。若选择 source-only 或启用额外元数据，再涉及 `src/master/query/native_job.cpp`、`src/master/scheduling/task_set_manager.cpp`、`src/plan/typed_execution.cpp`、`include/cspark/protocol/remote_task.hpp` / `src/protocol/remote_task.cpp`、`src/protocol/task_replay.hpp`、`src/protocol/worker_wire.cpp`、`proto/values.proto`、`src/worker/client.cpp` 及既有 snapshot/协商入口。只有 source Task 真有生产 host 时才改 `src/scheduler/task.cpp`；TaskMetrics 恢复/driver 接纳另需原 metrics owner 的真实消费者，首个 native scope 不宣称完成。
+
+必要验证按行为成批选择，具体 runner 名称实施时先 list；本次未运行：
+
+- `tests/rdd/task_context_test.cpp`：source 兼容、native 身份原值且缺 getter 明确拒绝；SQLConf 自动 TLS、accumulator.read_object、NativeBatchRDD/ShuffleWriteProcessor 必需字段消费者的安全安装/拒绝边界；固定上游的 body 原异常身份/类型、全部 LIFO 回调、成功 completion 失败触发 failure、嵌套 listener 再失败、重复 completion；附件活过 Context 且最终释放，无强引用环。
+- `tests/worker/task_runtime_contracts.cpp` 及现 fault worker/CLI Native Job 真实用例：并行 Worker Task TLS 独立；预取消不入 body、输入准备失败、计算中取消、输入排空 FetchFailed、候选准备及最后发布窗口取消；原分类/恢复身份、候选发布、执行计数和槽位直到真实退出才释放。保持现 fault 强度/超时/资源要求，不为了测试新增核心 RPC 或阻塞 Worker 状态锁。
+- 实际 DuckDB 计算成功/失败、native stream/Writer 关闭边界；监听器失败不能发布候选，也不能跳过原停止/排空/退出。沿用现真实流测试，不把直接 NativeTaskIterator UT 当 Worker 接通证据。
+- 若扩展 wire：`tests/protocol/task_test.cpp` 等原封套/重放用例覆盖同 Attempt 改 Context 元数据拒绝、快照保真、能力不足调度前拒绝、Stage computation cache 复用及直接/远程入口一致；不改 Task82 Sort 原断言。模块边界、文档与完整改动的独立审查按原 owner 执行。
+
+**关闭条件与裁定顺序：** 先决定 native 身份域是否允许（否则选择 source-only 前置），再决定 sidecar 本地诊断还是完整远程附件；只有后者或启用额外运行字段才扩 wire。最小方案完成须有真实 Worker consumer、原取消/排空/发布/退出完整回归及 source getter 拒绝反例；仅 helper UT、字段结构或接口存在均不能关闭生产贯穿。Task.run 完整 source host、driver metrics 闭环和未启用 source-only 功能继续保持各自明确缺口，不笼统归因于规划图工作。
+
 <a id="metrics-system-sources"></a>
 ## MetricsSystem来源注册、命名与TaskContext查询
 
