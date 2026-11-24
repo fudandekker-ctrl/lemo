@@ -30,11 +30,14 @@
 #include "cspark/catalyst/expressions/scalar_subquery.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
 #include <iostream>
+#include "managed_physical_fixture.hpp"
 
 namespace {
 namespace c = cspark::catalyst;
 namespace e = cspark::execution;
 namespace d = duckdb;
+using cspark::test::physical::make;
+using cspark::test::physical::cast;
 using PP = e::SparkPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Function> void rejects(Function function, const std::string &expected) {
@@ -48,41 +51,43 @@ template<class Function> void rejects(Function function, const std::string &expe
 // No backend or data computation: future scans may supply an opaque leaf while
 // keeping their native input proof in Stage/Task lowering.
 class Input final : public e::LeafExecNode {
+    using StoredAttrs = c::FieldCodec<Attributes>::Stored;
+    using StoredHidden = c::FieldCodec<std::vector<c::AnyTreeNode::AnyPtr>>::Stored;
+    struct GCArgs { GCBase base; std::tuple<StoredAttrs, cppgc::Member<const c::Partitioning>, StoredHidden> fields; };
+    friend struct c::NodeFactory<Input>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Attributes output, c::PartitioningPtr partitioning = {}, std::vector<c::AnyTreeNode::AnyPtr> hidden = {}) {
+        if (!partitioning) partitioning = make<c::UnknownPartitioning>(4);
+        return {prepare_base(access), {c::FieldCodec<Attributes>::store(access, output), access.member(partitioning), c::FieldCodec<std::vector<c::AnyTreeNode::AnyPtr>>::store(access, hidden)}};
+    }
 public:
-    explicit Input(Attributes output,
-        c::PartitioningPtr partitioning = std::make_shared<c::UnknownPartitioning>(4),
-        std::vector<c::AnyTreeNode::AnyPtr> hidden = {})
-        : output_(std::move(output)), partitioning_(std::move(partitioning)), hidden_(std::move(hidden)) {}
-    Attributes output() const override { return output_; }
-    c::PartitioningPtr output_partitioning() const override { return partitioning_; }
-    std::vector<c::AnyTreeNode::AnyPtr> inner_children() const override { return hidden_; }
+    Input(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    Attributes output() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredAttrs>::read(access, fields_.get<0>()); }
+    c::PartitioningPtr output_partitioning() const override { return c::CurrentAccess::get().local(fields_.get<1>()); }
+    std::vector<c::AnyTreeNode::AnyPtr> inner_children() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredHidden>::read(access, fields_.get<2>()); }
     std::string node_name() const override { return "NativePreparationInputFixture"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        check(children.empty(), "input is leaf");
-        return std::make_shared<Input>(output_, partitioning_, hidden_);
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        check(expressions.empty(), "input expression fields"); return copy_with_children({});
-    }
+    Ptr copy_with_children(Children children) const override { check(children.empty(), "input is leaf"); return make<Input>(output(), output_partitioning(), inner_children()); }
+    Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(), "input expression fields"); return copy_with_children({}); }
     bool same_parameters(const e::SparkPlan &other) const override {
         const auto &input = static_cast<const Input &>(other);
-        return output_ == input.output_ && partitioning_ == input.partitioning_ && hidden_ == input.hidden_;
+        return output() == input.output() && output_partitioning() == input.output_partitioning() && inner_children() == input.inner_children();
     }
-    size_t parameter_hash() const override { return output_.size(); }
-    BatchRDDPtr do_execute() const override { throw std::logic_error("metadata input has no Task backend"); }
+    size_t parameter_hash() const override { return output().size(); }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("metadata input has no Task backend"); }
 private:
-    const Attributes output_;
-    const c::PartitioningPtr partitioning_;
-    const std::vector<c::AnyTreeNode::AnyPtr> hidden_;
+    c::PlanningFields<StoredAttrs, cppgc::Member<const c::Partitioning>, StoredHidden> fields_;
 };
 class UnknownUnary final : public e::UnaryExecNode {
+    struct GCArgs { GCBase base; };
+    friend struct c::NodeFactory<UnknownUnary>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PP child) { return {prepare_base(access, child)}; }
 public:
-    explicit UnknownUnary(PP child) : UnaryExecNode(std::move(child)) {}
+    UnknownUnary(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnaryExecNode(access, std::move(args.base)) {}
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "UnknownJvmOperatorFixture"; }
     std::string arg_string(size_t) const override { return {}; }
@@ -90,20 +95,25 @@ public:
     JsonFields json_fields() const override { return {}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<UnknownUnary>(children.at(0)); }
+    Ptr copy_with_children(Children children) const override { return make<UnknownUnary>(children.at(0)); }
     Ptr copy_with_expressions(Expressions expressions) const override {
-        check(expressions.empty(), "unknown expression fields"); return copy_with_children(children());
+        check(expressions.empty(), "unknown expression fields"); return copy_with_children(Children(children().begin(), children().end()));
     }
     bool same_parameters(const e::SparkPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    BatchRDDPtr do_execute() const override { throw std::logic_error("unknown node cannot execute"); }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("unknown node cannot execute"); }
 };
 class HiddenExpression final : public c::LeafLike<c::Expression> {
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<cppgc::Member<const c::AnyTreeNode>, bool> fields; };
+    friend struct c::NodeFactory<HiddenExpression>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, c::AnyTreeNode::AnyPtr hidden = {}, bool python = false) {
+        return {capture_origin(), prepare_children(access, {}), {access.member(hidden), python}};
+    }
 public:
-    explicit HiddenExpression(c::AnyTreeNode::AnyPtr hidden = {}, bool python = false)
-        : LeafLike(Children{}), hidden_(std::move(hidden)), python_(python) {}
+    HiddenExpression(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { LeafLike::Trace(visitor); fields_.Trace(visitor); }
     std::vector<c::AnyTreeNode::AnyPtr> inner_children() const override {
-        return hidden_ ? std::vector<c::AnyTreeNode::AnyPtr>{hidden_} : std::vector<c::AnyTreeNode::AnyPtr>{};
+        return hidden() ? std::vector<c::AnyTreeNode::AnyPtr>{hidden()} : std::vector<c::AnyTreeNode::AnyPtr>{};
     }
     d::LogicalType data_type() const override { return d::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
@@ -113,28 +123,34 @@ public:
     JsonFields json_fields() const override { return {}; }
 protected:
     Ptr copy_with_children(Children children) const override {
-        check(children.empty(), "hidden expression is leaf"); return std::make_shared<HiddenExpression>(hidden_, python_);
+        check(children.empty(), "hidden expression is leaf"); return make<HiddenExpression>(hidden(), python());
     }
     bool same_parameters(const c::Expression &other) const override {
         const auto &expression = static_cast<const HiddenExpression &>(other);
-        return hidden_ == expression.hidden_ && python_ == expression.python_;
+        return hidden() == expression.hidden() && python() == expression.python();
     }
-    size_t parameter_hash() const override { return python_; }
+    size_t parameter_hash() const override { return python(); }
     std::vector<c::TreePattern> node_patterns() const override {
-        return python_ ? std::vector<c::TreePattern>{c::TreePattern::PYTHON_UDF} : std::vector<c::TreePattern>{};
+        return python() ? std::vector<c::TreePattern>{c::TreePattern::PYTHON_UDF} : std::vector<c::TreePattern>{};
     }
 private:
-    const c::AnyTreeNode::AnyPtr hidden_;
-    const bool python_;
+    c::AnyTreeNode::AnyPtr hidden() const { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    bool python() const { return fields_.get<1>(); }
+    c::PlanningFields<cppgc::Member<const c::AnyTreeNode>, bool> fields_;
 };
 class PhysicalSubqueryExpression final : public c::LeafLike<c::PlanExpression<e::SparkPlan>> {
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<cppgc::Member<const e::SparkPlan>, c::ExprId> fields; };
+    friend struct c::NodeFactory<PhysicalSubqueryExpression>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PlanPtr plan, c::ExprId id = c::ExprId::new_expr_id()) {
+        return {capture_origin(), prepare_children(access, {}), {access.member(plan), id}};
+    }
 public:
-    explicit PhysicalSubqueryExpression(PlanPtr plan, c::ExprId id = c::ExprId::new_expr_id())
-        : LeafLike(Children{}), plan_(std::move(plan)), id_(id) {}
-    const PlanPtr &plan() const override { return plan_; }
-    c::ExprId expr_id() const override { return id_; }
-    std::shared_ptr<const c::PlanExpression<e::SparkPlan>> with_new_plan(PlanPtr plan) const override {
-        return std::make_shared<PhysicalSubqueryExpression>(std::move(plan), id_);
+    PhysicalSubqueryExpression(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { LeafLike::Trace(visitor); fields_.Trace(visitor); }
+    PlanPtr plan() const override { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    c::ExprId expr_id() const override { return fields_.get<1>(); }
+    e::PlanningBorrow<const c::PlanExpression<e::SparkPlan>> with_new_plan(PlanPtr plan) const override {
+        return make<PhysicalSubqueryExpression>(std::move(plan), expr_id());
     }
     d::LogicalType data_type() const override { return d::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
@@ -145,24 +161,23 @@ public:
 protected:
     Ptr copy_with_children(Children children) const override {
         check(children.empty(), "physical subquery expression is leaf");
-        return std::make_shared<PhysicalSubqueryExpression>(plan_, id_);
+        return make<PhysicalSubqueryExpression>(plan(), expr_id());
     }
     bool same_parameters(const c::Expression &other) const override {
         const auto &expression = static_cast<const PhysicalSubqueryExpression &>(other);
-        return plan_ == expression.plan_ && id_ == expression.id_;
+        return plan() == expression.plan() && expr_id() == expression.expr_id();
     }
-    size_t parameter_hash() const override { return id_.hash_code(); }
+    size_t parameter_hash() const override { return expr_id().hash_code(); }
 private:
-    const PlanPtr plan_;
-    const c::ExprId id_;
+    c::PlanningFields<cppgc::Member<const e::SparkPlan>, c::ExprId> fields_;
 };
-auto key(const char *name) { return std::make_shared<c::AttributeReference>(name, d::LogicalType::INTEGER); }
+auto key(const char *name) { return make<c::AttributeReference>(name, d::LogicalType::INTEGER); }
 auto order(const c::Expression::Ptr &key) {
-    return std::make_shared<c::SortOrder>(key, c::SortDirection::ascending());
+    return make<c::SortOrder>(key, c::SortDirection::ascending());
 }
 auto input(const e::SparkPlan::Attributes &attributes) {
-    auto result = std::make_shared<Input>(attributes);
-    result->set_logical_link(std::make_shared<c::LocalRelation>(attributes));
+    auto result = make<Input>(attributes);
+    result->set_logical_link(make<c::LocalRelation>(attributes));
     return result;
 }
 PP prepare(PP plan, const e::NativeBatchPreparationOptions &options = {}) {
@@ -188,11 +203,11 @@ void source_order_and_required_preparation() {
     options.remove_redundant_sorts = false;
     options.remove_redundant_window_group_limits = false;
     options.optimize_out_repartition = false;
-    auto sort = std::make_shared<e::SortExec>(c::SortOrder::Ordering{order(k)}, true, scan);
+    auto sort = make<e::SortExec>(c::SortOrder::Ordering{order(k)}, true, scan);
     rejects([&] { e::validate_native_batch_preparation_output(sort, options); }, "unmet distribution");
-    const auto prepared = std::dynamic_pointer_cast<const e::SortExec>(prepare(sort, options));
-    const auto exchange = std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(prepared->child());
-    check(exchange && dynamic_cast<const c::RangePartitioning *>(exchange->output_partitioning().get()) &&
+    const auto prepared = cast<e::SortExec>(prepare(sort, options));
+    const auto exchange = cast<e::exchange::ShuffleExchangeExec>(prepared->child());
+    check(exchange && bool(cast<c::RangePartitioning>(exchange->output_partitioning())) &&
         exchange->output_partitioning()->num_partitions() == 7,
         "disabled optional optimizations retain mandatory global range distribution");
     check(e::exchange::ValidateRequirements::validate(*prepared), "prepared global order satisfies physical requirements");
@@ -200,60 +215,60 @@ void source_order_and_required_preparation() {
 void join_and_limit_requirements() {
     auto l = key("l"), r = key("r");
     auto left = input({l}), right = input({r});
-    auto join = std::make_shared<e::joins::SortMergeJoinExec>(e::SparkPlan::Expressions{l},
-        e::SparkPlan::Expressions{r}, std::make_shared<c::Inner>(), std::nullopt, left, right);
+    auto join = make<e::joins::SortMergeJoinExec>(e::SparkPlan::Expressions{l},
+        e::SparkPlan::Expressions{r}, make<c::Inner>(), std::nullopt, left, right);
     e::NativeBatchPreparationOptions options;
     options.requirements.num_shuffle_partitions = 6;
     options.requirements.default_num_shuffle_partitions = 6;
     const auto prepared = prepare(join, options);
     for (const auto &child : prepared->children()) {
-        const auto sort = std::dynamic_pointer_cast<const e::SortExec>(child);
+        const auto sort = cast<e::SortExec>(child);
         check(sort && !sort->global(), "join preparation installs required local sorting");
-        const auto shuffle = std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(sort->child());
+        const auto shuffle = cast<e::exchange::ShuffleExchangeExec>(sort->child());
         check(shuffle && shuffle->output_partitioning()->num_partitions() == 6,
             "join requirements install compatible six-way shuffle inputs");
     }
-    auto sorted = std::make_shared<e::SortExec>(c::SortOrder::Ordering{order(l)}, true, left);
-    sorted->set_logical_link(std::make_shared<c::Sort>(c::SortOrder::Ordering{order(l)}, true, left->logical_link()));
-    auto limit = std::make_shared<e::GlobalLimitExec>(5, sorted, 1);
-    const auto limited = std::dynamic_pointer_cast<const e::GlobalLimitExec>(prepare(limit, options));
-    const auto restored = std::dynamic_pointer_cast<const e::SortExec>(limited->child());
+    auto sorted = make<e::SortExec>(c::SortOrder::Ordering{order(l)}, true, left);
+    sorted->set_logical_link(make<c::Sort>(c::SortOrder::Ordering{order(l)}, true, left->logical_link()));
+    auto limit = make<e::GlobalLimitExec>(5, sorted, 1);
+    const auto limited = cast<e::GlobalLimitExec>(prepare(limit, options));
+    const auto restored = cast<e::SortExec>(limited->child());
     check(restored && !restored->global(), "limit ordering compensation runs after required Single shuffle");
-    const auto gathered = std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(restored->child());
-    check(gathered && dynamic_cast<const c::SinglePartition *>(gathered->output_partitioning().get()),
+    const auto gathered = cast<e::exchange::ShuffleExchangeExec>(restored->child());
+    check(gathered && bool(cast<c::SinglePartition>(gathered->output_partitioning())),
         "global limit retains its necessary Single input contract");
 }
 void capability_failures() {
     auto k = key("k"); auto scan = input({k});
-    auto range = std::make_shared<c::Range>(0, 10, 1, 2);
-    auto batch_range = std::make_shared<e::RangeExec>(range);
+    auto range = make<c::Range>(0, 10, 1, 2);
+    auto batch_range = make<e::RangeExec>(range);
     check(prepare(batch_range) == batch_range, "ordinary Range remains in the native batch preparation domain");
-    auto stream_range = std::make_shared<e::RangeExec>(std::make_shared<c::Range>(
+    auto stream_range = make<e::RangeExec>(make<c::Range>(
         0, 10, 1, 2, range->output(), true));
     rejects([&] { prepare(stream_range); }, "streaming Range");
-    rejects([&] { prepare(std::make_shared<e::PlanLater>(scan->logical_link())); }, "PlanLater");
-    rejects([&] { prepare(std::make_shared<UnknownUnary>(scan)); }, "no installed preparation contract");
-    auto scalar = std::make_shared<c::ScalarSubquery>(scan->logical_link());
-    auto project = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(scalar, "scalar")}, scan);
+    rejects([&] { prepare(make<e::PlanLater>(scan->logical_link())); }, "PlanLater");
+    rejects([&] { prepare(make<UnknownUnary>(scan)); }, "no installed preparation contract");
+    auto scalar = make<c::ScalarSubquery>(scan->logical_link());
+    auto project = make<e::ProjectExec>(e::ProjectExec::NamedList{
+        make<c::Alias>(scalar, "scalar")}, scan);
     rejects([&] { prepare(project); }, "subquery preparation");
-    auto physical = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(std::make_shared<PhysicalSubqueryExpression>(scan), "physical")}, scan);
+    auto physical = make<e::ProjectExec>(e::ProjectExec::NamedList{
+        make<c::Alias>(make<PhysicalSubqueryExpression>(scan), "physical")}, scan);
     rejects([&] { prepare(physical); }, "subquery preparation");
-    auto expression_inner = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(std::make_shared<HiddenExpression>(scalar), "hidden")}, scan);
+    auto expression_inner = make<e::ProjectExec>(e::ProjectExec::NamedList{
+        make<c::Alias>(make<HiddenExpression>(scalar), "hidden")}, scan);
     rejects([&] { prepare(expression_inner); }, "subquery preparation");
-    auto python = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(std::make_shared<HiddenExpression>(c::AnyTreeNode::AnyPtr{}, true), "python")}, scan);
+    auto python = make<e::ProjectExec>(e::ProjectExec::NamedList{
+        make<c::Alias>(make<HiddenExpression>(c::AnyTreeNode::AnyPtr{}, true), "python")}, scan);
     rejects([&] { prepare(python); }, "JVM/Python object");
     // Hidden inner children do not appear in ordinary SparkPlan/Expression foreach.
-    auto hidden = std::make_shared<Input>(e::SparkPlan::Attributes{k}, scan->output_partitioning(),
+    auto hidden = make<Input>(e::SparkPlan::Attributes{k}, scan->output_partitioning(),
         std::vector<c::AnyTreeNode::AnyPtr>{scalar});
     rejects([&] { prepare(hidden); }, "subquery preparation");
-    auto hidden_plan = std::make_shared<Input>(e::SparkPlan::Attributes{k}, scan->output_partitioning(),
-        std::vector<c::AnyTreeNode::AnyPtr>{std::make_shared<e::PlanLater>(scan->logical_link())});
+    auto hidden_plan = make<Input>(e::SparkPlan::Attributes{k}, scan->output_partitioning(),
+        std::vector<c::AnyTreeNode::AnyPtr>{make<e::PlanLater>(scan->logical_link())});
     rejects([&] { prepare(hidden_plan); }, "PlanLater");
-    auto streaming = std::make_shared<e::aggregate::SortAggregateExec>(std::nullopt, true, 2,
+    auto streaming = make<e::aggregate::SortAggregateExec>(std::nullopt, true, 2,
         e::aggregate::SortAggregateExec::NamedList{k}, e::aggregate::SortAggregateExec::AggregateList{},
         e::SparkPlan::Attributes{}, 0, e::aggregate::SortAggregateExec::NamedList{k}, scan);
     rejects([&] { prepare(streaming); }, "streaming aggregate");
@@ -273,9 +288,11 @@ void capability_failures() {
 }
 int main() {
     try {
-        source_order_and_required_preparation();
-        join_and_limit_requirements();
-        capability_failures();
+        cspark::test::physical::owner_run([] {
+            source_order_and_required_preparation();
+            join_and_limit_requirements();
+            capability_failures();
+        });
         std::cout << "native batch preparations passed\n";
         return 0;
     } catch (const std::exception &error) {

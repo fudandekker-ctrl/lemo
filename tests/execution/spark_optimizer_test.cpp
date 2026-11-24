@@ -7,10 +7,13 @@
 #include <atomic>
 #include <iostream>
 #include <thread>
+#include "managed_physical_fixture.hpp"
 namespace {
 namespace c = cspark::catalyst;
 namespace e = cspark::execution;
 namespace s = cspark::sql;
+using cspark::test::physical::make;
+using cspark::test::physical::cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *text) {
     try { action(); } catch (const c::UnsupportedOptimizerPath &error) {
@@ -20,17 +23,29 @@ template<class F> void rejects(F action, const char *text) {
     throw std::runtime_error(std::string("missing required rejection: ") + text);
 }
 class Strategy final : public e::SparkStrategy {
+    struct GCArgs {};
+    friend struct c::NodeFactory<Strategy>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
+    Strategy(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : SparkStrategy(access) {}
     Candidates apply(const c::LogicalPlan::Ptr &) const override { return {}; }
 };
 class Host final : public e::SparkOptimizer {
 public:
     enum class Selection { Full, User, Pushdown };
-    Host(std::shared_ptr<s::ExperimentalMethods> methods, c::OptimizerSettings settings = {}, Selection selection = Selection::Full)
-        : SparkOptimizer(nullptr, nullptr, std::move(methods), std::move(settings)), selection_(selection) {}
+private:
+    struct GCArgs { GCBase base; std::tuple<Selection> fields; };
+    friend struct c::NodeFactory<Host>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, s::ExperimentalMethods::Ptr methods,
+        c::OptimizerSettings settings = {}, Selection selection = Selection::Full) {
+        return {prepare_optimizer(access, {}, {}, methods, std::move(settings)), {selection}};
+    }
+public:
+    Host(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkOptimizer(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { SparkOptimizer::Trace(visitor); fields_.Trace(visitor); }
     std::vector<Batch> default_batches() const override {
-        if (selection_ == Selection::User) return {user_provided_optimizers_batch()};
-        if (selection_ == Selection::Pushdown) return {pushdown_partition_pruning_filters_batch()};
+        if (fields_.get<0>() == Selection::User) return {user_provided_optimizers_batch()};
+        if (fields_.get<0>() == Selection::Pushdown) return {pushdown_partition_pruning_filters_batch()};
         return SparkOptimizer::default_batches();
     }
     using SparkOptimizer::optimize_metadata_only_query_batch;
@@ -42,12 +57,12 @@ public:
     using SparkOptimizer::infer_window_group_limit_batch;
     using SparkOptimizer::replace_cte_with_repartition_batch;
 private:
-    const Selection selection_;
+    c::PlanningFields<Selection> fields_;
 };
 void clone_and_live_consumer() {
-    auto methods = std::make_shared<s::ExperimentalMethods>();
-    auto first = std::make_shared<Strategy>(), second = std::make_shared<Strategy>();
-    auto rule = std::make_shared<c::RemoveNoopOperators>();
+    auto methods = make<s::ExperimentalMethods>();
+    auto first = make<Strategy>(), second = make<Strategy>();
+    auto rule = make<c::RemoveNoopOperators>();
     methods->set_extra_strategies({first, second, first});
     methods->set_extra_optimizations({rule, rule});
     auto fork = methods->clone();
@@ -58,92 +73,104 @@ void clone_and_live_consumer() {
         "fork changes do not mutate original volatile sequences");
     methods->set_extra_strategies({first});
     check(fork->extra_strategies() == s::ExperimentalMethods::Strategies{second}, "original later updates do not mutate fork");
-    auto one = std::make_shared<c::OneRowRelation>();
-    auto project = std::make_shared<c::Project>(c::Project::ProjectList{}, one);
+    auto one = make<c::OneRowRelation>();
+    auto project = make<c::Project>(c::Project::ProjectList{}, one);
     cspark::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "7");
     c::OptimizerSettings settings;
     settings.rule_executor.testing = true;
-    Host optimizer(methods, settings, Host::Selection::User);
-    auto batch = optimizer.default_batches().at(0);
+    auto optimizer = make<Host>(methods, settings, Host::Selection::User);
+    auto batch = optimizer->default_batches().at(0);
     check(batch.name == "User Provided Optimizers" && batch.strategy.max_iterations == 7 && batch.rules.size() == 2,
         "source user batch uses optimizer fixed point and current ordered sequence");
-    check(optimizer.execute(project) == one, "actual RuleExecutor consumes source user batch and real RemoveNoopOperators");
+    check(optimizer->execute(project) == one, "actual RuleExecutor consumes source user batch and real RemoveNoopOperators");
     methods->set_extra_optimizations({});
-    check(optimizer.execute(project) == project && batch.rules.size() == 2,
+    check(optimizer->execute(project) == project && batch.rules.size() == 2,
         "subsequent assembly reads latest list while existing batch keeps immutable snapshot");
     fork->set_extra_optimizations({rule});
-    Host forked(fork, settings, Host::Selection::User);
-    check(forked.execute(project) == one && optimizer.execute(project) == project, "cloned optimizer state remains independent");
+    auto forked = make<Host>(fork, settings, Host::Selection::User);
+    check(forked->execute(project) == one && optimizer->execute(project) == project, "cloned optimizer state remains independent");
     const auto configuration = cspark::sql::internal::SQLConf::get();
     configuration->set_conf_string("spark.sql.optimizer.excludedRules", rule->rule_name());
-    check(forked.execute(project) == project, "inherited real rule exclusion applies to experimental batch");
+    check(forked->execute(project) == project, "inherited real rule exclusion applies to experimental batch");
     configuration->set_conf_string("spark.sql.optimizer.excludedRules", "missing.rule");
-    check(forked.execute(project) == one,
+    check(forked->execute(project) == one,
         "same SparkOptimizer reads updated exclusions when reassembling the experimental batch");
     configuration->set_conf_string("spark.sql.optimizer.excludedRules", rule->rule_name());
-    check(forked.execute(project) == project, "same SparkOptimizer can exclude the rule again");
+    check(forked->execute(project) == project, "same SparkOptimizer can exclude the rule again");
     configuration->unset_conf("spark.sql.optimizer.excludedRules");
-    check(forked.execute(project) == one,
+    check(forked->execute(project) == one,
         "clearing exclusions restores real experimental rule execution on the same SparkOptimizer");
 }
 void original_pushdown_and_guards() {
-    auto methods = std::make_shared<s::ExperimentalMethods>();
-    c::OptimizerSettings settings; settings.services = std::make_shared<c::OptimizerServices>();
-    Host pushdown(methods, settings, Host::Selection::Pushdown);
-    auto one = std::make_shared<c::OneRowRelation>();
-    auto project = std::make_shared<c::Project>(c::Project::ProjectList{}, one);
+    auto methods = make<s::ExperimentalMethods>();
+    c::OptimizerSettings settings; settings.services = make<c::OptimizerServices>(c::OptimizerServices::Arguments{});
+    auto pushdown = make<Host>(methods, settings, Host::Selection::Pushdown);
+    auto one = make<c::OneRowRelation>();
+    auto project = make<c::Project>(c::Project::ProjectList{}, one);
     auto predicate = c::Literal::false_literal();
-    auto filter = std::make_shared<c::Filter>(predicate, project);
-    auto result = pushdown.execute(filter);
-    auto rewritten = std::dynamic_pointer_cast<const c::Project>(result);
-    auto pushed = rewritten ? std::dynamic_pointer_cast<const c::Filter>(rewritten->child()) : nullptr;
+    auto filter = make<c::Filter>(predicate, project);
+    auto result = pushdown->execute(filter);
+    auto rewritten = cast<c::Project>(result);
+    auto pushed = rewritten ? cast<c::Filter>(rewritten->child()) : e::PlanningBorrow<const c::Filter>{};
     check(pushed && pushed->condition() == predicate && pushed->child() == one,
         "original post-partition-pruning fixed-point batch executes real predicate pushdown");
-    Host full(methods, settings);
-    check(full.pre_optimization_batches().empty() && full.post_hoc_optimization_batches().empty(), "only original optional hooks default to empty");
-    rejects([&] { full.default_batches(); }, "Operator Optimization");
-    rejects([&] { full.early_scan_push_down_rules(); }, "SchemaPruning");
-    rejects([&] { full.pre_cbo_rules(); }, "OptimizeMetadataOnlyDeleteFromTable");
-    rejects([&] { full.optimize_metadata_only_query_batch(); }, "OptimizeMetadataOnlyQuery");
-    rejects([&] { full.partition_pruning_batch(); }, "RowLevelOperationRuntimeGroupFiltering");
-    rejects([&] { full.inject_runtime_filter_batch(); }, "FixedPoint(1)");
-    rejects([&] { full.merge_scalar_subqueries_batch(); }, "MergeScalarSubqueries");
-    rejects([&] { full.cleanup_partition_pruning_filters_batch(); }, "CleanupDynamicPruningFilters");
-    rejects([&] { full.extract_python_udfs_batch(); }, "ExtractPythonUDTFs");
-    rejects([&] { full.infer_window_group_limit_batch(); }, "requires native constant evaluation");
-    auto cte_batch = full.replace_cte_with_repartition_batch();
+    auto full = make<Host>(methods, settings);
+    check(full->pre_optimization_batches().empty() && full->post_hoc_optimization_batches().empty(), "only original optional hooks default to empty");
+    rejects([&] { full->default_batches(); }, "Operator Optimization");
+    rejects([&] { full->early_scan_push_down_rules(); }, "SchemaPruning");
+    rejects([&] { full->pre_cbo_rules(); }, "OptimizeMetadataOnlyDeleteFromTable");
+    rejects([&] { full->optimize_metadata_only_query_batch(); }, "OptimizeMetadataOnlyQuery");
+    rejects([&] { full->partition_pruning_batch(); }, "RowLevelOperationRuntimeGroupFiltering");
+    rejects([&] { full->inject_runtime_filter_batch(); }, "FixedPoint(1)");
+    rejects([&] { full->merge_scalar_subqueries_batch(); }, "MergeScalarSubqueries");
+    rejects([&] { full->cleanup_partition_pruning_filters_batch(); }, "CleanupDynamicPruningFilters");
+    rejects([&] { full->extract_python_udfs_batch(); }, "ExtractPythonUDTFs");
+    rejects([&] { full->infer_window_group_limit_batch(); }, "requires native constant evaluation");
+    auto cte_batch = full->replace_cte_with_repartition_batch();
     check(cte_batch.name == "Replace CTE with Repartition" && cte_batch.rules.size() == 1 && cte_batch.strategy.kind == Host::Strategy::Kind::Once, "source final CTE batch is fully assembled");
-    auto protected_rules = full.non_excludable_rules();
-    auto base_rules = full.cspark::catalyst::Optimizer::non_excludable_rules();
+    auto protected_rules = full->non_excludable_rules();
+    auto base_rules = full->cspark::catalyst::Optimizer::non_excludable_rules();
     check(protected_rules.size() == base_rules.size() + 9 &&
         std::equal(base_rules.begin(), base_rules.end(), protected_rules.begin()) &&
         protected_rules[base_rules.size()] == "org.apache.spark.sql.catalyst.optimizer.ExtractPythonUDFFromJoinCondition" &&
         protected_rules.back() == "org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition", "source nine non-excludable additions preserve base and full rule identity");
 }
 void publication() {
-    auto methods = std::make_shared<s::ExperimentalMethods>();
-    auto rule = std::make_shared<c::RemoveNoopOperators>();
-    auto strategy = std::make_shared<Strategy>();
+    e::PlanningHeapHost host;
+    auto methods = host.export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<s::ExperimentalMethods>::make(access); });
+    auto rule = host.export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<c::RemoveNoopOperators>::make(access); });
+    auto strategy = host.export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<Strategy>::make(access); });
     std::atomic<bool> valid{true};
     std::thread writer([&] { for (int i = 0; i < 300; ++i) {
-        methods->set_extra_optimizations(i % 2 ? s::ExperimentalMethods::Optimizations{rule} : s::ExperimentalMethods::Optimizations{});
-        methods->set_extra_strategies(i % 2 ? s::ExperimentalMethods::Strategies{strategy} : s::ExperimentalMethods::Strategies{});
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            auto local = access.borrow(methods);
+            local->set_extra_optimizations(i % 2 ? s::ExperimentalMethods::Optimizations{access.borrow(rule)} : s::ExperimentalMethods::Optimizations{});
+        });
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            auto local = access.borrow(methods);
+            local->set_extra_strategies(i % 2 ? s::ExperimentalMethods::Strategies{access.borrow(strategy)} : s::ExperimentalMethods::Strategies{});
+        });
     }});
     std::thread reader([&] { for (int i = 0; i < 300; ++i) {
-        auto snapshot = methods->clone(); auto rules = snapshot->extra_optimizations(); auto strategies = snapshot->extra_strategies();
-        if (rules.size() > 1 || (!rules.empty() && rules.front() != rule) || strategies.size() > 1 || (!strategies.empty() && strategies.front() != strategy)) valid = false;
+        host.invoke([&](e::PlanningOwnerAccess &access) {
+            auto snapshot = access.borrow(methods)->clone(); auto rules = snapshot->extra_optimizations(); auto strategies = snapshot->extra_strategies();
+            if (rules.size() > 1 || (!rules.empty() && rules.front() != access.borrow(rule)) || strategies.size() > 1 || (!strategies.empty() && strategies.front() != access.borrow(strategy))) valid = false;
+        });
     }});
     writer.join(); reader.join();
     check(valid, "per-sequence volatile publication is coherent; no cross-sequence atomicity assumed");
+    methods.reset(); rule.reset(); strategy.reset();
+    host.collect(); host.close();
 }
 }
 int main() {
     try {
         cspark::test::initialize_planner_conf();
         using Conf = cspark::sql::internal::SQLConf;
-        for (const auto scenario : {clone_and_live_consumer, original_pushdown_and_guards, publication}) {
-            Conf::with_existing_conf(std::make_shared<Conf>(), scenario);
+        for (const auto scenario : {clone_and_live_consumer, original_pushdown_and_guards}) {
+            cspark::test::physical::owner_run([&] { Conf::with_existing_conf(Conf::create_native_safe(), scenario); });
         }
+        publication();
     }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
