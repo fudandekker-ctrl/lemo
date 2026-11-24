@@ -1,9 +1,169 @@
 #include "../native_sort_aggregate_fixture.hpp"
 #include "cspark/cli/query_planning.hpp"
+#include "cspark/execution/limit.hpp"
+#include "cspark/duckdb/types.hpp"
+#include "../../src/master/planning/physical_compilation.hpp"
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
 #include <iostream>
 namespace {
 using namespace cspark;
 namespace f=test::sort_aggregate;
+void factory_lineage_role(const NativeTaskFragment &fragment,const NativeTaskFragment &ordinary) {
+    namespace p=physical;
+    p::Columns columns;
+    for(size_t i=0;i<fragment.output_schema.size();++i) {
+        const auto &field=fragment.output_schema[i];
+        columns.push_back({p::ValueId(i+1),field.name,decode_duckdb_type(field.type),field.nullable,p::ValueRole::Business,{}});
+    }
+    const p::OutputRef producer{p::NodeId(901),0};
+    p::InputPort input;input.port=0;input.producer=producer;input.columns=columns;
+    input.domain=p::ConsumptionDomain::PerPartition;
+    for(size_t i=0;i<columns.size();++i)input.bindings.push_back({uint32_t(i),uint32_t(i),columns[i].value});
+    p::NodeDescription description{p::NodeId(902),{input},{{0,p::DatasetId(903),columns}},{},{}};
+    p::OrderSpec order;order.scope=p::OrderScope::PartitionLocal;
+    order.keys.push_back({{producer,0,columns.front().value},false,true,columns.front().comparison});
+    p::FragmentRequest request;request.identity={p::PlanId(904),0};request.session=p::SessionId(905);
+    request.kind=p::PhysicalNodeKind::Sort;request.node=description;request.hash_lineage=true;
+    request.selected_node=std::make_shared<p::SortNode>(description,order);request.synthetic_order=order;
+    request.output_schema=fragment.output_schema;
+    p::FragmentInput source;source.port=0;source.producer=producer;source.columns=columns;source.source_columns=columns;
+    source.schema=fragment.sources.front().schema;source.bindings=input.bindings;request.inputs.push_back(std::move(source));
+    const auto factory=[&](const p::FragmentRequest &) {
+        return p::EncodedPhysicalFragment{fragment,{{0,fragment.sources.front().port}},{}};
+    };
+    f::check(p::compilation::compile_fragment(request,factory).fragment.format_version==66,
+        "actual selected PartitionLocal Sort with explicit lineage was rejected");
+    auto changed=request;changed.hash_lineage=false;
+    f::rejects([&]{p::compilation::compile_fragment(changed,factory);});
+    changed=request;changed.kind=p::PhysicalNodeKind::Limit;
+    p::SliceSpec slice;slice.limit=1;slice.role=p::SliceRole::LocalCandidate;
+    changed.selected_node=std::make_shared<p::LimitNode>(description,slice);changed.synthetic_order.reset();
+    f::rejects([&]{p::compilation::compile_fragment(changed,factory);});
+    changed=request;auto global=order;global.scope=p::OrderScope::Global;
+    changed.selected_node=std::make_shared<p::SortNode>(description,global);changed.synthetic_order=global;
+    f::rejects([&]{p::compilation::compile_fragment(changed,factory);});
+    f::rejects([&]{p::compilation::compile_fragment(request,[&](const p::FragmentRequest &actual) {
+        auto encoded=factory(actual);encoded.fragment.output_lineage.clear();return encoded;
+    });});
+    const auto old_factory=[&](const p::FragmentRequest &) {
+        return p::EncodedPhysicalFragment{ordinary,{{0,ordinary.sources.front().port}},{}};
+    };
+    f::rejects([&]{p::compilation::compile_fragment(request,old_factory);});
+    changed=request;changed.hash_lineage=false;
+    f::check(p::compilation::compile_fragment(changed,old_factory).fragment.format_version==ordinary.format_version,
+        "ordinary selected Sort no longer accepts its original format39/40");
+}
+void restore_lineage(const std::shared_ptr<const NativeRDDPlanningServices> &services,
+        const NativeTaskFragment &fragment) {
+    auto session=services->open_compile_session();
+    const auto encoded=encode_native_task_fragment(fragment);
+    const auto decoded=decode_native_task_fragment(encoded);
+    f::check(same_native_task_fragment(fragment,decoded),"local Sort lineage wire roundtrip changed the frozen fragment");
+    auto restored=restore_native_task_plan(session->connection(),decoded);
+    f::check(restored.root && restored.root->types.size()==fragment.output_schema.size(),
+        "local Sort lineage restore changed its output layout");
+}
+void lineage_codec(const std::shared_ptr<NativeAggregateRDD> &rdd) {
+    const auto schema=native_rdd_task_output_schema(*rdd);
+    const auto ordinary=compile_native_aggregate_output_sort(*rdd,schema).computation->fragment();
+    auto session=rdd->services()->open_compile_session();
+    auto plan=restore_native_task_plan(session->connection(),ordinary);
+    const auto native=serialize_native_local_sort_lineage_fragment(session->connection(),plan);
+    const auto fragment=native_task_fragment(native,ordinary.sources,schema);
+    f::check(fragment.format_version==66 && native_task_protocol(fragment)==82 &&
+        fragment.state_codec==ordinary.state_codec && fragment.partitioning.scope==NativePartitionScope::RowLocal &&
+        !fragment.output_lineage.empty(),"local Sort lineage requires its distinct format/capability and native state identity");
+    f::check(fragment.output_lineage.front().output==schema.front().id &&
+        fragment.output_lineage.front().source.port==fragment.sources.front().port &&
+        fragment.output_lineage.front().source.field==fragment.sources.front().schema.front().id,
+        "actual grouping slot did not retain its exact source field across local Sort");
+    restore_lineage(rdd->services(),fragment);
+    auto changed=fragment;changed.output_lineage.front().source.port+=1;
+    f::rejects([&]{restore_lineage(rdd->services(),changed);});
+    changed=fragment;changed.output_lineage.front().source.field=fragment.sources.front().schema.at(1).id;
+    f::rejects([&]{restore_lineage(rdd->services(),changed);});
+    changed=fragment;changed.output_lineage.clear();
+    f::rejects([&]{restore_lineage(rdd->services(),changed);});
+    changed=fragment;changed.output_lineage.front().output=schema.at(1).id;
+    f::rejects([&]{restore_lineage(rdd->services(),changed);});
+    changed=fragment;changed.sources.front().schema.front().type={TypeKind::Integer};
+    changed.output_schema.front().type={TypeKind::Integer};
+    f::rejects([&]{restore_lineage(rdd->services(),changed);});
+    changed=fragment;changed.state_codec=!changed.state_codec;
+    f::rejects([&]{restore_lineage(rdd->services(),changed);});
+    auto mixed=native;mixed.local_pipeline=false;
+    f::rejects([&]{finalize_native_task_fragment(mixed,ordinary.sources,schema);});
+    mixed=native;mixed.aggregate_lineage=true;
+    f::rejects([&]{finalize_native_task_fragment(mixed,ordinary.sources,schema);});
+    mixed=native;mixed.local_sort_lineage=false;
+    f::rejects([&]{finalize_native_task_fragment(mixed,ordinary.sources,schema);});
+    // The ordinary entry remains format39/40: selecting lineage is explicit.
+    f::check(ordinary.format_version==(ordinary.state_codec?40U:39U),
+        "local Sort lineage silently reinterpreted the ordinary Sort codec");
+    auto illegal=restore_native_task_plan(session->connection(),ordinary);
+    const execution::LocalLimitExec limit(1,rdd->region());
+    illegal.root=compile_native_limit(limit,std::move(illegal.root));
+    f::rejects([&]{serialize_native_local_sort_lineage_fragment(session->connection(),illegal);});
+    auto no_order=restore_native_task_plan(session->connection(),ordinary);
+    const auto remove_order=[&](const auto &self,duckdb::unique_ptr<duckdb::LogicalOperator> &node)->bool {
+        if(node->type==duckdb::LogicalOperatorType::LOGICAL_ORDER_BY) {
+            auto child=std::move(node->children.at(0));node=std::move(child);return true;
+        }
+        return node->children.size()==1 && self(self,node->children.front());
+    };
+    f::check(remove_order(remove_order,no_order.root),"negative codec fixture omitted its actual Sort");
+    f::rejects([&]{serialize_native_local_sort_lineage_fragment(session->connection(),no_order);});
+    if(fragment.state_codec) {
+        auto state_order=restore_native_task_plan(session->connection(),ordinary);
+        auto *node=state_order.root.get();
+        while(node->type!=duckdb::LogicalOperatorType::LOGICAL_ORDER_BY && node->children.size()==1)
+            node=node->children.front().get();
+        f::check(node->type==duckdb::LogicalOperatorType::LOGICAL_ORDER_BY,"state-order fixture lost actual Sort");
+        auto &order=node->Cast<duckdb::LogicalOrder>();
+        auto &input=*node->children.at(0);
+        const auto bindings=input.GetColumnBindings();
+        const auto state=std::find_if(input.types.begin(),input.types.end(),[](const auto &type){return type.IsAggregateState();});
+        f::check(state!=input.types.end(),"state-order fixture lost its actual native state type");
+        const auto slot=size_t(state-input.types.begin());
+        order.orders.front().expression=duckdb::make_uniq<duckdb::BoundColumnRefExpression>(*state,bindings.at(slot));
+        f::rejects([&]{serialize_native_local_sort_lineage_fragment(session->connection(),state_order);});
+    } else {
+        factory_lineage_role(fragment,ordinary);
+        // A real native projection changes binding identities. Repeated direct
+        // key aliases retain the same input slot; a computed slot has no proof.
+        auto projected=restore_native_task_plan(session->connection(),ordinary);
+        const auto bindings=projected.root->GetColumnBindings();
+        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> expressions;
+        expressions.push_back(duckdb::make_uniq<duckdb::BoundColumnRefExpression>(projected.root->types[0],bindings[0]));
+        expressions.push_back(duckdb::make_uniq<duckdb::BoundColumnRefExpression>(projected.root->types[1],bindings[1]));
+        expressions.push_back(duckdb::make_uniq<duckdb::BoundConstantExpression>(duckdb::Value::BIGINT(7)));
+        expressions.push_back(duckdb::make_uniq<duckdb::BoundColumnRefExpression>(projected.root->types[0],bindings[0]));
+        auto projection=duckdb::make_uniq<duckdb::LogicalProjection>(duckdb::TableIndex(100000),std::move(expressions));
+        projection->children.push_back(std::move(projected.root));
+        projected.root=std::move(projection);projected.root->ResolveOperatorTypes();
+        auto filter=duckdb::make_uniq<duckdb::LogicalFilter>(duckdb::make_uniq<duckdb::BoundConstantExpression>(duckdb::Value::BOOLEAN(true)));
+        filter->children.push_back(std::move(projected.root));projected.root=std::move(filter);projected.root->ResolveOperatorTypes();
+        projected.types=projected.root->types;
+        auto aliases=native_intermediate_schema(projected.types);aliases[0].name="direct_key";aliases[3].name="same_key_again";
+        projected.names.clear();for(const auto &field:aliases)projected.names.emplace_back(field.name);
+        const auto encoded=native_task_fragment(serialize_native_local_sort_lineage_fragment(session->connection(),projected),ordinary.sources,aliases);
+        f::check(encoded.output_lineage.size()==3 && encoded.output_lineage[0].output==aliases[0].id &&
+            encoded.output_lineage[1].output==aliases[1].id && encoded.output_lineage[2].output==aliases[3].id &&
+            encoded.output_lineage[0].source.port==encoded.output_lineage[2].source.port &&
+            encoded.output_lineage[0].source.field==encoded.output_lineage[2].source.field &&
+            encoded.output_lineage[1].source.field!=encoded.output_lineage[0].source.field,
+            "duplicate direct aliases or a computed slot fabricated native key lineage");
+        restore_lineage(rdd->services(),encoded);
+        auto fabricated=encoded;fabricated.output_lineage.push_back({aliases[2].id,encoded.output_lineage.front().source});
+        f::rejects([&]{restore_lineage(rdd->services(),fabricated);});
+        fabricated=encoded;std::swap(fabricated.output_lineage[0].source,fabricated.output_lineage[1].source);
+        f::rejects([&]{restore_lineage(rdd->services(),fabricated);});
+    }
+}
 void exercise(const TableDefinition &fixed,bool complete) {
     f::Fixture fixture(fixed,true,complete);
     for(const auto &rdd:fixture.aggregates) {
@@ -34,6 +194,7 @@ void exercise(const TableDefinition &fixed,bool complete) {
                 f::check(core.computation->fragment().output_schema.at(ordinal)==sort.output_schema.at(ordinal),
                     "local ordering changed a native aggregate state payload slot");
         }
+        lineage_codec(rdd);
         auto request=f::request(*actual);
         request.aggregate_expressions[0]=std::make_shared<catalyst::AggregateExpression>(
             request.aggregate_expressions[0]->aggregate_function(),catalyst::AggregateMode::PartialMerge,false);
@@ -87,6 +248,63 @@ void grouped_single_final(const TableDefinition &fixed) {
     // Final refusal instead of silently extending its selected Hash contract.
     f::rejects([&]{f::Fixture disabled(fixed,false,false,false,true);});
 }
+void grouped_hash_lineage(const TableDefinition &fixed) {
+    for(bool enabled:{false,true}) {
+        f::Fixture fixture(fixed,enabled,false);
+        const auto lowered=lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(215),0},physical::SessionId(216));
+        f::check(lowered.query.stages.size()==2 && validate_plan(lowered.query).size()==2,
+            "Final lineage through actual local Sort changed the two original execution Stages");
+        size_t sort_proofs=0,final_proofs=0;
+        const auto inspect=[&](const auto &self,const NativeTaskFragment &fragment)->void {
+            if(is_native_region(fragment)) {
+                const auto region=decode_native_region(fragment);
+                for(const auto &node:region.nodes)self(self,node.fragment);
+                return;
+            }
+            if(fragment.format_version==66) {
+                f::check(!fragment.output_lineage.empty() && native_task_protocol(fragment)==82,
+                    "selected local Sort lost explicit lineage or its required capability");
+                ++sort_proofs;
+            }
+            if(fragment.format_version==54 || fragment.format_version==56) {
+                f::check(!fragment.output_lineage.empty() && !fragment.partitioning.keys.empty(),
+                    "Final core invented an inherited grouping domain without direct key lineage");
+                ++final_proofs;
+            }
+        };
+        for(const auto &stage:lowered.query.stages) {
+            inspect(inspect,*stage.native_fragment);
+            for(const auto &variant:stage.native_variants)inspect(inspect,variant);
+        }
+        f::check(sort_proofs>0 && final_proofs>0,
+            "enabled/disabled Final did not retain actual local Sort and aggregate lineage computations");
+        for(const auto &aggregate:fixture.aggregates) {
+            const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(aggregate->parent());
+            if(sorted) {
+                const auto parent=sorted->parent();
+                NativeRDDRegionSelection selection{sorted,{{sorted->region()->children().at(0),parent,
+                    native_rdd_task_output_schema(*parent),std::dynamic_pointer_cast<NativeDataSourceRDD>(parent)?
+                        NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
+                const auto ordinary=compile_native_rdd_region(selection).computation->fragment();
+                const auto inherited=compile_native_local_sort_lineage(selection).computation->fragment();
+                f::check(ordinary.format_version==(ordinary.state_codec?40U:39U) && inherited.format_version==66 &&
+                    ordinary.output_schema==inherited.output_schema && !inherited.output_lineage.empty(),
+                    "explicit lineage selection changed the ordinary Sort or its sealed storage layout");
+            }
+            if(aggregate->phase_binding()->phase()==catalyst::AggregateMode::Partial) {
+                const auto parent=aggregate->parent();
+                NativeRDDRegionSelection selection{aggregate,{{aggregate->region()->children().at(0),parent,
+                    native_rdd_task_output_schema(*parent),NativeRDDRegionInputRole::Boundary}}};
+                f::rejects([&]{compile_native_keyed_chain_lineage(selection);});
+                const auto compiled=aggregate->phase_binding()->is_sort_aggregate()?
+                    compile_native_aggregate_core(*aggregate):compile_native_rdd_region(selection);
+                const auto &partial=compiled.computation->fragment();
+                f::check(partial.format_version!=56 && partial.output_lineage.empty(),
+                    "ordinary map Partial acquired a false inherited Hash bucket capability");
+            }
+        }
+    }
+}
 void one_partition_is_not_single(const TableDefinition &fixed) {
     f::Fixture fixture(fixed,true,false);
     auto final=fixture.aggregates.front(),partial=fixture.aggregates.back();
@@ -111,7 +329,7 @@ int main() {
         DuckDBExecutor writer((directory.path/"writer").string());const auto file=directory.path/"input.parquet";
         writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(NULL,NULL),(1,20),(1,20),(2,NULL))t(key,value)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto fixed=discover_parquet_table({file,file});
-        exercise(fixed,false);exercise(fixed,true);grouped_single_final(fixed);
+        exercise(fixed,false);exercise(fixed,true);grouped_single_final(fixed);grouped_hash_lineage(fixed);
         one_partition_is_not_single(discover_parquet_table({file}));directory.success=true;
         std::cout<<"Native SortAggregate typed phases/core/local Sort contracts passed; no Worker execution claimed\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

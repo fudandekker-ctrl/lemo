@@ -112,6 +112,7 @@ struct NativeFragment {
     bool aggregate_lineage = false; // Format54: ordinary single grouping-key output proof.
     bool preserved_join_lineage = false; // Format50 / Task61: proven preserved-side Join lineage.
     bool local_pipeline = false; // Explicit partition-local Order/Limit capability.
+    bool local_sort_lineage = false; // Format66 / Task82: bound-slot lineage through an actual local Sort.
     bool partitioned_subquery = false;
     bool ordered_distinct = false;
     bool extended_nested_loop = false; // Task44: exact preserved-side or Cartesian contract.
@@ -149,6 +150,7 @@ NativeFragment serialize_native_map_fragment(duckdb::Connection &, NativeLogical
 NativeFragment serialize_native_range_fragment(duckdb::Connection &,NativeLogicalPlan &,const NativeRangeContract &);
 NativeFragment serialize_native_seeded_generator_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_local_pipeline_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+NativeFragment serialize_native_local_sort_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);
 
 NativeFragment serialize_native_rank_fragment(duckdb::Connection &, NativeLogicalPlan &, const NativeRankContract &);

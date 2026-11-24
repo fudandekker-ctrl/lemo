@@ -150,7 +150,7 @@ struct NativeTaskFragment {
     bool partition_pairs = false; // Format27: Hash-bucket Inner pairs; format53: global INNER/CROSS partition pairs.
     bool join_keys = false; // Format17: ordinary Join qualification. Format18 is retired.
     std::optional<NativeRangeContract> range = {}; // Format19, strict min/max range proof, terminal or intermediate.
-    std::vector<NativeOutputLineage> output_lineage; // Format21/28: direct retained columns; 28 also carries a codec.
+    std::vector<NativeOutputLineage> output_lineage; // Explicit proof formats; format66 is local Sort lineage with a state flag.
     std::optional<NativeOffsetContract> offset;
     std::optional<NativeRankContract> rank;
 };

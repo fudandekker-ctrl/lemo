@@ -778,6 +778,85 @@ std::optional<NativeHashKey> source_key(d::LogicalOperator &op, d::ColumnBinding
         !(ordered_source && op.type==d::LogicalOperatorType::LOGICAL_ORDER_BY)) return {};
     return source_key(*op.children.at(0), binding,ordered_source);
 }
+std::optional<NativeHashKey> local_sort_source_key(d::LogicalOperator &node, d::ColumnBinding binding) {
+    const auto bindings = node.GetColumnBindings();
+    const auto found = std::find(bindings.begin(), bindings.end(), binding);
+    if (found == bindings.end()) return {};
+    const auto position = static_cast<size_t>(found - bindings.begin());
+    if (node.type == d::LogicalOperatorType::LOGICAL_GET) return source_key(node, binding);
+    if (node.type == d::LogicalOperatorType::LOGICAL_PROJECTION) {
+        const auto &expression = *node.expressions.at(position);
+        if (expression.GetExpressionClass() != d::ExpressionClass::BOUND_COLUMN_REF) return {};
+        const auto &reference = expression.Cast<d::BoundColumnRefExpression>();
+        if (reference.Depth()) return {};
+        require(reference.GetReturnType().EqualsIncludingCollation(node.types.at(position)),
+            "local Sort lineage projection changed its declared slot type");
+        binding = reference.Binding();
+    } else require(node.type == d::LogicalOperatorType::LOGICAL_FILTER ||
+        node.type == d::LogicalOperatorType::LOGICAL_ORDER_BY,
+        "local Sort lineage crossed an unsupported operator");
+    auto &child = *node.children.at(0);
+    const auto child_bindings = child.GetColumnBindings();
+    const auto input = std::find(child_bindings.begin(), child_bindings.end(), binding);
+    require(input != child_bindings.end() &&
+        node.types.at(position).EqualsIncludingCollation(child.types.at(input - child_bindings.begin())),
+        "local Sort lineage slot changed its actual child binding or type");
+    return local_sort_source_key(child, binding);
+}
+// A distinct capability from ordinary row-local and legacy local-pipeline
+// graphs. Only actual bound slot references provide lineage; equal schemas do
+// not establish that a Project preserved a distribution key.
+std::vector<NativeOutputLineage> local_sort_lineage(d::LogicalOperator &root) {
+    auto *node = &root;
+    size_t orders = 0, depth = 0;
+    while (node->type != d::LogicalOperatorType::LOGICAL_GET) {
+        require(++depth <= 256 && node->children.size() == 1 &&
+            !node->HasSideEffects() && !node->HasVolatileExpressions(),
+            "local Sort lineage requires a pure unary graph");
+        if (node->type == d::LogicalOperatorType::LOGICAL_ORDER_BY) {
+            ++orders;
+            const auto &sort = node->Cast<d::LogicalOrder>();
+            auto &child = *node->children.front();
+            const auto bindings = child.GetColumnBindings();
+            require(!sort.orders.empty(), "local Sort lineage requires actual ordering keys");
+            for (const auto &order : sort.orders) {
+                require(order.expression->GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF,
+                    "local Sort lineage ordering key is not a bound input slot");
+                const auto &reference = order.expression->Cast<d::BoundColumnRefExpression>();
+                const auto found = std::find(bindings.begin(), bindings.end(), reference.Binding());
+                require(!reference.Depth() && found != bindings.end() &&
+                    reference.GetReturnType().EqualsIncludingCollation(child.types.at(found - bindings.begin())) &&
+                    !reference.GetReturnType().IsAggregateState(),
+                    "local Sort lineage ordering key changed its native input identity");
+            }
+        } else require(node->type == d::LogicalOperatorType::LOGICAL_PROJECTION ||
+            node->type == d::LogicalOperatorType::LOGICAL_FILTER,
+            "local Sort lineage contains an unsupported operator");
+        node = node->children.front().get();
+    }
+    const auto &get = node->Cast<d::LogicalGet>();
+    require(orders && node->children.empty() && get.function.bind == bind_source && get.bind_data,
+        "local Sort lineage requires actual Sort and one native input source");
+    const auto &source = get.bind_data->Cast<SourceData>().source;
+    const auto bindings = root.GetColumnBindings();
+    require(bindings.size() == root.types.size(), "local Sort lineage output binding width differs");
+    std::vector<NativeOutputLineage> result;
+    for (size_t i = 0; i < bindings.size(); ++i) {
+        const auto key = local_sort_source_key(root, bindings[i]);
+        if (!key) {
+            require(!root.types[i].IsAggregateState(), "local Sort lineage cannot compute an aggregate state payload");
+            continue;
+        }
+        require(key->port == source.port && key->field < source.types.size() &&
+            root.types[i].EqualsIncludingCollation(source.types[key->field]),
+            "local Sort lineage direct slot changed its source type or port");
+        // State is carried at its exact native type but is never evidence for
+        // a hash/order key, even if its storage carrier is an ordinary BLOB.
+        if (!root.types[i].IsAggregateState()) result.push_back({static_cast<uint32_t>(i), *key});
+    }
+    require(!result.empty(), "local Sort lineage has no direct visible source slot");
+    return result;
+}
 bool composition_graph(d::LogicalOperator &root) {
     using O=d::LogicalOperatorType;
     if(root.type==O::LOGICAL_UNION || root.type==O::LOGICAL_INTERSECT || root.type==O::LOGICAL_EXCEPT || root.type==O::LOGICAL_DISTINCT ||
@@ -2014,6 +2093,20 @@ NativeFragment serialize_native_local_pipeline_fragment(d::Connection &connectio
     result.local_pipeline = true;
     return result;
 }
+NativeFragment serialize_native_local_sort_lineage_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
+    auto result = serialize_native_fragment(connection, plan);
+    require(!result.composition && !result.window && !result.state_window && !result.any_join &&
+        !result.set_operations && !result.subqueries && !result.generators && !result.values &&
+        !result.join_keys && !result.topn && !result.range && !result.offset && !result.rank &&
+        !result.aggregate_lineage && !result.window_lineage && !result.dedup_lineage &&
+        !result.preserved_join_lineage && !result.partition_pairs,
+        "local Sort lineage mixed capabilities");
+    result.output_lineage = local_sort_lineage(*plan.root);
+    result.partitioning = NativePartitionContract{NativePartitionScope::RowLocal, {}};
+    result.local_pipeline = true;
+    result.local_sort_lineage = true;
+    return result;
+}
 NativeFragment serialize_native_topn_fragment(d::Connection &connection,NativeLogicalPlan &plan,NativeTopNRole role) {
     auto result=serialize_native_fragment(connection,plan);
     connection.context->RunFunctionInTransaction([&] {
@@ -2182,6 +2275,17 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if(fragment.local_pipeline) require(!fragment.topn && !fragment.range && !fragment.join_keys &&
             !fragment.composition && !fragment.window && !fragment.any_join && !fragment.set_operations &&
             !fragment.subqueries && !fragment.values && !fragment.generators, "local pipeline mixed capabilities");
+        if(fragment.local_sort_lineage) require(fragment.local_pipeline && !fragment.state_window &&
+            !fragment.offset && !fragment.rank && !fragment.aggregate_lineage && !fragment.window_lineage &&
+            !fragment.dedup_lineage && !fragment.preserved_join_lineage && !fragment.partition_pairs &&
+            !fragment.partitioned_subquery && !fragment.ordered_distinct && !fragment.extended_nested_loop &&
+            !fragment.topn_codec_candidate && !fragment.seeded_generator && !fragment.composite_join_keys &&
+            !fragment.composite_join_reuse && !fragment.composite_window_keys && !fragment.composite_distinct_keys &&
+            !fragment.composite_set_keys && !fragment.composite_aggregate_lineage && !fragment.window_frames &&
+            !fragment.window_values && !fragment.window_ranges &&
+            !fragment.output_lineage.empty(), "local Sort lineage mixed capabilities or missing proof");
+        else if(fragment.local_pipeline) require(fragment.output_lineage.empty(),
+            "legacy local pipeline cannot declare output lineage");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role,fragment.topn_codec_candidate),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys,false,fragment.composite_join_keys,fragment.composite_window_keys,fragment.composite_distinct_keys,fragment.composite_set_keys,fragment.composite_aggregate_lineage);
         if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
@@ -2265,7 +2369,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         }
         require(same_types(std::vector<d::LogicalType>(root->types.begin(), root->types.end()), fragment.types),
             "native fragment result type mismatch");
-        if(!fragment.output_lineage.empty()) {
+        if(fragment.local_sort_lineage) {
+            require(fragment.output_lineage == local_sort_lineage(*root),
+                "native local Sort lineage differs from actual bound slots");
+        } else if(!fragment.output_lineage.empty()) {
             std::optional<uint32_t> retained_port;
             if (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::BroadcastJoin)
                 retained_port=fragment.partitioning->broadcast->probe_port;

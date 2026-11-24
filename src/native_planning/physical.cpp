@@ -107,7 +107,7 @@ struct NativePlanningSession::Impl {
         std::vector<NativeTaskSource> sources;
         Schema output_schema;
         bool hash_lineage = false, complete_aggregate = false, single_domain = false, ordered_distinct = false;
-        bool nested_loop = false, partitioned_subquery = false, local_pipeline = false, seeded_generator = false;
+        bool nested_loop = false, partitioned_subquery = false, local_pipeline = false, local_sort_lineage = false, seeded_generator = false;
         bool window_group_limit = false, composite_window_keys = false, composite_distinct_keys = false, composite_set_keys = false;
         bool partial_groups = false, composite_join_keys = false, aggregate_lineage = false, window_lineage = false, composite_aggregate_lineage = false, dedup_lineage = false;
         std::optional<NativeBroadcastJoin> broadcast;
@@ -185,6 +185,7 @@ struct NativePlanningSession::Impl {
         else if(program->composite_window_keys) fragment=serialize_native_composite_window_fragment(encoding,body);
         else if (program->window_group_limit) fragment = serialize_native_window_group_limit_fragment(encoding, body);
         else if (program->seeded_generator) fragment = serialize_native_seeded_generator_fragment(encoding,body);
+        else if (program->local_sort_lineage) fragment = serialize_native_local_sort_lineage_fragment(encoding, body);
         else if (program->local_pipeline) fragment = serialize_native_local_pipeline_fragment(encoding, body);
         else if (program->topn) fragment = serialize_native_topn_fragment(encoding, body, *program->topn);
         else if(program->partitioned_subquery) fragment=serialize_native_partitioned_subquery_fragment(encoding,body,program->probe,program->builds);
@@ -3292,7 +3293,11 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
         program->composite_aggregate_lineage = program->aggregate_lineage && p::aggregate_group_keys(*request.selected_node)->size()>1;
         program->window_lineage = request.hash_lineage && request.kind==p::PhysicalNodeKind::Window;
         program->dedup_lineage = request.hash_lineage && (request.kind==p::PhysicalNodeKind::Distinct || request.kind==p::PhysicalNodeKind::SetOperation);
-        program->hash_lineage = request.hash_lineage && !program->aggregate_lineage && !program->window_lineage && !program->dedup_lineage;
+        const auto *local_sort = dynamic_cast<const p::SortNode *>(request.selected_node.get());
+        program->local_sort_lineage = request.hash_lineage && request.kind==p::PhysicalNodeKind::Sort && local_sort &&
+            local_sort->parameters().scope==p::OrderScope::PartitionLocal && !request.range;
+        program->hash_lineage = request.hash_lineage && !program->aggregate_lineage && !program->window_lineage &&
+            !program->dedup_lineage && !program->local_sort_lineage;
         program->composite_join_keys=(request.kind==p::PhysicalNodeKind::HashPartitionedJoin ||
             request.kind==p::PhysicalNodeKind::BroadcastJoin) && request.partition_keys.size()>2;
         program->partial_groups = request.kind==p::PhysicalNodeKind::PartialAggregate && request.aggregate_states.empty();

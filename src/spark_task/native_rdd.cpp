@@ -1423,8 +1423,45 @@ NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitRDD &rdd,c
     return {std::move(checked),1,{{0,1}},std::move(layout)};
 }
 }
-NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
-        const std::optional<Schema> &storage_schema) {
+namespace {
+enum class NativeRegionLineage { None, LocalSort, HashShuffle, FinalAggregate };
+std::shared_ptr<const NativeShuffledRDD> final_hash_input(const NativeAggregateRDD &aggregate) {
+    const auto &phase=aggregate.phase_binding();
+    if(!phase || phase->phase()!=c::AggregateMode::Final || phase->group_input_ordinals().empty())return {};
+    auto parent=std::shared_ptr<const NativeBatchRDD>(aggregate.parent());
+    while(const auto narrow=std::dynamic_pointer_cast<const NativeNarrowRDD>(parent)) {
+        require(std::dynamic_pointer_cast<const e::SortExec>(narrow->region()) &&
+            same_attributes(narrow->region()->output(),narrow->parent()->region()->output()),
+            "native aggregate lineage requires actual ordering-only input wrappers");
+        parent=narrow->parent();
+    }
+    const auto shuffle=std::dynamic_pointer_cast<const NativeShuffledRDD>(parent);
+    if(!shuffle || !shuffle->hash_binding())return {};
+    const auto hash=std::dynamic_pointer_cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
+    require(hash && shuffle->hash_binding()->input_ordinals()==phase->group_input_ordinals(),
+        "native Final lineage grouping differs from its actual Hash Shuffle");
+    shuffle->handle()->validate(shuffle->dependency());
+    shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
+    return shuffle;
+}
+NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage) {
+    if(lineage==NativeRegionLineage::LocalSort) {
+        const auto narrow=std::dynamic_pointer_cast<const NativeNarrowRDD>(selection.root);
+        const auto sort=narrow?std::dynamic_pointer_cast<const e::SortExec>(narrow->region()):nullptr;
+        require(narrow && sort && !sort->global() && narrow->sort_binding(),
+            "local Sort lineage requires its actual partition-local Sort RDD and binding");
+    } else if(lineage==NativeRegionLineage::HashShuffle) {
+        const auto shuffle=std::dynamic_pointer_cast<const NativeShuffledRDD>(selection.root);
+        const auto hash=shuffle?std::dynamic_pointer_cast<const c::HashPartitioning>(shuffle->region()->output_partitioning()):nullptr;
+        require(shuffle && hash && shuffle->hash_binding(),"Hash reader lineage requires actual Hash Shuffle binding");
+        shuffle->handle()->validate(shuffle->dependency());
+        shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
+    } else if(lineage==NativeRegionLineage::FinalAggregate) {
+        const auto aggregate=std::dynamic_pointer_cast<const NativeAggregateRDD>(selection.root);
+        require(aggregate && final_hash_input(*aggregate),"Final lineage requires its actual complete Hash input domain");
+    }
+
     require(!selection.root || !native_coalesced_input(*selection.root),
         "native Coalesce compilation requires its actual grouped-source scope");
     require(!std::dynamic_pointer_cast<const NativeUnionRDD>(selection.root),
@@ -1749,9 +1786,12 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
         "selected local Limit requires its actual preceding computed cutoff");
     const bool local_pipeline=!window && !global_limits && !global_sort && !any_join && (local_sort || local_limits || ordered_local);
     const auto window_hash=window?window->window_binding()->hash_binding():nullptr;
-    auto fragment=window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
+    auto fragment=lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
+        lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
+        window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
         local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
         composite_join ? serialize_native_composite_join_fragment(connection,plan) : serialize_native_fragment(connection,plan);
+    if(lineage==NativeRegionLineage::FinalAggregate)attach_native_aggregate_lineage(fragment,plan);
     if(window) {
         require(fragment.window && !fragment.window_frames && !fragment.composition && fragment.partitioning,
             "native Window fragment differs from its qualified complete capability");
@@ -1778,6 +1818,15 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
     std::vector<NativeRDDTaskPortBinding> ports;
     for(size_t i=0;i<sources.size();++i)ports.push_back({uint32_t(i),sources[i].port});
     return {std::move(checked),sources.size()==1?sources.front().port:0,std::move(ports),std::move(output_layout)};
+}
+} // namespace
+NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::None);
+}
+NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::LocalSort);
 }
 NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partition, TaskContext &task) const {
     std::shared_ptr<TaskContext> context;
@@ -2082,8 +2131,9 @@ void NativeAggregatePhaseBinding::revalidate_actual(d::Connection &connection,co
         states_[i]->revalidate(connection,*function);
     }
 }
-NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregateRDD &rdd,
-        const std::optional<Schema> &storage_schema) {
+namespace {
+NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregateRDD &rdd,
+        const std::optional<Schema> &storage_schema,NativeRegionLineage lineage) {
     const auto actual=std::dynamic_pointer_cast<const e::aggregate::SortAggregateExec>(rdd.region());
     const auto &phase=rdd.phase_binding();
     require(actual && phase && phase->is_sort_aggregate(),"native aggregate core requires actual SortAggregate phase proof");
@@ -2104,8 +2154,29 @@ NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregateRDD &
     plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
     for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
     auto fragment=serialize_native_fragment(connection,plan);
+    if(lineage==NativeRegionLineage::FinalAggregate) {
+        require(bool(final_hash_input(rdd)),"native aggregate core lineage requires its actual complete Hash input");
+        attach_native_aggregate_lineage(fragment,plan);
+    }
     auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
     return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
+} // namespace
+NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregateRDD &rdd,
+        const std::optional<Schema> &storage_schema) {
+    return compile_native_aggregate_core_impl(rdd,storage_schema,NativeRegionLineage::None);
+}
+NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &selection,
+        const std::optional<Schema> &storage_schema) {
+    if(std::dynamic_pointer_cast<const NativeShuffledRDD>(selection.root))
+        return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::HashShuffle);
+    const auto aggregate=std::dynamic_pointer_cast<const NativeAggregateRDD>(selection.root);
+    require(aggregate && final_hash_input(*aggregate),"keyed chain lineage requires actual Hash reader or grouped Final");
+    if(aggregate->phase_binding()->is_sort_aggregate()) {
+        require(selection.inputs.empty(),"SortAggregate core lineage uses only its own certified parent/layout");
+        return compile_native_aggregate_core_impl(*aggregate,storage_schema,NativeRegionLineage::FinalAggregate);
+    }
+    return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::FinalAggregate);
 }
 NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregateRDD &rdd,
         const std::optional<Schema> &storage_schema) {

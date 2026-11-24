@@ -859,6 +859,42 @@ int main() {
                 rejects([&]{validate_native_task_fragment(wrong);});
             }
             for(const bool codec:{false,true}) {
+                // Protocol metadata only: native restore separately authenticates
+                // the opaque Sort graph and direct bound-slot mapping.
+                auto sorted=identity;sorted.format_version=66;sorted.state_codec=codec;
+                const auto port=sorted.sources.front().port,field=sorted.sources.front().schema.front().id;
+                sorted.partitioning={NativePartitionScope::RowLocal,{}};
+                sorted.output_lineage={{sorted.output_schema.front().id,{port,field}}};
+                const auto fragment_wire=encode_native_task_fragment(sorted);
+                require(native_task_protocol(sorted)==82 && same_native_task_fragment(sorted,
+                    decode_native_task_fragment(fragment_wire)),"local Sort lineage flags/text roundtrip");
+                check_fragment_size(sorted);
+                auto selected=task;selected.native_fragment=sorted;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{port,{0}}};
+                require(required_task_protocol(selected)==82 && !task_protocol_compatible(selected,81) &&
+                    task_protocol_compatible(selected,82),"local Sort lineage admitted Worker81");
+                sparse_roundtrip(selected);
+                auto region=make_native_region_base({{{1,sorted,{{port,0,port,{}}}}},{{0,1}}},sorted.sources)->fragment();
+                require(native_task_protocol(region)==82,"region hid local Sort lineage capability");
+                selected.native_fragment=region;sparse_roundtrip(selected);
+                auto old=encode_task_spec(selected);
+                old.replace(0,std::string("CSPARK_TASK 82").size(),"CSPARK_TASK 81");
+                rejects([&]{decode_task_spec(old);});
+                auto wrong=sorted;wrong.format_version=65;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.output_lineage.clear();rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.partitioning.scope=NativePartitionScope::Single;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.partitioning.keys={{port,field}};rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.sources.push_back(sorted.sources.front());wrong.sources.back().port=port+1;
+                rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.output_lineage.front().source.port=port+1;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.output_lineage.front().source.field=UINT32_MAX;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.output_lineage.push_back(wrong.output_lineage.front());rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.window=true;rejects([&]{validate_native_task_fragment(wrong);});
+                wrong=sorted;wrong.partitioning.probe_port=port;rejects([&]{validate_native_task_fragment(wrong);});
+                // Existing local pipelines must not acquire lineage by a label change.
+                wrong=sorted;wrong.format_version=codec?40:39;rejects([&]{validate_native_task_fragment(wrong);});
+            }
+            for(const bool codec:{false,true}) {
                 auto subquery=identity;subquery.format_version=codec?38:37;subquery.output_lineage.clear();
                 subquery.subqueries=true;subquery.state_codec=codec;
                 auto build=subquery.sources.front();build.port=2;build.identity+="-subquery-build";subquery.sources.push_back(build);

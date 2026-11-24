@@ -221,12 +221,13 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
         lineage.source.field=static_cast<uint32_t>(field-source->schema.begin());
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
-    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==55 || fragment.format_version==56 || fragment.format_version==57 || fragment.format_version==58 || fragment.format_version==59 || fragment.format_version==60 || fragment.format_version==61 || fragment.format_version==62 || fragment.format_version==63 || fragment.format_version==64) && fragment.state_codec);
+    result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==55 || fragment.format_version==56 || fragment.format_version==57 || fragment.format_version==58 || fragment.format_version==59 || fragment.format_version==60 || fragment.format_version==61 || fragment.format_version==62 || fragment.format_version==63 || fragment.format_version==64 || fragment.format_version==66) && fragment.state_codec);
     result.state_window=fragment.format_version==49;
     result.topn=fragment.topn;result.range=fragment.range;result.offset=fragment.offset;result.rank=fragment.rank;
     result.topn_codec_candidate=fragment.format_version==32;
     result.seeded_generator=fragment.format_version==41 || fragment.format_version==42;
-    result.local_pipeline=fragment.format_version==39 || fragment.format_version==40;
+    result.local_pipeline=fragment.format_version==39 || fragment.format_version==40 || fragment.format_version==66;
+    result.local_sort_lineage=fragment.format_version==66;
     result.partitioned_subquery=fragment.format_version==37 || fragment.format_version==38;
     result.ordered_distinct=fragment.format_version==36 || fragment.format_version==58;
     result.left_build_nested_loop=fragment.format_version==64;
@@ -264,6 +265,20 @@ Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
 }
 static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema) {
+    if(fragment.local_sort_lineage) require(fragment.local_pipeline && fragment.partitioning &&
+        fragment.partitioning->scope==NativePartitionScope::RowLocal && fragment.partitioning->keys.empty() &&
+        !fragment.output_lineage.empty() && !fragment.topn && !fragment.range && !fragment.offset && !fragment.rank &&
+        !fragment.composition && !fragment.window && !fragment.state_window && !fragment.any_join &&
+        !fragment.set_operations && !fragment.subqueries && !fragment.generators && !fragment.values &&
+        !fragment.join_keys && !fragment.partition_pairs && !fragment.aggregate_lineage && !fragment.window_lineage &&
+        !fragment.dedup_lineage && !fragment.preserved_join_lineage && !fragment.partitioned_subquery &&
+        !fragment.ordered_distinct && !fragment.extended_nested_loop && !fragment.topn_codec_candidate &&
+        !fragment.seeded_generator && !fragment.window_frames && !fragment.window_values && !fragment.window_ranges &&
+        !fragment.composite_join_keys && !fragment.composite_join_reuse && !fragment.composite_window_keys &&
+        !fragment.composite_distinct_keys && !fragment.composite_set_keys && !fragment.composite_aggregate_lineage,
+        "native local Sort lineage mixed capability or missing exact proof");
+    else if(fragment.local_pipeline) require(fragment.output_lineage.empty(),
+        "legacy local pipeline cannot declare output lineage");
     NativeTaskFragment result{fragment.format_version, fragment.engine_version, native_fragment_build_id,
         fragment.payload, std::move(sources), std::move(output_schema), {}};
     if (fragment.partitioning) {
@@ -318,6 +333,7 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec && !fragment.ordered_distinct))) result.format_version=30;
     if(fragment.partitioned_subquery)result.format_version=fragment.state_codec?38:37;
     if(fragment.local_pipeline) {result.format_version=fragment.state_codec?40:39;result.state_codec=fragment.state_codec;}
+    if(fragment.local_sort_lineage) {result.format_version=66;result.state_codec=fragment.state_codec;}
     if(fragment.seeded_generator) {result.format_version=fragment.state_codec?42:41;result.state_codec=fragment.state_codec;}
     if(fragment.offset) {result.format_version=fragment.state_codec?44:43;result.state_codec=fragment.state_codec;result.offset=fragment.offset;result.rank=fragment.rank;}
     if(fragment.rank){result.format_version=fragment.state_codec?48:47;result.state_codec=fragment.state_codec;result.rank=fragment.rank;}

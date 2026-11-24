@@ -250,7 +250,12 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             (request.kind==PhysicalNodeKind::Sort && dynamic_cast<const SortNode &>(*request.selected_node).parameters().scope==OrderScope::PartitionLocal && !selected_range_sort) ||
             (request.kind==PhysicalNodeKind::Limit && dynamic_cast<const LimitNode &>(*request.selected_node).parameters().role==SliceRole::LocalCandidate) ||
             (request.kind==PhysicalNodeKind::PartitionLocal && dynamic_cast<const PartitionLocalNode &>(*request.selected_node).parameters().partitioned_order);
-        require(local_pipeline == (encoded.fragment.format_version==39 || encoded.fragment.format_version==40),
+        const bool local_sort_lineage=local_pipeline && request.kind==PhysicalNodeKind::Sort && request.hash_lineage;
+        require(local_sort_lineage == (encoded.fragment.format_version==66),
+            "native codec changed selected local Sort lineage role");
+        if(local_sort_lineage)
+            require(!encoded.fragment.output_lineage.empty(),"selected local Sort lost its bound-slot lineage");
+        require(local_pipeline == (encoded.fragment.format_version==39 || encoded.fragment.format_version==40 || encoded.fragment.format_version==66),
             "native codec changed selected local Order/Limit role: node=" + std::to_string(request.node.id.value) +
                 " kind=" + std::to_string(static_cast<unsigned>(request.kind)) +
                 " expected_local=" + std::to_string(local_pipeline) + " format=" + std::to_string(encoded.fragment.format_version) +

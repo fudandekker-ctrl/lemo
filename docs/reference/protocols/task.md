@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[NativeTaskFragment](../../../include/cspark/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）：table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82：v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；不接受未实现的format65。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -110,6 +110,16 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 ### Task v49/v50 局部排序及有限候选
 
 格式39要求 Task49，带无损 codec 的格式40要求 Task50；两者只接纳单来源 RowLocal，禁止 Hash/Broadcast/Map 角色、TopN/Range 元数据及其他图能力混用。codec 标志必须与格式40一致。Worker 重建实际树后只允许 Project/Filter/Sort 单子链与最多一次常量正 Limit，局部 offset 必须为零，输入必须是唯一登记代理；聚合、Window、Join、独立种子与 OFFSET-only 均拒绝。冻结的物理计算区分局部候选、最终 Limit 与逐分区有序程序；候选的最终 N+offset 配对和完整消费在物理图校验，最终 Limit 仍通过完整域执行。旧 RowLocal 格式不能冒充此能力。
+
+### Task v82：显式 local Sort lineage（format66，实现待验证）
+
+format66 是新增资格的 wire 唯一标识，复用 `native_join_keys` 中的显式 `state_codec` flag 和 `native_lineage` 的输出字段→来源端口/字段映射，不增加第二个可独立切换的 wire bool。只允许 RowLocal、单来源、实际包含 Order 的 Project/Filter/Order 单子链；不混入 Limit/Offset/TopN/Join/Aggregate/Window/Set/Generator/Range、Hash/Map/Broadcast 角色或来源重组。旧39/40不携 lineage，继续沿原49/50及原 matcher；格式65仍未实现且明确拒绝，不能因Worker能力上限提高就视作已支持SMJ。
+
+Native owner 在 encode 与 restore 使用同一 matcher，从实际 bound ColumnBinding/Slot 逐层追溯每个直接输出的来源和完整 native 类型；Project 计算列不提供 lineage，Order/Filter 只能传递真实 binding，最终 lineage 必须与重新计算结果完全一致。native aggregate state 只可作为同 native 类型的直接非 key payload，不能充当排序/Hash键；相同 BLOB carrier 本身不构成 state 或 key 身份。协议值层只验证非空、唯一、字段/端口/类型等结构，不能从 carrier 猜 AggregateState；实际语义由 native restore 重证，不能以 wire metadata 自证。
+
+Driver 的既有 Final54/56 Narrow 证明可沿实际 Sort66→Hash reader21/28 的准确映射继续回溯到真实 HashShuffle，完整 key tuple、Hash family、来源字段及 bucket 归属仍须一致，state/producer/phase 证书不变。普通map Partial不因格式新增而获得继承桶证明，Final不伪装RowLocal，不新增Task/Stage物化。消费范围见[SortAggregate交接](../spark-plan.md#local-sort-lineage-codec-decision)。
+
+format66 最低 Task82，包含它的 Region 取所有子计算最高能力；最终选择该fragment后，即使经原Task75结果端口或ordinary sparse封装，required能力仍为82，旧Worker81在dispatch前拒绝。只补本范围已有封套交接，不自动开放其它表写/read-schema wrapper组合。`task_protocol` 的结构往返、Region/result/sparse/Protobuf/snapshot与旧Worker拒绝，以及native Sort tests的实际映射/篡改恢复场景已准备，尚未构建或执行该修订制品。
 
 ### Task v47/v48 分区闭合区域
 

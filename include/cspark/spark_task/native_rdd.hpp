@@ -125,6 +125,12 @@ struct NativeRDDCompiledRegion {
 Schema native_rdd_task_output_schema(const NativeBatchRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+// Selected actual local Sort with native bound-slot lineage. Ordinary Sort
+// compilation retains its existing 39/40 capability.
+NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+// Exact selected Hash reader/grouped Final chain, using existing certified
+// lineage codecs. No arbitrary RDD or map Partial receives this capability.
+NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
 // Exact actual SortAggregate phase split; no generic deferred-order capability.
 NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregateRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregateRDD &, const std::optional<Schema> & = {});

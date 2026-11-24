@@ -13,18 +13,24 @@ using namespace cspark;
 namespace f=test::sort_aggregate;
 struct Built {NativeRDDExecution execution;bool complete,empty,enabled;std::weak_ptr<NativePlanningRuntime> runtime;};
 Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty,bool cleanup_enabled=true) {
-    f::Fixture fixture(fixed,enabled,complete,empty,false,cleanup_enabled);
-    auto execution=lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(211),0},physical::SessionId(212));
-    f::check(execution.query.stages.size()==2 && validate_plan(execution.query).size()==2,
-        "aggregate core/local Sort added a materialization Stage");
-    unsigned tasks=0;
-    for(const auto &stage:execution.query.stages) {
-        tasks+=unsigned(stage.tasks.size());
-        f::check(stage.tasks.size()==size_t(stage.id==execution.query.result_stage?(complete?1:4):3),
-            "SortAggregate changed the original map/reducer partition domain");
+    try {
+        f::Fixture fixture(fixed,enabled,complete,empty,false,cleanup_enabled);
+        auto execution=lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(211),0},physical::SessionId(212));
+        f::check(execution.query.stages.size()==2 && validate_plan(execution.query).size()==2,
+            "aggregate core/local Sort added a materialization Stage");
+        unsigned tasks=0;
+        for(const auto &stage:execution.query.stages) {
+            tasks+=unsigned(stage.tasks.size());
+            f::check(stage.tasks.size()==size_t(stage.id==execution.query.result_stage?(complete?1:4):3),
+                "SortAggregate changed the original map/reducer partition domain");
+        }
+        f::check(tasks==(complete?4U:7U),"core/local Sort dispatched extra Tasks");
+        return {std::move(execution),complete,empty,enabled,fixture.runtime};
+    } catch(const std::exception &error) {
+        throw std::runtime_error("SortAggregate compile enabled="+std::to_string(enabled)+
+            " complete="+std::to_string(complete)+" empty="+std::to_string(empty)+
+            " cleanup="+std::to_string(cleanup_enabled)+": "+error.what());
     }
-    f::check(tasks==(complete?4U:7U),"core/local Sort dispatched extra Tasks");
-    return {std::move(execution),complete,empty,enabled,fixture.runtime};
 }
 struct OrderObservations {
     std::set<uint32_t> outputs;

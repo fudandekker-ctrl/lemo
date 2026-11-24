@@ -587,6 +587,26 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             conf->contains("spark.sql.adaptive.coalescePartitions.minPartitionNum"))
         throw ::cspark::sql::internal::UnsupportedSQLConfPath("native AQE explicit coalesced minimum partition count is not yet qualified");
     const auto lineage = regions(root);
+    // Only a selected grouped Final's actual Hash input chain receives the
+    // additional value-identity proof. Ordinary Sort/reader compilation keeps
+    // its original capability and a map Partial never acquires bucket lineage.
+    std::unordered_set<const NativeBatchRDD *> keyed_sort_inputs, keyed_readers, keyed_finals;
+    for(const auto &region:lineage) {
+        const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(region.boundary);
+        if(!aggregate || aggregate->phase_binding()->phase()!=c::AggregateMode::Final ||
+                aggregate->phase_binding()->group_input_ordinals().empty())continue;
+        const auto shuffle=aggregate_shuffle_reader(aggregate);
+        if(!shuffle || !shuffle->hash_binding() || aggregate->parent()==shuffle)continue;
+        validate_aggregate(aggregate);
+        auto input=aggregate->parent();
+        while(input!=shuffle) {
+            const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(input);
+            require(sorted && std::dynamic_pointer_cast<const e::SortExec>(sorted->region()),
+                "keyed Final input lineage requires its actual ordering-only Sort chain");
+            keyed_sort_inputs.insert(input.get());input=sorted->parent();
+        }
+        keyed_readers.insert(shuffle.get());keyed_finals.insert(aggregate.get());
+    }
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
     graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
@@ -911,6 +931,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         return output;
     };
     enum class AggregateEncoding { None, Core, OutputSort };
+    enum class KeyedEncoding { None, LocalSort, Chain };
     struct Encoding {
         std::shared_ptr<NativeBatchRDD> root;
         p::PhysicalNodeKind kind;
@@ -921,6 +942,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         std::shared_ptr<const NativeRDDOutputLayout> union_common_layout;
         std::vector<p::FragmentInput> union_inputs;
         AggregateEncoding aggregate = AggregateEncoding::None;
+        KeyedEncoding keyed = KeyedEncoding::None;
     };
     struct Output { p::OutputRef ref; p::PhysicalOutput output; Schema schema; size_t computation;
         std::shared_ptr<const NativeRDDOutputLayout> layout; };
@@ -1123,6 +1145,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),
             layout_columns(*layout,value_references)}},{},{}};
         p::FragmentRequest request;request.identity=identity;request.session=session;request.output_schema=output_schema;
+        request.hash_lineage=keyed_sort_inputs.count(region.root.get()) ||
+            keyed_readers.count(region.root.get()) || keyed_finals.count(region.root.get());
         std::map<p::OutputRef,p::PhysicalOutput> external_outputs;
         const auto add_input=[&](uint32_t port,p::OutputRef producer,const p::PhysicalOutput &external,
                 const Schema &schema,p::ConsumptionDomain domain) {
@@ -1535,7 +1559,14 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema,
                 std::dynamic_pointer_cast<NativeDataSourceRDD>(parent)?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
         }
+        if(keyed_readers.count(region.root.get())) {
+            require(shuffle && region.root==shuffle,"keyed reader lineage lost its actual Hash Shuffle root");
+            selection=NativeRDDRegionSelection{region.root,{{region.root->region(),region.root,shuffle->input_schema()}}};
+        }
         encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,std::move(selection),layout,{},{}});
+        if(keyed_sort_inputs.count(region.root.get()))encodings.at(node_id).keyed=KeyedEncoding::LocalSort;
+        else if(keyed_readers.count(region.root.get()) || keyed_finals.count(region.root.get()))
+            encodings.at(node_id).keyed=KeyedEncoding::Chain;
         outputs.push_back({{node_id,0},description.outputs.front(),output_schema,graph.computations.size(),layout});
         graph.execution.result_stage=computation.id;graph.execution.result_port=0;
         graph.computations.push_back(std::move(computation));
@@ -1654,8 +1685,15 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
                 if(encoding.aggregate!=AggregateEncoding::None) {
                     const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(encoding.root);
                     require(aggregate && aggregate->phase_binding()->is_sort_aggregate(),"native aggregate encoder lost its actual SortAggregate");
-                    compiled=encoding.aggregate==AggregateEncoding::Core?compile_native_aggregate_core(*aggregate,encoding.schema):
+                    if(encoding.aggregate==AggregateEncoding::Core && encoding.keyed==KeyedEncoding::Chain)
+                        compiled=compile_native_keyed_chain_lineage(NativeRDDRegionSelection{aggregate,{}},encoding.schema);
+                    else compiled=encoding.aggregate==AggregateEncoding::Core?compile_native_aggregate_core(*aggregate,encoding.schema):
                         compile_native_aggregate_output_sort(*aggregate,encoding.schema);
+                } else if(encoding.keyed!=KeyedEncoding::None) {
+                    require(encoding.selection.has_value(),"keyed input lineage lost its actual selected cutoff");
+                    compiled=encoding.keyed==KeyedEncoding::LocalSort?
+                        compile_native_local_sort_lineage(*encoding.selection,encoding.schema):
+                        compile_native_keyed_chain_lineage(*encoding.selection,encoding.schema);
                 } else compiled=encoding.selection?compile_native_rdd_region(*encoding.selection,encoding.schema):
                     compile_native_rdd_region(*encoding.root,encoding.schema);
             }
