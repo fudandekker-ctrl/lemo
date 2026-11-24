@@ -673,7 +673,7 @@ DuckDB侧实际核读固定2.0.0的`LogicalColumnDataGet`、`plan_column_data_ge
 
 
 <a id="empty-relation"></a>
-规划图迁移分支已适配原spark_native_local_table_scan注册夹具：Planner/LP/PP/data走NodeFactory及原受控Connection，UnknownData仅保原INTEGER/VARCHAR元数据并继续拒绝计算。独立target寿命场景在独立source owner收集/关闭后再核原weak Connection过期及target执行，不以块内Borrow离开代替GC释放。原检查计数、全部字符串预期、跨chunk切片、零列/宽度/类型/未知provider拒绝保持；未改产品LocalTableScan或多slice生产支持域，尚未构建/运行，待Range/Sort同组验证，新独立审查未执行。
+规划图迁移分支已适配原spark_native_local_table_scan注册夹具：Planner/LP/PP/data走NodeFactory及原受控Connection，UnknownData仅保原INTEGER/VARCHAR元数据并继续拒绝计算。独立target寿命场景在独立source owner收集/关闭后再核原weak Connection过期及target执行，不以块内Borrow离开代替GC释放。原检查计数、全部字符串预期、跨chunk切片、零列/宽度/类型/未知provider拒绝保持；未改产品LocalTableScan或多slice生产支持域。collector2e89a208a首轮三项构建成功，Range/Sort通过；Local触发跨owner嵌套调用门禁，夹具改为在外层owner回调之外运行独立source-owner场景，保原执行顺序及释放断言，待聚焦复验，不放宽产品门禁；新独立审查未执行。
 
 ## EmptyRelation保留计划与原生空结果
 

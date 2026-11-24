@@ -185,6 +185,6 @@ void chunk_spanning_slices() {
 }
 } // namespace
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{planning_and_slices(); independent_target_ownership(); chunk_spanning_slices();}); std::cout << "Native LocalTableScan slice/ownership contracts passed\n"; return 0; }
+    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{planning_and_slices();}); independent_target_ownership(); cspark::test::physical::owner_run([]{chunk_spanning_slices();}); std::cout << "Native LocalTableScan slice/ownership contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
