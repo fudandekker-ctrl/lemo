@@ -23,16 +23,18 @@ LogicalPlan::Ptr UnpivotCoercion::apply(const Ptr &plan) const {
 }
 std::optional<LogicalPlan::Ptr> UnpivotCoercion::apply_locally(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null local Unpivot coercion plan");
-    const auto *up = dynamic_cast<const Unpivot *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+    const auto up = CurrentAccess::get().cast<const Unpivot>(plan);
     if (!up || !up->can_be_coercioned() || up->values_type_coercioned()) return {};
     if (!finder()) throw std::logic_error("native Unpivot common type binding is not configured");
+    const auto ids_snapshot = up->ids();
+    const auto values_snapshot = up->values();
     std::vector<std::optional<AnnotatedType>> targets;
-    for (size_t i = 0; i < up->values()->front().size(); ++i) {
+    for (size_t i = 0; i < values_snapshot->front().size(); ++i) {
         std::vector<AnnotatedType> inputs;
-        for (const auto &row : *up->values()) inputs.emplace_back(row.at(i)->data_type(), row.at(i)->type_annotations());
+        for (const auto &row : *values_snapshot) inputs.emplace_back(row.at(i)->data_type(), row.at(i)->type_annotations());
         targets.push_back(finder()(inputs));
     }
-    auto values = *up->values();
+    auto values = *values_snapshot;
     for (auto &row : values) for (size_t i = 0; i < row.size(); ++i) {
         const auto &target = targets.at(i); const auto value = row[i];
         if (target && !(AnnotatedType(value->data_type(), value->type_annotations()) == *target)) {
@@ -40,6 +42,6 @@ std::optional<LogicalPlan::Ptr> UnpivotCoercion::apply_locally(const Ptr &plan) 
             row[i] = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, std::move(converted), value->name()); }();
         }
     }
-    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Unpivot>::make(access, up->ids(), std::move(values), up->aliases(), up->variable_column_name(), up->value_column_names(), up->child()); }();
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Unpivot>::make(access, ids_snapshot, std::move(values), up->aliases(), up->variable_column_name(), up->value_column_names(), up->child()); }();
 }
 } // namespace cspark::catalyst
