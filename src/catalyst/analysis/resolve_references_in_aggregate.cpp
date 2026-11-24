@@ -92,12 +92,12 @@ bool ResolveReferencesInAggregate::is_group_by_all(const Expressions &expression
 bool ResolveReferencesInAggregate::contains_attribute(const Expression::Ptr &e) {
     if (dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
     if (dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return true;
-    return std::any_of(e->children().begin(), e->children().end(), [](const auto &child) { return contains_attribute(child); });
+    return [&] { const auto planning_range_0 = e->children(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &child) { return contains_attribute(child); }); }();
 }
 void ResolveReferencesInAggregate::check_unresolved_group_by_all(const LogicalPlan::Ptr &plan) {
     if (!plan) throw std::invalid_argument("null GROUP BY ALL check plan");
     const auto a = CurrentAccess::get().cast<const Aggregate>(plan);
-    if (a && std::all_of(a->aggregate_expressions().begin(), a->aggregate_expressions().end(), [](const auto &e) { return e->resolved(); }) &&
+    if (a && [&] { const auto planning_range_0 = a->aggregate_expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &e) { return e->resolved(); }); }() &&
         is_group_by_all(a->grouping_expressions()) && !expand_group_by_all(a->aggregate_expressions()))
         throw AnalysisException("UNRESOLVED_ALL_IN_GROUP_BY", "42803", {}, a->origin(), "Cannot infer GROUP BY ALL grouping columns");
 }

@@ -119,7 +119,7 @@ Expression::Ptr ColumnResolutionHelper::resolve_expression_by_plan_output(const 
 Expression::Ptr ColumnResolutionHelper::resolve_expression_by_plan_children(const Expression::Ptr &e,
         const LogicalPlan::Ptr &plan, bool include_last_resort) const {
     if (!plan) throw std::invalid_argument("null column children plan");
-    return resolve_expression(try_resolve_data_frame_columns(e, plan->children()), [&](const auto &parts) -> std::optional<Expression::Ptr> {
+    return resolve_expression(try_resolve_data_frame_columns(e, plan->children().to_vector()), [&](const auto &parts) -> std::optional<Expression::Ptr> {
         const auto result = plan->resolve_children(parts, column_resolution_settings().name_comparator);
         return result ? std::optional<Expression::Ptr>{result} : std::nullopt;
     }, [&] {
@@ -291,8 +291,8 @@ std::pair<ColumnResolutionHelper::Exprs, LogicalPlan::Ptr> ColumnResolutionHelpe
             return {std::move(new_exprs), std::move(result)};
         }
         if (const auto aggregate = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
-            for (const auto &a : missing.iterator()) if (std::none_of(aggregate->grouping_expressions().begin(),
-                aggregate->grouping_expressions().end(), [&](const Expression::Ptr &group) { return group->semantic_equals(*a); }))
+            for (const auto &a : missing.iterator()) if ([&] { const auto planning_range_0 = aggregate->grouping_expressions(); return std::none_of(planning_range_0.begin(),
+                planning_range_0.end(), [&](const Expression::Ptr &group) { return group->semantic_equals(*a); }); }())
                 return {exprs, plan};
             const auto original_list = aggregate->aggregate_expressions();
             Aggregate::AggregateList list(original_list.begin(), original_list.end()); for (const auto &a : missing.iterator()) list.push_back(a);

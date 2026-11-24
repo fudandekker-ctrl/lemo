@@ -186,22 +186,22 @@ LogicalPlan::Ptr ResolveGroupingAnalytics::apply(const Ptr &plan) const {
         if (const auto h = CurrentAccess::get().cast<const UnresolvedHaving>(node)) {
             if (const auto a = CurrentAccess::get().cast<const Aggregate>(h->child())) {
                 const auto groups = GroupingAnalytics::unapply([&] { const auto view = a->grouping_expressions(); return Expression::Children(view.begin(), view.end()); }());
-                if (groups && a->children_resolved() && std::all_of(a->aggregate_expressions().begin(), a->aggregate_expressions().end(),
-                    [](const auto &e) { return e->resolved(); })) return try_resolve_having_condition(h, a, *groups);
+                if (groups && a->children_resolved() && [&] { const auto planning_range_0 = a->aggregate_expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+                    [](const auto &e) { return e->resolved(); }); }()) return try_resolve_having_condition(h, a, *groups);
             }
         }
         if (!node->children_resolved()) return {};
         if (const auto a = CurrentAccess::get().cast<const Aggregate>(node)) {
             const auto groups = GroupingAnalytics::unapply([&] { const auto view = a->grouping_expressions(); return Expression::Children(view.begin(), view.end()); }());
-            if (groups && std::all_of(a->aggregate_expressions().begin(), a->aggregate_expressions().end(),
-                [](const auto &e) { return e->resolved(); })) return construct_aggregate(*groups, a->aggregate_expressions(), a->child());
+            if (groups && [&] { const auto planning_range_0 = a->aggregate_expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+                [](const auto &e) { return e->resolved(); }); }()) return construct_aggregate(*groups, a->aggregate_expressions(), a->child());
         }
         if (const auto f = CurrentAccess::get().cast<const Filter>(node); f && has_grouping_function(f->condition()) && f->condition()->resolved()) {
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, replace_grouping_func(f->condition(), find_grouping_exprs(f->child()), VirtualColumn::grouping_id_attribute()), f->child()); }();
         }
         if (const auto s = CurrentAccess::get().cast<const Sort>(node); s &&
-            std::any_of(s->order().begin(), s->order().end(), [](const auto &e) { return has_grouping_function(e); }) &&
-            std::all_of(s->order().begin(), s->order().end(), [](const auto &e) { return e->resolved(); })) {
+            [&] { const auto planning_range_0 = s->order(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &e) { return has_grouping_function(e); }); }() &&
+            [&] { const auto planning_range_0 = s->order(); return std::all_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &e) { return e->resolved(); }); }()) {
             const auto groups = find_grouping_exprs(s->child());
             SortOrder::Ordering order;
             for (const auto &e : s->order()) {

@@ -107,7 +107,7 @@ Expression::Ptr ResolveReferences::expand_star_expression(const Expression::Ptr 
                 std::move(args), function->is_distinct(), function->filter(), function->ignore_nulls(),
                 function->ordering_within_group(), function->is_internal()); }();
         }
-        if (contains_star(e->children())) throw UnsupportedAnalysisPath("ResolveReferences star expansion for " + e->node_name());
+        if (contains_star(e->children().to_vector())) throw UnsupportedAnalysisPath("ResolveReferences star expansion for " + e->node_name());
         return {};
     });
 }
@@ -145,13 +145,13 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
         }
         if (const auto filter = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); filter && contains_star({filter->condition()}))
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, expand_star_expression(filter->condition(), filter->child()), filter->child()); }();
-        if (const auto aggregate = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); aggregate && contains_star({aggregate->aggregate_expressions().begin(), aggregate->aggregate_expressions().end()}))
+        if (const auto aggregate = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); aggregate && contains_star([&] { const auto values = aggregate->aggregate_expressions(); return Expression::Children(values.begin(), values.end()); }()))
             throw UnsupportedAnalysisPath("ResolveReferences Aggregate star/ordinal expansion");
-        if (const auto metrics = dynamic_cast<const CollectMetrics *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); metrics && contains_star({metrics->metrics().begin(), metrics->metrics().end()}))
+        if (const auto metrics = dynamic_cast<const CollectMetrics *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); metrics && contains_star([&] { const auto values = metrics->metrics(); return Expression::Children(values.begin(), values.end()); }()))
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollectMetrics>::make(access, metrics->name(), build_expanded_project_list(metrics->metrics(), metrics->child()), metrics->child(), metrics->dataframe_id()); }();
         if (const auto generate = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); generate && contains_star([&] { const auto view = generate->generator()->children(); return Expression::Children(view.begin(), view.end()); }()))
             throw UnsupportedAnalysisPath("ResolveReferences invalid star use in generator");
-        if (contains_star(node->expressions())) throw UnsupportedAnalysisPath("ResolveReferences specialized star operator " + node->node_name());
+        if (contains_star(node->expressions().to_vector())) throw UnsupportedAnalysisPath("ResolveReferences specialized star operator " + node->node_name());
         if (const auto union_plan = dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             LogicalPlan::Children children;
             bool changed = false;
