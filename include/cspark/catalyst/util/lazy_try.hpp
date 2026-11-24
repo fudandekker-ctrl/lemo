@@ -158,6 +158,7 @@ public:
 private:
     PlanningBorrow<State> state_;
 };
+template<class T> struct LegacyDeferredValueAllowed<PlanningLazyTry<T>> : std::false_type {};
 template<class T> struct PlanningLazyTryField {
     cppgc::Member<typename PlanningLazyTry<T>::State> state;
 };

@@ -176,6 +176,7 @@ void managed_lazy_contracts() {
     using namespace cspark::execution;
     using Item = PlanningBorrow<const ManagedLazyProbe>;
     using Lazy = PlanningLazyTry<Item>;
+    static_assert(!LegacyDeferredValueAllowed<Lazy>::value, "planning lazy facade cannot enter a native deferred cache");
     using Captures = std::tuple<PlanningBorrow<ManagedLazyProbe>>;
     PlanningHeapHost host;
     PlanningRoot<typename Lazy::State> root;

@@ -68,3 +68,20 @@ Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验
 语言适配明确为：C++ 异常保留类型和原始 payload，包含非 std::exception 的应用异常；std::bad_alloc 视为 JVM fatal allocation failure 的对应项，直接逃出初始化并允许后续重新尝试。进程信号及终止不转成可恢复结果。JVM 的 ThreadDeath/InterruptedException/LinkageError/ControlThrowable 在当前标准 C++ 线程模型中没有直接对应异常，不能据此宣称已验证执行层取消与控制流；未来接入原生执行错误时必须核对其分类。C++17 没有 JVM Throwable 的可改写调用栈和 suppressed exception API，因此不移植每次 get 的调用栈拼接，不新建异常包装或改变原异常类型；原生错误诊断仍由调用方既有设施提供。该诊断差异不等于 Spark 的调用栈测试已通过。
 
 [本地测试](../../tests/catalyst/lazy_try_test.cpp) 通过 catalyst_lazy_try 注册，覆盖上游的延迟/只初始化一次、重复重抛、不同 lazy 字段不锁住容器；并补充八线程同时首次读成功/失败、原异常身份及 payload、嵌套缓存、allocation failure 重试、void/独占句柄与销毁释放。Scala lazy val 的反例和 JVM 调用栈测试仅核读，没有在 C++ 中冒充复现。具体物理树、prepare/子查询生命周期、execute 与 RDD/Task 交接继续在[物理核心清单](spark-porting.md#physical-core)推进；本测试不证明这些执行机制已经接入。
+
+
+<a id="planning-deferred"></a>
+## 规划域闭合捕获、候选与延迟值
+
+**状态：整图隔离分支已有真实头和测试迁移，尚未构建或运行；不能据此声明 main 已接通。** 原生非规划 `Iterator`/`LazySequence`/`LazyTry` 保持原泛型行为；已知 Borrow/Root/Member 等规划图值拒绝进入其原生共享状态路径。规划使用显式 `PlanningIterator<T>`、`PlanningSequence<T>` 和 `PlanningLazyTry<T>`：局部 facade 只持当前帧 Borrow，持久 State 为 managed 对象，真实 graph 字段以 closed Stored/Member 追踪；跨帧保存必须由调用方显式 export Root，不能缓存含 Root 的异常 facade。它们不替代 QueryPlan 的具名普通属性缓存，也不强套 PP/QE 自身 owner 方法的 PlanningStageState。
+
+[PlanningClosure](../../include/cspark/catalyst/trees/planning_callable.hpp)统一闭合 callback 协议：`make(access, local_captures, fn)`，fn 必须可转为精确的无捕获函数指针 `R(Access&, const Captures&, Args...)`。准备时 FieldCodec 编码 capture，State 仅保存实际 Stored 字段与代码指针；调用时 FieldRead 解回当前帧只读 local，没有可变临时捕获的写回镜像。索引、inner cursor 和其他可变状态放在实际 managed State；原生附件仍需各 owner 的具体 NativeQualification，不能豁免整个任意 std::function/options。默认空 closure、显式 bool 检查、空 field 往返和空调用拒绝保留原可选 callback 的错误时机。局部调用栈可以即时执行原生观察函数，但不得把它们持久化为未追踪的图拥有边。
+
+[PlanningIterator](../../include/cspark/catalyst/util/iterator.hpp)的副本共享同一个单次 cursor；`map.has_next()`只查询输入可用性，不运行 mapper。flat_map 的 inner 与 ready 状态实际可追踪；QueryPlanner 每个 placeholder 的 child cursor 只创建一次，候选替换仍等 next 执行，不能改成 replayable 笛卡尔积。[PlanningSequence](../../include/cspark/catalyst/trees/lazy_sequence.hpp)则保存可重读前缀，take(N) 不探测 N+1，笛卡尔生成仍为 tail 外循环/每个 tail 重新调用 head provider。producer 前预留前缀容量，closed Stored 无抛出移动后发布，原生 cursor 在发布成功后提交；这不承诺回滚任意显式 managed producer 副作用或外部 I/O。
+
+**Sequence 已知源差异及后续项：** 已核 [Scala 2.13.16 LazyList.scala:268–282](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/collection/immutable/LazyList.scala#L268-L282) 的 lazyState 普通异常会保留未求值状态以便重试；本项目原 native Sequence 已采用普通失败稳定缓存。本轮图寿命迁移保留此既有合同：普通可表达失败存同一个 PlanningFailure record、清 producer，已有前缀仍可读；不冒称已完整复刻 Scala LazyList 的异常重试。后续若调整普通失败策略，须沿同一 owner 单独核对实际消费者和原 failure oracle。规划域 bad_alloc/Cancelled 不写 failure cache，保留初始化/producer 重试资格；未资格的异常不能为了缓存而塞入任意 exception_ptr。原生泛型 suite 的原异常行为不因此改动。
+
+[PlanningLazyTry](../../include/cspark/catalyst/util/lazy_try.hpp)仅在需要持久 typed initializer 的规划策略中使用。它的 State 保存 initializer Member、可选成功 Stored、同一 PlanningFailure Member 与完成位；普通错误只初始化一次、重复 get 传播同一 record，bad_alloc 留未完成以便再试，void 支持完成标记。成功读返回当前帧 local 值而非指向 managed 容器内部的裸引用；原生 LazyTry 的引用/独占句柄/并发调用合同保持原样。失败记录和 typed facade 归[规划错误](../../include/cspark/catalyst/analysis/planning_failure.hpp)唯一实现，本族不另造异常表或错误快照。
+
+证据准备覆盖[deferred 原语](../../tests/catalyst/planning_deferred_test.cpp)的共享 cursor、mapper 延后、replay prefix、闭合 Cartesian、typed failure/cause 身份、codec 分配失败、跨帧拒绝及无隐藏 Root；[原 LazyTry 测试](../../tests/catalyst/lazy_try_test.cpp)保留全部 native oracle，追加 managed 成功/失败/void、bad_alloc、同 record、跨帧和真实缓存环回收；[规则原测试](../../tests/catalyst/rules_test.cpp)保留原固定点/日志/验证/配置 oracle，测试观察 callback 只活在当前 native 调用栈；[managed 规则测试](../../tests/catalyst/managed_rules_test.cpp)另覆盖真实规则/Executor 回链与闭合 provider/sink 回收。具体 QueryPlanner 原候选 fixture 仍随实际 LP 构造迁移，未构建测试不能写成通过；统一目标/链接由整图集成登记。
+
