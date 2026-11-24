@@ -970,6 +970,8 @@ Join 的 baseConstraints 是左右约束与 ON 合取项的集合，加一遍 in
 
 必要原生适配：比较必须已有匹配输入类型/排序家族的原生绑定，且该比较内核 consistent、非 volatile、不会抛错。会丢弃两个操作数的自反消去还要求操作数不抛错，避免删除 DuckDB eager 错误；Boolean 解包保留操作数及其非确定性/错误，不额外要求它 pure。这是后端语义资格，不是新的比较内核或类型表。实际核读当前 bind_comparison 生产者及固定 DuckDB v2.0.0 的 comparison_operators.hpp/vector_operations/comparison_operators.cpp；浮点 NaN 自等/严格/非严格比较按原生内核处理，不套用 C++ 默认 NaN 比较。
 
+原SimplifyBinaryComparison注册夹具已迁移同owner NodeFactory/Member：比较/非确定性描述、真实输入策略/Planner及全部32组native Task对照保持。原26处check文本计数和全部字符串预期保留，未改产品规则，尚未构建/运行，待本混合规则组集中验证。
+
 [catalyst_simplify_binary_comparison](../../tests/duckdb/simplify_binary_comparison_test.cpp)验证六种比较的 nullable/非 nullable 自反形状、Filter 显式证明作用域、OR 和孩子证明反例、typed NULL、未绑定/可能抛错域保护、非确定性以及 Boolean literal 两侧与先匹配。真实原生 CAST 参与 eager 错误生产者的结构保持检查，该部分不声称已执行错误 Task。32 组完整 DuckDB Task 前后对照覆盖 INTEGER/DOUBLE/BOOLEAN 六种自反比较（断言实际折叠）、Boolean 两侧 literal/NULL 场景和 Filter 上下文，含 NaN、正负零、无穷与重复值；只有叶输入为夹具，普通算子之间没有物化。
 
 规则已接入 InferFiltersFromConstraints 的源七规则 FixedPoint 测试批次；默认 Optimizer 尚未安装。上游 JVM suites、完整组合（独立[ComputeCurrentTime](#compute-current-time)已有）、IN 子查询/随机表达式执行、PG SQL、Shuffle、多 Worker 及取消/恢复未运行，本轮不以这些局部结果宣布框架完成。
