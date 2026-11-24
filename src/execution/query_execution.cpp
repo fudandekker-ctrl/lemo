@@ -44,6 +44,14 @@ namespace cspark::execution {
 namespace c = catalyst;
 namespace {
 std::atomic<int64_t> next_execution_id{0};
+template<class T, class U> PlanningBorrow<T> plan_cast(const PlanningBorrow<U> &value) {
+    auto access = CurrentAccess::get();
+    return access.cast<T>(value);
+}
+template<class T> PlanningBorrow<const T> require(PlanningBorrow<const T> value, const char *name) {
+    if (!value) throw UnsupportedQueryExecutionPath(name);
+    return value;
+}
 template<class T> std::shared_ptr<const T> require(std::shared_ptr<const T> value, const char *name) {
     if (!value) throw UnsupportedQueryExecutionPath(name);
     return value;
@@ -56,11 +64,11 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     std::function<void(const SparkPlan::Ptr &)> visit;
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
-        if(const auto window_node=std::dynamic_pointer_cast<const window::WindowExec>(node)) {
+        if(const auto window_node=plan_cast<const window::WindowExec>(node)) {
             auto consumer=root;
             while(consumer!=node) {
-                if(!(std::dynamic_pointer_cast<const ProjectExec>(consumer) ||
-                        std::dynamic_pointer_cast<const FilterExec>(consumer)))
+                if(!(plan_cast<const ProjectExec>(consumer) ||
+                        plan_cast<const FilterExec>(consumer)))
                     throw UnsupportedQueryExecutionPath("native Window consumers require actual Project/Filter");
                 for(const auto &expression:consumer->expressions())
                     if(!expression || !expression->deterministic())
@@ -72,44 +80,44 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             const bool partitioned=!window_node->partition_spec().empty();
             if(window_node->window_expressions().empty() || window_node->order_spec().empty() ||
                 !exchange::ValidateRequirements::validate_node(*node) ||
-                (!partitioned && !std::dynamic_pointer_cast<const c::SinglePartition>(window_node->child()->output_partitioning())))
+                (!partitioned && !plan_cast<const c::SinglePartition>(window_node->child()->output_partitioning())))
                 throw UnsupportedQueryExecutionPath("native Window requires its actual complete Single or Hash domain");
             for(const auto &partition:window_node->partition_spec())
-                if(!std::dynamic_pointer_cast<const c::AttributeReference>(partition))
+                if(!plan_cast<const c::AttributeReference>(partition))
                     throw UnsupportedQueryExecutionPath("native Window requires actual direct partition attributes");
             auto input=window_node->child();
-            if(const auto sorted=std::dynamic_pointer_cast<const SortExec>(input)) {
+            if(const auto sorted=plan_cast<const SortExec>(input)) {
                 if(sorted->global())throw UnsupportedQueryExecutionPath("native Window input Sort must be local");
                 input=sorted->child();
             } else throw UnsupportedQueryExecutionPath("native Window requires its actual qualified Sort input");
-            const auto gathered=std::dynamic_pointer_cast<const exchange::ShuffleExchangeExec>(input);
+            const auto gathered=plan_cast<const exchange::ShuffleExchangeExec>(input);
             if(!gathered)throw UnsupportedQueryExecutionPath("native Window requires its actual Shuffle input");
             if(partitioned) {
-                const auto hash=std::dynamic_pointer_cast<const c::HashPartitioning>(gathered->output_partitioning());
+                const auto hash=plan_cast<const c::HashPartitioning>(gathered->output_partitioning());
                 if(!hash || hash->num_partitions()<=0 || hash->expressions().size()!=window_node->partition_spec().size())
                     throw UnsupportedQueryExecutionPath("native Window requires its actual complete Hash Shuffle tuple");
                 for(size_t i=0;i<hash->expressions().size();++i)
                     if(!hash->expressions()[i]->fast_equals(*window_node->partition_spec()[i]))
                         throw UnsupportedQueryExecutionPath("native Window Hash tuple differs from its actual partition specification");
-            } else if(!std::dynamic_pointer_cast<const c::SinglePartition>(gathered->output_partitioning()))
+            } else if(!plan_cast<const c::SinglePartition>(gathered->output_partitioning()))
                 throw UnsupportedQueryExecutionPath("native Window requires its actual Single Shuffle input");
             auto leaf=gathered->child();
-            while(std::dynamic_pointer_cast<const ProjectExec>(leaf) || std::dynamic_pointer_cast<const FilterExec>(leaf)) {
+            while(plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
                 for(const auto &expression:leaf->expressions())if(!expression || !expression->deterministic())
                     throw UnsupportedQueryExecutionPath("native Window requires deterministic Project/Filter input");
                 leaf=leaf->children().at(0);
             }
-            if(!std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(leaf))
+            if(!plan_cast<const datasources::v2::BatchScanExec>(leaf))
                 throw UnsupportedQueryExecutionPath("native Window requires actual fixed-source Project/Filter input");
             for(const auto &named:window_node->window_expressions()) {
-                const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
-                const auto expression=alias?std::dynamic_pointer_cast<const c::WindowExpression>(alias->child()):nullptr;
-                const auto function=expression?std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression->window_function()):nullptr;
+                const auto alias=plan_cast<const c::Alias>(named);
+                const auto expression=alias?plan_cast<const c::WindowExpression>(alias->child()):nullptr;
+                const auto function=expression?plan_cast<const c::RankingWindowFunction>(expression->window_function()):nullptr;
                 const auto spec=expression?expression->window_spec():nullptr;
-                const auto frame=spec?std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(spec->frame_specification()):nullptr;
+                const auto frame=spec?plan_cast<const c::SpecifiedWindowFrame>(spec->frame_specification()):nullptr;
                 if(!function || !function->binding_matches_input() || spec->partition_spec().size()!=window_node->partition_spec().size() || !frame ||
-                    !(frame->frame_type()==c::RowFrame) || !std::dynamic_pointer_cast<const c::UnboundedPreceding>(frame->lower()) ||
-                    !std::dynamic_pointer_cast<const c::CurrentRow>(frame->upper()) ||
+                    !(frame->frame_type()==c::RowFrame) || !plan_cast<const c::UnboundedPreceding>(frame->lower()) ||
+                    !plan_cast<const c::CurrentRow>(frame->upper()) ||
                     spec->order_spec().size()!=window_node->order_spec().size())
                     throw UnsupportedQueryExecutionPath("native Window requires actual bound ranking and required ROWS frame");
                 for(size_t i=0;i<spec->partition_spec().size();++i)
@@ -125,13 +133,13 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                     throw UnsupportedQueryExecutionPath("native Window requires unique actual input/result ExprIds");
             visit(window_node->child());return; // Native backend revalidates the private definition and complete RDD domain.
         }
-        if (const auto coalesce = std::dynamic_pointer_cast<const CoalesceExec>(node)) {
+        if (const auto coalesce = plan_cast<const CoalesceExec>(node)) {
             if (coalesce->num_partitions() <= 0 || coalesce->output().empty() || node->children().size() != 1)
                 throw UnsupportedQueryExecutionPath("native Coalesce requires its nonempty positive-count domain");
             auto consumer = root;
             while (consumer != node) {
-                if (!(std::dynamic_pointer_cast<const ProjectExec>(consumer) ||
-                        std::dynamic_pointer_cast<const FilterExec>(consumer)))
+                if (!(plan_cast<const ProjectExec>(consumer) ||
+                        plan_cast<const FilterExec>(consumer)))
                     throw UnsupportedQueryExecutionPath("native Coalesce consumers require actual Project/Filter");
                 for (const auto &expression : consumer->expressions())
                     if (!expression || !expression->deterministic())
@@ -141,7 +149,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 consumer = consumer->children()[0];
             }
             auto leaf = coalesce->child();
-            while (std::dynamic_pointer_cast<const ProjectExec>(leaf) || std::dynamic_pointer_cast<const FilterExec>(leaf)) {
+            while (plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
                 for (const auto &expression : leaf->expressions())
                     if (!expression || !expression->deterministic())
                         throw UnsupportedQueryExecutionPath("native Coalesce requires deterministic Project/Filter input");
@@ -149,7 +157,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                     throw UnsupportedQueryExecutionPath("native Coalesce input has invalid unary arity");
                 leaf = leaf->children()[0];
             }
-            if (!std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(leaf))
+            if (!plan_cast<const datasources::v2::BatchScanExec>(leaf))
                 throw UnsupportedQueryExecutionPath("native Coalesce requires actual fixed-source Project/Filter input");
             const auto output = coalesce->output(), input = coalesce->child()->output();
             if (output.size() != input.size())
@@ -160,11 +168,11 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             visit(coalesce->child());
             return; // Actual partition grouping is qualified by the RDD backend.
         }
-        if(const auto union_node=std::dynamic_pointer_cast<const UnionExec>(node)) {
+        if(const auto union_node=plan_cast<const UnionExec>(node)) {
             auto consumer = root;
             while (consumer != node) {
-                if (!(std::dynamic_pointer_cast<const ProjectExec>(consumer) ||
-                        std::dynamic_pointer_cast<const FilterExec>(consumer)))
+                if (!(plan_cast<const ProjectExec>(consumer) ||
+                        plan_cast<const FilterExec>(consumer)))
                     throw UnsupportedQueryExecutionPath("native Union consumers require actual Project/Filter");
                 for (const auto &expression : consumer->expressions())
                     if (!expression || !expression->deterministic())
@@ -179,14 +187,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             const auto first=children.front()->output();std::vector<bool> nullable(first.size(),false);
             for(const auto &child:children) {
                 auto leaf=child;
-                while(std::dynamic_pointer_cast<const ProjectExec>(leaf) || std::dynamic_pointer_cast<const FilterExec>(leaf)) {
+                while(plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
                     for(const auto &expression:leaf->expressions())
                         if(!expression || !expression->deterministic())
                             throw UnsupportedQueryExecutionPath("native Union requires deterministic Project/Filter branches");
                     if(leaf->children().size()!=1)throw UnsupportedQueryExecutionPath("native Union invalid unary branch arity");
                     leaf=leaf->children()[0];
                 }
-                if(!std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(leaf))
+                if(!plan_cast<const datasources::v2::BatchScanExec>(leaf))
                     throw UnsupportedQueryExecutionPath("native Union requires actual fixed-source Project/Filter branches");
                 const auto output=child->output();
                 if(output.size()!=first.size())throw UnsupportedQueryExecutionPath("native Union branch output widths differ");
@@ -203,16 +211,16 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                     throw UnsupportedQueryExecutionPath("native Union output identity/nullability differs from actual branches");
             return; // Actual partition/partitioner qualification belongs to the RDD backend.
         }
-        if (std::dynamic_pointer_cast<const datasources::v2::BatchScanExec>(node)) return;
-        if(const auto range=std::dynamic_pointer_cast<const RangeExec>(node)) {
+        if (plan_cast<const datasources::v2::BatchScanExec>(node)) return;
+        if(const auto range=plan_cast<const RangeExec>(node)) {
             const auto logical=range->range();
             if(logical && !logical->is_streaming() && logical->num_slices() && *logical->num_slices()==1 &&
                 range->num_slices()==1 && !range->is_empty_range() && range->num_elements()>0 &&
                 node->children().empty() && node->output().size()==1 &&
-                std::dynamic_pointer_cast<const c::SinglePartition>(node->output_partitioning()))return;
+                plan_cast<const c::SinglePartition>(node->output_partitioning()))return;
             throw UnsupportedQueryExecutionPath("native Range requires its nonempty batch explicit single-slice leaf");
         }
-        if(const auto local=std::dynamic_pointer_cast<const LocalTableScanExec>(node)) {
+        if(const auto local=plan_cast<const LocalTableScanExec>(node)) {
             // PP keeps its source UnknownPartitioning. This admission only
             // recognizes the original natural min(N,P)=1 RDD branch; native
             // data identity is revalidated by the semantic owner and backend.
@@ -228,13 +236,13 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if(!node->children().empty())throw UnsupportedQueryExecutionPath("native LocalTableScan must retain its actual leaf shape");
             return;
         }
-        if (const auto join = std::dynamic_pointer_cast<const joins::ShuffledHashJoinExec>(node)) {
-            if (!join->is_skew_join() && std::dynamic_pointer_cast<const c::Inner>(join->join_type()) &&
+        if (const auto join = plan_cast<const joins::ShuffledHashJoinExec>(node)) {
+            if (!join->is_skew_join() && plan_cast<const c::Inner>(join->join_type()) &&
                     node->children().size() == 2) {
                 visit(node->children()[0]); visit(node->children()[1]); return;
             }
         }
-        if (const auto aggregation=std::dynamic_pointer_cast<const aggregate::HashAggregateExec>(node)) {
+        if (const auto aggregation=plan_cast<const aggregate::HashAggregateExec>(node)) {
             if (!aggregation->is_streaming() && !aggregation->aggregate_expressions().empty() && aggregation->aggregate_expressions().front() && node->children().size()==1) {
                 const auto mode=aggregation->aggregate_expressions().front()->mode();
                 if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final) &&
@@ -243,7 +251,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                     })) {visit(node->children()[0]);return;}
             }
         }
-        if (const auto aggregation=std::dynamic_pointer_cast<const aggregate::SortAggregateExec>(node)) {
+        if (const auto aggregation=plan_cast<const aggregate::SortAggregateExec>(node)) {
             if (!aggregation->is_streaming() && !aggregation->grouping_expressions().empty() &&
                     !aggregation->aggregate_expressions().empty() && aggregation->aggregate_expressions().front() &&
                     node->children().size()==1) {
@@ -257,17 +265,17 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             }
             throw UnsupportedQueryExecutionPath("native SortAggregate phase or ordered input is not qualified");
         }
-        const auto sort=std::dynamic_pointer_cast<const SortExec>(node);
+        const auto sort=plan_cast<const SortExec>(node);
         const bool native_sort=sort && (!sort->global() ||
-            std::dynamic_pointer_cast<const c::SinglePartition>(sort->child()->output_partitioning()));
-        if(const auto topk=std::dynamic_pointer_cast<const TakeOrderedAndProjectExec>(node)) {
+            plan_cast<const c::SinglePartition>(sort->child()->output_partitioning()));
+        if(const auto topk=plan_cast<const TakeOrderedAndProjectExec>(node)) {
             if(!topk->output().empty() && !topk->child()->output().empty() && topk->children().size()==1 &&
                 !topk->sort_order().empty() && topk->limit()>0 && topk->offset()>=0 && topk->offset()<topk->limit()) {
                 visit(topk->child());return;
             }
             throw UnsupportedQueryExecutionPath("native TakeOrdered bounds or business domain are not qualified");
         }
-        if(const auto collect=std::dynamic_pointer_cast<const CollectLimitExec>(node)) {
+        if(const auto collect=plan_cast<const CollectLimitExec>(node)) {
             if(!collect->output().empty() && collect->children().size()==1 && collect->offset()>=0 &&
                 ((collect->limit()>0 && collect->offset()<=collect->limit()) ||
                  (collect->limit()==-1 && collect->offset()>0))) {
@@ -275,19 +283,19 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             }
             throw UnsupportedQueryExecutionPath("native CollectLimit bounds or business domain are not qualified");
         }
-        const auto limit=std::dynamic_pointer_cast<const BaseLimitExec>(node);
-        const auto global_limit=std::dynamic_pointer_cast<const GlobalLimitExec>(node);
+        const auto limit=plan_cast<const BaseLimitExec>(node);
+        const auto global_limit=plan_cast<const GlobalLimitExec>(node);
         const bool native_limit=limit && !limit->output().empty() &&
-            ((std::dynamic_pointer_cast<const LocalLimitExec>(node) && limit->limit()>0) ||
-             (global_limit && std::dynamic_pointer_cast<const c::SinglePartition>(global_limit->child()->output_partitioning())));
-        const auto shuffle = std::dynamic_pointer_cast<const exchange::ShuffleExchangeExec>(node);
-        const bool single = shuffle && std::dynamic_pointer_cast<const c::SinglePartition>(shuffle->output_partitioning());
-        const auto hash = shuffle ? std::dynamic_pointer_cast<const c::HashPartitioning>(shuffle->output_partitioning()) : nullptr;
+            ((plan_cast<const LocalLimitExec>(node) && limit->limit()>0) ||
+             (global_limit && plan_cast<const c::SinglePartition>(global_limit->child()->output_partitioning())));
+        const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(node);
+        const bool single = shuffle && plan_cast<const c::SinglePartition>(shuffle->output_partitioning());
+        const auto hash = shuffle ? plan_cast<const c::HashPartitioning>(shuffle->output_partitioning()) : PlanningBorrow<const c::HashPartitioning>();
         const bool native_hash = hash && hash->num_partitions() >= 2 && hash->num_partitions() <= 4096 &&
             !hash->expressions().empty() && std::all_of(hash->expressions().begin(), hash->expressions().end(), [](const auto &key) {
-                return bool(std::dynamic_pointer_cast<const c::AttributeReference>(key)) && key->deterministic();
+                return bool(plan_cast<const c::AttributeReference>(key)) && key->deterministic();
             });
-        if ((std::dynamic_pointer_cast<const ProjectExec>(node) || std::dynamic_pointer_cast<const FilterExec>(node) || single || native_hash || native_sort || native_limit) &&
+        if ((plan_cast<const ProjectExec>(node) || plan_cast<const FilterExec>(node) || single || native_hash || native_sort || native_limit) &&
                 node->children().size() == 1) {
             visit(node->children()[0]); return;
         }
@@ -296,130 +304,199 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     visit(root);
 }
 }
-QueryExecution::QueryExecution(std::shared_ptr<const QueryExecutionSession> session, LogicalPtr logical,
-    std::shared_ptr<c::QueryPlanningTracker> tracker, CommandExecutionMode mode, ShuffleCleanupMode cleanup, c::PlanChangeLogSettings logging)
-    : session_(require(std::move(session), "session unavailable")), logical_(require_logical(std::move(logical))),
-      tracker_(tracker ? std::move(tracker) : std::make_shared<c::QueryPlanningTracker>()),
-      mode_(mode), shuffle_cleanup_mode_(cleanup), log_settings_(std::move(logging)), id_(next_execution_id.fetch_add(1)),
-      lazy_native_batch_profile_([this] {
-          auto options = session_->native_batch_preparation_options();
-          auto backend = options ? session_->native_rdd_backend() : std::shared_ptr<const SparkPlanRDDBackend>{};
-          return NativeBatchProfile{std::move(options), std::move(backend)};
-      }),
-      lazy_analyzed_([this] {
-          // SQL scripting nodes are not in the represented batch LP domain.
-          // Ordinary analysis retains the original identity/analyzed marker.
-          try {
-              auto plan = execute_phase(c::QueryPlanningTracker::analysis, [&] {
-                  return require_logical(require(session_->analyzer(), "Analyzer unavailable")
-                      ->execute_and_check(logical_, *tracker_));
-              });
-              tracker_->set_analyzed(plan);
-              return plan;
-          } catch (const std::bad_alloc &) { throw; }
-          catch (const cspark::Cancelled &) { throw; }
-          catch (...) { tracker_->set_analysis_failed(logical_); throw; }
-      }),
-      lazy_command_executed_([this] {
-          switch (mode_) {
-          case CommandExecutionMode::NonRoot:
-              return analyzed()->map_children([this](const LogicalPtr &child) { return eagerly_execute_commands(child); });
-          case CommandExecutionMode::All: return eagerly_execute_commands(analyzed());
-          case CommandExecutionMode::Skip: return analyzed();
-          }
-          throw std::logic_error("invalid CommandExecutionMode");
-      }),
-      lazy_normalized_([this] { return normalize(*session_, command_executed(), tracker_.get(), log_settings_); }),
-      lazy_with_cached_data_([this] {
-          auto active = session_->activate();
-          if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
-          assert_analyzed();
-          assert_supported();
-          return require_logical(session_->use_cached_data(normalized()->clone()));
-      }),
-      lazy_optimized_plan_([this] {
-          assert_command_executed();
-          return execute_phase(c::QueryPlanningTracker::optimization, [&] {
-              auto plan = require_logical(require(session_->optimizer(), "Optimizer unavailable")
-                  ->execute_and_track(with_cached_data()->clone(), *tracker_));
-              plan->set_analyzed();
-              return plan;
-          });
-      }),
-      lazy_spark_plan_([this] {
-          assert_optimized();
-          return execute_phase(c::QueryPlanningTracker::planning, [&] {
-              return create_spark_plan(*require(planner(), "SparkPlanner unavailable"), optimized_plan()->clone());
-          });
-      }),
-      lazy_executed_plan_([this] {
-          assert_optimized();
-          auto plan = execute_phase(c::QueryPlanningTracker::planning, [&] {
-              const auto &profile = lazy_native_batch_profile_.get();
-              if (profile.options)
-                  return prepare_native_batch_plan(spark_plan()->clone(), *profile.options, log_settings_);
-              // Keep the general source argument order: preparations, then sparkPlan.clone.
-              auto rules = preparations();
-              auto candidate = spark_plan()->clone();
-              return prepare_for_execution(rules, candidate, log_settings_);
-          });
-          tracker_->set_ready_for_execution();
-          return plan;
-      }),
-      lazy_to_rdd_([this]() -> SparkPlan::BatchRDDPtr {
-          auto plan = executed_plan();
-          const auto &profile = lazy_native_batch_profile_.get();
-          if (profile.options) {
-              // Native counterpart of SparkPlan's Session-owned active scope;
-              // this is execution construction, not another planning phase.
-              auto active = session_->activate();
-              if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
-              require_native_rdd_plan(plan);
-              plan->bind_rdd_backend(require(profile.backend, "native RDD backend unavailable"));
-              auto parent = plan->execute();
-              auto conf = require(session_->sql_conf(), "SQLConf unavailable");
-              return std::make_shared<SQLExecutionRDD>(std::move(parent), *conf);
-          }
-          // Preserve source left-to-right argument evaluation in C++17.
-          auto parent = plan->execute();
-          auto conf = require(session_->sql_conf(), "SQLConf unavailable");
-          return std::make_shared<SQLExecutionRDD>(std::move(parent), *conf);
-      }) {}
+QueryExecution::BaseGCArgs QueryExecution::prepare_base(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session_value,
+        LogicalPtr logical_value, c::QueryPlanningTracker::Ptr tracker_value, CommandExecutionMode mode,
+        ShuffleCleanupMode cleanup, c::PlanningPlanChangeLogSettings logging) {
+    if (!session_value || !logical_value) throw std::invalid_argument("QueryExecution requires actual session and logical plan");
+    if (!tracker_value) tracker_value = c::NodeFactory<c::QueryPlanningTracker>::make(access);
+    auto session = access.member(session_value);
+    auto logical = access.member(logical_value);
+    auto tracker = access.member(tracker_value);
+    auto stored_logging = logging.store(access);
+    return {session, logical, tracker, mode, cleanup, std::move(stored_logging), next_execution_id.fetch_add(1)};
+}
+QueryExecution::GCArgs QueryExecution::prepare(PlanningOwnerAccess &access, QueryExecutionSession::Ptr session,
+        LogicalPtr logical, c::QueryPlanningTracker::Ptr tracker, CommandExecutionMode mode,
+        ShuffleCleanupMode cleanup, c::PlanningPlanChangeLogSettings logging) {
+    return prepare_base(access, session, logical, tracker, mode, cleanup, std::move(logging));
+}
+QueryExecutionSession::Ptr QueryExecution::session() const {
+    auto access = CurrentAccess::get(); return access.local(fields_.get<0>());
+}
+QueryExecution::LogicalPtr QueryExecution::logical() const {
+    auto access = CurrentAccess::get(); return access.local(fields_.get<1>());
+}
+c::QueryPlanningTracker::Ptr QueryExecution::tracker() const {
+    auto access = CurrentAccess::get(); return access.local(fields_.get<2>());
+}
+c::PlanChangeLogSettings QueryExecution::log_settings() const {
+    auto access = CurrentAccess::get();
+    return c::PlanningPlanChangeLogSettings::read(access, fields_.get<5>());
+}
+QueryExecution::NativeBatchProfile::GCArgs QueryExecution::NativeBatchProfile::prepare(PlanningOwnerAccess &access,
+        std::optional<NativeBatchPreparationOptions> options, PlanningBorrow<const SparkPlanRDDBackend> backend) {
+    std::optional<NativeBatchPreparationOptions::Stored> stored;
+    if (options) stored.emplace(NativeBatchPreparationOptions::store(access, *options));
+    return {std::move(stored), access.member(backend)};
+}
+void QueryExecution::NativeBatchProfile::Trace(cppgc::Visitor *visitor) const {
+    fields_.Trace(visitor); PlanningHeapObject::Trace(visitor);
+}
+std::optional<NativeBatchPreparationOptions> QueryExecution::NativeBatchProfile::options() const {
+    auto access = CurrentAccess::get();
+    const auto &stored = fields_.get<0>();
+    if (!stored) return {};
+    return NativeBatchPreparationOptions::read(access, *stored);
+}
+PlanningBorrow<const SparkPlanRDDBackend> QueryExecution::NativeBatchProfile::backend() const {
+    auto access = CurrentAccess::get(); return access.local(fields_.get<1>());
+}
+PlanningBorrow<const QueryExecution::NativeBatchProfile> QueryExecution::native_batch_profile() const {
+    return native_batch_profile_.get([&] {
+        auto active_session = session();
+        auto options = active_session->native_batch_preparation_options();
+        auto backend = options ? active_session->native_rdd_backend() : PlanningBorrow<const SparkPlanRDDBackend>();
+        auto access = CurrentAccess::get();
+        return c::NodeFactory<NativeBatchProfile>::make(access, std::move(options), backend);
+    });
+}
+QueryExecution::LogicalPtr QueryExecution::analyzed() const {
+    return analyzed_.get([&] {
+        try {
+            auto plan = execute_phase(c::QueryPlanningTracker::analysis, [&] {
+                return require_logical(require(session()->analyzer(), "Analyzer unavailable")
+                    ->execute_and_check(logical(), *tracker()));
+            });
+            tracker()->set_analyzed(plan);
+            return plan;
+        } catch (const std::bad_alloc &) { throw; }
+        catch (const cspark::Cancelled &) { throw; }
+        catch (...) { tracker()->set_analysis_failed(logical()); throw; }
+    });
+}
+QueryExecution::LogicalPtr QueryExecution::command_executed() const {
+    return command_executed_.get([&]() -> LogicalPtr {
+        switch (command_execution_mode()) {
+        case CommandExecutionMode::NonRoot:
+            return analyzed()->map_children([this](const LogicalPtr &child) { return eagerly_execute_commands(child); });
+        case CommandExecutionMode::All: return eagerly_execute_commands(analyzed());
+        case CommandExecutionMode::Skip: return analyzed();
+        }
+        throw std::logic_error("invalid CommandExecutionMode");
+    });
+}
+QueryExecution::LogicalPtr QueryExecution::normalized() const {
+    return normalized_.get([&] {
+        auto current_tracker = tracker();
+        return normalize(*session(), command_executed(), &*current_tracker, log_settings());
+    });
+}
+QueryExecution::LogicalPtr QueryExecution::with_cached_data() const {
+    return cached_.get([&] {
+        auto active = session()->activate();
+        if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
+        assert_analyzed(); assert_supported();
+        return require_logical(session()->use_cached_data(normalized()->clone()));
+    });
+}
+QueryExecution::LogicalPtr QueryExecution::optimized_plan() const {
+    return optimized_.get([&] {
+        assert_command_executed();
+        return execute_phase(c::QueryPlanningTracker::optimization, [&] {
+            auto plan = require_logical(require(session()->optimizer(), "Optimizer unavailable")
+                ->execute_and_track(with_cached_data()->clone(), *tracker()));
+            plan->set_analyzed();
+            return plan;
+        });
+    });
+}
+QueryExecution::PhysicalPtr QueryExecution::spark_plan() const {
+    return spark_.get([&] {
+        assert_optimized();
+        return execute_phase(c::QueryPlanningTracker::planning, [&] {
+            return create_spark_plan(*require(planner(), "SparkPlanner unavailable"), optimized_plan()->clone());
+        });
+    });
+}
+QueryExecution::PhysicalPtr QueryExecution::executed_plan() const {
+    return executed_.get([&] {
+        assert_optimized();
+        auto plan = execute_phase(c::QueryPlanningTracker::planning, [&] {
+            const auto profile = native_batch_profile();
+            const auto options = profile->options();
+            if (options) return prepare_native_batch_plan(spark_plan()->clone(), *options, log_settings());
+            auto rules = preparations();
+            auto candidate = spark_plan()->clone();
+            return prepare_for_execution(rules, candidate, log_settings());
+        });
+        tracker()->set_ready_for_execution();
+        return plan;
+    });
+}
+PlanningRDD::Ptr QueryExecution::to_rdd() const {
+    return rdd_.get([&]() -> PlanningRDD::Ptr {
+        auto plan = executed_plan();
+        const auto profile = native_batch_profile();
+        if (profile->options()) {
+            auto active = session()->activate();
+            if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
+            require_native_rdd_plan(plan);
+            plan->bind_rdd_backend(require(profile->backend(), "native RDD backend unavailable"));
+            auto parent = plan->execute();
+            auto conf = require(session()->sql_conf(), "SQLConf unavailable");
+            auto access = CurrentAccess::get();
+            return access.cast<const PlanningRDD>(c::NodeFactory<SQLPlanningRDD>::make(access, parent, *conf));
+        }
+        auto parent = plan->execute();
+        auto conf = require(session()->sql_conf(), "SQLConf unavailable");
+        auto access = CurrentAccess::get();
+        return access.cast<const PlanningRDD>(c::NodeFactory<SQLPlanningRDD>::make(access, parent, *conf));
+    });
+}
+void QueryExecution::Trace(cppgc::Visitor *visitor) const {
+    fields_.Trace(visitor);
+    native_batch_profile_.Trace(visitor);
+    analyzed_.Trace(visitor); command_executed_.Trace(visitor); normalized_.Trace(visitor);
+    cached_.Trace(visitor); optimized_.Trace(visitor); spark_.Trace(visitor); executed_.Trace(visitor); rdd_.Trace(visitor);
+    PlanningHeapObject::Trace(visitor);
+}
 bool QueryExecution::is_lazy_analysis() const {
     // This is a source ordinary lazy val, unlike the phase LazyTry caches:
     // initialization failures leave it eligible for another attempt.
-    std::call_once(is_lazy_analysis_once_, [this] {
-        is_lazy_analysis_ = logical_->exists([](const LogicalPtr &plan) {
+    if (!is_lazy_analysis_ready_) {
+        is_lazy_analysis_ = logical()->exists([](const LogicalPtr &plan) {
             for (const auto &expression : plan->expressions())
                 if (expression->exists([](const c::Expression::Ptr &node) {
-                    return dynamic_cast<const c::LazyExpression *>(node.get()) != nullptr;
+                    return dynamic_cast<const c::LazyExpression *>(&*node) != nullptr;
                 })) return true;
             return false;
         });
-    });
+        is_lazy_analysis_ready_ = true;
+    }
     return is_lazy_analysis_;
 }
 void QueryExecution::assert_analyzed() const {
     try { (void)analyzed(); }
     catch (const c::AnalysisException &) {
-        session_->analysis_error(*this, std::current_exception());
+        auto access = CurrentAccess::get();
+        session()->analysis_error(local_self<QueryExecution>(), c::PlanningFailure::capture_current(access));
         throw;
     }
 }
 void QueryExecution::assert_supported() const {
-    if (session_->unsupported_operation_check_enabled()) session_->check_for_batch(analyzed());
+    if (session()->unsupported_operation_check_enabled()) session()->check_for_batch(analyzed());
 }
 QueryExecution::LogicalPtr QueryExecution::eagerly_execute_commands(const LogicalPtr &plan) const {
     if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))
         throw UnsupportedQueryExecutionPath("eager CommandResult/native command collection unavailable");
     return plan;
 }
-std::shared_ptr<const SparkPlanner> QueryExecution::planner() const { return session_->planner(); }
+PlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }
 QueryExecution::PhysicalRules QueryExecution::preparations() const {
     throw UnsupportedQueryExecutionPath("complete QueryExecution.scala:531-563 preparations/native Task adaptation unavailable");
 }
 QueryExecution::LogicalPtr QueryExecution::normalize(const QueryExecutionSession &session, const LogicalPtr &plan,
-    c::QueryPlanningTracker *tracker, c::PlanChangeLogSettings settings) {
+    const c::QueryPlanningTracker *tracker, c::PlanChangeLogSettings settings) {
     auto current = require_logical(plan);
     const auto rules = session.plan_normalization_rules();
     if (rules.empty()) return current;
@@ -437,7 +514,8 @@ QueryExecution::LogicalPtr QueryExecution::normalize(const QueryExecutionSession
     return current;
 }
 QueryExecution::PhysicalPtr QueryExecution::create_spark_plan(const SparkPlanner &planner, const LogicalPtr &plan) {
-    auto result = planner.plan(std::make_shared<c::ReturnAnswer>(require_logical(plan))).next();
+    auto access = CurrentAccess::get();
+    auto result = planner.plan(c::NodeFactory<c::ReturnAnswer>::make(access, require_logical(plan))).next();
     if (!result) throw std::logic_error("SparkPlanner returned null first candidate");
     return result;
 }

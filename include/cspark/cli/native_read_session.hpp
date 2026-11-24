@@ -18,73 +18,83 @@
 #pragma once
 #include "cspark/execution/query_execution.hpp"
 #include "cspark/execution/spark_planner.hpp"
+#include "cspark/cli/native_read_attachments.hpp"
 #include "cspark/sql/internal/sql_conf.hpp"
 #include <duckdb.hpp>
 namespace cspark::catalyst { class CatalogManager; class HintErrorHandler; }
 namespace cspark {
-class NativeRDDPlanningServices;
-// Explicit bounded policy: this session cannot register caches and has no
-// registered entries. This is not an implementation of Spark CacheManager.
 enum class NativeReadCachePolicy { DisabledRegistration };
-class NativeReadAnalysisDiagnostics {
+class NativeReadAnalysisDiagnostics : public execution::PlanningHeapObject {
 public:
+    using Ptr = execution::PlanningBorrow<const NativeReadAnalysisDiagnostics>;
     virtual ~NativeReadAnalysisDiagnostics() = default;
-    // Entry owns the real diagnostic side effects; Session never substitutes a
-    // no-op or claims a complete SQLExecution/listener lifecycle.
-    virtual void analysis_error(const execution::QueryExecution &, std::exception_ptr) const = 0;
+    // Owner-local collaborators receive local views, never a shared graph or
+    // an external failure Root hidden in a persistent callback field.
+    virtual void analysis_error(execution::QueryExecution::Ptr, catalyst::PlanningFailure::Ptr) const = 0;
+protected:
+    explicit NativeReadAnalysisDiagnostics(execution::PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
 struct NativeReadSessionOptions {
     execution::SparkPlannerSettings planner;
     execution::NativeBatchPreparationOptions preparations;
     execution::QueryExecutionSession::LogicalRules normalization_rules;
+    using Warning = catalyst::PlanningClosure<void(const std::string &)>;
+    std::optional<Warning> warning;
+    using Stored = std::tuple<execution::SparkPlannerSettings::Stored,
+        execution::NativeBatchPreparationOptions::Stored,
+        std::vector<cppgc::Member<const catalyst::Rule<catalyst::LogicalPlan>>>,
+        typename catalyst::FieldCodec<std::optional<Warning>>::Stored>;
+    Stored store(execution::PlanningOwnerAccess &) const;
+    static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);
 };
-// Entry-owned composition of original source roles. Construction requires the
-// real catalog/context/task/diagnostic owners; no namespace, builtin registry,
-// SQLConfRuntime, call-site or application Context is synthesized here.
-class NativeReadSession final : public execution::QueryExecutionSession,
-        public std::enable_shared_from_this<NativeReadSession> {
+class NativeReadSession final : public execution::QueryExecutionSession {
 public:
-    using Ptr = std::shared_ptr<NativeReadSession>;
-    static Ptr create(std::shared_ptr<duckdb::Connection>,
-        std::shared_ptr<catalyst::CatalogManager>, std::shared_ptr<catalyst::HintErrorHandler>,
-        std::shared_ptr<sql::internal::SQLConf>, std::shared_ptr<sql::ExperimentalMethods>,
-        std::shared_ptr<const NativeRDDPlanningServices>, std::shared_ptr<const NativeReadAnalysisDiagnostics>,
+    using Ptr = execution::PlanningBorrow<const NativeReadSession>;
+    static Ptr create(execution::PlanningOwnerAccess &, NativeReadConnectionAttachment,
+        execution::PlanningBorrow<const catalyst::CatalogManager>, execution::PlanningBorrow<const catalyst::HintErrorHandler>,
+        NativeReadSQLConfAttachment, execution::PlanningBorrow<const sql::ExperimentalMethods>,
+        execution::PlanningBorrow<const execution::SparkPlanRDDBackend>, NativeReadAnalysisDiagnostics::Ptr,
         NativeReadCachePolicy, NativeReadSessionOptions);
-    // Source SessionState.executePlan, with original QueryExecution phase and
-    // LazyTry ownership. Requires shared ownership established by create().
-    std::shared_ptr<execution::QueryExecution> execute_plan(LogicalPtr,
-        std::shared_ptr<catalyst::QueryPlanningTracker> = {}) const;
-    static std::shared_ptr<const NativeReadSession> active_session();
+    execution::QueryExecution::Ptr execute_plan(LogicalPtr,
+        catalyst::QueryPlanningTracker::Ptr = {}) const;
+    static Ptr active_session();
     std::unique_ptr<ActiveScope> activate() const override;
-    std::shared_ptr<const catalyst::Analyzer> analyzer() const override { return analyzer_; }
-    std::shared_ptr<const catalyst::Optimizer> optimizer() const override { return optimizer_; }
-    std::shared_ptr<const execution::SparkPlanner> planner() const override { return planner_; }
-    std::shared_ptr<const sql::internal::SQLConf> sql_conf() const override { return query_conf_; }
-    std::optional<execution::NativeBatchPreparationOptions> native_batch_preparation_options() const override { return options_.preparations; }
-    std::shared_ptr<const execution::SparkPlanRDDBackend> native_rdd_backend() const override { return rdd_backend_; }
-    LogicalRules plan_normalization_rules() const override { return options_.normalization_rules; }
-    LogicalPtr use_cached_data(const LogicalPtr &) const override;
+    execution::PlanningBorrow<const catalyst::Analyzer> analyzer() const override;
+    execution::PlanningBorrow<const catalyst::Optimizer> optimizer() const override;
+    execution::PlanningBorrow<const execution::SparkPlanner> planner() const override;
+    std::shared_ptr<const sql::internal::SQLConf> sql_conf() const override;
+    std::optional<execution::NativeBatchPreparationOptions> native_batch_preparation_options() const override;
+    execution::PlanningBorrow<const execution::SparkPlanRDDBackend> native_rdd_backend() const override;
+    LogicalRules plan_normalization_rules() const override;
+    LogicalPtr use_cached_data(LogicalPtr) const override;
     bool unsupported_operation_check_enabled() const override { return true; }
-    void check_for_batch(const LogicalPtr &) const override;
-    void analysis_error(const execution::QueryExecution &, std::exception_ptr) const override;
+    void check_for_batch(LogicalPtr) const override;
+    void analysis_error(execution::QueryExecution::Ptr, catalyst::PlanningFailure::Ptr) const override;
+    void Trace(cppgc::Visitor *) const override;
 private:
-    NativeReadSession(std::shared_ptr<duckdb::Connection>,
-        std::shared_ptr<catalyst::CatalogManager>, std::shared_ptr<catalyst::HintErrorHandler>,
-        std::shared_ptr<sql::internal::SQLConf>, std::shared_ptr<sql::ExperimentalMethods>,
-        std::shared_ptr<const NativeRDDPlanningServices>, std::shared_ptr<const NativeReadAnalysisDiagnostics>,
+    friend struct catalyst::NodeFactory<NativeReadSession>;
+    using GCArgs = std::tuple<catalyst::QualifiedNative<NativeReadConnectionAttachment>,
+        cppgc::Member<const catalyst::CatalogManager>, cppgc::Member<const catalyst::HintErrorHandler>,
+        catalyst::QualifiedNative<NativeReadSQLConfAttachment>, cppgc::Member<const sql::ExperimentalMethods>,
+        cppgc::Member<const NativeReadAnalysisDiagnostics>, NativeReadCachePolicy, NativeReadSessionOptions::Stored,
+        cppgc::Member<const catalyst::Analyzer>, cppgc::Member<const catalyst::Optimizer>,
+        cppgc::Member<const execution::SparkPlanner>, cppgc::Member<const execution::SparkPlanRDDBackend>>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, NativeReadConnectionAttachment,
+        execution::PlanningBorrow<const catalyst::CatalogManager>, execution::PlanningBorrow<const catalyst::HintErrorHandler>,
+        NativeReadSQLConfAttachment, execution::PlanningBorrow<const sql::ExperimentalMethods>,
+        execution::PlanningBorrow<const execution::SparkPlanRDDBackend>, NativeReadAnalysisDiagnostics::Ptr,
         NativeReadCachePolicy, NativeReadSessionOptions);
-    const std::shared_ptr<duckdb::Connection> connection_;
-    const std::shared_ptr<catalyst::CatalogManager> catalog_;
-    const std::shared_ptr<catalyst::HintErrorHandler> hints_;
-    const std::shared_ptr<sql::internal::SQLConf> query_conf_;
-    const std::shared_ptr<sql::ExperimentalMethods> experimental_;
-    const std::shared_ptr<const NativeRDDPlanningServices> planning_services_;
-    const std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics_;
-    const NativeReadCachePolicy cache_policy_;
-    const NativeReadSessionOptions options_;
-    const std::shared_ptr<const catalyst::Analyzer> analyzer_;
-    const std::shared_ptr<const catalyst::Optimizer> optimizer_;
-    const std::shared_ptr<const execution::SparkPlanner> planner_;
-    const std::shared_ptr<const execution::SparkPlanRDDBackend> rdd_backend_;
+    std::shared_ptr<duckdb::Connection> connection() const { return fields_.get<0>().get().get(); }
+    NativeReadSessionOptions options() const;
+public:
+    NativeReadSession(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : QueryExecutionSession(access), fields_(std::move(args)) {}
+private:
+    catalyst::PlanningFields<catalyst::QualifiedNative<NativeReadConnectionAttachment>,
+        cppgc::Member<const catalyst::CatalogManager>, cppgc::Member<const catalyst::HintErrorHandler>,
+        catalyst::QualifiedNative<NativeReadSQLConfAttachment>, cppgc::Member<const sql::ExperimentalMethods>,
+        cppgc::Member<const NativeReadAnalysisDiagnostics>, NativeReadCachePolicy, NativeReadSessionOptions::Stored,
+        cppgc::Member<const catalyst::Analyzer>, cppgc::Member<const catalyst::Optimizer>,
+        cppgc::Member<const execution::SparkPlanner>, cppgc::Member<const execution::SparkPlanRDDBackend>> fields_;
 };
 } // namespace cspark

@@ -19,79 +19,81 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/query_planning_tracker.hpp"
 #include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/util/lazy_try.hpp"
+#include "cspark/catalyst/rules/planning_rules_settings.hpp"
+#include "cspark/catalyst/analysis/planning_stage_state.hpp"
+#include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include "cspark/execution/spark_plan.hpp"
 #include "cspark/execution/native_preparations.hpp"
+#include "cspark/execution/planning_rdd.hpp"
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 #include <optional>
 namespace cspark::catalyst { class Analyzer; class Optimizer; }
 namespace cspark::sql::internal { class SQLConf; }
+namespace cspark::execution { class UnsupportedQueryExecutionPath; }
+namespace cspark::catalyst {
+template<> struct NativeQualification<execution::UnsupportedQueryExecutionPath> {
+    static void validate(const execution::UnsupportedQueryExecutionPath &) {}
+};
+}
 namespace cspark::execution {
 class SparkPlanner;
 class QueryExecution;
-class UnsupportedQueryExecutionPath : public std::runtime_error {
+class UnsupportedQueryExecutionPath : public std::runtime_error,
+        public catalyst::PlanningNativeError<UnsupportedQueryExecutionPath> {
 public:
     explicit UnsupportedQueryExecutionPath(const std::string &path)
         : std::runtime_error("Unsupported QueryExecution path: " + path) {}
 };
 enum class CommandExecutionMode { Skip, NonRoot, All };
 enum class ShuffleCleanupMode { DoNotCleanup, SkipMigration, RemoveShuffleFiles };
-// Typed session facade for the source SparkSession/SessionState/SharedState
-// collaborators. PG/query composition supplies its scope and existing owners;
-// QueryExecution remains the sole owner of phase ordering and lazy results.
-class QueryExecutionSession {
+class QueryExecutionSession : public PlanningHeapObject {
 public:
+    using Ptr = PlanningBorrow<const QueryExecutionSession>;
     using LogicalPtr = catalyst::LogicalPlan::Ptr;
-    using LogicalRules = std::vector<std::shared_ptr<const catalyst::Rule<catalyst::LogicalPlan>>>;
+    using LogicalRules = std::vector<PlanningBorrow<const catalyst::Rule<catalyst::LogicalPlan>>>;
     class ActiveScope { public: virtual ~ActiveScope() = default; };
     virtual ~QueryExecutionSession() = default;
     virtual std::unique_ptr<ActiveScope> activate() const = 0;
-    virtual std::shared_ptr<const catalyst::Analyzer> analyzer() const = 0;
-    virtual std::shared_ptr<const catalyst::Optimizer> optimizer() const = 0;
-    virtual std::shared_ptr<const SparkPlanner> planner() const = 0;
-    // Explicit bounded native profile; absence preserves the general default
-    // refusal/preparations path. QueryExecution freezes both providers once in
-    // its existing planning phase, never a replaceable stage-rule vector.
+    virtual PlanningBorrow<const catalyst::Analyzer> analyzer() const = 0;
+    virtual PlanningBorrow<const catalyst::Optimizer> optimizer() const = 0;
+    virtual PlanningBorrow<const SparkPlanner> planner() const = 0;
     virtual std::optional<NativeBatchPreparationOptions> native_batch_preparation_options() const { return {}; }
-    virtual std::shared_ptr<const SparkPlanRDDBackend> native_rdd_backend() const { return {}; }
+    virtual PlanningBorrow<const SparkPlanRDDBackend> native_rdd_backend() const { return {}; }
     virtual std::shared_ptr<const sql::internal::SQLConf> sql_conf() const = 0;
     virtual LogicalRules plan_normalization_rules() const = 0;
-    // Delegates to the session's cache owner, never an optimizer fallback.
-    virtual LogicalPtr use_cached_data(const LogicalPtr &) const = 0;
+    virtual LogicalPtr use_cached_data(LogicalPtr) const = 0;
     virtual bool unsupported_operation_check_enabled() const = 0;
-    virtual void check_for_batch(const LogicalPtr &) const = 0;
-    // Source SQLExecution.withNewExecutionIdOnError side effects. Caller rethrows.
-    virtual void analysis_error(const QueryExecution &, std::exception_ptr) const = 0;
+    virtual void check_for_batch(LogicalPtr) const = 0;
+    virtual void analysis_error(PlanningBorrow<const QueryExecution>, catalyst::PlanningFailure::Ptr) const = 0;
+protected:
+    explicit QueryExecutionSession(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
-// QueryExecution.scala:61-280,569-594,660-681. Phase caches use LazyTry;
-// incomplete command/result, default preparation and RDD-context paths refuse.
-class QueryExecution {
+// Same phase ordering as Spark QueryExecution, with owner-local stage state.
+// No initializer closure, external Root facade or raw exception_ptr is cached.
+class QueryExecution : public PlanningHeapObject {
 public:
+    using Ptr = PlanningBorrow<const QueryExecution>;
     using LogicalPtr = catalyst::LogicalPlan::Ptr;
     using PhysicalPtr = SparkPlan::Ptr;
     using LogicalRules = QueryExecutionSession::LogicalRules;
-    using PhysicalRules = std::vector<std::shared_ptr<const catalyst::Rule<SparkPlan>>>;
-    QueryExecution(std::shared_ptr<const QueryExecutionSession>, LogicalPtr,
-        std::shared_ptr<catalyst::QueryPlanningTracker> = {},
-        CommandExecutionMode = CommandExecutionMode::All,
-        ShuffleCleanupMode = ShuffleCleanupMode::DoNotCleanup,
-        catalyst::PlanChangeLogSettings = {});
+    using PhysicalRules = std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>>;
     virtual ~QueryExecution() = default;
     QueryExecution(const QueryExecution &) = delete;
     QueryExecution &operator=(const QueryExecution &) = delete;
-    int64_t id() const { return id_; }
-    CommandExecutionMode command_execution_mode() const { return mode_; }
-    ShuffleCleanupMode shuffle_cleanup_mode() const { return shuffle_cleanup_mode_; }
-    const LogicalPtr &logical() const { return logical_; }
-    catalyst::QueryPlanningTracker &tracker() const { return *tracker_; }
+    int64_t id() const { return fields_.get<6>(); }
+    CommandExecutionMode command_execution_mode() const { return fields_.get<3>(); }
+    ShuffleCleanupMode shuffle_cleanup_mode() const { return fields_.get<4>(); }
+    LogicalPtr logical() const;
+    catalyst::QueryPlanningTracker::Ptr tracker() const;
     bool is_lazy_analysis() const;
-    LogicalPtr analyzed() const { return lazy_analyzed_.get(); }
-    LogicalPtr command_executed() const { return lazy_command_executed_.get(); }
-    LogicalPtr normalized() const { return lazy_normalized_.get(); }
-    LogicalPtr with_cached_data() const { return lazy_with_cached_data_.get(); }
-    LogicalPtr optimized_plan() const { return lazy_optimized_plan_.get(); }
-    PhysicalPtr spark_plan() const { return lazy_spark_plan_.get(); }
-    PhysicalPtr executed_plan() const { return lazy_executed_plan_.get(); }
-    SparkPlan::BatchRDDPtr to_rdd() const { return lazy_to_rdd_.get(); }
+    LogicalPtr analyzed() const;
+    LogicalPtr command_executed() const;
+    LogicalPtr normalized() const;
+    LogicalPtr with_cached_data() const;
+    LogicalPtr optimized_plan() const;
+    PhysicalPtr spark_plan() const;
+    PhysicalPtr executed_plan() const;
+    PlanningRDD::Ptr to_rdd() const;
     void assert_analyzed() const;
     void assert_supported() const;
     void assert_command_executed() const { (void)command_executed(); }
@@ -99,37 +101,60 @@ public:
     void assert_spark_plan_prepared() const { (void)spark_plan(); }
     void assert_executed_plan_prepared() const { (void)executed_plan(); }
     static LogicalPtr normalize(const QueryExecutionSession &, const LogicalPtr &,
-        catalyst::QueryPlanningTracker * = nullptr, catalyst::PlanChangeLogSettings = {});
+        const catalyst::QueryPlanningTracker * = nullptr, catalyst::PlanChangeLogSettings = {});
     static PhysicalPtr create_spark_plan(const SparkPlanner &, const LogicalPtr &);
     static PhysicalPtr prepare_for_execution(const PhysicalRules &, const PhysicalPtr &,
         catalyst::PlanChangeLogSettings = {});
+    void Trace(cppgc::Visitor *) const override;
 protected:
-    virtual std::shared_ptr<const SparkPlanner> planner() const;
+    using BaseGCArgs = std::tuple<cppgc::Member<const QueryExecutionSession>, cppgc::Member<const catalyst::LogicalPlan>,
+        cppgc::Member<const catalyst::QueryPlanningTracker>, CommandExecutionMode, ShuffleCleanupMode,
+        catalyst::PlanningPlanChangeLogSettings::Stored, int64_t>;
+    static BaseGCArgs prepare_base(PlanningOwnerAccess &, QueryExecutionSession::Ptr, LogicalPtr,
+        catalyst::QueryPlanningTracker::Ptr = {}, CommandExecutionMode = CommandExecutionMode::All,
+        ShuffleCleanupMode = ShuffleCleanupMode::DoNotCleanup, catalyst::PlanningPlanChangeLogSettings = {});
+    virtual PlanningBorrow<const SparkPlanner> planner() const;
     virtual PhysicalRules preparations() const;
     template<class F> decltype(auto) execute_phase(const std::string &phase, F &&action) const {
-        auto active = session_->activate();
+        auto active = session()->activate();
         if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
-        return tracker_->measure_phase(phase, std::forward<F>(action));
+        return tracker()->measure_phase(phase, std::forward<F>(action));
     }
 private:
-    LogicalPtr eagerly_execute_commands(const LogicalPtr &) const;
-    const std::shared_ptr<const QueryExecutionSession> session_;
-    const LogicalPtr logical_;
-    const std::shared_ptr<catalyst::QueryPlanningTracker> tracker_;
-    const CommandExecutionMode mode_;
-    const ShuffleCleanupMode shuffle_cleanup_mode_;
-    const catalyst::PlanChangeLogSettings log_settings_;
-    const int64_t id_;
-    mutable std::once_flag is_lazy_analysis_once_;
-    mutable bool is_lazy_analysis_ = false;
-    struct NativeBatchProfile {
-        std::optional<NativeBatchPreparationOptions> options;
-        std::shared_ptr<const SparkPlanRDDBackend> backend;
+    class NativeBatchProfile final : public PlanningHeapObject {
+    public:
+        std::optional<NativeBatchPreparationOptions> options() const;
+        PlanningBorrow<const SparkPlanRDDBackend> backend() const;
+        void Trace(cppgc::Visitor *) const override;
+    private:
+        friend struct catalyst::NodeFactory<NativeBatchProfile>;
+        using GCArgs = std::tuple<std::optional<NativeBatchPreparationOptions::Stored>, cppgc::Member<const SparkPlanRDDBackend>>;
+        static GCArgs prepare(PlanningOwnerAccess &, std::optional<NativeBatchPreparationOptions>, PlanningBorrow<const SparkPlanRDDBackend>);
+    public:
+        NativeBatchProfile(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+            : PlanningHeapObject(access), fields_(std::move(args)) {}
+    private:
+        catalyst::PlanningFields<std::optional<NativeBatchPreparationOptions::Stored>, cppgc::Member<const SparkPlanRDDBackend>> fields_;
     };
-    const catalyst::LazyTry<NativeBatchProfile> lazy_native_batch_profile_;
-    const catalyst::LazyTry<LogicalPtr> lazy_analyzed_, lazy_command_executed_, lazy_normalized_,
-        lazy_with_cached_data_, lazy_optimized_plan_;
-    const catalyst::LazyTry<PhysicalPtr> lazy_spark_plan_, lazy_executed_plan_;
-    const catalyst::LazyTry<SparkPlan::BatchRDDPtr> lazy_to_rdd_;
+    QueryExecutionSession::Ptr session() const;
+    catalyst::PlanChangeLogSettings log_settings() const;
+    PlanningBorrow<const NativeBatchProfile> native_batch_profile() const;
+    LogicalPtr eagerly_execute_commands(const LogicalPtr &) const;
+    friend struct catalyst::NodeFactory<QueryExecution>;
+    using GCArgs = BaseGCArgs;
+    static GCArgs prepare(PlanningOwnerAccess &, QueryExecutionSession::Ptr, LogicalPtr,
+        catalyst::QueryPlanningTracker::Ptr = {}, CommandExecutionMode = CommandExecutionMode::All,
+        ShuffleCleanupMode = ShuffleCleanupMode::DoNotCleanup, catalyst::PlanningPlanChangeLogSettings = {});
+public:
+    QueryExecution(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
+private:
+    catalyst::PlanningFields<cppgc::Member<const QueryExecutionSession>, cppgc::Member<const catalyst::LogicalPlan>,
+        cppgc::Member<const catalyst::QueryPlanningTracker>, CommandExecutionMode, ShuffleCleanupMode,
+        catalyst::PlanningPlanChangeLogSettings::Stored, int64_t> fields_;
+    mutable bool is_lazy_analysis_ready_ = false, is_lazy_analysis_ = false;
+    mutable catalyst::PlanningStageState<NativeBatchProfile> native_batch_profile_;
+    mutable catalyst::PlanningStageState<catalyst::LogicalPlan> analyzed_, command_executed_, normalized_, cached_, optimized_;
+    mutable catalyst::PlanningStageState<SparkPlan> spark_, executed_;
+    mutable catalyst::PlanningStageState<PlanningRDD> rdd_;
 };
 } // namespace cspark::execution

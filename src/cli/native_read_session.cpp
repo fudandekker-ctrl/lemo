@@ -28,18 +28,21 @@
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/spark_task/aggregate.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
+#include "cspark/rdd/thread_context.hpp"
+#include "cspark/execution/spark_planner_backend.hpp"
 #include <thread>
 namespace cspark {
 namespace {
 namespace c = catalyst;
 namespace e = execution;
-using SessionPtr = std::shared_ptr<const NativeReadSession>;
-util::DynamicVariable<SessionPtr> &active_binding() {
-    static util::DynamicVariable<SessionPtr> binding{nullptr};
-    return binding;
+using SessionPtr = NativeReadSession::Ptr;
+// Only synchronous owner scopes borrow this pointer. No managed view is stored
+// in an inheritable ThreadContext/DynamicVariable or carried to a Task thread.
+const NativeReadSession *&active_binding() {
+    static thread_local const NativeReadSession *active = nullptr;
+    return active;
 }
-template<class T> std::shared_ptr<T> required(std::shared_ptr<T> owner, const char *name) {
+template<class T> execution::PlanningBorrow<const T> required(execution::PlanningBorrow<const T> owner, const char *name) {
     if (!owner) throw std::invalid_argument(std::string("NativeReadSession requires ") + name);
     return owner;
 }
@@ -51,31 +54,41 @@ NativeReadCachePolicy require_policy(NativeReadCachePolicy policy) {
 NativeReadSessionOptions require_options(NativeReadSessionOptions options) {
     for (const auto &rule : options.normalization_rules)
         if (!rule) throw std::invalid_argument("NativeReadSession normalization rule is null");
+    if (options.warning && !bool(options.warning->state()))
+        throw std::invalid_argument("NativeReadSession graph-warning callback is empty");
     return options;
 }
 class ReadAnalyzer final : public c::Analyzer {
+private:
+    friend struct c::NodeFactory<ReadAnalyzer>;
+    using GCArgs = c::Analyzer::BaseGCArgs;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::CatalogManager> catalog,
+            c::AnalyzerSettings settings) { return c::Analyzer::prepare_base(access, catalog, std::move(settings)); }
 public:
-    using c::Analyzer::Analyzer;
+    ReadAnalyzer(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::Analyzer(access, std::move(args)) {}
+    void Trace(cppgc::Visitor *visitor) const override { c::Analyzer::Trace(visitor); }
 protected:
     bool is_view(const std::vector<std::string> &) const override {
         throw c::UnsupportedAnalysisPath("native bound read does not provide View catalog lookup");
     }
 };
-c::AnalyzerSettings analyzer_settings(const std::shared_ptr<duckdb::Connection> &connection,
-        const std::shared_ptr<c::CatalogManager> &catalog, const std::shared_ptr<c::HintErrorHandler> &hints,
-        const std::shared_ptr<sql::internal::SQLConf> &conf) {
-    const auto sensitive = conf->case_sensitive_analysis();
-    c::AttributeSeq::Resolver names = [sensitive](const std::string &left, const std::string &right) {
-        return sensitive ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
-    };
-    return make_native_read_analyzer_settings(connection, catalog, hints, conf, std::move(names));
+c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
+        e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
+        NativeReadSQLConfAttachment conf) {
+    const auto sensitive = conf.get()->case_sensitive_analysis();
+    auto access = e::CurrentAccess::get();
+    auto names = c::PlanningClosure<bool(const std::string &, const std::string &)>::make(access, std::tuple<bool>{sensitive},
+        [](e::PlanningOwnerAccess &, const std::tuple<bool> &state, const std::string &left, const std::string &right) {
+            return std::get<0>(state) ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
+        });
+    return make_native_read_analyzer_settings(std::move(connection), catalog, hints, std::move(conf), std::move(names));
 }
-e::SparkPlannerBackend planner_backend(const std::shared_ptr<duckdb::Connection> &connection,
-        const std::shared_ptr<c::HintErrorHandler> &hints) {
-    e::SparkPlannerBackend backend;
-    backend.hint_error_handler = hints;
-    backend.hash_key_support = [connection](const c::Expression::Ptr &expression) {
-        const auto attribute = std::dynamic_pointer_cast<const c::AttributeReference>(expression);
+class NativeReadPlannerBackend final : public e::SparkPlannerBackend {
+public:
+    bool hash_key_supported(const c::Expression::Ptr &expression) const override {
+        auto access = e::CurrentAccess::get();
+        auto connection = fields_.get<0>().get().get();
+        const auto attribute = access.cast<const c::AttributeReference>(expression);
         if (!attribute || !attribute->resolved() || !attribute->deterministic()) return false;
         const auto type = attribute->data_type();
         const auto annotations = attribute->type_annotations();
@@ -86,7 +99,7 @@ e::SparkPlannerBackend planner_backend(const std::shared_ptr<duckdb::Connection>
             (annotations && (!annotations->fields().empty() || !annotations->children().empty() || annotations->contains_null())))
             return false;
         CatalystExpressionCompiler compiler(*connection, c::AttributeSeq({}));
-        const auto equality = compiler.bind_equality(std::make_shared<c::EqualTo>(attribute, attribute));
+        const auto equality = compiler.bind_equality(c::NodeFactory<c::EqualTo>::make(access, attribute, attribute));
         const auto &facts = equality->native_binding();
         if (!facts || !facts->consistent || facts->volatile_expression || facts->can_throw)
             throw std::invalid_argument("native Join hash equality binding is inconsistent or observable");
@@ -100,121 +113,179 @@ e::SparkPlannerBackend planner_backend(const std::shared_ptr<duckdb::Connection>
             !reference->GetReturnType().EqualsIncludingCollation(type))
             throw std::invalid_argument("native Join hash preparation changed its scalar slot/type");
         return true;
-    };
-    backend.normalize_key = [support=backend.hash_key_support](const c::Expression::Ptr &key) {
-        // Source normalization is identity only for this actually qualified
-        // native scalar slot. Prepared/representative families are not faked.
-        if (!support(key)) throw e::UnsupportedQueryExecutionPath("native aggregate grouping requires a qualified direct scalar key");
+    }
+    c::Expression::Ptr normalize_key(const c::Expression::Ptr &key) const override {
+        if (!hash_key_supported(key))
+            throw e::UnsupportedQueryExecutionPath("native aggregate grouping requires a qualified direct scalar key");
         return key;
-    };
-    backend.aggregate_factory = [connection](e::aggregate::AggregateExecRequest request)->e::SparkPlan::Ptr {
+    }
+    e::SparkPlan::Ptr make_aggregate(e::aggregate::AggregateExecRequest request) const override {
+        auto access = e::CurrentAccess::get();
+        auto connection = fields_.get<0>().get().get();
         if (request.is_streaming || request.aggregate_expressions.empty() || !request.aggregate_expressions.front())
             throw e::UnsupportedQueryExecutionPath("native read aggregation requires nonempty ordinary batch phases");
         const auto mode=request.aggregate_expressions.front()->mode();
         for (const auto &call:request.aggregate_expressions) {
-            const auto function=call?std::dynamic_pointer_cast<const c::NativeAggregateFunction>(call->aggregate_function()):nullptr;
+            const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
             if (!call || call->mode()!=mode || call->is_distinct() || !function || function->order_dependent() ||
                     (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::Final))
                 throw e::UnsupportedQueryExecutionPath("native read aggregation requires uniform order-independent Partial/Final phases");
         }
         const auto support=qualify_native_hash_aggregate(*connection,request);
-        return std::make_shared<e::aggregate::HashAggregateExec>(request.required_child_distribution_expressions,
+        return c::NodeFactory<e::aggregate::HashAggregateExec>::make(access,request.required_child_distribution_expressions,
             request.is_streaming,request.num_shuffle_partitions,std::move(request.grouping_expressions),
             std::move(request.aggregate_expressions),std::move(request.aggregate_attributes),request.initial_input_buffer_offset,
             std::move(request.result_expressions),std::move(request.child),support);
-    };
-    // NULL-safe key defaults and SortMerge orderability are not installed.
-    // Their actual source consumers reject if such a branch is attempted.
-    return backend;
-}
+    }
+    e::PlanningBorrow<const c::Literal> default_literal(const c::Expression::Ptr &) const override {
+        throw e::UnsupportedQueryExecutionPath("native read has no NULL-safe key default factory");
+    }
+    bool orderable_keys(const c::Expression::Children &) const override {
+        throw e::UnsupportedQueryExecutionPath("native read has no SortMerge orderability provider");
+    }
+    e::PlanningBorrow<const c::HintErrorHandler> hint_error_handler() const override {
+        auto access = e::CurrentAccess::get(); return access.local(fields_.get<1>());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); SparkPlannerBackend::Trace(visitor); }
+private:
+    friend struct c::NodeFactory<NativeReadPlannerBackend>;
+    using GCArgs = std::tuple<c::QualifiedNative<NativeReadConnectionAttachment>, cppgc::Member<const c::HintErrorHandler>>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
+            e::PlanningBorrow<const c::HintErrorHandler> hints) {
+        return {c::qualify_native(std::move(connection)), access.member(required(hints, "HintErrorHandler"))};
+    }
+public:
+    NativeReadPlannerBackend(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SparkPlannerBackend(access), fields_(std::move(args)) {}
+private:
+    c::PlanningFields<c::QualifiedNative<NativeReadConnectionAttachment>, cppgc::Member<const c::HintErrorHandler>> fields_;
+};
 class SessionActivation final : public e::QueryExecutionSession::ActiveScope {
 public:
-    SessionActivation(SessionPtr owner, std::shared_ptr<sql::internal::SQLConf> conf)
-        : owner_(std::move(owner)), previous_(active_binding().value()), thread_(std::this_thread::get_id()) {
-        active_binding().set_value(owner_);
+    SessionActivation(SessionPtr owner, NativeReadSQLConfAttachment conf, std::optional<NativeReadSessionOptions::Warning> warning)
+        : owner_(std::move(owner)), previous_(NativeReadSession::active_session()), thread_(std::this_thread::get_id()) {
+        active_binding() = &*owner_;
         try {
-            conf_scope_ = std::make_unique<sql::internal::SQLConf::ExistingScope>(std::move(conf));
+            conf_scope_ = std::make_unique<sql::internal::SQLConf::ExistingScope>(conf.get());
+            if (warning) warning_scope_.emplace(std::move(conf), *warning);
         } catch (...) {
             const auto failure = std::current_exception();
-            try { active_binding().set_value(previous_); } catch (...) { std::terminate(); }
+            warning_scope_.reset(); conf_scope_.reset();
+            try { active_binding() = previous_ ? &*previous_ : nullptr; } catch (...) { std::terminate(); }
             std::rethrow_exception(failure);
         }
     }
     ~SessionActivation() override {
         if (thread_ != std::this_thread::get_id()) std::terminate();
-        // Restore the real existingConf frame before restoring active Session.
+        // Graph-warning is owner-stack state and must leave before the actual
+        // existingConf binding and previous active Session are restored.
+        warning_scope_.reset();
         conf_scope_.reset();
-        try { active_binding().set_value(std::move(previous_)); } catch (...) { std::terminate(); }
+        try { active_binding() = previous_ ? &*previous_ : nullptr; } catch (...) { std::terminate(); }
     }
 private:
     const SessionPtr owner_;
     SessionPtr previous_;
     const std::thread::id thread_;
     std::unique_ptr<sql::internal::SQLConf::ExistingScope> conf_scope_;
+    std::optional<c::PlanningSQLConfWarningScope> warning_scope_;
 };
 } // namespace
-NativeReadSession::Ptr NativeReadSession::create(std::shared_ptr<duckdb::Connection> connection,
-        std::shared_ptr<c::CatalogManager> catalog, std::shared_ptr<c::HintErrorHandler> hints,
-        std::shared_ptr<sql::internal::SQLConf> conf, std::shared_ptr<sql::ExperimentalMethods> experimental,
-        std::shared_ptr<const NativeRDDPlanningServices> tasks, std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics,
-        NativeReadCachePolicy cache_policy, NativeReadSessionOptions options) {
-    return Ptr(new NativeReadSession(std::move(connection), std::move(catalog), std::move(hints), std::move(conf),
-        std::move(experimental), std::move(tasks), std::move(diagnostics), cache_policy, std::move(options)));
+void NativeReadSession::Trace(cppgc::Visitor *visitor) const {
+    fields_.Trace(visitor); QueryExecutionSession::Trace(visitor);
 }
-NativeReadSession::NativeReadSession(std::shared_ptr<duckdb::Connection> connection,
-        std::shared_ptr<c::CatalogManager> catalog, std::shared_ptr<c::HintErrorHandler> hints,
-        std::shared_ptr<sql::internal::SQLConf> conf, std::shared_ptr<sql::ExperimentalMethods> experimental,
-        std::shared_ptr<const NativeRDDPlanningServices> tasks, std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics,
-        NativeReadCachePolicy cache_policy, NativeReadSessionOptions options)
-    : connection_(required(std::move(connection), "native connection")), catalog_(required(std::move(catalog), "CatalogManager")),
-      hints_(required(std::move(hints), "HintErrorHandler")), query_conf_(required(std::move(conf), "SQLConf")),
-      experimental_(required(std::move(experimental), "ExperimentalMethods")), planning_services_(required(std::move(tasks), "NativeRDDPlanningServices")),
-      diagnostics_(required(std::move(diagnostics), "analysis diagnostics owner")), cache_policy_(require_policy(cache_policy)),
-      options_(require_options(std::move(options))),
-      analyzer_(std::make_shared<ReadAnalyzer>(catalog_, analyzer_settings(connection_, catalog_, hints_, query_conf_))),
-      optimizer_(std::make_shared<e::SparkOptimizer>(catalog_, catalog_->v1_session_catalog, experimental_,
-          make_native_read_optimizer_settings(connection_, catalog_, hints_, query_conf_))),
-      planner_(std::make_shared<e::SparkPlanner>(options_.planner, planner_backend(connection_, hints_), experimental_)),
-      rdd_backend_(std::make_shared<NativeSparkPlanRDDBackend>(planning_services_)) {}
-std::shared_ptr<const NativeReadSession> NativeReadSession::active_session() {
-    if (!util::ThreadContext::is_bound()) return {};
-    return active_binding().value();
+NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwnerAccess &access) const {
+    return {e::SparkPlannerSettings::store(access, planner), e::NativeBatchPreparationOptions::store(access, preparations), c::FieldCodec<e::QueryExecutionSession::LogicalRules>::store(access, normalization_rules),
+        c::FieldCodec<std::optional<Warning>>::store(access, warning)};
+}
+NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
+    return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
+        e::NativeBatchPreparationOptions::read(access, std::get<1>(stored)),
+        c::FieldRead<std::decay_t<decltype(std::get<2>(stored))>>::read(access, std::get<2>(stored)),
+        c::FieldRead<std::decay_t<decltype(std::get<3>(stored))>>::read(access, std::get<3>(stored))};
+}
+NativeReadSession::Ptr NativeReadSession::create(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
+        e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
+        NativeReadSQLConfAttachment conf, e::PlanningBorrow<const sql::ExperimentalMethods> experimental,
+        e::PlanningBorrow<const e::SparkPlanRDDBackend> backend, NativeReadAnalysisDiagnostics::Ptr diagnostics,
+        NativeReadCachePolicy policy, NativeReadSessionOptions options) {
+    return c::NodeFactory<NativeReadSession>::make(access, std::move(connection), catalog, hints, std::move(conf),
+        experimental, backend, diagnostics, policy, std::move(options));
+}
+NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
+        e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
+        NativeReadSQLConfAttachment conf, e::PlanningBorrow<const sql::ExperimentalMethods> experimental,
+        e::PlanningBorrow<const e::SparkPlanRDDBackend> backend, NativeReadAnalysisDiagnostics::Ptr diagnostics,
+        NativeReadCachePolicy policy, NativeReadSessionOptions options) {
+    required(catalog, "CatalogManager"); required(hints, "HintErrorHandler");
+    required(experimental, "ExperimentalMethods"); required(backend, "NativeRDD backend"); required(diagnostics, "analysis diagnostics");
+    require_policy(policy); require_options(options);
+    auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
+        analyzer_settings(connection, catalog, hints, conf));
+    auto optimizer = c::NodeFactory<e::SparkOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
+        make_native_read_optimizer_settings(connection, catalog, hints, conf));
+    auto planner_backend = c::NodeFactory<NativeReadPlannerBackend>::make(access, connection, hints);
+    auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
+    auto stored_options = options.store(access);
+    return {c::qualify_native(std::move(connection)), access.member(catalog), access.member(hints), c::qualify_native(std::move(conf)),
+        access.member(experimental), access.member(diagnostics), policy, std::move(stored_options), access.member(analyzer),
+        access.member(optimizer), access.member(planner), access.member(backend)};
+}
+NativeReadSession::Ptr NativeReadSession::active_session() {
+    if (!util::ThreadContext::is_bound() || !active_binding()) return {};
+    return active_binding()->local_self<NativeReadSession>();
 }
 std::unique_ptr<e::QueryExecutionSession::ActiveScope> NativeReadSession::activate() const {
     if (!util::ThreadContext::is_bound())
         throw e::UnsupportedQueryExecutionPath("native read entry must bootstrap its actual ThreadContext");
-    return std::make_unique<SessionActivation>(shared_from_this(), query_conf_);
+    auto access = e::CurrentAccess::get();
+    return std::make_unique<SessionActivation>(local_self<NativeReadSession>(), fields_.get<3>().get(),
+        c::FieldRead<std::decay_t<decltype(std::get<3>(fields_.get<7>()))>>::read(access, std::get<3>(fields_.get<7>())));
 }
-std::shared_ptr<e::QueryExecution> NativeReadSession::execute_plan(LogicalPtr logical,
-        std::shared_ptr<c::QueryPlanningTracker> tracker) const {
-    return std::make_shared<e::QueryExecution>(shared_from_this(), std::move(logical), std::move(tracker));
+e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, c::QueryPlanningTracker::Ptr tracker) const {
+    auto access = e::CurrentAccess::get();
+    return c::NodeFactory<e::QueryExecution>::make(access, access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
+        logical, tracker);
 }
-void NativeReadSession::check_for_batch(const LogicalPtr &plan) const {
+e::PlanningBorrow<const c::Analyzer> NativeReadSession::analyzer() const {
+    auto access = e::CurrentAccess::get(); return access.local(fields_.get<8>());
+}
+e::PlanningBorrow<const c::Optimizer> NativeReadSession::optimizer() const {
+    auto access = e::CurrentAccess::get(); return access.local(fields_.get<9>());
+}
+e::PlanningBorrow<const e::SparkPlanner> NativeReadSession::planner() const {
+    auto access = e::CurrentAccess::get(); return access.local(fields_.get<10>());
+}
+std::shared_ptr<const sql::internal::SQLConf> NativeReadSession::sql_conf() const { return fields_.get<3>().get().get(); }
+NativeReadSessionOptions NativeReadSession::options() const {
+    auto access = e::CurrentAccess::get(); return NativeReadSessionOptions::read(access, fields_.get<7>());
+}
+std::optional<e::NativeBatchPreparationOptions> NativeReadSession::native_batch_preparation_options() const {
+    auto access = e::CurrentAccess::get(); return e::NativeBatchPreparationOptions::read(access, std::get<1>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::SparkPlanRDDBackend> NativeReadSession::native_rdd_backend() const {
+    auto access = e::CurrentAccess::get(); return access.local(fields_.get<11>());
+}
+NativeReadSession::LogicalRules NativeReadSession::plan_normalization_rules() const {
+    auto access = e::CurrentAccess::get();
+    return c::FieldRead<std::decay_t<decltype(std::get<2>(fields_.get<7>()))>>::read(access, std::get<2>(fields_.get<7>()));
+}
+void NativeReadSession::check_for_batch(LogicalPtr plan) const {
     if (!plan) throw std::invalid_argument("null native read batch input");
     plan->foreach_up([](const LogicalPtr &node) {
-        if (node->is_streaming())
-            throw e::UnsupportedQueryExecutionPath("streaming sources require streaming execution");
+        if (node->is_streaming()) throw e::UnsupportedQueryExecutionPath("streaming sources require streaming execution");
     });
-    // Fixed UnsupportedOperationChecker also rejects DeduplicateWithinWatermark.
-    // That class is not represented here; the exact permanent-node read proof
-    // below rejects every node outside this domain, including future watermark
-    // deduplication. No name-based simulation of an unported node is installed.
-    validate_native_optimizer_read_plan(*connection_, plan, c::OptimizerReadPhase::Before);
+    validate_native_optimizer_read_plan(*connection(), plan, c::OptimizerReadPhase::Before);
 }
-NativeReadSession::LogicalPtr NativeReadSession::use_cached_data(const LogicalPtr &normalized) const {
-    (void)require_policy(cache_policy_);
+NativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr normalized) const {
+    (void)require_policy(fields_.get<6>());
     check_for_batch(normalized);
-    // CacheManager.scala: cachedData.find is None for every fragment when no
-    // entries can be registered. With subqueries/cache commands also excluded
-    // by the exact read proof, its transformDown + PLAN_EXPRESSION recursion
-    // returns this same object. This bounded adapter has no cache-hit API.
-    return normalized;
+    return normalized; // Actual bounded cache owner has no registrable entries.
 }
-void NativeReadSession::analysis_error(const e::QueryExecution &query, std::exception_ptr error) const {
-    if (!error) throw std::invalid_argument("native read analysis diagnostics requires the actual exception");
-    // SQLExecution.withNewExecutionIdOnError enters the query's withActive scope
-    // after the failed analysis phase has already restored its caller context.
+void NativeReadSession::analysis_error(e::QueryExecution::Ptr query, c::PlanningFailure::Ptr error) const {
+    if (!query || !error) throw std::invalid_argument("native read diagnostics requires actual query and failure");
     auto active = activate();
-    diagnostics_->analysis_error(query, std::move(error));
+    auto access = e::CurrentAccess::get();
+    access.local(fields_.get<5>())->analysis_error(query, error);
 }
 } // namespace cspark
