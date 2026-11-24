@@ -859,10 +859,17 @@ private:
 class CollectMetrics final : public UnaryNode {
 public:
     using Metrics = std::vector<Named>;
-    CollectMetrics(std::string name, Metrics metrics, Ptr child, int64_t dataframe_id);
-    const std::string &name() const { return name_; }
-    const Metrics &metrics() const { return metrics_; }
-    int64_t dataframe_id() const { return dataframe_id_; }
+private:
+    using StoredMetrics=std::vector<cppgc::Member<const NamedExpression>>;
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<std::string,StoredMetrics,int64_t,std::optional<bool>> fields; };
+    friend struct NodeFactory<CollectMetrics>;
+    static GCArgs prepare(PlanningOwnerAccess &,std::string,Metrics,Ptr,int64_t);
+public:
+    CollectMetrics(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *v) const override { UnaryNode::Trace(v);fields_.Trace(v); }
+    const std::string &name() const { return fields_.get<0>(); }
+    Metrics metrics() const { auto access=CurrentAccess::get();return FieldRead<StoredMetrics>::read(access,fields_.get<1>()); }
+    int64_t dataframe_id() const { return fields_.get<2>(); }
     bool resolved() const override;
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
@@ -872,32 +879,34 @@ public:
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return {metrics_.begin(), metrics_.end()}; }
+    Expressions expression_arguments() const override { const auto values=metrics();return {values.begin(),values.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children c) const override { return std::make_shared<CollectMetrics>(name_, metrics_, c.at(0), dataframe_id_); }
+    Ptr copy_with_children(Children c) const override { return NodeFactory<CollectMetrics>::make(CurrentAccess::get(),name(),metrics(),c.at(0),dataframe_id()); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     Ptr do_canonicalize() const override;
 private:
-    const std::string name_;
-    const Metrics metrics_;
-    const int64_t dataframe_id_;
-    mutable std::once_flag resolved_once_;
-    mutable bool resolved_ = false;
+    mutable PlanningFields<std::string,StoredMetrics,int64_t,std::optional<bool>> fields_;
 };
 class LateralJoin final : public UnaryNode {
 public:
-    LateralJoin(Ptr left, std::shared_ptr<const LateralSubquery> right, JoinType::Ptr join_type,
-                std::optional<ExprPtr> condition);
-    const Ptr &left() const { return child(); }
-    const std::shared_ptr<const LateralSubquery> &right() const { return right_; }
-    const JoinType::Ptr &join_type() const { return type_; }
-    const std::optional<ExprPtr> &condition() const { return condition_; }
+private:
+    using StoredCondition=std::optional<cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<cppgc::Member<const LateralSubquery>,cppgc::Member<const JoinType>,StoredCondition,std::optional<bool>,std::optional<AttributeSeqStored>,std::optional<AttributeSeqStored>> fields; };
+    friend struct NodeFactory<LateralJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &,Ptr,PlanningBorrow<const LateralSubquery>,JoinType::Ptr,std::optional<ExprPtr>);
+public:
+    LateralJoin(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *v) const override { UnaryNode::Trace(v);fields_.Trace(v); }
+    Ptr left() const { return child(); }
+    PlanningBorrow<const LateralSubquery> right() const { auto access=CurrentAccess::get();return access.local(fields_.get<0>()); }
+    JoinType::Ptr join_type() const { auto access=CurrentAccess::get();return access.local(fields_.get<1>()); }
+    std::optional<ExprPtr> condition() const { auto access=CurrentAccess::get();return FieldRead<StoredCondition>::read(access,fields_.get<2>()); }
     Attributes all_attributes() const override;
     Attributes output() const override;
     Named resolve_children(const std::vector<std::string> &, const Resolver &) const override;
-    bool children_resolved() const override { return left()->resolved() && right_->resolved(); }
-    bool duplicate_resolved() const { return left()->output_set().intersect(right_->plan()->output_set()).empty(); }
+    bool children_resolved() const override { return left()->resolved() && right()->resolved(); }
+    bool duplicate_resolved() const { return left()->output_set().intersect(right()->plan()->output_set()).empty(); }
     bool resolved() const override;
     AttributeSet produced_attributes() const override;
     std::string node_name() const override { return "LateralJoin"; }
@@ -907,16 +916,11 @@ public:
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children c) const override { return std::make_shared<LateralJoin>(c.at(0), right_, type_, condition_); }
+    Ptr copy_with_children(Children c) const override { return NodeFactory<LateralJoin>::make(CurrentAccess::get(),c.at(0),right(),join_type(),condition()); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::LATERAL_JOIN}; }
 private:
-    const std::shared_ptr<const LateralSubquery> right_;
-    const JoinType::Ptr type_;
-    const std::optional<ExprPtr> condition_;
-    mutable std::once_flag resolved_once_, attrs_once_, metadata_once_;
-    mutable bool resolved_ = false;
-    mutable std::unique_ptr<AttributeSeq> attrs_, metadata_;
+    mutable PlanningFields<cppgc::Member<const LateralSubquery>,cppgc::Member<const JoinType>,StoredCondition,std::optional<bool>,std::optional<AttributeSeqStored>,std::optional<AttributeSeqStored>> fields_;
 };
 } // namespace cspark::catalyst
