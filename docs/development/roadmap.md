@@ -141,12 +141,12 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 | 模块组 / 当前负责人 | 已有必要合同与证据边界 | 当前推进 / 关闭条件 |
 |---|---|---|
 | Tree/heap / 主线程 | 实际Member/Borrow/Root、官方cppgc、typed-view frame缓存已接；原heap/collector/owner/failure五项已集中通过，缓存固定快照独立审查无finding | 保单owner和原根表权威；最终整图/长期cache与真实消费者同快照验收仍开放 |
-| Expression/native定义 / 主线程 | compiler/ingress、native资格、实际Literal/函数/聚合/失败cause迁移已交；生产源码已构建链接 | 原9个已识别混合Expr/LP原TU中，比较/Boolean/条件三包f2c320fb6/dda99419c/4e9be879b已独立提交；collector4b700fcf0的`runs/test-runner/20261125-planning-graph-conditional-rules-r1/report.json`三项集中构建与原场景运行均通过。常量折叠原完整夹具本批已迁移并独立提交，34处check/13处rejects及原字符串预期保留，显式Connection/计数/fresh-copy状态已接；尚未构建/运行，待NULL两组齐后集中验证。余5个（NullPropagation、NullDown、Cast、Concat、IN）尚待迁移，不能据此称完整表达式族通过 |
+| Expression/native定义 / 主线程 | compiler/ingress、native资格、实际Literal/函数/聚合/失败cause迁移已交；生产源码已构建链接 | 原9个已识别混合Expr/LP原TU中，比较/Boolean/条件三包f2c320fb6/dda99419c/4e9be879b已独立提交；collector4b700fcf0的`runs/test-runner/20261125-planning-graph-conditional-rules-r1/report.json`三项集中构建与原场景运行均通过。常量折叠及NULL两组be0a3b0c1/7dde768df/3bf0770bf已完整迁移提交，Connection/计数/fresh-copy与源批次显式接线；7de3bc648修复两处夹具配套后，collector4d317c68c的`runs/test-runner/20261125-planning-graph-null-constant-r2/report.json`三项集中构建与原场景均通过。余3个（Cast、Concat、IN）尚待迁移，不能据此称完整表达式族通过 |
 | QueryPlan/LP/Analyzer/Optimizer / 主线程 | native Analyzer/Optimizer三入口、Reorder/Collapse/Simplify、CBO/Join下推、NonJoin/CombineFilters已在各具名collector制品通过；原规则资格/关闭/身份与真实Task合同保留 | 本轮UnionProjection、CombineUnions、ColumnPruning、NestedAliasing四包已独立提交；首轮四项构建成功，三通过、CombineUnions因两临时keys容器区间失败；899294abd修为一次快照，collector52f37a1d3的`runs/test-runner/20261125-planning-graph-union-columns-r2/report.json`聚焦复验通过；三项复用a839e60a7的r1报告，不称全仓同快照通过。Foldable/Constraints/Prune/DISTINCT四原TU已完整迁移并独立提交；collector73f433a7b的relation-rules-r2四项构建通过、前三项实际通过；DISTINCT触发filter临时optional引用失效，a2562ae07改持实际Borrow值后collector5a13399ac的relation-rules-r3原完整场景通过。实际报告位于collector `runs/test-runner/20261125-planning-graph-relation-rules-r{2,3}/report.json`。保原断言、真实Task/批次和Partial/Final交接，Connection闭包捕获已显式化；原owner同步，不称全注册族通过 |
 | PP/QE/RDD生产交接 / 主线程 | core/view、原RDD→EP、managed Future outcome/publication及observer已接；原NativeRead/AQE交接通过；Join编译键/condition寿命修复后原JoinRDD与完整native Join场景通过 | 正式PG spark-read原场景整项通过，含0A000拒绝后继续读；仍不认证无hint PG Join、完整AQE控制器或全恢复域。新修复独立审查未进行，不以作者自检冒充 |
 | Rule/Planner/deferred/config / 主线程 | 持久closure/iterator/sequence/lazy、查询SQLConf与实际Planner消费者已接，前述下推/列域夹具沿真实Planner/Task运行 | 剩余注册族迁移、必要配置/失败/GC边界与最终固定快照验收，不能用部分具名成功覆盖全族 |
 
-下一核心里程碑：完成常量折叠待验包及剩余5个已识别混合Expr/LP原TU的必要合同适配，固定受影响注册族做一次范围匹配集中验收，再处理最终集成与审查状态。近期约2–3个实现批次加集中验证/缺陷修复批次；依据为1个待验包及剩余已识别5个TU而非模块百分比，真实编译或寿命缺陷会增加批次，尚不足以承诺墙钟完成时间。普通完整包及时本地commit并更新原owner，非阻塞宽类型/策略留原owner；不为提交重复测试，不推送。
+下一核心里程碑：完成剩余3个已识别混合Expr/LP原TU的必要合同适配并重新核对完整受影响注册范围，固定受影响注册族做一次范围匹配集中验收，再处理最终集成与审查状态。近期约1–2个实现批次加集中验证/缺陷修复批次；依据为剩余已识别3个TU，完整注册核对仍可能发现缺口，不代表模块百分比，真实编译或寿命缺陷会增加批次，尚不足以承诺墙钟完成时间。普通完整包及时本地commit并更新原owner，非阻塞宽类型/策略留原owner；不为提交重复测试，不推送。
 
 
 
