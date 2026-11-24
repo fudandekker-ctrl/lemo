@@ -894,3 +894,5 @@ collector a7e429ba0 的[三项集中补验](../../../../spark-lp-ep-collector/cs
 ### 全图迁移旧拒绝夹具的合同对齐
 
 r5 native_shuffle_host 的 unsupported_without_host 仍要求 cleaner() 抛错，但既有 NativeSparkContext::cleaner 为metadata-only host返回真实缺失值；native_spark_context 原测试已有相同空值合同。现明确 check 空cleaner，其余ID/注册/环境/driver/push拒绝不变。r5 spark_aggregate_exec 仍匹配 SortAggregate 接入前的“complete DuckDB Task backend”，现 do_execute 已调用实际 backend->sort_aggregate，缺backend在统一SparkPlan::rdd_backend处拒绝；夹具保真实execute调用和拒绝检查，匹配该确切错误。两项仅改夹具，不改生产实现/可用能力，不借此宣称完整环境或聚合执行通过；尚未集中重验。
+
+metadata host/aggregate拒绝夹具对齐已在 collector f4465f6fd 的[三项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-refusal-terminal-diagnostics-r1/report.json)中构建及运行通过（native_shuffle_host 0.56s、spark_aggregate_exec 0.94s）；同报告远程诊断失败及后续补验归Worker owner，不合并成该报告全绿。仅关闭两项旧预期，不外推为新增生产能力，未新增独立审查。
