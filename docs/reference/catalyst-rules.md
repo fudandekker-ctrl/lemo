@@ -858,6 +858,8 @@ ExplodeBase 输出只对一个结构嵌套字段做变换；多个字段或零�
 
 实际核读源全文及 NestedColumnAliasingSuite 的部分字段/大小写、整根/全字段、父路径、Map、Generate、Filter、lambda/多引用、聚合排除和单输出字段案例。该 suite 的常规 Optimize 包含 ColumnPruning、CollapseProject、RemoveNoopOperators；直接 helper 案例为 Inline 的 unapply 交接，不能把所有最终形状归给单个 helper。上游 JVM suite 未运行。
 
+原NestedColumnAliasing注册夹具已迁移：helper对象通过NodeFactory、原schema叶节点显式owner构建；GeneratorCase保存实际Borrow，生成输出的临时vector成员改持Borrow值以避免悬垂引用；真实输入/策略/Planner保存traced边。原struct路径/Generator身份及schema门禁和Sort/Project native Task对照保留，未改产品helper，尚未构建/运行。
+
 [catalyst_nested_column_aliasing](../../tests/duckdb/nested_column_aliasing_test.cpp)直接验证身份分层、原大小写、叶字段阈值、整根/排除属性、父路径、复杂表达式间隔、lambda/跨根/真实 native AggregateFunction 排除、MapValues 路径、Filter 形状及 Aggregate/Expand 改写。Generator 验证已知/未知附件×Explode/PosExplode、新 schema 属性重建、用户输出名、配置四组合、Inline/多字段/MAP/嵌套数组守卫、裸 Generate 必要输入保护、Stack 控制绑定保持，以及不兼容显式 schema 的失败。
 
 普通 Project/Sort 的新旧树经过真实 SparkPlanner/BasicOperators→EnsureRequirements→完整 DuckDB NativeTaskRegion 比较 NULL struct/字段、重复和顺序；输入只建立一次。Generator 用例仅是规划/schema 合同，不包含行展开 Task、源文件 reader schema pruning、PG、Shuffle 或集群验证。默认 ColumnPruning/Optimizer 配置安装及完整规则批次仍待闭合。
@@ -876,7 +878,7 @@ pruned_child 保留输出次序，仅在存在多余列时插 Project；新节�
 
 未迁移的源分支明确为 Python/Arrow 的 FlatMapGroupsInPandas 和本规则对流式 UpdateEventTimeWatermarkColumn 的属性传播；[该永久节点/原Analyzer批清理](#eliminate-event-time-watermark)已另接入，不能据此称本规则的对应分支已迁。未使用 nodeName 无操作占位。AttachDistributedSequence 元信息已移植，但 internal distributed_sequence_id/Scala 内部调用、pandas API 和序号执行仍未接通，不能声称该执行域已获支持。Python/流式未迁部分不计作源 object 无差异移植。
 
-实际核读 ColumnPruning object 全文及 ColumnPruningSuite 的全部测试主体；源 suite 是 PushPredicateThroughNonJoin、ColumnPruning、RemoveNoopOperators、CollapseProject 的组合，不能将组合后的全部形状归给单规则。本地 原ColumnPruning注册夹具已迁移：实际MergeRows/Sequence/Generator/CTE描述与四规则FixedPoint批次使用NodeFactory，输入策略/Planner保存traced LP/PP和字段身份；原Task值、NULL/重复/排序/业务名对照及关闭nested pruning合法路径保留。只适配原夹具，不改产品规则；尚未构建/运行，待Union/列域同快照集中验证。
+实际核读 ColumnPruning object 全文及 ColumnPruningSuite 的全部测试主体；源 suite 是 PushPredicateThroughNonJoin、ColumnPruning、RemoveNoopOperators、CollapseProject 的组合，不能将组合后的全部形状归给单规则。原ColumnPruning注册夹具已迁移：实际MergeRows/Sequence/Generator/CTE描述与四规则FixedPoint批次使用NodeFactory，输入策略/Planner保存traced LP/PP和字段身份；原Task值、NULL/重复/排序/业务名对照及关闭nested pruning合法路径保留。只适配原夹具，不改产品规则；尚未构建/运行，待Union/列域同快照集中验证。
 
 [catalyst_column_pruning](../../tests/duckdb/column_pruning_test.cpp)直接验证上述节点、生成索引、保护与清理分支、MergeRows/序号元信息，并使用源顺序 FixedPoint(PushPredicateThroughNonJoin,ColumnPruning,RemoveNoopOperators,CollapseProject) 消费两个 Nested helper及检查幂等；该独立测试批次不代表完整默认 Optimizer。
 
