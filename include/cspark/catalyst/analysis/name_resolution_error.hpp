@@ -16,19 +16,26 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace cspark::catalyst {
-class NameResolutionError : public std::runtime_error {
+class NameResolutionError : public std::runtime_error, public PlanningNativeError<NameResolutionError> {
 public:
     NameResolutionError(std::string condition, std::string sql_state, std::map<std::string, std::string> parameters)
         : std::runtime_error(condition), condition(std::move(condition)), sql_state(std::move(sql_state)), parameters(std::move(parameters)) {}
     const std::string condition, sql_state;
     const std::map<std::string, std::string> parameters;
 };
+template<> struct NativeQualification<NameResolutionError> {
+    static NameResolutionError prepare(NameResolutionError value) { return value; }
+    // This exact error owns only standard native diagnostic strings/maps.
+    static void validate(const NameResolutionError &) {}
+};
+
 // Diagnostic identifier quoting, never executable SQL binding.
 inline std::string quote_resolution_name(const std::vector<std::string> &parts) {
     std::string result;

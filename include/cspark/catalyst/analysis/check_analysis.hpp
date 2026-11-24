@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include "cspark/catalyst/extended_analysis_exception.hpp"
 #include "cspark/catalyst/analysis/validate_subquery_expression.hpp"
 #include "cspark/catalyst/expressions/expr_utils.hpp"
@@ -55,7 +56,7 @@ template<> struct PlanningFieldTraits<PreemptedError> {
     static void trace(cppgc::Visitor *visitor, const PreemptedError &value) { value.Trace(visitor); }
     static void pin_into(PlanningOwnerAccess &access, const PreemptedError &value) { value.pin_into(access); }
 };
-class UnsupportedAnalysisPath : public std::runtime_error {
+class UnsupportedAnalysisPath : public std::runtime_error, public PlanningNativeError<UnsupportedAnalysisPath> {
 public:
     explicit UnsupportedAnalysisPath(std::string feature)
         : std::runtime_error("Unsupported analysis path: " + feature), feature_(std::move(feature)) {}
@@ -63,6 +64,12 @@ public:
 private:
     const std::string feature_;
 };
+template<> struct NativeQualification<UnsupportedAnalysisPath> {
+    static UnsupportedAnalysisPath prepare(UnsupportedAnalysisPath value) { return value; }
+    // This exact error owns only standard native diagnostic strings/maps.
+    static void validate(const UnsupportedAnalysisPath &) {}
+};
+
 struct CheckAnalysisSettings {
     // Query-scoped native capabilities. An absent dependency rejects its path;
     // there is no second Catalyst type system or constant evaluator.
