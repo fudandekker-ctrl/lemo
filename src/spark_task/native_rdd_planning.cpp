@@ -1,7 +1,75 @@
 #include "cspark/spark_task/native_rdd_planning.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/spark_task/native_rdd_core.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
+#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
+#include "cspark/native_planning/catalyst_local_relation.hpp"
+#include <duckdb/common/vector_operations/vector_operations.hpp>
+#include <numeric>
+#include <climits>
+#include "cspark/execution/exchange/validate_requirements.hpp"
+#include <limits>
 
 namespace cspark {
+namespace {
+namespace e = execution;
+namespace c = catalyst;
+void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
+std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &root) {
+    require(bool(root), "native RDD requires a detached physical region");
+    std::vector<e::SparkPlan::Ptr> result;
+    const auto visit = [&](const auto &self, const e::SparkPlan::Ptr &node) -> void {
+        if (execution::CurrentAccess::get().cast<const e::LocalTableScanExec>(node) || execution::CurrentAccess::get().cast<const e::RangeExec>(node)) {
+            require(node->children().empty(), "native LocalTableScan must remain a leaf");return;
+        }
+        if (execution::CurrentAccess::get().cast<const e::datasources::v2::BatchScanExec>(node) ||
+            execution::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(node)) { result.push_back(node); return; }
+        if(const auto union_node=execution::CurrentAccess::get().cast<const e::UnionExec>(node)) {
+            require(union_node->children().size()>=2,"native Union requires multiple actual physical children");
+            for(const auto &child:union_node->children())self(self,child);
+            return;
+        }
+        const auto aggregate=execution::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node);
+        const auto sort_aggregate=execution::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node);
+        const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
+        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
+            (join && dynamic_cast<const c::Inner *>(join->join_type().get()) && !join->is_skew_join()),
+            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner ShuffledHashJoin regions");
+        require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
+        for (const auto &child : node->children()) self(self,child);
+    };
+    visit(visit,root);return result;
+}
+} // namespace
+NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr region, std::vector<Ptr> inputs, NativeRDDCoreAttachment core) {
+    if (!region) throw std::invalid_argument("native planning RDD requires its actual physical region");
+    auto boundaries = find_input_boundaries(region);
+    StoredBoundaries stored_boundaries;
+    for (const auto &boundary : boundaries) stored_boundaries.push_back(access.member(boundary));
+    auto stored_region = access.member(region);
+    StoredInputs stored_inputs;
+    auto prepared_core = catalyst::qualify_native(std::move(core));
+    const auto dependencies = prepared_core.get().get()->dependencies();
+    if (dependencies->size() != inputs.size())
+        throw std::invalid_argument("native planning inputs differ from the original RDD dependencies");
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        execution::PlanningRDD::Ptr input = inputs[i];
+        if (!input) throw std::invalid_argument("native planning RDD has a null actual input");
+        auto member = access.member(input);
+        if (dependencies->at(i)->rdd_node() != inputs[i]->native_core())
+            throw std::invalid_argument("native planning input does not name its actual dependency occurrence");
+        stored_inputs.push_back(member);
+    }
+    return {stored_region, std::move(stored_inputs), std::move(prepared_core), std::move(stored_boundaries)};
+}
+std::shared_ptr<NativeBatchRDD> NativeBatchPlanningRDD::native_core() const { return base_fields_.get<2>().get().get(); }
+execution::SparkPlan::Ptr NativeBatchPlanningRDD::region() const {
+    return execution::CurrentAccess::get().local(base_fields_.get<0>());
+}
+catalyst::PlanningChildrenView<const execution::PlanningRDD> NativeBatchPlanningRDD::inputs() const {
+    return member_view(base_fields_.get<1>());
+}
 NativeBatchPlanningRDD::BatchRDDPtr NativeBatchPlanningRDD::core() const { return native_core(); }
 int32_t NativeBatchPlanningRDD::id() const { return native_core()->id(); }
 const std::shared_ptr<SparkContext> &NativeBatchPlanningRDD::context() const { return native_core()->context(); }
@@ -13,5 +81,614 @@ NativeBatchPlanningRDD::DependencySnapshot NativeBatchPlanningRDD::dependencies(
 int32_t NativeBatchPlanningRDD::get_num_partitions() const { return native_core()->get_num_partitions(); }
 std::vector<std::string> NativeBatchPlanningRDD::preferred_locations(const rdd::Partition &partition) const {
     return native_core()->preferred_locations(partition);
+}
+std::shared_ptr<const rdd::Partitioner> NativeBatchPlanningRDD::partitioner() const { return native_core()->partitioner(); }
+} // namespace cspark
+
+namespace cspark {
+execution::SparkPlan::Ptr NativeBatchPlanningRDD::input_boundary() const {
+    const auto &stored = base_fields_.get<3>();
+    if (stored.size() != 1) throw std::logic_error("multi-input native region has no singular input boundary");
+    return execution::CurrentAccess::get().local(stored.front());
+}
+execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec> NativeBatchPlanningRDD::scan_boundary() const {
+    auto scan = execution::CurrentAccess::get().cast<const execution::datasources::v2::BatchScanExec>(input_boundary());
+    if (!scan) throw std::logic_error("Shuffle boundary has no Scan boundary");
+    return scan;
+}
+} // namespace cspark
+
+namespace cspark {
+namespace {
+namespace d = duckdb;
+std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::PlanningBorrow<const e::LocalTableScanExec> scan) {
+    require(scan && !scan->get_stream(), "native LocalTableScan requires a batch leaf");
+    require(!scan->output().empty(), "native LocalTableScan zero-column leaf is not supported");
+    require(scan->rows() && scan->row_count()>0, "native LocalTableScan empty/zero-partition domain is not supported");
+    const auto data=native_local_relation_data(*scan->rows());
+    const auto parallelism=scan->leaf_node_default_parallelism();
+    require(parallelism && *parallelism>0, "native LocalTableScan requires query-owned leafNodeDefaultParallelism");
+    require(std::min<uint64_t>(data->row_count(),uint64_t(*parallelism))==1,
+        "native LocalTableScan multiple slices are not yet supported");
+    require(data->types().size()==scan->output().size() && data->row_count()==scan->row_count(),
+        "native LocalTableScan collection schema/cardinality differs");
+    require(data->types().size()<=10000 && data->row_count()<=10000/data->types().size(),
+        "native LocalTableScan collection exceeds native fragment cell budget");
+    const auto output=scan->output();
+    std::vector<size_t> nonnull;
+    for(size_t i=0;i<output.size();++i) {
+        const auto annotations=output[i]->type_annotations();
+        require(!annotations || (annotations->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
+            annotations->fields().empty() && annotations->children().empty() && !annotations->contains_null()),
+            "native LocalTableScan nested annotations require an owned collection proof");
+        if(!output[i]->nullable())nonnull.push_back(i);
+    }
+    // Collection types carry no top-level NOT NULL contract. Ask DuckDB's
+    // native vector validity kernel to prove the actual immutable snapshot;
+    // do not extract or evaluate individual values in C++.
+    if(!nonnull.empty())data->for_each_chunk([&](const d::DataChunk &chunk) {
+        for(auto column:nonnull)require(!d::VectorOperations::HasNull(chunk.data[column]),
+            "native LocalTableScan non-null output declaration contains NULL data");
+    });
+    return data;
+}
+} // namespace
+
+NativeRangePlanningRDD::GCArgs NativeRangePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const execution::RangeExec> node, NativePlanningServicesAttachment services) {
+    require(bool(node), "native Range requires its actual physical node");
+    auto region = access.cast<const execution::RangeExec>(node->clone());
+    auto core = std::shared_ptr<NativeRangeRDD>(new NativeRangeRDD(services.context(), services.get()));
+    require(region && !region->range()->is_streaming(), "native Range requires a batch leaf");
+    require(region->range()->num_slices() && *region->range()->num_slices() == 1 && region->num_slices() == 1,
+        "native Range requires explicit numSlices=1");
+    require(!region->is_empty_range() && region->num_elements() > 0, "native Range empty/zero-partition domain is not supported");
+    require(region->output().size() == 1 && region->output()[0] && region->output()[0]->resolved() &&
+        region->output()[0]->data_type() == d::LogicalType::BIGINT, "native Range requires one resolved BIGINT output");
+    auto attribute = region->output()[0];
+    require(bool(access.cast<const catalyst::AttributeReference>(attribute)), "native Range requires its actual AttributeReference output");
+    const auto annotations = attribute->type_annotations();
+    require(!annotations || (annotations->data_type() == d::LogicalType::BIGINT && annotations->fields().empty() &&
+        annotations->children().empty() && !annotations->contains_null()), "native Range output annotations are not qualified");
+    return prepare_base(access, region, {}, NativeRDDCoreAttachment(std::move(core)));
+}
+execution::PlanningBorrow<const execution::RangeExec> NativeRangePlanningRDD::range() const {
+    return execution::CurrentAccess::get().cast<const execution::RangeExec>(region());
+}
+std::shared_ptr<NativeRangeRDD> NativeRangePlanningRDD::typed_core() const {
+    return std::static_pointer_cast<NativeRangeRDD>(native_core());
+}
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeRangePlanningRDD::source_rdd() const {
+    throw std::logic_error("native Range owns an internal generator, not a fixed file source");
+}
+NativeLocalTablePlanningRDD::GCArgs NativeLocalTablePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const execution::LocalTableScanExec> node, NativePlanningServicesAttachment services) {
+    require(bool(node), "native LocalTableScan requires its actual physical node");
+    auto region = access.cast<const execution::LocalTableScanExec>(node->clone());
+    auto data = qualified_local_data(region);
+    auto core = std::shared_ptr<NativeLocalTableRDD>(new NativeLocalTableRDD(services.context(), services.get(),
+        std::move(data), *region->leaf_node_default_parallelism()));
+    return prepare_base(access, region, {}, NativeRDDCoreAttachment(std::move(core)));
+}
+execution::PlanningBorrow<const execution::LocalTableScanExec> NativeLocalTablePlanningRDD::scan() const {
+    return execution::CurrentAccess::get().cast<const execution::LocalTableScanExec>(region());
+}
+std::shared_ptr<NativeLocalTableRDD> NativeLocalTablePlanningRDD::typed_core() const {
+    return std::static_pointer_cast<NativeLocalTableRDD>(native_core());
+}
+const std::shared_ptr<const NativeLocalRelationData> &NativeLocalTablePlanningRDD::native_data() const { return typed_core()->native_data(); }
+uint64_t NativeLocalTablePlanningRDD::slice_count() const { return typed_core()->slice_count(); }
+int32_t NativeLocalTablePlanningRDD::leaf_node_default_parallelism() const { return typed_core()->leaf_node_default_parallelism(); }
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeLocalTablePlanningRDD::source_rdd() const {
+    throw std::logic_error("native LocalTableScan owns an inline collection, not a fixed file source");
+}
+} // namespace cspark
+
+namespace cspark {
+namespace {
+NativeBatchPlanningRDD::Ptr actual_parent(const NativeBatchPlanningRDD &view) {
+    const auto children = view.inputs();
+    if (children.size() != 1) throw std::logic_error("native planning RDD has no singular actual parent");
+    return execution::CurrentAccess::get().cast<const NativeBatchPlanningRDD>(children[0]);
+}
+bool same_attributes(const execution::SparkPlan::Attributes &left, const execution::SparkPlan::Attributes &right) {
+    if (left.size() != right.size()) return false;
+    for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
+    return true;
+}
+}
+NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr node, Ptr parent, NativePlanningServicesAttachment services,
+        NativeSortBinding::Ptr sort_binding, NativeLimitBinding::Ptr limit_binding) {
+    validate_input(node, parent, sort_binding, limit_binding, services.get(), services.context());
+    require(node && parent, "native narrow RDD requires its real node and parent");
+    auto region = node->clone();
+    require(region->children().size() == 1 && (access.cast<const execution::ProjectExec>(region) ||
+        access.cast<const execution::FilterExec>(region) || access.cast<const execution::SortExec>(region) ||
+        access.cast<const execution::BaseLimitExec>(region)), "native narrow RDD requires its Project/Filter/Sort/Limit region");
+    require(services.get() == parent->services(), "native narrow parent belongs to different Task services");
+    auto sort = access.cast<const execution::SortExec>(region);
+    require(bool(sort) == bool(sort_binding), "native Sort RDD requires its actual immutable ordering certificate");
+    if (sort) sort_binding->validate(*sort, parent->region()->output(), native_rdd_task_output_schema(*parent));
+    auto limit = access.cast<const execution::BaseLimitExec>(region);
+    require(bool(limit) == bool(limit_binding), "native Limit RDD requires its actual immutable phase binding");
+    if (limit) limit_binding->validate(*limit, *parent);
+    require(region->children()[0]->fast_equals(*parent->region()) &&
+        same_attributes(region->children()[0]->output(), parent->region()->output()),
+        "native narrow RDD parent does not match the planned physical input");
+    auto stored_sort = access.member(sort_binding);
+    auto stored_limit = access.member(limit_binding);
+    auto core = std::shared_ptr<NativeNarrowRDD>(new NativeNarrowRDD(parent->native_core(), services.get()));
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_sort, stored_limit}};
+}
+NativeBatchPlanningRDD::Ptr NativeNarrowPlanningRDD::parent() const { return actual_parent(*this); }
+std::shared_ptr<NativeNarrowRDD> NativeNarrowPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeNarrowRDD>(native_core()); }
+NativeSortBinding::Ptr NativeNarrowPlanningRDD::sort_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
+NativeLimitBinding::Ptr NativeNarrowPlanningRDD::limit_binding() const { return execution::CurrentAccess::get().local(fields_.get<1>()); }
+
+NativeBatchPlanningRDD::Ptr NativeAggregatePlanningRDD::parent() const { return actual_parent(*this); }
+std::shared_ptr<NativeAggregateRDD> NativeAggregatePlanningRDD::typed_core() const { return std::static_pointer_cast<NativeAggregateRDD>(native_core()); }
+NativeAggregatePhaseBinding::Ptr NativeAggregatePlanningRDD::phase_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
+NativeAggregatePlanningRDD::GCArgs NativeAggregatePlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
+        Ptr parent, NativePlanningServicesAttachment services, NativeAggregatePhaseBinding::Ptr binding) {
+    require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
+    auto region = node->clone();
+    auto hash = access.cast<const execution::aggregate::HashAggregateExec>(region);
+    auto sort = access.cast<const execution::aggregate::SortAggregateExec>(region);
+    require(hash || sort, "native aggregate RDD requires its actual same-query phase owner");
+    if (hash) binding->validate(*hash, parent->region()->output(), native_rdd_task_output_schema(*parent));
+    else binding->validate(*sort, parent->region()->output(), native_rdd_task_output_schema(*parent));
+    auto stored_binding = access.member(binding);
+    auto core = std::shared_ptr<NativeAggregateRDD>(new NativeAggregateRDD(parent->native_core(), services.get()));
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_binding}};
+}
+NativeBatchPlanningRDD::Ptr NativeAggregatePlanningRDD::boundary_rdd() const { return parent()->boundary_rdd(); }
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeAggregatePlanningRDD::source_rdd() const { return parent()->source_rdd(); }
+std::vector<NativeRDDTaskInput> NativeAggregatePlanningRDD::task_inputs() const { return NativeBatchPlanningRDD::task_inputs(); }
+
+NativeBatchPlanningRDD::Ptr NativeCollectLimitPlanningRDD::parent() const { return actual_parent(*this); }
+std::shared_ptr<NativeCollectLimitRDD> NativeCollectLimitPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeCollectLimitRDD>(native_core()); }
+NativeCollectLimitBinding::Ptr NativeCollectLimitPlanningRDD::phase_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
+NativeCollectLimitPlanningRDD::GCArgs NativeCollectLimitPlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
+        Ptr parent, NativePlanningServicesAttachment services, NativeCollectLimitBinding::Ptr binding) {
+    require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
+    auto region = node->clone();
+    auto actual = access.cast<const execution::CollectLimitExec>(region);
+    require(bool(actual), "native phase RDD has a different physical owner");
+    binding->validate(*actual, *parent);
+    auto stored_binding = access.member(binding);
+    auto core = std::shared_ptr<NativeCollectLimitRDD>(new NativeCollectLimitRDD(parent->native_core(), services.get()));
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_binding}};
+}
+NativeBatchPlanningRDD::Ptr NativeCollectLimitPlanningRDD::boundary_rdd() const { return self(); }
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeCollectLimitPlanningRDD::source_rdd() const {
+    throw std::logic_error("Collect phase consumes actual computed output, not a source scan");
+}
+std::vector<NativeRDDTaskInput> NativeCollectLimitPlanningRDD::task_inputs() const { return {{region()->children().at(0), parent()}}; }
+
+NativeBatchPlanningRDD::Ptr NativeTakeOrderedPlanningRDD::parent() const { return actual_parent(*this); }
+std::shared_ptr<NativeTakeOrderedRDD> NativeTakeOrderedPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeTakeOrderedRDD>(native_core()); }
+NativeTakeOrderedBinding::Ptr NativeTakeOrderedPlanningRDD::phase_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
+NativeTakeOrderedPlanningRDD::GCArgs NativeTakeOrderedPlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
+        Ptr parent, NativePlanningServicesAttachment services, NativeTakeOrderedBinding::Ptr binding) {
+    require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
+    auto region = node->clone();
+    auto actual = access.cast<const execution::TakeOrderedAndProjectExec>(region);
+    require(bool(actual), "native phase RDD has a different physical owner");
+    binding->validate(*actual, *parent);
+    auto stored_binding = access.member(binding);
+    auto core = std::shared_ptr<NativeTakeOrderedRDD>(new NativeTakeOrderedRDD(parent->native_core(), services.get()));
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_binding}};
+}
+NativeBatchPlanningRDD::Ptr NativeTakeOrderedPlanningRDD::boundary_rdd() const { return self(); }
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeTakeOrderedPlanningRDD::source_rdd() const {
+    throw std::logic_error("TakeOrdered phase consumes actual computed output, not a source scan");
+}
+std::vector<NativeRDDTaskInput> NativeTakeOrderedPlanningRDD::task_inputs() const { return {{region()->children().at(0), parent()}}; }
+} // namespace cspark
+
+namespace cspark {
+namespace {
+void validate_window_core(execution::PlanningBorrow<const execution::window::WindowExec> node,
+        NativeBatchPlanningRDD::Ptr parent, NativeWindowBinding::Ptr binding, const std::shared_ptr<NativeWindowRDD> &core) {
+    require(node && parent && binding && core->services() == parent->services() && core->context() == parent->context(),
+        "native Window requires its actual same-query binding/parent");
+    binding->validate(*node, *parent);
+    const auto deps = core->dependencies();
+    const auto dependency = deps->size() == 1 ?
+        std::dynamic_pointer_cast<rdd::OneToOneDependency<duckdb::DataChunk>>(deps->front()) : nullptr;
+    const auto parts = core->partitions();
+    require(dependency && dependency->rdd() == parent->native_core() && *parts == *parent->partitions(),
+        "native Window lost its complete actual OneToOne domain");
+    for (size_t i = 0; i < parts->size(); ++i)
+        require(parts->at(i)->index() == int32_t(i) && dependency->get_parents(int32_t(i)) == std::vector<int32_t>{int32_t(i)},
+            "native Window changed its actual bucket partition mapping");
+}
+}
+NativeWindowPlanningRDD::GCArgs NativeWindowPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr node, Ptr parent, NativePlanningServicesAttachment services, NativeWindowBinding::Ptr binding) {
+    require(node && parent, "native Window requires its actual physical node and parent");
+    auto region = access.cast<const execution::window::WindowExec>(node->clone());
+    auto stored_binding = access.member(binding);
+    auto core = std::shared_ptr<NativeWindowRDD>(new NativeWindowRDD(parent->native_core(), services.get()));
+    validate_window_core(region, parent, binding, core);
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_binding}};
+}
+NativeBatchPlanningRDD::Ptr NativeWindowPlanningRDD::parent() const { return actual_parent(*this); }
+NativeWindowBinding::Ptr NativeWindowPlanningRDD::window_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
+std::shared_ptr<NativeWindowRDD> NativeWindowPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeWindowRDD>(native_core()); }
+void NativeWindowPlanningRDD::validate() const {
+    auto node = execution::CurrentAccess::get().cast<const execution::window::WindowExec>(region());
+    validate_window_core(node, parent(), window_binding(), typed_core());
+}
+std::vector<NativeRDDTaskInput> NativeWindowPlanningRDD::task_inputs() const {
+    validate();
+    if (window_binding()->hash_binding()) {
+        auto sorted = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent());
+        return {{region()->children().at(0)->children().at(0), sorted->parent()}};
+    }
+    return {{region()->children().at(0), parent()}};
+}
+} // namespace cspark
+
+namespace cspark {
+NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec> scan, NativePlanningServicesAttachment services) {
+    require(bool(scan), "native RDD backend requires its physical Scan");
+    auto table = access.cast<const NativeQueryTable>(scan->table());
+    require(bool(table), "native source RDD requires its actual fixed-source Table");
+    validate_native_fixed_scan(*scan->scan(), table->relation());
+    const auto inputs = scan->input_partitions();
+    require(!inputs.empty() && inputs.size() <= size_t(std::numeric_limits<int32_t>::max()),
+        "native fixed source RDD requires its actual fixed input partitions");
+    execution::PlanningBorrow<const NativeFixedInput> input;
+    StoredPartitions stored;
+    Partitions native_parts;
+    for (const auto &part : inputs) {
+        auto fixed = access.cast<const NativeFixedInputPartition>(part);
+        require(bool(fixed), "native source RDD requires NativeFixedInputPartition");
+        if (!input) input = fixed->input();
+        require(fixed->input() == input, "native Scan partitions have different fixed input owners");
+        stored.push_back(access.member(fixed));
+        auto artifact = native_fixed_uri_input(*fixed, 0);
+        native_parts.push_back(std::make_shared<NativeSourceRDDPartition>(int32_t(native_parts.size()),
+            std::move(artifact), fixed->preferred_locations()));
+    }
+    auto region = access.cast<const execution::datasources::v2::BatchScanExec>(scan->clone());
+    require(region && region->output().size() == input->definition().schema.size(),
+        "native fixed source RDD requires an explicit full positional read layout");
+    std::vector<uint32_t> mapping(region->output().size());
+    std::iota(mapping.begin(), mapping.end(), uint32_t(0));
+    auto stored_input = access.member(input);
+    auto core = std::shared_ptr<NativeDataSourceRDD>(new NativeDataSourceRDD(services.context(), services.get(),
+        std::move(native_parts), std::move(mapping)));
+    return {prepare_base(access, region, {}, NativeRDDCoreAttachment(std::move(core))), {stored_input, std::move(stored)}};
+}
+std::shared_ptr<NativeDataSourceRDD> NativeDataSourcePlanningRDD::typed_core() const {
+    return std::static_pointer_cast<NativeDataSourceRDD>(native_core());
+}
+const std::vector<uint32_t> &NativeDataSourcePlanningRDD::output_to_source_column() const { return typed_core()->output_to_source_column(); }
+execution::PlanningBorrow<const NativeFixedInput> NativeDataSourcePlanningRDD::input() const {
+    return execution::CurrentAccess::get().local(fields_.get<0>());
+}
+catalyst::PlanningChildrenView<const NativeFixedInputPartition> NativeDataSourcePlanningRDD::source_partitions() const {
+    return member_view(fields_.get<1>());
+}
+} // namespace cspark
+
+namespace cspark {
+namespace {
+void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr region,
+        NativeBatchPlanningRDD::Ptr parent, NativeHashShuffleBinding::Ptr hash_binding,
+        execution::PlanningBorrow<const execution::CollectLimitExec> collect,
+        execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> topk, const std::shared_ptr<NativeShuffledRDD> &core) {
+    const auto &dependency = core->dependency(); const auto &handle = core->handle();
+    require(handle && dependency->rdd() == parent->native_core() && core->services() == parent->services(),
+        "native Gather parent identity differs");
+    handle->validate(dependency);
+    if (topk) {
+        auto candidate = access.cast<const NativeTakeOrderedPlanningRDD>(parent);
+        require(candidate && candidate->phase_binding()->scope() == NativeTakeOrderedScope::Candidate &&
+            region->fast_equals(*topk) && parent->get_num_partitions() > 1 && !hash_binding &&
+            dynamic_cast<const rdd::ConstantPartitioner *>(dependency->partitioner().get()) && handle->num_partitions() == 1,
+            "native TakeOrdered internal Single Shuffle differs");
+        candidate->phase_binding()->validate(*topk, *candidate->parent());
+        return;
+    }
+    if (collect) {
+        auto candidate = access.cast<const NativeCollectLimitPlanningRDD>(parent);
+        require(region->fast_equals(*collect) && parent->get_num_partitions() > 1 && !hash_binding &&
+            dynamic_cast<const rdd::ConstantPartitioner *>(dependency->partitioner().get()) && handle->num_partitions() == 1 &&
+            same_attributes(region->output(), parent->region()->output()), "native Collect internal Single Shuffle differs");
+        if (collect->limit() > 0) {
+            require(candidate && candidate->phase_binding()->scope() == NativeCollectLimitScope::Candidate,
+                "native Collect positive multi-input Shuffle requires Candidate producer");
+            candidate->phase_binding()->validate(*collect, *candidate->parent());
+        } else require(collect->limit() == -1 && collect->offset() > 0 && collect->child()->fast_equals(*parent->region()),
+            "native Collect offset-only Shuffle requires its actual child");
+        return;
+    }
+    auto exchange = access.cast<const execution::exchange::ShuffleExchangeExec>(region);
+    require(exchange && region->children().size() == 1 && region->children()[0]->fast_equals(*parent->region()) &&
+        same_attributes(region->output(), parent->region()->output()), "native Gather physical child differs");
+    (void)native_rdd_task_output_schema(*parent, core->input_schema());
+    if (hash_binding) {
+        auto hash = access.cast<const catalyst::HashPartitioning>(exchange->output_partitioning());
+        require(hash && dynamic_cast<const rdd::PartitionIdPassthrough *>(dependency->partitioner().get()) &&
+            hash->num_partitions() == handle->num_partitions(), "native Hash declaration partitioner differs");
+        hash_binding->validate(*hash, parent->region()->output(), core->input_schema());
+    } else require(access.cast<const catalyst::SinglePartition>(exchange->output_partitioning()) &&
+        dynamic_cast<const rdd::ConstantPartitioner *>(dependency->partitioner().get()) && handle->num_partitions() == 1,
+        "native Single declaration partitioner differs");
+}
+}
+NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr node, Ptr parent, std::shared_ptr<NativeBatchShuffleDependency> dependency,
+        NativePlanningServicesAttachment services, NativeHashShuffleBinding::Ptr hash, InternalOrigin origin) {
+    require(node && parent, "native Gather requires its actual physical node and parent");
+    auto region = node->clone();
+    execution::PlanningBorrow<const execution::CollectLimitExec> collect;
+    execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> topk;
+    if (const auto value = std::get_if<execution::PlanningBorrow<const execution::CollectLimitExec>>(&origin)) collect = *value;
+    if (const auto value = std::get_if<execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>>(&origin)) topk = *value;
+    auto stored_hash = access.member(hash);
+    auto stored_collect = access.member(collect);
+    auto stored_topk = access.member(topk);
+    auto schema = native_rdd_task_output_schema(*parent);
+    auto core = std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(parent->native_core(), std::move(dependency), services.get(), std::move(schema)));
+    validate_shuffle(access, region, parent, hash, collect, topk, core);
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_hash, stored_collect, stored_topk}};
+}
+NativeBatchPlanningRDD::Ptr NativeShuffledPlanningRDD::parent() const { return actual_parent(*this); }
+std::shared_ptr<NativeShuffledRDD> NativeShuffledPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeShuffledRDD>(native_core()); }
+NativeHashShuffleBinding::Ptr NativeShuffledPlanningRDD::hash_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
+execution::PlanningBorrow<const execution::CollectLimitExec> NativeShuffledPlanningRDD::collect_origin() const { return execution::CurrentAccess::get().local(fields_.get<1>()); }
+execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> NativeShuffledPlanningRDD::take_ordered_origin() const { return execution::CurrentAccess::get().local(fields_.get<2>()); }
+const std::shared_ptr<NativeBatchShuffleDependency> &NativeShuffledPlanningRDD::dependency() const { return typed_core()->dependency(); }
+const std::shared_ptr<const NativeShuffleHandle> &NativeShuffledPlanningRDD::handle() const { return typed_core()->handle(); }
+const Schema &NativeShuffledPlanningRDD::input_schema() const { return typed_core()->input_schema(); }
+const std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> &NativeShuffledPlanningRDD::partition_specs() const { return typed_core()->partition_specs(); }
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeShuffledPlanningRDD::source_rdd() const {
+    throw std::logic_error("Shuffle boundary has no fixed source RDD");
+}
+} // namespace cspark
+
+namespace cspark {
+namespace {
+void qualify_coalesce_input(const e::CoalesceExec &node,const execution::PlanningBorrow<const NativeBatchPlanningRDD> &parent,
+        const std::shared_ptr<const NativeRDDPlanningServices> &services,const std::shared_ptr<SparkContext> &context) {
+    require(node.num_partitions()>0,"native Coalesce requires a positive requested partition count");
+    require(parent && parent->services()==services && parent->context()==context && !parent->partitioner(),
+        "native Coalesce parent belongs to another query or has a partitioner");
+    require(node.children().size()==1 && node.child()->fast_equals(*parent->region()) &&
+        same_attributes(node.child()->output(),parent->region()->output()) &&
+        same_attributes(node.output(),parent->region()->output()) && !node.output().empty() &&
+        node.output_ordering().empty(),"native Coalesce requires its actual nonzero-output physical child");
+    if(node.num_partitions()==1) require(bool(execution::CurrentAccess::get().cast<const c::SinglePartition>(node.output_partitioning())),
+        "native Coalesce lost its requested SinglePartition");
+    else {
+        const auto unknown=execution::CurrentAccess::get().cast<const c::UnknownPartitioning>(node.output_partitioning());
+        require(unknown && unknown->num_partitions()==node.num_partitions(),"native Coalesce lost its requested unknown partitioning");
+    }
+    const auto parts=parent->partitions();
+    require(!parts->empty() && parts->size()<=size_t(INT32_MAX),"native Coalesce zero-partition parent is not yet supported");
+    const NativeBatchPlanningRDD *leaf=parent.get();
+    while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(leaf)) {
+        require(bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region())) ||
+            bool(execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region())),
+            "native Coalesce supports actual fixed-source Project/Filter parents only");
+        for(const auto &expression:narrow->region()->expressions())require(expression && expression->deterministic(),
+            "native Coalesce requires deterministic Project/Filter parents");
+        const auto deps=narrow->dependencies();
+        require(deps->size()==1 && bool(std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front())) &&
+            deps->front()->rdd_node()==narrow->parent()->native_core() && narrow->services()==services && narrow->context()==context &&
+            *narrow->partitions()==*narrow->parent()->partitions(),"native Coalesce Project/Filter lost its actual narrow partition domain");
+        leaf=narrow->parent().get();
+    }
+    require(dynamic_cast<const NativeDataSourcePlanningRDD *>(leaf) && leaf->services()==services && leaf->context()==context &&
+        *leaf->partitions()==*parts,"native Coalesce supports its actual fixed-source partition domain only");
+    for(size_t i=0;i<parts->size();++i) {
+        require(parts->at(i) && parts->at(i)->index()==int32_t(i),"native Coalesce requires actual contiguous parent partitions");
+        require(parent->preferred_locations(*parts->at(i)).empty() && leaf->preferred_locations(*parts->at(i)).empty(),"native Coalesce locality policy is not yet qualified");
+    }
+    const auto layout=native_rdd_output_layout(parent);layout->validate(*parent,native_rdd_task_output_schema(*parent));
+    require(same_attributes(layout->business_attributes(),node.output()) && !layout->row_carrier_ordinal(),
+        "native Coalesce requires the actual complete nonzero business output");
+}
+void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::PlanningBorrow<const NativeBatchPlanningRDD>> &parents,
+        const std::shared_ptr<const NativeRDDPlanningServices> &services,const std::shared_ptr<SparkContext> &context) {
+    require(parents.size()>=2 && parents.size()<=128 && node.children().size()==parents.size(),
+        "native Union requires 2..128 actual parent occurrences");
+    const auto output=node.output();
+    require(!output.empty() && output.size()<=10000 && node.output_ordering().empty() &&
+        bool(execution::CurrentAccess::get().cast<const c::UnknownPartitioning>(node.output_partitioning())),
+        "native Union requires its nonzero business/unknown-partitioning output");
+    std::vector<bool> nullable(output.size(),false);
+    int64_t count=0;
+    for(size_t side=0;side<parents.size();++side) {
+        const auto &parent=parents[side];
+        require(parent && parent->services()==services && parent->context()==context && !parent->partitioner(),
+            "native Union parent belongs to another query or has a partitioner");
+        require(node.children()[side]->fast_equals(*parent->region()) &&
+            same_attributes(node.children()[side]->output(),parent->region()->output()),
+            "native Union parent differs from its actual physical child occurrence");
+        const NativeBatchPlanningRDD *leaf=parent.get();
+        while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(leaf)) {
+            require(bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region())) ||
+                bool(execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region())),
+                "native Union supports actual fixed-source Project/Filter branches only");
+            for(const auto &expression:narrow->region()->expressions())
+                require(expression && expression->deterministic(),
+                    "native Union requires deterministic Project/Filter branches");
+            const auto dependencies=narrow->dependencies();
+            require(dependencies->size()==1 &&
+                bool(std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front())) &&
+                dependencies->front()->rdd_node()==narrow->parent()->native_core() &&
+                narrow->services()==services && narrow->context()==context,
+                "native Union Project/Filter branch lost its actual narrow dependency");
+            leaf=narrow->parent().get();
+        }
+        require(dynamic_cast<const NativeDataSourcePlanningRDD *>(leaf),
+            "native Union supports actual fixed-source Project/Filter branches only");
+        const auto attributes=parent->region()->output();
+        const auto layout=native_rdd_output_layout(parent);
+        layout->validate(*parent,native_rdd_task_output_schema(*parent));
+        require(attributes.size()==output.size() && same_attributes(layout->business_attributes(),attributes) &&
+            !layout->row_carrier_ordinal(),"native Union requires each actual complete business output");
+        for(size_t i=0;i<output.size();++i) {
+            require(attributes[i] && output[i] && attributes[i]->resolved() && output[i]->resolved() &&
+                attributes[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
+                c::same_type_annotations(attributes[i]->type_annotations(),output[i]->type_annotations()),
+                "native Union requires exact aligned native types/annotations without implicit casts");
+            nullable[i]=nullable[i] || attributes[i]->nullable();
+        }
+        const auto partitions=parent->partitions();
+        require(!partitions->empty() && partitions->size()<=size_t(INT32_MAX),
+            "native Union zero-partition parent is not yet supported");
+        for(size_t i=0;i<partitions->size();++i)
+            require(partitions->at(i) && partitions->at(i)->index()==int32_t(i),
+                "native Union requires each actual contiguous parent partition domain");
+        count+=int64_t(partitions->size());
+        require(count<=INT32_MAX,"native Union partition domain exceeds its signed index contract");
+    }
+    const auto first=parents.front()->region()->output();
+    for(size_t i=0;i<output.size();++i)
+        require(output[i]->nullable()==nullable[i] &&
+            output[i]->fast_equals(*first[i]->with_nullability(nullable[i])),
+            "native Union output differs from actual first-side identity/nullable merge");
+}
+void qualify_join(const e::joins::ShuffledHashJoinExec &join,
+        const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &left, const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &right) {
+    require(left && right && left->context()==right->context() && left->services()==right->services(),
+        "native Join requires its actual same-query shuffled parents");
+    require(dynamic_cast<const c::Inner *>(join.join_type().get()) && !join.is_skew_join(),
+        "native Join RDD currently requires ordinary Inner ShuffledHashJoin");
+    require(join.left()->fast_equals(*left->region()) && join.right()->fast_equals(*right->region()) &&
+        same_attributes(join.left()->output(),left->region()->output()) && same_attributes(join.right()->output(),right->region()->output()),
+        "native Join parents differ from its actual physical children");
+    require(e::exchange::ValidateRequirements::validate_node(join), "native Join has unmet physical requirements");
+    require(left->hash_binding() && right->hash_binding() &&
+        left->hash_binding()->hash().equals(right->hash_binding()->hash()),
+        "native Join requires the same qualified native Hash family on both inputs");
+    const auto validate_side = [&](const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,const e::SparkPlan::Expressions &keys) {
+        const auto physical=execution::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
+        const auto hash=physical ? execution::CurrentAccess::get().cast<const c::HashPartitioning>(physical->output_partitioning()) : execution::PlanningBorrow<const c::HashPartitioning>{};
+        require(hash && shuffle->hash_binding(), "native Join requires its real Hash Exchange");
+        shuffle->hash_binding()->validate(*hash,shuffle->parent()->region()->output(),shuffle->input_schema());
+        shuffle->handle()->validate(shuffle->dependency());
+        require(dynamic_cast<const rdd::PartitionIdPassthrough *>(shuffle->dependency()->partitioner().get()) &&
+            shuffle->handle()->num_partitions()==hash->num_partitions(), "native Join Shuffle declaration differs from Hash partitioner");
+        require(keys.size()==shuffle->hash_binding()->key_expr_ids().size(), "native Join requires exact complete ordered Hash key pairs");
+        for (size_t i=0;i<keys.size();++i) {
+            const auto attribute=execution::CurrentAccess::get().cast<const c::AttributeReference>(keys[i]);
+            require(attribute && attribute->expr_id()==shuffle->hash_binding()->key_expr_ids()[i] &&
+                shuffle->hash_binding()->matches_key(i,*attribute),
+                "native Join key differs from its exact Hash input occurrence");
+        }
+        const auto parts=shuffle->partitions();
+        require(parts->size()==size_t(hash->num_partitions()) && parts->size()==shuffle->partition_specs().size(),
+            "native Join requires the complete ordinary reducer domain");
+        for(size_t i=0;i<parts->size();++i) {
+            const auto part=std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(i));
+            const auto spec=part ? std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec()) : nullptr;
+            require(part && spec && part->spec()==shuffle->partition_specs()[i] && part->index()==int32_t(i) &&
+                spec->start_reducer_index==int32_t(i) && spec->end_reducer_index==int32_t(i+1),
+                "native Join requires matching ordinary bucket indices");
+        }
+    };
+    validate_side(left,join.left_keys());validate_side(right,join.right_keys());
+    require(left->get_num_partitions()==right->get_num_partitions(), "native Join cannot zip unequal partition counts");
+}
+} // namespace
+
+NativeJoinPlanningRDD::GCArgs NativeJoinPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr node, execution::PlanningBorrow<const NativeShuffledPlanningRDD> left,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD> right, NativePlanningServicesAttachment services) {
+    require(node && left && right, "native Join RDD requires its actual parents and physical node");
+    auto region = access.cast<const execution::joins::ShuffledHashJoinExec>(node->clone());
+    require(bool(region), "native Join RDD requires its actual ShuffledHashJoin region");
+    qualify_join(*region, left, right);
+    require(services.get() == left->services(), "native Join belongs to different Task services");
+    auto core = std::shared_ptr<NativeJoinRDD>(new NativeJoinRDD(left->typed_core(), right->typed_core(), services.get()));
+    return prepare_base(access, region, {left, right}, NativeRDDCoreAttachment(std::move(core)));
+}
+execution::PlanningBorrow<const NativeShuffledPlanningRDD> NativeJoinPlanningRDD::left() const {
+    return execution::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(inputs()[0]);
+}
+execution::PlanningBorrow<const NativeShuffledPlanningRDD> NativeJoinPlanningRDD::right() const {
+    return execution::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(inputs()[1]);
+}
+std::shared_ptr<NativeJoinRDD> NativeJoinPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeJoinRDD>(native_core()); }
+NativeBatchPlanningRDD::Ptr NativeJoinPlanningRDD::boundary_rdd() const {
+    throw std::logic_error("multi-input native Join has no singular boundary RDD");
+}
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeJoinPlanningRDD::source_rdd() const {
+    throw std::logic_error("multi-input native Join has no singular source RDD");
+}
+NativeCoalescedPlanningRDD::GCArgs NativeCoalescedPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr node, Ptr parent, NativePlanningServicesAttachment services, NativePartitionGroups groups) {
+    require(node && parent, "native Coalesce requires its actual physical node and parent");
+    auto region = access.cast<const execution::CoalesceExec>(node->clone());
+    require(bool(region), "native Coalesce requires its actual CoalesceExec owner");
+    qualify_coalesce_input(*region, parent, services.get(), services.context());
+    auto core = std::shared_ptr<NativeCoalescedRDD>(new NativeCoalescedRDD(parent->native_core(), services.get(), std::move(groups)));
+    core->validate_groups();
+    require(core->get_num_partitions() == std::min(region->num_partitions(), parent->get_num_partitions()),
+        "native Coalesce grouping count differs from its actual requested/parent domain");
+    return prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core)));
+}
+NativeBatchPlanningRDD::Ptr NativeCoalescedPlanningRDD::parent() const { return actual_parent(*this); }
+std::shared_ptr<NativeCoalescedRDD> NativeCoalescedPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeCoalescedRDD>(native_core()); }
+void NativeCoalescedPlanningRDD::validate() const {
+    auto node = execution::CurrentAccess::get().cast<const execution::CoalesceExec>(region());
+    require(bool(node), "native Coalesce requires its actual CoalesceExec owner");
+    qualify_coalesce_input(*node, parent(), services(), context());
+    typed_core()->validate_groups();
+    require(get_num_partitions() == std::min(node->num_partitions(), parent()->get_num_partitions()),
+        "native Coalesce grouping count differs from its actual requested/parent domain");
+}
+std::vector<NativeRDDTaskInput> NativeCoalescedPlanningRDD::task_inputs() const { validate(); return {{input_boundary(), source_rdd()}}; }
+NativeUnionPlanningRDD::GCArgs NativeUnionPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr node, std::vector<Ptr> parents, NativePlanningServicesAttachment services) {
+    require(bool(node), "native Union requires its actual physical node");
+    auto region = access.cast<const execution::UnionExec>(node->clone());
+    require(bool(region), "native Union requires its actual UnionExec owner");
+    qualify_union_inputs(*region, parents, services.get(), services.context());
+    std::vector<std::shared_ptr<NativeBatchRDD>> native;
+    for (const auto &parent : parents) native.push_back(parent->native_core());
+    auto core = std::shared_ptr<NativeUnionRDD>(new NativeUnionRDD(std::move(native), services.get()));
+    core->validate_ranges();
+    return prepare_base(access, region, std::move(parents), NativeRDDCoreAttachment(std::move(core)));
+}
+std::vector<NativeBatchPlanningRDD::Ptr> NativeUnionPlanningRDD::parents() const {
+    std::vector<Ptr> result;
+    auto access = execution::CurrentAccess::get();
+    for (auto input : inputs()) result.push_back(access.cast<const NativeBatchPlanningRDD>(input));
+    return result;
+}
+std::shared_ptr<NativeUnionRDD> NativeUnionPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeUnionRDD>(native_core()); }
+void NativeUnionPlanningRDD::validate() const {
+    auto node = execution::CurrentAccess::get().cast<const execution::UnionExec>(region());
+    require(bool(node), "native Union requires its actual UnionExec owner");
+    qualify_union_inputs(*node, parents(), services(), context()); typed_core()->validate_ranges();
+}
+std::vector<NativeRDDTaskInput> NativeUnionPlanningRDD::task_inputs() const {
+    validate(); std::vector<NativeRDDTaskInput> result;
+    const auto nodes = region()->children(); auto actual = parents();
+    for (size_t i = 0; i < actual.size(); ++i) result.push_back({nodes[i], actual[i]});
+    return result;
+}
+NativeBatchPlanningRDD::Ptr NativeUnionPlanningRDD::boundary_rdd() const {
+    throw std::logic_error("native Union has multiple actual parent computation boundaries");
+}
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeUnionPlanningRDD::source_rdd() const {
+    throw std::logic_error("native Union has multiple actual fixed-source occurrences");
+}
+} // namespace cspark
+
+namespace cspark {
+void NativeCoalescedPlanningRDD::validate_input(const execution::CoalesceExec &node, Ptr parent,
+        const std::shared_ptr<const NativeRDDPlanningServices> &services, const std::shared_ptr<SparkContext> &context) {
+    qualify_coalesce_input(node, parent, services, context);
 }
 } // namespace cspark

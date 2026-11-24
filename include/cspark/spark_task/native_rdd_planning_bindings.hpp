@@ -123,6 +123,8 @@ class NativeCollectLimitBinding final : public execution::PlanningHeapObject {
         std::optional<uint64_t>, uint64_t, cppgc::Member<const NativeRDDOutputLayout>>;
     struct GCArgs { Stored fields; };
     friend struct catalyst::NodeFactory<NativeCollectLimitBinding>;
+    friend class NativeSparkPlanRDDBackend;
+    static void validate_source(const execution::CollectLimitExec &, const NativeBatchPlanningRDD &);
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::CollectLimitExec>,
         NativeCollectLimitScope, execution::PlanningBorrow<const NativeBatchPlanningRDD>);
     static void validate_prepared(const execution::CollectLimitExec &, execution::PlanningBorrow<const execution::CollectLimitExec>,
@@ -150,6 +152,8 @@ class NativeTakeOrderedBinding final : public execution::PlanningHeapObject {
         std::optional<uint64_t>, uint64_t, cppgc::Member<const NativeRDDOutputLayout>, StoredOrdering, std::vector<uint32_t>>;
     struct GCArgs { Stored fields; };
     friend struct catalyst::NodeFactory<NativeTakeOrderedBinding>;
+    friend class NativeSparkPlanRDDBackend;
+    static void validate_source(const execution::TakeOrderedAndProjectExec &, const NativeBatchPlanningRDD &);
     static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
         execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>, NativeTakeOrderedScope,
         execution::PlanningBorrow<const NativeBatchPlanningRDD>);
@@ -263,6 +267,8 @@ class NativeWindowBinding final : public execution::PlanningHeapObject {
     struct GCArgs { std::tuple<cppgc::Member<const execution::window::WindowExec>,
         cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>> fields; };
     friend struct catalyst::NodeFactory<NativeWindowBinding>;
+    friend class NativeSparkPlanRDDBackend;
+    static void validate_source(const execution::window::WindowExec &, const NativeBatchPlanningRDD &);
     static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
         execution::PlanningBorrow<const execution::window::WindowExec>,
         execution::PlanningBorrow<const NativeBatchPlanningRDD>);

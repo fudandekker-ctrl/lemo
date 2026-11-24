@@ -1,6 +1,7 @@
 #include "cspark/spark_task/native_rdd_planning_bindings.hpp"
 #include "cspark/spark_task/native_rdd_planning.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/spark_task/unary.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/duckdb/types.hpp"
@@ -647,7 +648,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         const auto shuffle=access.cast<const NativeShuffledPlanningRDD>(shuffle_parent);
         const auto partial=shuffle ? access.cast<const NativeAggregatePlanningRDD>(shuffle->parent()) :
             access.cast<const NativeAggregatePlanningRDD>(shuffle_parent);
-        require(partial && partial->phasebinding()->phase()==c::AggregateMode::Partial,
+        require(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,
             "native Final requires its actual Partial producer");
         if (!shuffle) {
             require(access.cast<const c::SinglePartition>(parent->region()->output_partitioning()) &&
@@ -659,7 +660,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
                 "native local Final requires exact Single Partial partition mapping");
             local_partial=partial;
         }
-        const auto &producer=*partial->phasebinding();
+        const auto &producer=*partial->phase_binding();
         require(request.initial_input_buffer_offset==int32_t(groups.size()) &&
             input.size()==groups.size()+states.size() && producer.states().size()==states.size() &&
             producer.group_input_ordinals().size()==groups.size(),"native Final differs from complete Partial state layout");
@@ -1011,5 +1012,23 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
         const auto expression = access.cast<const c::WindowExpression>(alias->child());
         (void)compile_native_ranking_window_expression(connection, *expression, input);
     }
+}
+} // namespace cspark
+
+namespace cspark {
+void NativeCollectLimitBinding::validate_source(const execution::CollectLimitExec &node, const NativeBatchPlanningRDD &parent) {
+    require(node.offset() >= 0 && ((node.limit() > 0 && node.offset() <= node.limit()) ||
+        (node.limit() == -1 && node.offset() > 0)), "native Collect bounds are outside this increment");
+    require_collect_child(node, parent);
+    require(!node.output().empty() && parent.get_num_partitions() > 0, "native Collect requires nonempty partition and business domains");
+}
+void NativeTakeOrderedBinding::validate_source(const execution::TakeOrderedAndProjectExec &node, const NativeBatchPlanningRDD &parent) {
+    (void)take_ordered_bounds(node, NativeTakeOrderedScope::Candidate);
+    require_take_ordered_child(node, parent);
+    require(!node.child()->output().empty() && !node.output().empty() && parent.get_num_partitions() > 0,
+        "native TakeOrdered requires nonempty partition and business domains");
+}
+void NativeWindowBinding::validate_source(const execution::window::WindowExec &node, const NativeBatchPlanningRDD &parent) {
+    (void)window_parent_scope(node, parent);
 }
 } // namespace cspark
