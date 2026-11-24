@@ -133,7 +133,7 @@ void subquery_rewrite_and_consumers() {
     auto left_only = as<InSubquery>(helper->apply(planning_node<InSubquery>(Expression::Children{small_lhs}, wide_query)));
     auto left_project = as<Project>(left_only->query()->plan());
     check(left_project->project_list()[0] == large_rhs && as<Cast>(left_only->values()[0])->child() == small_lhs, "LHS-only conversion still adds source Project with unchanged RHS attribute");
-    check(left_only->query()->outer_attrs() == wide_query->outer_attrs() && left_only->query()->join_cond() == wide_query->join_cond() && left_only->query()->expr_id() == wide_query->expr_id() && left_only->query()->hint() == hint, "ListQuery correlated attachments, hint and identity retained");
+    check(left_only->query()->outer_attrs() == wide_query->outer_attrs() && left_only->query()->join_cond() == wide_query->join_cond() && left_only->query()->expr_id() == wide_query->expr_id() && left_only->query()->hint() == wide_query->hint() && left_only->query()->hint() && *left_only->query()->hint() == *hint, "ListQuery correlated attachments, hint and identity retained");
     auto a = attr("a", d::LogicalType::SMALLINT), b = attr("b", d::LogicalType::DOUBLE);
     auto c = attr("c", d::LogicalType::BIGINT), e = attr("e", d::LogicalType::INTEGER);
     auto multi_right = planning_node<LocalRelation>(LogicalPlan::Attributes{c,e}); auto multi_query = planning_node<ListQuery>(multi_right, Expression::Children{}, ExprId::new_expr_id(), 2);
