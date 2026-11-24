@@ -1,3 +1,4 @@
+#include "cspark/execution/planning_heap.hpp"
 #include "cspark/spark_task/input.hpp"
 #include "cspark/spark_task/aggregate.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -7,6 +8,8 @@
 #include "cspark/executor/native_plan.hpp"
 #include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
 #include "cspark/execution/spark_strategies.hpp"
+#include "cspark/execution/spark_planner_backend.hpp"
+#include "cspark/rdd/dynamic_variable.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -19,6 +22,10 @@ using namespace cspark;
 namespace c = catalyst;
 namespace d = duckdb;
 namespace a = execution::aggregate;
+namespace e = execution;
+template<class T,class... Args> e::PlanningBorrow<const T> make(Args &&...args) {
+    auto access=e::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
 using Attributes = execution::SparkPlan::Attributes;
 using Batches = std::vector<std::shared_ptr<d::DataChunk>>;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -30,8 +37,42 @@ template<class F> void rejects(F action, const std::string &message) {
     throw std::runtime_error("missing boundary input refusal: " + message);
 }
 auto attribute(const char *name, const d::LogicalType &type) {
-    return std::make_shared<c::AttributeReference>(name, type);
+    return make<c::AttributeReference>(name, type);
 }
+// Same source-selected SortAggregate constructor as the original local
+// callback. The recorded phases are actual managed nodes with traced edges.
+class AggregateBackend final : public e::SparkPlannerBackend {
+    friend struct c::NodeFactory<AggregateBackend>;
+    using Stored=std::vector<cppgc::Member<const a::SortAggregateExec>>;
+    using GCArgs=std::tuple<Stored>;
+    static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
+public:
+    AggregateBackend(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept:SparkPlannerBackend(access),fields_(std::move(args)){}
+    e::SparkPlan::Ptr make_aggregate(a::AggregateExecRequest request) const override {
+        auto access=e::CurrentAccess::get();
+        auto result=c::NodeFactory<a::SortAggregateExec>::make(access,request.required_child_distribution_expressions,
+            request.is_streaming,request.num_shuffle_partitions,request.grouping_expressions,
+            request.aggregate_expressions,request.aggregate_attributes,request.initial_input_buffer_offset,
+            request.result_expressions,request.child);
+        fields_.get<0>().push_back(access.member(result));
+        return result;
+    }
+    a::AggregateExecRequest last_request() const {
+        auto access=e::CurrentAccess::get();
+        const auto node=access.local(fields_.get<0>().back());
+        return {node->required_child_distribution_expressions(),node->is_streaming(),node->num_shuffle_partitions(),
+            node->grouping_expressions(),node->aggregate_expressions(),node->aggregate_attributes(),
+            node->initial_input_buffer_offset(),node->result_expressions(),node->child()};
+    }
+    c::Expression::Ptr normalize_key(const c::Expression::Ptr &) const override {throw std::logic_error("boundary fixture has no key normalizer");}
+    e::PlanningBorrow<const c::Literal> default_literal(const c::Expression::Ptr &) const override {throw std::logic_error("boundary fixture has no default literal provider");}
+    bool hash_key_supported(const c::Expression::Ptr &) const override {throw std::logic_error("boundary fixture has no join provider");}
+    bool orderable_keys(const c::Expression::Children &) const override {throw std::logic_error("boundary fixture has no join ordering provider");}
+    e::PlanningBorrow<const c::HintErrorHandler> hint_error_handler() const override {throw std::logic_error("boundary fixture has no hint provider");}
+    void Trace(cppgc::Visitor *visitor) const override {SparkPlannerBackend::Trace(visitor);fields_.Trace(visitor);}
+private:
+    mutable c::PlanningFields<Stored> fields_;
+};
 auto bind(d::Connection &connection, const Attributes &output, const NativeTaskSource &source,
         const std::vector<uint32_t> &mapping = {}) {
     auto binder = d::Binder::CreateBinder(*connection.context);
@@ -85,26 +126,23 @@ void round_trip(bool grouped, bool empty) {
     std::string metadata;
     auto wire = std::make_shared<Batches>();
     std::vector<std::string> expected;
-    {
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
         d::DuckDB database(nullptr); d::Connection connection(database);
         auto key = attribute("k", d::LogicalType::INTEGER), value = attribute("v", d::LogicalType::INTEGER);
         auto count = bind_native_count(connection, value)->to_aggregate_expression();
         auto sum = bind_native_sum(connection, value)->to_aggregate_expression();
-        auto leaf = std::make_shared<execution::PlanLater>(std::make_shared<c::LocalRelation>(Attributes{key,value}));
-        std::vector<a::AggregateExecRequest> phases;
-        a::AggUtils utils([&](a::AggregateExecRequest request) {
-            phases.push_back(request);
-            return std::make_shared<a::SortAggregateExec>(request.required_child_distribution_expressions,
-                request.is_streaming, request.num_shuffle_partitions, request.grouping_expressions,
-                request.aggregate_expressions, request.aggregate_attributes, request.initial_input_buffer_offset,
-                request.result_expressions, request.child);
-        });
+        auto leaf = make<execution::PlanLater>(make<c::LocalRelation>(Attributes{key,value}));
+        auto backend=make<AggregateBackend>();
+        a::AggUtils utils(backend);
         a::AggUtils::NamedList groups, results;
         if (grouped) { groups.push_back(key); results.push_back(key); }
-        results.push_back(std::make_shared<c::Alias>(count->result_attribute(), "n"));
-        results.push_back(std::make_shared<c::Alias>(sum->result_attribute(), "s"));
+        results.push_back(make<c::Alias>(count->result_attribute(), "n"));
+        results.push_back(make<c::Alias>(sum->result_attribute(), "s"));
         utils.plan_aggregate_without_distinct(groups, {count,sum}, results, leaf);
-        const auto output = phases.back().child->output();
+        const auto phase=backend->last_request();
+        const auto output = phase.child->output();
         NativeTaskSource source{1,"selected-state-boundary",{}};
         for (const auto &column : output) {
             native_types.push_back(column->data_type());
@@ -130,7 +168,7 @@ void round_trip(bool grouped, bool empty) {
         auto owner = d::Binder::CreateBinder(*connection.context);
         auto input = compile_native_boundary_input(connection, output, source, *owner);
         NativeLogicalPlan plan;
-        plan.root = compile_native_aggregate_phase(connection, phases.back(), std::move(input),
+        plan.root = compile_native_aggregate_phase(connection, phase, std::move(input),
             {owner->GenerateTableIndex(),owner->GenerateTableIndex(),owner->GenerateTableIndex(),owner->GenerateTableIndex()},
             NativeAggregateDistinctInput::NoDistinct);
         plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
@@ -154,32 +192,37 @@ void round_trip(bool grouped, bool empty) {
         expected = rows(*direct);
         check(!grouped || !empty || expected.empty(), "empty grouped aggregate has no row");
         if (!grouped && empty) check(expected==std::vector<std::string>{"0|NULL|"}, "native global empty defaults");
-    }
-    // Producer catalog, binder, function instances and connection are gone.
-    d::DuckDB database(nullptr); d::Connection connection(database);
-    std::vector<uint64_t> columns; for (size_t i=0;i<native_types.size();++i) columns.push_back(i);
-    NativeBoundaryDecoder decoder(native_types,columns,{metadata});
-    auto decoded = std::make_shared<Batches>();
-    for (const auto &batch : *wire) decoded->push_back(std::shared_ptr<d::DataChunk>(decoder.decode(*batch).release()));
-    if (!wire->empty()) {
-        NativeBoundaryDecoder unverified(native_types,columns,{});
-        rejects([&]{unverified.decode(*wire->front());},"no verified file");
-    }
-    auto layout = native_fragment_layout(connection,fragment.payload);
-    register_native_fragment_input(connection,layout.sources.at(0),[decoded](d::ClientContext &,uint64_t) {
-        return std::make_shared<BatchScan>(decoded);
     });
-    auto restored = restore_native_task_plan(connection,fragment);
-    auto actual = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored.root)));
-    check(rows(*actual)==expected,"new instance real native combine/finalize must match independent direct SQL row bag");
-    auto wrong_types = native_types;
-    auto wrong_count = bind_native_count_star(connection)->agg_buffer_attributes().at(0)->data_type();
-    const auto count_index = grouped ? 1U : 0U;
-    check(native_boundary_storage_type(wrong_count)==native_boundary_storage_type(wrong_types[count_index]) &&
-        native_state_type_identity(wrong_count)!=native_state_type_identity(wrong_types[count_index]),
-        "metadata counterexample must have equal carrier and different real function signature");
-    wrong_types[count_index]=wrong_count;
-    rejects([&]{NativeBoundaryDecoder bad(native_types,columns,{native_boundary_metadata(wrong_types)});},"native");
+    host.collect();
+    // Producer catalog, binder, function instances and connection are gone.
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        d::DuckDB database(nullptr); d::Connection connection(database);
+        std::vector<uint64_t> columns; for (size_t i=0;i<native_types.size();++i) columns.push_back(i);
+        NativeBoundaryDecoder decoder(native_types,columns,{metadata});
+        auto decoded = std::make_shared<Batches>();
+        for (const auto &batch : *wire) decoded->push_back(std::shared_ptr<d::DataChunk>(decoder.decode(*batch).release()));
+        if (!wire->empty()) {
+            NativeBoundaryDecoder unverified(native_types,columns,{});
+            rejects([&]{unverified.decode(*wire->front());},"no verified file");
+        }
+        auto layout = native_fragment_layout(connection,fragment.payload);
+        register_native_fragment_input(connection,layout.sources.at(0),[decoded](d::ClientContext &,uint64_t) {
+            return std::make_shared<BatchScan>(decoded);
+        });
+        auto restored = restore_native_task_plan(connection,fragment);
+        auto actual = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored.root)));
+        check(rows(*actual)==expected,"new instance real native combine/finalize must match independent direct SQL row bag");
+        auto wrong_types = native_types;
+        auto wrong_count = bind_native_count_star(connection)->agg_buffer_attributes().at(0)->data_type();
+        const auto count_index = grouped ? 1U : 0U;
+        check(native_boundary_storage_type(wrong_count)==native_boundary_storage_type(wrong_types[count_index]) &&
+            native_state_type_identity(wrong_count)!=native_state_type_identity(wrong_types[count_index]),
+            "metadata counterexample must have equal carrier and different real function signature");
+        wrong_types[count_index]=wrong_count;
+        rejects([&]{NativeBoundaryDecoder bad(native_types,columns,{native_boundary_metadata(wrong_types)});},"native");
+    });
+    host.collect();host.close();
 }
 void mappings() {
     d::DuckDB database(nullptr); d::Connection connection(database);
@@ -213,7 +256,9 @@ void mappings() {
 } // namespace
 int main() {
     try {
-        mappings();
+        e::PlanningHeapHost host;
+        host.invoke([](e::PlanningOwnerAccess &) {auto thread_root=util::ThreadContext::bind_root();mappings();});
+        host.collect();host.close();
         for (bool grouped : {false,true}) for (bool empty : {false,true}) round_trip(grouped,empty);
         std::cout << "Native boundary input full state identity and native round trips passed\n";
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

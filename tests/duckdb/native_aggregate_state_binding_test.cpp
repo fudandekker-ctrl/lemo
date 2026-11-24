@@ -1,3 +1,4 @@
+#include "cspark/execution/planning_heap.hpp"
 #include "cspark/native_planning/aggregate_state_binding.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/state.hpp"
@@ -6,10 +7,13 @@
 #include <duckdb.hpp>
 #include <iostream>
 #include <type_traits>
+#include "cspark/rdd/dynamic_variable.hpp"
 namespace {
-namespace d=duckdb;namespace c=cspark::catalyst;
+namespace d=duckdb;namespace c=cspark::catalyst;namespace e=cspark::execution;
 using Binding=cspark::NativeAggregateStateBinding;
-using Function=std::shared_ptr<const c::NativeAggregateFunction>;
+template<class T,class... Args> e::PlanningBorrow<const T> make(Args &&...args) {
+    auto access=e::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
 static_assert(!std::is_copy_constructible<Binding>::value && !std::is_default_constructible<Binding>::value,
     "native state tickets are issued only by their owner factory");
 void check(bool value,const char *text) {if(!value)throw std::runtime_error(text);}
@@ -20,25 +24,34 @@ template<class F> void rejects(F body,const char *text) {
 void sql(d::Connection &connection,const std::string &text) {
     auto result=connection.Query(text);result->Complete();if(result->HasError())throw std::runtime_error(result->GetError());
 }
-auto attribute(const char *name,const d::LogicalType &type) {return std::make_shared<c::AttributeReference>(name,type);}
+auto attribute(const char *name,const d::LogicalType &type) {return make<c::AttributeReference>(name,type);}
 // Negative provider: forwards observed metadata but cannot be admitted by the
 // production owner's RTTI/restore path. It supplies no successful native kernel.
 class ForeignDefinition final : public c::NativeAggregateDefinition {
+    friend struct c::NodeFactory<ForeignDefinition>;
+    using GCArgs=cppgc::Member<const c::NativeAggregateDefinition>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,e::PlanningBorrow<const c::NativeAggregateDefinition> source) {
+        return access.member(source);
+    }
+    e::PlanningBorrow<const c::NativeAggregateDefinition> source() const {
+        auto access=e::CurrentAccess::get();return access.local(source_);
+    }
 public:
-    explicit ForeignDefinition(std::shared_ptr<const c::NativeAggregateDefinition> source):source_(std::move(source)) {}
-    const std::vector<c::AnnotatedType> &argument_types() const override {return source_->argument_types();}
-    const c::AnnotatedType &result_type() const override {return source_->result_type();}
-    const d::LogicalType &state_type() const override {return source_->state_type();}
-    const std::string &name() const override {return source_->name();}
-    bool nullable() const override {return source_->nullable();}
-    std::shared_ptr<const c::Literal> default_result() const override {return source_->default_result();}
-    bool deterministic() const override {return source_->deterministic();}
-    bool throwable() const override {return source_->throwable();}
-    bool order_dependent() const override {return source_->order_dependent();}
+    ForeignDefinition(e::PlanningOwnerAccess &access,GCArgs &&source) noexcept:NativeAggregateDefinition(access),source_(std::move(source)){}
+    const std::vector<c::AnnotatedType> &argument_types() const override {return source()->argument_types();}
+    const c::AnnotatedType &result_type() const override {return source()->result_type();}
+    const d::LogicalType &state_type() const override {return source()->state_type();}
+    const std::string &name() const override {return source()->name();}
+    bool nullable() const override {return source()->nullable();}
+    e::PlanningBorrow<const c::Literal> default_result() const override {return source()->default_result();}
+    bool deterministic() const override {return source()->deterministic();}
+    bool throwable() const override {return source()->throwable();}
+    bool order_dependent() const override {return source()->order_dependent();}
     bool equals(const c::NativeAggregateDefinition &other) const override {return this==&other;}
-    size_t hash_code() const override {return source_->hash_code();}
+    size_t hash_code() const override {return source()->hash_code();}
+    void Trace(cppgc::Visitor *visitor) const override {NativeAggregateDefinition::Trace(visitor);visitor->Trace(source_);}
 private:
-    const std::shared_ptr<const c::NativeAggregateDefinition> source_;
+    const cppgc::Member<const c::NativeAggregateDefinition> source_;
 };
 void identity_contracts() {
     d::DuckDB database(nullptr);d::Connection connection(database);
@@ -73,7 +86,7 @@ void identity_contracts() {
     const auto record=[&](const char *tag) {
         auto metadata=c::MetadataBuilder().put("source_tag",std::string(tag)).build();
         auto annotations=c::TypeAnnotations::struct_type(record_type,{{"field",d::LogicalType::INTEGER,true,metadata,c::TypeAnnotations::native_empty(d::LogicalType::INTEGER)}});
-        return std::make_shared<c::AttributeReference>("record",record_type,true,c::Metadata{},c::ExprId::new_expr_id(),std::vector<std::string>{},annotations);
+        return make<c::AttributeReference>("record",record_type,true,c::Metadata{},c::ExprId::new_expr_id(),std::vector<std::string>{},annotations);
     };
     auto record_a=cspark::bind_native_count(connection,record("a")),record_b=cspark::bind_native_count(connection,record("b"));
     auto record_unknown=cspark::bind_native_count(connection,record("a")->with_type_annotations({}));
@@ -85,14 +98,16 @@ void identity_contracts() {
         record_binding_a->function_identity()!=record_unknown_binding->function_identity(),
         "unknown record annotations replaced actual field facts");
     rejects([&]{record_binding_a->revalidate(connection,*record_unknown);},"differs from its actual definition");
-    auto foreign=std::make_shared<c::NativeAggregateFunction>(count->children(),std::make_shared<ForeignDefinition>(count->definition()));
+    auto foreign=make<c::NativeAggregateFunction>(count->children().to_vector(),make<ForeignDefinition>(count->definition()));
     rejects([&]{cspark::qualify_native_aggregate_state(connection,*foreign);},"Unported native aggregate definition provider");
-    auto stale=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(count->with_new_children({attribute("wide",d::LogicalType::BIGINT)}));
+    auto access=e::CurrentAccess::get();
+    auto stale=access.cast<const c::NativeAggregateFunction>(count->with_new_children({attribute("wide",d::LogicalType::BIGINT)}));
     rejects([&]{cspark::qualify_native_aggregate_state(connection,*stale);},"arguments require rebinding");
     // The user argument would throw if evaluated. Binding/restoration operates
     // only on native argument slots, never executes this cast or a data query.
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
-    auto cast=compiler.bind_cast(std::make_shared<c::Cast>(std::make_shared<c::Literal>(d::Value("invalid integer")),d::LogicalType::INTEGER));
+    const c::AttributeSeq input_attributes({});
+    cspark::CatalystExpressionCompiler compiler(connection,input_attributes);
+    auto cast=compiler.bind_cast(make<c::Cast>(make<c::Literal>(d::Value("invalid integer")),d::LogicalType::INTEGER));
     auto throwing=cspark::bind_native_count(connection,cast);
     auto not_evaluated=cspark::qualify_native_aggregate_state(connection,*throwing);
     check(not_evaluated->equals(*cspark::qualify_native_aggregate_state(connection,*throwing)),
@@ -100,24 +115,42 @@ void identity_contracts() {
     not_evaluated->revalidate(connection,*throwing);
 }
 void environment_and_lifetime() {
-    std::shared_ptr<const Binding> retained;Function function;
-    {
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const Binding> retained;
+    e::PlanningRoot<const c::NativeAggregateFunction> function;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread_root=cspark::util::ThreadContext::bind_root();
         d::DuckDB database(nullptr);d::Connection connection(database);
-        function=cspark::bind_native_max(connection,attribute("text",d::LogicalType::VARCHAR));
-        retained=cspark::qualify_native_aggregate_state(connection,*function);
+        auto local_function=cspark::bind_native_max(connection,attribute("text",d::LogicalType::VARCHAR));
+        auto local_binding=cspark::qualify_native_aggregate_state(connection,*local_function);
+        function=access.export_root(local_function);
+        retained=access.export_root(local_binding);
         sql(connection,"SET default_collation='nocase'");
-        rejects([&]{retained->revalidate(connection,*function);},"binding environment changed");
-    }
-    d::DuckDB replacement(nullptr);d::Connection connection(replacement);
-    retained->revalidate(connection,*function);
-    auto rebound=cspark::qualify_native_aggregate_state(connection,*function);
-    check(retained->equals(*rebound) && retained->function_identity()==rebound->function_identity(),
-        "binding retained original Connection or lost exact cross-instance metadata");
-    sql(connection,"SET dialect_compatibility_mode='spark'");
-    rejects([&]{retained->revalidate(connection,*function);},"binding environment changed");
+        rejects([&]{local_binding->revalidate(connection,*local_function);},"binding environment changed");
+    });
+    // The original database and Connection are gone. These explicit external
+    // tokens preserve the same managed records across a real collection point.
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread_root=cspark::util::ThreadContext::bind_root();
+        d::DuckDB replacement(nullptr);d::Connection connection(replacement);
+        auto local_binding=access.borrow(retained);
+        auto local_function=access.borrow(function);
+        local_binding->revalidate(connection,*local_function);
+        auto rebound=cspark::qualify_native_aggregate_state(connection,*local_function);
+        check(local_binding->equals(*rebound) && local_binding->function_identity()==rebound->function_identity(),
+            "binding retained original Connection or lost exact cross-instance metadata");
+        sql(connection,"SET dialect_compatibility_mode='spark'");
+        rejects([&]{local_binding->revalidate(connection,*local_function);},"binding environment changed");
+    });
+    retained={};function={};host.collect();host.close();
 }
 }
 int main() {
-    try {identity_contracts();environment_and_lifetime();std::cout<<"Native aggregate state binding contracts passed\n";return 0;}
+    try {
+        e::PlanningHeapHost host;
+        host.invoke([](e::PlanningOwnerAccess &) {auto thread_root=cspark::util::ThreadContext::bind_root();identity_contracts();});
+        host.collect();host.close();
+        environment_and_lifetime();std::cout<<"Native aggregate state binding contracts passed\n";return 0;}
     catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }
