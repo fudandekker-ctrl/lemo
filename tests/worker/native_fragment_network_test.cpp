@@ -38,7 +38,13 @@ std::string diagnostic_line(const fs::path &root,const TaskIdentity &identity) {
     const auto deadline=std::chrono::steady_clock::now()+5s;
     do {
         std::ifstream input(root/"logs"/"worker.log");std::string line;
-        while(std::getline(input,line))if(line.find(needle)!=std::string::npos)return line;
+        while(std::getline(input,line)) {
+            const bool terminal = line.find("\"state\":\"failed\"") != std::string::npos ||
+                line.find("\"state\":\"cancelled\"") != std::string::npos ||
+                line.find("\"state\":\"succeeded\"") != std::string::npos;
+            if(terminal && line.find("\"event\":\"attempt_diagnostic\"") != std::string::npos &&
+                line.find(needle)!=std::string::npos)return line;
+        }
         std::this_thread::sleep_for(10ms);
     } while(std::chrono::steady_clock::now()<deadline);
     throw std::runtime_error("Worker terminal diagnostic missing");
