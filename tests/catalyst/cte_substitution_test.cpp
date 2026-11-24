@@ -23,69 +23,73 @@
 #include "cspark/catalyst/optimizer/inline_cte.hpp"
 #include "cspark/catalyst/plans/logical/command.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
+template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
 using Plan = LogicalPlan::Ptr;
 void check(bool v, const char *message) { if (!v) throw std::runtime_error(message); }
-auto table(std::string name) { return std::make_shared<UnresolvedRelation>(std::vector<std::string>{std::move(name)}); }
+auto table(std::string name) { return make<UnresolvedRelation>(std::vector<std::string>{std::move(name)}); }
 auto value(int n) {
-    return std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(
-        std::make_shared<Literal>(duckdb::Value::INTEGER(n)), "x")}, std::make_shared<OneRowRelation>());
+    return make<Project>(Project::ProjectList{make<Alias>(
+        make<Literal>(duckdb::Value::INTEGER(n)), "x")}, make<OneRowRelation>());
 }
 auto with(Plan body, std::vector<std::pair<std::string, Plan>> definitions, bool recursive = false) {
     UnresolvedWith::Relations relations;
-    for (const auto &[name, child] : definitions) relations.emplace_back(name, std::make_shared<SubqueryAlias>(name, child));
-    return std::make_shared<UnresolvedWith>(std::move(body), std::move(relations), recursive);
+    for (const auto &[name, child] : definitions) relations.emplace_back(name, make<SubqueryAlias>(name, child));
+    return make<UnresolvedWith>(std::move(body), std::move(relations), recursive);
 }
-std::vector<std::shared_ptr<const CTERelationRef>> refs(const Plan &p) {
-    std::vector<std::shared_ptr<const CTERelationRef>> result;
+std::vector<PlanningBorrow<const CTERelationRef>> refs(const Plan &p) {
+    std::vector<PlanningBorrow<const CTERelationRef>> result;
     p->foreach_with_subqueries([&](const Plan &node) {
-        if (auto ref = std::dynamic_pointer_cast<const CTERelationRef>(node)) result.push_back(ref);
+        if (auto ref = cast<const CTERelationRef>(node)) result.push_back(ref);
     });
     return result;
 }
-std::shared_ptr<const WithCTE> grouped(const Plan &p) {
-    auto result = std::dynamic_pointer_cast<const WithCTE>(p); check(bool(result), "expected WithCTE"); return result;
+PlanningBorrow<const WithCTE> grouped(const Plan &p) {
+    auto result = cast<const WithCTE>(p); check(bool(result), "expected WithCTE"); return result;
 }
 Plan legacy_fixed_point(Plan plan) {
     CTESubstitutionSettings settings; settings.precedence_policy = LegacyBehaviorPolicy::LEGACY;
-    CTESubstitution rule(settings);
+    auto rule=make<CTESubstitution>(settings);
     for (int i = 0; i != 10; ++i) {
-        auto next = rule.apply(plan);
+        auto next = rule->apply(plan);
         if (next->fast_equals(*plan)) return next;
         plan = next;
     }
     throw std::runtime_error("legacy substitution did not converge");
 }
 void order_visibility_and_identity() {
-    CTESubstitution rule;
-    auto untouched = value(1); check(rule.apply(untouched) == untouched, "no UNRESOLVED_WITH returns original");
+    auto rule=make<CTESubstitution>();
+    auto untouched = value(1); check(rule->apply(untouched) == untouched, "no UNRESOLVED_WITH returns original");
     auto input = with(table("c"), {{"a", value(1)}, {"b", table("a")}, {"c", table("b")}, {"unused", value(9)}});
-    auto result = grouped(rule.apply(input)); auto defs = result->cte_defs();
+    auto result = grouped(rule->apply(input)); auto defs = result->cte_defs();
     check(defs.size() == 4 && refs(defs[1]).at(0)->cte_id() == defs[0]->id() &&
           refs(defs[2]).at(0)->cte_id() == defs[1]->id() && refs(result->plan()).at(0)->cte_id() == defs[2]->id(),
           "definitions remain dependency ordered and unused definitions retained");
-    auto alias = std::dynamic_pointer_cast<const SubqueryAlias>(result->plan());
+    auto alias = cast<const SubqueryAlias>(result->plan());
     check(alias && alias->alias() == "c" && !input->analyzed() && !result->analyzed(), "reference alias retained for hints, rule does not accept analysis");
     check(!refs(defs[1]).at(0)->recursive(), "ordinary references not recursive");
-    auto qualified = std::make_shared<UnresolvedRelation>(std::vector<std::string>{"ns", "a"});
-    auto q = grouped(rule.apply(with(qualified, {{"a", value(1)}})));
+    auto qualified = make<UnresolvedRelation>(std::vector<std::string>{"ns", "a"});
+    auto q = grouped(rule->apply(with(qualified, {{"a", value(1)}})));
     check(q->plan() == qualified, "multipart table names do not bind as CTE");
-    auto forward = grouped(rule.apply(with(table("a"), {{"a", table("b")}, {"b", value(2)}})));
+    auto forward = grouped(rule->apply(with(table("a"), {{"a", table("b")}, {"b", value(2)}})));
     check(forward->cte_defs()[0]->child()->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_RELATION), "forward reference left for relation resolution, never bound to later def");
-    auto isolation = rule.apply(std::make_shared<Union>(LogicalPlan::Children{with(table("a"), {{"a", value(1)}}), table("a")}));
-    auto union_plan = std::dynamic_pointer_cast<const Union>(isolation);
-    check(union_plan && dynamic_cast<const WithCTE *>(union_plan->children()[0].get()) &&
-          dynamic_cast<const UnresolvedRelation *>(union_plan->children()[1].get()), "CTE names do not escape sibling query scope");
-    auto inlined = InlineCTE(true, false).apply(rule.apply(with(table("a"), {{"a", value(1)}})));
+    auto isolation = rule->apply(make<Union>(LogicalPlan::Children{with(table("a"), {{"a", value(1)}}), table("a")}));
+    auto union_plan = cast<const Union>(isolation);
+    check(union_plan && dynamic_cast<const WithCTE *>([&] { const auto local = union_plan->children()[0]; return local ? &*local : nullptr; }()) &&
+          dynamic_cast<const UnresolvedRelation *>([&] { const auto local = union_plan->children()[1]; return local ? &*local : nullptr; }()), "CTE names do not escape sibling query scope");
+    auto inlined = make<InlineCTE>(true, false)->apply(rule->apply(with(table("a"), {{"a", value(1)}})));
     check(refs(inlined).empty() && !inlined->tree_pattern_bits().contains_pattern(TreePattern::CTE), "real InlineCTE consumes substitution output for resolved definition");
 }
 void grouping_and_precedence() {
-    CTESubstitution rule;
+    auto rule=make<CTESubstitution>();
     auto nested = with(table("b"), {{"a", value(1)}, {"b", with(table("a"), {{"a", value(2)}})}});
-    auto result = grouped(rule.apply(nested)); auto defs = result->cte_defs();
+    auto result = grouped(rule->apply(nested)); auto defs = result->cte_defs();
     check(defs.size() == 3 && refs(defs[2]).at(0)->cte_id() == defs[1]->id(), "inner definition shadows earlier outer definition");
     auto legacy = legacy_fixed_point(nested);
     check(!legacy->tree_pattern_bits().contains_pattern(TreePattern::CTE) && !legacy->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_WITH) && refs(legacy).empty(),
@@ -93,77 +97,84 @@ void grouping_and_precedence() {
     std::vector<int32_t> values;
     legacy->foreach([&](const Plan &p) {
         for (const auto &e : p->expressions()) e->foreach([&](const Expression::Ptr &x) {
-            if (auto literal = dynamic_cast<const Literal *>(x.get())) values.push_back(literal->value().GetValue<int32_t>());
+            if (auto literal = dynamic_cast<const Literal *>([&] { const auto local = x; return local ? &*local : nullptr; }())) values.push_back(literal->value().GetValue<int32_t>());
         });
     });
     check(values == std::vector<int32_t>{1}, "legacy outer definition wins nested conflict");
     CTESubstitutionSettings exception; exception.precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
-    try { CTESubstitution(exception).apply(nested); throw std::runtime_error("nested conflict accepted"); }
+    try { make<CTESubstitution>(exception)->apply(nested); throw std::runtime_error("nested conflict accepted"); }
     catch (const AnalysisException &e) { check(e.condition == "AMBIGUOUS_ALIAS_IN_NESTED_CTE" && e.sql_state == "42KD0" &&
         e.parameters.at("name") == "`a`" && e.parameters.at("config") == "\"spark.sql.legacy.ctePrecedencePolicy\"" &&
         e.parameters.at("docroot") == "https://spark.apache.org/docs/latest", "source ambiguous alias condition"); }
-    auto from = with(std::make_shared<SubqueryAlias>("from", with(table("a"), {{"a", value(2)}})), {{"a", value(1)}});
-    check(bool(CTESubstitution(exception).apply(from)), "EXCEPTION permits nested FROM scope as source startOfQuery false");
-    auto both = std::make_shared<Union>(LogicalPlan::Children{with(table("a"), {{"a", value(1)}}), with(table("b"), {{"b", value(2)}})});
-    auto placed = std::dynamic_pointer_cast<const SubqueryAlias>(rule.apply(std::make_shared<SubqueryAlias>("root", both)));
+    auto from = with(make<SubqueryAlias>("from", with(table("a"), {{"a", value(2)}})), {{"a", value(1)}});
+    check(bool(make<CTESubstitution>(exception)->apply(from)), "EXCEPTION permits nested FROM scope as source startOfQuery false");
+    auto both = make<Union>(LogicalPlan::Children{with(table("a"), {{"a", value(1)}}), with(table("b"), {{"b", value(2)}})});
+    auto placed = cast<const SubqueryAlias>(rule->apply(make<SubqueryAlias>("root", both)));
     check(placed && grouped(placed->child())->cte_defs().size() == 2 &&
-          dynamic_cast<const Union *>(grouped(placed->child())->plan().get()), "WithCTE gathers at first common parent below outer operator");
+          dynamic_cast<const Union *>(&*grouped(placed->child())->plan()), "WithCTE gathers at first common parent below outer operator");
 }
 template<bool Preserve> class CommandFixture final : public std::conditional_t<Preserve, CTEInChildren<UnaryCommand>, UnaryCommand> {
     using Base = std::conditional_t<Preserve, CTEInChildren<UnaryCommand>, UnaryCommand>;
 public:
-    explicit CommandFixture(Plan child) : Base(std::move(child)) {}
+private:
+    struct GCArgs { typename Base::PreparedOrigin origin; typename UnaryLike<Command>::PreparedChildren children; std::tuple<> fields; };
+    friend struct NodeFactory<CommandFixture<Preserve>>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Plan child) {return {Base::capture_origin(),UnaryLike<Command>::prepare_children(access,{std::move(child)}),{}};}
+public:
+    CommandFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Base(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{Base::Trace(v);fields_.Trace(v);}
     std::string node_name() const override { return Preserve ? "CTECommandFixture" : "InlineCommandFixture"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     typename LogicalPlan::JsonFields json_fields() const override { return {}; }
 protected:
     typename LogicalPlan::Expressions expression_arguments() const override { return {}; }
-    Plan copy_with_children(typename LogicalPlan::Children children) const override { return std::make_shared<CommandFixture>(children.at(0)); }
-    Plan copy_with_expressions(typename LogicalPlan::Expressions) const override { return std::make_shared<CommandFixture>(this->child()); }
+    Plan copy_with_children(typename LogicalPlan::Children children) const override { return make<CommandFixture>(children.at(0)); }
+    Plan copy_with_expressions(typename LogicalPlan::Expressions) const override { return make<CommandFixture>(this->child()); }
     bool same_parameters(const LogicalPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
+private:PlanningFields<>fields_;
 };
 void commands_and_recursion() {
-    CTESubstitution rule;
-    auto preserved = rule.apply(with(std::make_shared<CommandFixture<true>>(table("a")), {{"a", value(1)}}));
-    auto command = std::dynamic_pointer_cast<const CommandFixture<true>>(preserved);
-    check(command && dynamic_cast<const WithCTE *>(command->child().get()), "CTEInChildren keeps command root and definitions in child");
-    auto forced = rule.apply(with(std::make_shared<CommandFixture<false>>(table("a")), {{"a", value(1)}}));
+    auto rule=make<CTESubstitution>();
+    auto preserved = rule->apply(with(make<CommandFixture<true>>(table("a")), {{"a", value(1)}}));
+    auto command = cast<const CommandFixture<true>>(preserved);
+    check(command && dynamic_cast<const WithCTE *>([&] { const auto local = command->child(); return local ? &*local : nullptr; }()), "CTEInChildren keeps command root and definitions in child");
+    auto forced = rule->apply(with(make<CommandFixture<false>>(table("a")), {{"a", value(1)}}));
     check(!forced->tree_pattern_bits().contains_pattern(TreePattern::CTE), "non-CTEInChildren command forces inline");
-    auto command_in_def = rule.apply(with(table("a"), {{"a", std::make_shared<CommandFixture<false>>(value(1))}}));
+    auto command_in_def = rule->apply(with(table("a"), {{"a", make<CommandFixture<false>>(value(1))}}));
     check(!command_in_def->tree_pattern_bits().contains_pattern(TreePattern::CTE), "SPARK-51625 command within definition also forces inline");
     CTESubstitutionSettings settings; settings.legacy_inline_cte_in_commands = true;
-    check(!CTESubstitution(settings).apply(with(std::make_shared<CommandFixture<true>>(table("a")), {{"a", value(1)}}))->tree_pattern_bits().contains_pattern(TreePattern::CTE),
+    check(!make<CTESubstitution>(settings)->apply(with(make<CommandFixture<true>>(table("a")), {{"a", value(1)}}))->tree_pattern_bits().contains_pattern(TreePattern::CTE),
           "legacy command configuration forces inline even CTEInChildren");
-    auto multi = rule.apply(with(std::make_shared<Union>(LogicalPlan::Children{
-        std::make_shared<CommandFixture<true>>(table("a")), std::make_shared<CommandFixture<true>>(table("a"))}), {{"a", value(1)}}));
+    auto multi = rule->apply(with(make<Union>(LogicalPlan::Children{
+        make<CommandFixture<true>>(table("a")), make<CommandFixture<true>>(table("a"))}), {{"a", value(1)}}));
     check(!multi->tree_pattern_bits().contains_pattern(TreePattern::CTE), "multiple commands force inline independently of marker");
-    auto recursive = grouped(rule.apply(with(table("r"), {{"r", table("r")}}, true)));
+    auto recursive = grouped(rule->apply(with(table("r"), {{"r", table("r")}}, true)));
     auto defs = recursive->cte_defs(); auto self = refs(defs[0]);
     check(self.size() == 1 && self[0]->recursive() && self[0]->cte_id() == defs[0]->id() &&
           !refs(recursive->plan())[0]->recursive(), "self reference has definition identity and recursive marker; external reference ordinary");
     settings.precedence_policy = LegacyBehaviorPolicy::LEGACY;
-    try { CTESubstitution(settings).apply(with(table("r"), {{"r", table("r")}}, true)); throw std::runtime_error("recursive legacy accepted"); }
+    try { make<CTESubstitution>(settings)->apply(with(table("r"), {{"r", table("r")}}, true)); throw std::runtime_error("recursive legacy accepted"); }
     catch (const AnalysisException &e) { check(e.condition == "RECURSIVE_CTE_IN_LEGACY_MODE", "legacy recursive error identity"); }
-    try { rule.apply(with(std::make_shared<CommandFixture<false>>(table("r")), {{"r", table("r")}}, true)); throw std::runtime_error("forced recursive accepted"); }
+    try { rule->apply(with(make<CommandFixture<false>>(table("r")), {{"r", table("r")}}, true)); throw std::runtime_error("forced recursive accepted"); }
     catch (const AnalysisException &e) { check(e.condition == "RECURSIVE_CTE_WHEN_INLINING_IS_FORCED", "forced recursive error identity"); }
 }
 void expression_subqueries() {
-    CTESubstitution rule;
-    auto scalar = std::make_shared<ScalarSubquery>(with(table("a"), {{"a", value(2)}}));
-    auto outer = with(std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(scalar, "x")}, std::make_shared<OneRowRelation>()), {{"a", value(1)}});
-    auto result = grouped(rule.apply(outer)); auto subqueries = result->plan()->subqueries();
+    auto rule=make<CTESubstitution>();
+    auto scalar = make<ScalarSubquery>(with(table("a"), {{"a", value(2)}}));
+    auto outer = with(make<Project>(Project::ProjectList{make<Alias>(scalar, "x")}, make<OneRowRelation>()), {{"a", value(1)}});
+    auto result = grouped(rule->apply(outer)); auto subqueries = result->plan()->subqueries();
     check(subqueries.size() == 1 && grouped(subqueries[0])->cte_defs().size() == 1 &&
           refs(subqueries[0]).back()->cte_id() != result->cte_defs()[0]->id(), "subquery owns separate WithCTE and inner name wins");
-    auto inherited = std::make_shared<ScalarSubquery>(table("a"));
-    auto inherited_result = grouped(rule.apply(with(std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(inherited, "x")},
-        std::make_shared<OneRowRelation>()), {{"a", value(1)}})));
+    auto inherited = make<ScalarSubquery>(table("a"));
+    auto inherited_result = grouped(rule->apply(with(make<Project>(Project::ProjectList{make<Alias>(inherited, "x")},
+        make<OneRowRelation>()), {{"a", value(1)}})));
     check(refs(inherited_result->plan())[0]->cte_id() == inherited_result->cte_defs()[0]->id(), "outer CTE remains visible in expression subquery");
 }
 } // namespace
 int main() {
-    try { order_visibility_and_identity(); grouping_and_precedence(); commands_and_recursion(); expression_subqueries(); }
+    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){order_visibility_and_identity();grouping_and_precedence();commands_and_recursion();expression_subqueries();}); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }
