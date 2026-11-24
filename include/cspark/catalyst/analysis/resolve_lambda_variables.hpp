@@ -27,16 +27,24 @@ public:
         bool case_sensitive = false;
         bool allow_subqueries = false;
     };
-    ResolveLambdaVariables() : ResolveLambdaVariables(Options{}) {}
-    explicit ResolveLambdaVariables(Options options)
-        : Rule("org.apache.spark.sql.catalyst.analysis.ResolveLambdaVariables"), options_(options) {}
+private:
+    struct GCArgs { std::string name; std::tuple<bool, bool> fields; };
+    friend struct NodeFactory<ResolveLambdaVariables>;
+    static GCArgs prepare(PlanningOwnerAccess &, Options options = {}) {
+        return {"org.apache.spark.sql.catalyst.analysis.ResolveLambdaVariables", {options.case_sensitive, options.allow_subqueries}};
+    }
+public:
+    ResolveLambdaVariables(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    using LambdaMap = std::map<std::string, std::shared_ptr<const NamedExpression>>;
+    using LambdaMap = std::map<std::string, PlanningBorrow<const NamedExpression>>;
     Expression::Ptr resolve(const Expression::Ptr &, const LambdaMap &) const;
-    std::shared_ptr<const LambdaFunction> create_lambda(const Expression::Ptr &, const HigherOrderFunction::ArgumentTypes &) const;
+    PlanningBorrow<const LambdaFunction> create_lambda(const Expression::Ptr &, const HigherOrderFunction::ArgumentTypes &) const;
     std::string canonicalize(const std::string &) const;
     void check_subqueries(const Expression::Ptr &) const;
-    const Options options_;
+    Options options() const { return {fields_.get<0>(), fields_.get<1>()}; }
+    PlanningFields<bool, bool> fields_;
 };
 } // namespace cspark::catalyst

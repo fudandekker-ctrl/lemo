@@ -26,7 +26,7 @@
 
 namespace cspark::catalyst {
 std::string ResolveLambdaVariables::canonicalize(const std::string &name) const {
-    return options_.case_sensitive ? name : duckdb::StringUtil::Lower(name);
+    return options().case_sensitive ? name : duckdb::StringUtil::Lower(name);
 }
 LogicalPlan::Ptr ResolveLambdaVariables::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null lambda resolution plan");
@@ -37,9 +37,9 @@ LogicalPlan::Ptr ResolveLambdaVariables::apply(const Ptr &plan) const {
         return p->map_expressions([&](const Expression::Ptr &e) { return resolve(e, {}); });
     });
 }
-std::shared_ptr<const LambdaFunction> ResolveLambdaVariables::create_lambda(const Expression::Ptr &expression,
+PlanningBorrow<const LambdaFunction> ResolveLambdaVariables::create_lambda(const Expression::Ptr &expression,
     const HigherOrderFunction::ArgumentTypes &types) const {
-    const auto lambda = std::dynamic_pointer_cast<const LambdaFunction>(expression);
+    const auto lambda = CurrentAccess::get().cast<const LambdaFunction>(expression);
     if (lambda && lambda->bound()) return lambda;
     if (lambda) {
         if (lambda->arguments().size() != types.size())
@@ -59,25 +59,25 @@ std::shared_ptr<const LambdaFunction> ResolveLambdaVariables::create_lambda(cons
                 {{"args", quoted}, {"caseSensitiveConfig", AnyTreeNode::quote_json("spark.sql.caseSensitive")}}, expression->origin(), "Duplicate lambda argument names");
         LambdaFunction::Arguments arguments;
         for (size_t i = 0; i < types.size(); ++i)
-            arguments.push_back(std::make_shared<NamedLambdaVariable>(lambda->arguments()[i]->name(), types[i].first.native_type,
-                types[i].second, ExprId::new_expr_id(), std::make_shared<LambdaVariableIdentity>(), types[i].first.annotations));
-        return std::make_shared<LambdaFunction>(lambda->function(), std::move(arguments));
+            arguments.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<NamedLambdaVariable>::make(access, lambda->arguments()[i]->name(), types[i].first.native_type,
+                types[i].second, ExprId::new_expr_id(), [&] { auto access = CurrentAccess::get(); return NodeFactory<LambdaVariableIdentity>::make(access); }(), types[i].first.annotations); }());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<LambdaFunction>::make(access, lambda->function(), std::move(arguments)); }();
     }
     LambdaFunction::Arguments arguments;
     for (size_t i = 0; i < types.size(); ++i)
-        arguments.push_back(std::make_shared<NamedLambdaVariable>("col" + std::to_string(i), types[i].first.native_type,
-            types[i].second, ExprId::new_expr_id(), std::make_shared<LambdaVariableIdentity>(), types[i].first.annotations));
-    return std::make_shared<LambdaFunction>(expression, std::move(arguments), true);
+        arguments.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<NamedLambdaVariable>::make(access, "col" + std::to_string(i), types[i].first.native_type,
+            types[i].second, ExprId::new_expr_id(), [&] { auto access = CurrentAccess::get(); return NodeFactory<LambdaVariableIdentity>::make(access); }(), types[i].first.annotations); }());
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<LambdaFunction>::make(access, expression, std::move(arguments), true); }();
 }
 Expression::Ptr ResolveLambdaVariables::resolve(const Expression::Ptr &expression, const LambdaMap &parent) const {
     if (expression->resolved()) return expression;
-    if (const auto *higher = dynamic_cast<const HigherOrderFunction *>(expression.get());
+    if (const auto *higher = dynamic_cast<const HigherOrderFunction *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         higher && higher->arguments_resolved() && higher->check_argument_data_types().is_success()) {
         check_subqueries(expression);
         auto bound = higher->bind([&](const Expression::Ptr &e, const HigherOrderFunction::ArgumentTypes &types) { return create_lambda(e, types); });
         return bound->map_children([&](const Expression::Ptr &e) { return resolve(e, parent); });
     }
-    if (const auto *lambda = dynamic_cast<const LambdaFunction *>(expression.get())) {
+    if (const auto *lambda = dynamic_cast<const LambdaFunction *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (!lambda->bound()) {
             check_subqueries(expression);
             return expression;
@@ -88,19 +88,19 @@ Expression::Ptr ResolveLambdaVariables::resolve(const Expression::Ptr &expressio
             return expression->map_children([&](const Expression::Ptr &e) { return resolve(e, names); });
         }
     }
-    if (const auto *variable = dynamic_cast<const UnresolvedNamedLambdaVariable *>(expression.get()); variable && !variable->name_parts().empty()) {
+    if (const auto *variable = dynamic_cast<const UnresolvedNamedLambdaVariable *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); variable && !variable->name_parts().empty()) {
         const auto found = parent.find(canonicalize(variable->name_parts()[0]));
-        if (found == parent.end()) return std::make_shared<UnresolvedAttribute>(variable->name_parts());
+        if (found == parent.end()) return [&] { auto access = CurrentAccess::get(); return NodeFactory<UnresolvedAttribute>::make(access, variable->name_parts()); }();
         Expression::Ptr result = found->second;
         const auto resolver = [&](const std::string &left, const std::string &right) { return canonicalize(left) == canonicalize(right); };
         for (size_t i = 1; i < variable->name_parts().size(); ++i)
-            result = ExtractValue::apply(result, std::make_shared<Literal>(duckdb::Value(variable->name_parts()[i])), resolver);
+            result = ExtractValue::apply(result, [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(variable->name_parts()[i])); }(), resolver);
         return result;
     }
     return expression->map_children([&](const Expression::Ptr &e) { return resolve(e, parent); });
 }
 void ResolveLambdaVariables::check_subqueries(const Expression::Ptr &expression) const {
-    if (expression->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION) && !options_.allow_subqueries)
+    if (expression->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION) && !options().allow_subqueries)
         throw AnalysisException("UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.HIGHER_ORDER_FUNCTION", "0A000", {},
             CurrentOrigin::get(), "Subqueries in lambda or higher-order function are disabled");
 }
