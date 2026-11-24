@@ -25,6 +25,7 @@ template<class F> void rejects(F &&action, const std::string &text) {
     try { action(); } catch (const std::exception &error) { if (std::string(error.what()).find(text) != std::string::npos) return; throw; }
     throw std::runtime_error("expected rejection: " + text);
 }
+template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 void parser_and_inner_like() {
     const std::vector<std::pair<std::string, std::string>> cases{
         {"inner", "INNER"}, {"outer", "FULL OUTER"}, {"full", "FULL OUTER"}, {"fullouter", "FULL OUTER"}, {"full_outer", "FULL OUTER"},
@@ -37,13 +38,13 @@ void parser_and_inner_like() {
         const auto &[name, sql] = cases[i];
         check(JoinType::supported()[i] == name && JoinType::parse(name)->sql() == sql, "supported order and normalization");
     }
-    check(*JoinType::parse("LeFt_OuTeR") == LeftOuter() && *JoinType::parse("in_n_er") == Inner(), "locale-independent case/underscore normalization");
+    check(*JoinType::parse("LeFt_OuTeR") == *make<LeftOuter>() && *JoinType::parse("in_n_er") == *make<Inner>(), "locale-independent case/underscore normalization");
     auto inner = JoinType::parse("inner"), cross = JoinType::parse("cross");
-    check(dynamic_cast<const InnerLike *>(inner.get()) && !dynamic_cast<const InnerLike *>(inner.get())->explicit_cartesian(), "Inner implicit cartesian marker");
-    check(dynamic_cast<const InnerLike *>(cross.get())->explicit_cartesian(), "Cross explicit cartesian marker");
-    check(!dynamic_cast<const InnerLike *>(JoinType::parse("left").get()) && *inner != *cross, "outer is not InnerLike and Inner differs from Cross");
+    check(dynamic_cast<const InnerLike *>(&*inner) && !dynamic_cast<const InnerLike *>(&*inner)->explicit_cartesian(), "Inner implicit cartesian marker");
+    check(dynamic_cast<const InnerLike *>(&*cross)->explicit_cartesian(), "Cross explicit cartesian marker");
+    check(!dynamic_cast<const InnerLike *>(&*JoinType::parse("left")) && *inner != *cross, "outer is not InnerLike and Inner differs from Cross");
     check(JoinType::parse("left") == JoinType::parse("LEFT_OUTER"), "case-object aliases share singleton");
-    check(LeftSingle().sql() == "LEFT SINGLE", "internal LeftSingle retained");
+    check(make<LeftSingle>()->sql() == "LEFT SINGLE", "internal LeftSingle retained");
     for (const auto &invalid : {"unknown", " inner", "inner ", "leftsingle", "natural", "right semi", ""}) {
         bool caught = false;
         try { JoinType::parse(invalid); }
@@ -56,29 +57,29 @@ void parser_and_inner_like() {
 }
 void wrappers_and_existence() {
     auto inner = JoinType::parse("inner"), cross = JoinType::parse("cross");
-    for (const auto &name : {"inner", "left", "right", "full"}) check(NaturalJoin(JoinType::parse(name)).sql() == "NATURAL " + JoinType::parse(name)->sql(), "NaturalJoin allowed types");
-    for (const auto &name : {"cross", "semi", "anti"}) rejects([&] { NaturalJoin value(JoinType::parse(name)); }, "Unsupported natural join type");
-    rejects([&] { NaturalJoin value(std::make_shared<LeftSingle>()); }, "Unsupported natural join type");
-    for (const auto &name : {"inner", "left", "right", "full", "semi", "anti", "cross"}) check(UsingJoin(JoinType::parse(name), {"a"}).sql() == "USING " + JoinType::parse(name)->sql(), "UsingJoin allowed types");
-    rejects([&] { UsingJoin value(std::make_shared<LeftSingle>(), {}); }, "Unsupported using join type");
-    rejects([&] { UsingJoin value(std::make_shared<NaturalJoin>(inner), {}); }, "Unsupported using join type");
-    check(UsingJoin(inner, {"a", "b"}).to_string() == "UsingJoin(Inner, [a, b])", "source UsingJoin diagnostic");
-    check(UsingJoin(inner, {"", "b"}).to_string() == "UsingJoin(Inner, [, b])", "descriptor preserves unvalidated column strings");
-    UsingJoin ordered(inner, {"b", "a", "a"}), equal(JoinType::parse("INNER"), {"b", "a", "a"}), reordered(inner, {"a", "b", "a"});
-    check(ordered == equal && ordered.hash_code() == equal.hash_code() && ordered != reordered, "UsingJoin identity retains ordered, duplicate columns");
-    check(NaturalJoin(inner) == NaturalJoin(JoinType::parse("inner")) && NaturalJoin(inner) != NaturalJoin(JoinType::parse("left")), "NaturalJoin type payload equality");
-    auto attribute = std::make_shared<AttributeReference>("exists", duckdb::LogicalType::BOOLEAN);
-    auto existence = std::make_shared<ExistenceJoin>(attribute);
-    check(existence->exists() == attribute && *existence == ExistenceJoin(attribute), "existence Attribute payload");
-    check(existence->hash_code() == ExistenceJoin(attribute).hash_code(), "equal existence payload hash");
-    check(*existence != ExistenceJoin(attribute->with_name("renamed")), "existence payload uses structural attribute equality");
+    for (const auto &name : {"inner", "left", "right", "full"}) check(make<NaturalJoin>(JoinType::parse(name))->sql() == "NATURAL " + JoinType::parse(name)->sql(), "NaturalJoin allowed types");
+    for (const auto &name : {"cross", "semi", "anti"}) rejects([&] { make<NaturalJoin>(JoinType::parse(name)); }, "Unsupported natural join type");
+    rejects([&] { make<NaturalJoin>(make<LeftSingle>()); }, "Unsupported natural join type");
+    for (const auto &name : {"inner", "left", "right", "full", "semi", "anti", "cross"}) check(make<UsingJoin>(JoinType::parse(name),std::vector<std::string>{"a"})->sql() == "USING " + JoinType::parse(name)->sql(), "UsingJoin allowed types");
+    rejects([&] { make<UsingJoin>(make<LeftSingle>(),std::vector<std::string>{}); }, "Unsupported using join type");
+    rejects([&] { make<UsingJoin>(make<NaturalJoin>(inner),std::vector<std::string>{}); }, "Unsupported using join type");
+    check(make<UsingJoin>(inner,std::vector<std::string>{"a","b"})->to_string() == "UsingJoin(Inner, [a, b])", "source UsingJoin diagnostic");
+    check(make<UsingJoin>(inner,std::vector<std::string>{"","b"})->to_string() == "UsingJoin(Inner, [, b])", "descriptor preserves unvalidated column strings");
+    auto ordered=make<UsingJoin>(inner,std::vector<std::string>{"b","a","a"}),equal=make<UsingJoin>(JoinType::parse("INNER"),std::vector<std::string>{"b","a","a"}),reordered=make<UsingJoin>(inner,std::vector<std::string>{"a","b","a"});
+    check(*ordered == *equal && ordered->hash_code() == equal->hash_code() && *ordered != *reordered, "UsingJoin identity retains ordered, duplicate columns");
+    check(*make<NaturalJoin>(inner) == *make<NaturalJoin>(JoinType::parse("inner")) && *make<NaturalJoin>(inner) != *make<NaturalJoin>(JoinType::parse("left")), "NaturalJoin type payload equality");
+    auto attribute = make<AttributeReference>("exists", duckdb::LogicalType::BOOLEAN);
+    auto existence = make<ExistenceJoin>(attribute);
+    check(existence->exists() == attribute && *existence == *make<ExistenceJoin>(attribute), "existence Attribute payload");
+    check(existence->hash_code() == make<ExistenceJoin>(attribute)->hash_code(), "equal existence payload hash");
+    check(*existence != *make<ExistenceJoin>(attribute->with_name("renamed")), "existence payload uses structural attribute equality");
     rejects([&] { existence->sql(); }, "without SQL generation");
     for (const auto &name : {"semi", "anti"}) {
         auto type = JoinType::parse(name);
         check(LeftExistence::unapply(type) == type && LeftSemiOrAnti::unapply(type) == type, "semi/anti extractors preserve input object");
     }
     check(LeftExistence::unapply(existence) == existence && !LeftSemiOrAnti::unapply(existence), "existence differs from semi/anti");
-    check(!LeftExistence::unapply(inner) && !LeftExistence::unapply(std::make_shared<LeftSingle>()) && !LeftExistence::unapply(cross), "unrelated join types rejected by extractor");
+    check(!LeftExistence::unapply(inner) && !LeftExistence::unapply(make<LeftSingle>()) && !LeftExistence::unapply(cross), "unrelated join types rejected by extractor");
 }
 void lateral_and_asof() {
     for (const auto &name : LateralJoinType::supported()) check(*LateralJoinType::parse(name) == *JoinType::parse(name), "Lateral accepted type identity");
@@ -101,6 +102,6 @@ void lateral_and_asof() {
 }
 }
 int main() {
-    try { parser_and_inner_like(); wrappers_and_existence(); lateral_and_asof(); std::cout << "Join type contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){parser_and_inner_like(); wrappers_and_existence(); lateral_and_asof();}); std::cout << "Join type contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
