@@ -105,7 +105,7 @@ Expression::Ptr ResolveReferences::expand_star_expression(const Expression::Ptr 
             }
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<UnresolvedFunction>::make(access, count_star ? std::vector<std::string>{"count"} : function->name_parts(),
                 std::move(args), function->is_distinct(), function->filter(), function->ignore_nulls(),
-                function->ordering_within_group(), function->is_internal()); }();
+                function->ordering_within_group().to_vector(), function->is_internal()); }();
         }
         if (contains_star(e->children().to_vector())) throw UnsupportedAnalysisPath("ResolveReferences star expansion for " + e->node_name());
         return {};
