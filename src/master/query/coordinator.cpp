@@ -3,6 +3,7 @@
 #include "cspark/common/log_record.hpp"
 #include "cspark/protocol/log_context.hpp"
 #include "cspark/master/dag_scheduler.hpp"
+#include "cspark/master/native_job.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/shuffle_metadata.hpp"
@@ -57,7 +58,11 @@ struct NetworkCoordinator::Impl {
     std::shared_ptr<TaskSchedulerQuery> task_scheduler;
     std::shared_ptr<TaskSchedulerImpl> scheduler_owner;
     std::shared_ptr<Diagnostics> diagnostics=std::make_shared<Diagnostics>();
-    std::unique_ptr<StageOutputTracker> outputs;
+    std::shared_ptr<StageOutputTracker> outputs;
+    std::shared_ptr<const NativeJobCompilation> native_job_compilation;
+    std::unique_ptr<NativeJobExecution> native_job;
+    std::unique_ptr<DAGScheduler> dag_graph;
+    std::exception_ptr execution_error;
     std::unique_ptr<AdaptiveMaterializationObserver> materialization_observer;
     ShuffleMetadataRegistry shuffle_metadata;
     fs::path job;
@@ -73,7 +78,7 @@ struct NetworkCoordinator::Impl {
     bool terminal = false, table_handoff_published = false;
     bool table_mode = false, local_execution_drained = false;
     bool remote_result = false, remote_result_published = false;
-    FileFingerprint remote_result_receipt{};
+    FileFingerprint remote_result_receipt{}, local_result_receipt{};
     std::vector<RemoteResultFile> remote_result_files;
     std::mutex capability_mutex;
     std::map<std::pair<std::string,std::string>,uint32_t> result_capabilities;
@@ -247,6 +252,8 @@ struct NetworkCoordinator::Impl {
         // Also covers callers that prepared a Coordinator but never executed it.
         // Stop callbacks before member destruction, regardless of shared owners.
         if (task_scheduler) task_scheduler->detach();
+        if (native_job) native_job->close(execution_error);
+        dag_graph.reset();
     }
 
     struct AttemptClock {
@@ -344,7 +351,7 @@ struct NetworkCoordinator::Impl {
             return active_plan->sha256(); }();
 
         outputs = [&] { StartupTrace timing("master","execution.output_tracker");
-            return std::make_unique<StageOutputTracker>(active_plan, query,
+            return std::make_shared<StageOutputTracker>(active_plan, query,
             original_sha256, job, scheduling.request_id, scheduling.master_session); }();
         if (policy_plan && policy_plan->materialization_observer) {
             materialization_observer = policy_plan->materialization_observer(active_plan);
@@ -612,13 +619,24 @@ struct NetworkCoordinator::Impl {
                 return request;
             };
         };
-        auto dag = [&] { StartupTrace timing("master","execution.dag_create");
-            return DAGScheduler(active_plan, *outputs, history); }();
+        if (native_job_compilation) {
+            check(!table_mode, "native Result Job cannot own a table handoff");
+            native_job = std::make_unique<NativeJobExecution>(native_job_compilation, active_plan, outputs, history);
+        }
+        dag_graph = [&] { StartupTrace timing("master","execution.dag_create");
+            return std::make_unique<DAGScheduler>(active_plan, *outputs, history); }();
+        auto &dag = *dag_graph;
         DAGScheduler::Callbacks dag_callbacks;
+        if (native_job) dag_callbacks.before_begin = [&](const PlanStage &stage, uint64_t round, const auto &missing) {
+            native_job->before_begin(active_plan, stage.id, round, missing);
+        };
+        if (native_job) dag_callbacks.committed = [&](uint32_t stage, uint64_t round) {
+            native_job->stage_completed(stage, round);
+        };
+        if (materialization_observer) dag_callbacks.completed = [&](uint32_t stage) {
+            materialization_observer->completed(stage, outputs->materialization_snapshot(stage));
+        };
         if (materialization_observer) {
-            dag_callbacks.completed = [&](uint32_t stage) {
-                materialization_observer->completed(stage, outputs->materialization_snapshot(stage));
-            };
             dag_callbacks.invalidated = [&](const TaskIdentity &identity, const std::string &reason) {
                 materialization_observer->invalidated(identity, reason);
             };
@@ -886,10 +904,14 @@ struct NetworkCoordinator::Impl {
             dag.run(*task_scheduler, dag_callbacks);
         }
 
+        if (native_job) native_job->prepare_result(active_plan, outputs->materialization_snapshot(plan().result_stage));
         const auto &result_stage = find_stage(plan().result_stage);
         const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
         const auto output = table_mode ? finish_table(results) :
                 (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
+        // Publication has won cancellation. Listener/action failures are a
+        // separate result and cannot revoke the committed execution outcome.
+        if (native_job) native_job->published(remote_result ? remote_result_receipt : local_result_receipt, remote_result);
 
         // Publish diagnostics only after successful query publication, from the final
         // selection set (including lineage and final-fetch recomputations).
@@ -936,6 +958,8 @@ struct NetworkCoordinator::Impl {
             // If detaching fails, do not delete resources still reachable by
             // scheduler callbacks. Cleanup must not replace the query outcome.
             task_scheduler->detach();
+            if (native_job) native_job->close(execution_error);
+            dag_graph.reset();
             if (outputs) outputs->retire();
             AsyncLogFile log(job/"cleanup.log");
             // A prepared publication may already be durable; never revoke its
@@ -1182,9 +1206,11 @@ struct NetworkCoordinator::Impl {
     fs::path publish_result(const fs::path &staged, const fs::path &result) {
         // Both read-result forms publish at the same cancellation boundary.
         // Table handoff retains its separate transaction intent/receipt contract.
+        auto receipt = fingerprint_local_file(staged, [this] { check_cancelled(); });
         std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
         check_cancelled();
         fs::rename(staged, result);
+        local_result_receipt = std::move(receipt);
         terminal = true;
         return result;
     }
@@ -1276,7 +1302,8 @@ fs::path NetworkCoordinator::run(const ExecutionPlan &plan, std::shared_ptr<cons
         return result;
     }
     catch (...) {
-        impl_->close_materialization_observer(std::current_exception());
+        impl_->execution_error = std::current_exception();
+        impl_->close_materialization_observer(impl_->execution_error);
         std::error_code statistics_error;
         fs::remove(impl_->job / "stage-statistics.txt", statistics_error);
         fs::remove(impl_->job / "stage-statistics.tmp", statistics_error);
@@ -1304,10 +1331,13 @@ DeliveredQueryResult NetworkCoordinator::execute_result_impl(const ExecutionPlan
     impl_->remote_result = delivery == QueryResultDelivery::RemotePartitions;
     auto artifact = run(plan,std::move(snapshot));
     if (impl_->remote_result) check(impl_->remote_result_published && !impl_->remote_result_files.empty(), "remote execution did not publish its files");
-    auto receipt=impl_->remote_result?impl_->remote_result_receipt:fingerprint_local_file(artifact);
+    auto receipt=impl_->remote_result?impl_->remote_result_receipt:impl_->local_result_receipt;
     return {std::move(artifact), std::move(impl_->remote_result_files),receipt.bytes,std::move(receipt.sha256)};
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &plan, QueryResultDelivery delivery) {
+    impl_->native_job_compilation=plan.native_job;
+    struct ReleaseNativeJob {std::shared_ptr<const NativeJobCompilation> &definition;
+        ~ReleaseNativeJob(){definition.reset();}} release_native_job{impl_->native_job_compilation};
     impl_->preparation_factory=plan.preparation;
     struct ReleasePreparation {ExecutionPreparationFactory &factory;~ReleasePreparation(){factory={};}} release_preparation{impl_->preparation_factory};
     impl_->physical_plan=plan.adaptive;
@@ -1320,6 +1350,9 @@ DeliveredQueryResult NetworkCoordinator::execute_result(std::shared_ptr<const Ex
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(QueryExecutionDefinition definition, QueryResultDelivery delivery) {
     check(bool(definition.plan), "missing execution definition");
+    impl_->native_job_compilation=std::move(definition.native_job);
+    struct ReleaseNativeJob {std::shared_ptr<const NativeJobCompilation> &value;
+        ~ReleaseNativeJob(){value.reset();}} release_native_job{impl_->native_job_compilation};
     impl_->physical_plan=std::move(definition.adaptive);
     impl_->preparation_factory=std::move(definition.preparation);
     struct ReleasePreparation {ExecutionPreparationFactory &factory;~ReleasePreparation(){factory={};}} release_preparation{impl_->preparation_factory};

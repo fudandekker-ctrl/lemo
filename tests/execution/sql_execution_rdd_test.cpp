@@ -94,7 +94,20 @@ void native_and_metadata(const Directory &directory) {
     auto engine = std::make_shared<cspark::DuckDBExecutor>((directory.path/"data.db").string());
     auto parent = std::make_shared<NativeParent>(context, engine);
     auto driver = std::make_shared<SQLConf>(); driver->set_conf_string("fixture.key", "captured");
+    context->properties->set_property("native.job.origin", "constructing Context");
+    const auto original_properties=context->properties;
     auto wrapper = std::make_shared<e::SQLExecutionRDD>(parent, *driver);
+    const auto captured=wrapper->captured_local_properties();
+    check(captured && captured.get()!=original_properties.get() &&
+        captured->get_property("native.job.origin")=="constructing Context", "SQL RDD must deeply capture actual Context properties");
+    original_properties->set_property("native.job.origin", "mutated original");
+    context->properties=std::make_shared<cspark::LocalProperties>();
+    context->properties->set_property("native.job.origin", "later caller");
+    auto first_job=captured->clone();first_job->set_property("native.job.origin", "first Job mutation");
+    const auto second_job=captured->clone();
+    check(captured->get_property("native.job.origin")=="constructing Context" &&
+        second_job->get_property("native.job.origin")=="constructing Context",
+        "later Context/Job properties must not mutate the captured SQL RDD snapshot");
     driver->set_conf_string("fixture.key", "later driver value");
     auto original = parent->partitioning;
     parent->partitioning = std::make_shared<cspark::rdd::PartitionIdPassthrough>(2);

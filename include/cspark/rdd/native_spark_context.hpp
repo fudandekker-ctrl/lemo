@@ -3,6 +3,8 @@
 #pragma once
 #include "cspark/rdd/rdd_base.hpp"
 #include "cspark/rdd/inheritable_local_properties.hpp"
+#include "cspark/configuration/spark_conf.hpp"
+#include "cspark/rdd/resource_profile.hpp"
 #include "cspark/rdd/native_shuffle_host.hpp"
 #include <atomic>
 #include <optional>
@@ -26,6 +28,10 @@ public:
     void register_shuffle_driver(int32_t) const override;
     bool push_based_shuffle_enabled() const override;
     int32_t new_rdd_id() override;
+    // Legacy native constructors install no Spark resource overrides. This is
+    // an owned SparkConf(false), not SQLConf or an invented system lookup.
+    const SparkConf &spark_conf() const { return *configuration_; }
+    resource::ResourceProfile::Ptr default_resource_profile() const;
     std::shared_ptr<LocalProperties> get_local_properties() const override;
     void set_local_properties(std::shared_ptr<LocalProperties>) override;
 protected:
@@ -33,6 +39,7 @@ protected:
 private:
     friend class NativeShuffleRegistration;
     friend class NativeShuffleHandle;
+    const std::shared_ptr<const SparkConf> configuration_;
     std::atomic<int32_t> next_rdd_id_{0};
     std::atomic<int32_t> next_shuffle_id_{0};
     const std::optional<NativeShuffleHostOptions> shuffle_host_;

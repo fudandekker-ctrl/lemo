@@ -404,3 +404,5 @@ PG Hash[收尾文档检查](../../runs/test-runner/20261124-native-pg-hash-ranki
 ResultJob提案独立语义复审核到AQE“原子安装”措辞过强，已按标准Master设计修为同串行回合依次安装、异常可见已完成步骤但禁止继续执行；不为proposal增强生产安装保证或扩实现。
 
 B必要provider影响已只读界定：真实host配置/default ResourceProfile来源及metrics registration context不能填假值；完整manager若使用才需真实bus/system provider，不自动扩整个资源或application runtime。原Stage/Info工厂、entry编译附件及master图owner为最小三层，当前已读依赖闭包无回环；仍待方案确认、未实现。
+
+用户已明确批准Stage/Job方案B。当前source typed Stage输入、actual RDD编译描述/真实default profile/属性快照、唯一DAG延迟注册/原publication后listener及detach后清理已整合，metadata与既有AQE网络spy测试代码齐；尚未编译/运行/独立审查，不升级模块或计闭合批。用户随后要求先close手上、全部commit，本批收尾后停止新增，剩余完整迁移目标不宣称完成。合同及必要来源归[调度owner](../reference/spark-scheduler.md#native-result-job-handoff)。

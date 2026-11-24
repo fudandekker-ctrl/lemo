@@ -19,8 +19,12 @@ public:
         std::function<void(const TaskIdentity &, const std::string &)> invalidated;
         std::function<bool(uint32_t)> versioned_scan_dependency;
         std::function<void(uint32_t)> completed;
+        std::function<void(uint32_t, uint64_t)> committed;
         std::function<std::vector<uint32_t>(const SchedulingWorker &)> worker_lost;
         std::function<void(uint32_t)> prepare;
+        // Observe the exact prepared domain before its first/next round begins.
+        // The owner may register source metadata, never select outputs or rounds.
+        std::function<void(const PlanStage &, uint64_t, const std::vector<uint32_t> &)> before_begin;
         // Nonblocking, optional admission hint on the serialized control turn.
         // No Worker resources are reserved while delayed. The DAG bounds the
         // first deadline and resumes the original path when it expires.

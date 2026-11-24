@@ -235,6 +235,8 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
                     tasks.push_back(std::move(request));
                 } else tasks.push_back(callbacks.make_task(*definition, task));
             }
+        require(stage.round != std::numeric_limits<uint64_t>::max(), "stage round overflow");
+        if (callbacks.before_begin) callbacks.before_begin(*definition, stage.round + 1, missing);
         const auto execution = begin(id, missing);
         try {
             StartupTrace timing("master", "stage.submit_tasks", id, outputs_.query().c_str());
@@ -284,6 +286,7 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
                     // A complete selected downstream remains valid after an upstream loss.
                     set_state(event.execution.stage_id,State::Completed,{},&event);
                 }
+                if (callbacks.committed) callbacks.committed(event.execution.stage_id, event.execution.round);
                 if (callbacks.completed) { StartupTrace timing("master", "stage.completed_callback", event.execution.stage_id, outputs_.query().c_str()); callbacks.completed(event.execution.stage_id); }
             } else {
                 set_state(event.execution.stage_id,State::Waiting,"selected partitions lost during execution",&event);

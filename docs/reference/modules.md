@@ -904,3 +904,5 @@ SparkPlanRDDBackend只在execution定义typed节点/RDD角色；具体NativeBatc
 `rdd/shuffle_dependency` 的native Carrier参数与 `ShuffleRegistration` / `SparkContext::shuffle_registration` 仍归cspark_rdd标准库核心；不新增DuckDB头或服务依赖，完整ShuffleManager IO角色保留。合同及源码差异见[RDD注册owner](rdd-core.md#native-carrier-与窄-shuffle-注册能力)。
 
 `rdd/native_shuffle_host` 与native Context宿主均归cspark_rdd标准库核心；私有typed identity/weak dependency只描述原注册，不含引擎、codec、执行布局或输出权威。source optional driver hook与完整driver能力分开，见[声明host合同](rdd-core.md#native-context-的-shuffle-声明宿主)。
+
+Native Result Job（B）新增私有依赖 cspark_master→cspark_scheduler_core；scheduler/native_stage_input.hpp、Stage/StageInfo双输入归scheduler_core，仅依赖rdd。cli/native_job_compilation.{hpp,cpp}及native_rdd_execution的actual RDD→source描述捕获归entry；master/native_job.hpp与query/native_job.cpp及Coordinator/DAG接缝归master。头引用边界允许master消费scheduler，未增加scheduler→master/entry反向依赖；Source Stage写口只friend原query owner的NativeJobExecution，不新增调度/输出权威。纯C++编译附件随CompiledQuery/bind_execution传递，不改wire/version。当前实现待集中module与运行验证，合同归[调度owner](spark-scheduler.md#native-result-job-handoff)。

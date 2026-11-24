@@ -31,6 +31,9 @@ public:
         return tracker_.materialization_snapshot(stage);
     }
     bool ready(uint32_t stage) const { return tracker_.ready(stage); }
+    // Metadata views reuse the original Shuffle scope fence without reading
+    // or copying any producer selection/availability snapshot.
+    void require_active() const { shuffle_.require_active(); }
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
         const ValidatedAdaptivePlan *validated = nullptr);
     std::vector<TaskIdentity> on_worker(const SchedulingWorker &worker) const;

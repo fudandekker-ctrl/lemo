@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <unistd.h>
-#include "../rdd/context_fixture.hpp"
+#include "cspark/rdd/native_spark_context.hpp"
+#include "cspark/cli/native_read_planning.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "cspark/execution/query_execution.hpp"
 #include "cspark/cli/native_rdd_execution.hpp"
@@ -62,10 +63,6 @@ struct Directory {
         else std::cerr<<"native QueryExecution fixture retained: "<<path<<'\n';
     }
 };
-class SparkHost final : public test::RDDProvenanceContext {
-public: int32_t new_rdd_id() override { return next_++; }
-private: std::atomic<int32_t> next_{0};
-};
 class Context : public TaskContextImpl {
 public:
     Context(int32_t partition, int32_t count) : TaskContextImpl(1,0,partition,700+partition,0,count,{},
@@ -111,7 +108,7 @@ private:
 class Services final : public NativeRDDTaskServices {
 public:
     Services(fs::path root, std::shared_ptr<Trace> trace)
-        : root_(std::move(root)), trace_(std::move(trace)), context_(std::make_shared<SparkHost>()) {}
+        : root_(std::move(root)), trace_(std::move(trace)), context_(std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture())) {}
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
         ++trace_->compilations;
@@ -132,7 +129,7 @@ public:
 private:
     const fs::path root_;
     const std::shared_ptr<Trace> trace_;
-    const std::shared_ptr<SparkHost> context_;
+    const std::shared_ptr<NativeSparkContext> context_;
 };
 class Hints final : public c::HintErrorHandler {
 public:

@@ -19,15 +19,25 @@
 #pragma once
 #include "cspark/scheduler/stage_info.hpp"
 #include "cspark/rdd/rdd_base.hpp"
+#include "cspark/scheduler/native_stage_input.hpp"
+#include <variant>
 #include <unordered_set>
 namespace cspark::rdd { class ShuffleDependencyNode; }
 namespace cspark::scheduler {
 class Stage {
+private:
+    using Input = std::variant<std::shared_ptr<rdd::RDDNode>, std::shared_ptr<const NativeStageInput>>;
+    const Input input_;
 public:
     using Ptr = std::shared_ptr<Stage>;
     virtual ~Stage() = default;
     const int32_t id;
-    const std::shared_ptr<rdd::RDDNode> rdd;
+    const std::shared_ptr<rdd::RDDNode> &rdd() const;
+    const NativeStageInput *native_input() const;
+    const std::optional<uint64_t> &native_round() const { return native_round_; }
+    // Observe the sole master's round; never allocate a competing attempt.
+    void observe_native_attempt(uint64_t master_round, int32_t num_partitions_to_compute,
+        StageInfo::LocalityPreferences preferences = {});
     const int32_t num_tasks;
     const std::vector<Ptr> parents;
     const int32_t first_job_id;
@@ -37,7 +47,7 @@ public:
     std::unordered_set<int32_t> job_ids;
     const std::string name, details;
     std::unordered_set<int32_t> failed_attempt_ids;
-    int32_t get_next_attempt_id() const { return next_attempt_id_; }
+    int32_t get_next_attempt_id() const;
     void clear_failures() { failed_attempt_ids.clear(); }
     void make_new_stage_attempt(int32_t num_partitions_to_compute, StageInfo::LocalityPreferences preferences = {});
     void increase_attempt_id_on_first_skip();
@@ -53,8 +63,12 @@ protected:
     Stage(int32_t id, std::shared_ptr<rdd::RDDNode>, int32_t num_tasks,
         std::vector<Ptr> parents, int32_t first_job_id, util::CallSite, int32_t resource_profile_id,
         std::shared_ptr<const rdd::ShuffleDependencyNode> constructing_shuffle_dependency = {});
+    Stage(int32_t id, std::shared_ptr<const NativeStageInput>, int32_t num_tasks,
+        std::vector<Ptr> parents, int32_t first_job_id,
+        std::optional<int32_t> constructing_native_shuffle_id = {});
 private:
     int32_t next_attempt_id_ = 0;
+    std::optional<uint64_t> native_round_;
     StageInfo::Ptr latest_info_;
 };
 struct StageHash { size_t operator()(const Stage::Ptr &stage) const { return stage ? std::hash<int32_t>{}(stage->id) : size_t(0); } };

@@ -29,6 +29,7 @@ cspark_label_tests(resource_1
   native_analyzer_read
   stage_metadata
   stage_core
+  native_job
   dag_scheduler_event
   executor_loss_reason
   task_info

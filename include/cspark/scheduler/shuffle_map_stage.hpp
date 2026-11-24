@@ -20,6 +20,7 @@
 #include "cspark/scheduler/stage.hpp"
 #include "cspark/rdd/map_output_tracker.hpp"
 #include "cspark/rdd/shuffle_dependency.hpp"
+namespace cspark { class DAGScheduler; class NativeJobExecution; }
 namespace cspark::test { class SchedulerStageProbe; }
 namespace cspark::scheduler {
 class ActiveJob;
@@ -29,7 +30,10 @@ public:
     ShuffleMapStage(int32_t, std::shared_ptr<rdd::RDDNode>, int32_t num_tasks,
         std::vector<Ptr> parents, int32_t first_job_id, util::CallSite,
         std::shared_ptr<const rdd::ShuffleDependencyNode>, std::shared_ptr<MapOutputTrackerMaster>, int32_t resource_profile_id);
-    const std::shared_ptr<const rdd::ShuffleDependencyNode> shuffle_dep;
+    ShuffleMapStage(int32_t, std::shared_ptr<const NativeStageInput>, std::vector<Ptr> parents,
+        int32_t first_job_id, int32_t source_shuffle_id, std::shared_ptr<const NativeStageOutputAvailability>);
+    const std::shared_ptr<const rdd::ShuffleDependencyNode> &shuffle_dep() const;
+    int32_t shuffle_id() const;
     std::unordered_set<int32_t> pending_partitions;
     std::vector<std::shared_ptr<ActiveJob>> map_stage_jobs() const { return map_stage_jobs_; }
     int32_t num_available_outputs() const;
@@ -38,10 +42,20 @@ public:
     std::string to_string() const { return "ShuffleMapStage " + std::to_string(id); }
 private:
     friend class DAGScheduler;
+    friend class cspark::DAGScheduler;
+    friend class cspark::NativeJobExecution;
     friend class cspark::test::SchedulerStageProbe;
     void add_active_job(std::shared_ptr<ActiveJob>);
     void remove_active_job(const std::shared_ptr<ActiveJob> &);
-    const std::shared_ptr<MapOutputTrackerMaster> tracker_;
+    struct RDDOutputs {
+        std::shared_ptr<const rdd::ShuffleDependencyNode> dependency;
+        std::shared_ptr<MapOutputTrackerMaster> tracker;
+    };
+    struct NativeOutputs {
+        int32_t shuffle_id;
+        std::shared_ptr<const NativeStageOutputAvailability> availability;
+    };
+    const std::variant<RDDOutputs, NativeOutputs> outputs_;
     std::vector<std::shared_ptr<ActiveJob>> map_stage_jobs_;
 };
 }

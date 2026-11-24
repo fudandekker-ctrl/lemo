@@ -9,6 +9,9 @@
 #include "cspark/cli/query_planning.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/materialization.hpp"
+#include "cspark/master/native_job.hpp"
+#include "cspark/scheduler/active_job.hpp"
+#include "cspark/scheduler/result_stage.hpp"
 #include "cspark/execution/experimental_methods.hpp"
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
@@ -105,6 +108,11 @@ struct Case {
 };
 struct Observation {
     size_t created=0, closed=0, views=0;
+    // External test roots retain source objects; listeners only weakly observe
+    // this state, so no Job/listener/state ownership cycle is introduced.
+    std::vector<std::shared_ptr<const scheduler::ActiveJob>> jobs;
+    std::vector<std::vector<NativeResultPartitionReceipt>> job_receipts;
+    std::vector<uint64_t> registered_rounds;
     std::vector<std::shared_ptr<const ExecutionPlanSnapshot>> definitions;
     std::vector<AdaptiveShuffleStatistics> consumed;
     // Enabled only for the separate real selected-block-loss execution.
@@ -112,6 +120,58 @@ struct Observation {
     std::vector<AdaptiveShuffleStatistics> completed_generations;
     std::vector<TaskIdentity> invalidated_producers;
 };
+class SourceJobListener final : public scheduler::JobListener {
+public:
+    SourceJobListener(std::weak_ptr<Observation> observed, size_t execution)
+        : observed_(std::move(observed)), execution_(execution) {}
+    void task_succeeded(int32_t output, const std::any &value) override {
+        const auto observed=observed_.lock();check(bool(observed),"source Jobspy lost external test root");
+        const auto &job=observed->jobs.at(execution_);
+        const auto &receipt=std::any_cast<const NativeResultPartitionReceipt &>(value);
+        check(output>=0 && receipt.output_id==uint32_t(output) && job->finished.at(output),
+            "native publication callback lost dense finished outputId");
+        if(job->num_finished==job->num_partitions) {
+            const auto result=std::dynamic_pointer_cast<scheduler::ResultStage>(job->final_stage);
+            check(result && !result->active_job() && result->job_ids.empty(),"native final callback preceded source cleanup");
+            for(const auto &parent:result->parents)check(parent->job_ids.empty(),"native final callback retained parent membership");
+        }
+        observed->job_receipts.at(execution_).push_back(receipt);
+    }
+    void job_failed(std::exception_ptr error) override {
+        if(error)std::rethrow_exception(error);
+        throw std::runtime_error("source Jobspy received empty failure");
+    }
+private:
+    const std::weak_ptr<Observation> observed_;
+    const size_t execution_;
+};
+template<class Attempts>
+void source_job_completed(const Observation &observed, const Attempts &attempts, size_t expected) {
+    check(!observed.jobs.empty(),"native execution never registered its source Job");
+    const auto &job=observed.jobs.back();
+    const auto result=std::dynamic_pointer_cast<scheduler::ResultStage>(job->final_stage);
+    check(result && job->num_partitions==int32_t(expected) && result->num_partitions==int32_t(expected) &&
+        job->num_finished==int32_t(expected) && job->finished==std::vector<bool>(expected,true) && !result->active_job(),
+        "actual native source Job differs from final current task domain or retained its backlink");
+    const auto &receipts=observed.job_receipts.back();
+    check(receipts.size()==expected,"native source Job listener omitted published partitions");
+    for(size_t i=0;i<receipts.size();++i) {
+        const auto &receipt=receipts[i];
+        check(receipt.output_id==i && receipt.definition && receipt.selected && result->native_round() &&
+            receipt.stage_round==*result->native_round(),"native receipt lost actual current snapshot or round");
+        const auto &identity=receipt.selected->identity;
+        check(receipt.definition->query()==identity.query_id &&
+            receipt.definition->find_task(identity.stage_id,identity.task_id) &&
+            result->native_input()->domain()->partitions().at(i).task_id==identity.task_id,
+            "native dense outputId did not map to actual current TaskId");
+        check(std::any_of(attempts.begin(),attempts.end(),[&](const auto &attempt) {
+            return attempt.state=="selected" && attempt.identity==identity;
+        }),"native listener receipt did not retain actual selected Attempt");
+        const auto &stages=receipt.definition->plan().stages;
+        const auto current=std::find_if(stages.begin(),stages.end(),[&](const auto &stage){return stage.id==identity.stage_id;});
+        check(current!=stages.end() && current->tasks.size()==expected,"native receipt retained original pre-AQE task domain");
+    }
+}
 class RecordingObserver final : public AdaptiveMaterializationObserver {
 public:
     RecordingObserver(std::unique_ptr<AdaptiveMaterializationObserver> next,std::shared_ptr<Observation> observed,
@@ -249,6 +309,18 @@ Built compile(const TableDefinition &fixed,Case scenario) {
     const auto source_rdd=std::dynamic_pointer_cast<NativeDataSourceRDD>(source_owner);
     check(source_rdd && source_rdd->get_num_partitions()==3,"native AQE lost its actual fixed source owner");
     auto observed=std::make_shared<Observation>();
+    check(bool(execution.query.native_job),"native AQE artifact omitted source Job compilation");
+    auto native_job=std::make_shared<NativeJobCompilation>(*execution.query.native_job);
+    native_job->registered=[observed](const std::shared_ptr<const scheduler::ActiveJob> &job) {
+        check(job && job->num_finished==0 && job->finished==std::vector<bool>(job->num_partitions,false) &&
+            job->final_stage->native_round(),"native source Job was registered after result publication");
+        observed->jobs.push_back(job);observed->job_receipts.emplace_back();
+        observed->registered_rounds.push_back(*job->final_stage->native_round());
+    };
+    native_job->make_listener=[observed] {
+        return std::make_shared<SourceJobListener>(observed,observed->jobs.size());
+    };
+    execution.query.native_job=std::move(native_job);
     if(execution.query.adaptive->materialization_observer) {
         auto adaptive=std::make_shared<AdaptivePhysicalPlan>(*execution.query.adaptive);
         const auto factory=adaptive->materialization_observer;
@@ -345,6 +417,11 @@ void generation_recovery(const Directory &directory) {
     test::RegisteredCoordinator coordinator(directory.path/"generation-recovery",
         {first.endpoint(),second.endpoint()},{},hooks);
     const auto result=coordinator.execute(built.execution.query);
+    source_job_completed(*observed,coordinator.attempts(),1);
+    check(observed->jobs.size()==1 && observed->registered_rounds.size()==1 &&
+        observed->jobs.front()->final_stage->native_round() &&
+        *observed->jobs.front()->final_stage->native_round()>observed->registered_rounds.front(),
+        "FetchFailed recovery replaced source Job or failed to observe the new master round");
     const auto expected="SELECT key,count(value),count(*) FROM "+source+" GROUP BY key";
     const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
     check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
@@ -375,6 +452,9 @@ void generation_recovery(const Directory &directory) {
         [&](const auto &stage){return stage.id==built.execution.query.result_stage;});
     check(original!=built.execution.query.stages.end() && original->tasks.size()==4,
         "recovery mutated original replayable reducer definition");
+    std::weak_ptr<const scheduler::ActiveJob> released_job=observed->jobs.front();
+    observed->jobs.clear();
+    check(released_job.expired(),"recovery source Job remained in an ownership cycle after test root release");
     std::cout<<"NATIVE_AQE_GENERATION_RECOVERY fetch_failed=1 map_attempt=1 reducer_attempt=1 generations="
         <<before.source->generation<<"->"<<after.source->generation<<" numeric_turns="<<observed->views<<'\n';
 }
@@ -416,6 +496,7 @@ void run(const Directory &directory) {
             if(attempt.identity.stage_id==built.execution.query.result_stage)++reducers;else ++maps;
         }
         check(maps==3 && reducers==(optimized?1U:4U),"native AQE on/off did not retain expected actual selected domain");
+        source_job_completed(*built.observed,coordinator.attempts(),reducers);
         selected_total+=maps+reducers;
         if(optimized)check(built.observed->views>views_before,"native coalescing skipped actual concrete-stage MapStats consumer");
         check(built.observed->closed==built.observed->created,"query left an observer open after outputs release");
@@ -425,6 +506,12 @@ void run(const Directory &directory) {
             "AQE mutated replayable original compiled artifact");
         std::cout<<"NATIVE_AQE sql="<<scenario.sql_enabled<<" rule="<<scenario.sql_coalesce<<" network="<<scenario.network_enabled
             <<" network_rule="<<scenario.network_coalesce<<" final_stage="<<scenario.final_stage<<" explicit="<<scenario.explicit_number<<" selected="<<maps<<'+'<<reducers<<'\n';
+    }
+    for(auto &built:plans) {
+        std::vector<std::weak_ptr<const scheduler::ActiveJob>> released;
+        for(const auto &job:built.observed->jobs)released.push_back(job);
+        built.observed->jobs.clear();
+        for(const auto &job:released)check(job.expired(),"source Job remained in a cycle after external test roots released");
     }
     check(selected_total==54,"native AQE 8 cases plus replay changed 54 selected Attempts");
     const auto observed=plans.front().observed;

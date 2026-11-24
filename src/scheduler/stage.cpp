@@ -23,6 +23,8 @@
 #include <algorithm>
 #include <limits>
 #include <numeric>
+#include <unordered_set>
+#include "cspark/rdd/accumulator.hpp"
 namespace cspark::scheduler {
 namespace {
 int32_t count(size_t value) {
@@ -38,28 +40,113 @@ int32_t job_partitions(const Stage::Ptr &stage) {
     if (auto map = std::dynamic_pointer_cast<ShuffleMapStage>(stage)) return map->num_partitions;
     throw std::invalid_argument("ActiveJob final stage is neither result nor shuffle map");
 }
+NativeStageProvenance freeze_provenance(NativeStageProvenance value) {
+    if (value.profile_id < 0 || value.rdd_id < 0 || value.rdd_infos.empty() || !value.make_registered_metrics)
+        throw std::invalid_argument("Native Stage requires actual provenance and metrics registration");
+    for (auto &info : value.rdd_infos) {
+        if (!info || !info->storage_level || info->num_partitions < 0)
+            throw std::invalid_argument("Native Stage has invalid RDD provenance");
+        info = std::make_shared<const storage::RDDInfo>(*info);
+    }
+    if (value.rdd_infos.front()->id != value.rdd_id ||
+        value.rdd_infos.front()->output_deterministic_level != value.determinism)
+        throw std::invalid_argument("Native Stage root provenance mismatch");
+    return value;
+}
+const NativeStageInput &native(const std::shared_ptr<const NativeStageInput> &input) {
+    if (!input) throw std::invalid_argument("Native Stage has null input");
+    return *input;
+}
+void validate_indices(const std::vector<int32_t> &indices, int32_t size) {
+    std::unordered_set<int32_t> seen;
+    for (auto index : indices) if (index < 0 || index >= size || !seen.insert(index).second)
+        throw std::invalid_argument("Native Stage execution partition outside unique dense domain");
+}
+}
+NativeStageInput::NativeStageInput(NativeStageProvenance provenance, std::shared_ptr<const NativeStageDomain> domain)
+    : provenance_(freeze_provenance(std::move(provenance))), domain_(std::move(domain)) { num_partitions(); }
+int32_t NativeStageInput::num_partitions() const {
+    if (!domain_) throw std::invalid_argument("Native Stage has null domain");
+    domain_->validate_binding();
+    const auto &parts = domain_->partitions();
+    if (parts.empty()) throw std::invalid_argument("Native Stage has empty domain");
+    std::unordered_set<uint32_t> ids;
+    for (const auto &part : parts) if (!ids.insert(part.task_id).second)
+        throw std::invalid_argument("Native Stage has duplicate Task identity");
+    return count(parts.size());
+}
+std::shared_ptr<executor::TaskMetrics> NativeStageInput::make_registered_metrics() const {
+    auto metrics = provenance_.make_registered_metrics();
+    if (!metrics) throw std::logic_error("Native Stage metrics factory returned null");
+    for (const auto &entry : metrics->name_to_accums()) if (!entry.second || !entry.second->is_registered() || util::AccumulatorContext::get(entry.second->id()) != entry.second)
+        throw std::logic_error("Native Stage requires registered metrics");
+    return metrics;
 }
 Stage::Stage(int32_t id, std::shared_ptr<rdd::RDDNode> rdd, int32_t num_tasks,
     std::vector<Ptr> parents, int32_t first_job_id, util::CallSite site, int32_t profile,
     std::shared_ptr<const rdd::ShuffleDependencyNode> constructing_shuffle_dependency)
-    : id(id), rdd(std::move(rdd)), num_tasks(num_tasks), parents(std::move(parents)), first_job_id(first_job_id),
-      call_site(std::move(site)), resource_profile_id(profile), num_partitions(partitions(this->rdd)),
+    : input_(std::move(rdd)), id(id), num_tasks(num_tasks), parents(std::move(parents)), first_job_id(first_job_id),
+      call_site(std::move(site)), resource_profile_id(profile), num_partitions(partitions(this->rdd())),
       name(call_site.short_form), details(call_site.long_form) {
     latest_info_ = StageInfo::from_stage_impl(*this, next_attempt_id_, {}, {}, {}, profile, constructing_shuffle_dependency);
 }
+Stage::Stage(int32_t id, std::shared_ptr<const NativeStageInput> input, int32_t tasks,
+    std::vector<Ptr> parents, int32_t first_job_id, std::optional<int32_t> shuffle_id)
+    : input_(input), id(id), num_tasks(tasks), parents(std::move(parents)), first_job_id(first_job_id),
+      call_site(native(input).provenance().call_site), resource_profile_id(native(input).provenance().profile_id),
+      num_partitions(native(input).num_partitions()), name(call_site.short_form), details(call_site.long_form) {
+    latest_info_ = StageInfo::from_stage_impl(*this, 0, {}, {}, {}, resource_profile_id, {}, shuffle_id);
+}
+const std::shared_ptr<rdd::RDDNode> &Stage::rdd() const {
+    if (native_input()) throw std::logic_error("Native Stage has no runtime RDD");
+    return std::get<std::shared_ptr<rdd::RDDNode>>(input_);
+}
+const NativeStageInput *Stage::native_input() const {
+    const auto *value = std::get_if<std::shared_ptr<const NativeStageInput>>(&input_);
+    return value ? value->get() : nullptr;
+}
+int32_t Stage::get_next_attempt_id() const {
+    if (native_input()) throw std::logic_error("Native Stage observes master attempts");
+    return next_attempt_id_;
+}
+void Stage::observe_native_attempt(uint64_t round, int32_t compute, StageInfo::LocalityPreferences preferences) {
+    const auto *input = native_input();
+    if (!input) throw std::logic_error("RDD Stage cannot observe native attempts");
+    input->num_partitions();
+    if (!round || (native_round_ && round <= *native_round_)) throw std::invalid_argument("Native Stage round must advance");
+    if (compute < 0 || compute > num_tasks) throw std::invalid_argument("Native Stage compute count outside task domain");
+    auto metrics = input->make_registered_metrics();
+    if (latest_info_->task_metrics == metrics) throw std::logic_error("Native Stage requires fresh metrics");
+    // Preserve source Int attempt display without narrowing the master's round identity.
+    const auto display = uint32_t(round - 1);
+    const auto attempt = display <= uint32_t(std::numeric_limits<int32_t>::max()) ? int32_t(display) : int32_t(int64_t(display) - (int64_t(1) << 32));
+    auto info = StageInfo::from_stage(*this, attempt, compute, std::move(metrics), std::move(preferences), resource_profile_id);
+    latest_info_ = std::move(info);
+    native_round_ = round;
+}
 void Stage::make_new_stage_attempt(int32_t compute, StageInfo::LocalityPreferences preferences) {
+    if (native_input()) throw std::logic_error("Native Stage observes master attempts");
     auto metrics = std::make_shared<executor::TaskMetrics>();
-    metrics->register_with_context(*rdd->context());
+    metrics->register_with_context(*rdd()->context());
     latest_info_ = StageInfo::from_stage(*this, next_attempt_id_, compute, std::move(metrics), std::move(preferences), resource_profile_id);
     const auto next = uint32_t(next_attempt_id_) + uint32_t(1);
     next_attempt_id_ = next <= uint32_t(std::numeric_limits<int32_t>::max()) ? int32_t(next) : int32_t(int64_t(next) - (int64_t(1) << 32));
 }
-void Stage::increase_attempt_id_on_first_skip() { if (next_attempt_id_ == 0) next_attempt_id_ = 1; }
-bool Stage::is_indeterminate() const { return rdd->output_deterministic_level() == rdd::DeterministicLevel::INDETERMINATE; }
+void Stage::increase_attempt_id_on_first_skip() { if (native_input()) throw std::logic_error("Native Stage observes master attempts"); if (next_attempt_id_ == 0) next_attempt_id_ = 1; }
+bool Stage::is_indeterminate() const { return (native_input() ? native_input()->provenance().determinism : rdd()->output_deterministic_level()) == rdd::DeterministicLevel::INDETERMINATE; }
 ResultStage::ResultStage(int32_t id, std::shared_ptr<rdd::RDDNode> rdd, Function func, std::vector<int32_t> parts,
     std::vector<Ptr> parents, int32_t first_job_id, util::CallSite site, int32_t profile)
     : Stage(id, std::move(rdd), count(parts.size()), std::move(parents), first_job_id, std::move(site), profile),
-      func(std::move(func)), partitions(std::move(parts)) {}
+      partitions(std::move(parts)), func_(std::move(func)) {}
+ResultStage::ResultStage(int32_t id, std::shared_ptr<const NativeStageInput> input, std::vector<int32_t> parts,
+    std::vector<Ptr> parents, int32_t first_job_id)
+    : Stage(id, std::move(input), count(parts.size()), std::move(parents), first_job_id), partitions(std::move(parts)) {
+    validate_indices(partitions, num_partitions);
+}
+const ResultStage::Function &ResultStage::func() const {
+    if (native_input()) throw std::logic_error("Native ResultStage has no RDD function");
+    return func_;
+}
 std::vector<int32_t> ResultStage::find_missing_partitions() const {
     if (!active_job_) throw std::logic_error("ResultStage has no active job");
     std::vector<int32_t> result;
@@ -70,18 +157,51 @@ ShuffleMapStage::ShuffleMapStage(int32_t id, std::shared_ptr<rdd::RDDNode> rdd, 
     std::vector<Ptr> parents, int32_t first_job_id, util::CallSite site,
     std::shared_ptr<const rdd::ShuffleDependencyNode> dependency, std::shared_ptr<MapOutputTrackerMaster> tracker, int32_t profile)
     : Stage(id, std::move(rdd), tasks, std::move(parents), first_job_id, std::move(site), profile, dependency),
-      shuffle_dep(std::move(dependency)), tracker_(std::move(tracker)) {}
+      outputs_(RDDOutputs{std::move(dependency), std::move(tracker)}) {}
+ShuffleMapStage::ShuffleMapStage(int32_t id, std::shared_ptr<const NativeStageInput> input,
+    std::vector<Ptr> parents, int32_t first_job_id, int32_t shuffle_id,
+    std::shared_ptr<const NativeStageOutputAvailability> availability)
+    : Stage(id, input, native(input).num_partitions(), std::move(parents), first_job_id, shuffle_id),
+      outputs_(NativeOutputs{shuffle_id, std::move(availability)}) {
+    if (shuffle_id < 0 || !std::get<NativeOutputs>(outputs_).availability)
+        throw std::invalid_argument("Native ShuffleMapStage requires source shuffle and output view");
+}
+const std::shared_ptr<const rdd::ShuffleDependencyNode> &ShuffleMapStage::shuffle_dep() const {
+    if (native_input()) throw std::logic_error("Native ShuffleMapStage has no runtime dependency");
+    return std::get<RDDOutputs>(outputs_).dependency;
+}
+int32_t ShuffleMapStage::shuffle_id() const {
+    if (auto output = std::get_if<NativeOutputs>(&outputs_)) return output->shuffle_id;
+    const auto &dep = shuffle_dep();
+    if (!dep) throw std::logic_error("ShuffleMapStage needs real dependency");
+    return dep->shuffle_id();
+}
 void ShuffleMapStage::add_active_job(std::shared_ptr<ActiveJob> job) { map_stage_jobs_.insert(map_stage_jobs_.begin(), std::move(job)); }
 void ShuffleMapStage::remove_active_job(const std::shared_ptr<ActiveJob> &job) {
     map_stage_jobs_.erase(std::remove(map_stage_jobs_.begin(), map_stage_jobs_.end(), job), map_stage_jobs_.end());
 }
 int32_t ShuffleMapStage::num_available_outputs() const {
-    if (!tracker_ || !shuffle_dep) throw std::logic_error("ShuffleMapStage needs real tracker and dependency");
-    return tracker_->get_num_available_outputs(shuffle_dep->shuffle_id());
+    if (auto output = std::get_if<NativeOutputs>(&outputs_)) {
+        output->availability->require_active();
+        const auto result = output->availability->num_available_outputs();
+        if (result < 0 || result > num_partitions) throw std::logic_error("Native output availability outside domain");
+        return result;
+    }
+    const auto &output = std::get<RDDOutputs>(outputs_);
+    if (!output.tracker || !output.dependency) throw std::logic_error("ShuffleMapStage needs real tracker and dependency");
+    return output.tracker->get_num_available_outputs(output.dependency->shuffle_id());
 }
 std::vector<int32_t> ShuffleMapStage::find_missing_partitions() const {
-    if (!tracker_ || !shuffle_dep) throw std::logic_error("ShuffleMapStage needs real tracker and dependency");
-    auto missing = tracker_->find_missing_partitions(shuffle_dep->shuffle_id());
+    std::optional<std::vector<int32_t>> missing;
+    if (auto output = std::get_if<NativeOutputs>(&outputs_)) {
+        output->availability->require_active();
+        missing = output->availability->find_missing_partitions();
+        if (missing) validate_indices(*missing, num_partitions);
+    } else {
+        const auto &rdd_output = std::get<RDDOutputs>(outputs_);
+        if (!rdd_output.tracker || !rdd_output.dependency) throw std::logic_error("ShuffleMapStage needs real tracker and dependency");
+        missing = rdd_output.tracker->find_missing_partitions(rdd_output.dependency->shuffle_id());
+    }
     if (missing) return *missing;
     std::vector<int32_t> all(num_partitions);std::iota(all.begin(), all.end(), 0);return all;
 }

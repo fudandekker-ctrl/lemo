@@ -1,0 +1,140 @@
+// Native adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
+// DAGScheduler.scala:516-542,646-735; Stage.scala:100-107; StageInfo.fromStage.
+#include "cspark/cli/native_job_compilation.hpp"
+#include "cspark/master/native_job.hpp"
+#include "cspark/plan/physical_nodes.hpp"
+#include "cspark/scheduler/native_stage_input.hpp"
+#include "cspark/execution/sql_execution_rdd.hpp"
+#include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/rdd/native_spark_context.hpp"
+#include "cspark/rdd/resource_profile_manager.hpp"
+#include "cspark/rdd/task_metrics.hpp"
+#include "cspark/rdd/shuffle_dependency.hpp"
+#include <algorithm>
+#include <limits>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <unordered_set>
+namespace cspark {
+namespace {
+void require(bool value,const char *message) {
+    if(!value)throw physical::InvalidPhysicalPlan(message);
+}
+resource::ResourceProfile::Ptr actual_default_profile(const std::shared_ptr<SparkContext> &context) {
+    if(const auto native=std::dynamic_pointer_cast<NativeSparkContext>(context))return native->default_resource_profile();
+    const auto manager=context->resource_profile_manager();
+    require(bool(manager),"native Job capture requires the actual Context default resource profile");
+    return manager->default_resource_profile();
+}
+void qualify_metadata(const rdd::RDDNode &rdd,const std::shared_ptr<SparkContext> &context,
+        const resource::ResourceProfile::Ptr &profile) {
+    require(rdd.context()==context,"native Job Stage provenance mixes SparkContexts");
+    require(!rdd.is_barrier(),"native Job capture does not support Barrier RDDs");
+    require(rdd.get_storage_level()->equals(*storage::StorageLevel::none()) && !rdd.is_checkpointed_and_materialized(),
+        "native Job capture does not support cached/checkpointed RDDs");
+    const auto actual=rdd.get_resource_profile();
+    require(!actual || actual==profile,"native Job capture does not support custom ResourceProfiles");
+}
+std::shared_ptr<const scheduler::NativeStageProvenance> provenance(const std::shared_ptr<rdd::RDDNode> &rdd,
+        const std::shared_ptr<SparkContext> &context,const resource::ResourceProfile::Ptr &profile) {
+    require(bool(rdd),"native Job Stage has no actual RDD provenance");
+    qualify_metadata(*rdd,context,profile);
+    auto value=std::make_shared<scheduler::NativeStageProvenance>(scheduler::NativeStageProvenance{
+        rdd->id(),rdd->creation_site(),{},profile->id(),rdd->output_deterministic_level(),{}});
+    value->rdd_infos.push_back(storage::RDDInfo::from_rdd(*rdd));
+    for(const auto &ancestor:rdd->get_narrow_ancestors()) {
+        qualify_metadata(*ancestor,context,profile);
+        value->rdd_infos.push_back(storage::RDDInfo::from_rdd(*ancestor));
+    }
+    // Register fresh accumulators with the original real host. A Context owns
+    // neither the RDD planning services nor its DuckDB compilation database.
+    value->make_registered_metrics=[context] {
+        auto metrics=std::make_shared<executor::TaskMetrics>();
+        metrics->register_with_context(*context);
+        return metrics;
+    };
+    return value;
+}
+}
+std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
+        const std::shared_ptr<execution::SQLExecutionRDD> &result,const CompiledQuery &query,
+        const std::vector<NativeJobShuffleCapture> &captures) {
+    require(result && query.validation,"native Job capture requires actual result RDD and validated definition");
+    require(captures.size()<size_t(std::numeric_limits<int32_t>::max()),"native Job source Stage capacity exceeded");
+    const auto context=result->context();const auto profile=actual_default_profile(context);
+    require(bool(profile),"native Job Context has no real default ResourceProfile");
+    auto compiled=std::make_shared<NativeJobCompilation>();compiled->definition=query.validation;
+    const auto properties=result->captured_local_properties();
+    compiled->properties=properties?properties->clone():nullptr;
+    // IDs belong to this compilation's source Stage domain, never EP stage IDs
+    // or process-wide application IDs. Actual Shuffle identity remains separate.
+    std::map<int32_t,int32_t> source_ids;
+    std::map<int32_t,const rdd::ShuffleDependencyNode *> dependencies;
+    for(size_t i=0;i<captures.size();++i) {
+        const auto &capture=captures[i];require(bool(capture.shuffle),"native Job has null actual Shuffle");
+        const auto dependency=capture.shuffle->dependency();
+        require(dependency && dependency->shuffle_rdd()==capture.shuffle->parent() &&
+            capture.shuffle->context()==context,"native Job Shuffle declaration has another actual parent/Context");
+        require(source_ids.emplace(dependency->shuffle_id(),int32_t(i)).second,
+            "native Job has duplicate actual source Shuffle identity");
+        dependencies.emplace(dependency->shuffle_id(),dependency.get());
+    }
+    const auto parents=[&](const std::shared_ptr<rdd::RDDNode> &start) {
+        std::set<int32_t> ids;std::unordered_set<const rdd::RDDNode *> visited;
+        std::vector<std::shared_ptr<rdd::RDDNode>> pending{start};
+        while(!pending.empty()) {
+            auto current=std::move(pending.back());pending.pop_back();
+            require(bool(current),"native Job dependency has no actual RDD");
+            if(!visited.insert(current.get()).second)continue;
+            qualify_metadata(*current,context,profile);
+            const auto snapshot=current->dependencies();
+            for(const auto &dependency:*snapshot) {
+                require(bool(dependency),"native Job has null actual dependency");
+                if(const auto shuffle=dynamic_cast<const rdd::ShuffleDependencyNode *>(dependency.get())) {
+                    const auto found=source_ids.find(shuffle->shuffle_id());
+                    require(found!=source_ids.end() && dependencies.at(shuffle->shuffle_id())==shuffle,
+                        "native Job actual Shuffle dependency has no matching compiled Exchange");
+                    ids.insert(found->second);
+                } else {
+                    require(dynamic_cast<const rdd::NarrowDependencyNode *>(dependency.get()),
+                        "native Job dependency is outside its actual narrow/Shuffle profile");
+                    pending.push_back(dependency->rdd_node());
+                }
+            }
+        }
+        return std::vector<int32_t>(ids.begin(),ids.end());
+    };
+    for(size_t i=0;i<captures.size();++i) {
+        const auto &capture=captures[i];NativeCompiledStage stage;stage.id=int32_t(i);
+        stage.shuffle_id=capture.shuffle->dependency()->shuffle_id();stage.exchange=capture.exchange;
+        stage.provenance=provenance(capture.shuffle->parent(),context,profile);
+        stage.parents=parents(capture.shuffle->parent());size_t owners=0;
+        for(const auto &execution:query.stages)for(const auto &exchange:execution.exchanges)
+            if(exchange.id==capture.exchange) {
+                require(exchange.kind==(capture.shuffle->hash_binding()?ExchangeKind::Hash:ExchangeKind::Gather) &&
+                    exchange.buckets==uint32_t(capture.shuffle->get_num_partitions()),
+                    "native Job actual Shuffle differs from final EP Exchange");
+                stage.execution_stage=execution.id;stage.output_port=exchange.port;++owners;
+            }
+        require(owners==1,"native Job source Shuffle has ambiguous final EP producer ownership");
+        require(std::find(stage.parents.begin(),stage.parents.end(),stage.id)==stage.parents.end(),
+            "native Job source Shuffle depends on itself");
+        compiled->stages.push_back(std::move(stage));
+    }
+    NativeCompiledStage final;final.id=int32_t(captures.size());compiled->result_stage=final.id;
+    final.execution_stage=query.result_stage;final.output_port=query.result_port;
+    final.provenance=provenance(result,context,profile);final.parents=parents(result);
+    compiled->stages.push_back(std::move(final));
+    // Parent membership is actual source dependency provenance, not an EP-ID
+    // join. Check that every declared source Stage is reachable from the result.
+    std::set<int32_t> reachable;std::vector<int32_t> pending{compiled->result_stage};
+    while(!pending.empty()) {
+        const auto id=pending.back();pending.pop_back();
+        if(!reachable.insert(id).second)continue;
+        for(auto parent:compiled->stages.at(size_t(id)).parents)pending.push_back(parent);
+    }
+    require(reachable.size()==compiled->stages.size(),"native Job retained a Shuffle outside actual result lineage");
+    return compiled;
+}
+} // namespace cspark

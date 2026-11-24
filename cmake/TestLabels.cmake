@@ -50,6 +50,7 @@ cspark_label_tests(ut
   native_analyzer_read
   stage_metadata
   stage_core
+  native_job
   dag_scheduler_event
   executor_loss_reason
   task_info
@@ -490,7 +491,7 @@ cspark_label_tests(master
   pg_native_query pg_native_relations pg_native_set_scope pg_native_sql_udf pg_native_subqueries
   pg_native_values pg_native_with_ties pg_network_frontend pg_quantified_subquery pg_sql_udf
   pg_window_frames pg_window_initialization pg_window_prefix pg_window_values plan_service
-  result_cursor scheduler_retry scheduler_scale stage_statistics
+  result_cursor scheduler_retry scheduler_scale stage_statistics native_job
 )
 cspark_label_tests(worker
   shuffle_io_measurement shuffle_format_experiment block_store_descriptors
@@ -624,6 +625,7 @@ cspark_label_tests(plan
   native_analyzer_read
   stage_metadata
   stage_core
+  native_job
   dag_scheduler_event
   executor_loss_reason
   task_info

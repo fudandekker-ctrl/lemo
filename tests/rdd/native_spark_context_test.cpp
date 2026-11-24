@@ -1,4 +1,5 @@
 #include "cspark/rdd/native_spark_context.hpp"
+#include "cspark/rdd/task_metrics.hpp"
 #include "cspark/rdd/dynamic_variable.hpp"
 #include "cspark/rdd/native_daemon_thread.hpp"
 #include <algorithm>
@@ -177,6 +178,24 @@ void context_ids_and_provenance() {
     rejects([&] { context->persist_rdd(first); }, "persistence registration is not connected");
     rejects([&] { (void)context->new_shuffle_id(); }, "Shuffle declaration host is not connected");
 }
+void default_profile_and_registered_metrics() {
+    auto root=u::ThreadContext::bind_root();
+    auto context=std::make_shared<NativeSparkContext>([] { return u::CallSite{"native host", "native host source"}; });
+    check(context->spark_conf().get_all().empty(),"legacy native host must declare no Spark resource overrides");
+    const auto profile=context->default_resource_profile();
+    check(profile && profile==resource::ResourceProfile::get_or_create_default_profile(context->spark_conf()),
+        "native host must retain source first-configuration default-profile authority");
+    check(!context->cleaner(),"metadata-only native host has no installed cleaner");
+    auto first=std::make_shared<executor::TaskMetrics>();first->register_with_context(*context);
+    auto second=std::make_shared<executor::TaskMetrics>();second->register_with_context(*context);
+    check(!first->internal_accums().empty() && !second->internal_accums().empty(),"registered TaskMetrics lost internal accumulators");
+    for(const auto &accumulator:first->internal_accums())check(accumulator->is_registered(),"fresh metrics must register with actual Context");
+    check(first->internal_accums().front()->id()!=second->internal_accums().front()->id(),
+        "separate native Stage attempts must receive fresh registered metrics");
+    rejects([&] { first->register_with_context(*context); },"twice");
+    rejects([&] { (void)context->shuffle_registration(); },"Shuffle declaration host is not connected");
+    rejects([&] { (void)context->resource_profile_manager(); },"resource profile manager is not connected");
+}
 void allocation_failure_boundaries() {
     auto root = u::ThreadContext::bind_root();
     u::InheritableLocalProperties properties;
@@ -226,7 +245,7 @@ int main() {
     try {
         unbound_and_required_provider();
         property_inheritance();
-        allocation_failure_boundaries();
+        allocation_failure_boundaries(); default_profile_and_registered_metrics();
         descendant_and_dynamic_identity();
         context_ids_and_provenance();
         std::cout << "Native SparkContext host and inherited properties passed\n";

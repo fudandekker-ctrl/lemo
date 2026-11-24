@@ -21,7 +21,7 @@ namespace cspark::execution {
 using sql::internal::SQLConf;
 SQLExecutionRDD::SQLExecutionRDD(std::shared_ptr<BatchRDD> parent, const SQLConf &conf)
     : BatchRDD(parent), sql_rdd(std::move(parent)), sql_configs_(conf.get_all_confs()),
-      partitioner_(first_parent<duckdb::DataChunk>()->partitioner()) {}
+      local_properties_(util::clone_properties(context()->get_local_properties())), partitioner_(first_parent<duckdb::DataChunk>()->partitioner()) {}
 SQLConf::Ptr SQLExecutionRDD::executor_conf() const {
     // Spark ordinary lazy val: retry failed initialization, publish only success.
     std::call_once(conf_once_, [this] {

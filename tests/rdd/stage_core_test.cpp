@@ -94,6 +94,7 @@ void nodes_and_jobs() {
     auto parent = std::make_shared<s::ResultStage>(10, ancestor, s::ResultStage::Function{}, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 4, cspark::util::CallSite{"parent", "parent details"}, 1);
     c->storage_reads.clear();
     auto result = std::make_shared<s::ResultStage>(11, input, s::ResultStage::Function{}, std::vector<int32_t>{2,5}, std::vector<s::Stage::Ptr>{parent}, 7, cspark::util::CallSite{"result", "result details"}, 9);
+    check(result->rdd() == input && !result->native_input() && !result->func(), "actual RDD access remains actual-only");
     const auto info = result->latest_info();
     check(result->num_tasks == 2 && result->num_partitions == 6 && result->first_job_id == 7 && result->resource_profile_id == 9 && result->get_next_attempt_id() == 0, "source Stage task/RDD domains and initial attempt");
     check(info->attempt_number() == 0 && !info->task_metrics && !info->shuffle_dep_id && info->parent_ids == std::vector<int32_t>{10}, "source initial info exists before attempts with null metrics");
@@ -111,6 +112,7 @@ void nodes_and_jobs() {
     check(!result->active_job() && job->final_stage == result, "node removal clears only backlink, not externally retained job finalStage");
     auto dependency = std::make_shared<Dependency>(input);auto tracker = std::make_shared<Tracker>();
     auto map = std::make_shared<s::ShuffleMapStage>(11, input, 6, std::vector<s::Stage::Ptr>{}, 7, cspark::util::CallSite{"map", "map details"}, dependency, tracker, 9);
+    check(map->shuffle_dep() == dependency && map->shuffle_id() == 79, "actual dependency access retains source identity");
     check(map->latest_info()->shuffle_dep_id == 79 && !map->latest_info()->task_metrics, "Scala parameter initialization precedes super: initial map info already has shuffle id");
     check(map->find_missing_partitions() == std::vector<int32_t>({0,1,2,3,4,5}) && !map->is_available(), "unknown tracker falls back to full map domain");
     tracker->missing = std::vector<int32_t>{};tracker->available = 6;map->pending_partitions.insert(0);
@@ -155,8 +157,119 @@ void attempts() {
     auto unstable_stage = std::make_shared<s::ResultStage>(31, unstable, s::ResultStage::Function{}, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 2, cspark::util::CallSite::empty(), 4);
     check(unstable_stage->is_indeterminate(), "Stage cannot classify an indeterminate RDD as determinate");
 }
+class Domain final : public s::NativeStageDomain {
+public:
+    explicit Domain(std::vector<s::NativeExecutionPartition> parts) : parts_(std::move(parts)) {}
+    void validate_binding() const override { if (invalid) throw std::logic_error("snapshot mismatch"); }
+    const std::vector<s::NativeExecutionPartition> &partitions() const override { return parts_; }
+    bool invalid = false;
+private:
+    const std::vector<s::NativeExecutionPartition> parts_;
+};
+class Availability final : public s::NativeStageOutputAvailability {
+public:
+    bool retired = false;
+    int32_t available = 0;
+    std::optional<std::vector<int32_t>> missing;
+    void require_active() const override { if (retired) throw std::logic_error("retired output view"); }
+    int32_t num_available_outputs() const override { require_active(); return available; }
+    std::optional<std::vector<int32_t>> find_missing_partitions() const override { require_active(); return missing; }
+};
+s::NativeStageProvenance provenance(const std::shared_ptr<Input> &input, const std::shared_ptr<Context> &context) {
+    s::NativeStageProvenance p{input->id(), {"native result", "compiled actual RDD"},
+        {cspark::storage::RDDInfo::from_rdd(*input)}, 7, input->output_deterministic_level(),
+        [context] {
+            auto metrics = std::make_shared<cspark::executor::TaskMetrics>();
+            metrics->register_with_context(*context);
+            return metrics;
+        }};
+    return p;
+}
+void native_nodes() {
+    auto context = std::make_shared<Context>();
+    auto actual = std::make_shared<Input>(context, 4);
+    std::weak_ptr<Input> weak_rdd = actual;
+    auto p = provenance(actual, context);
+    auto external_info = std::const_pointer_cast<cspark::storage::RDDInfo>(p.rdd_infos.front());
+    auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, 2}});
+    auto input = std::make_shared<s::NativeStageInput>(p, domain);
+    auto result = std::make_shared<s::ResultStage>(40, input, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 8);
+    actual.reset();
+    check(weak_rdd.expired(), "native provenance and registration factory retain no actual RDD");
+    check(result->num_partitions == 1 && result->num_tasks == 1 && result->latest_info()->rdd_infos.front()->num_partitions == 4,
+        "native validated domain differs from original RDD provenance after coalescing");
+    check(input->domain()->partitions().front().task_id == 19 && input->domain()->partitions().front().original_partition == 2,
+        "native Task identity and optional anchor remain separate from dense execution partition");
+    external_info->name = "mutated external metadata";
+    result->latest_info()->rdd_infos.front()->name = "mutated observation";
+    check(input->provenance().rdd_infos.front()->name == "input", "native provenance deeply freezes mutable RDDInfo");
+    rejects([&] { result->rdd(); }, "no runtime RDD");
+    rejects([&] { result->func(); }, "no RDD function");
+    rejects([&] { result->make_new_stage_attempt(1); }, "observes master");
+    rejects([&] { result->increase_attempt_id_on_first_skip(); }, "observes master");
+    rejects([&] { result->get_next_attempt_id(); }, "observes master");
+    rejects([&] { result->observe_native_attempt(0, 1); }, "must advance");
+    result->observe_native_attempt(1, 1);
+    auto first = result->latest_info();
+    check(result->native_round() == 1 && first->attempt_number() == 0 && first->resource_profile_id == 7 &&
+        first->rdd_infos.front()->name == "input" && first->task_metrics && context->cleanup->registered.size() == 37,
+        "native observation creates registered metrics and fresh metadata from real frozen provenance");
+    rejects([&] { result->observe_native_attempt(1, 1); }, "must advance");
+    rejects([&] { result->observe_native_attempt(2, 2); }, "outside task domain");
+    context->cleanup->fail = true;
+    rejects([&] { result->observe_native_attempt(3, 1); }, "cleaner failed");
+    check(result->native_round() == 1 && result->latest_info() == first, "failed native registration publishes neither round nor info");
+    context->cleanup->fail = false;
+    result->observe_native_attempt(3, 1);
+    check(result->native_round() == 3 && result->latest_info()->attempt_number() == 2 &&
+        result->latest_info()->task_metrics != first->task_metrics, "native observation follows master round gaps without independent allocation");
+    auto job = std::make_shared<s::ActiveJob>(9, result, p.call_site, nullptr, nullptr, nullptr);
+    {
+        ResultLink guard{*result};
+        cspark::test::SchedulerStageProbe::set(*result, job);
+        check(job->finished.size() == 1 && result->find_missing_partitions() == std::vector<int32_t>{0} && result->partitions.front() == 0,
+            "late concrete native Result job sizes finished by current domain and returns source outputId");
+        job->finished[0] = true;
+        check(result->find_missing_partitions().empty(), "native finished output observed through source job");
+    }
+    check(job->final_stage == result && !result->active_job(), "native cleanup preserves externally retained source objects");
+    domain->invalid = true;
+    rejects([&] { result->observe_native_attempt(4, 1); }, "snapshot mismatch");
+    check(result->native_round() == 3, "snapshot refusal leaves observation intact");
+    domain->invalid = false;
+    auto sparse = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{0, 0}, {3, 3}});
+    auto map_input = std::make_shared<s::NativeStageInput>(p, sparse);
+    auto availability = std::make_shared<Availability>();
+    auto map = std::make_shared<s::ShuffleMapStage>(41, map_input, std::vector<s::Stage::Ptr>{result}, 9, 79, availability);
+    check(map->num_partitions == 2 && map->latest_info()->shuffle_dep_id == 79 && map->latest_info()->parent_ids == std::vector<int32_t>{40},
+        "native map retains source shuffle identity and source parent objects");
+    check(map->find_missing_partitions() == std::vector<int32_t>({0, 1}), "unknown native output view falls back to dense domain");
+    availability->missing = std::vector<int32_t>{1};
+    check(map->find_missing_partitions() == std::vector<int32_t>{1}, "native output view returns dense indices rather than sparse Task IDs");
+    availability->missing = std::vector<int32_t>{}; availability->available = 2;
+    check(map->find_missing_partitions().empty() && map->is_available(), "native Some(empty) and availability use existing output authority");
+    availability->missing = std::vector<int32_t>{3};
+    rejects([&] { map->find_missing_partitions(); }, "outside unique dense domain");
+    availability->available = 3;
+    rejects([&] { map->num_available_outputs(); }, "outside domain");
+    availability->retired = true;
+    rejects([&] { map->find_missing_partitions(); }, "retired output view");
+    rejects([&] { map->num_available_outputs(); }, "retired output view");
+    check(map->shuffle_id() == 79 && map->native_input()->num_partitions() == 2 && map->parents.front() == result &&
+        map->latest_info()->rdd_infos.front()->num_partitions == 4, "retirement rejects dynamic reads while preserving static metadata and parents");
+    rejects([&] { map->shuffle_dep(); }, "no runtime dependency");
+    auto bad_metrics = p;
+    bad_metrics.make_registered_metrics = [] { return std::make_shared<cspark::executor::TaskMetrics>(); };
+    auto unregistered = std::make_shared<s::NativeStageInput>(bad_metrics, domain);
+    auto bad = std::make_shared<s::ResultStage>(42, unregistered, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 9);
+    rejects([&] { bad->observe_native_attempt(1, 1); }, "registered metrics");
+    check(!bad->native_round() && !bad->latest_info()->task_metrics, "invalid metrics cannot become an observed native attempt");
+    rejects([&] { s::NativeStageInput invalid(p, std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{1, {}}, {1, {}}})); }, "duplicate Task");
+    rejects([&] { s::ResultStage invalid(43, input, std::vector<int32_t>{1}, std::vector<s::Stage::Ptr>{}, 9); }, "outside unique dense domain");
+}
+
 }
 int main() {
-    try { nodes_and_jobs();attempts();std::cout << "Stage nodes, factory and attempt contracts passed\n";return 0; }
+    try { nodes_and_jobs();attempts();native_nodes();std::cout << "Stage nodes, factory and attempt contracts passed\n";return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n';return 1; }
 }

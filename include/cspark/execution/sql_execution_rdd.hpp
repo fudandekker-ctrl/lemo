@@ -33,11 +33,16 @@ public:
     // Synchronous native EP compilation must use this same captured config,
     // rather than the caller's ambient SQLConf or another configuration copy.
     sql::internal::SQLConf::ExistingScope captured_execution_conf_scope() const;
+    // Native Job attachment provenance. These are the actual constructing
+    // Context's property values, independent of later caller-thread mutation.
+    const std::shared_ptr<const LocalProperties> &captured_local_properties() const { return local_properties_; }
+    std::string formatted_class_name() const override { return "SQLExecutionRDD"; }
 protected:
     Partitions get_partitions() const override;
 private:
     sql::internal::SQLConf::Ptr executor_conf() const;
     const sql::internal::SQLConf::Entries sql_configs_;
+    const std::shared_ptr<const LocalProperties> local_properties_;
     const std::shared_ptr<const rdd::Partitioner> partitioner_;
     mutable std::once_flag conf_once_;
     mutable sql::internal::SQLConf::Ptr executor_conf_;

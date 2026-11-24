@@ -208,12 +208,12 @@ cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp
   src/master/planning/physical_fragment.cpp src/master/planning/physical_regions.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
   src/master/planning/physical_adaptive.cpp src/master/planning/adaptive_compilation.cpp src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
-cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
+cspark_module(cspark_master src/master/query/native_job.cpp src/master/cluster/registry.cpp src/master/query/query_service.cpp
   src/master/query/coordinator.cpp src/master/query/stage_outputs.cpp src/master/query/output_tracker.cpp src/master/query/shuffle_manager.cpp src/master/query/materialization.cpp src/master/query/dag_scheduler.cpp
   src/master/scheduling/scheduling.cpp src/master/scheduling/task_scheduler.cpp src/master/scheduling/task_set_manager.cpp src/master/scheduling/scheduler_backend.cpp src/master/scheduling/fifo_queue.cpp
   src/master/recovery/execution_context.cpp)
 target_link_libraries(cspark_master PUBLIC cspark_master_planning
-  PRIVATE cspark_result cspark_worker_client cspark_executor cspark_storage_base)
+  PRIVATE cspark_result cspark_worker_client cspark_executor cspark_storage_base cspark_scheduler_core)
 
 cspark_module(cspark_metadata_client src/catalog/metadata_client.cpp src/catalog/metadata_rpc_client.cpp src/catalog/metadata_wire.cpp)
 target_link_libraries(cspark_metadata_client PUBLIC cspark_common cspark_transport)
@@ -228,7 +228,7 @@ cspark_module(cspark_transaction src/transaction/internal.cpp src/transaction/fi
 target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-cspark_module(cspark_entry src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_aqe_observer.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
+cspark_module(cspark_entry src/cli/native_job_compilation.cpp src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_aqe_observer.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
   src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
 target_link_libraries(cspark_entry PRIVATE cspark_runtime_filter ${CMAKE_DL_LIBS})
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
@@ -2403,6 +2403,11 @@ if(BUILD_TESTING)
   target_compile_options(native_insert_contract_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME native_insert_contract COMMAND native_insert_contract_test)
   set_tests_properties(native_insert_contract PROPERTIES TIMEOUT 30)
+  add_executable(native_job_test tests/master/native_job_test.cpp)
+  target_link_libraries(native_job_test PRIVATE cspark_master cspark_entry cspark_table cspark_scheduler_core)
+  target_compile_options(native_job_test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME native_job COMMAND native_job_test)
+  set_tests_properties(native_job PROPERTIES TIMEOUT 30)
   add_executable(stage_statistics_test tests/master/stage_statistics_test.cpp)
   target_link_libraries(stage_statistics_test PRIVATE cspark_master cspark_entry cspark_table)
   target_compile_options(stage_statistics_test PRIVATE -Wall -Wextra -Wpedantic)
@@ -2657,7 +2662,7 @@ if(BUILD_TESTING)
     protocol_wire_fixture worker_node_test worker_execution_test shuffle_materialization_test
     master_control_test scheduler_scale_test cluster_service_fixture cluster_registry_test
     hdfs_test hdfs_result_test aggregate_contract_fixture scan_test s3_write_test
-    stage_statistics_test dataset_test pg_gateway_test native_query_test
+    native_job_test stage_statistics_test dataset_test pg_gateway_test native_query_test
     consumption_test plan_service_test typed_execution_test
     native_analysis_test native_physical_pipeline_test topn_offset_cost_test task_test scheduler_test
     network_test task_result_metadata_test task_definition_test

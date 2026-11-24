@@ -862,3 +862,5 @@ Codec双端只在精确actual Window图中认证Order保持完整schema/type/col
 3d8b6a1f完整19文件独立固定源码审查未发现可操作问题；58b55991/13afc8b3完整回归与字符串修订复审关闭Range预选描述P3，d48f7267完整5文件复审确认三处fixture依据，55783925完整3文件复审确认remote集合未掩盖非空桶遗漏，指出旧空文件描述P3已在本段直接修正。均未自行构建或运行测试，最终报告终态由主线程核对。Hash AQE/coalescing、故障恢复及其余父族/函数/frame不在本次实证范围；PG PARTITION BY由[后继入口](planning-kernel.md#native-pg-hash-ranking-window)独立承接，本RDD批不认证该PG验收，后继真实PG 32正例/23拒绝已独立通过。
 
 修复后的三份精确失败fixture已核无活动open引用，回收Parquet共87995B；保原报告/失败日志/selected统计，[清理回执](../../runs/cleanup/20261124-native-hash-window-fixtures/report.json)。
+
+Native Result Job B增量为NativeSparkContext增加真实SparkConf(false)/源default ResourceProfile观察（无Spark资源覆盖的native host，源进程首次默认配置仍权威）；cleaner可表达实际absence，未安装Shuffle/driver保护保持。SQLExecutionRDD同时捕获原Context LocalProperties深快照，不在异步执行线程重读ambient属性。入口从actual RDD/dependencies采集readonly Stage provenance及metrics registration Context，不保planningDB；本增量尚待集中构建/运行，完整合同归[调度owner](spark-scheduler.md#native-result-job-handoff)。

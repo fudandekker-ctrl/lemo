@@ -1,5 +1,6 @@
 #include "cspark/cli/native_rdd_execution.hpp"
 #include "cspark/cli/native_aqe_observer.hpp"
+#include "cspark/cli/native_job_compilation.hpp"
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/sort_exec.hpp"
@@ -866,6 +867,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     std::map<p::NodeId,Encoding> encodings;
     std::vector<Output> outputs;
     std::unordered_map<const NativeShuffledRDD *,uint32_t> exchanges;
+    std::vector<NativeJobShuffleCapture> job_shuffles;
     std::map<uint32_t,e::exchange::ShuffleOrigin> shuffle_origins;
     std::set<uint32_t> coalescible_exchanges;
     std::map<uint32_t,NativeShuffleQueryStageBinding> actual_shuffle_bindings;
@@ -885,6 +887,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
             for(auto ordinal:hash->input_ordinals()) fields.push_back(shuffle->input_schema().at(ordinal).id);
         }
         const auto id=next_exchange++;
+        job_shuffles.push_back({shuffle,id});
         maps.exchanges.emplace_back(id,0,hash?ExchangeKind::Hash:ExchangeKind::Gather,buckets,0,fields);
         for(auto &part:maps.partitions) part.output_ports={{0,hash?OutputLayout::Hash:OutputLayout::Single,buckets,0,0,fields}};
         if(const auto actual=std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region())) {
@@ -1583,6 +1586,7 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
         make_native_shuffle_query_stage_observer(std::move(observer_bindings));
     validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
     query.adaptive=std::move(adaptive);
+    query.native_job=capture_native_job_compilation(sql,query,job_shuffles);
     return {std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids)};
 }
 } // namespace cspark

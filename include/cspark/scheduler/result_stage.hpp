@@ -21,6 +21,7 @@
 #include "cspark/rdd/iterator.hpp"
 #include <any>
 #include <functional>
+namespace cspark { class DAGScheduler; class NativeJobExecution; }
 namespace cspark::test { class SchedulerStageProbe; }
 namespace cspark::scheduler {
 class ActiveJob;
@@ -31,7 +32,9 @@ public:
     using Function = std::function<std::any(TaskContext &, std::shared_ptr<IteratorNode>)>;
     ResultStage(int32_t, std::shared_ptr<rdd::RDDNode>, Function, std::vector<int32_t> partitions,
         std::vector<Ptr> parents, int32_t first_job_id, util::CallSite, int32_t resource_profile_id);
-    const Function func;
+    ResultStage(int32_t, std::shared_ptr<const NativeStageInput>, std::vector<int32_t> execution_partitions,
+        std::vector<Ptr> parents, int32_t first_job_id);
+    const Function &func() const;
     const std::vector<int32_t> partitions;
     std::shared_ptr<ActiveJob> active_job() const { return active_job_; }
     std::vector<int32_t> find_missing_partitions() const override;
@@ -40,9 +43,12 @@ private:
     // Native package-visibility adaptation: production graph writes belong to
     // the source DAGScheduler, enabled with registration/cleanup as one batch.
     friend class DAGScheduler;
+    friend class cspark::DAGScheduler;
+    friend class cspark::NativeJobExecution;
     friend class cspark::test::SchedulerStageProbe;
     void set_active_job(std::shared_ptr<ActiveJob> job) { active_job_ = std::move(job); }
     void remove_active_job() { active_job_.reset(); }
+    const Function func_;
     std::shared_ptr<ActiveJob> active_job_;
 };
 }

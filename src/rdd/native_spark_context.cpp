@@ -21,11 +21,12 @@ public:
 private:
     const std::shared_ptr<const NativeShuffleHandle::Identity> identity_;
 };
-NativeSparkContext::NativeSparkContext(CallSiteCapture capture) : capture_(std::move(capture)) {
+NativeSparkContext::NativeSparkContext(CallSiteCapture capture)
+    : configuration_(std::make_shared<SparkConf>(false)), capture_(std::move(capture)) {
     if (!capture_) throw std::invalid_argument("NativeSparkContext requires actual call-site capture");
 }
 NativeSparkContext::NativeSparkContext(CallSiteCapture capture, NativeShuffleHostOptions options)
-    : shuffle_host_(std::move(options)), shuffle_identity_(std::make_shared<NativeShuffleHandle::Identity>()),
+    : configuration_(std::make_shared<SparkConf>(false)), shuffle_host_(std::move(options)), shuffle_identity_(std::make_shared<NativeShuffleHandle::Identity>()),
       shuffle_registration_(std::make_shared<NativeShuffleRegistration>(shuffle_identity_)), capture_(std::move(capture)) {
     if (!capture_) throw std::invalid_argument("NativeSparkContext requires actual call-site capture");
 }
@@ -38,8 +39,9 @@ std::shared_ptr<shuffle::ShuffleRegistration> NativeSparkContext::shuffle_regist
     return shuffle_registration_;
 }
 std::shared_ptr<ContextCleaner> NativeSparkContext::cleaner() const {
-    if (!shuffle_host_) throw std::logic_error("NativeSparkContext Shuffle declaration host is not connected");
-    return shuffle_host_->cleaner;
+    // Absence is real for this native host's accumulator-registration role.
+    // This does not install persistence cleanup or any Shuffle/driver service.
+    return shuffle_host_ ? shuffle_host_->cleaner : nullptr;
 }
 bool NativeSparkContext::push_based_shuffle_enabled() const {
     if (!shuffle_host_) throw std::logic_error("NativeSparkContext Shuffle declaration host is not connected");
@@ -57,6 +59,11 @@ void NativeSparkContext::register_shuffle_driver(int32_t id) const {
     // This does not supply initialize/remove/cleanup or reliable storage.
     if (std::holds_alternative<NoExternalDriverRegistration>(shuffle_host_->driver_registration)) return;
     SparkContext::register_shuffle_driver(id);
+}
+resource::ResourceProfile::Ptr NativeSparkContext::default_resource_profile() const {
+    // Preserve Spark's process-first default-profile configuration authority.
+    // Do not reset the source cache or pretend SQLConf recalculates resources.
+    return resource::ResourceProfile::get_or_create_default_profile(*configuration_);
 }
 int32_t NativeSparkContext::new_rdd_id() {
     return next_rdd_id_.fetch_add(1, std::memory_order_relaxed);

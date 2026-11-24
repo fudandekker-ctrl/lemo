@@ -60,7 +60,7 @@ private:
     friend class Stage;
     static Ptr from_stage_impl(const Stage &, int32_t, std::optional<int32_t>,
         std::shared_ptr<executor::TaskMetrics>, LocalityPreferences, int32_t,
-        const std::shared_ptr<const rdd::ShuffleDependencyNode> &);
+        const std::shared_ptr<const rdd::ShuffleDependencyNode> &, std::optional<int32_t> native_shuffle_id = {});
     const int32_t attempt_id_;
 };
 }
