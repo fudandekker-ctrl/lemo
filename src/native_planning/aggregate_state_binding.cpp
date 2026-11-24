@@ -19,51 +19,50 @@ bool same_native_facts(const NativeAggregateProperties &a,const NativeAggregateP
     return true;
 }
 }
-struct NativeAggregateStateBinding::Impl {
-    // The authentic Definition owns both complete snapshots and all original
-    // annotation/default/CountRole facts. Never replace it with signature text.
-    const std::shared_ptr<const c::NativeAggregateDefinition> definition;
-    const NativeAggregateProperties facts;
-    const d::LogicalType state,carrier;
-    const std::vector<d::LogicalType> arguments;
-    const std::string engine_version,identity,codec;
-    Impl(std::shared_ptr<const c::NativeAggregateDefinition> value,NativeAggregateProperties actual,std::string issued)
-        : definition(std::move(value)),facts(std::move(actual)),state(definition->state_type()),
-          carrier(native_boundary_storage_type(state)),arguments(facts.argument_types),
-          engine_version(d::DuckDB::LibraryVersion()),identity(std::move(issued)),
-          codec(std::string("CSPARK_NATIVE_IO_1:")+native_fragment_build_id) {}
-};
-NativeAggregateStateBinding::NativeAggregateStateBinding(std::shared_ptr<const Impl> impl) : impl_(std::move(impl)) {}
-const d::LogicalType &NativeAggregateStateBinding::state_type() const {return impl_->state;}
-const d::LogicalType &NativeAggregateStateBinding::carrier_type() const {return impl_->carrier;}
-const std::vector<d::LogicalType> &NativeAggregateStateBinding::arguments() const {return impl_->arguments;}
-const std::string &NativeAggregateStateBinding::engine_version() const {return impl_->engine_version;}
-const std::string &NativeAggregateStateBinding::function_identity() const {return impl_->identity;}
-const std::string &NativeAggregateStateBinding::codec_identity() const {return impl_->codec;}
-bool NativeAggregateStateBinding::equals(const NativeAggregateStateBinding &other) const {
-    return impl_->definition->equals(*other.impl_->definition) && impl_->identity==other.impl_->identity &&
-        same_native_facts(impl_->facts,other.impl_->facts) && impl_->state.EqualsIncludingCollation(other.impl_->state) &&
-        impl_->engine_version==other.impl_->engine_version && impl_->codec==other.impl_->codec &&
-        impl_->carrier.EqualsIncludingCollation(other.impl_->carrier);
-}
-std::shared_ptr<const NativeAggregateStateBinding> qualify_native_aggregate_state(d::Connection &connection,const c::NativeAggregateFunction &function) {
-    // Low-level restoration authenticates the actual private provider first.
-    // Higher planning owns only materialization capability and codec metadata.
-    auto call=restore_native_aggregate_function(connection,function,false);
-    auto state=restore_native_aggregate_function(connection,function,true);
-    const auto issued=native_aggregate_definition_identity(connection,function);
-    auto facts=native_aggregate_properties(*call);
-    const auto &type=function.definition()->state_type();
-    if(!type.IsAggregateState() || !type.IsComplete() || !state->GetReturnType().EqualsIncludingCollation(type) ||
-        !facts.has_combine || !call->Function().HasGetStateTypeCallback() || !call->Function().HasStateCombineCallback() ||
-        call->Function().HasExportAggregateStateCallback()!=call->Function().HasImportAggregateStateCallback())
+NativeAggregateStateBinding::GCArgs NativeAggregateStateBinding::prepare(execution::PlanningOwnerAccess &access,
+        d::Connection &connection, execution::PlanningBorrow<const c::NativeAggregateFunction> function) {
+    // Restore through the actual private provider before any certificate is
+    // allocated. Display names and exported signatures cannot authenticate it.
+    auto call = restore_native_aggregate_function(connection, *function, false);
+    auto state_expression = restore_native_aggregate_function(connection, *function, true);
+    auto issued = native_aggregate_definition_identity(connection, *function);
+    auto native_facts = native_aggregate_properties(*call);
+    auto definition = function->definition();
+    auto state = definition->state_type();
+    if (!state.IsAggregateState() || !state.IsComplete() ||
+        !state_expression->GetReturnType().EqualsIncludingCollation(state) || !native_facts.has_combine ||
+        !call->Function().HasGetStateTypeCallback() || !call->Function().HasStateCombineCallback() ||
+        call->Function().HasExportAggregateStateCallback() != call->Function().HasImportAggregateStateCallback())
         throw std::invalid_argument("Native aggregate state does not have a qualified native restoration/codec contract");
-    return std::shared_ptr<const NativeAggregateStateBinding>(new NativeAggregateStateBinding(
-        std::make_shared<NativeAggregateStateBinding::Impl>(function.definition(),std::move(facts),issued)));
+    auto carrier = native_boundary_storage_type(state);
+    auto arguments = native_facts.argument_types;
+    auto stored_definition = access.member(definition);
+    auto stored_facts = c::qualify_native(std::move(native_facts));
+    auto stored_state = c::qualify_native(std::move(state));
+    auto stored_carrier = c::qualify_native(std::move(carrier));
+    auto stored_arguments = c::qualify_native(std::move(arguments));
+    auto engine = std::string(d::DuckDB::LibraryVersion());
+    auto codec = std::string("CSPARK_NATIVE_IO_1:") + native_fragment_build_id;
+    return {{stored_definition, std::move(stored_facts), std::move(stored_state), std::move(stored_carrier),
+        std::move(stored_arguments), std::move(engine), std::move(issued), std::move(codec)}};
+}
+NativeAggregateStateBinding::NativeAggregateStateBinding(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::make_tuple(std::move(args.fields))) {}
+bool NativeAggregateStateBinding::equals(const NativeAggregateStateBinding &other) const {
+    return definition()->equals(*other.definition()) && function_identity() == other.function_identity() &&
+        same_native_facts(facts(), other.facts()) && state_type().EqualsIncludingCollation(other.state_type()) &&
+        engine_version() == other.engine_version() && codec_identity() == other.codec_identity() &&
+        carrier_type().EqualsIncludingCollation(other.carrier_type());
+}
+NativeAggregateStateBinding::Ptr qualify_native_aggregate_state(d::Connection &connection,
+        const c::NativeAggregateFunction &function) {
+    auto access = execution::CurrentAccess::get();
+    auto local = access.cast<const c::NativeAggregateFunction>(function.self());
+    return c::NodeFactory<NativeAggregateStateBinding>::make(access, connection, local);
 }
 void NativeAggregateStateBinding::revalidate(d::Connection &connection,const c::NativeAggregateFunction &function) const {
-    // Both owner restoration and exact identity issuance are repeated in the
-    // actual Task environment. The exported string is never the sole proof.
+    // Repeat provider restoration and exact identity issuance in the supplied
+    // planning environment before sealing. The exported string is never the sole proof.
     const auto actual=qualify_native_aggregate_state(connection,function);
     if(!equals(*actual))throw std::invalid_argument("Native aggregate state binding differs from its actual definition");
 }
