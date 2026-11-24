@@ -19,26 +19,34 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/cast.hpp"
 namespace cspark::catalyst {
-View::View(CatalogTable desc, bool is_temp_view, Ptr body)
-    : UnaryNode(std::move(body)), desc_(std::move(desc)), is_temp_view_(is_temp_view) {
-    if (is_temp_view_storing_analyzed_plan() && !child()->resolved())
+View::GCArgs View::prepare(PlanningOwnerAccess &access, CatalogTable desc, bool temporary, Ptr body) {
+    Children raw_children{body};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (temporary && desc.properties.count(CatalogTable::view_storing_analyzed_plan) && !body->resolved())
         throw std::invalid_argument("temporary view storing analyzed plan requires resolved child");
+    return {std::move(origin), std::move(children), {qualify_native(std::move(desc)), temporary}};
 }
+View::View(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 LogicalPlan::Ptr View::copy_with_children(Children children) const {
-    return std::make_shared<View>(desc_,is_temp_view_,children.at(0));
+    auto access = CurrentAccess::get();
+    return NodeFactory<View>::make(access, desc(), is_temp_view(), children.at(0));
 }
 LogicalPlan::Ptr View::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("View has no expression fields");
-    return std::make_shared<View>(desc_,is_temp_view_,child());
+    auto access = CurrentAccess::get();
+    return NodeFactory<View>::make(access, desc(), is_temp_view(), child());
 }
 LogicalPlan::Ptr View::do_canonicalize() const {
-    if (const auto p = std::dynamic_pointer_cast<const Project>(child()); p && p->resolved()) {
+    auto access = CurrentAccess::get();
+    if (const auto p = access.cast<const Project>(child()); p && p->resolved()) {
         const auto output = p->child()->output();
         bool removable = p->output().size() == output.size();
         for (size_t i = 0; removable && i < p->project_list().size(); ++i) {
-            const auto alias = std::dynamic_pointer_cast<const Alias>(p->project_list()[i]);
-            const auto cast = alias ? std::dynamic_pointer_cast<const Cast>(alias->child()) : nullptr;
-            const auto attr = cast ? std::dynamic_pointer_cast<const AttributeReference>(cast->child()) : nullptr;
+            const auto alias = access.cast<const Alias>(p->project_list()[i]);
+            const auto cast = alias ? access.cast<const Cast>(alias->child()) : PlanningBorrow<const Cast>{};
+            const auto attr = cast ? access.cast<const AttributeReference>(cast->child()) : PlanningBorrow<const AttributeReference>{};
             removable = attr && AnnotatedType(attr->data_type(),attr->type_annotations()) == AnnotatedType(cast->data_type(),cast->type_annotations()) &&
                 attr->name() == alias->name() && output[i]->semantic_equals(*attr);
         }

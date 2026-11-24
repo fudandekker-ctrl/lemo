@@ -21,30 +21,47 @@
 namespace cspark::catalyst {
 // Source basicLogicalOperators.scala:61–70; optimization boundary, not a subquery evaluator.
 class Subquery final : public OrderPreservingUnaryNode {
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        AliasProjectionOptions options;
+        std::tuple<bool> fields;
+    };
+    friend struct NodeFactory<Subquery>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, bool correlated, AliasProjectionOptions options = {}) {
+        Children raw_children{std::move(child)};
+        auto origin = capture_origin();
+        auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+        return {std::move(origin), std::move(children), options, {correlated}};
+    }
 public:
-    Subquery(Ptr child, bool correlated, AliasProjectionOptions options = {})
-        : OrderPreservingUnaryNode(std::move(child), options), correlated_(correlated) {}
-    bool correlated() const { return correlated_; }
+    Subquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : OrderPreservingUnaryNode(access, std::move(args.origin), std::move(args.children), args.options), fields_(std::move(args.fields)) {}
+    bool correlated() const { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { OrderPreservingUnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
-    static std::shared_ptr<const Subquery> from_expression(const SubqueryExpression<LogicalPlan> &expression) {
-        return std::make_shared<Subquery>(expression.plan(), SubqueryExpression<LogicalPlan>::has_correlated_subquery(expression));
+    static PlanningBorrow<const Subquery> from_expression(const SubqueryExpression<LogicalPlan> &expression) {
+        auto access = CurrentAccess::get();
+        return NodeFactory<Subquery>::make(access, expression.plan(), SubqueryExpression<LogicalPlan>::has_correlated_subquery(expression));
     }
     std::string node_name() const override { return "Subquery"; }
-    std::string arg_string(size_t) const override { return correlated_ ? "correlated=true" : "correlated=false"; }
-    std::string code_arguments() const override { return child()->as_code() + "," + (correlated_ ? "true" : "false"); }
-    JsonFields json_fields() const override { return {{"correlated", correlated_ ? "true" : "false"}}; }
+    std::string arg_string(size_t) const override { return correlated() ? "correlated=true" : "correlated=false"; }
+    std::string code_arguments() const override { return child()->as_code() + "," + (correlated() ? "true" : "false"); }
+    JsonFields json_fields() const override { return {{"correlated", correlated() ? "true" : "false"}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_expressions(Expressions expressions) const override {
         if (!expressions.empty()) throw std::invalid_argument("Subquery has no expression fields");
-        return copy_with_children(children());
+        return copy_with_children({child()});
     }
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<Subquery>(children.at(0), correlated_, alias_projection_options());
+        auto access = CurrentAccess::get();
+        return NodeFactory<Subquery>::make(access, children.at(0), correlated(), alias_projection_options());
     }
-    bool same_parameters(const LogicalPlan &other) const override { return correlated_ == static_cast<const Subquery &>(other).correlated_; }
-    size_t parameter_hash() const override { return std::hash<bool>{}(correlated_); }
+    bool same_parameters(const LogicalPlan &other) const override { return correlated() == static_cast<const Subquery &>(other).correlated(); }
+    size_t parameter_hash() const override { return std::hash<bool>{}(correlated()); }
 private:
-    const bool correlated_;
+    PlanningFields<bool> fields_;
 };
 } // namespace cspark::catalyst

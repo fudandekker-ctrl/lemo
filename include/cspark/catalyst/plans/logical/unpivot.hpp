@@ -23,14 +23,26 @@ public:
     using NamedList = std::vector<Named>;
     using Values = std::vector<NamedList>;
     using Aliases = std::vector<std::optional<std::string>>;
-    Unpivot(std::optional<NamedList> ids, std::optional<Values> values,
-        std::optional<Aliases> aliases, std::string variable_column_name,
-        std::vector<std::string> value_column_names, Ptr child);
-    const auto &ids() const { return ids_; }
-    const auto &values() const { return values_; }
-    const auto &aliases() const { return aliases_; }
-    const auto &variable_column_name() const { return variable_column_name_; }
-    const auto &value_column_names() const { return value_column_names_; }
+private:
+    using StoredNamedList = std::vector<cppgc::Member<const NamedExpression>>;
+    using StoredValues = std::vector<StoredNamedList>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<std::optional<StoredNamedList>, std::optional<StoredValues>, std::optional<Aliases>,
+            std::string, std::vector<std::string>> fields;
+    };
+    friend struct NodeFactory<Unpivot>;
+    static GCArgs prepare(PlanningOwnerAccess &, std::optional<NamedList>, std::optional<Values>,
+        std::optional<Aliases>, std::string, std::vector<std::string>, Ptr);
+public:
+    Unpivot(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    std::optional<NamedList> ids() const;
+    std::optional<Values> values() const;
+    const std::optional<Aliases> &aliases() const { return fields_.get<2>(); }
+    const std::string &variable_column_name() const { return fields_.get<3>(); }
+    const std::vector<std::string> &value_column_names() const { return fields_.get<4>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnresolvedUnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes metadata_output() const override { return {}; }
     bool can_be_coercioned() const;
     bool values_type_coercioned() const;
@@ -46,10 +58,7 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::UNPIVOT}; }
 private:
-    const std::optional<NamedList> ids_;
-    const std::optional<Values> values_;
-    const std::optional<Aliases> aliases_;
-    const std::string variable_column_name_;
-    const std::vector<std::string> value_column_names_;
+    PlanningFields<std::optional<StoredNamedList>, std::optional<StoredValues>, std::optional<Aliases>,
+        std::string, std::vector<std::string>> fields_;
 };
 } // namespace cspark::catalyst

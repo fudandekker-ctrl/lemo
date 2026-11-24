@@ -16,34 +16,42 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "cspark/catalyst/catalog/catalog_table.hpp"
+#include "cspark/catalyst/catalog/planning_native_catalog_table.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
 class View final : public UnaryNode {
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<QualifiedNative<CatalogTable>, bool> fields;
+    };
+    friend struct NodeFactory<View>;
+    static GCArgs prepare(PlanningOwnerAccess &, CatalogTable, bool, Ptr);
 public:
-    View(CatalogTable desc, bool is_temp_view, Ptr child);
-    const CatalogTable &desc() const { return desc_; }
-    bool is_temp_view() const { return is_temp_view_; }
+    View(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
+    const CatalogTable &desc() const { return fields_.get<0>().get(); }
+    bool is_temp_view() const { return fields_.get<1>(); }
     bool is_temp_view_storing_analyzed_plan() const {
-        return is_temp_view_ && desc_.properties.count(CatalogTable::view_storing_analyzed_plan) != 0;
+        return is_temp_view() && desc().properties.count(CatalogTable::view_storing_analyzed_plan) != 0;
     }
     Attributes output() const override { return child()->output(); }
     Attributes metadata_output() const override { return {}; }
     std::string node_name() const override { return "View"; }
-    std::string arg_string(size_t) const override { return desc_.identifier.to_string(); }
-    std::string code_arguments() const override { return quote_json(desc_.identifier.to_string()) + "," + child()->as_code(); }
-    JsonFields json_fields() const override { return {{"identifier",quote_json(desc_.identifier.to_string())},{"isTempView",is_temp_view_?"true":"false"},{"child",child()->to_json()}}; }
+    std::string arg_string(size_t) const override { return desc().identifier.to_string(); }
+    std::string code_arguments() const override { return quote_json(desc().identifier.to_string()) + "," + child()->as_code(); }
+    JsonFields json_fields() const override { return {{"identifier",quote_json(desc().identifier.to_string())},{"isTempView",is_temp_view()?"true":"false"},{"child",child()->to_json()}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     Ptr do_canonicalize() const override;
     bool same_parameters(const LogicalPlan &p) const override {
-        const auto &o = static_cast<const View &>(p); return is_temp_view_ == o.is_temp_view_ && desc_ == o.desc_;
+        const auto &o = static_cast<const View &>(p); return is_temp_view() == o.is_temp_view() && desc() == o.desc();
     }
-    size_t parameter_hash() const override { return desc_.hash_code() ^ size_t(is_temp_view_); }
+    size_t parameter_hash() const override { return desc().hash_code() ^ size_t(is_temp_view()); }
 private:
-    const CatalogTable desc_;
-    const bool is_temp_view_;
+    PlanningFields<QualifiedNative<CatalogTable>, bool> fields_;
 };
 } // namespace cspark::catalyst
