@@ -65,6 +65,26 @@ void provenance() {
     rejects([&]{NativeSQLConfLease::acquire(custom);});
     auto warned=std::make_shared<SQLConf>([](const std::string &){});
     rejects([&]{NativeSQLConfLease::acquire(warned);});
+    // The rejected ownership must be an actual planning Root, not just a
+    // same-address native marker. Its release stays with the submitting owner.
+    PlanningHeapHost host;
+    PlanningRoot<Target> hidden_root;
+    std::weak_ptr<SQLConf> hidden_conf;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto hidden_lease=NativeSQLConfLease::create();hidden_conf=hidden_lease.get();
+        hidden_root=access.export_root(make_target(access,std::move(hidden_lease)));
+    });
+    struct RootWrapper {SQLConf::Ptr original;PlanningRoot<Target> hidden;};
+    auto rooted_wrapper=std::make_shared<RootWrapper>(RootWrapper{conf,std::move(hidden_root)});
+    SQLConf::Ptr rooted_alias(rooted_wrapper,conf.get());
+    rejects([&]{NativeSQLConfLease::acquire(rooted_alias);});
+    SQLConf::Ptr rooted_deleter(conf.get(),[keep=rooted_wrapper](SQLConf *){(void)keep;});
+    rejects([&]{NativeSQLConfLease::acquire(rooted_deleter);});
+    rooted_wrapper.reset();rooted_alias.reset();host.collect();
+    check(!hidden_conf.expired(),"custom deleter counterexample no longer owns its actual planning Root");
+    rooted_deleter.reset();host.collect();
+    check(hidden_conf.expired(),"rejected control block was retained by SQLConf qualification");
+    host.close();
     auto qualified=qualify_native(lease);qualified.get().validate();
 }
 void warning_routing_and_cycles() {

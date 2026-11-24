@@ -83,5 +83,14 @@ Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验
 
 [PlanningLazyTry](../../include/cspark/catalyst/util/lazy_try.hpp)仅在需要持久 typed initializer 的规划策略中使用。它的 State 保存 initializer Member、可选成功 Stored、同一 PlanningFailure Member 与完成位；普通错误只初始化一次、重复 get 传播同一 record，bad_alloc 留未完成以便再试，void 支持完成标记。成功读返回当前帧 local 值而非指向 managed 容器内部的裸引用；原生 LazyTry 的引用/独占句柄/并发调用合同保持原样。失败记录和 typed facade 归[规划错误](../../include/cspark/catalyst/analysis/planning_failure.hpp)唯一实现，本族不另造异常表或错误快照。
 
-证据准备覆盖[deferred 原语](../../tests/catalyst/planning_deferred_test.cpp)的共享 cursor、mapper 延后、replay prefix、闭合 Cartesian、typed failure/cause 身份、codec 分配失败、跨帧拒绝及无隐藏 Root；[原 LazyTry 测试](../../tests/catalyst/lazy_try_test.cpp)保留全部 native oracle，追加 managed 成功/失败/void、bad_alloc、同 record、跨帧和真实缓存环回收；[规则原测试](../../tests/catalyst/rules_test.cpp)保留原固定点/日志/验证/配置 oracle，测试观察 callback 只活在当前 native 调用栈；[managed 规则测试](../../tests/catalyst/managed_rules_test.cpp)另覆盖真实规则/Executor 回链与闭合 provider/sink 回收。具体 QueryPlanner 原候选 fixture 仍随实际 LP 构造迁移，未构建测试不能写成通过；统一目标/链接由整图集成登记。
+证据准备覆盖[deferred 原语](../../tests/catalyst/planning_deferred_test.cpp)的共享 cursor、mapper 延后、replay prefix、闭合 Cartesian、typed failure/cause 身份、codec 分配失败、跨帧拒绝及无隐藏 Root；[原 LazyTry 测试](../../tests/catalyst/lazy_try_test.cpp)保留全部 native oracle，追加 managed 成功/失败/void、bad_alloc、同 record、跨帧和真实缓存环回收；[规则原测试](../../tests/catalyst/rules_test.cpp)保留原固定点/日志/验证/配置 oracle，测试观察 callback 只活在当前 native 调用栈；[managed 规则测试](../../tests/catalyst/managed_rules_test.cpp)另覆盖真实规则/Executor 回链与闭合 provider/sink 回收。原 QueryPlanner 候选顺序、共享 placeholder cursor、延后替换与耗尽释放 planner 的 fixture 已迁为真实 managed 字段/工厂；Tracker 原 phase/rule/callback/TLS 断言亦已迁移，需与其余真实 LP 家族接口汇合构建，未运行不能写成通过；统一目标/链接由整图集成登记。
+
+
+### 原生 SQLConf 身份与规划 warning 的交接
+
+[NativeSQLConfLease / PlanningSQLConfWarningScope](../../include/cspark/catalyst/planning_sql_conf.hpp)保留同一个实际 SQLConf，既不将 SQLConf 整类迁 GC，也不 clone/snapshot 替代传入对象。低层 `SQLConf::create_native_safe()` 以标准控制块创建默认无外部 Warning 的原生对象并写入私有弱 owner stamp；`is_native_safe` 同时核对原 get 和双向 owner_before。普通 public/derived 构造、自定义 Warning、其他 owner 的 alias 与 custom deleter 不因此获得 GC 附件资格；它们的原非规划 API 仍有效。相同 canonical 控制块且相同原指针的良性 alias 可用。原 clone/fallback 默认创建点改用该工厂，不改变 clone 的独立身份或 fallback 的线程身份；不能用 clone 绕过来源校验。
+
+GC field 只接受具体 lease 的 NativeQualification；reader 保留原 settings 字符串表，未知 std::function/options 不整体豁免。规划图捕获的 warning 另存实际 PlanningClosure Member，激活时在当前 owner/frame 同步词法范围内创建 warning scope；scope 可以由局部 unique_ptr 持有，但不得越过其帧或线程，既不把 closure 写回 SQLConf，也不增加 Task wire。原 nonempty native Warning 仍先执行；没有它时才按同一 SQLConf 身份查找当前 scope 链，未匹配或 scope 退出仍走原 clog。ReadOnlySQLConf/Task 配置来源不因 lease 入口被替换。
+
+[原 SQLConf 测试](../../tests/configuration/sql_conf_test.cpp)保留 native suite，补工厂、弱 stamp、原设置动态可见、alias/custom deleter 和 native Warning 优先级断言；[规划配置测试](../../tests/catalyst/planning_sql_conf_test.cpp)准备了实际 Root 隐藏在非 canonical alias/deleter 的拒绝及释放反例、同身份 ExistingScope、typed warning 路由/嵌套恢复和 Target↔Closure 真循环回收。上述代码仍为隔离分支待验证，不以类型声明、资格检查或测试存在证明整图已完成。
 
