@@ -930,6 +930,8 @@ apply 使用 FILTER 模式、已登记 ruleId 及原向下遍历。先删除 lit
 
 其余 Filter 按原合取项顺序分组：仅确定性 condition 且孩子 constraints.contains(condition) 时删除。没有可删项时返回原 Filter，全部可删时返回孩子，否则按原顺序 reduce(And) 重建 Filter。采用既有 QueryPlanConstraints/ExpressionSet 身份与 native 比较资格，不自行推导新约束，不吞约束服务错误。C++ 适配是查询配置快照、必要的 native NULL-safe equality 服务和合取表达式配置；新条件保留 native 投影预算并清除旧 empty-to-null 证明。约束配置沿既有计划 lazy snapshot 合同，不在同一棵已求过约束的树上切换配置重新解释缓存。
 
+原PruneFilters注册夹具已迁移到NodeFactory/Member/受管源批次；Native NULL-safe equality回调显式捕获原实际NativePlanningConnection资格值，按同Connection重建短生命周期compiler，不保Fixture栈引用。原33处check文本计数、全部原字符串预期、streaming/关闭约束传播/服务缺失后重试及native Task合同保留。未改产品规则，尚未构建/运行，待本关系规则组集中验证。
+
 [catalyst_prune_filters](../../tests/duckdb/prune_filters_test.cpp)验证常量顺序、typed NULL、非 Boolean/非 literal 反例、流式配置、LeftOuter 保留侧/补 NULL 侧、Union 位置约束、Inner Join 多约束和反向等式、部分/完整删除、剩余项顺序、非确定性保护及独立树上的关闭配置。另检查 native 约束服务缺失的错误透传、补服务后 lazy 计算可重试；非确定性条件无需读取该服务。测试使用真实 Filter/Project/Join/Union 约束，未伪造约束集合。源 PruneFiltersSuite 的 Once(EliminateSubqueryAliases)→FixedPoint(1)(CombineFilters→PruneFilters→PushPredicateThroughNonJoin→PushPredicateThroughJoin) 已用于具名组合验证；源随机/IN 案例不由自定义非确定性描述冒称原生 Rand 执行完成。
 
 普通重复/部分过滤通过真实 SparkPlanner→EnsureRequirements→完整 DuckDB Task 前后对照，覆盖 NULL、重复值及结果；常量 true 路径也实际执行。false 生成的空 LocalRelation 在 Task 测试中由叶夹具提供空原生输入，只证明规则描述与该输入条件下的结果，不能作为正式 LocalRelation 扫描后端已接通的证据。普通算子之间没有导出/导入或物化。本轮未运行上游 JVM suites、生产 PG SQL、多 Worker/Shuffle、流式执行或取消/恢复。完整默认 Optimizer、QueryExecution 和生产切换继续待完成。
