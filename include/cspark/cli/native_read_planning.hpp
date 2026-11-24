@@ -32,7 +32,7 @@ std::shared_ptr<catalyst::CatalogManager> make_bound_native_read_catalog();
 std::shared_ptr<const NativeReadAnalysisDiagnostics> make_native_read_log_diagnostics();
 // Capture the actual invoking native stack. No SQL source location is claimed;
 // platforms without a native stack facility reject instead of returning a label.
-NativeSparkContext::CallSiteCapture native_read_stack_call_site_capture();
+NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture();
 // Application-owned environment, shared across requests. Each request and each
 // native compilation obtains a separate Connection from this exact runtime.
 // The entry composes a real planning-only RDD provider, never Worker callbacks.

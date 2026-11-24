@@ -1,9 +1,47 @@
 // Native host adaptation of Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // SparkContext.scala:378-385,799-803,2451-2456,2887-2890; Utils.scala:2996-3003.
 #include "cspark/rdd/native_spark_context.hpp"
+#include <map>
+#include <mutex>
 #include <stdexcept>
 #include "cspark/rdd/shuffle_dependency.hpp"
 namespace cspark {
+namespace {
+struct NativeContextOwners {
+    std::mutex mutex;
+    std::map<const NativeSparkContext *, std::weak_ptr<NativeSparkContext>> owners;
+};
+NativeContextOwners &native_context_owners() { static NativeContextOwners owners; return owners; }
+std::shared_ptr<NativeSparkContext> publish_native_context(std::shared_ptr<NativeSparkContext> context) {
+    auto &registry = native_context_owners();
+    std::lock_guard<std::mutex> guard(registry.mutex);
+    for (auto it = registry.owners.begin(); it != registry.owners.end();)
+        if (it->second.expired()) it = registry.owners.erase(it); else ++it;
+    registry.owners.emplace(context.get(), context);
+    return context;
+}
+}
+std::shared_ptr<NativeSparkContext> NativeSparkContext::create_native_safe(NativeCallSiteCapture capture) {
+    if (!capture) throw std::invalid_argument("owned native Context requires its actual call-site source");
+    return publish_native_context(std::make_shared<NativeSparkContext>(capture));
+}
+std::shared_ptr<NativeSparkContext> NativeSparkContext::create_native_safe(NativeCallSiteCapture capture,
+        NativeShuffleHostOptions options) {
+    if (!capture) throw std::invalid_argument("owned native Context requires its actual call-site source");
+    if (!std::holds_alternative<NoExternalDriverRegistration>(options.driver_registration) || options.cleaner.use_count())
+        throw std::invalid_argument("owned native Context callbacks require explicit native provider qualification");
+    return publish_native_context(std::make_shared<NativeSparkContext>(capture, std::move(options)));
+}
+bool NativeSparkContext::is_native_safe(const std::shared_ptr<NativeSparkContext> &context) {
+    if (!context) return false;
+    auto &registry = native_context_owners();
+    std::lock_guard<std::mutex> guard(registry.mutex);
+    const auto found = registry.owners.find(context.get());
+    if (found == registry.owners.end()) return false;
+    const auto actual = found->second.lock();
+    return actual && actual.get() == context.get() &&
+        !actual.owner_before(context) && !context.owner_before(actual);
+}
 class NativeShuffleRegistration final : public shuffle::ShuffleRegistration {
 public:
     explicit NativeShuffleRegistration(std::shared_ptr<const NativeShuffleHandle::Identity> identity)

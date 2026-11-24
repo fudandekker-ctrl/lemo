@@ -68,6 +68,35 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
 }
 p::PlanIdentity identity() { return {p::PlanId(native_physical::compilation_identity()), 0}; }
 p::SessionId session_identity() { return p::SessionId(native_physical::compilation_identity()); }
+util::CallSite native_provenance_call_site() { return {"native provenance", "native provenance"}; }
+void actual_native_owner_provenance() {
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto *database = &runtime->database();
+    auto same_runtime = std::shared_ptr<NativePlanningRuntime>(runtime, runtime.get());
+    auto wrong_runtime = std::shared_ptr<NativePlanningRuntime>(runtime.get(), [keep = runtime](NativePlanningRuntime *) {});
+    check(NativePlanningRuntime::is_native_safe(runtime) && NativePlanningRuntime::is_native_safe(same_runtime) &&
+        !NativePlanningRuntime::is_native_safe(wrong_runtime) && &same_runtime->database() == database,
+        "native runtime provenance retains the real database and rejects a substituted control block");
+    auto context = NativeSparkContext::create_native_safe(&native_provenance_call_site,
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    auto same_context = std::shared_ptr<NativeSparkContext>(context, context.get());
+    auto wrong_context = std::shared_ptr<NativeSparkContext>(context.get(), [keep = context](NativeSparkContext *) {});
+    check(NativeSparkContext::is_native_safe(context) && NativeSparkContext::is_native_safe(same_context) &&
+        !NativeSparkContext::is_native_safe(wrong_context),
+        "native Context provenance checks both the actual pointer and its original factory control block");
+    check(context->new_rdd_id() == 0 && same_context->new_rdd_id() == 1 && context->new_shuffle_id() == 0,
+        "qualification does not clone Context counters or create replacement source identities");
+    auto ordinary_context = std::make_shared<NativeSparkContext>(&native_provenance_call_site);
+    check(!NativeSparkContext::is_native_safe(ordinary_context),
+        "ordinary native constructors do not automatically qualify managed-field backing");
+    bool hidden_cleaner_rejected = false;
+    try {
+        auto hidden = std::shared_ptr<ContextCleaner>(nullptr, [](ContextCleaner *) {});
+        (void)NativeSparkContext::create_native_safe(&native_provenance_call_site,
+            NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, std::move(hidden)));
+    } catch (const std::invalid_argument &) { hidden_cleaner_rejected = true; }
+    check(hidden_cleaner_rejected, "a null-looking external cleaner control block is not an empty native callback");
+}
 void application_release_keeps_actual_observer_owner() {
     auto conf = std::make_shared<sql::internal::SQLConf>(); configure(conf);
     conf->set_conf_string("spark.sql.shuffle.partitions", "4");
@@ -298,7 +327,7 @@ int main() {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }));
-        contracts(); application_release_keeps_actual_observer_owner(); std::cout << "Actual native read entry composition contracts passed\n";
+        actual_native_owner_provenance(); contracts(); application_release_keeps_actual_observer_owner(); std::cout << "Actual native read entry composition contracts passed\n";
     }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

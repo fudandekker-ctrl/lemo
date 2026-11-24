@@ -6,8 +6,36 @@
 #include <duckdb/main/config.hpp>
 #include <duckdb/main/valid_checker.hpp>
 #include <stdexcept>
+#include <map>
+#include <mutex>
 
 namespace cspark {
+namespace {
+struct RuntimeOwners {
+    std::mutex mutex;
+    std::map<const NativePlanningRuntime *, std::weak_ptr<NativePlanningRuntime>> owners;
+};
+RuntimeOwners &runtime_owners() { static RuntimeOwners owners; return owners; }
+}
+std::shared_ptr<NativePlanningRuntime> NativePlanningRuntime::create_native_safe(const NativeOptimizerOptions &options) {
+    auto runtime = std::make_shared<NativePlanningRuntime>(options);
+    auto &registry = runtime_owners();
+    std::lock_guard<std::mutex> guard(registry.mutex);
+    for (auto it = registry.owners.begin(); it != registry.owners.end();)
+        if (it->second.expired()) it = registry.owners.erase(it); else ++it;
+    registry.owners.emplace(runtime.get(), runtime);
+    return runtime;
+}
+bool NativePlanningRuntime::is_native_safe(const std::shared_ptr<NativePlanningRuntime> &runtime) {
+    if (!runtime) return false;
+    auto &registry = runtime_owners();
+    std::lock_guard<std::mutex> guard(registry.mutex);
+    const auto found = registry.owners.find(runtime.get());
+    if (found == registry.owners.end()) return false;
+    const auto actual = found->second.lock();
+    return actual && actual.get() == runtime.get() &&
+        !actual.owner_before(runtime) && !runtime.owner_before(actual);
+}
 NativeOptimizerOptions physical_kernel_options(NativeOptimizerOptions options) {
     options.rules.emplace(NativeOptimizerRule::InClause, false);
     const auto grouping = options.rules.find(NativeOptimizerRule::DistributedGroupingSets);

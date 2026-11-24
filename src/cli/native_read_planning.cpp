@@ -162,7 +162,7 @@ util::CallSite capture_native_stack() {
 } // namespace
 std::shared_ptr<c::CatalogManager> make_bound_native_read_catalog() { return std::make_shared<BoundCatalogManager>(); }
 std::shared_ptr<const NativeReadAnalysisDiagnostics> make_native_read_log_diagnostics() { return std::make_shared<LogDiagnostics>(); }
-NativeSparkContext::CallSiteCapture native_read_stack_call_site_capture() { return [] { return capture_native_stack(); }; }
+NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture() { return &capture_native_stack; }
 NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime> runtime,
         std::shared_ptr<NativeSparkContext> context, std::shared_ptr<c::CatalogManager> catalog,
         std::shared_ptr<c::HintErrorHandler> hints, std::shared_ptr<sql::ExperimentalMethods> experimental,

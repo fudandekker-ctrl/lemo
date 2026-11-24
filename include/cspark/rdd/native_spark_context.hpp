@@ -19,6 +19,13 @@ namespace cspark {
 class NativeSparkContext final : public SparkContext {
 public:
     using CallSiteCapture = std::function<util::CallSite()>;
+    using NativeCallSiteCapture = util::CallSite (*)();
+    // These sources have no captured native/managed owning payload. Custom
+    // captures retain the ordinary native API and require their own reviewed
+    // source witness before a planning graph can hold them.
+    static std::shared_ptr<NativeSparkContext> create_native_safe(NativeCallSiteCapture);
+    static std::shared_ptr<NativeSparkContext> create_native_safe(NativeCallSiteCapture, NativeShuffleHostOptions);
+    static bool is_native_safe(const std::shared_ptr<NativeSparkContext> &);
     explicit NativeSparkContext(CallSiteCapture);
     NativeSparkContext(CallSiteCapture, NativeShuffleHostOptions);
     int32_t new_shuffle_id() override;
