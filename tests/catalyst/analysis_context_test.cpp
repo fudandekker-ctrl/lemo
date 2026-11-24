@@ -179,9 +179,9 @@ void thread_isolation(cspark::execution::PlanningHeapHost &heap) {
     std::exception_ptr failure;
     std::thread worker([&] {
         try {
-            heap.invoke([](PlanningOwnerAccess &) {
+            heap.invoke([&parent](PlanningOwnerAccess &access) {
                 Context::with_new_analysis_context([&] { const auto initial=Context::get();
-                check(initial->values().referred_temp_function_names->empty(), "new caller has independent initial context");
+                check(initial!=access.borrow(parent) && initial->values().referred_temp_function_names->empty(), "new caller has independent initial context");
                 Context::with_analysis_context(view("worker"),4,[&] {
                     Context::get()->values().referred_temp_function_names->insert("worker");
                     check(Context::get()->values().nested_view_depth==1,"caller-local nested view depth");
