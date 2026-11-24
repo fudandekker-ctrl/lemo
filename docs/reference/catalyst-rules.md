@@ -4058,3 +4058,6 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 
 集中注册构建首轮终态：collector 4e8556c99，424个登记选择，`20261125-planning-graph-registered-consumers-r1` 构建64个目标失败、零测试执行；runner environment-failure为真实源码/夹具错误，不是依赖环境故障。后续补齐QueryExecution与SparkPlanner测试封闭native角色的prepare（仍校验其原native宿主）；HybridAnalyzer保同一typed FixedFailure/实际计划Root，改为直接throw后在catch捕获current_exception，避免make_exception_ptr要求复制不可复制的外部Root。NativeCoalesce split闭包显式捕获实际SplitCounter和原row_ranges值，仍生成原分区/rowgroup，原生聚合观察使用成员视图索引。原断言/SQL字符串保留，未修改产品状态权威、计算或恢复机制。此补齐包尚未重验；下一步固定修正快照，以同一424项选择集中构建/运行，不将首轮名单或已提交修正写成验证通过。
+
+
+集中注册构建第二轮继续收集时，ResolveHints夹具的overridden观察暴露QualifiedNative列表读取角色不匹配：现FieldRead保留资格包装，原出口要求HintInfo值列表。夹具改为逐项显式get取得同一不可变HintInfo值，保原回调顺序/覆盖记录与断言；不扩展FieldRead通用解包，不改Hint状态或产品规则。此修正待固定后集中重验，collector 5706834fb仍在原快照构建阶段，未运行测试。

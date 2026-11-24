@@ -44,7 +44,7 @@ class Handler final:public HintErrorHandler {
 public:
     Handler(PlanningOwnerAccess &access,GCArgs &&args)noexcept:HintErrorHandler(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{HintErrorHandler::Trace(v);fields_.Trace(v);}
     int unmatched_calls()const{return fields_.get<0>();}std::set<std::vector<std::string>> unmatched()const{return {fields_.get<1>().begin(),fields_.get<1>().end()};}const std::vector<std::string> &unrecognized()const{return fields_.get<2>();}void clear_unrecognized()const{fields_.get<2>().clear();}
-    std::vector<HintInfo> overridden()const{auto access=CurrentAccess::get();return FieldRead<StoredHints>::read(access,fields_.get<3>());}
+    std::vector<HintInfo> overridden()const{std::vector<HintInfo> result;for(const auto &hint:fields_.get<3>())result.push_back(hint.get());return result;}
     void hint_not_recognized(const std::string &name,const Expressions &)const override{fields_.get<2>().push_back(name);}
     void hint_relations_not_found(const std::string &,const std::vector<std::any> &parameters,const std::set<std::vector<std::string>> &names)const override{check(!parameters.empty() && std::any_cast<Expression::Ptr>(&parameters[0]),"callbacks retain original expression objects");++fields_.get<0>();fields_.get<1>().assign(names.begin(),names.end());}
     void join_not_found_for_join_hint(const HintInfo &)const override{throw std::runtime_error("unexpected join callback");}
