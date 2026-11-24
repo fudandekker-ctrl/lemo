@@ -22,13 +22,24 @@
 namespace cspark::catalyst {
 // Optimization placeholder: decorrelation must rewrite it before physical planning.
 class DomainJoin final : public UnaryNode {
+private:
+    using StoredAttributes = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<StoredAttributes, cppgc::Member<const JoinType>, std::optional<cppgc::Member<const Expression>>> fields;
+    };
+    friend struct NodeFactory<DomainJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &, Attributes, Ptr, JoinType::Ptr, std::optional<Expression::Ptr> = {});
+    static GCArgs prepare(PlanningOwnerAccess &access, Attributes attributes, Ptr child) {
+        return prepare(access, std::move(attributes), std::move(child), NodeFactory<Inner>::make(access));
+    }
 public:
-    DomainJoin(Attributes domain_attrs, Ptr child,
-        JoinType::Ptr join_type = std::make_shared<Inner>(),
-        std::optional<Expression::Ptr> condition = {});
-    const Attributes &domain_attrs() const { return domain_attrs_; }
-    const JoinType::Ptr &join_type() const { return join_type_; }
-    const std::optional<Expression::Ptr> &condition() const { return condition_; }
+    DomainJoin(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Attributes domain_attrs() const;
+    JoinType::Ptr join_type() const;
+    std::optional<Expression::Ptr> condition() const;
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override;
     AttributeSet produced_attributes() const override;
     std::string node_name() const override { return "DomainJoin"; }
@@ -42,8 +53,6 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const Attributes domain_attrs_;
-    const JoinType::Ptr join_type_;
-    const std::optional<Expression::Ptr> condition_;
+    PlanningFields<StoredAttributes, cppgc::Member<const JoinType>, std::optional<cppgc::Member<const Expression>>> fields_;
 };
 } // namespace cspark::catalyst

@@ -18,92 +18,108 @@
 #include "cspark/catalyst/plans/logical/domain_join.hpp"
 
 namespace cspark::catalyst {
-DomainJoin::DomainJoin(Attributes domain_attrs, Ptr child, JoinType::Ptr join_type,
-        std::optional<Expression::Ptr> condition)
-    : UnaryNode(std::move(child)), domain_attrs_(std::move(domain_attrs)),
-      join_type_(std::move(join_type)), condition_(std::move(condition)) {
-    if (!join_type_ || !(dynamic_cast<const Inner *>(join_type_.get()) ||
-            dynamic_cast<const LeftOuter *>(join_type_.get()))) {
+DomainJoin::GCArgs DomainJoin::prepare(PlanningOwnerAccess &access, Attributes attributes, Ptr child,
+        JoinType::Ptr join_type, std::optional<Expression::Ptr> condition) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (!join_type || !(access.cast<const Inner>(join_type) || access.cast<const LeftOuter>(join_type)))
         throw std::invalid_argument("Unsupported domain join type");
-    }
-    for (const auto &attribute : domain_attrs_) {
-        if (!attribute) throw std::invalid_argument("null DomainJoin domain attribute");
-    }
-    if (condition_ && !*condition_) throw std::invalid_argument("null DomainJoin condition");
+    for (const auto &attribute : attributes) if (!attribute) throw std::invalid_argument("null DomainJoin domain attribute");
+    if (condition && !*condition) throw std::invalid_argument("null DomainJoin condition");
+    StoredAttributes stored;
+    stored.reserve(attributes.size());
+    for (const auto &attribute : attributes) stored.push_back(access.member(attribute));
+    std::optional<cppgc::Member<const Expression>> stored_condition;
+    if (condition) stored_condition.emplace(access.member(*condition));
+    return {std::move(origin), std::move(children), {std::move(stored), access.member(join_type), std::move(stored_condition)}};
 }
+DomainJoin::DomainJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+LogicalPlan::Attributes DomainJoin::domain_attrs() const { auto access = CurrentAccess::get(); return FieldRead<StoredAttributes>::read(access, fields_.get<0>()); }
+JoinType::Ptr DomainJoin::join_type() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
+std::optional<Expression::Ptr> DomainJoin::condition() const { auto access = CurrentAccess::get(); return FieldRead<std::optional<cppgc::Member<const Expression>>>::read(access, fields_.get<2>()); }
 LogicalPlan::Attributes DomainJoin::output() const {
-    auto result = domain_attrs_;
+    auto result = domain_attrs();
+    auto access = CurrentAccess::get();
     auto child_output = child()->output();
-    if (dynamic_cast<const LeftOuter *>(join_type_.get())) {
+    if (access.cast<const LeftOuter>(join_type())) {
         for (auto &attribute : child_output) attribute = attribute->with_nullability(true);
     }
     result.insert(result.end(), child_output.begin(), child_output.end());
     return result;
 }
 AttributeSet DomainJoin::produced_attributes() const {
-    return AttributeSet::from_expressions(Expressions(domain_attrs_.begin(), domain_attrs_.end()));
+    const auto attributes = domain_attrs();
+    return AttributeSet::from_expressions(Expressions(attributes.begin(), attributes.end()));
 }
 LogicalPlan::Expressions DomainJoin::expression_arguments() const {
-    Expressions result(domain_attrs_.begin(), domain_attrs_.end());
-    if (condition_) result.push_back(*condition_);
+    const auto attributes = domain_attrs();
+    Expressions result(attributes.begin(), attributes.end());
+    if (condition()) result.push_back(*condition());
     return result;
 }
 LogicalPlan::Ptr DomainJoin::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != domain_attrs_.size() + size_t(condition_.has_value())) {
+    auto access = CurrentAccess::get();
+    if (expressions.size() != fields_.get<0>().size() + size_t(fields_.get<2>().has_value())) {
         throw std::invalid_argument("DomainJoin expression arity");
     }
     Attributes attrs;
-    attrs.reserve(domain_attrs_.size());
-    for (size_t i = 0; i < domain_attrs_.size(); ++i) {
-        auto attribute = std::dynamic_pointer_cast<const Attribute>(expressions[i]);
+    attrs.reserve(fields_.get<0>().size());
+    for (size_t i = 0; i < fields_.get<0>().size(); ++i) {
+        auto attribute = access.cast<const Attribute>(expressions[i]);
         if (!attribute) throw std::invalid_argument("DomainJoin domain requires Attribute");
         attrs.push_back(std::move(attribute));
     }
-    std::optional<Expression::Ptr> condition;
-    if (condition_) condition = expressions.back();
-    return std::make_shared<DomainJoin>(std::move(attrs), child(), join_type_, std::move(condition));
+    std::optional<Expression::Ptr> replacement_condition;
+    if (condition()) replacement_condition = expressions.back();
+    return NodeFactory<DomainJoin>::make(access, std::move(attrs), child(), join_type(), std::move(replacement_condition));
 }
 LogicalPlan::Ptr DomainJoin::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("DomainJoin child arity");
-    return std::make_shared<DomainJoin>(domain_attrs_, children[0], join_type_, condition_);
+    auto access = CurrentAccess::get();
+    return NodeFactory<DomainJoin>::make(access, domain_attrs(), children[0], join_type(), condition());
 }
 bool DomainJoin::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const DomainJoin &>(plan);
-    if (!(*join_type_ == *other.join_type_) || domain_attrs_.size() != other.domain_attrs_.size() ||
-            condition_.has_value() != other.condition_.has_value()) return false;
-    for (size_t i = 0; i < domain_attrs_.size(); ++i) {
-        if (!domain_attrs_[i]->fast_equals(*other.domain_attrs_[i])) return false;
+    if (!(*join_type() == *other.join_type()) || domain_attrs().size() != other.domain_attrs().size() ||
+            condition().has_value() != other.condition().has_value()) return false;
+    const auto attributes = domain_attrs(), other_attributes = other.domain_attrs();
+    for (size_t i = 0; i < attributes.size(); ++i) {
+        if (!attributes[i]->fast_equals(*other_attributes[i])) return false;
     }
-    return !condition_ || (*condition_)->fast_equals(**other.condition_);
+    return !condition() || (*condition())->fast_equals(**other.condition());
 }
 size_t DomainJoin::parameter_hash() const {
-    size_t hash = join_type_->hash_code();
+    size_t hash = join_type()->hash_code();
     const auto add = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
-    add(domain_attrs_.size());
-    for (const auto &attribute : domain_attrs_) add(attribute->hash_code());
-    add(condition_.has_value());
-    if (condition_) add((*condition_)->hash_code());
+    add(domain_attrs().size());
+    for (const auto &attribute : domain_attrs()) add(attribute->hash_code());
+    add(condition().has_value());
+    if (condition()) add((*condition())->hash_code());
     return hash;
 }
 std::string DomainJoin::arg_string(size_t max_fields) const {
+    const auto attributes = domain_attrs();
     std::string result = "[";
-    for (size_t i = 0; i < domain_attrs_.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < attributes.size() && i < max_fields; ++i) {
         if (i) result += ", ";
-        result += domain_attrs_[i]->simple_string(max_fields);
+        result += attributes[i]->simple_string(max_fields);
     }
-    if (domain_attrs_.size() > max_fields) result += "...";
-    result += "], " + join_type_->to_string();
-    if (condition_) result += ", " + (*condition_)->simple_string(max_fields);
+    if (attributes.size() > max_fields) result += "...";
+    result += "], " + join_type()->to_string();
+    if (condition()) result += ", " + (*condition())->simple_string(max_fields);
     return result;
 }
 LogicalPlan::JsonFields DomainJoin::json_fields() const {
+    const auto attributes = domain_attrs();
     std::string attrs = "[";
-    for (size_t i = 0; i < domain_attrs_.size(); ++i) {
+    for (size_t i = 0; i < attributes.size(); ++i) {
         if (i) attrs += ',';
-        attrs += domain_attrs_[i]->to_json();
+        attrs += attributes[i]->to_json();
     }
     attrs += ']';
-    return {{"domainAttrs", attrs}, {"joinType", quote_json(join_type_->to_string())},
-        {"condition", condition_ ? (*condition_)->to_json() : "null"}};
+    return {{"domainAttrs", attrs}, {"joinType", quote_json(join_type()->to_string())},
+        {"condition", condition() ? (*condition())->to_json() : "null"}};
 }
 } // namespace cspark::catalyst
