@@ -454,6 +454,8 @@ apply 保留源码 transformWithPruning 的自上而下改写、FILTER pattern �
 
 C++ 必要配置适配：规则持有查询的 CommutativeOptions 快照供新 And 使用；Filter.projection_options 暴露只读快照，新建层保留相应 alias candidate_limit，条件/输入关系变化时清除 Empty2Null 原生排序兼容证明。确定性与 throwable 来自实际表达式/后端事实，不在规则中定义类型转换、UDF 或异常表。
 
+原CombineFilters注册夹具已迁移到真实NodeFactory/Member和同owner RuleExecutor，Source/Flagged保原字段与资格。QueryPlan.expressions现按值返回受检Member view，旧“取容器地址”断言不再适用；依据实际每个QueryPlan独有cache_fields及clone重建合同，改为同时持有原/clone view、重写clone派生计划后核原与clone缓存仍指向a、派生计划指向b，继续核独立schema缓存地址。原32处check、4处rejects文本计数及全部字符串预期保留；Boolean/NULL的27组合及原错误门禁未减少。仅夹具适配、未改产品规则，尚未构建/运行。
+
 [catalyst_combine_filters](../../tests/duckdb/combine_filters_test.cpp)使用正式 Filter、真实 FixedPoint(100) RuleExecutor 和原生比较/CAST 绑定，验证语义重复/反向等式、只消除外层冗余、危险/非确定 rest 的顺序和重复次数、可抛错内层、不可移动外层、相邻性/Limit 边界、多层固定点、Or 不拆分、配置/证明失效、规则排除、幂等及 Analyzer 误用保护。用 DuckDB ExpressionExecutor.SelectExpression 和 DataChunk.Slice 执行 27 种 Boolean/NULL 组合，逐行对照原两层选择与合并后的行身份/顺序；规划器没有行值计算或新编码层。Flagged 谓词仅为资格测试夹具；真实原生 Cast 的异常属性另行验证。局部选择向量对照不证明完整 Filter Task、所有异常次序、完整优化器、PG 或恢复边界；Spark JVM suite 未运行。
 
 ## CollapseRepartition
