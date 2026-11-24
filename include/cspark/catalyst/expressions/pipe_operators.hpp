@@ -41,10 +41,10 @@ protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_expressions(Expressions expressions) const override {
         if (!expressions.empty()) throw std::invalid_argument("PipeOperator has no expressions");
-        return NodeFactory<PipeOperator>::make(CurrentAccess::get(),child());
+        return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<PipeOperator>::make(planning_access,child()); }();
     }
     Ptr copy_with_children(Children children) const override {
-        return NodeFactory<PipeOperator>::make(CurrentAccess::get(),children.at(0));
+        return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<PipeOperator>::make(planning_access,children.at(0)); }();
     }
     bool same_parameters(const LogicalPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }

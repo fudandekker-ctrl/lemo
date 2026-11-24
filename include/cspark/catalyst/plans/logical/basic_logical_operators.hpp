@@ -320,7 +320,7 @@ public:
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children children) const override { return NodeFactory<Repartition>::make(CurrentAccess::get(),num_partitions(),shuffle(),children.at(0)); }
+    Ptr copy_with_children(Children children) const override { return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Repartition>::make(planning_access,num_partitions(),shuffle(),children.at(0)); }(); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override { return std::hash<int32_t>{}(num_partitions())^static_cast<size_t>(shuffle()); }
 private:PlanningFields<int32_t,bool> fields_;
@@ -910,7 +910,7 @@ public:
 protected:
     Expressions expression_arguments() const override { const auto values=metrics();return {values.begin(),values.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children c) const override { return NodeFactory<CollectMetrics>::make(CurrentAccess::get(),name(),metrics(),c.at(0),dataframe_id()); }
+    Ptr copy_with_children(Children c) const override { return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CollectMetrics>::make(planning_access,name(),metrics(),c.at(0),dataframe_id()); }(); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     Ptr do_canonicalize() const override;
@@ -945,7 +945,7 @@ public:
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children c) const override { return NodeFactory<LateralJoin>::make(CurrentAccess::get(),c.at(0),right(),join_type(),condition()); }
+    Ptr copy_with_children(Children c) const override { return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<LateralJoin>::make(planning_access,c.at(0),right(),join_type(),condition()); }(); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::LATERAL_JOIN}; }

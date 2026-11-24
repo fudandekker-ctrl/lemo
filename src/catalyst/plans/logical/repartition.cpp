@@ -34,8 +34,8 @@ Repartition::GCArgs Repartition::prepare(PlanningOwnerAccess &access,int32_t cou
 }
 Repartition::Repartition(PlanningOwnerAccess &access,GCArgs &&args) noexcept
     :RepartitionOperation(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
-PartitioningPtr Repartition::partitioning() const {require(shuffle(),"Partitioning can only be used in shuffle");if (num_partitions()==1) return SinglePartition::instance();return NodeFactory<RoundRobinPartitioning>::make(CurrentAccess::get(),num_partitions());}
-LogicalPlan::Ptr Repartition::copy_with_expressions(Expressions expressions) const {require(expressions.empty(),"Repartition has no expressions");return NodeFactory<Repartition>::make(CurrentAccess::get(),num_partitions(),shuffle(),child());}
+PartitioningPtr Repartition::partitioning() const {require(shuffle(),"Partitioning can only be used in shuffle");if (num_partitions()==1) return SinglePartition::instance();return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<RoundRobinPartitioning>::make(planning_access,num_partitions()); }();}
+LogicalPlan::Ptr Repartition::copy_with_expressions(Expressions expressions) const {require(expressions.empty(),"Repartition has no expressions");return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Repartition>::make(planning_access,num_partitions(),shuffle(),child()); }();}
 bool Repartition::same_parameters(const LogicalPlan &p) const {const auto &r=static_cast<const Repartition &>(p);return num_partitions()==r.num_partitions() && shuffle()==r.shuffle();}
 std::string Repartition::arg_string(size_t) const {return std::to_string(num_partitions())+", "+(shuffle()?"true":"false");}
 AnyTreeNode::JsonFields Repartition::json_fields() const {return {{"numPartitions",std::to_string(num_partitions())},{"shuffle",shuffle()?"true":"false"},{"child",child()->to_json()}};}
@@ -78,8 +78,8 @@ RepartitionByExpression::GCArgs RepartitionByExpression::prepare(PlanningOwnerAc
 }
 RepartitionByExpression::RepartitionByExpression(PlanningOwnerAccess &access,GCArgs &&args) noexcept
     :RepartitionOperation(access,std::move(args.origin),std::move(args.children)),HasPartitionExpressions(args.count,args.options),fields_(std::move(args.fields)) {}
-LogicalPlan::Ptr RepartitionByExpression::copy_with_expressions(Expressions expressions) const {return NodeFactory<RepartitionByExpression>::make(CurrentAccess::get(),std::move(expressions),child(),opt_num_partitions(),opt_advisory_partition_size(),partition_expression_options());}
-LogicalPlan::Ptr RepartitionByExpression::copy_with_children(Children children) const {return NodeFactory<RepartitionByExpression>::make(CurrentAccess::get(),partition_expressions(),children.at(0),opt_num_partitions(),opt_advisory_partition_size(),partition_expression_options());}
+LogicalPlan::Ptr RepartitionByExpression::copy_with_expressions(Expressions expressions) const {return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<RepartitionByExpression>::make(planning_access,std::move(expressions),child(),opt_num_partitions(),opt_advisory_partition_size(),partition_expression_options()); }();}
+LogicalPlan::Ptr RepartitionByExpression::copy_with_children(Children children) const {return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<RepartitionByExpression>::make(planning_access,partition_expressions(),children.at(0),opt_num_partitions(),opt_advisory_partition_size(),partition_expression_options()); }();}
 std::string RepartitionByExpression::arg_string(size_t fields) const {return partition_args(*this,fields);}
 std::string RepartitionByExpression::code_arguments() const {return expression_string(partition_expressions(),std::numeric_limits<size_t>::max())+','+child()->as_code()+','+optional_string(opt_num_partitions())+','+optional_string(opt_advisory_partition_size());}
 AnyTreeNode::JsonFields RepartitionByExpression::json_fields() const {return partition_json(*this,*child());}
@@ -97,8 +97,8 @@ RebalancePartitions::GCArgs RebalancePartitions::prepare(PlanningOwnerAccess &ac
 }
 RebalancePartitions::RebalancePartitions(PlanningOwnerAccess &access,GCArgs &&args) noexcept
     :UnaryNode(access,std::move(args.origin),std::move(args.children)),HasPartitionExpressions(args.count,args.options),fields_(std::move(args.fields)) {}
-LogicalPlan::Ptr RebalancePartitions::copy_with_expressions(Expressions expressions) const {return NodeFactory<RebalancePartitions>::make(CurrentAccess::get(),std::move(expressions),child(),opt_num_partitions(),opt_advisory_partition_size(),partition_expression_options());}
-LogicalPlan::Ptr RebalancePartitions::copy_with_children(Children children) const {return NodeFactory<RebalancePartitions>::make(CurrentAccess::get(),partition_expressions(),children.at(0),opt_num_partitions(),opt_advisory_partition_size(),partition_expression_options());}
+LogicalPlan::Ptr RebalancePartitions::copy_with_expressions(Expressions expressions) const {return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<RebalancePartitions>::make(planning_access,std::move(expressions),child(),opt_num_partitions(),opt_advisory_partition_size(),partition_expression_options()); }();}
+LogicalPlan::Ptr RebalancePartitions::copy_with_children(Children children) const {return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<RebalancePartitions>::make(planning_access,partition_expressions(),children.at(0),opt_num_partitions(),opt_advisory_partition_size(),partition_expression_options()); }();}
 std::string RebalancePartitions::arg_string(size_t fields) const {return partition_args(*this,fields);}
 std::string RebalancePartitions::code_arguments() const {return expression_string(partition_expressions(),std::numeric_limits<size_t>::max())+','+child()->as_code()+','+optional_string(opt_num_partitions())+','+optional_string(opt_advisory_partition_size());}
 AnyTreeNode::JsonFields RebalancePartitions::json_fields() const {return partition_json(*this,*child());}

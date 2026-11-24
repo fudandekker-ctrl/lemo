@@ -40,11 +40,11 @@ LogicalPlan::Ptr CollectMetrics::copy_with_expressions(Expressions expressions) 
         if (!named) throw std::invalid_argument("CollectMetrics requires named metrics");
         metrics.push_back(std::move(named));
     }
-    return NodeFactory<CollectMetrics>::make(CurrentAccess::get(),name(), std::move(metrics), child(), dataframe_id());
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CollectMetrics>::make(planning_access,name(), std::move(metrics), child(), dataframe_id()); }();
 }
 LogicalPlan::Ptr CollectMetrics::do_canonicalize() const {
     auto canonical = CurrentAccess::get().cast<const CollectMetrics>(UnaryNode::do_canonicalize());
-    return NodeFactory<CollectMetrics>::make(CurrentAccess::get(),canonical->name(), canonical->metrics(), canonical->child(), 0);
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CollectMetrics>::make(planning_access,canonical->name(), canonical->metrics(), canonical->child(), 0); }();
 }
 bool CollectMetrics::same_parameters(const LogicalPlan &p) const {
     const auto &other = static_cast<const CollectMetrics &>(p);
@@ -117,7 +117,7 @@ LogicalPlan::Ptr LateralJoin::copy_with_expressions(Expressions expressions) con
     if (expressions.size() != (condition() ? 2 : 1)) throw std::invalid_argument("LateralJoin expression arity");
     auto right = CurrentAccess::get().cast<const LateralSubquery>(expressions.at(0));
     if (!right) throw std::invalid_argument("LateralJoin requires LateralSubquery");
-    return NodeFactory<LateralJoin>::make(CurrentAccess::get(),left(), std::move(right), join_type(), condition() ? std::optional<ExprPtr>(expressions.at(1)) : std::nullopt);
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<LateralJoin>::make(planning_access,left(), std::move(right), join_type(), condition() ? std::optional<ExprPtr>(expressions.at(1)) : std::nullopt); }();
 }
 bool LateralJoin::same_parameters(const LogicalPlan &p) const {
     const auto &other = static_cast<const LateralJoin &>(p);

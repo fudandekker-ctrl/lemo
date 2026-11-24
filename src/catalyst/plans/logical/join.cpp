@@ -111,14 +111,14 @@ std::vector<TreePattern> Join::node_patterns() const {
 LogicalPlan::Ptr Join::do_canonicalize() const {
     auto access=CurrentAccess::get();
     auto normalized=access.cast<const Join>(QueryPlan<LogicalPlan>::do_canonicalize());
-    return NodeFactory<Join>::make(CurrentAccess::get(),normalized->left(),normalized->right(),normalized->join_type(),normalized->condition(),JoinHint::NONE);
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Join>::make(planning_access,normalized->left(),normalized->right(),normalized->join_type(),normalized->condition(),JoinHint::NONE); }();
 }
 LogicalPlan::Ptr Join::copy_with_children(Children children) const {
-    return NodeFactory<Join>::make(CurrentAccess::get(),children.at(0),children.at(1),join_type(),condition(),hint());
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Join>::make(planning_access,children.at(0),children.at(1),join_type(),condition(),hint()); }();
 }
 LogicalPlan::Ptr Join::copy_with_expressions(Expressions expressions) const {
     if (expressions.size()!=(condition() ? 1u : 0u)) throw std::invalid_argument("Join condition arity");
-    return NodeFactory<Join>::make(CurrentAccess::get(),left(),right(),join_type(),condition() ? std::optional<Expression::Ptr>(expressions.at(0)) : std::nullopt,hint());
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Join>::make(planning_access,left(),right(),join_type(),condition() ? std::optional<Expression::Ptr>(expressions.at(0)) : std::nullopt,hint()); }();
 }
 bool Join::same_parameters(const LogicalPlan &other) const {
     const auto &join=static_cast<const Join &>(other);
