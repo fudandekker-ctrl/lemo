@@ -14,8 +14,18 @@ namespace f=test::sort_aggregate;
 struct Built {NativeRDDExecution execution;bool complete,empty,enabled;std::weak_ptr<NativePlanningRuntime> runtime;};
 Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty,bool cleanup_enabled=true) {
     try {
-        f::Fixture fixture(fixed,enabled,complete,empty,false,cleanup_enabled);
-        auto execution=lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(211),0},physical::SessionId(212));
+        cspark::execution::PlanningHeapHost heap;
+        NativeRDDExecution execution;
+        std::weak_ptr<NativePlanningRuntime> runtime;
+        heap.invoke([&](cspark::execution::PlanningOwnerAccess &access) {
+            auto owner_root=util::ThreadContext::bind_root();
+            f::Fixture fixture(access,fixed,enabled,complete,empty,false,cleanup_enabled);
+            runtime=fixture.runtime;
+            auto core=cspark::execution::export_execution_rdd(fixture.wrapper);
+            f::check(core==fixture.wrapper->sql_core(),"SortAggregate export changed its original SQLExecutionRDD core");
+            execution=lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(211),0},physical::SessionId(212));
+        });
+        heap.collect();heap.close();
         f::check(execution.query.stages.size()==2 && validate_plan(execution.query).size()==2,
             "aggregate core/local Sort added a materialization Stage");
         unsigned tasks=0;
@@ -25,7 +35,7 @@ Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty
                 "SortAggregate changed the original map/reducer partition domain");
         }
         f::check(tasks==(complete?4U:7U),"core/local Sort dispatched extra Tasks");
-        return {std::move(execution),complete,empty,enabled,fixture.runtime};
+        return {std::move(execution),complete,empty,enabled,std::move(runtime)};
     } catch(const std::exception &error) {
         throw std::runtime_error("SortAggregate compile enabled="+std::to_string(enabled)+
             " complete="+std::to_string(complete)+" empty="+std::to_string(empty)+

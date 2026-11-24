@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/native_rdd_fixture.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/native_planning/fixed_input.hpp"
@@ -48,20 +49,40 @@ struct Directory {
 class Compile final : public NativeRDDCompileSession {
 public:
     explicit Compile(std::shared_ptr<NativePlanningRuntime> runtime)
-        : runtime_(std::move(runtime)),connection_(runtime_->database()) {}
-    d::Connection &connection() override { return connection_; }
+        : runtime_(std::move(runtime)),owner_(NativePlanningConnection::create(std::make_unique<d::Connection>(runtime_->database()))) {}
+    d::Connection &connection() override { return *owner_.get(); }
+    NativePlanningConnection owner() const {return owner_;}
 private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_; d::Connection connection_;
+    const std::shared_ptr<NativePlanningRuntime> runtime_; NativePlanningConnection owner_;
 };
 class Services final : public NativeRDDPlanningServices {
 public:
-    Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<SparkContext> context)
-        : runtime_(std::move(runtime)),context_(std::move(context)) {}
+    static std::shared_ptr<Services> create(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context) {
+        if(!NativePlanningRuntime::is_native_safe(runtime) || !NativeSparkContext::is_native_safe(context))throw std::invalid_argument("uncertified SortAggregate native owners");
+        auto value=std::shared_ptr<Services>(new Services(std::move(runtime),std::move(context)));value->owner_=value;return value;
+    }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if(!value)throw std::invalid_argument("missing SortAggregate services");
+        auto owner=value->owner_.lock();
+        if(!owner || owner.get()!=value.get() || owner.owner_before(value) || value.owner_before(owner) ||
+            !NativePlanningRuntime::is_native_safe(value->runtime_) || !NativeSparkContext::is_native_safe(value->context_))throw std::invalid_argument("foreign SortAggregate services backing");
+    }
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override { return std::make_unique<Compile>(runtime_); }
 private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_; const std::shared_ptr<SparkContext> context_;
+    Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context):runtime_(std::move(runtime)),context_(std::move(context)){}
+    std::weak_ptr<Services> owner_;
+    const std::shared_ptr<NativePlanningRuntime> runtime_; const std::shared_ptr<NativeSparkContext> context_;
 };
+} // namespace cspark::test::sort_aggregate
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<test::sort_aggregate::Services>> {
+    using Value=std::shared_ptr<test::sort_aggregate::Services>;
+    static Value prepare(Value value){validate(value);return value;}
+    static void validate(const Value &value){test::sort_aggregate::Services::validate(value);}
+};
+}
+namespace cspark::test::sort_aggregate {
 inline a::AggregateExecRequest request(const a::HashAggregateExec &n) {
     return {n.required_child_distribution_expressions(),n.is_streaming(),n.num_shuffle_partitions(),n.grouping_expressions(),
         n.aggregate_expressions(),n.aggregate_attributes(),n.initial_input_buffer_offset(),n.result_expressions(),n.child()};
@@ -70,99 +91,103 @@ inline a::AggregateExecRequest request(const a::SortAggregateExec &n) {
     return {n.required_child_distribution_expressions(),n.is_streaming(),n.num_shuffle_partitions(),n.grouping_expressions(),
         n.aggregate_expressions(),n.aggregate_attributes(),n.initial_input_buffer_offset(),n.result_expressions(),n.child()};
 }
-inline std::shared_ptr<a::SortAggregateExec> sort_node(const a::AggregateExecRequest &r) {
-    return std::make_shared<a::SortAggregateExec>(r.required_child_distribution_expressions,r.is_streaming,r.num_shuffle_partitions,
+inline e::PlanningBorrow<const a::SortAggregateExec> sort_node(const a::AggregateExecRequest &r) {
+    return native_rdd::make<a::SortAggregateExec>(r.required_child_distribution_expressions,r.is_streaming,r.num_shuffle_partitions,
         r.grouping_expressions,r.aggregate_expressions,r.aggregate_attributes,r.initial_input_buffer_offset,r.result_expressions,r.child);
 }
 struct Fixture {
-    std::shared_ptr<NativePlanningRuntime> runtime=std::make_shared<NativePlanningRuntime>();
-    std::shared_ptr<NativeSparkContext> context=std::make_shared<NativeSparkContext>(
+    std::shared_ptr<NativePlanningRuntime> runtime=NativePlanningRuntime::create_native_safe();
+    std::shared_ptr<NativeSparkContext> context=NativeSparkContext::create_native_safe(
         [] { return util::CallSite{"SortAggregate fixture","actual sorted AggUtils phases"}; },
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    std::shared_ptr<Services> services=std::make_shared<Services>(runtime,context);
-    std::shared_ptr<NativeSparkPlanRDDBackend> backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
-    std::shared_ptr<std::atomic<int>> splits=std::make_shared<std::atomic<int>>(0);
+    std::shared_ptr<Services> services=Services::create(runtime,context);
+    e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend=native_rdd::backend(services);
+    native_rdd::Counter splits=native_rdd::Counter::create();
     e::SparkPlan::Ptr prepared;
-    std::shared_ptr<e::SQLExecutionRDD> wrapper;
-    std::vector<std::shared_ptr<NativeAggregateRDD>> aggregates;
-    Fixture(const TableDefinition &fixed,bool enabled,bool complete,bool empty=false,bool single_final=false,bool cleanup_enabled=true) {
+    e::PlanningBorrow<const e::SQLPlanningRDD> wrapper;
+    std::vector<e::PlanningBorrow<const NativeAggregatePlanningRDD>> aggregates;
+    Fixture(const Fixture &)=delete;
+    Fixture &operator=(const Fixture &)=delete;
+    // Request-local record: every Borrow below belongs to this constructor's
+    // explicit owner frame; callers export only sealed cores/native artifacts.
+    Fixture(e::PlanningOwnerAccess &access,const TableDefinition &fixed,bool enabled,bool complete,bool empty=false,bool single_final=false,bool cleanup_enabled=true) {
         BoundRelation relation{9,"orders","o",fixed};
         relation.definition.files.clear();relation.definition.object_uris.clear();
         relation.definition.file_statistics.clear();relation.definition.file_row_groups.clear();
-        auto table=std::make_shared<NativeQueryTable>(relation,make_native_fixed_read_builder({{"orders",fixed}},
-            [counter=splits](physical::SourcePartitionDomain domain) { ++*counter;return physical::fixed_source_domain_partitions(domain); }));
-        auto logical=e::datasources::v2::V2ScanRelationPushDown().apply(c::DataSourceV2Relation::create(table));
-        auto scan_relation=std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(logical);
+        using Capture=std::tuple<c::QualifiedNative<native_rdd::Counter>>;
+        auto split=NativeFixedSplitProvider::make(access,Capture{c::qualify_native(splits)},
+            [](e::PlanningOwnerAccess &,const Capture &capture,physical::SourcePartitionDomain domain){
+                std::get<0>(capture).get().increment();return physical::fixed_source_domain_partitions(domain);
+            });
+        auto table=native_rdd::make<NativeQueryTable>(relation,make_native_fixed_read_builder(access,{{"orders",fixed}},split));
+        auto logical=native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(c::DataSourceV2Relation::create(table));
+        auto scan_relation=native_rdd::cast<c::DataSourceV2ScanRelation>(logical);
         check(bool(scan_relation),"actual V2 scan builder did not produce ScanRelation");
-        auto scan=std::make_shared<e::datasources::v2::BatchScanExec>(scan_relation->output(),scan_relation->scan(),
+        auto scan=native_rdd::make<e::datasources::v2::BatchScanExec>(scan_relation->output(),scan_relation->scan(),
             e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
         scan->set_logical_link(logical);
         auto metadata=services->open_compile_session();const auto key=scan->output()[0],value=scan->output()[1];
-        auto count=std::make_shared<c::AggregateExpression>(bind_native_count(metadata->connection(),value),
-            c::AggregateMode::Complete,false,std::make_shared<c::IsNull>(key));
+        auto count=native_rdd::make<c::AggregateExpression>(bind_native_count(metadata->connection(),value),
+            c::AggregateMode::Complete,false,native_rdd::make<c::IsNull>(key));
         auto star=bind_native_count_star(metadata->connection())->to_aggregate_expression();
-        a::AggUtils::NamedList groups{key},results{key,std::make_shared<c::Alias>(count->result_attribute(),"filtered"),
-            std::make_shared<c::Alias>(star->result_attribute(),"rows")};
-        a::AggUtils utils([&](a::AggregateExecRequest r) {
-            auto support=qualify_native_hash_aggregate(metadata->connection(),r);
-            return std::make_shared<a::HashAggregateExec>(r.required_child_distribution_expressions,r.is_streaming,r.num_shuffle_partitions,
-                r.grouping_expressions,r.aggregate_expressions,r.aggregate_attributes,r.initial_input_buffer_offset,r.result_expressions,r.child,support);
-        });
+        a::AggUtils::NamedList groups{key},results{key,native_rdd::make<c::Alias>(count->result_attribute(),"filtered"),
+            native_rdd::make<c::Alias>(star->result_attribute(),"rows")};
+        a::AggUtils utils(native_rdd::make<native_rdd::PlannerBackend>(dynamic_cast<Compile &>(*metadata).owner()));
         e::SparkPlan::Ptr input=scan;
-        if(empty)input=std::make_shared<e::FilterExec>(c::Literal::false_literal(),input);
+        if(empty)input=native_rdd::make<e::FilterExec>(c::Literal::false_literal(),input);
         if(complete) {
             // This real Gather is part of the original input, not an artifact
             // introduced to materialize the later core/local-Sort split.
-            input=std::make_shared<e::exchange::ShuffleExchangeExec>(std::make_shared<c::SinglePartition>(),input);
-            input=std::make_shared<e::SortExec>(c::SortOrder::Ordering{std::make_shared<c::SortOrder>(key,c::SortDirection::ascending())},false,input);
+            input=native_rdd::make<e::exchange::ShuffleExchangeExec>(native_rdd::make<c::SinglePartition>(),input);
+            input=native_rdd::make<e::SortExec>(c::SortOrder::Ordering{native_rdd::make<c::SortOrder>(key,c::SortDirection::ascending())},false,input);
         }
         auto plan=utils.plan_aggregate_without_distinct(groups,{count,star},results,input).front();
-        auto logical_aggregate=std::make_shared<c::Aggregate>(c::Expression::Children{key},c::Aggregate::AggregateList{key,std::make_shared<c::Alias>(count,"filtered"),std::make_shared<c::Alias>(star,"rows")},logical);
+        auto logical_aggregate=native_rdd::make<c::Aggregate>(c::Expression::Children{key},c::Aggregate::AggregateList{key,native_rdd::make<c::Alias>(count,"filtered"),native_rdd::make<c::Alias>(star,"rows")},logical);
         plan->set_logical_link(logical_aggregate);
         e::NativeBatchPreparationOptions options;
         options.requirements.num_shuffle_partitions=options.requirements.default_num_shuffle_partitions=4;
-        plan=e::exchange::EnsureRequirements(true,{},options.requirements).apply(plan);
+        plan=native_rdd::make<e::exchange::EnsureRequirements>(true,e::PlanningBorrow<const c::Distribution>{},options.requirements)->apply(plan);
         if(single_final) {
             check(!complete,"grouped Single Final fixture must retain separate Partial and Final");
             plan=plan->transform_up([](const e::SparkPlan::Ptr &node)->std::optional<e::SparkPlan::Ptr> {
-                const auto exchange=std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(node);
+                const auto exchange=native_rdd::cast<e::exchange::ShuffleExchangeExec>(node);
                 if(!exchange)return {};
-                return std::make_shared<e::exchange::ShuffleExchangeExec>(std::make_shared<c::SinglePartition>(),
+                return native_rdd::make<e::exchange::ShuffleExchangeExec>(native_rdd::make<c::SinglePartition>(),
                     exchange->child(),exchange->shuffle_origin(),exchange->advisory_partition_size());
             });
         }
         if(!complete)plan=plan->transform_up([](const e::SparkPlan::Ptr &node)->std::optional<e::SparkPlan::Ptr> {
-            auto hash=std::dynamic_pointer_cast<const a::HashAggregateExec>(node);if(!hash)return {};
+            auto hash=native_rdd::cast<a::HashAggregateExec>(node);if(!hash)return {};
             c::SortOrder::Ordering order;
-            for(const auto &group:hash->grouping_expressions())order.push_back(std::make_shared<c::SortOrder>(group,c::SortDirection::ascending()));
-            return hash->with_new_children({std::make_shared<e::SortExec>(order,false,hash->child())});
+            for(const auto &group:hash->grouping_expressions())order.push_back(native_rdd::make<c::SortOrder>(group,c::SortDirection::ascending()));
+            return hash->with_new_children({native_rdd::make<e::SortExec>(order,false,hash->child())});
         });
         // The cleanup rule may remove this only after the aggregate's own
         // ordering guarantee is established; Worker output must still be sorted.
-        plan=std::make_shared<e::SortExec>(c::SortOrder::Ordering{std::make_shared<c::SortOrder>(plan->output()[0],c::SortDirection::ascending())},false,plan);
+        plan=native_rdd::make<e::SortExec>(c::SortOrder::Ordering{native_rdd::make<c::SortOrder>(plan->output()[0],c::SortDirection::ascending())},false,plan);
         options.replace_hash_with_sort_aggregate=enabled;
         options.remove_redundant_sorts=cleanup_enabled;
         options.remove_redundant_projects=cleanup_enabled;
         prepared=e::prepare_native_batch_plan(plan,options);
-        const auto root_sort=std::dynamic_pointer_cast<const e::SortExec>(prepared);
+        const auto root_sort=native_rdd::cast<e::SortExec>(prepared);
         check(bool(root_sort)==(!enabled || !cleanup_enabled),"optional Sort cleanup did not preserve its actual switch and ordering proof");
         prepared->foreach([&](const e::SparkPlan::Ptr &node){node->bind_rdd_backend(backend);});
         auto rdd=prepared->execute();
-        auto native=std::dynamic_pointer_cast<NativeBatchRDD>(rdd);
-        std::vector<std::shared_ptr<NativeBatchRDD>> pending{native};std::set<const NativeBatchRDD*> seen;
+        auto native=native_rdd::cast<NativeBatchPlanningRDD>(rdd);
+        std::vector<NativeBatchPlanningRDD::Ptr> pending{native};std::set<const NativeBatchRDD*> seen;
         while(!pending.empty()) {
             auto current=pending.back();pending.pop_back();check(bool(current),"native lineage lost actual RDD");
-            if(!seen.insert(current.get()).second)continue;
-            if(auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(current)){aggregates.push_back(aggregate);pending.push_back(aggregate->parent());}
-            else if(auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(current))pending.push_back(narrow->parent());
-            else if(auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(current))pending.push_back(shuffle->parent());
+            if(!seen.insert(current->native_core().get()).second)continue;
+            if(auto aggregate=native_rdd::cast<NativeAggregatePlanningRDD>(current)){aggregates.push_back(aggregate);pending.push_back(aggregate->parent());}
+            else if(auto narrow=native_rdd::cast<NativeNarrowPlanningRDD>(current))pending.push_back(narrow->parent());
+            else if(auto shuffle=native_rdd::cast<NativeShuffledPlanningRDD>(current))pending.push_back(shuffle->parent());
         }
         check(aggregates.size()==size_t(enabled&&complete?1:2),"original rule changed phase count unexpectedly");
         for(const auto &aggregate:aggregates)check(aggregate->phase_binding()->is_sort_aggregate()==enabled,
             "enabled/disabled plan lost exact aggregate implementation identity");
         sql::internal::SQLConf conf;conf.set_conf_string("spark.sql.adaptive.enabled","false");
-        wrapper=std::make_shared<e::SQLExecutionRDD>(rdd,conf);
-        check(*splits==1,"aggregate preparation recomputed fixed source partitions");
+        wrapper=native_rdd::make<e::SQLPlanningRDD>(rdd,conf);
+        check(splits.value()==1,"aggregate preparation recomputed fixed source partitions");
     }
 };
 }

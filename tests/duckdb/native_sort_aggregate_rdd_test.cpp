@@ -67,7 +67,7 @@ void restore_lineage(const std::shared_ptr<const NativeRDDPlanningServices> &ser
     f::check(restored.root && restored.root->types.size()==fragment.output_schema.size(),
         "local Sort lineage restore changed its output layout");
 }
-void lineage_codec(const std::shared_ptr<NativeAggregateRDD> &rdd) {
+void lineage_codec(execution::PlanningBorrow<const NativeAggregatePlanningRDD> rdd) {
     const auto schema=native_rdd_task_output_schema(*rdd);
     const auto ordinary=compile_native_aggregate_output_sort(*rdd,schema).computation->fragment();
     auto session=rdd->services()->open_compile_session();
@@ -165,10 +165,11 @@ void lineage_codec(const std::shared_ptr<NativeAggregateRDD> &rdd) {
     }
 }
 void exercise(const TableDefinition &fixed,bool complete) {
-    f::Fixture fixture(fixed,true,complete);
+    auto access=execution::CurrentAccess::get();
+    f::Fixture fixture(access,fixed,true,complete);
     for(const auto &rdd:fixture.aggregates) {
         const auto &binding=*rdd->phase_binding();
-        auto actual=std::dynamic_pointer_cast<const execution::aggregate::SortAggregateExec>(rdd->region());
+        auto actual=test::native_rdd::cast<execution::aggregate::SortAggregateExec>(rdd->region());
         f::check(actual && !binding.required_input_ordering().empty() && !binding.output_ordering().empty(),
             "actual SortAggregate phase lost its input/output ordering certificates");
         f::check(binding.phase()==(complete?catalyst::AggregateMode::Complete:
@@ -196,7 +197,7 @@ void exercise(const TableDefinition &fixed,bool complete) {
         }
         lineage_codec(rdd);
         auto request=f::request(*actual);
-        request.aggregate_expressions[0]=std::make_shared<catalyst::AggregateExpression>(
+        request.aggregate_expressions[0]=test::native_rdd::make<catalyst::AggregateExpression>(
             request.aggregate_expressions[0]->aggregate_function(),catalyst::AggregateMode::PartialMerge,false);
         f::rejects([&]{fixture.backend->sort_aggregate(f::sort_node(request),rdd->parent());});
         request=f::request(*actual);request.is_streaming=true;
@@ -206,33 +207,36 @@ void exercise(const TableDefinition &fixed,bool complete) {
             f::rejects([&]{fixture.backend->sort_aggregate(f::sort_node(request),rdd->parent());});
             request=f::request(*actual);
             auto metadata=fixture.services->open_compile_session();
-            request.aggregate_expressions[0]=std::make_shared<catalyst::AggregateExpression>(
+            request.aggregate_expressions[0]=test::native_rdd::make<catalyst::AggregateExpression>(
                 bind_native_count_star(metadata->connection()),catalyst::AggregateMode::Final,false);
             f::rejects([&]{fixture.backend->sort_aggregate(f::sort_node(request),rdd->parent());});
         }
         auto input=rdd->parent()->region()->output();input.front()=input.front()->with_nullability(!input.front()->nullable());
         f::rejects([&]{binding.validate(*actual,input,native_rdd_task_output_schema(*rdd->parent()));});
-        if(auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(rdd->parent())) {
+        if(auto sorted=test::native_rdd::cast<NativeNarrowPlanningRDD>(rdd->parent())) {
             request=f::request(*actual);request.child=sorted->parent()->region();
             f::rejects([&]{fixture.backend->sort_aggregate(f::sort_node(request),sorted->parent());});
         }
     }
-    f::Fixture disabled(fixed,false,complete);
+    f::Fixture disabled(access,fixed,false,complete);
     for(const auto &rdd:disabled.aggregates)
         f::check(!rdd->phase_binding()->is_sort_aggregate(),"disabled optional rule changed HashAggregate identity");
 }
 void grouped_single_final(const TableDefinition &fixed) {
-    f::Fixture fixture(fixed,true,false,false,true);
+    auto access=execution::CurrentAccess::get();
+    f::Fixture fixture(access,fixed,true,false,false,true);
     const auto final=fixture.aggregates.front();
     f::check(final->phase_binding()->phase()==catalyst::AggregateMode::Final &&
         final->phase_binding()->is_sort_aggregate() && !final->phase_binding()->group_input_ordinals().empty(),
         "grouped Single fixture lost its actual separate Sort Final phase");
     auto reader=final->parent();
-    while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(reader))reader=narrow->parent();
-    const auto gather=std::dynamic_pointer_cast<NativeShuffledRDD>(reader);
+    while(const auto narrow=test::native_rdd::cast<NativeNarrowPlanningRDD>(reader))reader=narrow->parent();
+    const auto gather=test::native_rdd::cast<NativeShuffledPlanningRDD>(reader);
     f::check(gather && gather->get_num_partitions()==1 && !gather->hash_binding() &&
-        std::dynamic_pointer_cast<NativeAggregateRDD>(gather->parent()),
+        test::native_rdd::cast<NativeAggregatePlanningRDD>(gather->parent()),
         "grouped Final must consume the actual Partial through Single Gather and local Sort");
+    const auto core=execution::export_execution_rdd(fixture.wrapper);
+    f::check(core==fixture.wrapper->sql_core(),"SortAggregate export replaced the original SQL RDD core");
     const auto lowered=lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(213),0},physical::SessionId(214));
     f::check(lowered.query.stages.size()==2 && validate_plan(lowered.query).size()==2,
         "grouped Single Final core/local Sort added a materialization or lost complete input proof");
@@ -246,11 +250,14 @@ void grouped_single_final(const TableDefinition &fixed) {
         "grouped Single Final lost the original complete Gather map domain");
     // This qualification belongs to Sort Final. Preserve the old Hash grouped
     // Final refusal instead of silently extending its selected Hash contract.
-    f::rejects([&]{f::Fixture disabled(fixed,false,false,false,true);});
+    f::rejects([&]{f::Fixture disabled(access,fixed,false,false,false,true);});
 }
 void grouped_hash_lineage(const TableDefinition &fixed) {
+    auto access=execution::CurrentAccess::get();
     for(bool enabled:{false,true}) {
-        f::Fixture fixture(fixed,enabled,false);
+        f::Fixture fixture(access,fixed,enabled,false);
+        const auto core=execution::export_execution_rdd(fixture.wrapper);
+        f::check(core==fixture.wrapper->sql_core(),"SortAggregate export replaced the original SQL RDD core");
         const auto lowered=lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(215),0},physical::SessionId(216));
         f::check(lowered.query.stages.size()==2 && validate_plan(lowered.query).size()==2,
             "Final lineage through actual local Sort changed the two original execution Stages");
@@ -279,11 +286,11 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
         f::check(sort_proofs>0 && final_proofs>0,
             "enabled/disabled Final did not retain actual local Sort and aggregate lineage computations");
         for(const auto &aggregate:fixture.aggregates) {
-            const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(aggregate->parent());
+            const auto sorted=test::native_rdd::cast<NativeNarrowPlanningRDD>(aggregate->parent());
             if(sorted) {
                 const auto parent=sorted->parent();
-                NativeRDDRegionSelection selection{sorted,{{sorted->region()->children().at(0),parent,
-                    native_rdd_task_output_schema(*parent),std::dynamic_pointer_cast<NativeDataSourceRDD>(parent)?
+                NativeRDDRegionSelection selection{sorted,{{sorted->region()->children()[0],parent,
+                    native_rdd_task_output_schema(*parent),test::native_rdd::cast<NativeDataSourcePlanningRDD>(parent)?
                         NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
                 const auto ordinary=compile_native_rdd_region(selection).computation->fragment();
                 const auto inherited=compile_native_local_sort_lineage(selection).computation->fragment();
@@ -293,7 +300,7 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
             }
             if(aggregate->phase_binding()->phase()==catalyst::AggregateMode::Partial) {
                 const auto parent=aggregate->parent();
-                NativeRDDRegionSelection selection{aggregate,{{aggregate->region()->children().at(0),parent,
+                NativeRDDRegionSelection selection{aggregate,{{aggregate->region()->children()[0],parent,
                     native_rdd_task_output_schema(*parent),NativeRDDRegionInputRole::Boundary}}};
                 f::rejects([&]{compile_native_keyed_chain_lineage(selection);});
                 const auto compiled=aggregate->phase_binding()->is_sort_aggregate()?
@@ -306,16 +313,17 @@ void grouped_hash_lineage(const TableDefinition &fixed) {
     }
 }
 void one_partition_is_not_single(const TableDefinition &fixed) {
-    f::Fixture fixture(fixed,true,false);
+    auto access=execution::CurrentAccess::get();
+    f::Fixture fixture(access,fixed,true,false);
     auto final=fixture.aggregates.front(),partial=fixture.aggregates.back();
     auto parent=partial->parent();
     f::check(parent->get_num_partitions()==1 &&
-        !std::dynamic_pointer_cast<const catalyst::SinglePartition>(parent->region()->output_partitioning()),
+        !test::native_rdd::cast<catalyst::SinglePartition>(parent->region()->output_partitioning()),
         "negative fixture must have one actual partition without a prepared Single guarantee");
-    const auto actual=std::dynamic_pointer_cast<const execution::aggregate::SortAggregateExec>(final->region());
+    const auto actual=test::native_rdd::cast<execution::aggregate::SortAggregateExec>(final->region());
     auto request=f::request(*actual);request.child=parent->region();request.initial_input_buffer_offset=0;
     for(auto &call:request.aggregate_expressions)
-        call=std::make_shared<catalyst::AggregateExpression>(call->aggregate_function(),catalyst::AggregateMode::Complete,
+        call=test::native_rdd::make<catalyst::AggregateExpression>(call->aggregate_function(),catalyst::AggregateMode::Complete,
             call->is_distinct(),call->filter(),call->result_id());
     f::rejects([&]{fixture.backend->sort_aggregate(f::sort_node(request),parent);});
 }
@@ -329,8 +337,14 @@ int main() {
         DuckDBExecutor writer((directory.path/"writer").string());const auto file=directory.path/"input.parquet";
         writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(NULL,NULL),(1,20),(1,20),(2,NULL))t(key,value)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto fixed=discover_parquet_table({file,file});
-        exercise(fixed,false);exercise(fixed,true);grouped_single_final(fixed);grouped_hash_lineage(fixed);
-        one_partition_is_not_single(discover_parquet_table({file}));directory.success=true;
+        const auto single=discover_parquet_table({file});
+        execution::PlanningHeapHost heap;
+        heap.invoke([&](execution::PlanningOwnerAccess &) {
+            auto owner_root=util::ThreadContext::bind_root();
+            exercise(fixed,false);exercise(fixed,true);grouped_single_final(fixed);grouped_hash_lineage(fixed);
+            one_partition_is_not_single(single);
+        });
+        heap.collect();heap.close();directory.success=true;
         std::cout<<"Native SortAggregate typed phases/core/local Sort contracts passed; no Worker execution claimed\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }
