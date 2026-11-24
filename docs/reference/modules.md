@@ -31,7 +31,7 @@ Catalyst connector/read角色及DataSourceV2ScanRelation沿现有cspark_catalyst
 
 `cspark_planning_owner` 单独拥有 `execution/planning_owner_executor.hpp/.cpp`，仅依赖标准库与 Threads；`cspark_spark_execution` 链接该基础库，保留原调用入口。目录名不赋予其依赖 Catalyst、RDD 或执行算子的权限，include 检查按这两个精确文件登记独立归属。
 
-`cspark_planning_heap` 的头与实现同样按精确文件归 `planning_heap`，仅允许依赖 `cspark_planning_owner` 及外部 standalone cppgc。它不通过 `cspark_spark_execution` 获得 owner，避免未来 Catalyst 树消费 heap 后形成反向库环。collector 配方、独立包与 ABI 的准备入口见[runner](../testing/runner.md)；该依赖与宿主接入不证明 TreeNode/LP/PP 全图迁移完成。
+`cspark_planning_heap` 的头与实现同样按精确文件归 `planning_heap`，仅允许依赖 `cspark_planning_owner` 及外部 standalone cppgc。它不通过 `cspark_spark_execution` 获得 owner，避免未来 Catalyst 树消费 heap 后形成反向库环。`cspark_entry` 公开链接该宿主：NativeRead 编译及其 AQE observer 共用同一 Control，observer 仅拿无关闭权的 dispatcher/native lease；宿主不反向依赖 entry 或 Catalyst。collector 配方、独立包与 ABI 的准备入口见[runner](../testing/runner.md)；该依赖与宿主接入不证明 TreeNode/LP/PP 全图迁移完成，具体边界与待验证范围归[规划 owner](spark-aqe.md#planning-owner-executor-decision)。
 
 ## 可选执行准备模块
 

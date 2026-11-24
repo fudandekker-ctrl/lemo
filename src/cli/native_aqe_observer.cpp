@@ -1,6 +1,6 @@
 #include "cspark/cli/native_aqe_observer.hpp"
 #include "cspark/execution/adaptive/query_stage_exec.hpp"
-#include "cspark/execution/planning_owner_executor.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -194,8 +194,9 @@ private:
     int32_t next_stage_ = 0;
     bool closed_ = false;
 };
-// Private owner-only storage, deliberately not a general planning heap. Thread
-// exit destroys all remaining entries on that same owner after executor close.
+// Legacy PP storage remains native owner-private state, not a managed GC
+// wrapper. Its native lease fences heap close until all factory/observer tokens
+// release and the complete registry has been destroyed on that exact owner.
 struct OwnerEntries {
     uint64_t next = 0;
     std::map<uint64_t, std::vector<NativeShuffleQueryStageBinding>> factories;
@@ -206,43 +207,42 @@ struct OwnerEntries {
         return ++next;
     }
 };
-OwnerEntries &owner_entries() {
-    thread_local OwnerEntries entries;
-    return entries;
-}
+struct RegistryLease final {
+    execution::PlanningDispatcher owner;
+    OwnerEntries *const entries;
+    RegistryLease(execution::PlanningDispatcher dispatcher, OwnerEntries *value)
+        : owner(std::move(dispatcher)), entries(value) {}
+    ~RegistryLease() noexcept {
+        owner.release_native([entries = entries] { delete entries; });
+    }
+};
 struct OwnerToken final {
-    std::shared_ptr<execution::PlanningOwnerExecutor> owner;
+    const std::shared_ptr<RegistryLease> registry;
     uint64_t id;
-    bool factory;
-    OwnerToken(std::shared_ptr<execution::PlanningOwnerExecutor> value, uint64_t token, bool is_factory)
-        : owner(std::move(value)), id(token), factory(is_factory) {}
+    const bool factory;
+    OwnerToken(std::shared_ptr<RegistryLease> value, uint64_t token, bool is_factory)
+        : registry(std::move(value)), id(token), factory(is_factory) {}
     ~OwnerToken() noexcept {
-        try {
-            owner->invoke([this] {
-                owner->assert_owner_thread();
-                auto &entries = owner_entries();
-                if (factory) entries.factories.erase(id);
-                else entries.observers.erase(id);
-            });
-        } catch (...) {
-            // A closed executor rejects dispatch; its owner thread's TLS owns
-            // the remaining state. Never retrieve or destroy that state here.
-        }
+        if (!id) return; // An unpublished observer registration may fail.
+        registry->owner.release_native([entries = registry->entries, id = id, factory = factory] {
+            if (factory) entries->factories.erase(id);
+            else entries->observers.erase(id);
+        });
     }
 };
 class OwnerObserver final : public AdaptiveMaterializationObserver {
 public:
     explicit OwnerObserver(std::shared_ptr<OwnerToken> token) : token_(std::move(token)) {}
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
-        token_->owner->invoke([&] { actual().completed(stage, std::move(source)); });
+        token_->registry->owner.invoke([&](execution::PlanningOwnerAccess &) { actual().completed(stage, std::move(source)); });
     }
     void invalidated(const TaskIdentity &identity, const std::string &reason) override {
-        token_->owner->invoke([&] { actual().invalidated(identity, reason); });
+        token_->registry->owner.invoke([&](execution::PlanningOwnerAccess &) { actual().invalidated(identity, reason); });
     }
     std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
             std::shared_ptr<const Materialization> current, uint32_t port) override {
         std::optional<AdaptiveShuffleStatistics> result;
-        token_->owner->invoke([&] {
+        token_->registry->owner.invoke([&](execution::PlanningOwnerAccess &) {
             auto statistics = actual().shuffle_statistics(std::move(current), port);
             if (statistics) {
                 // Cross only immutable runtime identity and copied counters,
@@ -254,12 +254,12 @@ public:
         return result;
     }
     void close(std::exception_ptr error) override {
-        token_->owner->invoke([&] { actual().close(error); });
+        token_->registry->owner.invoke([&](execution::PlanningOwnerAccess &) { actual().close(error); });
     }
 private:
     AdaptiveMaterializationObserver &actual() const {
-        token_->owner->assert_owner_thread();
-        return *owner_entries().observers.at(token_->id);
+        token_->registry->owner.assert_owner_thread();
+        return *token_->registry->entries->observers.at(token_->id);
     }
     const std::shared_ptr<OwnerToken> token_;
 };
@@ -282,20 +282,22 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(st
 }
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
         std::vector<NativeShuffleQueryStageBinding> bindings,
-        std::shared_ptr<execution::PlanningOwnerExecutor> owner) {
+        execution::PlanningDispatcher owner) {
     require(bool(owner), "native AQE requires planning owner");
-    owner->assert_owner_thread();
+    owner.assert_owner_thread();
     // Reuse the original actual-Exchange qualification before registering.
     (void)make_native_shuffle_query_stage_observer(bindings);
-    auto &entries = owner_entries();
-    const auto id = entries.allocate();
-    auto token = std::make_shared<OwnerToken>(owner, id, true);
-    entries.factories.emplace(id, std::move(bindings));
+    auto entries = std::make_unique<OwnerEntries>();
+    auto registry = std::make_shared<RegistryLease>(std::move(owner), entries.get());
+    entries.release(); // RegistryLease now provides explicit owner destruction.
+    const auto id = registry->entries->allocate();
+    auto token = std::make_shared<OwnerToken>(registry, id, true);
+    registry->entries->factories.emplace(id, std::move(bindings));
     return [token](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
-        auto observer_token = std::make_shared<OwnerToken>(token->owner, 0, false);
-        const auto observer_id = token->owner->invoke([&] {
-            token->owner->assert_owner_thread();
-            auto &entries = owner_entries();
+        auto observer_token = std::make_shared<OwnerToken>(token->registry, 0, false);
+        const auto observer_id = token->registry->owner.invoke([&](execution::PlanningOwnerAccess &) {
+            token->registry->owner.assert_owner_thread();
+            auto &entries = *token->registry->entries;
             auto factory = make_native_shuffle_query_stage_observer(entries.factories.at(token->id));
             auto actual = factory(std::move(definition));
             const auto id = entries.allocate();

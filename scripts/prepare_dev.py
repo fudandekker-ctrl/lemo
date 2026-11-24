@@ -24,7 +24,7 @@ def main(argv=None):
     parser.add_argument('--duckdb-dependency-cache', type=Path)
     parser.add_argument('--dependency-cache', type=Path)
     parser.add_argument('--dependency-archive', type=Path)
-    parser.add_argument('--with-cppgc', action='store_true')
+    parser.add_argument('--with-cppgc', action='store_true', help='Compatibility flag; daily native builds always include the planning heap dependency')
     parser.add_argument('--cppgc-root', type=Path)
     parser.add_argument('--cppgc-dependency-cache', type=Path)
     parser.add_argument('--with-hdfs-writer', action='store_true')
@@ -46,13 +46,11 @@ def main(argv=None):
     root = Path(__file__).resolve().parents[1]
     report = Path('runs/dev-prepare') / uuid.uuid4().hex[:12]
     command = [sys.executable, str(root / 'scripts/run_tests.py'),
-               '--tests', 'module_boundaries', '--prepare-target', 'cspark',
+               '--tests', 'module_boundaries', '--with-cppgc', '--prepare-target', 'cspark',
                '--prepare-target', 'cspark_pg', '--build-jobs', str(args.build_jobs),
                '--build-type', args.build_type, '--compiler-cache', args.compiler_cache, '--dependency-reuse', args.dependency_reuse,
                '--report-dir', str(report), '--jobs', str(args.jobs),
                '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
-    if args.with_cppgc:
-        command += ['--with-cppgc']
     if args.with_hdfs_writer:
         command += ['--with-hdfs-writer']
     if args.with_hdfspp:

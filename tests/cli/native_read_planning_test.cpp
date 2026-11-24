@@ -67,6 +67,51 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
 }
 p::PlanIdentity identity() { return {p::PlanId(native_physical::compilation_identity()), 0}; }
 p::SessionId session_identity() { return p::SessionId(native_physical::compilation_identity()); }
+void application_release_keeps_actual_observer_owner() {
+    auto conf = std::make_shared<sql::internal::SQLConf>(); configure(conf);
+    conf->set_conf_string("spark.sql.shuffle.partitions", "4");
+    conf->set_conf_string("spark.sql.adaptive.enabled", "true");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", "true");
+    conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "true");
+    auto runtime = std::make_shared<NativePlanningRuntime>();
+    auto context = std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+    auto application = std::make_unique<NativeReadPlanningApplication>(runtime, context,
+        make_bound_native_read_catalog(), std::make_shared<Hints>(),
+        std::make_shared<sql::ExperimentalMethods>(), make_native_read_log_diagnostics());
+    Schema schema{{1, "key", {TypeKind::BigInt}, false}, {2, "value", {TypeKind::BigInt}, true}};
+    TableDefinition fixed({"observer-entry-a.parquet", "observer-entry-b.parquet"}, schema);
+    auto query = test::scan_query_fixture("orders", fixed);
+    auto &block = query.native_blocks.front();
+    const auto key = test::query_column(query, 1, "key");
+    block.aggregation = true;
+    block.groups = {key};
+    block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
+    test::query_outputs(query, {{"key", key}, {"rows", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+    NativeReadSessionOptions options;
+    options.planner.join_selection.join_selection.num_shuffle_partitions = 4;
+    options.preparations.requirements.num_shuffle_partitions = 4;
+    options.preparations.requirements.default_num_shuffle_partitions = 4;
+    auto artifact = application->compile(query, {{"orders", fixed}}, conf, options,
+        [](p::SourcePartitionDomain domain) { return p::fixed_source_domain_partitions(domain); },
+        identity(), session_identity(), [] {}, block.output_schema);
+    check(artifact.query.adaptive && artifact.query.adaptive->materialization_observer,
+        "actual application compile registers its qualified Shuffle observer");
+    auto factory = artifact.query.adaptive->materialization_observer;
+    const auto definition = make_plan_snapshot_from_validation(artifact.query, "native-entry-owner-lease",
+        artifact.query.validation);
+    auto observer = factory(definition);
+    application.reset();
+    // Production artifact replay may create another observer after its original
+    // application facade has gone. Both use the original host Control owner.
+    auto survivor = factory(definition);
+    observer->close({});
+    observer.reset();
+    artifact.query.adaptive.reset();
+    factory = {};
+    survivor->close({});
+    survivor.reset();
+}
 void contracts() {
     auto conf = std::make_shared<sql::internal::SQLConf>(); configure(conf);
     auto runtime = std::make_shared<NativePlanningRuntime>();
@@ -252,7 +297,7 @@ int main() {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }));
-        contracts(); std::cout << "Actual native read entry composition contracts passed\n";
+        contracts(); application_release_keeps_actual_observer_owner(); std::cout << "Actual native read entry composition contracts passed\n";
     }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

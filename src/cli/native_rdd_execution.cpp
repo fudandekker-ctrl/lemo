@@ -539,7 +539,7 @@ std::vector<p::PhysicalSourcePartition> coalesced_source_splits(
 } // namespace
 NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
-        std::shared_ptr<execution::PlanningOwnerExecutor> planning_owner) {
+        execution::PlanningDispatcher planning_owner) {
     require(bool(identity.plan) && bool(session), "native RDD EP requires its compilation identities");
     const auto sql = std::dynamic_pointer_cast<e::SQLExecutionRDD>(wrapped);
     require(sql && typeid(*sql) == typeid(e::SQLExecutionRDD), "native RDD EP requires the true SQLExecutionRDD wrapper");

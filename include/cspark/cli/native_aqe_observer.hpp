@@ -1,9 +1,9 @@
 #pragma once
+#include "cspark/execution/planning_heap.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 
 namespace cspark {
-namespace execution { class PlanningOwnerExecutor; }
 // Immutable authentication of an actual native Shuffle boundary after EP
 // lowering. The PP is the original Exchange, never a reconstructed stand-in.
 struct NativeShuffleQueryStageBinding {
@@ -17,8 +17,10 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     std::vector<NativeShuffleQueryStageBinding> bindings);
 // Register actual PP metadata on its owner. Returned factories and observers
 // carry opaque tokens only; every graph operation and final release stays there.
-// Must be called on owner. Each factory invocation creates independent cells.
+// Must be called on the same heap owner as lowering. Each factory invocation
+// creates independent cells. Native leases keep that host alive and reject
+// explicit close until owner-side registry release; proxies cannot stop it.
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     std::vector<NativeShuffleQueryStageBinding> bindings,
-    std::shared_ptr<execution::PlanningOwnerExecutor> owner);
+    execution::PlanningDispatcher owner);
 } // namespace cspark

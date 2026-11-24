@@ -116,9 +116,11 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
 
 
 def features_for(selection, commands, prepare_targets=()):
-    features = {'native'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set()
-    if {'planning_collector', 'planning_heap'} & set(selection['main']):
-        features.add('cppgc')
+    # A full main configuration contains the production planning entry and its
+    # one heap owner, even when the selected test itself uses a smaller target.
+    # Auxiliary SDK contracts, script-only and independent metadata builds do
+    # not configure this graph and must not acquire cppgc incidentally.
+    features = {'native', 'cppgc'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set()
     for name in selection['main']:
         body = commands[name]
         for marker, feature in [('CSPARK_S3_TEST_PYTHON', 'python'),

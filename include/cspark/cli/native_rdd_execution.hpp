@@ -1,11 +1,11 @@
 #pragma once
+#include "cspark/execution/planning_heap.hpp"
 #include "cspark/master/compiled_query.hpp"
 #include "cspark/plan/physical_types.hpp"
 #include "cspark/catalyst/plans/query_plan.hpp"
 #include "cspark/rdd/rdd.hpp"
 namespace duckdb { class DataChunk; }
 namespace cspark {
-namespace execution { class PlanningOwnerExecutor; }
 // Compiler/frontend metadata only. Storage Schema keeps unique slot labels;
 // public names, ExprIds and repeated ordinals remain independent of that wire.
 struct NativeRDDExecution {
@@ -20,5 +20,5 @@ struct NativeRDDExecution {
 // this function neither resolves latest nor acquires a new pin or Task lease.
 NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<rdd::RDD<duckdb::DataChunk>> &,
     physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &storage_output_schema = {},
-    std::shared_ptr<execution::PlanningOwnerExecutor> planning_owner = {});
+    execution::PlanningDispatcher planning_owner = {});
 } // namespace cspark

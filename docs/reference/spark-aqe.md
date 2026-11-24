@@ -275,7 +275,7 @@ standalone依赖配方与独立宿主基础已经实现，TreeNode/Expression/LP
 受限payload/closure前置草稿已交付，[manifest](../../runs/spark-porting-source/planning-payload-next/manifest.json)及[接线说明](../../runs/spark-porting-source/planning-payload-next/INTEGRATION.md)保留ignored源包状态。仅闭合集合标量/受审容器/最终内部Member角色可trace/copy，Root/shared_ptr/any/function及任意捕获默认拒绝；函数体隐藏全局根仍须审查。没有heap/假Member，也未替换当前Iterator/Lazy容器，不计生产实现。已知query_planner.hpp的Plans实际为共享单次Iterator，闭包接线须保child cursor只创建一次，不能用LazySequence替代。
 
 <a id="planning-owner-executor-decision"></a>
-#### 单owner规划访问边界的具体影响（已批准，生产切片已验证）
+#### 单owner规划访问边界的具体影响（已实现，当前HeapHost贯穿未验证）
 
 固定cppgc线程限制要求真实owner归属，不可仅锁住当前shared_ptr。当前native_read_planning::compile已将完整Connection/LP/Session/QE/to_rdd/lower同步派发到owner，继续返回NativeRDDExecution并沿现SQL异常映射交付。已核该入口返回的TaskComputationBase只保原生协议片段，实际AQE observer的PP拥有边由owner代理隔离；此结论限定当前生产组装，不替任意CompiledQuery闭包背书。
 
@@ -288,15 +288,17 @@ standalone依赖配方与独立宿主基础已经实现，TreeNode/Expression/LP
 | QueryStage future与SparkPlan子查询prepare/wait | 当前真实future是QueryStageExec::MaterializationFuture及原Shuffle runtime；迁移时完成值和opaque根交回owner，运行发布权威保持。SparkPlan子查询只有abstract update_result，尚无Concrete SubqueryExec future，不能将其列为现有迁移消费者；后续具体实现仍须证明不形成owner等待环 |
 | cache及heap host | 当前NativeRead禁cache注册不能认证长期缓存；最后外部root/回调退出前非GC host不得Terminate，跨query只保可达子图 |
 
-必须禁止三类等待环：owner等待需要自己处理消息的future；owner等外线程而该线程同步回调owner；外线程持应用锁同步dispatch、owner再取同锁。不能用全局串行锁承诺无死锁。这里具体确认的是规划图访问线程归属、外部opaque API、原生制品隔离和异步完成交接；不等于已批准引入cppgc依赖、也不改Task/Worker调度/计算。
+必须禁止三类等待环：owner等待需要自己处理消息的future；owner等外线程而该线程同步回调owner；外线程持应用锁同步dispatch、owner再取同锁。不能用全局串行锁承诺无死锁。这里具体确认的是规划图访问线程归属、外部opaque API、原生制品隔离和异步完成交接；collector依赖及heap关闭另按下节合同；不改Task/Worker调度/计算。
 
 实现顺序建议先形成线程/句柄边界与不可变返回制品的完整生产编译切片，再接成熟collector/Root/Member、失败记录及受限payload/lazy/Iterator；旧图回链保护直到全部必要拥有边与原两类源环验收才解除。用户已明确接受该公共API/线程适配，主线程统一接口并滚动并行实现；不以纯值错误前置或隔离闭包草稿替代这一主干。
 
-owner执行切片已实现并完成下述集中验证：NativeReadPlanningApplication在caller捕获请求上下文，将Connection/LP/Session/QE/to_rdd/lower同步交单owner；AnalysisException及既有支持域错误在owner内完成ClusterQueryError映射。lower在有owner时将实际Exchange bindings登记到native observer私有owner-thread registry；外部factory/observer只持host及opaque token，创建/完成/失效/统计/close与实际状态销毁均在owner，统计复制bucket counters。factory与各执行实例独立持有，关闭executor排空准入事务，退出时在owner清理剩余registry；关闭后代理调用拒绝。无owner的原lower入口保留原合同，不宣称所有QueryExecution/SparkPlan API已迁移。
+NativeReadPlanningApplication现持唯一PlanningHeapHost，在caller捕获请求上下文，将Connection/LP/Session/QE/to_rdd/lower同步交该host；AnalysisException及既有支持域错误在owner内完成ClusterQueryError映射。lower的实际Exchange bindings使用同Control派生的PlanningDispatcher，外部factory/observer只持native lease及opaque token，无close/collect/executor出口，不创建跨owner同步桥。创建/完成/失效/统计/close与状态销毁均在同owner，统计复制bucket counters。无owner的原lower入口保留原合同，不宣称所有QueryExecution/SparkPlan API已迁移。
 
-固定依据仍为Spark 4.0.1 EventLoop独占线程、SQLExecution上下文捕获及实际ShuffleQueryStage物化；同步future采用close-drain适配。此registry仅隔离当前真实observer拥有边，不是collector/Root-Member基础设施，不解除LogicalQueryStage回链保护；Task/Worker错误与并发执行合同未改。测试覆盖工厂先释放、实例独立、owner关闭、真实原AQE八场景及重放，实际验证范围见下述报告。
+每个observer factory使用独立native registry；token析构显式在owner移除对应项，最后registry在owner销毁后才释放dispatcher lease。已删除TLS registry及停机后等待TLS析构的兜底。App facade可先释放；活factory/observer的native lease继续保Control和heap。显式host close在有lease、Root、Borrow或已接纳调用时拒绝且保持准入，只有上述持有全部退出后沿原OwnerLifecycle关闭，不增加第二shutdown权威。普通派发遵守Host相同返回值边界；release_native只销毁已有native registry，外线程可排在atomic collection后，owner finalizer不得重入；清理作用域禁止新callback和managed root分配/复活。该registry内仍为legacy shared图，不是GC wrapper，不计Root/Member迁移。
 
-上述owner执行切片已在d0fe6b14完成一次集中验证与隔离独立审查：[合同/真实AQE报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)、[PG spark-read报告](../../runs/test-runner/20261124-planning-owner-pg-r2/report.json)。覆盖请求并发恢复、close排空/重入、observer独立实例/关闭及原恢复场景；不将其外推为成熟GC或完整AQE控制已完成。固定collector取证确认公开atomic marking/sweeping可用，但Heap析构不是全图终结；后续必须先撤所有根/消息捕获，在owner独立teardown安全栈边界回收并确认归零。完整依赖配方和heap宿主尚未实现。
+固定依据仍为Spark 4.0.1 EventLoop独占线程、SQLExecution上下文捕获及实际ShuffleQueryStage物化；同步future采用close-drain适配。此registry仅隔离当前真实observer拥有边，不是collector/Root-Member基础设施，不解除LogicalQueryStage回链保护；Task/Worker错误与并发执行合同未改。原executor切片的具名测试覆盖工厂先释放、实例独立、owner关闭、真实原AQE八场景及重放，报告仅认证下述旧基线；本次Host/lease关闭语义已改变，不能沿用旧关闭断言作为运行证明。
+
+上述owner执行切片已在d0fe6b14完成一次集中验证与隔离独立审查：[合同/真实AQE报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)、[PG spark-read报告](../../runs/test-runner/20261124-planning-owner-pg-r2/report.json)。覆盖请求并发恢复、close排空/重入、observer独立实例/关闭及原恢复场景；不将其外推为成熟GC或完整AQE控制已完成。固定collector取证确认公开atomic marking/sweeping可用，但Heap析构不是全图终结；后续必须先撤所有根/消息捕获，在owner独立teardown安全栈边界回收并确认归零。后继已加入固定依赖配方及正式HeapHost。当前同host生产贯穿包新增heap lease/collection/close与真实NativeRead/AQE消费者测试，但未构建、未执行；前述报告只对应d0fe6b14，不能替代本次制品验证。
 
 <a id="planning-collector-dependency-proposal"></a>
 #### 成熟collector依赖与owner heap宿主（已批准，实现中）

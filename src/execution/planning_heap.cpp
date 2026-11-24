@@ -53,6 +53,7 @@ struct HeapState {
     size_t live_objects = 0;
     ObjectRecord *objects = nullptr;
     bool collecting = false;
+    bool native_cleanup = false;
     void assert_owner() const {
         if (owner != std::this_thread::get_id()) throw std::logic_error("planning heap access requires owner thread");
     }
@@ -61,9 +62,9 @@ struct HeapState {
         // The fixed public API also catches allocation-triggered collections,
         // not only the explicit host collection flag.
         const auto &handle = heap->GetHeapHandle();
-        if (collecting || cppgc::subtle::HeapState::IsInAtomicPause(handle) ||
+        if (collecting || native_cleanup || cppgc::subtle::HeapState::IsInAtomicPause(handle) ||
                 cppgc::subtle::HeapState::IsSweepingOnOwningThread(handle))
-            throw std::logic_error("planning finalizers cannot reenter callbacks, allocate or resurrect roots");
+            throw std::logic_error("planning finalizers/native cleanup cannot reenter callbacks, allocate or resurrect roots");
     }
     void collect() {
         assert_owner();
@@ -116,6 +117,14 @@ struct AccessFrame {
     AccessFrame(std::shared_ptr<Control> value, HeapState *heap) : control(std::move(value)), state(heap) {}
 };
 
+class DispatcherLease final {
+public:
+    explicit DispatcherLease(std::shared_ptr<Control> value) : owner(std::move(value)) {}
+    ~DispatcherLease() noexcept;
+    const std::shared_ptr<Control> owner;
+    bool active = false;
+};
+
 class Control final : public std::enable_shared_from_this<Control> {
 public:
     Control() : slot_(std::make_shared<std::unique_ptr<HeapState>>()),
@@ -146,12 +155,49 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!closed_) {
-                if (admitted_ || external_roots_ || borrows_)
-                    throw std::logic_error("planning heap close requires no admitted work, external roots or borrows");
+                if (admitted_ || external_roots_ || borrows_ || dispatcher_leases_)
+                    throw std::logic_error("planning heap close requires no admitted work, external roots, borrows or dispatcher leases");
                 closed_ = true;
             }
         }
         executor_->close();
+    }
+    void retain_dispatcher() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_ || collecting_)
+            throw std::logic_error("planning heap is closed or collecting");
+        if (executor_->is_owner_thread()) (**slot_).assert_mutator();
+        if (dispatcher_leases_ == std::numeric_limits<size_t>::max())
+            throw std::overflow_error("planning dispatcher lease capacity exceeded");
+        ++dispatcher_leases_;
+    }
+    void release_dispatcher() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_ || !dispatcher_leases_) throw std::logic_error("invalid planning dispatcher lease release");
+        if (executor_->is_owner_thread()) (**slot_).assert_mutator();
+        --dispatcher_leases_;
+    }
+    void assert_owner() const {
+        executor_->assert_owner_thread();
+    }
+    void release_native(std::function<void()> action) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (closed_ || !dispatcher_leases_)
+                throw std::logic_error("native planning cleanup requires its live dispatcher lease");
+            if (executor_->is_owner_thread()) (**slot_).assert_mutator();
+            // Like root release, an outside destructor may queue behind an
+            // atomic collection. Its live lease prevents owner shutdown.
+            ++admitted_;
+        }
+        struct Exit { Control &owner; ~Exit() { owner.finish(false); } } exit{*this};
+        executor_->invoke([this, action = std::move(action)]() mutable {
+            auto &state = **slot_;
+            state.assert_mutator();
+            state.native_cleanup = true;
+            struct EndCleanup { HeapState &state; ~EndCleanup() { state.native_cleanup = false; } } end{state};
+            action();
+        });
     }
     uint64_t add(HeapState &state, PlanningHeapObject *object, bool borrow) {
         state.assert_owner();
@@ -199,13 +245,37 @@ private:
         if (collection) collecting_ = false;
     }
     std::mutex mutex_;
-    size_t admitted_ = 0, external_roots_ = 0, borrows_ = 0;
+    size_t admitted_ = 0, external_roots_ = 0, borrows_ = 0, dispatcher_leases_ = 0;
     bool closed_ = false, collecting_ = false;
     const std::shared_ptr<std::unique_ptr<HeapState>> slot_;
     const std::unique_ptr<PlanningOwnerExecutor> executor_;
 };
 
+DispatcherLease::~DispatcherLease() noexcept {
+    if (!active) return;
+    try { owner->release_dispatcher(); } catch (...) { std::terminate(); }
+}
+
 std::shared_ptr<Control> create_control() { return std::make_shared<Control>(); }
+std::shared_ptr<DispatcherLease> create_dispatcher(const std::shared_ptr<Control> &owner) {
+    auto lease = std::make_shared<DispatcherLease>(owner);
+    owner->retain_dispatcher();
+    lease->active = true;
+    return lease;
+}
+std::shared_ptr<Control> dispatcher_control(const std::shared_ptr<DispatcherLease> &lease) {
+    if (!lease || !lease->active) throw std::logic_error("empty planning dispatcher");
+    return lease->owner;
+}
+void check_dispatcher_owner(const std::shared_ptr<DispatcherLease> &lease) {
+    dispatcher_control(lease)->assert_owner();
+}
+void release_native(const std::shared_ptr<DispatcherLease> &value, std::function<void()> action) noexcept {
+    // Keep the lease alive even when native cleanup drops its original envelope.
+    const auto lease = value;
+    try { dispatcher_control(lease)->release_native(std::move(action)); }
+    catch (...) { std::terminate(); }
+}
 void check_call(const std::shared_ptr<Control> &owner) { owner->check_call(); }
 void run(const std::shared_ptr<Control> &owner, std::function<void(PlanningOwnerAccess &)> action) { owner->run(std::move(action)); }
 void collect(const std::shared_ptr<Control> &owner) { owner->collect(); }

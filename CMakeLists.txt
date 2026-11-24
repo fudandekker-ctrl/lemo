@@ -38,9 +38,6 @@ function(cspark_forbid_public_dependencies target)
   endwhile()
 endfunction()
 set(CSPARK_CPPGC_ROOT "" CACHE PATH "Verified standalone cppgc package from the managed runner")
-if(CSPARK_CPPGC_ROOT)
-  include("${CSPARK_CPPGC_ROOT}/cmake/cspark-cppgc-config.cmake")
-endif()
 option(BUILD_TESTING "Build cspark tests" ON)
 option(CSPARK_SCRIPT_TESTS_ONLY "Register script checks without engine dependencies" OFF)
 if(CSPARK_SCRIPT_TESTS_ONLY)
@@ -62,6 +59,10 @@ if(CSPARK_FRONTEND_ONLY)
   endif()
   return()
 endif()
+if(NOT CSPARK_CPPGC_ROOT)
+  message(FATAL_ERROR "The native planning entry requires standalone cppgc; prepare it through scripts/prepare_dev.py or scripts/run_tests.py")
+endif()
+include("${CSPARK_CPPGC_ROOT}/cmake/cspark-cppgc-config.cmake")
 set(CSPARK_DUCKDB_EXTENSIONS "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions" CACHE PATH "Pinned test/runtime extension directory")
 set(CSPARK_HUDI_BRIDGE "${CMAKE_SOURCE_DIR}/.deps/hudi/run" CACHE FILEPATH "Isolated Hudi bridge launcher")
 set(CSPARK_METADATA_ORACLE "${CMAKE_SOURCE_DIR}/.deps/metadata-oracle/run" CACHE FILEPATH "Independent metadata test oracle")
@@ -144,10 +145,8 @@ cspark_module(cspark_scheduler_core src/scheduler/task.cpp src/scheduler/task_in
 target_link_libraries(cspark_scheduler_core PUBLIC cspark_rdd)
 cspark_module(cspark_planning_owner src/execution/planning_owner_executor.cpp)
 target_link_libraries(cspark_planning_owner PUBLIC Threads::Threads)
-if(CSPARK_CPPGC_ROOT)
-  cspark_module(cspark_planning_heap src/execution/planning_heap.cpp)
-  target_link_libraries(cspark_planning_heap PUBLIC cspark_planning_owner cspark_cppgc)
-endif()
+cspark_module(cspark_planning_heap src/execution/planning_heap.cpp)
+target_link_libraries(cspark_planning_heap PUBLIC cspark_planning_owner cspark_cppgc)
 cspark_module(cspark_spark_execution src/execution/datasources/v2/batch_scan_exec.cpp src/execution/datasources/v2/data_source_v2_strategy.cpp src/execution/datasources/v2/v2_scan_relation_push_down.cpp src/execution/native_preparations.cpp src/execution/experimental_methods.cpp src/execution/spark_optimizer.cpp src/execution/range_exec.cpp src/execution/empty_relation_exec.cpp src/execution/local_table_scan_exec.cpp src/execution/window/window_exec.cpp src/execution/window/window_group_limit_exec.cpp src/execution/remove_redundant_window_group_limits.cpp src/execution/limit.cpp src/execution/insert_sort_for_limit_and_offset.cpp src/execution/reused_subquery_exec.cpp src/execution/reuse/reuse_exchange_and_subquery.cpp src/execution/adaptive/query_stage_exec.cpp src/execution/adaptive/logical_query_stage.cpp src/execution/remove_redundant_projects.cpp src/execution/remove_redundant_sorts.cpp src/execution/replace_hash_with_sort_agg.cpp src/execution/query_execution.cpp src/execution/sql_execution_rdd.cpp src/execution/basic_physical_operators.cpp src/execution/sort_exec.cpp src/execution/expand_exec.cpp src/execution/spark_strategies.cpp src/execution/join_selection.cpp src/execution/spark_planner.cpp src/execution/spark_plan.cpp src/execution/exchange/exchange.cpp src/execution/exchange/shuffle_exchange_exec.cpp src/execution/exchange/broadcast_exchange_exec.cpp src/execution/exchange/ensure_requirements.cpp
   src/execution/aggregate/sort_aggregate_exec.cpp src/execution/aggregate/hash_aggregate_exec.cpp src/execution/aggregate/agg_utils.cpp
   src/execution/joins/base_join_exec.cpp src/execution/joins/shuffled_join.cpp src/execution/joins/sort_merge_join_exec.cpp src/execution/joins/shuffled_hash_join_exec.cpp src/execution/joins/cartesian_product_exec.cpp src/execution/joins/broadcast_nested_loop_join_exec.cpp src/execution/joins/broadcast_hash_join_exec.cpp
@@ -243,7 +242,7 @@ cspark_module(cspark_entry src/cli/planning_request_context.cpp src/cli/native_j
 target_link_libraries(cspark_entry PRIVATE cspark_runtime_filter ${CMAKE_DL_LIBS})
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CSPARK_HUDI_BRIDGE}")
 # Public CLI headers expose planning values/native compilation, never role services.
-target_link_libraries(cspark_entry PUBLIC cspark_master_planning cspark_duckdb_planning cspark_sql_configuration cspark_spark_execution
+target_link_libraries(cspark_entry PUBLIC cspark_master_planning cspark_duckdb_planning cspark_sql_configuration cspark_spark_execution cspark_planning_heap
   PRIVATE cspark_spark_task cspark_catalyst_ingress cspark_physical_optimizer cspark_master cspark_transaction cspark_metadata_client cspark_worker)
 add_executable(cspark src/cli/main.cpp src/cli/cluster.cpp)
 target_link_libraries(cspark PRIVATE cspark_entry cspark_worker)

@@ -7,7 +7,7 @@
 #include "../native_query_fixture.hpp"
 #include "cspark/cli/native_read_planning.hpp"
 #include "cspark/cli/native_aqe_observer.hpp"
-#include "cspark/execution/planning_owner_executor.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
@@ -243,12 +243,12 @@ struct Built {
     std::shared_ptr<Observation> observed;
 };
 Built compile(const TableDefinition &fixed,Case scenario,
-        std::shared_ptr<e::PlanningOwnerExecutor> planning_owner = {}) {
-    if (planning_owner && !planning_owner->is_owner_thread()) {
+        e::PlanningDispatcher planning_owner = {}, bool owner_call = false) {
+    if (planning_owner && !owner_call) {
         std::optional<Built> result;
-        planning_owner->invoke([&] {
+        planning_owner.invoke([&](e::PlanningOwnerAccess &) {
             auto context = util::ThreadContext::bind_root();
-            result.emplace(compile(fixed, scenario, planning_owner));
+            result.emplace(compile(fixed, scenario, planning_owner, true));
         });
         return std::move(*result);
     }
@@ -484,7 +484,8 @@ void generation_recovery(const Directory &directory) {
 #include "native_job_final_recovery.hpp"
 
 void run(const Directory &directory) {
-    auto planning_owner = std::make_shared<e::PlanningOwnerExecutor>();
+    auto planning_heap = std::make_unique<e::PlanningHeapHost>();
+    auto planning_owner = planning_heap->dispatcher();
     rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
@@ -554,6 +555,7 @@ void run(const Directory &directory) {
     // Metadata-only boundary probes use an actual completed selected snapshot
     // captured above. No fabricated PP or synthetic positive completion source.
     auto factory=plans.front().execution.query.adaptive->materialization_observer;
+    rejects([&] { (void)factory({}); });
     auto host=factory(observed->definitions.front());
     host->completed(selected_source->statistics.stage_id,selected_source);
     host->completed(selected_source->statistics.stage_id,selected_source); // duplicate is idempotent
@@ -572,7 +574,7 @@ void run(const Directory &directory) {
     rejects([&]{pending->shuffle_statistics(selected_source,port);});
     pending.reset();
     auto survivor = factory(observed->definitions.front());
-    // Factory local is a deliberate final PP root until it leaves this scope.
+    // Factory local deliberately retains its legacy PP until scope exit.
     std::vector<std::weak_ptr<const NativeFixedInput>> inputs;
     std::vector<std::weak_ptr<NativePlanningRuntime>> runtimes;
     for(const auto &plan:plans){inputs.push_back(plan.source);runtimes.push_back(plan.runtime);}
@@ -587,13 +589,18 @@ void run(const Directory &directory) {
     check(survived && *survived->bucket_bytes==*observed->consumed.front().bucket_bytes,
         "observer lost its actual Exchange after all factories were released");
     survivor->close({});
-    // Explicit shutdown reclaims owner-only registry entries even while an
-    // external opaque proxy survives. That proxy must reject further access.
-    planning_owner->close();
-    check(inputs.front().expired() && runtimes.front().expired(),"owner shutdown leaked actual PP/runtime/input");
-    rejects([&] { survivor->shuffle_statistics(selected_source,port); });
-    rejects([&] { survivor->close({}); });
-    survivor.reset(); // noexcept opaque cleanup after owner shutdown
+    // Live opaque observer state prevents explicit host shutdown, including
+    // after all factories have gone away. Rejection leaves its owner usable.
+    planning_owner = {};
+    rejects([&] { planning_heap->close(); });
+    survivor->close({});
+    // Drop the application-equivalent heap facade first. The observer's native
+    // dispatcher lease keeps Control alive until owner-side registry cleanup.
+    planning_heap.reset();
+    survivor->close({});
+    survivor.reset();
+    check(inputs.front().expired() && runtimes.front().expired(),
+        "last native observer release destroys PP/runtime/input before heap stop");
 }
 // Two independent lifecycle executions. Neither contributes to the original
 // eight-case/replay selected count or changes the selected-block-loss fixture.

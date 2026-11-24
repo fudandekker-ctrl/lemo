@@ -16,12 +16,17 @@ template<class T> class PlanningRoot;
 template<class T> class PlanningBorrow;
 namespace heap_detail {
 class Control;
+class DispatcherLease;
 struct AccessFrame;
 std::shared_ptr<Control> create_control();
 void check_call(const std::shared_ptr<Control> &);
 void run(const std::shared_ptr<Control> &, std::function<void(PlanningOwnerAccess &)>);
 void collect(const std::shared_ptr<Control> &);
 void close(const std::shared_ptr<Control> &);
+std::shared_ptr<DispatcherLease> create_dispatcher(const std::shared_ptr<Control> &);
+std::shared_ptr<Control> dispatcher_control(const std::shared_ptr<DispatcherLease> &);
+void check_dispatcher_owner(const std::shared_ptr<DispatcherLease> &);
+void release_native(const std::shared_ptr<DispatcherLease> &, std::function<void()>) noexcept;
 void release_root(const std::shared_ptr<Control> &, uint64_t) noexcept;
 void release_borrow(const std::shared_ptr<AccessFrame> &, uint64_t) noexcept;
 void check_frame(const std::shared_ptr<AccessFrame> &);
@@ -149,6 +154,48 @@ private:
     const std::shared_ptr<heap_detail::AccessFrame> frame_;
 };
 
+// Native lease on this same heap owner, without collection/close authority.
+// Copies share one lease; the last copy releases it. Actual planning values
+// still require Root/Member -- this is not a managed graph storage wrapper.
+class PlanningDispatcher final {
+public:
+    PlanningDispatcher() = default;
+    explicit operator bool() const noexcept { return bool(lease_); }
+    void assert_owner_thread() const { heap_detail::check_dispatcher_owner(lease_); }
+    template<class F, class R = std::invoke_result_t<F, PlanningOwnerAccess &>> R invoke(F &&action) const {
+        static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && PlanningOwnerResultTraits<R>::value,
+            "planning dispatcher results must be reviewed native values, never graph handles/borrows");
+        const auto lease = lease_;
+        auto control = heap_detail::dispatcher_control(lease);
+        heap_detail::check_call(control);
+        auto request = std::make_shared<std::unique_ptr<std::decay_t<F>>>(
+            std::make_unique<std::decay_t<F>>(std::forward<F>(action)));
+        if constexpr (std::is_void_v<R>) {
+            heap_detail::run(control, [request](PlanningOwnerAccess &access) {
+                auto owned = std::move(*request);
+                std::invoke(*owned, access);
+            });
+        } else {
+            std::optional<R> result;
+            heap_detail::run(control, [request, &result](PlanningOwnerAccess &access) {
+                auto owned = std::move(*request);
+                result.emplace(std::invoke(*owned, access));
+            });
+            return std::move(*result);
+        }
+    }
+    // Final release of an existing native registry only. No managed allocation,
+    // root resurrection or new callback work is permitted. External releases
+    // can queue behind collection; finalizers cannot call this on the owner.
+    void release_native(std::function<void()> action) const noexcept {
+        heap_detail::release_native(lease_, std::move(action));
+    }
+private:
+    friend class PlanningHeapHost;
+    explicit PlanningDispatcher(std::shared_ptr<heap_detail::DispatcherLease> lease) : lease_(std::move(lease)) {}
+    std::shared_ptr<heap_detail::DispatcherLease> lease_;
+};
+
 class PlanningHeapHost final {
 public:
     PlanningHeapHost();
@@ -156,10 +203,12 @@ public:
     PlanningHeapHost(const PlanningHeapHost &) = delete;
     PlanningHeapHost &operator=(const PlanningHeapHost &) = delete;
     // Destruction drops this facade; extant opaque roots retain the native host.
-    // Explicit close rejects live roots/borrows/admitted work without closing it.
+    // Explicit close rejects live roots/borrows/dispatcher leases/admitted work
+    // without closing it.
     void close() { heap_detail::close(control_); }
     // Independent owner action: never a collection point within a user callback.
     void collect() { heap_detail::collect(control_); }
+    PlanningDispatcher dispatcher() const { return PlanningDispatcher(heap_detail::create_dispatcher(control_)); }
     template<class F, class R = std::invoke_result_t<F, PlanningOwnerAccess &>> R invoke(F &&action) {
         static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && PlanningOwnerResultTraits<R>::value,
             "planning heap results must be reviewed native values, never graph handles/borrows");

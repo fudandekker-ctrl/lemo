@@ -446,6 +446,7 @@ class Contracts(unittest.TestCase):
              patch.object(prepare_dev.subprocess, 'run', return_value=Mock(returncode=0)) as run:
             self.assertEqual(prepare_dev.main(['--jobs', '1']), 0)
         commands = [call.args[0] for call in run.call_args_list]
+        self.assertTrue(all('--with-cppgc' in command for command in commands))
         self.assertEqual([command[-1] for command in commands],
                          ['--list', '--prepare-only'])
         self.assertEqual(len({command[command.index('--report-dir') + 1] for command in commands}), 2)
@@ -812,10 +813,24 @@ class Contracts(unittest.TestCase):
         remote = runner.select_tests(commands, tiers, 'all', ['membership_remote'])
         self.assertEqual(runner.features_for(remote, commands), {'python'})
         wire = runner.select_tests(commands, tiers, 'all', ['membership_wire'])
-        self.assertEqual(runner.features_for(wire, commands), {'native', 'python'})
+        self.assertEqual(runner.features_for(wire, commands), {'native', 'cppgc', 'python'})
         selected = runner.select_tests(commands, tiers, 'ut', ['pg_adapter'])
         self.assertEqual(selected['main'], ['pg_adapter'])
-        self.assertEqual(runner.features_for(selected, commands), {'native'})
+        self.assertEqual(runner.features_for(selected, commands), {'native', 'cppgc'})
+
+    def test_production_heap_dependency_tracks_main_configuration_only(self):
+        commands, tiers = runner.source_tests(runner.ROOT)
+        for name in ['native_read_planning', 'native_aqe_rdd_execution', 'planning_heap', 'scheduler_offers']:
+            selection = runner.select_tests(commands, tiers, 'all', [name])
+            self.assertTrue({'native', 'cppgc'} <= runner.features_for(selection, commands))
+        scripts = runner.select_tests(commands, tiers, 'all', ['module_boundaries'])
+        self.assertEqual(runner.features_for(scripts, commands), set())
+        self.assertTrue({'native', 'cppgc'} <= runner.features_for(scripts, commands, ['cspark']))
+        for name in ['hdfspp_contract', 'hdfs_writer_contract', 'documentation']:
+            selection = runner.select_tests(commands, tiers, 'all', [name])
+            self.assertNotIn('cppgc', runner.features_for(selection, commands))
+        metadata = {'main': [], 'auxiliary': [], 'metadata': ['catalog_contract']}
+        self.assertEqual(runner.features_for(metadata, commands), {'metadata'})
 
     def test_documentation_selection_has_no_engine_dependencies(self):
         commands, tiers = runner.source_tests(runner.ROOT)

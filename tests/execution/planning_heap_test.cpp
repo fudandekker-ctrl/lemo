@@ -2,6 +2,7 @@
 #include "cspark/execution/planning_heap.hpp"
 #include <atomic>
 #include <array>
+#include <chrono>
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -19,6 +20,7 @@ struct Facts {
     std::atomic<bool> wrong_owner{false};
     std::thread::id owner;
     PlanningHeapHost *reentry_host = nullptr;
+    PlanningDispatcher *reentry_dispatcher = nullptr;
     std::atomic<unsigned> rejected_reentry{0};
 };
 class Node final : public PlanningHeapObject {
@@ -32,6 +34,10 @@ public:
         if (facts_->owner != std::this_thread::get_id()) facts_->wrong_owner = true;
         if (facts_->reentry_host) {
             try { facts_->reentry_host->invoke([](PlanningOwnerAccess &) {}); }
+            catch (const std::logic_error &) { ++facts_->rejected_reentry; }
+        }
+        if (facts_->reentry_dispatcher) {
+            try { facts_->reentry_dispatcher->invoke([](PlanningOwnerAccess &) {}); }
             catch (const std::logic_error &) { ++facts_->rejected_reentry; }
         }
         ++facts_->destroyed;
@@ -55,6 +61,12 @@ static_assert(!std::is_copy_constructible_v<PlanningRoot<Node>>);
 static_assert(!std::is_move_constructible_v<PlanningBorrow<Node>>);
 static_assert(!PlanningOwnerResultTraits<PlanningRoot<Node>>::value);
 static_assert(!PlanningOwnerResultTraits<PlanningBorrow<Node>>::value);
+template<class T, class = void> struct has_close : std::false_type {};
+template<class T> struct has_close<T, std::void_t<decltype(std::declval<T &>().close())>> : std::true_type {};
+template<class T, class = void> struct has_collect : std::false_type {};
+template<class T> struct has_collect<T, std::void_t<decltype(std::declval<T &>().collect())>> : std::true_type {};
+static_assert(std::is_copy_constructible_v<PlanningDispatcher>);
+static_assert(!has_close<PlanningDispatcher>::value && !has_collect<PlanningDispatcher>::value);
 
 template<class Factory, class T, class... Args>
 auto can_make_root(int) -> decltype(std::declval<Factory &>().template make_root<T>(std::declval<Args>()...), std::true_type{});
@@ -298,9 +310,105 @@ void facade_and_admitted_lifetimes() {
     owner_dropped->invoke([&](PlanningOwnerAccess &) { owner_dropped.reset(); });
     check(!owner_dropped, "last facade can be dropped in owner callback without self join");
 }
+
+void dispatcher_lease_lifetimes() {
+    PlanningHeapHost host;
+    PlanningDispatcher empty;
+    rejects([&] { empty.invoke([](PlanningOwnerAccess &) {}); });
+    auto dispatcher = host.dispatcher();
+    auto copy = dispatcher;
+    auto facts = std::make_shared<Facts>();
+    auto root = host.make_root<Node>(facts, 81);
+    dispatcher.invoke([&](PlanningOwnerAccess &access) {
+        dispatcher.assert_owner_thread();
+        auto borrowed = access.borrow(root);
+        check(borrowed->value() == 81, "host and dispatcher borrow on one owner");
+        check(copy.invoke([](PlanningOwnerAccess &) { return 82; }) == 82, "same-owner dispatcher inline reentry");
+    });
+    rejects([&] { dispatcher.assert_owner_thread(); });
+    root.reset();
+    facts->reentry_dispatcher = &dispatcher;
+    host.collect();
+    check(facts->destroyed == 1 && facts->rejected_reentry == 1,
+        "collection rejects dispatcher reentry from managed finalizer");
+    facts->reentry_dispatcher = nullptr;
+    dispatcher = {};
+    rejects([&] { host.close(); });
+    check(copy.invoke([](PlanningOwnerAccess &) { return 83; }) == 83,
+        "live copied lease rejects close without closing admission");
+    bool cleaned = false;
+    bool callback_rejected = false, allocation_rejected = false;
+    copy.release_native([&] {
+        cleaned = std::this_thread::get_id() == facts->owner;
+        copy.assert_owner_thread();
+        try { copy.invoke([](PlanningOwnerAccess &) {}); }
+        catch (const std::logic_error &) { callback_rejected = true; }
+        try { auto invalid = host.make_root<Node>(facts, 99); }
+        catch (const std::logic_error &) { allocation_rejected = true; }
+    });
+    check(cleaned && callback_rejected && allocation_rejected,
+        "native final cleanup stays on owner and cannot admit callbacks or resurrect a managed root");
+    copy = {};
+    host.close();
+    rejects([&] { (void)host.dispatcher(); });
+
+    PlanningDispatcher retained;
+    auto retained_facts = std::make_shared<Facts>();
+    {
+        PlanningHeapHost facade;
+        retained = facade.dispatcher();
+        auto temporary = facade.make_root<Node>(retained_facts, 84);
+        temporary.reset();
+    }
+    check(retained_facts->destroyed == 0, "dispatcher keeps owner heap alive after facade release");
+    retained.invoke([](PlanningOwnerAccess &) {});
+    retained.release_native([&] {
+        check(std::this_thread::get_id() == retained_facts->owner, "late native cleanup remains on same owner");
+    });
+    retained = {};
+    check(retained_facts->destroyed == 1 && !retained_facts->wrong_owner,
+        "last native dispatcher release completes ordinary lifecycle heap teardown");
+}
+
+struct CollectionPause {
+    std::promise<void> entered;
+    std::shared_future<void> release;
+};
+// Test-only atomic collection gate: it never touches another managed object or
+// invokes a host callback. This makes the external release/collection race exact.
+class CollectionGate final : public PlanningHeapObject {
+public:
+    CollectionGate(PlanningOwnerAccess &access, std::shared_ptr<CollectionPause> pause) noexcept
+        : PlanningHeapObject(access), pause_(std::move(pause)) {}
+    ~CollectionGate() noexcept override { pause_->entered.set_value(); pause_->release.wait(); }
+private:
+    std::shared_ptr<CollectionPause> pause_;
+};
+void dispatcher_cleanup_queues_after_collection() {
+    using namespace std::chrono_literals;
+    PlanningHeapHost host;
+    auto dispatcher = host.dispatcher();
+    auto pause = std::make_shared<CollectionPause>();
+    std::promise<void> release;
+    pause->release = release.get_future().share();
+    auto entered = pause->entered.get_future();
+    auto root = host.make_root<CollectionGate>(pause);
+    root.reset();
+    auto collecting = std::async(std::launch::async, [&] { host.collect(); });
+    entered.wait();
+    auto cleaned = std::async(std::launch::async, [dispatcher] {
+        dispatcher.release_native([] {});
+    });
+    const bool blocked = cleaned.wait_for(10ms) == std::future_status::timeout;
+    release.set_value();
+    collecting.get(); cleaned.get();
+    check(blocked, "external native cleanup queues behind active atomic collection");
+    dispatcher = {};
+    host.close();
+}
 } // namespace
 int main() {
-    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); }
+    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

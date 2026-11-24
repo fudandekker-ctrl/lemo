@@ -167,7 +167,7 @@ NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<Nat
         std::shared_ptr<NativeSparkContext> context, std::shared_ptr<c::CatalogManager> catalog,
         std::shared_ptr<c::HintErrorHandler> hints, std::shared_ptr<sql::ExperimentalMethods> experimental,
         std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics)
-    : planning_owner_(std::make_shared<execution::PlanningOwnerExecutor>()),
+    : planning_heap_(std::make_shared<execution::PlanningHeapHost>()),
       runtime_(require_owner(std::move(runtime), "NativePlanningRuntime")),
       context_(require_owner(std::move(context), "application NativeSparkContext")),
       catalog_(require_owner(std::move(catalog), "CatalogManager")), hints_(require_owner(std::move(hints), "HintErrorHandler")),
@@ -183,7 +183,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
         if (!query_conf || !split || !check_cancelled || !identity.plan || !session)
             throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
         const auto request = PlanningRequestContext::capture(context_, query_conf);
-        return planning_owner_->invoke([&] {
+        return planning_heap_->invoke([&](execution::PlanningOwnerAccess &) {
             try {
                 auto scope = util::ThreadContext::is_bound() ?
                     PlanningRequestContext::activate_current(context_, query_conf) : request.activate();
@@ -199,7 +199,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 auto execution = native_session->execute_plan(std::move(logical));
                 auto rdd = execution->to_rdd();
                 check_cancelled();
-                auto result = lower_native_rdd_execution(rdd, identity, session, storage_output_schema, planning_owner_);
+                auto result = lower_native_rdd_execution(rdd, identity, session, storage_output_schema, planning_heap_->dispatcher());
                 check_cancelled();
                 return result;
             } catch (const Cancelled &) { throw; }
