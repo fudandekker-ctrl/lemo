@@ -22,13 +22,13 @@ RewriteCorrelatedScalarSubquery::SplitSubquery RewriteCorrelatedScalarSubquery::
     SplitSubquery result;
     auto bottom = plan;
     for (;;) {
-        if (const auto filter = std::dynamic_pointer_cast<const Filter>(bottom)) {
-            if (const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(filter->child())) {
+        if (const auto filter = CurrentAccess::get().cast<const Filter>(bottom)) {
+            if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(filter->child())) {
                 result.having = filter; result.aggregate = aggregate; return result;
             }
         }
-        if (const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(bottom)) { result.aggregate = aggregate; return result; }
-        if (std::dynamic_pointer_cast<const Project>(bottom) || std::dynamic_pointer_cast<const SubqueryAlias>(bottom)) {
+        if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(bottom)) { result.aggregate = aggregate; return result; }
+        if (CurrentAccess::get().cast<const Project>(bottom) || CurrentAccess::get().cast<const SubqueryAlias>(bottom)) {
             result.top_part.push_back(bottom); bottom = bottom->children()[0]; continue;
         }
         const auto rows = bottom->max_rows();

@@ -23,16 +23,17 @@ namespace {
 using Expr = Expression::Ptr;
 struct Aliases : AliasHelper { using AliasHelper::trim_aliases; };
 Expr null_literal(const Expr &expression) {
-    return std::make_shared<Literal>(duckdb::Value(expression->data_type()), expression->type_annotations());
+    auto access = CurrentAccess::get();
+    return NodeFactory<Literal>::make(access, duckdb::Value(expression->data_type()), expression->type_annotations());
 }
 Expr evaluate(const Expr &expression, const ConstantEvaluator &evaluator) {
     auto rewritten = expression->transform([](const Expr &e) -> std::optional<Expr> {
-        if (const auto aggregate = std::dynamic_pointer_cast<const AggregateExpression>(e)) {
+        if (const auto aggregate = CurrentAccess::get().cast<const AggregateExpression>(e)) {
             if (!aggregate->aggregate_function()->resolved()) throw std::invalid_argument("empty-input aggregate requires current native binding");
             const auto result = aggregate->aggregate_function()->default_result();
             return result ? Expr(result) : null_literal(aggregate);
         }
-        if (std::dynamic_pointer_cast<const AttributeReference>(e)) return null_literal(e);
+        if (CurrentAccess::get().cast<const AttributeReference>(e)) return null_literal(e);
         return {};
     });
     const auto trimmed = Aliases::trim_aliases(rewritten);
@@ -42,17 +43,18 @@ Expr evaluate(const Expr &expression, const ConstantEvaluator &evaluator) {
     if (const auto error = result.error()) std::rethrow_exception(error);
     if (!result.value()) throw std::invalid_argument("native evaluator cannot evaluate foldable empty-input aggregate");
     if (!result.value()->type().EqualsIncludingCollation(trimmed->data_type())) throw std::logic_error("empty-input aggregate native result type mismatch");
-    return std::make_shared<Literal>(*result.value(),trimmed->type_annotations());
+    auto access = CurrentAccess::get();
+    return NodeFactory<Literal>::make(access, *result.value(),trimmed->type_annotations());
 }
 }
 AttributeMap<Expression::Ptr> RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(const Aggregate &aggregate, const ConstantEvaluator &evaluator) {
     AttributeMap<Expr>::Entries result;
     for (const auto &expression : aggregate.aggregate_expressions()) {
         Expr value;
-        if (std::dynamic_pointer_cast<const AttributeReference>(expression)) value = null_literal(expression);
-        else if (const auto alias = std::dynamic_pointer_cast<const Alias>(expression)) {
-            if (std::dynamic_pointer_cast<const AttributeReference>(alias->child())) value = null_literal(alias);
-            else if (std::dynamic_pointer_cast<const Literal>(alias->child())) value = alias->child();
+        if (CurrentAccess::get().cast<const AttributeReference>(expression)) value = null_literal(expression);
+        else if (const auto alias = CurrentAccess::get().cast<const Alias>(expression)) {
+            if (CurrentAccess::get().cast<const AttributeReference>(alias->child())) value = null_literal(alias);
+            else if (CurrentAccess::get().cast<const Literal>(alias->child())) value = alias->child();
         }
         if (!value) value = evaluate(expression,evaluator);
         result.emplace_back(expression->to_attribute(),std::move(value));
