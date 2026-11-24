@@ -725,6 +725,8 @@ RuleExecutor 组合夹具验证 OptimizeIn→ConstantFolding 的后续效果，�
 
 
 <a id="star-schema-detection"></a>
+原OptimizeIn注册夹具已迁移NodeFactory/Member：原Connection与输入属性作为显式闭包捕获，FixedPoint executor通过FieldCodec保存实际绑定及ConstantEvaluator，遍历记录由受管Visits保存。原37处check、11处rejects文本计数和全部字符串预期保持，包括有符号阈值、空列表legacy矩阵、原生NULL等价、错误绑定与LP向下遍历；不改产品规则。尚未构建/运行，待与Cast/Concat集中验证；新独立审查未执行。
+
 ## StarSchemaDetection
 
 [接口](../../include/cspark/catalyst/optimizer/star_schema_detection.hpp)与[实现](../../src/catalyst/optimizer/star_schema_detection.cpp)移植固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/catalyst/.../optimizer/StarSchemaDetection.scala:25–352`。它是原 ReorderJoin 和 JoinReorderDPFilters 的统计辅助模块，返回原输入计划的星型子序列，不自己创建 Join、不执行 SQL、不安装规则。独立库归 `cspark_catalyst_optimizer`，沿已有永久 LP、StatisticsOptions、PredicateHelper、NodeWithOnlyDeterministicProjectAndFilter 和 PhysicalOperation 依赖，不增加运行库或反向依赖。
