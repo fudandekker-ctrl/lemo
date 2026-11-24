@@ -19,25 +19,31 @@
 #include "cspark/catalyst/plans/logical/logical_query_stage.hpp"
 #include "cspark/execution/spark_plan.hpp"
 namespace cspark::execution::adaptive {
-// LogicalQueryStage.scala:38-85. Physical plan is an opaque retained field,
-// not a Catalyst child or an alternative logical plan family.
+// LogicalQueryStage.scala:38-85. Both retained plans are traced non-child
+// fields; physical execution and back-link admission remain separately guarded.
 class LogicalQueryStage final : public catalyst::LogicalQueryStage {
+private:
+    using StoredOrdering=std::vector<cppgc::Member<const catalyst::SortOrder>>;
+    struct GCArgs{PreparedOrigin origin;catalyst::LeafLike<catalyst::LogicalPlan>::PreparedChildren children;std::tuple<cppgc::Member<const catalyst::LogicalPlan>,cppgc::Member<const SparkPlan>,bool,StoredOrdering,catalyst::StatisticsOptionsStored> fields;};
+    friend struct catalyst::NodeFactory<LogicalQueryStage>;
+    static GCArgs prepare(PlanningOwnerAccess &,catalyst::LogicalPlan::Ptr,SparkPlan::Ptr,catalyst::StatisticsOptions = {});
 public:
-    LogicalQueryStage(catalyst::LogicalPlan::Ptr, SparkPlan::Ptr, catalyst::StatisticsOptions = {});
-    const Ptr &logical_plan() const override { return logical_; }
-    std::shared_ptr<const catalyst::QueryPlanNode> physical_plan() const override { return physical_; }
-    const SparkPlan::Ptr &physical_spark_plan() const { return physical_; }
-    Attributes output() const override { return logical_->output(); }
-    bool is_streaming() const override { return streaming_; }
-    catalyst::SortOrder::Ordering output_ordering() const override { return ordering_; }
+    LogicalQueryStage(PlanningOwnerAccess &access,GCArgs &&args)noexcept:catalyst::LogicalQueryStage(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{catalyst::LogicalQueryStage::Trace(v);fields_.Trace(v);}
+    Ptr logical_plan()const override{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+    PlanningBorrow<const catalyst::QueryPlanNode> physical_plan()const override{return physical_spark_plan();}
+    SparkPlan::Ptr physical_spark_plan()const{auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
+    Attributes output()const override{return logical_plan()->output();}
+    bool is_streaming()const override{return fields_.get<2>();}
+    catalyst::SortOrder::Ordering output_ordering()const override{auto access=CurrentAccess::get();return catalyst::FieldRead<StoredOrdering>::read(access,fields_.get<3>());}
     catalyst::Statistics compute_stats(const catalyst::StatisticsOptions &) const override;
     std::optional<int64_t> max_rows() const override;
     bool is_materialized() const override;
     bool is_direct_stage() const override;
     std::string node_name() const override { return "LogicalQueryStage"; }
-    std::string arg_string(size_t fields) const override { return logical_->simple_string(fields); }
-    std::string code_arguments() const override { return logical_->as_code() + ", " + physical_->as_code(); }
-    JsonFields json_fields() const override { return {{"logicalPlan", logical_->to_json()}, {"physicalPlan", physical_->to_json()}}; }
+    std::string arg_string(size_t fields) const override { return logical_plan()->simple_string(fields); }
+    std::string code_arguments() const override { return logical_plan()->as_code() + ", " + physical_spark_plan()->as_code(); }
+    JsonFields json_fields() const override { return {{"logicalPlan", logical_plan()->to_json()}, {"physicalPlan", physical_spark_plan()->to_json()}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
@@ -46,10 +52,7 @@ protected:
     size_t parameter_hash() const override;
     std::vector<catalyst::TreePattern> node_patterns() const override;
 private:
-    const catalyst::LogicalPlan::Ptr logical_;
-    const SparkPlan::Ptr physical_;
-    const bool streaming_;
-    const catalyst::SortOrder::Ordering ordering_;
-    const catalyst::StatisticsOptions options_;
+    catalyst::StatisticsOptions options()const{auto access=CurrentAccess::get();return catalyst::FieldRead<catalyst::StatisticsOptionsStored>::read(access,fields_.get<4>());}
+    catalyst::PlanningFields<cppgc::Member<const catalyst::LogicalPlan>,cppgc::Member<const SparkPlan>,bool,StoredOrdering,catalyst::StatisticsOptionsStored> fields_;
 };
 } // namespace cspark::execution::adaptive

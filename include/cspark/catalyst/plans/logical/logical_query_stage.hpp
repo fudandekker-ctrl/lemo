@@ -22,11 +22,13 @@ namespace cspark::catalyst {
 // physical statistics bridge without a Catalyst -> execution dependency.
 class LogicalQueryStage : public LeafNode {
 public:
-    virtual const Ptr &logical_plan() const = 0;
-    virtual std::shared_ptr<const QueryPlanNode> physical_plan() const = 0;
+    virtual Ptr logical_plan() const = 0;
+    virtual PlanningBorrow<const QueryPlanNode> physical_plan() const = 0;
     virtual bool is_materialized() const = 0;
     virtual bool is_direct_stage() const = 0;
 protected:
+    LogicalQueryStage(PlanningOwnerAccess &access,PreparedOrigin &&origin,LeafLike<LogicalPlan>::PreparedChildren &&children) noexcept
+        :LeafNode(access,std::move(origin),std::move(children)) {}
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::LOGICAL_QUERY_STAGE}; }
 };
 } // namespace cspark::catalyst
