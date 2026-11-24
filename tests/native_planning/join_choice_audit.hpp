@@ -100,7 +100,7 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
                 const auto &layout = prepared.properties().at({node.id(),output.port}).partitioning;
                 layouts << name << '\t' << node.id().value << '\t' << p::node_descriptor(node.kind()).name << '\t';
                 for (const auto &input : node.inputs()) layouts << input.port << ':' << input.producer.node.value << ':' << input.producer.port << ',';
-                layouts << '\t' << output.port << '\t' << static_cast<unsigned>(layout.kind) << '\t' << layout.partitions << '\t';
+                layouts << '\t' << output.port << '\t' << static_cast<unsigned>(layout.kind) << '\t' << (layout.partitions ? std::to_string(*layout.partitions) : "unknown") << '\t';
                 for (const auto &key : layout.keys) layouts << key.output.node.value << ':' << key.ordinal << ':' << key.value.value << ',';
                 layouts << '\n';
             }
