@@ -25,6 +25,8 @@
 #include "cspark/common/cancellation.hpp"
 #include "cspark/cli/query_planning.hpp"
 #include <thread>
+#include <future>
+#include <mutex>
 #include "../native_query_fixture.hpp"
 #include <iostream>
 namespace {
@@ -127,6 +129,113 @@ void contracts() {
     });
     foreign.join();
     if (foreign_failure) std::rethrow_exception(foreign_failure);
+    // Exercise the real application boundary with overlapping caller lifetimes.
+    // Spark SQLExecution's captured local properties remain isolated even when
+    // one request fails and the same owner subsequently compiles another query.
+    util::DynamicVariable<int> request_marker(0);
+    std::mutex owner_observation_lock;
+    std::optional<std::thread::id> observed_owner;
+    std::promise<void> caller_ready[2];
+    auto first_ready = caller_ready[0].get_future();
+    auto second_ready = caller_ready[1].get_future();
+    std::promise<void> release_callers;
+    const auto start_callers = release_callers.get_future().share();
+    auto caller = [&](int ordinal) {
+        auto caller_root = util::ThreadContext::bind_root();
+        const auto caller_thread = std::this_thread::get_id();
+        const auto label = std::string("concurrent-caller-") + std::to_string(ordinal);
+        auto caller_conf = std::make_shared<sql::internal::SQLConf>();
+        auto request_conf = std::make_shared<sql::internal::SQLConf>();
+        configure(request_conf);
+        request_conf->set_conf_string("spark.sql.optimizer.maxIterations", std::to_string(100 + ordinal));
+        sql::internal::SQLConf::ExistingScope caller_configuration(caller_conf);
+        request_marker.set_value(50 + ordinal);
+        context->set_local_property("request-label", label);
+        context->set_call_site(util::CallSite{label, label + " stack"});
+        const auto caller_properties = context->get_local_properties();
+        caller_ready[ordinal].set_value();
+        start_callers.wait();
+        auto compile_request = [&](const NativeQuery &input, bool inject_failure) {
+            int observed_checks = 0;
+            PlanningCheck observe = [&] {
+                ++observed_checks;
+                check(util::ThreadContext::is_bound(), "owner binds actual caller snapshot");
+                check(std::this_thread::get_id() != caller_thread,
+                    "real application compiles on its dedicated owner rather than caller");
+                {
+                    std::lock_guard<std::mutex> guard(owner_observation_lock);
+                    if (!observed_owner) observed_owner = std::this_thread::get_id();
+                    check(*observed_owner == std::this_thread::get_id(), "multiple callers share one application owner");
+                }
+                check(sql::internal::SQLConf::get() == request_conf &&
+                    sql::internal::SQLConf::get()->optimizer_max_iterations() == 100 + ordinal,
+                    "actual application retains each request SQLConf identity and values");
+                check(request_marker.value() == 50 + ordinal && context->get_local_property("request-label") == label,
+                    "actual application does not mix concurrent caller dynamic variables or properties");
+                check(context->get_call_site() == util::CallSite{label, label + " stack"},
+                    "actual application uses caller callsite overrides on owner");
+                context->set_local_property("owner-only", label);
+                if (inject_failure) throw ClusterQueryError("42501", "request callback denied");
+            };
+            auto planned = application.compile(input, {{"orders", fixed}}, request_conf, options,
+                [](p::SourcePartitionDomain domain) { return p::fixed_source_domain_partitions(domain); },
+                identity(), session_identity(), observe, input.native_blocks[0].output_schema);
+            check(planned.query.validation && !planned.query.stages.empty() && observed_checks == 4,
+                "concurrent real application compilation returns fully validated native artifact");
+        };
+        auto check_caller_restored = [&] {
+            check(util::ThreadContext::is_bound() && request_marker.value() == 50 + ordinal &&
+                sql::internal::SQLConf::get() == caller_conf && context->get_local_properties() == caller_properties &&
+                context->get_local_property("request-label") == label && !context->get_local_property("owner-only") &&
+                !NativeReadSession::active_session(),
+                "success and failure preserve caller configuration, original properties and Session state");
+        };
+        compile_request(query, false);
+        check_caller_restored();
+        if (ordinal == 0) {
+            auto unsupported_query = query;
+            unsupported_query.native_blocks[0].distinct = true;
+            unsupported([&] { compile_request(unsupported_query, false); });
+        } else {
+            bool preserved = false;
+            try { compile_request(query, true); }
+            catch (const ClusterQueryError &error) {
+                check(error.sqlstate == "42501" && std::string(error.what()) == "request callback denied",
+                    "owner future preserves actual ClusterQueryError SQLSTATE and message");
+                preserved = true;
+            }
+            check(preserved, "injected owner failure must reach the caller");
+        }
+        check_caller_restored();
+        compile_request(query, false);
+        check_caller_restored();
+    };
+    auto run_caller = [&](int ordinal) {
+        try { caller(ordinal); }
+        catch (...) {
+            // Bootstrap failure must also release the readiness wait. A promise
+            // already fulfilled at the barrier simply rejects this second set.
+            try { caller_ready[ordinal].set_exception(std::current_exception()); }
+            catch (const std::future_error &) {}
+            throw;
+        }
+    };
+    auto first_caller = std::async(std::launch::async, [&] { run_caller(0); });
+    auto second_caller = std::async(std::launch::async, [&] { run_caller(1); });
+    std::exception_ptr concurrent_failure;
+    for (auto *ready : {&first_ready, &second_ready}) {
+        try { ready->get(); }
+        catch (...) { if (!concurrent_failure) concurrent_failure = std::current_exception(); }
+    }
+    release_callers.set_value();
+    // Join both callers before rethrowing so no failed caller leaves work alive.
+    for (auto *completed : {&first_caller, &second_caller}) {
+        try { completed->get(); }
+        catch (...) { if (!concurrent_failure) concurrent_failure = std::current_exception(); }
+    }
+    if (concurrent_failure) std::rethrow_exception(concurrent_failure);
+    check(observed_owner && !util::ThreadContext::is_bound(),
+        "multiple actual callers finish without leaking a main-thread binding");
     auto bad = query; bad.native_blocks[0].distinct = true;
     unsupported([&] { application.compile(bad, {{"orders",fixed}}, conf, options, split,
         identity(), session_identity(), check_cancelled); });

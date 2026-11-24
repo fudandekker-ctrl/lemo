@@ -462,3 +462,5 @@ owner-executor一次范围已收敛并向用户询问：compile同步门面可�
 owner执行切片接线已纳入下一完整提交：native application同步owner编译、owner内分析错误映射、lower的可选owner及真实AQE observer opaque代理；原八场景/重放与独立生命周期测试源已适配，尚未构建/测试/审查。新增生产entry并发测试由请求上下文负责人继续准备；统计桥负责人已拆分生产/测试独立包，采用fixed snapshot已知rows、未知bytes，不改默认CBO政策。集中验证仍等待本切片测试准备收敛；无测试运行报告，不复用旧绿色结果证明新线程合同。
 
 统计负责人独立交付fixed Scan→SupportsReportStatistics→原ScanRelation Statistics/CBO限定完整包：6源码/测试文件，rows-only来源、unknown/zero/溢出、缓存/clone与真实三Scan原CBO消费测试已写，未构建/测试/审查。本地提交不改变默认CBO配置，不计完整统计模块关闭；原owner catalyst-catalog同步，字节/列统计策略留原待办。
+
+生产entry并发测试包已补：同一真实application的两个caller并发提交，各自成功→失败→成功，检查同一owner、SQLConf/dynamic/props/callsite隔离、原SQLSTATE消息与caller恢复。仍未执行。当前切片代码与测试准备已收敛，可以开始一次正式入口集中构建和范围选择，独立审查固定最终快照，不逐提交重复验证。
