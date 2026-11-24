@@ -21,7 +21,7 @@
 #include <map>
 namespace cspark::catalyst {
 struct CTEReferenceInfo {
-    std::shared_ptr<const CTERelationDef> cte_def;
+    PlanningBorrow<const CTERelationDef> cte_def;
     int64_t ref_count = 0;
     std::map<int64_t, int64_t> outgoing_refs;
     bool should_inline = true;

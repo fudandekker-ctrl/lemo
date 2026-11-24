@@ -30,7 +30,7 @@ public:
         : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 private:
-    using Foldables = AttributeMap<std::shared_ptr<const Alias>>;
+    using Foldables = AttributeMap<PlanningBorrow<const Alias>>;
     static Foldables collect_foldables(const LogicalPlan::Expressions &);
     static Ptr replace_foldable(const Ptr &, const Foldables &);
     static std::pair<Ptr, Foldables> propagate_foldables(const Ptr &);
