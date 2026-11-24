@@ -22,109 +22,124 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
+#include "cspark/execution/planning_heap.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
+template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
 namespace d = duckdb;
 using LP = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
 void check(bool condition,const char *message) { if (!condition) throw std::runtime_error(message); }
-template<class T,class U> auto as(const std::shared_ptr<U> &node) {
-    auto result = std::dynamic_pointer_cast<const T>(node); check(bool(result),"unexpected generate inference shape"); return result;
+template<class T,class U> auto as(const PlanningBorrow<const U> &node) {
+    auto result = planning_cast<const T>(node); check(bool(result),"unexpected generate inference shape"); return result;
 }
 template<class F> void rejects(F action,const char *part) {
     try { action(); } catch (const std::exception &e) { if (std::string(e.what()).find(part) != std::string::npos) return; throw; }
     throw std::runtime_error("expected rejection: "+std::string(part));
 }
 struct Fixture {
-    d::DuckDB db{nullptr}; std::shared_ptr<d::Connection> connection = std::make_shared<d::Connection>(db);
+    d::DuckDB db{nullptr}; cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));std::shared_ptr<d::Connection>connection=lease.get();
     d::LogicalType element = d::LogicalType::STRUCT({{"x",d::LogicalType::INTEGER},{"y",d::LogicalType::INTEGER}});
-    AttributePtr input = std::make_shared<AttributeReference>("a",d::LogicalType::LIST(element));
-    LP leaf = std::make_shared<LocalRelation>(LogicalPlan::Attributes{input});
+    AttributePtr input = make<AttributeReference>("a",d::LogicalType::LIST(element));
+    LP leaf = make<LocalRelation>(LogicalPlan::Attributes{input});
     cspark::CatalystExpressionCompiler compiler{*connection,AttributeSeq({input})};
     InferFiltersFromGenerateOptions options() {
         InferFiltersFromGenerateOptions result;
-        result.bind_comparison = [&](auto node) { return compiler.bind_comparison(node); };
-        result.constraints.null_safe_equality = [&](const Expr &a,const Expr &b) { return as<EqualNullSafe>(compiler.bind_comparison(std::make_shared<EqualNullSafe>(a,b))); };
+        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr>;
+        Captures captures{qualify_native(lease),input};
+        result.bind_comparison=closure<InferFiltersFromGenerateOptions::ComparisonBinder>(captures,[](PlanningOwnerAccess &,const Captures &captures,PlanningBorrow<const BinaryComparison> node){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures)})).bind_comparison(node);});
+        result.constraints.null_safe_equality=closure<ConstraintOptions::EqualityFactory>(captures,[](PlanningOwnerAccess &,const Captures &captures,const Expr &a,const Expr &b){return as<EqualNullSafe>(cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures)})).bind_comparison(make<EqualNullSafe>(a,b)));});
         result.projection.candidate_limit = 7; result.projection.empty_to_null_ordering_compatible = true;
         return result;
     }
     Expr positive(const AttributePtr &a,bool legacy=false) {
-        return compiler.bind_comparison(std::make_shared<GreaterThan>(std::make_shared<Size>(a,legacy),std::make_shared<Literal>(d::Value::INTEGER(0))));
+        return compiler.bind_comparison(make<GreaterThan>(make<Size>(a,legacy),make<Literal>(d::Value::INTEGER(0))));
     }
     auto generate(int kind=0,bool outer=false,Expr value={},LP child={}) {
         if (!value) value=input; if (!child) child=leaf;
-        std::shared_ptr<const Generator> generator;
-        if (kind==0) generator=std::make_shared<Explode>(value);
-        else if (kind==1) generator=std::make_shared<PosExplode>(value);
-        else generator=std::make_shared<Inline>(value);
+        PlanningBorrow<const Generator> generator;
+        if (kind==0) generator=make<Explode>(value);
+        else if (kind==1) generator=make<PosExplode>(value);
+        else generator=make<Inline>(value);
         const auto schema=generator->element_schema_annotations();
         LogicalPlan::Attributes output;
-        for (const auto &field:schema->fields()) output.push_back(std::make_shared<AttributeReference>(field.name,field.data_type,field.nullable));
-        return std::make_shared<Generate>(generator,std::vector<int32_t>{0},outer,"q",output,child);
+        for (const auto &field:schema->fields()) output.push_back(make<AttributeReference>(field.name,field.data_type,field.nullable));
+        return make<Generate>(generator,std::vector<int32_t>{0},outer,"q",output,child);
     }
 };
 class Host final : public Optimizer {
 public:
-    explicit Host(OptimizerSettings settings) : Optimizer(nullptr,std::move(settings)) {}
+    private:
+    struct GCArgs{BaseGCArgs base;};friend struct NodeFactory<Host>;
+    static GCArgs prepare(PlanningOwnerAccess &access,OptimizerSettings settings){return {prepare_base(access,{},std::move(settings))};}
+public:
+    Host(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)){}
     using Optimizer::infer_filters_batch;
     std::vector<Batch> default_batches() const override { return {infer_filters_batch()}; }
 };
-class Unassembled final : public Optimizer { public: Unassembled() : Optimizer(nullptr) {} };
+class Unassembled final:public Optimizer{
+ struct GCArgs{BaseGCArgs base;};friend struct NodeFactory<Unassembled>;
+ static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,{})};}
+public:Unassembled(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)){}
+};
 void structure() {
-    Fixture f; auto options=f.options(); InferFiltersFromGenerate rule(options);
+    Fixture f; auto options=f.options(); auto rule=make<InferFiltersFromGenerate>(options);
     for (int kind:{0,1,2}) {
         auto before=f.generate(kind); TreeNodeTag<std::string> tag{"generate-inference"}; before->set_tag_value(tag,std::string("kept"));
-        auto after=as<Generate>(rule.apply(before)); auto filter=as<Filter>(after->child());
+        auto after=as<Generate>(rule->apply(before)); auto filter=as<Filter>(after->child());
         const ExpressionSet actual(PredicateHelper::split_conjunctive_predicates(filter->condition()));
-        check(actual.size()==2 && actual.contains(std::make_shared<IsNotNull>(f.input)) && actual.contains(f.positive(f.input)),"source infer NULL and empty predicates for all generator kinds");
+        check(actual.size()==2 && actual.contains(make<IsNotNull>(f.input)) && actual.contains(f.positive(f.input)),"source infer NULL and empty predicates for all generator kinds");
         check(after->generator()==before->generator() && after->generator_output()==before->generator_output() && after->unrequired_child_index()==before->unrequired_child_index() &&
             after->qualifier()==before->qualifier() && after->get_tag_value(tag)==before->get_tag_value(tag),"Generate copy preserves identity/options/tags");
         check(filter->child()==f.leaf && filter->projection_options().candidate_limit==7 && !filter->projection_options().empty_to_null_ordering_compatible,"query filter snapshot retained without stale ordering proof");
-        check(rule.apply(after)==after && before->child()==f.leaf,"no duplicate inferred filters and immutable original");
-        auto outer=f.generate(kind,true); check(rule.apply(outer)==outer,"outer generator has no empty-input filter");
-        auto literal=std::make_shared<Literal>(d::Value::LIST(f.element,{}));
-        auto foldable=f.generate(kind,false,literal); check(rule.apply(foldable)==foldable,"foldable nonattribute input excluded");
-        auto computed=f.generate(kind,false,std::make_shared<Alias>(f.input,"computed"));
-        check(rule.apply(computed)==computed,"nonattribute expression excluded before native factory calls");
-        auto full=std::make_shared<Filter>(std::make_shared<And>(std::make_shared<IsNotNull>(f.input),f.positive(f.input)),f.leaf);
-        auto existing=f.generate(kind,false,{},full); check(rule.apply(existing)==existing,"preexisting exact child constraints suppress both candidates");
-        auto partial=std::make_shared<Filter>(std::make_shared<IsNotNull>(f.input),f.leaf);
-        auto partial_result=as<Filter>(as<Generate>(rule.apply(f.generate(kind,false,{},partial)))->child());
+        check(rule->apply(after)==after && before->child()==f.leaf,"no duplicate inferred filters and immutable original");
+        auto outer=f.generate(kind,true); check(rule->apply(outer)==outer,"outer generator has no empty-input filter");
+        auto literal=make<Literal>(d::Value::LIST(f.element,{}));
+        auto foldable=f.generate(kind,false,literal); check(rule->apply(foldable)==foldable,"foldable nonattribute input excluded");
+        auto computed=f.generate(kind,false,make<Alias>(f.input,"computed"));
+        check(rule->apply(computed)==computed,"nonattribute expression excluded before native factory calls");
+        auto full=make<Filter>(make<And>(make<IsNotNull>(f.input),f.positive(f.input)),f.leaf);
+        auto existing=f.generate(kind,false,{},full); check(rule->apply(existing)==existing,"preexisting exact child constraints suppress both candidates");
+        auto partial=make<Filter>(make<IsNotNull>(f.input),f.leaf);
+        auto partial_result=as<Filter>(as<Generate>(rule->apply(f.generate(kind,false,{},partial)))->child());
         check(partial_result->condition()->fast_equals(*f.positive(f.input)),"only missing size predicate inferred");
     }
-    auto constructed=std::make_shared<CreateArray>(Expression::Children{f.input});
-    auto array_generate=f.generate(0,false,constructed); check(rule.apply(array_generate)==array_generate,"CreateArray input must not be evaluated repeatedly");
-    auto stack=f.compiler.bind_stack(std::make_shared<Stack>(Expression::Children{
-        std::make_shared<Literal>(d::Value::INTEGER(1)),std::make_shared<Literal>(d::Value::INTEGER(2))}));
-    auto other=std::make_shared<Generate>(stack,std::vector<int32_t>{},false,std::nullopt,
-        LogicalPlan::Attributes{std::make_shared<AttributeReference>("v",d::LogicalType::INTEGER)},f.leaf);
-    check(rule.apply(other)==other,"real Stack is outside source generator eligibility");
-    auto missing=f.generate(); rejects([&] { InferFiltersFromGenerate().apply(missing); },"native comparison binding unavailable");
-    auto corrupt=options; corrupt.bind_comparison=[&](auto node) { return f.compiler.bind_comparison(std::make_shared<LessThan>(node->left(),node->right())); };
-    rejects([&] { InferFiltersFromGenerate(corrupt).apply(f.generate()); },"changed predicate contract");
-    auto throwing=options; throwing.bind_comparison=[](auto)->std::shared_ptr<const BinaryComparison> { throw std::runtime_error("native binding error"); };
-    rejects([&] { InferFiltersFromGenerate(throwing).apply(f.generate()); },"native binding error");
-    rejects([&] { rule.apply(nullptr); },"null plan");
-    auto services=std::make_shared<OptimizerServices>(); services->generate_comparison=options.bind_comparison;
-    services->infer_filters={options.constraints,options.conjunction,options.projection};
-    OptimizerSettings settings; settings.services=services; Host host(settings); auto batch=host.infer_filters_batch();
+    auto constructed=make<CreateArray>(Expression::Children{f.input});
+    auto array_generate=f.generate(0,false,constructed); check(rule->apply(array_generate)==array_generate,"CreateArray input must not be evaluated repeatedly");
+    auto stack=f.compiler.bind_stack(make<Stack>(Expression::Children{
+        make<Literal>(d::Value::INTEGER(1)),make<Literal>(d::Value::INTEGER(2))}));
+    auto other=make<Generate>(stack,std::vector<int32_t>{},false,std::nullopt,
+        LogicalPlan::Attributes{make<AttributeReference>("v",d::LogicalType::INTEGER)},f.leaf);
+    check(rule->apply(other)==other,"real Stack is outside source generator eligibility");
+    auto missing=f.generate(); rejects([&] { make<InferFiltersFromGenerate>()->apply(missing); },"native comparison binding unavailable");
+    auto corrupt=options; corrupt.bind_comparison=closure<InferFiltersFromGenerateOptions::ComparisonBinder>(std::tuple{qualify_native(f.lease),f.input},[](PlanningOwnerAccess &,const std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr> &captures,PlanningBorrow<const BinaryComparison> node){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures)})).bind_comparison(make<LessThan>(node->left(),node->right()));});
+    rejects([&] { make<InferFiltersFromGenerate>(corrupt)->apply(f.generate()); },"changed predicate contract");
+    auto throwing=options; throwing.bind_comparison=closure<InferFiltersFromGenerateOptions::ComparisonBinder>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,PlanningBorrow<const BinaryComparison>)->PlanningBorrow<const BinaryComparison>{throw std::runtime_error("native binding error");});
+    rejects([&] { make<InferFiltersFromGenerate>(throwing)->apply(f.generate()); },"native binding error");
+    rejects([&] { rule->apply(nullptr); },"null plan");
+    OptimizerServices::Arguments service_args;service_args.generate_comparison=options.bind_comparison;
+    service_args.infer_filters={options.constraints,options.conjunction,options.projection};auto services=make<OptimizerServices>(service_args);
+    OptimizerSettings settings; settings.services=services; auto host=make<Host>(settings);auto batch=host->infer_filters_batch();
     check(batch.name=="Infer Filters" && batch.strategy.kind==Host::Strategy::Kind::Once && batch.rules.size()==2 &&
         batch.rules[0]->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferFiltersFromGenerate" && batch.rules[1]->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferFiltersFromConstraints","original two-rule Once batch");
-    check(as<Generate>(host.execute(f.generate()))->child()->exists([](const LP &p) { return dynamic_cast<const Filter *>(p.get()); }),"actual default batch component consumes Generate");
+    check(as<Generate>(host->execute(f.generate()))->child()->exists([](const LP &p) { return dynamic_cast<const Filter *>(&*p); }),"actual default batch component consumes Generate");
     {
         auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InferFiltersFromGenerate");
         cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             auto fresh=f.generate();
-            check(Host(settings).execute(fresh)==fresh,"ordinary rule exclusion preserves valid original shape");
+            check(make<Host>(settings)->execute(fresh)==fresh,"ordinary rule exclusion preserves valid original shape");
         });
     }
-    auto disabled=std::make_shared<OptimizerServices>(*services); disabled->infer_filters.constraints.constraint_propagation_enabled=false;
+    auto disabled_args=service_args;disabled_args.infer_filters.constraints.constraint_propagation_enabled=false;auto disabled=make<OptimizerServices>(std::move(disabled_args));
     settings.services=disabled; settings.rule_executor.testing=true;
-    check(as<Generate>(Host(settings).execute(f.generate(0,false,{},std::make_shared<LocalRelation>(LogicalPlan::Attributes{f.input}))))->child()->exists([](const LP &p) { return dynamic_cast<const Filter *>(p.get()); }),
+    check(as<Generate>(make<Host>(settings)->execute(f.generate(0,false,{},make<LocalRelation>(LogicalPlan::Attributes{f.input}))))->child()->exists([](const LP &p) { return dynamic_cast<const Filter *>(&*p); }),
         "constraint propagation off does not disable source Generate inference; original Once exemption retained");
-    rejects([&] { Unassembled().execute(f.generate()); },"unavailable");
+    rejects([&] { make<Unassembled>()->execute(f.generate()); },"unavailable");
 }
 d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,const d::vector<d::ColumnBinding> &bindings) {
     d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &ref,auto &node) {
@@ -153,11 +168,11 @@ void native_data() {
     Fixture f;
     const std::string sql="SELECT l a FROM (VALUES (NULL::STRUCT(x INTEGER,y INTEGER)[]),([]::STRUCT(x INTEGER,y INTEGER)[]),([NULL::STRUCT(x INTEGER,y INTEGER)]),([{'x':1,'y':2},{'x':1,'y':2}])) t(l)";
     auto rows=f.connection->Query(sql); if(rows->HasError())rows->ThrowError(); auto chunk=rows->Fetch();
-    auto data=std::make_shared<cspark::NativeLocalRelationData>(f.connection,rows->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
-    auto leaf=std::make_shared<LocalRelation>(LogicalPlan::Attributes{f.input},cspark::catalyst_local_relation_data(data));
+    auto data=std::make_shared<cspark::NativeLocalRelationData>(f.lease,rows->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
+    auto leaf=make<LocalRelation>(LogicalPlan::Attributes{f.input},cspark::catalyst_local_relation_data(data));
     for(bool legacy:{false,true}) {
         auto options=f.options();options.legacy_size_of_null=legacy;
-        auto inferred=as<Filter>(as<Generate>(InferFiltersFromGenerate(options).apply(f.generate(0,false,{},leaf)))->child())->condition();
+        auto inferred=as<Filter>(as<Generate>(make<InferFiltersFromGenerate>(options)->apply(f.generate(0,false,{},leaf)))->child())->condition();
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{f.input->data_type()});input.SetChildCardinality(chunk->size());input.data[0].Reference(chunk->data[0]);
         auto native=f.compiler.compile(inferred);
         f.connection->context->RunFunctionInTransaction([&] {
@@ -169,15 +184,15 @@ void native_data() {
     // The fixed cardinality binder already supports ARRAY and MAP. These
     // validate inference predicates, not a complete MAP/position Task backend.
     for(const auto &type:{d::LogicalType::ARRAY(d::LogicalType::INTEGER,2),d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::INTEGER)}) {
-        auto a=std::make_shared<AttributeReference>("v",type);
-        auto expression=f.compiler.bind_comparison(std::make_shared<GreaterThan>(std::make_shared<Size>(a),std::make_shared<Literal>(d::Value::INTEGER(0))));
+        auto a=make<AttributeReference>("v",type);
+        auto expression=f.compiler.bind_comparison(make<GreaterThan>(make<Size>(a),make<Literal>(d::Value::INTEGER(0))));
         cspark::CatalystExpressionCompiler constants(*f.connection,AttributeSeq(std::vector<AttributePtr>{}));
         auto value=type.id()==d::LogicalTypeId::ARRAY ? d::Value::ARRAY(d::LogicalType::INTEGER,{d::Value::INTEGER(1),d::Value::INTEGER(2)})
             : d::Value::MAP(d::LogicalType::INTEGER,d::LogicalType::INTEGER,{d::Value::INTEGER(1)},{d::Value::INTEGER(2)});
-        auto literal=std::make_shared<Literal>(value);
+        auto literal=make<Literal>(value);
         auto bound=expression->transform([&](const Expr &e)->std::optional<Expr> { if(e==a)return literal;return {}; });
         check(constants.evaluate_constant(bound)==d::Value::BOOLEAN(true),"existing native ARRAY/MAP cardinality binding");
     }
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{structure();native_data();std::cout<<"InferFiltersFromGenerate contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){ cspark::test::initialize_planner_conf();try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){structure();native_data();});std::cout<<"InferFiltersFromGenerate contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
