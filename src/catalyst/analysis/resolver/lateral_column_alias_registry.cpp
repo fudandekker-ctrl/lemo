@@ -24,20 +24,21 @@ namespace cspark::catalyst {
 void LateralColumnAliasRegistry::throw_lca_resolution_not_enabled() {
     throw CatalystInternalError("Lateral column alias resolution is not enabled.",{});
 }
-LateralColumnAliasRegistryImpl::LateralColumnAliasRegistryImpl(const std::vector<AttributePtr> &attributes) {
-    for (const auto &attribute:attributes) register_attribute(attribute);
+LateralColumnAliasRegistryImpl::GCArgs LateralColumnAliasRegistryImpl::prepare(PlanningOwnerAccess &access,const std::vector<AttributePtr> &attributes){
+    Available available;
+    for(const auto &attribute:attributes){const auto name=IdentifierMap<bool>{}.map_key(attribute->name());available[name].emplace_back(access.member(attribute),0);}
+    return {{std::vector<int>{},std::move(available),Referenced{},StoredLevels{}}};
 }
-LateralColumnAliasRegistry::AliasPtr LateralColumnAliasRegistryImpl::with_new_lca_scope(const std::function<AliasPtr()> &body) {
-    current_attribute_dependency_level_stack_.push_back(0);
-    struct Pop { std::vector<int> &stack;~Pop() { stack.pop_back(); } } pop{current_attribute_dependency_level_stack_};
+LateralColumnAliasRegistry::AliasPtr LateralColumnAliasRegistryImpl::with_new_lca_scope(const std::function<AliasPtr()> &body) const {
+    fields_.get<0>().push_back(0);
+    struct Pop { std::vector<int> &stack;~Pop() { stack.pop_back(); } } pop{fields_.get<0>()};
     auto alias=body();
     if (!alias) throw std::invalid_argument("LCA scope returned null Alias");
     register_alias(alias);return alias;
 }
-std::optional<AttributePtr> LateralColumnAliasRegistryImpl::get_attribute(const std::string &name) {
-    const auto references=available_attributes_.get(name);
-    if (!references) return {};
-    const auto &list=**references;
+std::optional<AttributePtr> LateralColumnAliasRegistryImpl::get_attribute(const std::string &name) const {
+    const auto key=IdentifierMap<bool>{}.map_key(name);const auto &available=fields_.get<1>();const auto found=available.find(key);
+    if(found==available.end())return {};const auto &list=found->second;
     if (list.size()>1) {
         auto parts=AttributeNameParser::parse_attribute_name(name);
         if (parts.size()>1 && parts.front()=="__auto_generated_subquery_name") parts.erase(parts.begin());
@@ -45,27 +46,27 @@ std::optional<AttributePtr> LateralColumnAliasRegistryImpl::get_attribute(const 
             {{"name",quote_resolution_name(parts)},{"n",std::to_string(list.size())}},CurrentOrigin::get(),"Ambiguous lateral column alias: "+name);
     }
     const auto &reference=list.at(0);
-    if (!current_attribute_dependency_level_stack_.empty()) {
-        auto &level=current_attribute_dependency_level_stack_.back();level=std::max(level,reference.dependency_level+1);
+    if (!fields_.get<0>().empty()) {
+        auto &level=fields_.get<0>().back();level=std::max(level,reference.second+1);
     }
-    return reference.attribute;
+    auto access=CurrentAccess::get();return access.local(reference.first);
 }
-void LateralColumnAliasRegistryImpl::mark_attribute_laterally_referenced(AttributePtr attribute) {
-    referenced_aliases_.insert(std::move(attribute));
+void LateralColumnAliasRegistryImpl::mark_attribute_laterally_referenced(AttributePtr attribute) const {
+    auto access=CurrentAccess::get();fields_.get<2>().insert(access.member(attribute));
 }
 bool LateralColumnAliasRegistryImpl::is_attribute_laterally_referenced(const AttributePtr &attribute) const {
-    return referenced_aliases_.count(attribute);
+    auto access=CurrentAccess::get();return fields_.get<2>().count(access.member(attribute));
 }
-void LateralColumnAliasRegistryImpl::register_alias(const AliasPtr &alias) {
-    add_alias_dependency(alias);register_attribute(alias->to_attribute(),current_attribute_dependency_level_stack_.back());
+void LateralColumnAliasRegistryImpl::register_alias(const AliasPtr &alias) const {
+    add_alias_dependency(alias);register_attribute(alias->to_attribute(),fields_.get<0>().back());
 }
-void LateralColumnAliasRegistryImpl::register_attribute(AttributePtr attribute,int level) {
-    const auto list=available_attributes_.compute_if_absent(attribute->name(),[](const auto &) { return std::make_shared<std::vector<AliasReference>>(); });
-    list->push_back({std::move(attribute),level});
+void LateralColumnAliasRegistryImpl::register_attribute(AttributePtr attribute,int level) const {
+    auto access=CurrentAccess::get();const auto name=IdentifierMap<bool>{}.map_key(attribute->name());
+    fields_.get<1>()[name].emplace_back(access.member(attribute),level);
 }
-void LateralColumnAliasRegistryImpl::add_alias_dependency(const AliasPtr &alias) {
-    const auto level=static_cast<size_t>(current_attribute_dependency_level_stack_.back());
-    if (alias_dependency_levels_.size()<=level) alias_dependency_levels_.emplace_back();
-    alias_dependency_levels_.at(level).push_back(alias);
+void LateralColumnAliasRegistryImpl::add_alias_dependency(const AliasPtr &alias) const {
+    const auto level=static_cast<size_t>(fields_.get<0>().back());
+    if (fields_.get<3>().size()<=level) fields_.get<3>().emplace_back();
+    auto access=CurrentAccess::get();fields_.get<3>().at(level).push_back(access.member(alias));
 }
 } // namespace cspark::catalyst

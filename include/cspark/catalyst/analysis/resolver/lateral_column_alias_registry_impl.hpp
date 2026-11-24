@@ -20,24 +20,34 @@
 #include "cspark/catalyst/analysis/resolver/identifier_map.hpp"
 #include <unordered_set>
 namespace cspark::catalyst {
+struct LcaAttributeHash {
+    size_t operator()(const cppgc::Member<const Attribute> &p)const{auto access=CurrentAccess::get();return access.local(p)->hash_code();}
+};
+struct LcaAttributeEquals {
+    bool operator()(const cppgc::Member<const Attribute> &a,const cppgc::Member<const Attribute> &b)const{auto access=CurrentAccess::get();return access.local(a)->fast_equals(*access.local(b));}
+};
+template<>struct PlanningNativePolicy<LcaAttributeHash>:std::true_type{};
+template<>struct PlanningNativePolicy<LcaAttributeEquals>:std::true_type{};
 class LateralColumnAliasRegistryImpl final : public LateralColumnAliasRegistry {
+    using AliasReference=std::pair<cppgc::Member<const Attribute>,int>;
+    using Available=std::unordered_map<std::string,std::vector<AliasReference>>;
+    using Referenced=std::unordered_set<cppgc::Member<const Attribute>,LcaAttributeHash,LcaAttributeEquals>;
+    using StoredLevels=std::vector<std::vector<cppgc::Member<const Alias>>>;
+    struct GCArgs{std::tuple<std::vector<int>,Available,Referenced,StoredLevels> fields;};
+    friend struct NodeFactory<LateralColumnAliasRegistryImpl>;
+    static GCArgs prepare(PlanningOwnerAccess &,const std::vector<AttributePtr> &);
 public:
-    explicit LateralColumnAliasRegistryImpl(const std::vector<AttributePtr> &);
-    AliasPtr with_new_lca_scope(const std::function<AliasPtr()> &) override;
-    std::optional<AttributePtr> get_attribute(const std::string &) override;
-    const Levels &get_alias_dependency_levels() const override { return alias_dependency_levels_; }
-    void mark_attribute_laterally_referenced(AttributePtr) override;
-    bool is_attribute_laterally_referenced(const AttributePtr &) const override;
+    LateralColumnAliasRegistryImpl(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LateralColumnAliasRegistry(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{LateralColumnAliasRegistry::Trace(v);fields_.Trace(v);}
+    AliasPtr with_new_lca_scope(const std::function<AliasPtr()> &)const override;
+    std::optional<AttributePtr> get_attribute(const std::string &)const override;
+    Levels get_alias_dependency_levels()const override{auto access=CurrentAccess::get();return FieldRead<StoredLevels>::read(access,fields_.get<3>());}
+    void mark_attribute_laterally_referenced(AttributePtr)const override;
+    bool is_attribute_laterally_referenced(const AttributePtr &)const override;
 private:
-    struct AliasReference { AttributePtr attribute;int dependency_level; };
-    struct AttributeHash { size_t operator()(const AttributePtr &p) const { return p->hash_code(); } };
-    struct AttributeEquals { bool operator()(const AttributePtr &a,const AttributePtr &b) const { return a->fast_equals(*b); } };
-    void register_alias(const AliasPtr &);
-    void register_attribute(AttributePtr,int dependency_level=0);
-    void add_alias_dependency(const AliasPtr &);
-    std::vector<int> current_attribute_dependency_level_stack_;
-    IdentifierMap<std::shared_ptr<std::vector<AliasReference>>> available_attributes_;
-    std::unordered_set<AttributePtr,AttributeHash,AttributeEquals> referenced_aliases_;
-    Levels alias_dependency_levels_;
+    void register_alias(const AliasPtr &)const;
+    void register_attribute(AttributePtr,int dependency_level=0)const;
+    void add_alias_dependency(const AliasPtr &)const;
+    mutable PlanningFields<std::vector<int>,Available,Referenced,StoredLevels> fields_;
 };
 } // namespace cspark::catalyst

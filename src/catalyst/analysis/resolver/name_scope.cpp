@@ -20,46 +20,42 @@
 #include "cspark/catalyst/analysis/resolver/lateral_column_alias_prohibited_registry.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 namespace cspark::catalyst {
-NameScope::NameScope(std::vector<AttributePtr> output,NameScopeSettings settings)
-    :output_(std::move(output)),settings_(std::move(settings)),attributes_for_resolution_(AttributeSeq::from_normal_output(output_)) {
-    if (!settings_.name_comparator) throw std::invalid_argument("empty NameScope name comparator");
+NameScope::GCArgs NameScope::prepare(PlanningOwnerAccess &access,std::vector<AttributePtr> output,NameScopeSettings settings){
+    auto attributes=AttributeSeq::from_normal_output(output);
+    if(!settings.name_comparator)throw std::invalid_argument("empty NameScope name comparator");
+    StoredOutput stored;stored.reserve(output.size());for(const auto &attribute:output)stored.push_back(access.member(attribute));
+    return {{std::move(stored),FieldCodec<NameScopeSettings>::store(access,std::move(settings)),FieldCodec<AttributeSeq>::store(access,std::move(attributes)),std::nullopt,std::nullopt,{}}};
 }
-LateralColumnAliasRegistry &NameScope::lca_registry() const {
-    std::call_once(lca_once_,[&] {
-        if (settings_.lateral_column_alias_implicit_enabled) lca_registry_=std::make_unique<LateralColumnAliasRegistryImpl>(output_);
-        else lca_registry_=std::make_unique<LateralColumnAliasProhibitedRegistry>();
-    });
-    return *lca_registry_;
+PlanningBorrow<const LateralColumnAliasRegistry> NameScope::lca_registry()const{
+    auto access=CurrentAccess::get();auto cached=access.local(fields_.get<5>());
+    if(!cached){if(settings().lateral_column_alias_implicit_enabled)cached=NodeFactory<LateralColumnAliasRegistryImpl>::make(access,output());else cached=NodeFactory<LateralColumnAliasProhibitedRegistry>::make(access);fields_.get<5>()=access.member(cached);}return cached;
 }
-std::vector<std::shared_ptr<const NamedExpression>> NameScope::expand_star(const UnresolvedStar &) const {
+std::vector<PlanningBorrow<const NamedExpression>> NameScope::expand_star(const UnresolvedStar &) const {
     throw UnsupportedAnalysisPath("UnresolvedStar/UnresolvedStarBase.expandStar");
 }
 std::pair<std::vector<AttributePtr>,std::optional<AttributePtr>> NameScope::get_lca_candidates(const std::vector<std::string> &parts) const {
-    const auto referenced=lca_registry().get_attribute(parts.at(0));
+    const auto referenced=lca_registry()->get_attribute(parts.at(0));
     if (!referenced) return {};
     const auto local=AttributeSeq::from_normal_output({*referenced});
-    return {local.get_candidates_for_resolution(parts,settings_.name_comparator).first,referenced};
+    return {local.get_candidates_for_resolution(parts,settings().name_comparator).first,referenced};
 }
 NameTarget NameScope::resolve_multipart_name(const std::vector<std::string> &parts,bool can_laterally_reference_column) const {
-    auto candidates=attributes_for_resolution_.get_candidates_for_resolution(parts,settings_.name_comparator);
+    auto candidates=attributes_for_resolution().get_candidates_for_resolution(parts,settings().name_comparator);
     std::optional<AttributePtr> referenced;
     if (candidates.first.empty() && can_laterally_reference_column) {
         auto lateral=get_lca_candidates(parts);candidates.first=std::move(lateral.first);referenced=std::move(lateral.second);
     }
-    const auto resolved=attributes_for_resolution_.resolve_candidates(parts,settings_.name_comparator,candidates.first,candidates.second);
-    if (resolved.size()==1) if (const auto *alias=dynamic_cast<const Alias *>(resolved.front().get())) return {{alias->child()},alias->name(),referenced,output_};
-    return {{resolved.begin(),resolved.end()},{},referenced,output_};
+    const auto resolved=attributes_for_resolution().resolve_candidates(parts,settings().name_comparator,candidates.first,candidates.second);
+    if (resolved.size()==1) if (const auto alias=CurrentAccess::get().cast<const Alias>(resolved.front())) return {{alias->child()},alias->name(),referenced,output()};
+    return {{resolved.begin(),resolved.end()},{},referenced,output()};
 }
 std::vector<AttributePtr> NameScope::find_attributes_by_name(const std::string &name) const {
-    std::call_once(names_once_,[&] {
-        auto index=std::make_unique<IdentifierMap<std::shared_ptr<std::vector<AttributePtr>>>>();
-        for (const auto &attribute:output_) index->compute_if_absent(attribute->name(),[](const auto &) { return std::make_shared<std::vector<AttributePtr>>(); })->push_back(attribute);
-        attributes_by_name_=std::move(index);
-    });
-    const auto result=attributes_by_name_->get(name);return result?**result:std::vector<AttributePtr>{};
+    auto access=CurrentAccess::get();auto &cached=fields_.get<3>();
+    if(!cached){Names names;for(const auto &attribute:output()){const auto key=IdentifierMap<bool>{}.map_key(attribute->name());names[key].push_back(access.member(attribute));}cached.emplace(std::move(names));}
+    const auto key=IdentifierMap<bool>{}.map_key(name);const auto found=cached->find(key);return found==cached->end()?std::vector<AttributePtr>{}:FieldRead<StoredOutput>::read(access,found->second);
 }
-bool NameScope::has_attribute_with_id(const ExprId &id) const {
-    std::call_once(ids_once_,[&] { std::unordered_set<ExprId,ExprIdHash> ids;for (const auto &a:output_) ids.insert(a->expr_id());attribute_ids_=std::move(ids); });
-    return attribute_ids_.count(id);
+bool NameScope::has_attribute_with_id(const ExprId &id)const{
+    auto &cached=fields_.get<4>();if(!cached){Ids ids;for(const auto &attribute:output())ids.insert(attribute->expr_id());cached.emplace(std::move(ids));}return cached->count(id);
 }
+
 } // namespace cspark::catalyst

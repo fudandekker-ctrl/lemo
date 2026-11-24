@@ -19,11 +19,14 @@
 #include "cspark/catalyst/analysis/resolver/lateral_column_alias_registry.hpp"
 namespace cspark::catalyst {
 class LateralColumnAliasProhibitedRegistry final : public LateralColumnAliasRegistry {
+    struct GCArgs{};friend struct NodeFactory<LateralColumnAliasProhibitedRegistry>;
+    static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
-    AliasPtr with_new_lca_scope(const std::function<AliasPtr()> &body) override { return body(); }
-    std::optional<AttributePtr> get_attribute(const std::string &) override { throw_lca_resolution_not_enabled(); }
-    const Levels &get_alias_dependency_levels() const override { throw_lca_resolution_not_enabled(); }
-    void mark_attribute_laterally_referenced(AttributePtr) override { throw_lca_resolution_not_enabled(); }
+    LateralColumnAliasProhibitedRegistry(PlanningOwnerAccess &access,GCArgs &&)noexcept:LateralColumnAliasRegistry(access){}
+    AliasPtr with_new_lca_scope(const std::function<AliasPtr()> &body) const override { return body(); }
+    std::optional<AttributePtr> get_attribute(const std::string &) const override { throw_lca_resolution_not_enabled(); }
+    Levels get_alias_dependency_levels() const override { throw_lca_resolution_not_enabled(); }
+    void mark_attribute_laterally_referenced(AttributePtr) const override { throw_lca_resolution_not_enabled(); }
     bool is_attribute_laterally_referenced(const AttributePtr &) const override { throw_lca_resolution_not_enabled(); }
 };
 } // namespace cspark::catalyst

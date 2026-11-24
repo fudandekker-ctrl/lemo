@@ -19,17 +19,18 @@
 #include "cspark/catalyst/expressions/named_expression.hpp"
 #include <functional>
 namespace cspark::catalyst {
-class LateralColumnAliasRegistry {
+class LateralColumnAliasRegistry : public execution::PlanningHeapObject {
 public:
-    using AliasPtr=std::shared_ptr<const Alias>;
+    using AliasPtr=PlanningBorrow<const Alias>;
     using Levels=std::vector<std::vector<AliasPtr>>;
     virtual ~LateralColumnAliasRegistry()=default;
-    virtual AliasPtr with_new_lca_scope(const std::function<AliasPtr()> &)=0;
-    virtual std::optional<AttributePtr> get_attribute(const std::string &)=0;
-    virtual const Levels &get_alias_dependency_levels() const=0;
-    virtual void mark_attribute_laterally_referenced(AttributePtr)=0;
+    virtual AliasPtr with_new_lca_scope(const std::function<AliasPtr()> &) const=0;
+    virtual std::optional<AttributePtr> get_attribute(const std::string &) const=0;
+    virtual Levels get_alias_dependency_levels() const=0;
+    virtual void mark_attribute_laterally_referenced(AttributePtr) const=0;
     virtual bool is_attribute_laterally_referenced(const AttributePtr &) const=0;
 protected:
+    explicit LateralColumnAliasRegistry(PlanningOwnerAccess &access) noexcept:PlanningHeapObject(access) {}
     [[noreturn]] static void throw_lca_resolution_not_enabled();
 };
 } // namespace cspark::catalyst
