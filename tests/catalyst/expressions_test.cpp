@@ -366,6 +366,56 @@ void metadata_and_expression_set() {
     check(ExpressionSet({upper}).map([&](const Ptr &) -> Ptr { return b; }).contains(b), "ExpressionSet map");
     check(ExpressionSet({upper}).flat_map([&](const Ptr &) { return std::vector<Ptr>{b, b}; }).size() == 1, "ExpressionSet flatMap dedup");
 }
+// A real managed field owner exercises each production container codec/Trace.
+class StoredCollections final : public cspark::execution::PlanningHeapObject {
+    using Map = AttributeMap<AttributePtr>;
+    using Fields = PlanningFields<AttributeSetStored, ExpressionSetStored, AttributeMapStored<AttributePtr>>;
+    struct GCArgs { Fields fields; };
+    friend struct cspark::catalyst::NodeFactory<StoredCollections>;
+    static GCArgs prepare(PlanningOwnerAccess &access, const AttributeSet &attributes,
+                          const ExpressionSet &expressions, const Map &map) {
+        return {Fields(std::make_tuple(FieldCodec<AttributeSet>::store(access, attributes),
+            FieldCodec<ExpressionSet>::store(access, expressions), FieldCodec<Map>::store(access, map)))};
+    }
+public:
+    StoredCollections(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+    AttributeSet attributes() const { auto access = cspark::execution::CurrentAccess::get(); return FieldRead<AttributeSetStored>::read(access, fields_.get<0>()); }
+    ExpressionSet expressions() const { auto access = cspark::execution::CurrentAccess::get(); return FieldRead<ExpressionSetStored>::read(access, fields_.get<1>()); }
+    Map map() const { auto access = cspark::execution::CurrentAccess::get(); return FieldRead<AttributeMapStored<AttributePtr>>::read(access, fields_.get<2>()); }
+private:
+    const Fields fields_;
+};
+void stored_collection_fields_survive_collection() {
+    cspark::execution::PlanningHeapHost host;
+    cspark::execution::PlanningRoot<const StoredCollections> root;
+    const auto destroyed_before = PropertyLeaf::destroyed();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto key = attribute("key", 9901), value = attribute("value", 9902);
+        auto expression = planning_node<PropertyLeaf>();
+        root = access.export_root(planning_node<StoredCollections>(AttributeSet(key),
+            ExpressionSet(std::vector<Ptr>{expression}), AttributeMap<AttributePtr>({{key, value}})));
+    });
+    host.collect();
+    check(PropertyLeaf::destroyed() == destroyed_before, "Stored ExpressionSet traces its representative and canonical graph");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto owner = access.borrow(root);
+        auto attributes = owner->attributes();
+        auto entries = owner->map().iterator();
+        check(attributes.size() == 1 && entries.size() == 1 && attributes.contains(*entries[0].first) &&
+            entries[0].first->expr_id() == ExprId(9901) && entries[0].second->expr_id() == ExprId(9902),
+            "stored AttributeSet and AttributeMap trace both keys and graph values across frames");
+        auto expressions = owner->expressions();
+        auto representatives = expressions.iterator();
+        check(representatives.size() == 1 && expressions.contains(representatives[0]),
+            "Stored ExpressionSet reads a pinned local value preserving semantic lookup");
+    });
+    root.reset();
+    host.collect();
+    check(PropertyLeaf::destroyed() == destroyed_before + 1, "dropping the stored-container owner releases its canonical graph");
+    host.close();
+}
 void real_heap_lifetime_and_frame_boundaries() {
     cspark::execution::PlanningHeapHost host;
     cspark::execution::PlanningRoot<const Alias> retained;
@@ -410,6 +460,7 @@ int main() {
         });
         host.close();
         real_heap_lifetime_and_frame_boundaries();
+        stored_collection_fields_survive_collection();
         std::cout << "Catalyst expression contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
