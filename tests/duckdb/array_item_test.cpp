@@ -9,10 +9,14 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <limits>
 #include <iostream>
+#include "../planning_fixture.hpp"
 
 namespace {
 namespace c = cspark::catalyst;
 namespace d = duckdb;
+using Access=cspark::execution::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Native = d::unique_ptr<d::Expression>;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &text) {
@@ -42,29 +46,29 @@ d::Value sql_value(d::Connection &connection, const std::string &sql) {
     return result->Fetch()->GetValue(0,0);
 }
 void descriptors() {
-    auto list = std::make_shared<c::AttributeReference>("l",d::LogicalType::LIST(d::LogicalType::INTEGER),false);
-    auto index = std::make_shared<c::AttributeReference>("i",d::LogicalType::BIGINT,false);
-    auto node = std::make_shared<c::GetArrayItem>(list,index,false);
+    auto list = planning_node<c::AttributeReference>("l",d::LogicalType::LIST(d::LogicalType::INTEGER),false);
+    auto index = planning_node<c::AttributeReference>("i",d::LogicalType::BIGINT,false);
+    auto node = planning_node<c::GetArrayItem>(list,index,false);
     check(node->resolved() && node->nullable() && node->throwable() && node->null_intolerant() && !node->foldable(), "array descriptor properties");
     check(node->data_type() == d::LogicalType::INTEGER && node->child() == list && node->ordinal() == index, "binary child/ordinal layout");
-    check(dynamic_cast<const c::ExtractValue *>(node.get()) && dynamic_cast<const c::ExpectsInputTypes *>(node.get()) &&
-        dynamic_cast<const c::SupportQueryContext *>(node.get()) && !dynamic_cast<const c::ImplicitCastInputTypes *>(node.get()), "source trait identity");
+    check(dynamic_cast<const c::ExtractValue *>(node.operator->()) && dynamic_cast<const c::ExpectsInputTypes *>(node.operator->()) &&
+        dynamic_cast<const c::SupportQueryContext *>(node.operator->()) && !dynamic_cast<const c::ImplicitCastInputTypes *>(node.operator->()), "source trait identity");
     for (auto type : {d::LogicalType::TINYINT,d::LogicalType::SMALLINT,d::LogicalType::INTEGER,d::LogicalType::BIGINT,
         d::LogicalType::UTINYINT,d::LogicalType::UBIGINT,d::LogicalType::HUGEINT,d::LogicalType::UHUGEINT})
-        check(std::make_shared<c::GetArrayItem>(list,std::make_shared<c::Literal>(d::Value(type)))->resolved(), "native integral family");
+        check(planning_node<c::GetArrayItem>(list,planning_node<c::Literal>(d::Value(type)))->resolved(), "native integral family");
     for (auto type : std::vector<d::LogicalType>{d::LogicalType::BOOLEAN,d::LogicalType::DOUBLE,d::LogicalType::DECIMAL(12,2),d::LogicalType::VARCHAR})
-        check(!std::make_shared<c::GetArrayItem>(list,std::make_shared<c::Literal>(d::Value(type)))->resolved(), "uncoerced nonintegral remains unresolved");
-    auto unresolved = std::make_shared<c::GetArrayItem>(list,std::make_shared<c::UnresolvedAttribute>(std::vector<std::string>{"i"}));
+        check(!planning_node<c::GetArrayItem>(list,planning_node<c::Literal>(d::Value(type)))->resolved(), "uncoerced nonintegral remains unresolved");
+    auto unresolved = planning_node<c::GetArrayItem>(list,planning_node<c::UnresolvedAttribute>(std::vector<std::string>{"i"}));
     check(!unresolved->resolved() && unresolved->data_type() == d::LogicalType::INTEGER, "output type independent of unresolved ordinal");
     check(node->clone()->fast_equals(*node) && node->clone()->hash_code() == node->hash_code(), "clone/equality/hash");
-    check(!std::make_shared<c::GetArrayItem>(list,index,true)->fast_equals(*node), "ANSI policy participates in identity");
-    auto factory = std::dynamic_pointer_cast<const c::GetArrayItem>(c::ExtractValue::apply(list,index,[](auto &a,auto &b){return a==b;},false));
+    check(!planning_node<c::GetArrayItem>(list,index,true)->fast_equals(*node), "ANSI policy participates in identity");
+    auto factory = planning_cast<const c::GetArrayItem>(c::ExtractValue::apply(list,index,[](auto &a,auto &b){return a==b;},false));
     check(factory && !factory->fail_on_error() && factory->ordinal() == index, "factory ordinary array branch and explicit policy");
     c::Origin origin; origin.sql_text = std::make_shared<const std::u16string>(u"l[i]"); origin.start_index=0; origin.stop_index=3;
-    auto strict = c::CurrentOrigin::with_origin(origin,[&]{return std::make_shared<c::GetArrayItem>(list,index,true);});
+    auto strict = c::CurrentOrigin::with_origin(origin,[&]{return planning_node<c::GetArrayItem>(list,index,true);});
     auto context = strict->get_context_or_null();
     check(context && context->fragment()==u"l[i]" && !node->get_context_or_null(), "only strict access captures source context");
-    auto changed = std::dynamic_pointer_cast<const c::GetArrayItem>(strict->with_new_children({list,index->with_nullability(true)}));
+    auto changed = planning_cast<const c::GetArrayItem>(strict->with_new_children({list,index->with_nullability(true)}));
     check(changed && changed->get_context_or_null()==context && changed->fail_on_error(), "rewrite retains context and policy");
 }
 void arrays() {
@@ -76,11 +80,11 @@ void arrays() {
             "([10,NULL,30]::"+type+",-9223372036854775808),([10,NULL,30]::"+type+",4294967296)) "
             "SELECT l,i,CASE WHEN i>=0 AND i<array_length(l) THEN list_extract(l,i+1) ELSE NULL END FROM v");
         check(!result->HasError(), "native array access fixture"); auto batch=result->Fetch();
-        auto list=std::make_shared<c::AttributeReference>("l",batch->data[0].GetType());
-        auto index=std::make_shared<c::AttributeReference>("i",d::LogicalType::BIGINT);
+        auto list=planning_node<c::AttributeReference>("l",batch->data[0].GetType());
+        auto index=planning_node<c::AttributeReference>("i",d::LogicalType::BIGINT);
         // Reverse physical column order to exercise ordinal capture rebasing.
         cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({index,list}));
-        auto native=compiler.compile(std::make_shared<c::GetArrayItem>(list,index,false));
+        auto native=compiler.compile(planning_node<c::GetArrayItem>(list,index,false));
         d::DataChunk rows; rows.Initialize(d::Allocator::DefaultAllocator(),{index->data_type(),list->data_type()});
         rows.SetChildCardinality(batch->size());
         for(d::idx_t i=0;i<batch->size();++i){rows.data[0].SetValue(i,batch->GetValue(1,i));rows.data[1].SetValue(i,batch->GetValue(0,i));}
@@ -90,7 +94,7 @@ void arrays() {
                 for(size_t i=0;i<order.size();++i) check(d::Value::NotDistinctFrom(output.GetValue(i),batch->GetValue(2,order[i])), "zero-based NULL/OOB/large-index vector result");});
         };
         execute(*native,{0,1,2,3,4,5,6,7,8,9});
-        auto strict=compiler.compile(std::make_shared<c::GetArrayItem>(list,index,true));
+        auto strict=compiler.compile(planning_node<c::GetArrayItem>(list,index,true));
         rejects([&]{execute(*strict,{});},"INVALID_ARRAY_INDEX: index -1 length 3");
         d::SelectionVector selected(5); const std::vector<d::idx_t> order{2,5,0,2,6};
         for(size_t i=0;i<order.size();++i)selected.set_index(i,order[i]);
@@ -99,18 +103,18 @@ void arrays() {
     }
     cspark::CatalystExpressionCompiler constants(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
     for (auto sql : {"SELECT []::INTEGER[]", "SELECT [NULL]::INTEGER[]", "SELECT [[1,2],[3]]", "SELECT [{'n':1}, {'n':2}]"}) {
-        auto value=sql_value(connection,sql); auto literal=std::make_shared<c::Literal>(value);
-        auto idx=std::make_shared<c::Literal>(d::Value::INTEGER(0));
-        auto actual=constants.evaluate_constant(std::make_shared<c::GetArrayItem>(literal,idx,false));
+        auto value=sql_value(connection,sql); auto literal=planning_node<c::Literal>(value);
+        auto idx=planning_node<c::Literal>(d::Value::INTEGER(0));
+        auto actual=constants.evaluate_constant(planning_node<c::GetArrayItem>(literal,idx,false));
         auto expected=sql_value(connection,std::string("SELECT list_extract((")+sql+"),1)");
         check(d::Value::NotDistinctFrom(actual,expected), "native empty/null/nested array elements");
     }
     // An already-lowered nested invocation has its own lambda-local references.
-    auto indices=std::make_shared<c::AttributeReference>("indices",d::LogicalType::LIST(d::LogicalType::BIGINT));
-    auto source=std::make_shared<c::AttributeReference>("source",d::LogicalType::LIST(d::LogicalType::INTEGER));
-    auto slot=std::make_shared<c::AttributeReference>("slot",d::LogicalType::INTEGER);
+    auto indices=planning_node<c::AttributeReference>("indices",d::LogicalType::LIST(d::LogicalType::BIGINT));
+    auto source=planning_node<c::AttributeReference>("source",d::LogicalType::LIST(d::LogicalType::INTEGER));
+    auto slot=planning_node<c::AttributeReference>("slot",d::LogicalType::INTEGER);
     cspark::CatalystExpressionCompiler nested(connection,c::AttributeSeq({indices,source,slot}));
-    auto native=nested.compile(std::make_shared<c::GetArrayItem>(source,std::make_shared<c::GetArrayItem>(indices,slot,true),true));
+    auto native=nested.compile(planning_node<c::GetArrayItem>(source,planning_node<c::GetArrayItem>(indices,slot,true),true));
     d::DataChunk rows;rows.Initialize(d::Allocator::DefaultAllocator(),{indices->data_type(),source->data_type(),slot->data_type()});rows.SetChildCardinality(2);
     for(d::idx_t i=0;i<2;++i){rows.data[0].SetValue(i,sql_value(connection,"SELECT [1,0]::BIGINT[]"));rows.data[1].SetValue(i,sql_value(connection,"SELECT [10,20]"));rows.data[2].SetValue(i,d::Value::INTEGER(i));}
     connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*native);d::Vector out(d::LogicalType::INTEGER);executor.ExecuteExpression(rows,out);
@@ -162,5 +166,5 @@ void evaluation_boundaries() {
     rejects([&]{cspark::bind_native_array_item(connection,constant(list),std::move(bad_ref),{d::LogicalType::BIGINT},false);},"input layout");
 }
 }
-int main(){try{descriptors();arrays();evaluation_boundaries();std::cout<<"Array item descriptor/native execution passed\n";return 0;}
+int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](Access &){descriptors();arrays();evaluation_boundaries();});host.close();std::cout<<"Array item descriptor/native execution passed\n";return 0;}
 catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
