@@ -289,7 +289,7 @@ GCArgs与typed tag/闭包payload使用同一**封闭字段描述**：实际拥�
 
 | 包 / 唯一责任 | 精确核心文件与配套范围 | 依赖及可独立交付边界 |
 |---|---|---|
-| 0. 生产owner贯穿（另一独立包，已实现待验证） | planning_heap/owner基础的dispatcher生命周期；`native_read_planning.{hpp,cpp}`、`native_aqe_observer.{hpp,cpp}`、`native_rdd_execution.{hpp,cpp}`及其正式入口接线 | 统一Host、native lease和显式资源释放；可独立生产消费，但旧shared图仍私有，不计GC迁移。本图包不并发修改这些公共入口 |
+| 0. 生产owner贯穿（另一独立包，已有限验证） | planning_heap/owner基础的dispatcher生命周期；`native_read_planning.{hpp,cpp}`、`native_aqe_observer.{hpp,cpp}`、`native_rdd_execution.{hpp,cpp}`及其正式入口接线 | 统一Host、native lease和显式资源释放；可独立生产消费，但旧shared图仍私有，不计GC迁移。本图包不并发修改这些公共入口 |
 | 1. owner局部句柄/发布协议 | `execution/planning_heap.{hpp,cpp}`、`planning_heap_test.cpp` | 公共语义已由主线程裁定（C++导出名为export_root）；与包0串行合并。交付copy/move/失效帧/异线程析构/同Host重入/Root export真实合同，不能只加类型别名 |
 | 2. TreeNode与字段存储 | `trees/tree_node.hpp`、`trees/origin.hpp`、当前typed tag存储及新增封闭字段描述；`tests/catalyst/trees_test.cpp` | prepared基类、Member孩子/view、self/cast/identity和tag Trace/copy。依赖1；不混入Expression/QE实现。全局虚children/AnyTreeNode变更需与派生家族在同一可构建切换快照集成 |
 | 3. Expression家族及集合 | `include/cspark/catalyst/expressions/`与`src/catalyst/expressions/`内现可构造节点、AttributeSet/ExpressionSet/AttributeMap；真实表达式工厂与`src/native_planning/catalyst_expression.cpp`调用方 | 依赖1/2；Literal/AttributeReference/And只是第一消费者闭包，所有会被构建的派生构造/clone/native附件均由此owner覆盖，不允许未迁类shared_ptr桥入GC图 |
