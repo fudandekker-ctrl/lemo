@@ -23,15 +23,23 @@
 
 namespace cspark::catalyst {
 class RemoveRedundantAggregates final : public Rule<LogicalPlan>, public AliasHelper {
+private:
+    struct GCArgs { std::string name; std::tuple<DistinctKeyOptionsStored, AliasProjectionOptionsStored> fields; };
+    friend struct NodeFactory<RemoveRedundantAggregates>;
+    static GCArgs prepare(PlanningOwnerAccess &access, DistinctKeyOptions keys = {}, AliasProjectionOptions projection = {}) {
+        auto name = std::string("org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAggregates");
+        return {std::move(name), {FieldCodec<DistinctKeyOptions>::store(access, std::move(keys)), FieldCodec<AliasProjectionOptions>::store(access, projection)}};
+    }
 public:
-    explicit RemoveRedundantAggregates(DistinctKeyOptions keys = {}, AliasProjectionOptions projection = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAggregates"),
-          keys_(std::move(keys)), projection_(projection) {}
+    RemoveRedundantAggregates(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     static bool is_duplicate_sensitive(const AggregateExpression &);
     static bool is_lower_redundant(const Aggregate &, const Aggregate &);
-    const DistinctKeyOptions keys_;
-    const AliasProjectionOptions projection_;
+    DistinctKeyOptions keys_value() const { auto access = CurrentAccess::get(); return FieldRead<DistinctKeyOptionsStored>::read(access, fields_.get<0>()); }
+    AliasProjectionOptions projection_value() const { auto access = CurrentAccess::get(); return FieldRead<AliasProjectionOptionsStored>::read(access, fields_.get<1>()); }
+    PlanningFields<DistinctKeyOptionsStored, AliasProjectionOptionsStored> fields_;
 };
 } // namespace cspark::catalyst

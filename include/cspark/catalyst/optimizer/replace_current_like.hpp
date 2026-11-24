@@ -21,13 +21,21 @@
 #include "cspark/catalyst/catalog/catalog_manager.hpp"
 namespace cspark::catalyst {
 class ReplaceCurrentLike final : public Rule<LogicalPlan> {
-public:
-    explicit ReplaceCurrentLike(std::shared_ptr<CatalogManager> catalog)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.ReplaceCurrentLike"),catalog_(std::move(catalog)) {
-        if (!catalog_) throw std::invalid_argument("current context requires CatalogManager");
+private:
+    struct GCArgs { std::string name; std::tuple<cppgc::Member<const CatalogManager>> fields; };
+    friend struct NodeFactory<ReplaceCurrentLike>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const CatalogManager> catalog) {
+        auto name = std::string("org.apache.spark.sql.catalyst.optimizer.ReplaceCurrentLike");
+        if (!catalog) throw std::invalid_argument("current context requires CatalogManager");
+        return {std::move(name), {access.member(catalog)}};
     }
+public:
+    ReplaceCurrentLike(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<CatalogManager> catalog_;
+    PlanningBorrow<const CatalogManager> catalog() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const CatalogManager>> fields_;
 };
 } // namespace cspark::catalyst

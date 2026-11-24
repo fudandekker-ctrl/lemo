@@ -20,12 +20,21 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
 class EliminateDistinct final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string name; std::tuple<typename FieldCodec<DistinctKeyOptions>::Stored> fields; };
+    friend struct NodeFactory<EliminateDistinct>;
+    static GCArgs prepare(PlanningOwnerAccess &access, DistinctKeyOptions options = {}) {
+        auto name = std::string("org.apache.spark.sql.catalyst.optimizer.EliminateDistinct");
+        return {std::move(name), {FieldCodec<DistinctKeyOptions>::store(access, std::move(options))}};
+    }
 public:
-    explicit EliminateDistinct(DistinctKeyOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.EliminateDistinct"), options_(std::move(options)) {}
+    EliminateDistinct(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     static bool is_duplicate_agnostic(const AggregateFunction &function) { return function.duplicate_agnostic(); }
     Ptr apply(const Ptr &) const override;
 private:
-    const DistinctKeyOptions options_;
+    DistinctKeyOptions options_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<DistinctKeyOptions>::Stored>::read(access, fields_.get<0>()); }
+    PlanningFields<typename FieldCodec<DistinctKeyOptions>::Stored> fields_;
 };
 } // namespace cspark::catalyst

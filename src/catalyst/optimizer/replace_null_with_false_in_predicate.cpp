@@ -27,11 +27,11 @@
 namespace cspark::catalyst {
 namespace {
 bool null_literal(const Expression::Ptr &expression) {
-    const auto *literal=dynamic_cast<const Literal *>(expression.get());
+    const auto literal = CurrentAccess::get().cast<const Literal>(expression);
     return literal && literal->value().IsNull();
 }
 bool true_literal(const Expression::Ptr &expression) {
-    const auto *literal=dynamic_cast<const Literal *>(expression.get());
+    const auto literal = CurrentAccess::get().cast<const Literal>(expression);
     return literal && literal->data_type()==duckdb::LogicalType::BOOLEAN && !literal->value().IsNull() && literal->value().GetValue<bool>();
 }
 void qualify_elimination(const Expression::Ptr &expression, bool empty) {
@@ -49,56 +49,56 @@ bool any_expression_pattern(const TreePatternBits &bits) {
 }
 Expression::Ptr ReplaceNullWithFalseInPredicate::replace_null_with_false(const Expression::Ptr &expression) const {
     if (null_literal(expression) && expression->data_type()==duckdb::LogicalType::BOOLEAN) return Literal::false_literal();
-    if (const auto *negation=dynamic_cast<const Not *>(expression.get())) {
-        if (const auto *in=dynamic_cast<const In *>(negation->child().get())) {
+    if (const auto negation = CurrentAccess::get().cast<const Not>(expression)) {
+        if (const auto in = CurrentAccess::get().cast<const In>(negation->child())) {
             if (null_literal(in->value()) || std::any_of(in->list().begin(),in->list().end(),null_literal)) {
                 qualify_elimination(expression,in->list().empty());
                 return Literal::false_literal();
             }
         }
-        if (const auto *in=dynamic_cast<const InSet *>(negation->child().get())) {
+        if (const auto in = CurrentAccess::get().cast<const InSet>(negation->child())) {
             if (null_literal(in->child()) || in->hset().has_null()) {
                 qualify_elimination(expression,in->hset().empty());
                 return Literal::false_literal();
             }
         }
     }
-    if (dynamic_cast<const And *>(expression.get()) || dynamic_cast<const Or *>(expression.get())) {
+    if (CurrentAccess::get().cast<const And>(expression) || CurrentAccess::get().cast<const Or>(expression)) {
         return expression->with_new_children({replace_null_with_false(expression->children()[0]),replace_null_with_false(expression->children()[1])});
     }
-    if (const auto *conditional=dynamic_cast<const CaseWhen *>(expression.get()); conditional && expression->data_type()==duckdb::LogicalType::BOOLEAN) {
+    if (const auto conditional = CurrentAccess::get().cast<const CaseWhen>(expression); conditional && expression->data_type()==duckdb::LogicalType::BOOLEAN) {
         CaseWhen::Branches branches;
         for (const auto &branch:conditional->branches()) branches.emplace_back(replace_null_with_false(branch.first),replace_null_with_false(branch.second));
-        return std::make_shared<CaseWhen>(std::move(branches),conditional->else_value()?replace_null_with_false(conditional->else_value()):Literal::false_literal());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhen>::make(access, std::move(branches),conditional->else_value()?replace_null_with_false(conditional->else_value()):Literal::false_literal()); }();
     }
-    if (const auto *conditional=dynamic_cast<const If *>(expression.get()); conditional && expression->data_type()==duckdb::LogicalType::BOOLEAN) {
+    if (const auto conditional = CurrentAccess::get().cast<const If>(expression); conditional && expression->data_type()==duckdb::LogicalType::BOOLEAN) {
         return expression->with_new_children({replace_null_with_false(conditional->predicate()),replace_null_with_false(conditional->true_value()),replace_null_with_false(conditional->false_value())});
     }
     if (expression->data_type()==duckdb::LogicalType::BOOLEAN) return expression;
     const auto detail="dataType="+expression->data_type().ToString()+", expr="+expression->sql();
-    if (options_.testing) throw std::invalid_argument("_LEGACY_ERROR_TEMP_3215: "+detail);
+    if (options_value().testing) throw std::invalid_argument("_LEGACY_ERROR_TEMP_3215: "+detail);
     const auto message="Expected a Boolean type expression in replaceNullWithFalse, "+detail;
-    if (options_.warning) options_.warning(message); else std::clog<<message<<'\n';
+    if (options_value().warning) options_value().warning(message); else std::clog<<message<<'\n';
     return expression;
 }
 LogicalPlan::Ptr ReplaceNullWithFalseInPredicate::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ReplaceNullWithFalseInPredicate plan");
     return plan->transform_with_pruning(any_search_pattern,rule_id(),[&](const Ptr &node)->std::optional<Ptr> {
-        if (const auto *filter=dynamic_cast<const Filter *>(node.get()))
-            return std::make_shared<Filter>(replace_null_with_false(filter->condition()),filter->child(),filter->projection_options());
-        if (const auto *join=dynamic_cast<const Join *>(node.get()); join && join->condition())
-            return std::make_shared<Join>(join->left(),join->right(),join->join_type(),replace_null_with_false(*join->condition()),join->hint());
+        if (const auto filter = CurrentAccess::get().cast<const Filter>(node))
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, replace_null_with_false(filter->condition()),filter->child(),filter->projection_options()); }();
+        if (const auto join = CurrentAccess::get().cast<const Join>(node); join && join->condition())
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, join->left(),join->right(),join->join_type(),replace_null_with_false(*join->condition()),join->hint()); }();
         return node->transform_expressions_with_pruning(any_expression_pattern,rule_id(),[&](const Expression::Ptr &expression)->std::optional<Expression::Ptr> {
-            if (const auto *equality=dynamic_cast<const EqualNullSafe *>(expression.get())) {
+            if (const auto equality = CurrentAccess::get().cast<const EqualNullSafe>(expression)) {
                 if (true_literal(equality->right())) return expression->with_new_children({replace_null_with_false(equality->left()),equality->right()});
                 if (true_literal(equality->left())) return expression->with_new_children({equality->left(),replace_null_with_false(equality->right())});
             }
-            if (const auto *conditional=dynamic_cast<const If *>(expression.get()))
+            if (const auto conditional = CurrentAccess::get().cast<const If>(expression))
                 return expression->with_new_children({replace_null_with_false(conditional->predicate()),conditional->true_value(),conditional->false_value()});
-            if (const auto *conditional=dynamic_cast<const CaseWhen *>(expression.get())) {
+            if (const auto conditional = CurrentAccess::get().cast<const CaseWhen>(expression)) {
                 CaseWhen::Branches branches;
                 for (const auto &branch:conditional->branches()) branches.emplace_back(replace_null_with_false(branch.first),branch.second);
-                return std::make_shared<CaseWhen>(std::move(branches),conditional->else_value());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhen>::make(access, std::move(branches),conditional->else_value()); }();
             }
             return {};
         });

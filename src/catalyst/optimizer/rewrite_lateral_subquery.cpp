@@ -21,17 +21,17 @@ LogicalPlan::Ptr RewriteLateralSubquery::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null lateral rewrite plan");
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::LATERAL_JOIN); }, unknown_rule_id,
         [&](const Ptr &p) -> std::optional<Ptr> {
-            const auto join = std::dynamic_pointer_cast<const LateralJoin>(p);
+            const auto join = CurrentAccess::get().cast<const LateralJoin>(p);
             if (!join) return {};
             const auto subquery = join->right();
-            auto right = DecorrelateInnerQuery::rewrite_domain_joins(join->left(),subquery->plan(),subquery->join_cond(),options_);
+            auto right = DecorrelateInnerQuery::rewrite_domain_joins(join->left(),subquery->plan(),subquery->join_cond(),options_value());
             auto conditions = subquery->join_cond();
             if (join->condition()) conditions.insert(conditions.begin(),*join->condition());
             std::optional<Expression::Ptr> condition;
-            for (const auto &e : conditions) condition = condition ? Expression::Ptr(std::make_shared<And>(*condition,e)) : e;
+            for (const auto &e : conditions) condition = condition ? Expression::Ptr([&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, *condition,e); }()) : e;
             JoinHint hint;
             if (subquery->hint()) hint.right_hint = *subquery->hint();
-            return std::make_shared<Join>(join->left(),right,join->join_type(),condition,hint);
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, join->left(),right,join->join_type(),condition,hint); }();
         });
 }
 } // namespace cspark::catalyst

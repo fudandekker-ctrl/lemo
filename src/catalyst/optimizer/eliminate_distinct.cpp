@@ -23,12 +23,12 @@ LogicalPlan::Ptr EliminateDistinct::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::AGGREGATE);
     }, unknown_rule_id, [&](const Ptr &p) -> std::optional<Ptr> {
-        const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(p);
+        const auto aggregate = CurrentAccess::get().cast<const Aggregate>(p);
         if (!aggregate) return {};
         return aggregate->transform_expressions_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_pattern(TreePattern::AGGREGATE_EXPRESSION);
         }, unknown_rule_id, [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-            const auto expression = std::dynamic_pointer_cast<const AggregateExpression>(e);
+            const auto expression = CurrentAccess::get().cast<const AggregateExpression>(e);
             if (!expression || !expression->is_distinct()) return {};
             const auto function = expression->aggregate_function();
             bool redundant = is_duplicate_agnostic(*function);
@@ -36,14 +36,14 @@ LogicalPlan::Ptr EliminateDistinct::apply(const Ptr &plan) const {
                 Expression::Children arguments;
                 for (const auto &argument : function->children()) if (!argument->foldable()) arguments.push_back(argument);
                 const ExpressionSet argument_set(std::move(arguments));
-                for (const auto &key : aggregate->child()->distinct_keys(options_)) {
+                for (const auto &key : aggregate->child()->distinct_keys(options_value())) {
                     bool subset = true;
                     for (const auto &part : key.iterator()) if (!argument_set.contains(part)) { subset = false; break; }
                     if (subset) { redundant = true; break; }
                 }
             }
             if (!redundant) return {};
-            return std::make_shared<AggregateExpression>(function, expression->mode(), false, expression->filter(), expression->result_id());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<AggregateExpression>::make(access, function, expression->mode(), false, expression->filter(), expression->result_id()); }();
         });
     });
 }

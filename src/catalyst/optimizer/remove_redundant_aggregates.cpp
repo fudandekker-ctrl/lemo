@@ -27,7 +27,7 @@ bool RemoveRedundantAggregates::is_lower_redundant(const Aggregate &upper, const
     // global-aggregation facts until duplicate sensitivity has been checked.
     for (const auto &expression : upper.aggregate_expressions())
         if (expression->exists([](const Expression::Ptr &node) {
-            const auto *aggregate = dynamic_cast<const AggregateExpression *>(node.get());
+            const auto aggregate = CurrentAccess::get().cast<const AggregateExpression>(node);
             return aggregate && is_duplicate_sensitive(*aggregate);
         })) return false;
     AttributeSet deterministic_non_aggregate;
@@ -38,26 +38,26 @@ bool RemoveRedundantAggregates::is_lower_redundant(const Aggregate &upper, const
 }
 LogicalPlan::Ptr RemoveRedundantAggregates::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("RemoveRedundantAggregates: null plan");
-    auto projection = projection_;
+    auto projection = projection_value();
     projection.empty_to_null_ordering_compatible = false;
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::AGGREGATE);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto *upper = dynamic_cast<const Aggregate *>(node.get());
+        const auto upper = CurrentAccess::get().cast<const Aggregate>(node);
         if (!upper) return {};
-        if (const auto *lower = dynamic_cast<const Aggregate *>(upper->child().get()))
+        if (const auto lower = CurrentAccess::get().cast<const Aggregate>(upper->child()))
             if (is_lower_redundant(*upper, *lower)) {
                 Project::ProjectList outputs;
                 const auto references = upper->references();
                 for (const auto &expression : lower->aggregate_expressions())
                     if (references.contains(*expression)) outputs.push_back(expression);
-                return node->with_new_children({std::make_shared<Project>(std::move(outputs), lower->child(), projection)});
+                return node->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(outputs), lower->child(), projection); }()});
             }
         if (upper->group_only()) {
             const ExpressionSet grouping(upper->grouping_expressions());
-            for (const auto &key : upper->child()->distinct_keys(keys_))
+            for (const auto &key : upper->child()->distinct_keys(keys_value()))
                 if (key.difference(grouping.iterator()).empty())
-                    return std::make_shared<Project>(upper->aggregate_expressions(), upper->child(), projection);
+                    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, upper->aggregate_expressions(), upper->child(), projection); }();
         }
         return {};
     });

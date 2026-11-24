@@ -20,10 +20,20 @@
 #include "cspark/catalyst/optimizer/decorrelate_inner_query.hpp"
 namespace cspark::catalyst {
 class RewriteLateralSubquery final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string name; std::tuple<typename FieldCodec<DomainJoinRewriteOptions>::Stored> fields; };
+    friend struct NodeFactory<RewriteLateralSubquery>;
+    static GCArgs prepare(PlanningOwnerAccess &access, DomainJoinRewriteOptions options) {
+        auto name = std::string("org.apache.spark.sql.catalyst.optimizer.RewriteLateralSubquery");
+        return {std::move(name), {FieldCodec<DomainJoinRewriteOptions>::store(access, std::move(options))}};
+    }
 public:
-    explicit RewriteLateralSubquery(DomainJoinRewriteOptions options) : Rule("org.apache.spark.sql.catalyst.optimizer.RewriteLateralSubquery"), options_(std::move(options)) {}
+    RewriteLateralSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const DomainJoinRewriteOptions options_;
+    DomainJoinRewriteOptions options_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<DomainJoinRewriteOptions>::Stored>::read(access, fields_.get<0>()); }
+    PlanningFields<typename FieldCodec<DomainJoinRewriteOptions>::Stored> fields_;
 };
 } // namespace cspark::catalyst

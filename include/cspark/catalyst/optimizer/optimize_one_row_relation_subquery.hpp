@@ -24,17 +24,57 @@ struct OptimizeOneRowRelationSubqueryOptions {
     CollapseProjectOptions collapse_project;
     AliasProjectionOptions projection;
 };
-class OptimizeOneRowRelationSubquery final : public Rule<LogicalPlan> {
+class OptimizeOneRowRelationSubqueryOptionsStored {
+    friend struct FieldCodec<OptimizeOneRowRelationSubqueryOptions>;
+    friend struct FieldRead<OptimizeOneRowRelationSubqueryOptionsStored>;
+    using Values = std::tuple<typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::enabled)>::Stored, typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::always_inline)>::Stored, typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::collapse_project)>::Stored, typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::projection)>::Stored>;
+    explicit OptimizeOneRowRelationSubqueryOptionsStored(Values &&values) noexcept : fields_(std::move(values)) {}
 public:
-    explicit OptimizeOneRowRelationSubquery(OptimizeOneRowRelationSubqueryOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.OptimizeOneRowRelationSubquery"), options_(std::move(options)) {}
+    OptimizeOneRowRelationSubqueryOptionsStored(const OptimizeOneRowRelationSubqueryOptionsStored &) = default;
+    OptimizeOneRowRelationSubqueryOptionsStored(OptimizeOneRowRelationSubqueryOptionsStored &&) noexcept = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<decltype(fields_)>::pin_into(access, fields_); }
+private:
+    PlanningFields<typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::enabled)>::Stored, typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::always_inline)>::Stored, typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::collapse_project)>::Stored, typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::projection)>::Stored> fields_;
+};
+template<> struct PlanningFieldTraits<OptimizeOneRowRelationSubqueryOptionsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const OptimizeOneRowRelationSubqueryOptionsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const OptimizeOneRowRelationSubqueryOptionsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<OptimizeOneRowRelationSubqueryOptions> {
+    using Stored = OptimizeOneRowRelationSubqueryOptionsStored;
+    static Stored store(PlanningOwnerAccess &access, OptimizeOneRowRelationSubqueryOptions value) {
+        return Stored({FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::enabled)>::store(access, std::move(value.enabled)), FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::always_inline)>::store(access, std::move(value.always_inline)), FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::collapse_project)>::store(access, std::move(value.collapse_project)), FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::projection)>::store(access, std::move(value.projection))});
+    }
+};
+template<> struct FieldRead<OptimizeOneRowRelationSubqueryOptionsStored> {
+    using Local = OptimizeOneRowRelationSubqueryOptions;
+    static Local read(PlanningOwnerAccess &access, const OptimizeOneRowRelationSubqueryOptionsStored &value) {
+        value.pin_into(access);
+        return {FieldRead<typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::enabled)>::Stored>::read(access, value.fields_.get<0>()), FieldRead<typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::always_inline)>::Stored>::read(access, value.fields_.get<1>()), FieldRead<typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::collapse_project)>::Stored>::read(access, value.fields_.get<2>()), FieldRead<typename FieldCodec<decltype(OptimizeOneRowRelationSubqueryOptions::projection)>::Stored>::read(access, value.fields_.get<3>())};
+    }
+};
+class OptimizeOneRowRelationSubquery final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string name; std::tuple<OptimizeOneRowRelationSubqueryOptionsStored> fields; };
+    friend struct NodeFactory<OptimizeOneRowRelationSubquery>;
+    static GCArgs prepare(PlanningOwnerAccess &access, OptimizeOneRowRelationSubqueryOptions options = {}) {
+        auto name = std::string("org.apache.spark.sql.catalyst.optimizer.OptimizeOneRowRelationSubquery");
+        return {std::move(name), {FieldCodec<OptimizeOneRowRelationSubqueryOptions>::store(access, std::move(options))}};
+    }
+public:
+    OptimizeOneRowRelationSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     struct OneRowSubquery {
-        static std::shared_ptr<const UnaryNode> unapply(const Ptr &, const OptimizeOneRowRelationSubqueryOptions &);
+        static PlanningBorrow<const UnaryNode> unapply(const Ptr &, const OptimizeOneRowRelationSubqueryOptions &);
     };
     Ptr apply(const Ptr &) const override;
 private:
     static bool has_correlated_subquery(const Ptr &);
     Ptr rewrite(const Ptr &) const;
-    const OptimizeOneRowRelationSubqueryOptions options_;
+    OptimizeOneRowRelationSubqueryOptions options_value() const { auto access = CurrentAccess::get(); return FieldRead<OptimizeOneRowRelationSubqueryOptionsStored>::read(access, fields_.get<0>()); }
+    PlanningFields<OptimizeOneRowRelationSubqueryOptionsStored> fields_;
 };
 } // namespace cspark::catalyst

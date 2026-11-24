@@ -27,28 +27,28 @@ LogicalPlan::Ptr ReplaceCurrentLike::apply(const Ptr &plan) const {
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::CURRENT_LIKE);
     },unknown_rule_id,[&](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
-        if (dynamic_cast<const CurrentDatabase *>(e.get())) {
+        if (CurrentAccess::get().cast<const CurrentDatabase>(e)) {
             if (!current_namespace) {
-                auto parts=catalog_->current_namespace();
+                auto parts=catalog()->current_namespace();
                 if (parts.empty()) current_namespace="";
                 else {
                     auto last=std::move(parts.back()); parts.pop_back();
                     current_namespace=Identifier::of(std::move(parts),std::move(last))->to_string();
                 }
             }
-            return std::make_shared<Literal>(duckdb::Value(*current_namespace));
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(*current_namespace)); }();
         }
-        if (dynamic_cast<const CurrentCatalog *>(e.get())) {
+        if (CurrentAccess::get().cast<const CurrentCatalog>(e)) {
             if (!current_catalog) {
-                const auto catalog=catalog_->current_catalog();
+                const auto catalog=catalog()->current_catalog();
                 if (!catalog) throw std::logic_error("CatalogManager returned no current catalog");
                 current_catalog=catalog->name();
             }
-            return std::make_shared<Literal>(duckdb::Value(*current_catalog));
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(*current_catalog)); }();
         }
-        if (dynamic_cast<const CurrentUser *>(e.get())) {
+        if (CurrentAccess::get().cast<const CurrentUser>(e)) {
             if (!current_user) current_user=CurrentUserContext::get_current_user();
-            return std::make_shared<Literal>(duckdb::Value(*current_user));
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(*current_user)); }();
         }
         return {};
     });

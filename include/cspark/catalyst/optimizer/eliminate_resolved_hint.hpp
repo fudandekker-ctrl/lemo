@@ -21,15 +21,25 @@
 
 namespace cspark::catalyst {
 class EliminateResolvedHint final:public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string name; std::tuple<cppgc::Member<const HintErrorHandler>, bool> fields; };
+    friend struct NodeFactory<EliminateResolvedHint>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const HintErrorHandler> handler, bool pull_hints_into_subqueries = true) {
+        auto name = std::string("org.apache.spark.sql.catalyst.optimizer.EliminateResolvedHint");
+        if (!handler) throw std::invalid_argument("null hint error handler");
+        return {std::move(name), {access.member(handler), pull_hints_into_subqueries}};
+    }
 public:
-    explicit EliminateResolvedHint(HintErrorHandler &handler,bool pull_hints_into_subqueries=true)
-        :Rule("org.apache.spark.sql.catalyst.optimizer.EliminateResolvedHint"),handler_(handler),pull_subqueries_(pull_hints_into_subqueries){}
+    EliminateResolvedHint(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr&)const override;
     Ptr pull_hints_into_subqueries(const Ptr&)const;
     std::pair<Ptr,std::vector<HintInfo>>extract_hints_from_plan(const Ptr&)const;
 private:
     std::optional<HintInfo>merge_hints(const std::vector<HintInfo>&)const;
-    HintErrorHandler &handler_;
-    const bool pull_subqueries_;
+    PlanningBorrow<const HintErrorHandler> handler() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    bool pull_subqueries() const { return fields_.get<1>(); }
+    PlanningFields<cppgc::Member<const HintErrorHandler>, bool> fields_;
 };
 } // namespace cspark::catalyst
