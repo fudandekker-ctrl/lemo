@@ -16,20 +16,33 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include "cspark/catalyst/analysis/unresolved_plan.hpp"
 #include "cspark/catalyst/analysis/resolved_inline_table.hpp"
 namespace cspark::catalyst {
 class UnresolvedInlineTable final : public UnresolvedLeafNode {
+private:
+    using StoredRows = std::vector<std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<std::vector<std::string>, StoredRows> fields;
+    };
+    friend struct NodeFactory<UnresolvedInlineTable>;
 public:
-    using Rows = ResolvedInlineTable::Rows;
-    UnresolvedInlineTable(std::vector<std::string> names, Rows rows);
-    const std::vector<std::string> &names() const { return names_; }
-    const Rows &rows() const { return rows_; }
+    using Rows = std::vector<Expression::Children>;
+private:
+    static GCArgs prepare(PlanningOwnerAccess &, std::vector<std::string>, Rows);
+public:
+    UnresolvedInlineTable(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    const std::vector<std::string> &names() const { return fields_.get<0>(); }
+    Rows rows() const;
+    void Trace(cppgc::Visitor *visitor) const { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
     bool expressions_resolved() const;
     std::string node_name() const override { return "UnresolvedInlineTable"; }
-    std::string arg_string(size_t) const override { return "rows=" + std::to_string(rows_.size()); }
+    std::string arg_string(size_t) const override { return "rows=" + std::to_string(fields_.get<1>().size()); }
     std::string code_arguments() const override { return arg_string(0); }
-    JsonFields json_fields() const override { return {{"rowCount", std::to_string(rows_.size())}}; }
+    JsonFields json_fields() const override { return {{"rowCount", std::to_string(fields_.get<1>().size())}}; }
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
@@ -37,7 +50,6 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::vector<std::string> names_;
-    const Rows rows_;
+    PlanningFields<std::vector<std::string>, StoredRows> fields_;
 };
 } // namespace cspark::catalyst

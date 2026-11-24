@@ -17,48 +17,72 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/analysis/unresolved_plan.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include <unordered_map>
 namespace cspark::catalyst {
 class ParameterizedQuery : public UnresolvedUnaryNode {
 protected:
-    explicit ParameterizedQuery(Ptr child) : UnresolvedUnaryNode(std::move(child)) {}
+    ParameterizedQuery(PlanningOwnerAccess &access, PreparedOrigin &&origin,
+            UnaryLike<LogicalPlan>::PreparedChildren &&children) noexcept
+        : UnresolvedUnaryNode(access, std::move(origin), std::move(children)) {}
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::PARAMETERIZED_QUERY}; }
 };
 class NameParameterizedQuery final : public ParameterizedQuery {
+private:
+    using StoredValues = std::vector<cppgc::Member<const Expression>>;
+    using StoredFields = std::tuple<std::vector<std::string>, StoredValues>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        StoredFields fields;
+    };
+    friend struct NodeFactory<NameParameterizedQuery>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, std::vector<std::string>, Expressions);
 public:
-    NameParameterizedQuery(Ptr, std::vector<std::string>, Expressions);
-    static std::shared_ptr<const NameParameterizedQuery> from_args(Ptr, const std::unordered_map<std::string, Expression::Ptr> &);
-    const auto &arg_names() const { return names_; }
-    const auto &arg_values() const { return values_; }
+    NameParameterizedQuery(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    static PlanningBorrow<const NameParameterizedQuery> from_args(PlanningOwnerAccess &, Ptr,
+        const std::unordered_map<std::string, Expression::Ptr> &);
+    const std::vector<std::string> &arg_names() const { return fields_.get<0>(); }
+    Expressions arg_values() const;
+    void Trace(cppgc::Visitor *visitor) const { ParameterizedQuery::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "NameParameterizedQuery"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return values_; }
-    Ptr copy_with_expressions(Expressions e) const override { return std::make_shared<NameParameterizedQuery>(child(), names_, std::move(e)); }
-    Ptr copy_with_children(Children c) const override { return std::make_shared<NameParameterizedQuery>(c.at(0), names_, values_); }
+    Expressions expression_arguments() const override { return arg_values(); }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::vector<std::string> names_;
-    const Expressions values_;
+    PlanningFields<std::vector<std::string>, StoredValues> fields_;
 };
 class PosParameterizedQuery final : public ParameterizedQuery {
+private:
+    using StoredValues = std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<StoredValues> fields;
+    };
+    friend struct NodeFactory<PosParameterizedQuery>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, Expressions);
 public:
-    PosParameterizedQuery(Ptr, Expressions);
-    const auto &args() const { return args_; }
+    PosParameterizedQuery(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Expressions args() const;
+    void Trace(cppgc::Visitor *visitor) const { ParameterizedQuery::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "PosParameterizedQuery"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return args_; }
-    Ptr copy_with_expressions(Expressions e) const override { return std::make_shared<PosParameterizedQuery>(child(), std::move(e)); }
-    Ptr copy_with_children(Children c) const override { return std::make_shared<PosParameterizedQuery>(c.at(0), args_); }
+    Expressions expression_arguments() const override { return args(); }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const Expressions args_;
+    PlanningFields<StoredValues> fields_;
 };
 } // namespace cspark::catalyst

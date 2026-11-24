@@ -16,18 +16,32 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
 class ResolvedInlineTable final : public LeafNode {
+private:
+    using StoredRows = std::vector<std::vector<cppgc::Member<const Expression>>>;
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<StoredRows, StoredOutput> fields;
+    };
+    friend struct NodeFactory<ResolvedInlineTable>;
 public:
     using Rows = std::vector<Expression::Children>;
-    ResolvedInlineTable(Rows rows, Attributes output);
-    const Rows &rows() const { return rows_; }
-    Attributes output() const override { return output_; }
+private:
+    static GCArgs prepare(PlanningOwnerAccess &, Rows, Attributes);
+public:
+    ResolvedInlineTable(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Rows rows() const;
+    Attributes output() const override;
+    void Trace(cppgc::Visitor *visitor) const { LeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "ResolvedInlineTable"; }
-    std::string arg_string(size_t) const override { return "rows=" + std::to_string(rows_.size()); }
+    std::string arg_string(size_t) const override { return "rows=" + std::to_string(fields_.get<0>().size()); }
     std::string code_arguments() const override { return arg_string(0); }
-    JsonFields json_fields() const override { return {{"rowCount", std::to_string(rows_.size())}}; }
+    JsonFields json_fields() const override { return {{"rowCount", std::to_string(fields_.get<0>().size())}}; }
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
@@ -36,7 +50,6 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::INLINE_TABLE_EVAL}; }
 private:
-    const Rows rows_;
-    const Attributes output_;
+    PlanningFields<StoredRows, StoredOutput> fields_;
 };
 } // namespace cspark::catalyst
