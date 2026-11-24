@@ -303,6 +303,65 @@ private:
 };
 
 // Explicit family mappings between local wrappers and closed stored values.
-template<class Local> struct FieldCodec;
+// The primary is identity only for reviewed graph-free leaves. Families with
+// graph-bearing local wrappers specialize this exact one-parameter interface.
+template<class Local> struct FieldCodec {
+    static_assert(field_detail::IsGraphFree<Local>::value,
+                  "planning local value needs an explicit closed field codec");
+    using Stored = Local;
+    static Stored store(PlanningOwnerAccess &access, const Local &value) {
+        (void)access.frame_stamp();
+        return value;
+    }
+};
+
+template<class T> struct FieldCodec<PlanningBorrow<T>> {
+    using Stored = cppgc::Member<T>;
+    static Stored store(PlanningOwnerAccess &access, const PlanningBorrow<T> &value) {
+        return access.member(value);
+    }
+};
+
+template<class T, class A> struct FieldCodec<std::vector<T, A>> {
+    static_assert(PlanningNativePolicy<A>::value, "unqualified local vector allocator");
+    using Element = FieldCodec<T>;
+    using Stored = std::vector<typename Element::Stored>;
+    static Stored store(PlanningOwnerAccess &access, const std::vector<T, A> &values) {
+        (void)access.frame_stamp();
+        Stored result;
+        result.reserve(values.size());
+        for (const auto &value : values) result.push_back(Element::store(access, value));
+        return result;
+    }
+};
+
+template<class T> struct FieldCodec<std::optional<T>> {
+    using Element = FieldCodec<T>;
+    using Stored = std::optional<typename Element::Stored>;
+    static Stored store(PlanningOwnerAccess &access, const std::optional<T> &value) {
+        (void)access.frame_stamp();
+        return value ? Stored(Element::store(access, *value)) : Stored();
+    }
+};
+
+template<class A, class B> struct FieldCodec<std::pair<A, B>> {
+    using First = FieldCodec<std::remove_const_t<A>>;
+    using Second = FieldCodec<B>;
+    using Stored = std::pair<typename First::Stored, typename Second::Stored>;
+    static Stored store(PlanningOwnerAccess &access, const std::pair<A, B> &value) {
+        (void)access.frame_stamp();
+        return {First::store(access, value.first), Second::store(access, value.second)};
+    }
+};
+
+template<class... Ts> struct FieldCodec<std::tuple<Ts...>> {
+    using Stored = std::tuple<typename FieldCodec<Ts>::Stored...>;
+    static Stored store(PlanningOwnerAccess &access, const std::tuple<Ts...> &value) {
+        (void)access.frame_stamp();
+        return std::apply([&](const auto &...item) {
+            return Stored(FieldCodec<std::decay_t<decltype(item)>>::store(access, item)...);
+        }, value);
+    }
+};
 
 } // namespace cspark::catalyst
