@@ -18,16 +18,22 @@
 #include "cspark/catalyst/plans/logical/analysis_helper.hpp"
 #include "cspark/catalyst/plans/logical/hints.hpp"
 #include "cspark/catalyst/expressions/sub_expr_utils.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 #include <thread>
 
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args> auto make(Args&&... args) { auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...); }
+template<class T,class U> auto cast(const U &value) { auto access=CurrentAccess::get();return access.template cast<T>(value); }
 class Plan : public AnalysisHelper<Plan> {
+protected:
+    Plan(PlanningOwnerAccess &access,PreparedOrigin &&origin) noexcept : AnalysisHelper(access,std::move(origin)) {}
 public:
     virtual bool resolved() const {
-        return std::all_of(expressions().begin(), expressions().end(), [](const auto &e) { return e->resolved(); }) &&
-            std::all_of(children().begin(), children().end(), [](const auto &c) { return c->resolved(); });
+        const auto exprs=expressions();const auto descendants=children();
+        return std::all_of(exprs.begin(), exprs.end(), [](const auto &e) { return e->resolved(); }) &&
+            std::all_of(descendants.begin(), descendants.end(), [](const auto &c) { return c->resolved(); });
     }
 };
 using Ptr = Plan::Ptr;
@@ -42,65 +48,83 @@ template<class F> void rejects(F action, const std::string &message) {
     throw std::runtime_error("expected error: " + message);
 }
 class ExpressionProbe final : public LeafExpression {
+private:
+    struct GCArgs { PreparedOrigin origin;PreparedChildren children;std::tuple<int> fields; };
+    friend struct NodeFactory<ExpressionProbe>;
+    static GCArgs prepare(PlanningOwnerAccess &access,int token) { return {capture_origin(),prepare_children(access,{}),{token}}; }
 public:
-    explicit ExpressionProbe(int token) : token_(token) {}
-    int token() const { return token_; }
+    ExpressionProbe(PlanningOwnerAccess &access,GCArgs &&args) noexcept : LeafExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { LeafExpression::Trace(v);fields_.Trace(v); }
+    int token() const { return fields_.get<0>(); }
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "ExpressionProbe"; }
-    std::string arg_string(size_t) const override { return std::to_string(token_); }
-    std::string code_arguments() const override { return std::to_string(token_); }
-    JsonFields json_fields() const override { return {{"token", std::to_string(token_)}}; }
+    std::string arg_string(size_t) const override { return std::to_string(fields_.get<0>()); }
+    std::string code_arguments() const override { return std::to_string(fields_.get<0>()); }
+    JsonFields json_fields() const override { return {{"token", std::to_string(fields_.get<0>())}}; }
 protected:
-    bool same_parameters(const Expression &other) const override { return token_ == dynamic_cast<const ExpressionProbe &>(other).token_; }
-    size_t parameter_hash() const override { return token_; }
-    Expr copy_with_children(Expression::Children) const override { return std::make_shared<ExpressionProbe>(token_); }
+    bool same_parameters(const Expression &other) const override { return fields_.get<0>() == dynamic_cast<const ExpressionProbe &>(other).fields_.get<0>(); }
+    size_t parameter_hash() const override { return fields_.get<0>(); }
+    Expr copy_with_children(Expression::Children) const override { return make<ExpressionProbe>(fields_.get<0>()); }
 private:
-    const int token_;
+    PlanningFields<int> fields_;
 };
 class Relation final : public Plan {
+private:
+    using StoredAttrs=std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs { PreparedOrigin origin;std::tuple<StoredAttrs,std::vector<cppgc::Member<const Plan>>> fields; };
+    friend struct NodeFactory<Relation>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Attrs attributes={}) {return {capture_origin(),{FieldCodec<Attrs>::store(access,std::move(attributes)),{}}};}
 public:
-    explicit Relation(Attrs attributes = {}) : attributes_(std::move(attributes)) {}
-    const Children &children() const override { return children_; }
-    Attrs output() const override { return attributes_; }
+    Relation(PlanningOwnerAccess &access,GCArgs &&args) noexcept : Plan(access,std::move(args.origin)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Plan::Trace(v);fields_.Trace(v); }
+    PlanningChildrenView<const Plan> children() const override { return member_view(fields_.get<1>()); }
+    Attrs output() const override { auto access=CurrentAccess::get();return FieldRead<StoredAttrs>::read(access,fields_.get<0>()); }
     AttributeSet produced_attributes() const override { return output_set(); }
     std::string node_name() const override { return "Relation"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Exprs expression_arguments() const override { return {attributes_.begin(), attributes_.end()}; }
+    Exprs expression_arguments() const override { const auto attrs=output();return {attrs.begin(),attrs.end()}; }
     Ptr copy_with_expressions(Exprs expressions) const override {
         Attrs attributes;
         for (const auto &e : expressions) {
-            auto a = std::dynamic_pointer_cast<const Attribute>(e);
+            auto a = cast<const Attribute>(e);
             if (!a) throw std::logic_error("Relation expression requires Attribute");
             attributes.push_back(std::move(a));
         }
-        return std::make_shared<Relation>(std::move(attributes));
+        return make<Relation>(std::move(attributes));
     }
-    Ptr copy_with_children(Children) const override { return std::make_shared<Relation>(attributes_); }
+    Ptr copy_with_children(Children) const override { return make<Relation>(output()); }
     bool same_parameters(const Plan &other) const override {
         const auto &r = dynamic_cast<const Relation &>(other);
-        if (attributes_.size() != r.attributes_.size()) return false;
-        for (size_t i = 0; i < attributes_.size(); ++i) if (!attributes_[i]->fast_equals(*r.attributes_[i])) return false;
+        if (output().size() != r.output().size()) return false;
+        for (size_t i = 0; i < output().size(); ++i) if (!output()[i]->fast_equals(*r.output()[i])) return false;
         return true;
     }
-    size_t parameter_hash() const override { size_t hash = 0; for (const auto &a : attributes_) hash ^= a->hash_code() + (hash << 6); return hash; }
+    size_t parameter_hash() const override { size_t hash = 0; for (const auto &a : output()) hash ^= a->hash_code() + (hash << 6); return hash; }
 private:
-    const Attrs attributes_;
-    const Children children_;
+    PlanningFields<StoredAttrs,std::vector<cppgc::Member<const Plan>>> fields_;
 };
 class Project final : public Plan {
+private:
+    using StoredExprs=std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin;std::tuple<StoredExprs,std::vector<cppgc::Member<const Plan>>,bool> fields; };
+    friend struct NodeFactory<Project>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Exprs expressions,Ptr child,bool available=true) {
+        return {capture_origin(),{FieldCodec<Exprs>::store(access,std::move(expressions)),{access.member(child)},available}};
+    }
+    Exprs stored_expressions() const {auto access=CurrentAccess::get();return FieldRead<StoredExprs>::read(access,fields_.get<0>());}
 public:
-    Project(Exprs expressions, Ptr child, bool output_available = true)
-        : expressions_(std::move(expressions)), children_{std::move(child)}, output_available_(output_available) {}
-    const Children &children() const override { return children_; }
-    bool resolved() const override { return output_available_ && Plan::resolved(); }
+    Project(PlanningOwnerAccess &access,GCArgs &&args) noexcept : Plan(access,std::move(args.origin)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override {Plan::Trace(v);fields_.Trace(v);}
+    PlanningChildrenView<const Plan> children() const override {return member_view(fields_.get<1>());}
+    bool resolved() const override { return fields_.get<2>() && Plan::resolved(); }
     Attrs output() const override {
-        if (!output_available_) throw std::runtime_error("unresolved output access");
+        if (!fields_.get<2>()) throw std::runtime_error("unresolved output access");
         Attrs attrs;
-        for (const auto &e : expressions_) if (const auto *named = dynamic_cast<const NamedExpression *>(e.get())) attrs.push_back(named->to_attribute());
+        for (const auto &e : stored_expressions()) if (const auto *named = dynamic_cast<const NamedExpression *>(e.operator->())) attrs.push_back(named->to_attribute());
         return attrs;
     }
     std::string node_name() const override { return "Project"; }
@@ -108,33 +132,36 @@ public:
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Exprs expression_arguments() const override { return expressions_; }
-    Ptr copy_with_expressions(Exprs expressions) const override { return std::make_shared<Project>(std::move(expressions), children_[0], output_available_); }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Project>(expressions_, children.at(0), output_available_); }
+    Exprs expression_arguments() const override { return stored_expressions(); }
+    Ptr copy_with_expressions(Exprs expressions) const override { return make<Project>(std::move(expressions), children()[0], fields_.get<2>()); }
+    Ptr copy_with_children(Children children) const override { return make<Project>(stored_expressions(), children.at(0), fields_.get<2>()); }
     bool same_parameters(const Plan &other) const override {
         const auto &p = dynamic_cast<const Project &>(other);
-        if (output_available_ != p.output_available_ || expressions_.size() != p.expressions_.size()) return false;
-        for (size_t i = 0; i < expressions_.size(); ++i) if (!expressions_[i]->fast_equals(*p.expressions_[i])) return false;
+        if (fields_.get<2>() != p.fields_.get<2>() || stored_expressions().size() != p.stored_expressions().size()) return false;
+        for (size_t i = 0; i < stored_expressions().size(); ++i) if (!stored_expressions()[i]->fast_equals(*p.stored_expressions()[i])) return false;
         return true;
     }
-    size_t parameter_hash() const override { size_t hash = output_available_; for (const auto &e : expressions_) hash ^= e->hash_code() + (hash << 6); return hash; }
+    size_t parameter_hash() const override { size_t hash = fields_.get<2>(); for (const auto &e : stored_expressions()) hash ^= e->hash_code() + (hash << 6); return hash; }
 private:
-    const Exprs expressions_;
-    const Children children_;
-    const bool output_available_;
+    PlanningFields<StoredExprs,std::vector<cppgc::Member<const Plan>>,bool> fields_;
 };
 class SubqueryProbe final : public SubqueryExpression<Plan> {
+private:
+    struct GCArgs { PreparedBase base; };
+    friend struct NodeFactory<SubqueryProbe>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanPtr plan,Expressions outer={},ExprId id=ExprId::new_expr_id(),Expressions join={},std::shared_ptr<const HintInfo> hint={}) {
+        return {prepare_base(access,std::move(plan),std::move(outer),id,std::move(join),std::move(hint))};
+    }
 public:
-    SubqueryProbe(PlanPtr plan, Expressions outer = {}, ExprId id = ExprId::new_expr_id(), Expressions join = {}, std::shared_ptr<const HintInfo> hint = {})
-        : SubqueryExpression(std::move(plan), std::move(outer), id, std::move(join), std::move(hint)) {}
-    std::shared_ptr<const PlanExpression<Plan>> with_new_plan(PlanPtr plan) const override {
-        return std::make_shared<SubqueryProbe>(std::move(plan), outer_attrs(), expr_id(), join_cond(), hint());
+    SubqueryProbe(PlanningOwnerAccess &access,GCArgs &&args) noexcept : SubqueryExpression(access,std::move(args.base)) {}
+    PlanningBorrow<const PlanExpression<Plan>> with_new_plan(PlanPtr plan) const override {
+        return make<SubqueryProbe>(std::move(plan), outer_attrs(), expr_id(), join_cond(), hint());
     }
-    std::shared_ptr<const SubqueryExpression> with_new_outer_attrs(Expressions outer) const override {
-        return std::make_shared<SubqueryProbe>(plan(), std::move(outer), expr_id(), join_cond(), hint());
+    PlanningBorrow<const SubqueryExpression> with_new_outer_attrs(Expressions outer) const override {
+        return make<SubqueryProbe>(plan(), std::move(outer), expr_id(), join_cond(), hint());
     }
-    std::shared_ptr<const SubqueryExpression> with_new_hint(std::shared_ptr<const HintInfo> hint) const override {
-        return std::make_shared<SubqueryProbe>(plan(), outer_attrs(), expr_id(), join_cond(), std::move(hint));
+    PlanningBorrow<const SubqueryExpression> with_new_hint(std::shared_ptr<const HintInfo> hint) const override {
+        return make<SubqueryProbe>(plan(), outer_attrs(), expr_id(), join_cond(), std::move(hint));
     }
     bool nullable() const override { return true; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
@@ -152,16 +179,21 @@ protected:
         check(expressions.size() == children().size(), "subquery child count");
         Expressions outer(expressions.begin(), expressions.begin() + outer_attrs().size());
         Expressions join(expressions.begin() + outer_attrs().size(), expressions.end());
-        return std::make_shared<SubqueryProbe>(plan(), std::move(outer), expr_id(), std::move(join), hint());
+        return make<SubqueryProbe>(plan(), std::move(outer), expr_id(), std::move(join), hint());
     }
 };
 class NonSubqueryPlanExpression final : public PlanExpression<Plan> {
+private:
+    struct GCArgs {PreparedOrigin origin;std::tuple<cppgc::Member<const Plan>,std::vector<cppgc::Member<const Expression>>> fields;};
+    friend struct NodeFactory<NonSubqueryPlanExpression>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanPtr plan) {return {capture_origin(),{access.member(plan),{}}};}
 public:
-    explicit NonSubqueryPlanExpression(PlanPtr plan) : plan_(std::move(plan)) {}
-    const PlanPtr &plan() const override { return plan_; }
+    NonSubqueryPlanExpression(PlanningOwnerAccess &access,GCArgs &&args) noexcept : PlanExpression(access,std::move(args.origin)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override {PlanExpression::Trace(v);fields_.Trace(v);}
+    PlanPtr plan() const override {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
     ExprId expr_id() const override { return ExprId(0); }
-    const Expression::Children &children() const override { return children_; }
-    std::shared_ptr<const PlanExpression> with_new_plan(PlanPtr plan) const override { return std::make_shared<NonSubqueryPlanExpression>(std::move(plan)); }
+    PlanningChildrenView<const Expression> children() const override {return member_view(fields_.get<1>());}
+    PlanningBorrow<const PlanExpression> with_new_plan(PlanPtr plan) const override { return make<NonSubqueryPlanExpression>(std::move(plan)); }
     bool nullable() const override { return true; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     std::string node_name() const override { return "NonSubqueryPlanExpression"; }
@@ -169,21 +201,20 @@ public:
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
-    bool same_parameters(const Expression &other) const override { return plan_->fast_equals(*dynamic_cast<const NonSubqueryPlanExpression &>(other).plan_); }
-    size_t parameter_hash() const override { return plan_->hash_code(); }
-    Expr copy_with_children(Expression::Children) const override { return std::make_shared<NonSubqueryPlanExpression>(plan_); }
+    bool same_parameters(const Expression &other) const override { return plan()->fast_equals(*dynamic_cast<const NonSubqueryPlanExpression &>(other).plan()); }
+    size_t parameter_hash() const override { return plan()->hash_code(); }
+    Expr copy_with_children(Expression::Children) const override { return make<NonSubqueryPlanExpression>(plan()); }
 private:
-    const PlanPtr plan_;
-    const Expression::Children children_;
+    PlanningFields<cppgc::Member<const Plan>,std::vector<cppgc::Member<const Expression>>> fields_;
 };
-Ptr source() { return std::make_shared<Relation>(); }
-Ptr project(Ptr child, int token = 0) { return std::make_shared<Project>(Exprs{std::make_shared<ExpressionProbe>(token)}, std::move(child)); }
+Ptr source() { return make<Relation>(); }
+Ptr project(Ptr child, int token = 0) { return make<Project>(Exprs{make<ExpressionProbe>(token)}, std::move(child)); }
 void resolve_and_analyzed_contracts() {
     auto partial = project(source()), root = project(partial);
     check(root->resolved() && !root->analyzed(), "resolved must remain distinct from analyzed");
     for (int mode = 0; mode < 3; ++mode) {
         int calls = 0;
-        auto rule = [&](const Ptr &p) -> std::optional<Ptr> { if (dynamic_cast<const Project *>(p.get())) ++calls; return {}; };
+        auto rule = [&](const Ptr &p) -> std::optional<Ptr> { if (dynamic_cast<const Project *>(p.operator->())) ++calls; return {}; };
         if (mode == 0) root->resolve_operators(rule);
         if (mode == 1) root->resolve_operators_down(rule);
         if (mode == 2) root->resolve_operators_up(rule);
@@ -191,7 +222,7 @@ void resolve_and_analyzed_contracts() {
     }
     int calls = 0;
     auto expression_rule = [&](const Expr &e) -> std::optional<Expr> {
-        if (const auto *probe = dynamic_cast<const ExpressionProbe *>(e.get())) { ++calls; return std::make_shared<ExpressionProbe>(probe->token() + 1); }
+        if (const auto *probe = dynamic_cast<const ExpressionProbe *>(e.operator->())) { ++calls; return make<ExpressionProbe>(probe->token() + 1); }
         return {};
     };
     root->resolve_expressions(expression_rule); check(calls == 2, "resolve expressions recurse");
@@ -207,7 +238,7 @@ void resolve_and_analyzed_contracts() {
     check(calls == 0, "fully analyzed subtree must skip all resolve variants");
     auto cloned = root->clone();
     check(cloned != root && cloned->fast_equals(*root) && cloned->analyzed() && cloned->children()[0]->analyzed(), "clone preserves analyzed recursively");
-    auto copied = root->map_expressions([](const Expr &) -> Expr { return std::make_shared<ExpressionProbe>(99); });
+    auto copied = root->map_expressions([](const Expr &) -> Expr { return make<ExpressionProbe>(99); });
     check(!copied->analyzed() && copied->children()[0]->analyzed(), "normal rewrite clears only newly constructed analysis state");
     auto branch = project(source()); branch->set_analyzed();
     auto unmarked = project(branch)->clone();
@@ -248,7 +279,10 @@ void context_and_transform_contracts() {
     AnalysisHelperContext::mark_in_analyzer([&] {
         std::thread thread([&] {
             isolated = AnalysisHelperContext::in_analyzer() == 0 && AnalysisHelperContext::testing();
-            AnalysisHelperContext::mark_in_analyzer([&] { rejects([&] { plan->transform(nop); }, "called in Analyzer"); });
+            cspark::execution::PlanningHeapHost worker_heap;worker_heap.invoke([&](PlanningOwnerAccess &) {
+                AnalysisHelperContext::TestingScope worker_testing(true);
+                AnalysisHelperContext::mark_in_analyzer([&] { rejects([&] { project(source())->transform(nop); }, "called in Analyzer"); });
+            });
         });
         thread.join();
     });
@@ -264,7 +298,7 @@ void metadata_pruning_contracts() {
     auto root = CurrentOrigin::with_origin(origin, [] { return project(source()); });
     root->set_tag_value(TreeNodeTag<std::string>{"tag"}, std::string("kept"));
     auto changed = root->resolve_operators_down([](const Ptr &p) -> std::optional<Ptr> {
-        if (dynamic_cast<const Project *>(p.get())) return std::make_shared<Project>(Exprs{std::make_shared<ExpressionProbe>(1)}, p->children()[0]);
+        if (dynamic_cast<const Project *>(p.operator->())) return make<Project>(Exprs{make<ExpressionProbe>(1)}, p->children()[0]);
         return {};
     });
     check(changed->origin().line == 5 && changed->get_tag_value(TreeNodeTag<std::string>{"tag"}) == "kept", "resolve Origin/tag inheritance");
@@ -284,11 +318,11 @@ void metadata_pruning_contracts() {
 }
 void output_and_subquery_contracts() {
     AnalysisHelperContext::TestingScope testing(true);
-    auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER);
-    auto b = std::make_shared<AttributeReference>("b", duckdb::LogicalType::INTEGER);
-    auto relation = std::make_shared<Relation>(Attrs{a});
-    auto inner = std::make_shared<Project>(Exprs{a}, relation);
-    auto root = std::make_shared<Project>(Exprs{a}, inner);
+    auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER);
+    auto b = make<AttributeReference>("b", duckdb::LogicalType::INTEGER);
+    auto relation = make<Relation>(Attrs{a});
+    auto inner = make<Project>(Exprs{a}, relation);
+    auto root = make<Project>(Exprs{a}, inner);
     inner->set_analyzed();
     int calls = 0;
     auto rule = [&](const Ptr &p) -> std::optional<std::pair<Ptr, Plan::AttrMapping>> { ++calls; return {}; };
@@ -296,45 +330,45 @@ void output_and_subquery_contracts() {
     check(calls == 1, "output resolver skips analyzed children");
     root->set_analyzed(); calls = 0; root->resolve_operators_up_with_new_output(rule);
     check(calls == 0, "output resolver skips analyzed root");
-    auto unbound = std::make_shared<Project>(Exprs{}, std::make_shared<Relation>(Attrs{a}), false);
+    auto unbound = make<Project>(Exprs{}, make<Relation>(Attrs{a}), false);
     auto changed = unbound->resolve_operators_up_with_new_output([&](const Ptr &p) -> std::optional<std::pair<Ptr, Plan::AttrMapping>> {
-        if (dynamic_cast<const Relation *>(p.get())) return std::make_pair(std::make_shared<Relation>(Attrs{b}), Plan::AttrMapping{{a, b}});
+        if (dynamic_cast<const Relation *>(p.operator->())) return std::make_pair(make<Relation>(Attrs{b}), Plan::AttrMapping{{a, b}});
         return {};
     });
     check(!changed->resolved() && changed->children()[0]->output()[0]->expr_id() == b->expr_id(), "unresolved nodes must not expose output during resolution");
     auto nested = project(source());
-    auto subquery = std::make_shared<SubqueryProbe>(nested, Exprs{a}, ExprId(42), Exprs{b});
+    auto subquery = make<SubqueryProbe>(nested, Exprs{a}, ExprId(42), Exprs{b});
     check(subquery->children().size() == 2 && subquery->references().contains(*a) && !subquery->references().contains(*b) && subquery->is_correlated(),
         "subquery join condition differs from correlated outer references");
     check(subquery->resolved() && !subquery->with_new_plan(unbound)->resolved(), "subquery resolution includes plan state");
     auto hint = std::make_shared<const HintInfo>(HintInfo{BROADCAST});
-    auto hinted = std::make_shared<SubqueryProbe>(nested, Exprs{a}, ExprId(43), Exprs{b}, hint);
-    check(hinted->hint() == hint && hinted->hint()->strategy == BROADCAST, "subquery carries the actual immutable HintInfo");
+    auto hinted = make<SubqueryProbe>(nested, Exprs{a}, ExprId(43), Exprs{b}, hint);
+    check(hinted->hint() != hint && hinted->hint()->strategy == BROADCAST, "subquery normalizes caller-owned HintInfo to its own immutable value");
     auto replacement_hint = std::make_shared<const HintInfo>(HintInfo{NO_BROADCAST_HASH});
     auto rehinted = hinted->with_new_hint(replacement_hint);
-    check(rehinted->hint() == replacement_hint && rehinted->plan() == nested && rehinted->expr_id() == hinted->expr_id() &&
+    check(rehinted->hint() != replacement_hint && rehinted->hint()->strategy == NO_BROADCAST_HASH && rehinted->plan() == nested && rehinted->expr_id() == hinted->expr_id() &&
         rehinted->outer_attrs() == hinted->outer_attrs() && rehinted->join_cond() == hinted->join_cond(), "hint replacement preserves all subquery fields");
-    check(!hinted->with_new_hint({})->hint() && hinted->hint() == hint, "removing hint keeps original subquery immutable");
-    auto outer = std::make_shared<Project>(Exprs{subquery}, source());
+    check(!hinted->with_new_hint({})->hint() && hinted->hint()->strategy == BROADCAST, "removing hint keeps original subquery immutable");
+    auto outer = make<Project>(Exprs{subquery}, source());
     calls = 0;
     outer->resolve_operators_up_with_subqueries_and_pruning([](const auto &) { return true; }, unknown_rule_id,
-        [&](const Ptr &p) -> std::optional<Ptr> { if (dynamic_cast<const Project *>(p.get())) ++calls; return {}; });
+        [&](const Ptr &p) -> std::optional<Ptr> { if (dynamic_cast<const Project *>(p.operator->())) ++calls; return {}; });
     check(calls == 2, "resolve visits SubqueryExpression plans");
-    auto non_subquery = std::make_shared<Project>(Exprs{std::make_shared<NonSubqueryPlanExpression>(nested)}, source());
+    auto non_subquery = make<Project>(Exprs{make<NonSubqueryPlanExpression>(nested)}, source());
     calls = 0;
     non_subquery->resolve_operators_up_with_subqueries_and_pruning([](const auto &) { return true; }, unknown_rule_id,
-        [&](const Ptr &p) -> std::optional<Ptr> { if (dynamic_cast<const Project *>(p.get())) ++calls; return {}; });
+        [&](const Ptr &p) -> std::optional<Ptr> { if (dynamic_cast<const Project *>(p.operator->())) ++calls; return {}; });
     check(calls == 1, "analysis subquery visitor must not enter generic PlanExpression");
     nested->set_analyzed(); calls = 0;
     outer->resolve_operators_up_with_subqueries_and_pruning([](const auto &) { return true; }, unknown_rule_id,
-        [&](const Ptr &p) -> std::optional<Ptr> { if (dynamic_cast<const Project *>(p.get())) ++calls; return {}; });
+        [&](const Ptr &p) -> std::optional<Ptr> { if (dynamic_cast<const Project *>(p.operator->())) ++calls; return {}; });
     check(calls == 1, "analyzed subquery root is skipped");
     auto other_nested = project(source());
-    auto marked_outer = std::make_shared<Project>(Exprs{std::make_shared<SubqueryProbe>(other_nested)}, source());
+    auto marked_outer = make<Project>(Exprs{make<SubqueryProbe>(other_nested)}, source());
     marked_outer->set_analyzed();
     check(!other_nested->analyzed(), "setAnalyzed ordinary-child recursion does not mark embedded plans");
-    auto correlated_plan = std::make_shared<Project>(Exprs{std::make_shared<OuterReference>(a)}, source());
-    auto correlated = std::make_shared<Project>(Exprs{std::make_shared<SubqueryProbe>(correlated_plan)}, source());
+    auto correlated_plan = make<Project>(Exprs{make<OuterReference>(a)}, source());
+    auto correlated = make<Project>(Exprs{make<SubqueryProbe>(correlated_plan)}, source());
     AnalysisHelperContext::mark_in_analyzer([&] {
         auto rewritten = correlated->rewrite_attrs(AttributeMap<AttributePtr>({{a, b}}));
         const auto &query = dynamic_cast<const SubqueryProbe &>(*rewritten->expressions()[0]);
@@ -344,56 +378,56 @@ void output_and_subquery_contracts() {
 }
 void subquery_scope_contracts() {
     using Queries = SubqueryExpression<Plan>;
-    auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER);
-    auto b = std::make_shared<AttributeReference>("b", duckdb::LogicalType::INTEGER);
+    auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER);
+    auto b = make<AttributeReference>("b", duckdb::LogicalType::INTEGER);
     auto local = project(source());
-    auto correlated = std::make_shared<SubqueryProbe>(local, Exprs{a});
-    auto wrapped = std::make_shared<Alias>(correlated, "q");
+    auto correlated = make<SubqueryProbe>(local, Exprs{a});
+    auto wrapped = make<Alias>(correlated, "q");
     check(Queries::has_subquery(*wrapped) && Queries::has_correlated_subquery(*wrapped),
         "companion search follows ordinary expression wrappers");
-    auto join_only = std::make_shared<SubqueryProbe>(local, Exprs{}, ExprId(71), Exprs{a});
+    auto join_only = make<SubqueryProbe>(local, Exprs{}, ExprId(71), Exprs{a});
     check(Queries::has_subquery(*join_only) && !Queries::has_correlated_subquery(*join_only),
         "join conditions alone do not establish correlation");
-    auto inner = std::make_shared<Project>(Exprs{correlated}, source());
-    auto independent = std::make_shared<SubqueryProbe>(inner);
+    auto inner = make<Project>(Exprs{correlated}, source());
+    auto independent = make<SubqueryProbe>(inner);
     check(!Queries::has_correlated_subquery(*independent), "nested plan correlation belongs to its own scope");
-    auto generic = std::make_shared<NonSubqueryPlanExpression>(inner);
+    auto generic = make<NonSubqueryPlanExpression>(inner);
     check(!Queries::has_subquery(*generic) && !Queries::has_correlated_subquery(*generic),
         "generic PlanExpression and inner-plan pattern bits are not subquery identity");
-    auto nested_child = std::make_shared<SubqueryProbe>(local, Exprs{}, ExprId(72), Exprs{wrapped});
+    auto nested_child = make<SubqueryProbe>(local, Exprs{}, ExprId(72), Exprs{wrapped});
     check(Queries::has_correlated_subquery(*nested_child), "search still enters expression children of an uncorrelated subquery");
 
-    auto outer = std::make_shared<OuterReference>(a);
-    auto alias = std::make_shared<Alias>(outer, "outer_a");
+    auto outer = make<OuterReference>(a);
+    auto alias = make<Alias>(outer, "outer_a");
     check(SubExprUtils::contains_outer(*alias) && !SubExprUtils::contains_outer(*a), "outer references found through wrappers");
     auto stripped = SubExprUtils::strip_outer_reference(*alias);
-    check(std::dynamic_pointer_cast<const Alias>(stripped)->child() == a &&
-        std::dynamic_pointer_cast<const Alias>(stripped)->expr_id() == alias->expr_id(), "stripping retains alias identity and original attribute");
+    check(cast<const Alias>(stripped)->child() == a &&
+        cast<const Alias>(stripped)->expr_id() == alias->expr_id(), "stripping retains alias identity and original attribute");
     auto sequence = SubExprUtils::strip_outer_references(Exprs{outer,b,outer});
     check(sequence == Exprs({a,b,a}) && SubExprUtils::strip_outer_references(Exprs{}).empty(),
         "sequence strip preserves order, duplicates and empty input");
     auto rewrapped = SubExprUtils::wrap_outer_reference(*stripped);
     check(rewrapped->fast_equals(*alias) && SubExprUtils::wrap_outer_reference(*alias) == alias,
         "wrap preserves existing opaque OuterReference leaves");
-    auto with_outer = std::make_shared<Project>(Exprs{alias}, source());
-    auto parent = std::make_shared<Project>(Exprs{b}, with_outer);
+    auto with_outer = make<Project>(Exprs{alias}, source());
+    auto parent = make<Project>(Exprs{b}, with_outer);
     check(SubExprUtils::has_outer_references(*parent), "plan search enters ordinary children");
     auto clean = SubExprUtils::strip_outer_references(*parent);
     check(!SubExprUtils::has_outer_references(*clean) && SubExprUtils::has_outer_references(*parent),
         "plan strip is immutable and visits ordinary descendant expressions");
     check(SubExprUtils::strip_outer_references(*clean) == clean, "pattern pruning retains clean plan identity");
-    auto hidden = std::make_shared<SubqueryProbe>(with_outer);
-    auto enclosing = std::make_shared<Project>(Exprs{hidden}, source());
+    auto hidden = make<SubqueryProbe>(with_outer);
+    auto enclosing = make<Project>(Exprs{hidden}, source());
     check(!SubExprUtils::contains_outer(*hidden) && !SubExprUtils::has_outer_references(*enclosing) &&
         SubExprUtils::strip_outer_references(*enclosing) == enclosing, "outer-reference utilities do not enter embedded plans");
-    auto exposed = std::make_shared<SubqueryProbe>(local, Exprs{outer});
-    auto exposed_plan = std::make_shared<Project>(Exprs{exposed}, source());
+    auto exposed = make<SubqueryProbe>(local, Exprs{outer});
+    auto exposed_plan = make<Project>(Exprs{exposed}, source());
     check(SubExprUtils::has_outer_references(*exposed_plan) &&
         !SubExprUtils::has_outer_references(*SubExprUtils::strip_outer_references(*exposed_plan)),
         "subquery outerAttrs remain ordinary expressions for stripping");
 }
 } // namespace
 int main() {
-    try { resolve_and_analyzed_contracts(); context_and_transform_contracts(); metadata_pruning_contracts(); output_and_subquery_contracts(); subquery_scope_contracts(); std::cout << "AnalysisHelper contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &) { resolve_and_analyzed_contracts(); context_and_transform_contracts(); metadata_pruning_contracts(); output_and_subquery_contracts(); subquery_scope_contracts(); }); std::cout << "AnalysisHelper contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

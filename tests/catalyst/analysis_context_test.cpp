@@ -18,6 +18,7 @@
 #include "cspark/catalyst/analysis/analysis_context.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/rules/rule_executor.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 #include <thread>
 
@@ -25,6 +26,7 @@ namespace {
 using namespace cspark::catalyst;
 using Context = AnalysisContext;
 using Plan = LogicalPlan::Ptr;
+template<class T,class... Args> auto make(Args&&... args) { auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...); }
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void fails(F action) {
     try { action(); } catch (const std::runtime_error &error) {
@@ -38,7 +40,7 @@ Context::ViewMetadata view(const char *name) {
 void nested_contexts() {
     Context::reset();
     auto initial = Context::get();
-    auto plan = std::make_shared<OneRowRelation>();
+    auto plan = make<OneRowRelation>();
     Context::RelationCacheKey key{{"catalog", "namespace", "table"}, AsOfVersion{"v1"}};
     initial->values().relation_cache->emplace(key, plan);
     initial->values().referred_temp_function_names->insert("outer_fn");
@@ -104,7 +106,7 @@ void nested_contexts() {
 }
 void cache_keys() {
     Context::reset(); auto cache = Context::get()->values().relation_cache;
-    auto plan = std::make_shared<OneRowRelation>();
+    auto plan = make<OneRowRelation>();
     cache->emplace(Context::RelationCacheKey{{"cat", "table"}, {}}, plan);
     cache->emplace(Context::RelationCacheKey{{"cat", "table"}, AsOfVersion{"1"}}, plan);
     cache->emplace(Context::RelationCacheKey{{"cat", "table"}, AsOfTimestamp{1}}, plan);
@@ -113,72 +115,90 @@ void cache_keys() {
     check(cache->at({{"cat", "table"}, AsOfTimestamp{1}}) == plan, "cache uses frozen spec value equality");
 }
 class Observe final : public Rule<LogicalPlan> {
+    struct GCArgs { std::string name;std::tuple<cppgc::Member<const QueryPlanningTracker>,bool> fields; };
+    friend struct NodeFactory<Observe>;
+    static GCArgs prepare(PlanningOwnerAccess &access,QueryPlanningTracker::Ptr tracker) {
+        return {"ObserveContext",{access.member(tracker),false}};
+    }
 public:
-    Observe(bool &fail, QueryPlanningTracker &tracker) : Rule("ObserveContext"), fail_(fail), tracker_(tracker) {}
+    Observe(PlanningOwnerAccess &access,GCArgs &&args) noexcept : Rule(access,std::move(args.name)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule::Trace(v);fields_.Trace(v); }
+    void fail() const { fields_.get<1>()=true; }
     Ptr apply(const Ptr &plan) const override {
-        check(QueryPlanningTracker::get() == &tracker_, "tracker enters overridden execution");
+        auto access=CurrentAccess::get();
+        check(QueryPlanningTracker::get() == access.local(fields_.get<0>()).operator->(), "tracker enters overridden execution");
         check(Context::get()->values().catalog_and_namespace.empty() && Context::get()->values().relation_cache->empty(),
               "inherited tracked call enters fresh analysis context");
-        if (fail_) throw std::runtime_error("expected failure");
+        if (fields_.get<1>()) throw std::runtime_error("expected failure");
         return plan;
     }
 private:
-    bool &fail_;
-    QueryPlanningTracker &tracker_;
+    mutable PlanningFields<cppgc::Member<const QueryPlanningTracker>,bool> fields_;
 };
-// Verifies the permanent RuleExecutor dynamic-dispatch seam using the source
-// Analyzer.execute wrapper. It is not an Analyzer or a partial default batch.
+// The inherited tracked entry must dispatch through the derived execute wrapper.
 class ScopedExecutor final : public RuleExecutor<LogicalPlan> {
+    struct GCArgs { std::tuple<cppgc::Member<const Rule<LogicalPlan>>,int> fields; };
+    friend struct NodeFactory<ScopedExecutor>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const Rule<LogicalPlan>> rule) { return {{access.member(rule),0}}; }
 public:
-    explicit ScopedExecutor(std::shared_ptr<const Rule<LogicalPlan>> rule) : rule_(std::move(rule)) {}
+    ScopedExecutor(PlanningOwnerAccess &access,GCArgs &&args) noexcept : RuleExecutor(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { RuleExecutor::Trace(v);fields_.Trace(v); }
     Ptr execute(const Ptr &plan) const override {
-        ++calls;
+        ++fields_.get<1>();
         return Context::with_new_analysis_context([&] { return RuleExecutor::execute(plan); });
     }
-    mutable int calls = 0;
+    int calls() const { return fields_.get<1>(); }
 protected:
     std::string name() const override { return "ScopedExecutor"; }
-    std::vector<Batch> batches() const override { return {{"ContextProbe", once, {rule_}}}; }
+    std::vector<Batch> batches() const override { auto access=CurrentAccess::get();return {{"ContextProbe",once,{access.local(fields_.get<0>())}}}; }
 private:
-    const std::shared_ptr<const Rule<LogicalPlan>> rule_;
+    mutable PlanningFields<cppgc::Member<const Rule<LogicalPlan>>,int> fields_;
 };
 void tracked_dispatch() {
-    auto plan = std::make_shared<OneRowRelation>(); bool fail = false; QueryPlanningTracker tracker;
-    ScopedExecutor executor(std::make_shared<Observe>(fail, tracker));
-    const RuleExecutor<LogicalPlan> &base = executor;
+    auto plan = make<OneRowRelation>(); auto tracker = make<QueryPlanningTracker>();
+    auto observer=make<Observe>(tracker);auto executor=make<ScopedExecutor>(observer);
+    const RuleExecutor<LogicalPlan> &base = *executor;
     Context::with_analysis_context(view("caller"), 3, [&] {
         auto caller = Context::get();
-        check(base.execute_and_track(plan, tracker) == plan && executor.calls == 1,
+        check(base.execute_and_track(plan, *tracker) == plan && executor->calls() == 1,
               "base tracked entry dispatches through derived execute");
         check(Context::get() == caller && QueryPlanningTracker::get() == nullptr, "tracking and context scopes both restore");
         check(plan->resolved() && !plan->analyzed(), "rule execution alone does not mark analyzed");
-        fail = true;
-        fails([&] { base.execute_and_track(plan, tracker); });
-        check(executor.calls == 2 && Context::get() == caller && QueryPlanningTracker::get() == nullptr,
+        observer->fail();
+        fails([&] { base.execute_and_track(plan, *tracker); });
+        check(executor->calls() == 2 && Context::get() == caller && QueryPlanningTracker::get() == nullptr,
               "failure uses overridden entry and restores both scopes");
     });
 }
-void thread_isolation() {
-    Context::reset(); const auto parent = Context::get();
-    parent->values().referred_temp_function_names->insert("parent");
+void thread_isolation(cspark::execution::PlanningHeapHost &heap) {
+    // Native callers dispatch to the same owner. Each native caller gets an
+    // independent invocation frame; no borrowed graph handle crosses threads.
+    auto parent=heap.export_root([](PlanningOwnerAccess &) {
+        Context::reset();auto value=Context::get();value->values().referred_temp_function_names->insert("parent");return value;
+    });
     std::exception_ptr failure;
     std::thread worker([&] {
         try {
-            check(Context::get() != parent && Context::get()->values().referred_temp_function_names->empty(),
-                  "new thread has independent initial context");
-            Context::with_analysis_context(view("worker"), 4, [&] {
-                Context::get()->values().referred_temp_function_names->insert("worker");
-                check(Context::get()->values().nested_view_depth == 1, "thread-local nested view depth");
+            heap.invoke([](PlanningOwnerAccess &) {
+                Context::with_new_analysis_context([&] { const auto initial=Context::get();
+                check(initial->values().referred_temp_function_names->empty(), "new caller has independent initial context");
+                Context::with_analysis_context(view("worker"),4,[&] {
+                    Context::get()->values().referred_temp_function_names->insert("worker");
+                    check(Context::get()->values().nested_view_depth==1,"caller-local nested view depth");
+                });
+                check(Context::get()==initial && Context::get()->values().catalog_and_namespace.empty(),"worker restores its own initial state");
+                });
             });
-            check(Context::get()->values().catalog_and_namespace.empty(), "worker restores its own initial state");
-        } catch (...) { failure = std::current_exception(); }
+        } catch (...) { failure=std::current_exception(); }
     });
-    worker.join(); if (failure) std::rethrow_exception(failure);
-    check(Context::get() == parent && parent->values().referred_temp_function_names->count("worker") == 0,
-          "worker cannot mutate parent context");
+    worker.join();if(failure)std::rethrow_exception(failure);
+    heap.invoke([&](PlanningOwnerAccess &access) {
+        auto value=access.borrow(parent);
+        check(Context::get()==value && value->values().referred_temp_function_names->count("parent")==1 && value->values().referred_temp_function_names->count("worker")==0,"worker cannot mutate parent context");
+    });
 }
 }
 int main() {
-    try { nested_contexts(); cache_keys(); tracked_dispatch(); thread_isolation(); std::cout << "AnalysisContext passed\n"; }
+    try { cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ nested_contexts(); cache_keys(); tracked_dispatch(); }); thread_isolation(heap); std::cout << "AnalysisContext passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
