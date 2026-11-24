@@ -406,3 +406,17 @@ ResultJob提案独立语义复审核到AQE“原子安装”措辞过强，已�
 B必要provider影响已只读界定：真实host配置/default ResourceProfile来源及metrics registration context不能填假值；完整manager若使用才需真实bus/system provider，不自动扩整个资源或application runtime。原Stage/Info工厂、entry编译附件及master图owner为最小三层，当前已读依赖闭包无回环；仍待方案确认、未实现。
 
 用户已明确批准Stage/Job方案B。当前source typed Stage输入、actual RDD编译描述/真实default profile/属性快照、唯一DAG延迟注册/原publication后listener及detach后清理已整合，metadata与既有AQE网络spy测试代码齐；尚未编译/运行/独立审查，不升级模块或计闭合批。用户随后要求先close手上、全部commit，本批收尾后停止新增，剩余完整迁移目标不宣称完成。合同及必要来源归[调度owner](../reference/spark-scheduler.md#native-result-job-handoff)。
+
+<a id="native-result-job-account-handoff"></a>
+### 换账号接续交接（2026-11-24）
+
+用户要求先close当前工作、全部commit，随后明确“不用验证，直接close，后面换账号接着做”。本轮停止新增实现、测试和审查；当前工作交接完成不等于完整LP→EP目标或Native Result Job行为闭合，完整批次计数仍3，28行状态不升级。B已明确批准，接续同一范围无需重复确认。
+
+- 工作环境：`/Users/dekker/.codex/worktrees/spark-lp-ep/cspark`，分支`codex/spark-lp-ep`；原工作区/分支保留，没有push。
+- 代码提交：`968b637c`，35文件，Native Result Job B的foundation/entry/唯一DAG与publication/fence接缝、metadata UT/AQE spy及模块登记一并提交。具体接口/来源/适配与未覆盖边界归[调度owner](../reference/spark-scheduler.md#native-result-job-handoff)。
+- 已发生的构建：[prepare_dev产品报告](../../runs/dev-prepare/20261124-native-result-job/report.json)终态prepared，57.5s，cspark/cspark_pg已构建；停止指令到达时该进程已经完成，没有另启构建。
+- 未发生的验证：新增/修改测试未编译或运行；没有本批引擎回归、PG验收、module/documentation检查通过声明。独立审查固定在968b637c后按用户要求中止，没有审查通过结论。先前Hash34/172、PG32/23是此前增量证据，不认证本批新制品。
+- 接续从本批整合审查及聚焦验证开始：[既有选择清单](../../runs/test-runner/20261124-native-result-job-selection.json)已生成但未执行；优先native_job、stage_core/stage_metadata、native_spark_context、sql_execution_rdd、native_rdd_execution、真实native_aqe网络及publication/cancel/cleanup合同，按实际影响补原Gather/Hash Window/Join/Union/Local/Range路径，正式PG spark-read另行判断。遵从prepare_dev/run_tests正式入口，不借其他worktree build。
+- 尚未闭合：本批运行/独立审查及可能修正；完整source application/mapJob/多Job宿主与Worker metrics采集不在本批已实现声明内；完整AQE图寿命及既有SMJ/zero-domain/Expand核心待决项继续归各原owner，不因本次交接而关闭。
+
+全部当前代码/测试/文档作为本地Git提交保存；本节为唯一既有路线图内交接，不新增第二套进度文件。收尾后等待用户在新账号继续。

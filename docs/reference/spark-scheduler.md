@@ -77,7 +77,7 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 <a id="native-result-job-handoff"></a>
 ### Native Result Job 接缝（B已确认，实现待验证）
 
-本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；用户已明确确认B及相应成功/清理边界，当前完整实现已整合但尚未集中编译/验证，不能称为运行闭合。
+本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；用户已明确确认B及相应成功/清理边界，当前完整实现已整合且[产品构建](../../runs/dev-prepare/20261124-native-result-job/report.json)prepared（57.5s）；用户随后明确要求不做验证、直接收尾换账号。新增测试未编译/运行，独立审查已中止，不能称为运行或审查闭合。
 
 当前实际链为NativeReadPlanningApplication::compile→lower_native_rdd_execution→原selector→CompiledQuery→NetworkCoordinator栈内cspark::DAGScheduler。CompiledQuery没有完整RDD图/源Stage映射；源scheduler::Stage/ResultStage/ShuffleMapStage/ActiveJob只有节点/测试消费者，其DAGScheduler friend没有生产宿主。不能将现DAG改名当作原DAGScheduler已经移植，也不能建立第二份Attempt/物化/恢复权威。
 
@@ -102,7 +102,7 @@ B不能造一个冒充原RDD的快照，不能仅补孤立登记helper，不能�
 
 当前源码落点：scheduler/native_stage_input.hpp及Stage/StageInfo双typed输入保留actual RDD旧路径，native路径只接受immutable provenance＋current snapshot Domain，source native attempt只观察原DAG round；entry/native_job_compilation沿actual Shuffle依赖和最终EP exchange owner建立独立source Stage图，不保RDD/services/planningDB，Source LocalProperties在SQLExecutionRDD构造时深快照。master/native_job.cpp按原源对象登记/共享membership/解绑，Source Map availability委托原OutputTracker/Shuffle scope；现DAG在prepare/factory后begin前认证注册，accepted commit传原round，Coordinator持图至detach后关闭。CompiledQuery与QueryExecutionDefinition同传private附件，不编码进Task/EP/wire。local receipt在staged文件上发布前求摘要，原terminal mutex内rename/保存receipt/提交，listener在锁外结算，错误单独交action failure且不逆publication。
 
-本批NativeSparkContext真实拥有SparkConf(false)默认配置并经源ResourceProfile默认工厂取实际ID；不承诺未支持的per-query资源覆盖或完整manager/bus。metadata metrics factory注册真实Context accumulator，cleaner按实际host可空，未接Worker采集。Stage.rdd()只允许actual RDD variant，native不可调用make_new_stage_attempt/skip/get_next分配轮次；静态provenance退休后可读，动态output availability按原scope拒绝。新增native_job为metadata UT（非payload实证），原AQE网络加入实际Job/receipt spy且不改数据、故障或执行数量；本批均待集中运行，不以代码存在当已验证。用户已要求本批close并全部commit，收尾后停止新增工作。
+本批NativeSparkContext真实拥有SparkConf(false)默认配置并经源ResourceProfile默认工厂取实际ID；不承诺未支持的per-query资源覆盖或完整manager/bus。metadata metrics factory注册真实Context accumulator，cleaner按实际host可空，未接Worker采集。Stage.rdd()只允许actual RDD variant，native不可调用make_new_stage_attempt/skip/get_next分配轮次；静态provenance退休后可读，动态output availability按原scope拒绝。新增native_job为metadata UT（非payload实证），原AQE网络加入实际Job/receipt spy且不改数据、故障或执行数量；本批测试未运行，不以代码存在当已验证；用户已明确免除本次验证并要求直接close/全部commit，当前按未验证交接收尾，后续入口见[路线图交接](../development/roadmap.md#native-result-job-account-handoff)。
 
 <a id="event-loop"></a>
 ## EventLoop：源派发与 native 退出围栏
