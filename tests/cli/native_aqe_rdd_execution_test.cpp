@@ -525,10 +525,11 @@ void run(const Directory &directory) {
         std::cerr << "NATIVE_AQE phase=compile case=" << plans.size() << '\n';
         plans.push_back(compile(fixed,scenario,planning_owner));
         std::cerr << "NATIVE_AQE phase=compiled case=" << plans.size()-1 << '\n';
-        const bool retained=bool(plans.back().execution.query.adaptive->materialization_observer);
         planning_heap->collect();
-        check(!retained || !plans.back().runtime.expired(),
-            "actual Exchange factory root lost its real backend/Runtime graph across collection");
+        // The factory roots the detached Exchange clone, whose backend/cache
+        // starts empty. Sealed Job metadata does not own compilation services.
+        check(plans.back().runtime.expired(),
+            "sealed native artifact retained its compilation Runtime across collection");
     }
     planning_owner = {};
     rejects([&] { planning_heap->close(); }); // Actual factory roots, without the caller's dispatcher lease.
@@ -621,7 +622,7 @@ void run(const Directory &directory) {
     for(size_t i=1;i<runtimes.size();++i)check(runtimes[i].expired(),"released native artifact leaked PP/runtime/input");
     factory={};
     planning_heap->collect();
-    check(!runtimes.front().expired(),"factory destruction released an independent observer's actual Exchange/backend graph");
+    check(runtimes.front().expired(),"observer unexpectedly retained the released compilation Runtime");
     survivor->completed(selected_source->statistics.stage_id,selected_source);
     const auto survived=survivor->shuffle_statistics(selected_source,port);
     check(survived && *survived->bucket_bytes==*observed->consumed.front().bucket_bytes,
@@ -638,7 +639,7 @@ void run(const Directory &directory) {
     survivor->close({});
     survivor.reset();
     check(runtimes.front().expired(),
-        "last native observer release destroys PP/runtime/input before heap stop");
+        "last native observer release retained the compilation Runtime");
 }
 // Two independent lifecycle executions. Neither contributes to the original
 // eight-case/replay selected count or changes the selected-block-loss fixture.

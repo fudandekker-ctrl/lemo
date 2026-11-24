@@ -67,8 +67,8 @@ void final_result_recovery(const Directory &directory,QueryResultDelivery delive
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
     auto built=compile(fixed,{});
     check(built.execution.query.adaptive && built.execution.query.adaptive->materialization_observer &&
-        !built.runtime.expired(),
-        "final-result fixture lost its actual Exchange factory root and planning runtime");
+        built.runtime.expired(),
+        "final-result fixture lost its Exchange factory or retained compilation Runtime after collection");
     FileBackedShuffleFixture file_outputs;
     const auto first_root=directory.path/("final-result-worker-a-"+suffix),
         second_root=directory.path/("final-result-worker-b-"+suffix);
