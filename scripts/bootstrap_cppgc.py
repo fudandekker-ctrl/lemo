@@ -238,9 +238,11 @@ def apply_clt_overlay(source, pin, ident):
         raise RuntimeError('CLT archive/inspection tools must share the selected tool directory')
     fingerprint = hashlib.sha256(json.dumps(ident, sort_keys=True).encode()).hexdigest()
     generated = source / pin['facts_path']
-    facts = {'mac_sdk_path': str(sdk_path), 'mac_sdk_version': ident['sdk']['version'],
-             'mac_sdk_build_version': ident['sdk']['build'],
-             'mac_bin_path': bins.pop() + '/', 'cspark_cppgc_clt_fingerprint': fingerprint}
+    facts = {'cspark_cppgc_clt_sdk_path': str(sdk_path),
+             'cspark_cppgc_clt_sdk_version': ident['sdk']['version'],
+             'cspark_cppgc_clt_sdk_build': ident['sdk']['build'],
+             'cspark_cppgc_clt_sdk_bin_path': bins.pop() + '/',
+             'cspark_cppgc_clt_fingerprint': fingerprint}
     generated.write_text('# Generated from verified CLT/SDK identity; no Xcode version fields.\n' +
                          '\n'.join(name + ' = ' + json.dumps(value) for name, value in facts.items()) + '\n')
     sdk = source / pin['sdk_path']
@@ -259,6 +261,10 @@ def apply_clt_overlay(source, pin, ident):
               '  assert(!build_with_chromium && !is_official_build)\n'
               '  assert(use_system_xcode && !use_goma && !use_remoteexec && !use_siso)\n'
               '  import("//' + pin['facts_path'] + '")\n'
+              '  mac_sdk_path = cspark_cppgc_clt_sdk_path\n'
+              '  mac_sdk_version = cspark_cppgc_clt_sdk_version\n'
+              '  mac_sdk_build_version = cspark_cppgc_clt_sdk_build\n'
+              '  mac_bin_path = cspark_cppgc_clt_sdk_bin_path\n'
               '} else {\n' + marker + discovery + '\n}\n')
     sdk.write_text(prelude + branch)
     macro = '  defines = [ "CR_XCODE_VERSION=$xcode_version" ]'
