@@ -74,7 +74,7 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 <a id="planning-graph-lifetime"></a>
 ## 规划图生命周期：已核实约束与待决适配
 
-这部分是C++语言适配的前置核查，尚未选定或实施新的所有权模型。当前拒绝保护保留；不把候选方案写成已经闭合的永久接口。
+这部分维护C++规划图迁移的约束。独立[heap宿主基础](#planning-heap-host)已实现，现有TreeNode/shared_ptr图尚未迁移；当前拒绝保护保留，不把底层接口实现写成整图寿命已经闭合。
 
 | 固定源码证据 | 已确认关系与影响 |
 |---|---|
@@ -129,11 +129,11 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 <a id="planning-lifetime-candidate"></a>
 ### 永久接口候选：显式外部根与可追踪内部引用
 
-**状态：供架构讨论的候选，未采纳、未实现。** 建议优先评估对象级可达性管理，而非把一个查询的全部节点永久绑成一个arena。它适配的是JVM对象寿命，不改变Spark的TreeNode、RuleExecutor、AQE或Stage机制。不能据本节将当前shared_ptr合同标成已替换，也不能直接启用阶段回链。
+**状态：统一图迁移仍待闭合，独立宿主基础已实现、待编译运行验证。** 对象级可达性管理的职责如下，不把一个查询的全部节点永久绑成一个arena。它适配的是JVM对象寿命，不改变Spark的TreeNode、RuleExecutor、AQE或Stage机制。不能据本节将当前shared_ptr合同标成已替换，也不能直接启用阶段回链。
 
 现有接口影响已经核读：[TreeNode](../../include/cspark/catalyst/trees/tree_node.hpp)的Ptr同时用于children、Rule返回值、self/shared_from_this、clone、延迟候选及对外查找；[PlanExpression](../../include/cspark/catalyst/expressions/plan_expression.hpp)另有硬编码shared_ptr与跨家族转换；[QueryExecution](../../include/cspark/execution/query_execution.hpp)的阶段getter返回独立拥有的LP/PP。[QueryPlan](../../include/cspark/catalyst/plans/query_plan.hpp)还持有表达式/子查询/canonical缓存；[Expression](../../src/catalyst/expressions/expression.cpp)目前专门避免canonical self强环。因此仅替换Ptr别名、两个back-link字段或普通children均不是完整适配。
 
-下列名称仅描述候选职责，不是已提交的C++声明：
+下表定义完整规划图所需职责；当前已实现的宿主接口和未迁移边界见[heap宿主基础](#planning-heap-host)，不将同名候选视作全部已交付：
 
 | 候选接口 | 精确职责与限制 |
 |---|---|
@@ -144,8 +144,6 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 | 根取得/成员发布/回收的同步边界 | 工厂、根转换、弱观察者升级、tag/cache发布与回收需要同一个可证明协议。禁止用shared_ptr.use_count快照判断外部根，禁止让未登记裸指针或异步捕获跨越有效访问期。现有节点metadata_mutex只保护局部元数据，不等于已经提供该协议 |
 
 两个源环在此模型下的处理应当是：外部保留任一LP或PP根，就沿普通link、stage非child字段和context继续保留同一对象；最后一个外部根消失后，内部互持不再构成根，整个不可达环可被回收。CacheManager只对仍登记的缓存入口提供根；后续查询引用该入口时保留可达子图，不能通过合并整批query arena让无关旧计划随长期缓存永久存活。取消仅改变既有运行状态及其持有者；迟到回调的根在其终态释放，不把cancel当强制清空对象图操作。
-
-**受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/cspark/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)新增 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，尚待真实依赖编译运行。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
 
 **标签与延迟值是实施门槛。** 当前map<string,std::any>没有可追踪描述；候选需要为tag payload同时携带类型化trace与复制操作，保留“目标tags非空不合并”的源合同。含规划引用的容器、内嵌结构及lambda捕获均须明确追踪，未知payload不允许隐藏内部根或裸指针；仅约定“写代码时注意”不能作为完成证据。LazyTry/LazySequence中的已缓存值与未消费闭包也须覆盖。原生类型、绑定附件及result/error opaque句柄不因引入此模型就自动变成受管理对象；其中是否持有规划对象必须逐项核查。
 
@@ -162,9 +160,9 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 | [heap.h](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/include/cppgc/heap.h)、[cross-thread-persistent.h](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/include/cppgc/cross-thread-persistent.h) | 区分回收模式与跨线程根；跨线程句柄不证明任意线程可以并发访问所有对象 |
 | [member-unittest.cc](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/test/unittests/heap/cppgc/member-unittest.cc)、[persistent-family-unittest.cc](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/test/unittests/heap/cppgc/persistent-family-unittest.cc)、[garbage-collected-unittest.cc](https://github.com/v8/v8/blob/8ab91836885699b9ef686c3a30df4778501ef7d1/test/unittests/heap/cppgc/garbage-collected-unittest.cc) | 实际查看类型/多继承、根登记与释放、Member屏障及工厂测试；未运行、未移植其suite |
 
-这只是机制参考，不是“cppgc可直接接入”的结论。未审完整collector实现、平台/线程归属、构建与依赖闭包、许可交付、finalization约束及本项目多线程兼容性；尚未选择引入cppgc还是其它成熟实现，亦不授权自造一个只通过局部样例的collector。当前DuckDB LogicalOperator的unique_ptr children/expressions已核读；它表达的独占树不直接满足本处同对象共享与回链，因此不能只照搬其指针类型。
+上述API取证本身不证明本项目接入闭合。固定cppgc的standalone依赖与单owner宿主基础已实现，构建/运行验收状态见[宿主合同](#planning-heap-host)；不得外推为完整规划图或其它平台/多mutator支持，也不自造只通过局部样例的collector。当前DuckDB LogicalOperator的unique_ptr children/expressions已核读；它表达的独占树不直接满足本处同对象共享与回链，因此不能只照搬其指针类型。
 
-后继已读取固定commit的实际collector/platform实现及测试，证据保存于[manifest](../../runs/spark-porting-source/cppgc-runtime-evidence/manifest.json)。same-thread pointer policies核heap创建线程，cross-thread-persistent.h:434–443明确不支持其它线程沿对象图传递访问且根不阻止heap Terminate；heap-base仅登记owner栈，background concurrent marking不等于多mutator。BUILD.gn cppgc_base仍依赖heap_base/libbase/libplatform及平台task runner，未核完C++17/GN/ABI闭包，未安装或构建。因此不能用现metadata mutex包装后声称可直接采用。最小兼容候选是整张受管图在单一owner executor访问、异步线程仅消息/opaque根交接，并由非GC host控制heap终止；它会改变现同步getter/跨线程访问合同，尚未获本项具体确认。另一选择保留当前保护继续寻找适合多线程访问的成熟实现。当前不自造简化collector。
+后继已读取固定commit的实际collector/platform实现及测试，证据保存于[manifest](../../runs/spark-porting-source/cppgc-runtime-evidence/manifest.json)。same-thread pointer policies核heap创建线程，cross-thread-persistent.h:434–443明确不支持其它线程沿对象图传递访问且根不阻止heap Terminate；heap-base仅登记owner栈，background concurrent marking不等于多mutator。BUILD.gn cppgc_base仍依赖heap_base/libbase/libplatform及平台task runner，standalone配方与单owner适配的实施状态见[宿主合同](#planning-heap-host)。不能用metadata mutex包装后声称支持多mutator；受管对象仅owner访问、外部opaque根交接，不代替现有TreeNode图迁移及保护门槛。
 
 实际AQE主干的下一依赖也已核实：当前AdaptiveSparkPlanExec只forward/friend，AdaptiveExecutionContext和InsertAdaptiveSparkPlan尚无真实实现。固定ASPE.scala:275–405/875–909的current/final plan和失败取消依赖真实wrapper当前图及阶段事件；InsertAdaptiveSparkPlan.scala:44–157成功出口依赖共享context/subquery和wrapper。三者没有可绕开规划寿命门槛而完整交付的独立helper包，不能拿现受限observer替代新的控制权威。
 
@@ -190,7 +188,7 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 
 推荐先讨论一个明确的语言适配边界：**规划域引入可追踪失败记录与显式外部失败句柄**，记录原structured错误、cause及同一实际plan成员；内部lazy只持失败记录的Member，外部失败句柄持Root。重复访问返回同一失败记录身份，类型/参数/嵌套cause/plan身份继续保留；但任意raw std::exception_ptr在规划域跨API保存原异常对象身份的合同需要显式迁移。禁止静默转文字或所有错误统一包装后声称兼容。现执行Task/Worker错误、取消及native引擎异常仍由原owner保留原exception_ptr，不能借此改运行错误协议。
 
-用户已明确接受上述语言适配方向，允许迁移规划API中raw exception_ptr外部持有方式；完整接口及统一PlanningHeap仍待落实，尚未写实现。若必须原样保留任意std::exception_ptr外部拥有与payload，又不引入可追踪外部句柄，则现取证未给出可移植完整回收方案；不能用弱化plan、清lazy缓存、use_count采样或全query arena绕过。实施前须确定：规划域允许的失败payload/cause集合、旧API到显式失败句柄的迁移范围、非规划原异常桥接规则、根/成员与闭包/tags同步协议。
+用户已明确接受上述语言适配方向，允许迁移规划API中raw exception_ptr外部持有方式；失败记录及其消费者迁移尚未实现；独立heap宿主基础不代替该交接。若必须原样保留任意std::exception_ptr外部拥有与payload，又不引入可追踪外部句柄，则现取证未给出可移植完整回收方案；不能用弱化plan、清lazy缓存、use_count采样或全query arena绕过。实施前须确定：规划域允许的失败payload/cause集合、旧API到显式失败句柄的迁移范围、非规划原异常桥接规则、根/成员与闭包/tags同步协议。
 
 已核实的第一批接口消费者必须成批迁移：
 
@@ -220,17 +218,26 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 
 本地反例并非collector实现：[pinned_back_link_lifetime](../../tests/execution/query_stage_test.cpp)在真实PP↔LogicalQueryStage环上保留两个观察pin。每个对象各有一条内部强边，观察计数时先扣除该边与自己的pin。先读LP时外部根在PP，LP剩余计数为0；随后外部根经logical_link从PP转到LP，再读PP时其剩余计数也为0。两份拼接样本会误报全图无外部根，但调用方仍保留LP并能读到同一个PP。该交错没有修改内部边，单线程确定性模拟的是两个计数读取之间允许发生的合法根交接，不是C++数据竞争或实际并发collector证明。测试只受控清理自己的环，生产setter保护不变。
 
-**比较结论：不能把“保留std::shared_ptr类型”当作“无需改变公共寿命合同”。** 循环回收仍需限制或登记根转移，且要对现有const字段定义合法拆环。显式根模型暴露了这项职责，迁移面更明确，但尚未通过完整heap拓扑、隐藏负载与多线程适配验收；因此本次不据局部反例选定collector，也不认定必须替换全部shared_ptr。下一步选择须以这三项基础合同和已有源环为共同验收边界，不再比较一个完整追踪方案与一个省略安全点/clear的引用计数方案。
+**比较结论：不能把“保留std::shared_ptr类型”当作“无需改变公共寿命合同”。** 循环回收仍需限制或登记根转移，且要对现有const字段定义合法拆环。显式根模型暴露了这项职责，迁移面更明确，但尚未通过完整heap拓扑、隐藏负载与多线程适配验收；当前独立宿主采用固定cppgc，不据局部反例将现有shared_ptr全图迁移标为完成。后续图迁移须以这三项基础合同和已有源环为共同验收边界，不再比较一个完整追踪方案与一个省略安全点/clear的引用计数方案。
 
 #### 最小完整调整范围与决定点
 
-1. 先决定是否采用上述可追踪规划元数据寿命模型；它将调整当前TreeNode shared_ptr公共合同，不能当作普通AQE节点配套改动悄悄实施。批准模型不等于批准任何新核心运行依赖；成熟实现选择须先完成上列适配/依赖核查。
+1. 固定cppgc及单owner宿主基础已获准接入；完整TreeNode shared_ptr公共合同迁移仍须按上述边界推进，不能当作普通AQE节点配套改动悄悄实施。本项不授权另增核心运行依赖。
 2. 模型确认后，先闭合分配、根/成员、类型转换、完整字段描述、标签和复制、延迟缓存/闭包、并发与析构合同，再按Expression→LP/PP→QueryExecution/context的依赖批次迁移。禁止长期并存两套互不保活的计划句柄，禁止alias_ptr/no-op deleter将旧shared_ptr伪装成已迁移对象。
 3. 按一个完整寿命批次验证两种环、元数据重复覆盖、tag复制、clone/reuse差异、仅保留子树/延迟候选、跨查询缓存、外部异步根与取消迟到完成、并发根交接及最后有效根撤销后的回收；保留尚有缓存根时回收其它旧版本计划的反例。之后才能解除当前保护，继续具体AQE模块接线。
 
 若采纳候选，须同步修订[框架的首批永久接口](../design/planning/spark-framework.md#首批永久接口与调整顺序)和[当前TreeNode的shared_ptr合同](catalyst-trees.md#c-表达与适配边界)，并明确旧调用接口的迁移批次；当前仍按既有合同执行。
 
-本轮只形成候选与影响范围，未新增依赖、未改分配器/指针/构造接口、未实施回收，也未证明吞吐、暂停或内存峰值。后续成本验收需包含规划延迟、保留图大小及并发暂停，不能用“仅元数据”推定代价可忽略。
+standalone依赖配方与独立宿主基础已经实现，TreeNode/Expression/LP/PP/QE及失败缓存仍未迁移；未证明完整规划图回收、吞吐、暂停或内存峰值。后续成本验收需包含规划延迟、保留图大小及并发暂停，不能用“仅元数据”推定代价可忽略。
+
+<a id="planning-heap-host"></a>
+#### 独立heap宿主基础（已实现，待编译运行验证）
+
+[PlanningHeap](../../include/cspark/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow在有效owner访问帧内登记临时Persistent pin。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。
+
+**受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/cspark/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)新增 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，尚待真实依赖编译运行。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
+
+当前[依赖消费测试](../../tests/catalyst/planning_collector_test.cpp)和[宿主测试](../../tests/execution/planning_heap_test.cpp)尚待完整编译运行验收；没有据底层对象环夹具解除LogicalQueryStage回链保护。typed tag、lazy/Iterator闭包、失败记录及TreeNode全图的生产消费者仍按本节门槛逐批迁移。
 
 ## 运行状态权威与尚未接线的边界
 
