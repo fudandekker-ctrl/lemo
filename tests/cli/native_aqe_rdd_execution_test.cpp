@@ -1,3 +1,4 @@
+#include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "native_job_running_cancel_fault.hpp"
 #include "cspark/common/fingerprint.hpp"
 #include <fstream>
@@ -290,6 +291,11 @@ Built compile(const TableDefinition &fixed,Case scenario,
     (void)qe->analyzed();
     std::cerr << "NATIVE_AQE compile_step=cached_data\n";
     (void)qe->with_cached_data();
+    std::cerr << "NATIVE_AQE compile_step=before_read_verifier\n";
+    {
+        auto active = session->activate();
+        validate_native_optimizer_read_plan(*connection, qe->with_cached_data(), c::OptimizerReadPhase::Before);
+    }
     std::cerr << "NATIVE_AQE compile_step=optimized_plan\n";
     try { (void)qe->optimized_plan(); }
     catch (...) {
