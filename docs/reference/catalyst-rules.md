@@ -908,6 +908,8 @@ apply 保留 UNION/DISTINCT_LIKE 模式、固定 ruleId 和向下遍历。flatte
 
 C++ 适配只涉及不可变树复制、原生投影配置及批处理节点域：Union 改变孩子数时重建并保留配置；Project 合并保留下层配置，下推保留原配置，并清除旧 empty-to-null 语义证明。原生 Cast 仍由 DuckDB 绑定和执行；本规则不选类型、不求值、不插入 Gather 或单 task。类型统一、规则展平和物理分布准备分别由各自模块负责，不能据此断言所有类型组合或分布式 Union 已完成。
 
+原CombineUnions注册夹具已迁移：实际LP/Expr和子策略使用NodeFactory/Member，原Once→FixedPoint(5)批次使用受管RuleExecutor，Planner保存真实LP/PP绑定，逐分支Task仍走原native region。view仅在原子序列比较处显式快照，不建立另一图；保所有原顺序/重复/Distinct与Deduplicate屏障、decimal转换/相关子查询/关闭规则/逐分支SQL对照。未改产品规则，尚未构建或运行，待Union/列域集中验证。
+
 实际核读 CombineUnions、PushProjectionThroughUnion helper 全文及 SetOperationSuite 的嵌套顺序、投影、Distinct 作用域、非确定性、标志屏障及 SPARK-37915 类型转换案例。[catalyst_combine_unions](../../tests/duckdb/combine_unions_test.cpp)直接验证上述规则合同、部分键保护、相关子查询/重复消费保护、Alias 身份与配置；原生绑定的多层 decimal Cast 分别验证 Union ALL、Distinct 和 Deduplicate 下的分析后形状，转换保留在每个叶子投影，不代表完整 Analyzer 运行。真实测试现按源 SetOperationSuite 先运行 Once(EliminateSubqueryAliases)，再运行 FixedPoint(5)(CombineUnions→PushProjectionThroughUnion→PushPredicateThroughNonJoin→[PruneFilters](#prune-filters))，补别名清理、true/false 下推及空分支验证；这是该具名测试批次的组合证据，不表示完整默认 Optimizer 或 SetOperationSuite 全部案例已执行。
 
 普通 Coalesce 的投影分支通过 SparkPlanner/EnsureRequirements→完整 DuckDB Task 实际执行，对照独立原生 SQL 的 NULL、重复值与结果；只提供叶输入，无算子间物化。本轮未执行 Union/Distinct/Deduplicate 后端、上游 JVM suite、生产 PG SQL、多 Worker、Shuffle 或取消/恢复。完整默认 Optimizer/QueryExecution 与生产入口切换仍待完成。
