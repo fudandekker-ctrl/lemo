@@ -48,7 +48,7 @@ const std::vector<JoinStrategyHint> &JoinStrategyHint::strategies() {
     static const std::vector<JoinStrategyHint> strategies{BROADCAST, SHUFFLE_MERGE, SHUFFLE_HASH, SHUFFLE_REPLICATE_NL};
     return strategies;
 }
-HintInfo HintInfo::merge(const HintInfo &other, HintErrorHandler &handler) const {
+HintInfo HintInfo::merge(const HintInfo &other, const HintErrorHandler &handler) const {
     if (strategy && other.strategy && *strategy != *other.strategy) handler.hint_overridden(other);
     return HintInfo{strategy ? strategy : other.strategy};
 }

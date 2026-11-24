@@ -47,7 +47,7 @@ inline constexpr JoinStrategyHint NO_BROADCAST_AND_REPLICATION{JoinStrategyHint:
 class HintErrorHandler;
 struct HintInfo {
     std::optional<JoinStrategyHint> strategy;
-    HintInfo merge(const HintInfo &other, HintErrorHandler &handler) const;
+    HintInfo merge(const HintInfo &other, const HintErrorHandler &handler) const;
     std::string to_string() const { return strategy ? "(strategy=" + strategy->to_string() + ')' : "none"; }
     bool operator==(const HintInfo &other) const { return strategy == other.strategy; }
     bool operator!=(const HintInfo &other) const { return !(*this == other); }
@@ -59,21 +59,38 @@ struct JoinHint {
     bool operator==(const JoinHint &other) const { return left_hint == other.left_hint && right_hint == other.right_hint; }
     static const JoinHint NONE;
 };
-class HintErrorHandler {
+class HintErrorHandler : public execution::PlanningHeapObject {
+protected:
+    explicit HintErrorHandler(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~HintErrorHandler() = default;
-    virtual void hint_not_recognized(const std::string &name, const std::vector<Expression::Ptr> &parameters) = 0;
+    virtual void hint_not_recognized(const std::string &name, const std::vector<Expression::Ptr> &parameters) const = 0;
     // Scala Seq[Any] is type-erased diagnostic metadata, never a row codec.
     virtual void hint_relations_not_found(const std::string &name, const std::vector<std::any> &parameters,
-        const std::set<std::vector<std::string>> &invalid_relations) = 0;
-    virtual void join_not_found_for_join_hint(const HintInfo &hint) = 0;
-    virtual void join_hint_not_supported(const HintInfo &hint, const std::string &reason) = 0;
-    virtual void hint_overridden(const HintInfo &hint) = 0;
+        const std::set<std::vector<std::string>> &invalid_relations) const = 0;
+    virtual void join_not_found_for_join_hint(const HintInfo &hint) const = 0;
+    virtual void join_hint_not_supported(const HintInfo &hint, const std::string &reason) const = 0;
+    virtual void hint_overridden(const HintInfo &hint) const = 0;
 };
-class AggregateHint { public: virtual ~AggregateHint() = 0; };
+class AggregateHint : public execution::PlanningHeapObject {
+protected:
+    explicit AggregateHint(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+public:
+    virtual ~AggregateHint() = 0;
+};
 inline AggregateHint::~AggregateHint() = default;
-class WindowHint { public: virtual ~WindowHint() = 0; };
+class WindowHint : public execution::PlanningHeapObject {
+protected:
+    explicit WindowHint(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+public:
+    virtual ~WindowHint() = 0;
+};
 inline WindowHint::~WindowHint() = default;
-class SortHint { public: virtual ~SortHint() = 0; };
+class SortHint : public execution::PlanningHeapObject {
+protected:
+    explicit SortHint(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+public:
+    virtual ~SortHint() = 0;
+};
 inline SortHint::~SortHint() = default;
 } // namespace cspark::catalyst
