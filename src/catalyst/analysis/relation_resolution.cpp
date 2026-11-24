@@ -91,8 +91,8 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
     const auto table = CatalogV2Util::load_table(catalog, *id, time_travel,
         u->options().get(UnresolvedRelation::required_write_privileges));
     if (!table) return {};
-    auto loaded = NodeFactory<SubqueryAlias>::make(CurrentAccess::get(),parts,
-        DataSourceV2Relation::create(table, catalog, id, u->clear_write_privileges()->options()));
+    auto loaded = [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<SubqueryAlias>::make(planning_access,parts,
+        DataSourceV2Relation::create(table, catalog, id, u->clear_write_privileges()->options())); }();
     cache->insert_or_assign(key, loaded);
     return tag_for_connect(std::move(loaded));
 }

@@ -38,13 +38,13 @@ LogicalPlan::Ptr ResolveCatalogs::apply(const Ptr &plan) const {
             if (id->name_parts().empty()) throw std::invalid_argument("empty catalog identifier");
             if (id->allow_temp() && catalog_manager()->v1_session_catalog()->is_temp_view(id->name_parts())) {
                 auto parts = id->name_parts(); auto name = parts.back(); parts.pop_back();
-                return NodeFactory<ResolvedIdentifier>::make(CurrentAccess::get(), FakeSystemCatalog::instance(), Identifier::of(std::move(parts), std::move(name)));
+                return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ResolvedIdentifier>::make(planning_access, FakeSystemCatalog::instance(), Identifier::of(std::move(parts), std::move(name))); }();
             }
             const auto located = catalog_and_identifier(id->name_parts());
-            return NodeFactory<ResolvedIdentifier>::make(CurrentAccess::get(), located->first, located->second);
+            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ResolvedIdentifier>::make(planning_access, located->first, located->second); }();
         }
         if (dynamic_cast<const CurrentNamespace *>(&*node))
-            return NodeFactory<ResolvedNamespace>::make(CurrentAccess::get(), current_catalog(), catalog_manager()->current_namespace());
+            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ResolvedNamespace>::make(planning_access, current_catalog(), catalog_manager()->current_namespace()); }();
         if (const auto *ns = dynamic_cast<const UnresolvedNamespace *>(&*node)) {
             auto located = ns->multipart_identifier().empty()
                 ? std::make_pair(current_catalog(), std::vector<std::string>{})
@@ -52,7 +52,7 @@ LogicalPlan::Ptr ResolveCatalogs::apply(const Ptr &plan) const {
             ResolvedNamespace::Properties metadata;
             const auto capability = CurrentAccess::get().cast<const SupportsNamespaces>(located.first);
             if (capability && ns->fetch_metadata()) metadata = capability->load_namespace_metadata(located.second);
-            return NodeFactory<ResolvedNamespace>::make(CurrentAccess::get(), std::move(located.first), std::move(located.second), std::move(metadata));
+            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ResolvedNamespace>::make(planning_access, std::move(located.first), std::move(located.second), std::move(metadata)); }();
         }
         return {};
     });

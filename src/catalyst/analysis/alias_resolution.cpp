@@ -49,19 +49,19 @@ Expression::Ptr AliasResolution::resolve(const PlanningBorrow<const UnresolvedAl
     const auto &child = alias->child();
     if (CurrentAccess::get().cast<const NamedExpression>(child)) return child;
     if (const auto *outer = dynamic_cast<const GeneratorOuter *>(&*child); outer && outer->generator()->resolved())
-        return NodeFactory<MultiAlias>::make(CurrentAccess::get(), child, std::vector<std::string>{});
+        return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<MultiAlias>::make(planning_access, child, std::vector<std::string>{}); }();
     if (!child->resolved()) return alias;
-    if (dynamic_cast<const Generator *>(&*child)) return NodeFactory<MultiAlias>::make(CurrentAccess::get(), child, std::vector<std::string>{});
+    if (dynamic_cast<const Generator *>(&*child)) return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<MultiAlias>::make(planning_access, child, std::vector<std::string>{}); }();
     if (const auto *cast = dynamic_cast<const Cast *>(&*child)) {
         if (auto named = CurrentAccess::get().cast<const NamedExpression>(cast->child()))
-            return NodeFactory<Alias>::make(CurrentAccess::get(), child, named->name());
+            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, named->name()); }();
     }
     if (dynamic_cast<const ExtractValue *>(&*child) && extract_only(child))
-        return NodeFactory<Alias>::make(CurrentAccess::get(), child, to_pretty_sql(child));
-    if (alias->alias_function()) return NodeFactory<Alias>::make(CurrentAccess::get(), child, (*alias->alias_function())(child));
-    if (dynamic_cast<const Literal *>(&*child)) return NodeFactory<Alias>::make(CurrentAccess::get(), child, to_pretty_sql(child));
-    return NodeFactory<Alias>::make(CurrentAccess::get(), child, to_pretty_sql(child), ExprId::new_expr_id(), std::vector<std::string>{},
-        MetadataBuilder().put(auto_generated_alias, std::string("true")).build());
+        return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, to_pretty_sql(child)); }();
+    if (alias->alias_function()) return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, (*alias->alias_function())(child)); }();
+    if (dynamic_cast<const Literal *>(&*child)) return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, to_pretty_sql(child)); }();
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, to_pretty_sql(child), ExprId::new_expr_id(), std::vector<std::string>{},
+        MetadataBuilder().put(auto_generated_alias, std::string("true")).build()); }();
 }
 bool AliasResolution::extract_only(const Expression::Ptr &e) {
     if (dynamic_cast<const ExtractValue *>(&*e))

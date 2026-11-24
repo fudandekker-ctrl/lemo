@@ -60,10 +60,10 @@ PlanningBorrow<const ResolvedInlineTable> EvaluateUnresolvedInlineTable::find_co
         }
         for (size_t r=0;r<column.size();++r)
             rows[r].push_back(column[r]->data_type().EqualsIncludingCollation(target->native_type) ? column[r] : coercion()->cast(column[r],*target));
-        output.push_back(NodeFactory<AttributeReference>::make(CurrentAccess::get(), table.names()[col],target->native_type,nullable,
-            Metadata{},ExprId::new_expr_id(),std::vector<std::string>{},target->annotations));
+        output.push_back([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(planning_access, table.names()[col],target->native_type,nullable,
+            Metadata{},ExprId::new_expr_id(),std::vector<std::string>{},target->annotations); }());
     }
-    return NodeFactory<ResolvedInlineTable>::make(CurrentAccess::get(), std::move(rows),std::move(output));
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ResolvedInlineTable>::make(planning_access, std::move(rows),std::move(output)); }();
 }
 LogicalPlan::Ptr EvaluateUnresolvedInlineTable::evaluate_unresolved_inline_table(const UnresolvedInlineTable &table) const {
     validate_input_dimension(table); validate_input_evaluable(table);

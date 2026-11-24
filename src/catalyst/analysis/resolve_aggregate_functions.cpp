@@ -30,7 +30,7 @@ PlanningBorrow<const Sort> rebuild_sort(const PlanningBorrow<const Sort> &sort,c
         if(!order)throw std::logic_error("aggregate sort copy lost SortOrder");
         orders.push_back(std::move(order));
     }
-    return NodeFactory<Sort>::make(CurrentAccess::get(), std::move(orders),sort->global(),std::move(child),sort->hint());
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Sort>::make(planning_access, std::move(orders),sort->global(),std::move(child),sort->hint()); }();
 }
 }
 ResolveAggregateFunctions::GCArgs ResolveAggregateFunctions::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CollationRulesRunner> collation,bool run_collation) {
@@ -50,14 +50,14 @@ LogicalPlan::Ptr ResolveAggregateFunctions::do_apply(const Ptr &plan) const {
                 const auto agg=CurrentAccess::get().cast<const Aggregate>(having->child());
                 if(agg && agg->resolved() && having->having_condition()->resolved())
                     return resolve_operator_with_aggregate({having->having_condition()},agg,[](const Expressions &exprs,const auto &child)->Ptr {
-                        if(exprs[0]->resolved())return NodeFactory<Filter>::make(CurrentAccess::get(), exprs[0],child);
-                        return NodeFactory<UnresolvedHaving>::make(CurrentAccess::get(), exprs[0],child);
+                        if(exprs[0]->resolved())return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Filter>::make(planning_access, exprs[0],child); }();
+                        return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<UnresolvedHaving>::make(planning_access, exprs[0],child); }();
                     });
             }
             if(const auto filter=CurrentAccess::get().cast<const Filter>(node)) {
                 const auto agg=CurrentAccess::get().cast<const Aggregate>(filter->child());
                 if(agg && agg->resolved() && filter->condition()->resolved())
-                    return resolve_operator_with_aggregate({filter->condition()},agg,[](const Expressions &exprs,const auto &child)->Ptr {return NodeFactory<Filter>::make(CurrentAccess::get(), exprs[0],child);});
+                    return resolve_operator_with_aggregate({filter->condition()},agg,[](const Expressions &exprs,const auto &child)->Ptr {return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Filter>::make(planning_access, exprs[0],child); }();});
             }
             const auto sort=CurrentAccess::get().cast<const Sort>(node);
             const auto sort_order=sort?sort->order():SortOrder::Ordering{};
@@ -67,7 +67,7 @@ LogicalPlan::Ptr ResolveAggregateFunctions::do_apply(const Ptr &plan) const {
                 if(agg && agg->resolved() && (!filter || filter->condition()->resolved())) {
                     Expressions keys;for(const auto &order:sort->order())keys.push_back(order->child());
                     return resolve_operator_with_aggregate(keys,agg,[&](const Expressions &exprs,const auto &child)->Ptr {
-                        Ptr next=filter?Ptr(NodeFactory<Filter>::make(CurrentAccess::get(), filter->condition(),child)):Ptr(child);
+                        Ptr next=filter?Ptr([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Filter>::make(planning_access, filter->condition(),child); }()):Ptr(child);
                         return rebuild_sort(sort,exprs,std::move(next));
                     });
                 }
@@ -91,7 +91,7 @@ Expression::Ptr ResolveAggregateFunctions::build_agg_expr_list(const Expression:
         if((alias?alias->child():candidate)->semantic_equals(*e))return candidate->to_attribute();
     }
     const auto add=[&](const Expression::Ptr &cleaned)->Expression::Ptr {
-        auto alias=NodeFactory<Alias>::make(CurrentAccess::get(), cleaned,cleaned->simple_string());extra.push_back(alias);return alias->to_attribute();
+        auto alias=[&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, cleaned,cleaned->simple_string()); }();extra.push_back(alias);return alias->to_attribute();
     };
     if(dynamic_cast<const AggregateExpression *>(&*e))return add(trim_temp_resolved_column(e));
     const auto groups=agg->grouping_expressions();
@@ -101,10 +101,10 @@ Expression::Ptr ResolveAggregateFunctions::build_agg_expr_list(const Expression:
         return add(clean);
     }
     if(const auto temp=CurrentAccess::get().cast<const TempResolvedColumn>(e)) {
-        const auto tried=[&]()->Expression::Ptr {return CurrentOrigin::with_origin(temp->origin(),[&]{return NodeFactory<TempResolvedColumn>::make(CurrentAccess::get(), temp->child(),temp->name_parts(),true);});};
+        const auto tried=[&]()->Expression::Ptr {return CurrentOrigin::with_origin(temp->origin(),[&]{return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<TempResolvedColumn>::make(planning_access, temp->child(),temp->name_parts(),true); }();});};
         if(dynamic_cast<const Attribute *>(&*temp->child()))return tried();
         const auto child=temp->child()->transform_up([](const Expression::Ptr &node)->std::optional<Expression::Ptr> {
-            if(const auto a=CurrentAccess::get().cast<const Attribute>(node))return NodeFactory<TempResolvedColumn>::make(CurrentAccess::get(), a,std::vector<std::string>{a->name()});
+            if(const auto a=CurrentAccess::get().cast<const Attribute>(node))return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<TempResolvedColumn>::make(planning_access, a,std::vector<std::string>{a->name()}); }();
             return {};
         });
         const auto resolved=build_agg_expr_list(child,agg,extra);
@@ -123,8 +123,8 @@ LogicalPlan::Ptr ResolveAggregateFunctions::resolve_operator_with_aggregate(cons
     auto [extra,resolved]=resolve_exprs_with_aggregate(exprs,agg);
     if(extra.empty())return build(resolved,agg);
     auto output=agg->aggregate_expressions();output.insert(output.end(),extra.begin(),extra.end());
-    auto child=NodeFactory<Aggregate>::make(CurrentAccess::get(), agg->grouping_expressions(),std::move(output),agg->child(),agg->hint());
+    auto child=[&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(planning_access, agg->grouping_expressions(),std::move(output),agg->child(),agg->hint()); }();
     const auto original=agg->output();
-    return NodeFactory<Project>::make(CurrentAccess::get(), Project::ProjectList(original.begin(),original.end()),build(resolved,std::move(child)));
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Project>::make(planning_access, Project::ProjectList(original.begin(),original.end()),build(resolved,std::move(child))); }();
 }
 } // namespace cspark::catalyst

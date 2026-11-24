@@ -32,22 +32,22 @@ Expression::Ptr RewriteCollationJoin::process(const Expression::Ptr &e) const {
         for(duckdb::idx_t i=0;i<duckdb::StructType::GetChildCount(type);++i) {
             if(!facts && type.id()==duckdb::LogicalTypeId::TUPLE)throw std::invalid_argument("collated tuple requires positional field metadata");
             const auto name=facts ? facts->fields().at(i).name : duckdb::StructType::GetChildName(type,i).GetIdentifierName();
-            fields.push_back(NodeFactory<Literal>::make(CurrentAccess::get(), duckdb::Value(name)));
-            fields.push_back(process(NodeFactory<GetStructField>::make(CurrentAccess::get(), e,static_cast<int32_t>(i),name)));
+            fields.push_back([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Literal>::make(planning_access, duckdb::Value(name)); }());
+            fields.push_back(process([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<GetStructField>::make(planning_access, e,static_cast<int32_t>(i),name); }()));
         }
         auto structure=backend()->create_struct(std::move(fields));
-        if(e->nullable())return NodeFactory<If>::make(CurrentAccess::get(), NodeFactory<IsNull>::make(CurrentAccess::get(), e),
-            NodeFactory<Literal>::make(CurrentAccess::get(), duckdb::Value(structure->data_type()),structure->type_annotations()),structure);
+        if(e->nullable())return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<If>::make(planning_access, [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<IsNull>::make(planning_access, e); }(),
+            [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Literal>::make(planning_access, duckdb::Value(structure->data_type()),structure->type_annotations()); }(),structure); }();
         return structure;
     }
     if(type.id()==duckdb::LogicalTypeId::LIST || type.id()==duckdb::LogicalTypeId::ARRAY) {
         const auto element=type.id()==duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) : duckdb::ArrayType::GetChildType(type);
         const auto element_facts=facts ? facts->children().at(0) : TypeAnnotationsPtr{};
         const bool nullable=!facts || facts->contains_null().value_or(true);
-        auto parameter=NodeFactory<NamedLambdaVariable>::make(CurrentAccess::get(), "a",element,nullable,ExprId::new_expr_id(),NodeFactory<LambdaVariableIdentity>::make(CurrentAccess::get()),element_facts);
+        auto parameter=[&] { auto planning_access = CurrentAccess::get(); return NodeFactory<NamedLambdaVariable>::make(planning_access, "a",element,nullable,ExprId::new_expr_id(),[&] { auto planning_access = CurrentAccess::get(); return NodeFactory<LambdaVariableIdentity>::make(planning_access); }(),element_facts); }();
         auto body=process(parameter);
         if(body->fast_equals(*parameter))return e;
-        return NodeFactory<ArrayTransform>::make(CurrentAccess::get(), e,NodeFactory<LambdaFunction>::make(CurrentAccess::get(), body,LambdaFunction::Arguments{parameter}));
+        return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ArrayTransform>::make(planning_access, e,[&] { auto planning_access = CurrentAccess::get(); return NodeFactory<LambdaFunction>::make(planning_access, body,LambdaFunction::Arguments{parameter}); }()); }();
     }
     // Spark has no collated MAP join path. Additional native types must have
     // an explicit key adaptation before they can enter this binary-key rewrite.
@@ -66,7 +66,7 @@ LogicalPlan::Ptr RewriteCollationJoin::apply(const Ptr &plan) const {
             return backend()->bind_equality(CurrentAccess::get().cast<const BinaryComparison>(equality->with_new_children({left,right})));
         });
         if(condition->fast_equals(**join->condition()))return p;
-        return NodeFactory<Join>::make(CurrentAccess::get(), join->left(),join->right(),join->join_type(),condition,join->hint());
+        return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Join>::make(planning_access, join->left(),join->right(),join->join_type(),condition,join->hint()); }();
     });
 }
 } // namespace cspark::catalyst
