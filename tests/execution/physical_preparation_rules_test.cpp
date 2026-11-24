@@ -143,6 +143,65 @@ void aggregates() {
     check(fused && fused->child() == ordered && fused->aggregate_expressions()[0]->mode() == c::AggregateMode::Complete &&
         fused->aggregate_expressions()[0]->result_id() == final->result_id() && fused->output()[1]->expr_id() == parent->output()[1]->expr_id(),
         "sameResult partial/final pair fuses, preserving result identities");
+    const auto predicate = std::make_shared<c::IsNull>(k);
+    const auto filtered_partial = std::make_shared<c::AggregateExpression>(function,
+        c::AggregateMode::Partial, false, predicate, partial->result_id());
+    auto filtered_hash = make(ordered, filtered_partial);
+    auto filtered_parent = make(filtered_hash, final);
+    filtered_hash->set_logical_link(logical); filtered_parent->set_logical_link(logical->clone());
+    const auto filtered_fused = std::dynamic_pointer_cast<const a::SortAggregateExec>(
+        e::ReplaceHashWithSortAgg(true).apply(filtered_parent));
+    check(filtered_fused && !final->filter() && filtered_fused->child() == ordered &&
+        filtered_fused->aggregate_expressions()[0]->mode() == c::AggregateMode::Complete &&
+        filtered_fused->aggregate_expressions()[0]->filter() == filtered_partial->filter() &&
+        filtered_fused->aggregate_expressions()[0]->aggregate_function() == final->aggregate_function() &&
+        filtered_fused->aggregate_expressions()[0]->result_id() == final->result_id() &&
+        filtered_fused->aggregate_attributes()[0]->expr_id() == filtered_parent->aggregate_attributes()[0]->expr_id() &&
+        filtered_fused->output()[1]->expr_id() == filtered_parent->output()[1]->expr_id(),
+        "Complete restores actual Partial FILTER without restoring a Final merge FILTER or changing final identities");
+    using AggregateList = a::HashAggregateExec::AggregateList;
+    const auto many = [&](PP child, AggregateList expressions) {
+        a::AggregateExecRequest request; request.child = child; request.grouping_expressions = {k};
+        request.aggregate_expressions = std::move(expressions); request.result_expressions = {k};
+        for (const auto &expression : request.aggregate_expressions) {
+            request.aggregate_attributes.push_back(expression->result_attribute());
+            request.result_expressions.push_back(expression->result_attribute());
+        }
+        return std::make_shared<a::HashAggregateExec>(request.required_child_distribution_expressions, false, std::nullopt,
+            request.grouping_expressions, request.aggregate_expressions, request.aggregate_attributes, 0,
+            request.result_expressions, child, cspark::qualify_native_hash_aggregate(connection, request));
+    };
+    const auto no_complete = [&](AggregateList updates, AggregateList merges) {
+        auto producer = many(ordered, std::move(updates));
+        auto consumer = many(producer, std::move(merges));
+        producer->set_logical_link(logical); consumer->set_logical_link(logical->clone());
+        const auto rewritten = e::ReplaceHashWithSortAgg(true).apply(consumer);
+        bool saw_partial = false, saw_final = false, saw_complete = false;
+        rewritten->foreach_up([&](const PP &node) {
+            AggregateList expressions;
+            if (const auto hash_node = std::dynamic_pointer_cast<const a::HashAggregateExec>(node))
+                expressions = hash_node->aggregate_expressions();
+            if (const auto sort_node = std::dynamic_pointer_cast<const a::SortAggregateExec>(node))
+                expressions = sort_node->aggregate_expressions();
+            for (const auto &expression : expressions) {
+                saw_partial |= expression->mode() == c::AggregateMode::Partial;
+                saw_final |= expression->mode() == c::AggregateMode::Final;
+                saw_complete |= expression->mode() == c::AggregateMode::Complete;
+            }
+        });
+        check(saw_partial && saw_final && !saw_complete,
+            "unmatched producer/consumer identities retain phase boundaries while allowing individual replacement");
+    };
+    const auto foreign_id = std::make_shared<c::AggregateExpression>(function, c::AggregateMode::Final, false);
+    no_complete({filtered_partial}, {foreign_id});
+    const auto other_function = cspark::bind_native_count(connection, v);
+    no_complete({filtered_partial}, {std::make_shared<c::AggregateExpression>(other_function,
+        c::AggregateMode::Final, false, std::nullopt, final->result_id())});
+    no_complete({filtered_partial}, {std::make_shared<c::AggregateExpression>(function,
+        c::AggregateMode::Final, true, std::nullopt, final->result_id())});
+    no_complete({filtered_partial, filtered_partial}, {final, foreign_id});
+    no_complete({filtered_partial, filtered_partial}, {final});
+    no_complete({filtered_partial}, {final, foreign_id});
     auto wrong_link_parent = make(hash, final); wrong_link_parent->set_logical_link(std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{v}));
     check(std::dynamic_pointer_cast<const a::HashAggregateExec>(e::ReplaceHashWithSortAgg(true).apply(wrong_link_parent)) != nullptr,
         "adjacent aggregates with distinct logical origins do not fuse");

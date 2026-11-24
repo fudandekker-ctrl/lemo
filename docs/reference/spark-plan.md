@@ -492,7 +492,7 @@ hint 诊断复用既有 HintErrorHandler：hint-only 无可用 build side 时报
 | RemoveRedundantProjects.scala:39–127 | 根要求输出列序；保留的Project向下放松列序，Filter/BaseJoin/Expand传递父要求，其余节点重新要求列序。Aggregate遇Final或PartialMerge保留输入位置要求，C++同时覆盖Hash的默认BaseAggregateExec与Sort的排序保留模板组合，不只检查其中一种 |
 | Project冗余/NULL性 | 输出数量/完整ExprId一致，并禁止以nullable child替代non-nullable输出；无需顺序时按numeric id稳定排序后逐项检查，保留重复列的多重性。固定源码只比较exprId.id；C++跨实例描述额外要求process_id相同，数字相同但完整身份不同保留Project，是保守资格保护，不引入单点或重编号 |
 | SPARK-36020 logical link | Project link为空或与child link结构相等才可移除，不以sameResult或指针相等替代；移除后递归结果恢复child的own LOGICAL_PLAN_TAG。成功路径缺少child link明确报错，不能忽略源child.logicalLink.get前置条件 |
-| ReplaceHashWithSortAgg.scala:55–119 | 默认关闭。仅有key的HashAggregate候选；有序child满足SortAggregate要求时单节点替换，保留mode；Partial→Final直接相邻且logical link双方存在、sameResult、原partial.child已满足顺序时融合为Complete。保留function/filter/distinct/resultId及其他SortAggregate构造字段；不插Sort凑资格，不融合不同来源或不满足mode的两个聚合 |
+| ReplaceHashWithSortAgg.scala:55–119 | 默认关闭。仅有key的HashAggregate候选；有序child满足SortAggregate要求时单节点替换，保留mode；Partial→Final直接相邻且logical link双方存在、sameResult、原partial.child已满足顺序时融合为Complete。保留Final的function/distinct/resultId及其他SortAggregate构造字段；Complete融合额外按实际Partial恢复update FILTER，精确匹配不成立保P/F，区别于固定源字面行为，见[正确性适配](#complete-fusion-filter-adaptation)。不插Sort凑资格，不融合不同来源或不满足mode的两个聚合 |
 | RemoveRedundantSorts.scala:31–45 | 同时检查child输出排序满足Sort前缀及child partitioning满足该Sort所需分布，才删除local/global Sort；方向、NULL顺序或全局分布不满足均保留。不能仅因每分区有序就删除跨分区global sort |
 | 查询配置 | 三个bool均为查询快照构造参数，对应SQLConf.scala:2178–2198；Project/Sort默认true，Hash→Sort默认false。关闭直接保留原树，不新增全局配置或第二个物理规划器 |
 
@@ -914,9 +914,9 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 首EP域为global/单group普通Partial/Final；复合Final当前codec资格尚未证明，保vector接口且明确拒绝；公开HUGEINT等需要private carrier恢复的结果在最终输出资格处拒绝，不能把UUID交用户或偷偷cast SUM。[最终聚合两项](../../runs/test-runner/20261123-native-aggregate-lineage-r5/report.json)通过：global/单group、空/非空及projection/bare共8种组合另加同EP重放，COUNT(v)/COUNTSTAR独立DuckDB行袋相符；global固定2Stage/3map+1reducer，grouped固定2Stage/3map+4reducers（含空桶），共48 selected Tasks，编译session/runtime已释放；HUGEINT SUM必须命中实际public-result资格拒绝，不用泛化Unsupported吞掉其它失败。原container format26的flag不是输出state能力，验证须按native_output_fragment的权威output port取真实输出；legacy format3隐含state能力，后继codec用explicit flag。复用[首轮十项中的八项](../../runs/test-runner/20261123-native-aggregate-lineage/report.json)及[QueryExecution补验](../../runs/test-runner/20261123-native-aggregate-lineage-r2/report.json)；[Source输出角色的三项](../../runs/test-runner/20261123-native-aggregate-lineage-r4/report.json)通过，最终聚合两项覆盖后续Partial编码修订，未把所有历史通过项称最终全量重跑。旧source-free错误文字及container/format3 flag夹具按原协议修正；[flag诊断](../../runs/test-runner/20261123-native-aggregate-binding-diagnostic/report.json)、真实Source输出schema交接及Hash lineage错误保留报告。普通本地Partial并未继承桶布局，已移除误用的aggregate_lineage/format56承诺，保持原PartialAggregate capability；真实后续Hash writer按所选键重新分桶，不放松typed validation。b7babb54固定快照独立静态审查未发现可操作问题（未自行运行测试）。PG Aggregate、复合Final、其它phase、SortAggregate、source-free与取消/恢复未验，不升级整个Aggregate/Session模块。
 
 <a id="sort-aggregate-native-handoff-proposal"></a>
-### SortAggregate 的原生生产交接（lineage 修订待验证）
+### SortAggregate 的原生生产交接（Complete FILTER 修订待验证）
 
-**状态：原修订两项 RDD 单测在限定复验通过、网络被 lineage 边界拒绝；已确认并接入下述66/82修订及测试，尚未构建或运行验证该新制品。** 本节承接上述聚合交接及[真实 RDD phase 合同](rdd-core.md#native-aggregate-rdd)。`ReplaceHashWithSortAgg` 的准备输出经实际 SortAggregate typed backend、native-ready、phase binding 和 RDD→EP 双 computation 消费；源码接线不等于生产验收通过。
+**状态：66/82修订已通过限定协议/RDD复验，网络继续暴露Complete融合的FILTER丢失；下述FILTER正确性适配已接源码与测试，尚未运行验证该修订制品。** 本节承接上述聚合交接及[真实 RDD phase 合同](rdd-core.md#native-aggregate-rdd)。`ReplaceHashWithSortAgg` 的准备输出经实际 SortAggregate typed backend、native-ready、phase binding 和 RDD→EP 双 computation 消费；源码接线不等于生产验收通过。
 
 #### 已核读的固定机制
 
@@ -941,6 +941,17 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 | `spark_task/aggregate.cpp`、`spark_task/region.cpp` / 本地计算边界 | 复用现有 `compile_native_aggregate_phase` 直接生成已认证 core，输出 Sort 单独编码；不全局关闭现 region compiler 的排序恢复。两个专用编译入口绑定准确实际 aggregate/request 与 layout，没有一般性的“跳过 ordering 校验”开关 |
 
 Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Partial→Final 在关闭替换后没有中间 Shuffle；仅给 Complete 增加 backend 会令同一合法输入在开关关闭时拒绝。现以 `local_partial_producer()` 单独认证原 Single 窄域：真实 prepared Partial/Final 输入均为 Single、各自实际分区向量仅一个且指向同一 partition 对象/index 0，并逐一核相同 state、buffer occurrence、ExprId、offset 及 phase；不能仅以 partition_count==1 推定 Single，不制造 Shuffle/partitioner。该路径与原分布式 Final 分开，仍由同 Task region 融合，取消/恢复权威不变。此外，相同输入在关闭替换后仍可能是 HashFinal→实际 local Sort→Shuffle；Hash/Sort 两个 typed 分支均按 exact SortExec、相同列/布局/分布和同一 OneToOne partition 序列认证该 ordering-only 链，保留 Sort 的实际计算及原 producer/state/domain 校验，不泛化为任意 Narrow 节点。
+
+<a id="complete-fusion-filter-adaptation"></a>
+#### Complete 融合的 FILTER 正确性适配
+
+[r3报告](../../runs/test-runner/20261124-sort-lineage82-region-r3/report.json)的协议/RDD检查通过，网络第七个query（run-6，`enabled=true / complete=true / empty=false / cleanup=true`）完成两个Stage后在完整行袋比较失败；前六个query已越过相应断言，不能据此认定剩余矩阵通过。实际输入 `[a,b,a]` 对原独立SQL `count(value) FILTER(WHERE key IS NULL),count(*) GROUP BY key` 应为 `(NULL,3,5),(1,0,4),(2,0,3)`，保留的最终Parquet却为 `(NULL,3,5),(1,4,4),(2,0,3)`。这不是排序或lineage metadata误报，也不是oracle应改为未过滤COUNT；只读原制品取值及SHA见[诊断证据](../../runs/spark-porting-source/cppgc-runtime-evidence/sort-complete-filter-evidence.json)，未为该取值重跑查询或runner。
+
+已核固定Spark `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `AggUtils.scala:35–43` 按merge语义删除Final FILTER，`ReplaceHashWithSortAgg.scala:76–78` 又直接把Final expressions改Complete并删Partial，未从Partial取回原更新FILTER；`AggregationIterator.scala:179–186` 则规定Partial/Complete按原行应用FILTER，Final不应用。PhysicalAggregation、Aggregation strategy与literal filter清理未排除本例的非literal `IsNull(key)`。这是固定源码的静态差异证据，**未运行JVM，未宣称已复现上游运行缺陷**。
+
+本项目作明确正确性适配：只有actual Partial/Final的aggregate expression等长、按完整resultId唯一一一对应、函数身份与DISTINCT相同时，才用Final函数/resultId和Partial FILTER构造Complete，保Final aggregateAttributes、resultExpressions及公开输出身份。缺失、多余、歧义或任何不匹配均保原P/F边界，不能按位置、函数显示名或carrier猜配对。Final仍无FILTER，不能把原行predicate应用到merge-state输入；原Complete grouping/输入顺序、state、分布及输出Sort合同不变。
+
+已在[物理准备规则测试](../../tests/execution/physical_preparation_rules_test.cpp)补filtered正例、Final输出身份与精确配对反例，并在[原生Unary测试](../../tests/duckdb/spark_unary_test.cpp)用真实AggUtils/准备链对比替换开启/关闭，含NULL、重复行、filtered COUNT与未过滤COUNT的独立SQL袋oracle；原网络失败场景及原oracle保持。这些修订尚未构建/执行，不能把r3协议/RDD通过或静态审查当作本次修复运行通过。
 
 #### 聚合 core → PartitionLocal Sort 的既有 codec 路径
 

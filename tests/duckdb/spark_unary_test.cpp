@@ -283,6 +283,37 @@ void run(){
     const auto fused=std::dynamic_pointer_cast<const e::aggregate::SortAggregateExec>(enabled);
     check(fused && fused->child()==sorted_source && fused->aggregate_expressions()[0]->mode()==c::AggregateMode::Complete,
         "physical preparations fuse matching ordered native Partial/Final into Complete and remove redundant Project/Sort");
+    const auto filtered_count=std::make_shared<c::AggregateExpression>(cspark::bind_native_count(con,v),
+        c::AggregateMode::Complete,false,std::make_shared<c::IsNull>(k));
+    const auto unfiltered_count=cspark::bind_native_count_star(con)->to_aggregate_expression();
+    const auto filtered_logical=std::make_shared<c::Aggregate>(c::Expression::Children{k},c::Aggregate::AggregateList{
+        k,std::make_shared<c::Alias>(filtered_count,"filtered_count"),std::make_shared<c::Alias>(unfiltered_count,"all_count")},logical_source);
+    const auto filtered_physical=ordered_hash_planner->plan(filtered_logical).next();
+    const std::string filtered_rows="SELECT * FROM (VALUES (NULL::INTEGER,5::INTEGER),(1,9),(1,NULL),(2,3),(2,2),(NULL,NULL)) t(k,v)";
+    cspark::NativeTaskInputBinding filtered_input{sorted_source,[&](d::Connection &connection,const cspark::NativeTaskIndexAllocator &){
+        return input(connection,filtered_rows+" ORDER BY k ASC NULLS FIRST");}};
+    const auto bag=[](const auto &result) {
+        std::vector<std::vector<std::string>> rows;
+        for(d::idx_t row=0;row<result->RowCount();++row) {
+            std::vector<std::string> values;
+            for(d::idx_t column=0;column<3;++column)values.push_back(result->Collection().GetValue(column,row).ToString());
+            rows.push_back(std::move(values));
+        }
+        std::sort(rows.begin(),rows.end());return rows;
+    };
+    const auto filtered_oracle=con.Query("SELECT k,count(v) FILTER(WHERE k IS NULL),count(*) FROM ("+filtered_rows+") t GROUP BY k");
+    if(filtered_oracle->HasError())filtered_oracle->ThrowError();
+    for(const bool replace:{false,true}) {
+        const auto prepared=e::QueryExecution::prepare_for_execution({std::make_shared<e::exchange::EnsureRequirements>(),
+            std::make_shared<e::ReplaceHashWithSortAgg>(replace),std::make_shared<e::RemoveRedundantSorts>()},filtered_physical);
+        if(replace) {
+            const auto complete=std::dynamic_pointer_cast<const e::aggregate::SortAggregateExec>(prepared);
+            check(complete && complete->child()==sorted_source && complete->aggregate_expressions()[0]->filter().has_value() &&
+                !complete->aggregate_expressions()[1]->filter(),"Complete fusion restores only the actual filtered Partial update predicate");
+        }
+        const auto result=execute(con,cspark::compile_native_task_region(con,prepared,{filtered_input},region_options));
+        check(bag(result)==bag(filtered_oracle),"enabled and disabled Complete fusion preserve FILTER, NULLs, duplicates and unfiltered aggregates");
+    }
     check(e::exchange::ValidateRequirements::validate(*enabled) && e::exchange::ValidateRequirements::validate(*disabled),
         "enabled and disabled optional preparations retain valid distribution and ordering");
     cspark::NativeTaskInputBinding ordered_binding{sorted_source,[&](d::Connection &connection,const cspark::NativeTaskIndexAllocator &){

@@ -24,12 +24,37 @@ namespace {
 using Hash = aggregate::HashAggregateExec;
 bool all_mode(const Hash &node, catalyst::AggregateMode mode) {
     const auto &expressions = node.aggregate_expressions();
-    return std::all_of(expressions.begin(), expressions.end(), [&](const auto &expression) { return expression->mode() == mode; });
+    return std::all_of(expressions.begin(), expressions.end(), [&](const auto &expression) { return expression && expression->mode() == mode; });
 }
 bool is_partial(const Hash &partial, const Hash &final) {
     if (!all_mode(partial, catalyst::AggregateMode::Partial) || !all_mode(final, catalyst::AggregateMode::Final)) return false;
     const auto partial_link = partial.logical_link(), final_link = final.logical_link();
     return partial_link && final_link && final_link->same_result(*partial_link);
+}
+std::optional<Hash::AggregateList> complete_expressions(const Hash &partial, const Hash &final) {
+    const auto &updates = partial.aggregate_expressions();
+    const auto &merges = final.aggregate_expressions();
+    if (updates.size() != merges.size()) return {};
+    std::vector<bool> matched(updates.size(), false);
+    Hash::AggregateList result;
+    for (const auto &merge : merges) {
+        size_t match = updates.size(), count = 0;
+        for (size_t i = 0; i < updates.size(); ++i) {
+            if (updates[i]->result_id() == merge->result_id()) { match = i; ++count; }
+        }
+        // The original producer must identify exactly one update expression.
+        // Never guess by position, function name or the storage carrier type.
+        if (count != 1 || matched[match] ||
+            updates[match]->is_distinct() != merge->is_distinct() ||
+            !updates[match]->aggregate_function()->fast_equals(*merge->aggregate_function())) return {};
+        matched[match] = true;
+        // AggUtils correctly removes FILTER from Final's merge operation.
+        // Complete updates original rows, so restore the actual producer's
+        // predicate while preserving Final's function and public result id.
+        result.push_back(std::make_shared<catalyst::AggregateExpression>(merge->aggregate_function(),
+            catalyst::AggregateMode::Complete, merge->is_distinct(), updates[match]->filter(), merge->result_id()));
+    }
+    return result;
 }
 }
 ReplaceHashWithSortAgg::Ptr ReplaceHashWithSortAgg::apply(const Ptr &plan) const {
@@ -43,11 +68,9 @@ ReplaceHashWithSortAgg::Ptr ReplaceHashWithSortAgg::apply(const Ptr &plan) const
         const auto partial = std::dynamic_pointer_cast<const Hash>(hash->child());
         if (partial && !partial->grouping_expressions().empty() && is_partial(*partial, *hash)) {
             if (!catalyst::SortOrder::ordering_satisfies(partial->child()->output_ordering(), sort->required_child_ordering().at(0))) return {};
-            auto expressions = sort->aggregate_expressions();
-            for (auto &expression : expressions)
-                expression = std::make_shared<catalyst::AggregateExpression>(expression->aggregate_function(),
-                    catalyst::AggregateMode::Complete, expression->is_distinct(), expression->filter(), expression->result_id());
-            return sort->with_aggregate_expressions_and_child(std::move(expressions), partial->child());
+            auto expressions = complete_expressions(*partial, *hash);
+            if (!expressions) return {};
+            return sort->with_aggregate_expressions_and_child(std::move(*expressions), partial->child());
         }
         if (catalyst::SortOrder::ordering_satisfies(hash->child()->output_ordering(), sort->required_child_ordering().at(0))) return sort;
         return {};
