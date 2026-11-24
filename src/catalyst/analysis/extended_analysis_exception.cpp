@@ -34,25 +34,25 @@ PlanningFailureHandle annotate(const AnalysisException &error, LogicalPlan::Ptr 
 }
 execution::PlanningRoot<const LogicalPlan> PlanningFailureHandle::plan() const {
     if (!*this) return {};
-    return owner().export_root<const LogicalPlan>([this](execution::PlanningOwnerAccess &access) {
+    return owner().export_root([this](execution::PlanningOwnerAccess &access) {
         auto actual = local(access)->actual();
-        return access.export_root(access.cast<const LogicalPlan>(actual));
+        return access.cast<const LogicalPlan>(actual);
     });
 }
 namespace {
-[[noreturn]] void rethrow_analysis(PlanningFailureHandle handle) { throw AnalysisException(std::move(handle)); }
 [[noreturn]] void rethrow_extended(PlanningFailureHandle handle) { throw ExtendedAnalysisException(std::move(handle)); }
 [[noreturn]] void rethrow_internal(PlanningFailureHandle handle) { throw CatalystInternalError(std::move(handle)); }
 [[noreturn]] void rethrow_unsupported(PlanningFailureHandle handle) { throw ExplicitlyUnsupportedResolverFeature(std::move(handle)); }
 }
 bool AnalysisException::is_exact_failure_source() const noexcept { return typeid(*this) == typeid(AnalysisException); }
 PlanningFailure::Ptr AnalysisException::capture_into(execution::PlanningOwnerAccess &access) const {
-    if (!is_exact_failure_source()) throw std::logic_error("unregistered typed planning failure source");
+    return capture_exact<AnalysisException>(access);
+}
+PlanningFailure::Ptr AnalysisException::capture_with_adapter(execution::PlanningOwnerAccess &access,
+        PlanningFailureAdapter adapter) const {
     if (failure()) return PlanningFailure::import_handle(access, failure());
-    auto fields = PlanningFailureValue::from_exception(*this);
-    if (!fields) throw std::logic_error("unregistered analysis failure source");
-    return PlanningFailure::from_fields(access, std::move(*fields), {}, PlanningFailure::import_handle(access, cause),
-        {PlanningFailureKind::Analysis, &rethrow_analysis});
+    auto fields = PlanningFailureValue::capture_analysis(PlanningFailureKind::Analysis, *this);
+    return PlanningFailure::from_fields(access, std::move(fields), {}, PlanningFailure::import_handle(access, cause), adapter);
 }
 bool ExtendedAnalysisException::is_exact_failure_source() const noexcept { return typeid(*this) == typeid(ExtendedAnalysisException); }
 PlanningFailure::Ptr ExtendedAnalysisException::capture_into(execution::PlanningOwnerAccess &access) const {

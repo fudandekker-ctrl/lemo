@@ -21,6 +21,8 @@
 #include <exception>
 #include <map>
 #include <stdexcept>
+#include <typeinfo>
+#include <type_traits>
 namespace cspark::catalyst {
 // C++ transport of source AnalysisException identity and source location.
 // Diagnostic rendering does not implement a second SQL computation domain.
@@ -46,6 +48,16 @@ public:
     const PlanningFailureHandle cause;
     std::string get_simple_message() const { return what(); }
     const PlanningFailureHandle &failure() const noexcept { return failure_; }
+protected:
+    // Only an exact, explicitly adapted leaf supplies its capture-free replay.
+    // Fields are read from this object; the exception itself is never sliced.
+    template<class Exact> PlanningFailure::Ptr capture_exact(execution::PlanningOwnerAccess &access) const {
+        static_assert(std::is_base_of_v<AnalysisException, Exact>, "analysis replay must preserve its exception hierarchy");
+        if (typeid(*this) != typeid(Exact)) throw std::bad_cast();
+        return capture_with_adapter(access, {PlanningFailureKind::Analysis,
+            +[](PlanningFailureHandle handle) { throw Exact(std::move(handle)); }});
+    }
+    PlanningFailure::Ptr capture_with_adapter(execution::PlanningOwnerAccess &, PlanningFailureAdapter) const;
 private:
     PlanningFailureHandle failure_;
 };

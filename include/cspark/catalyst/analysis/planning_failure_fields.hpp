@@ -68,6 +68,7 @@ public:
 
 private:
     friend class PlanningFailure;
+    friend class AnalysisException;
     static PlanningFailureValue capture_analysis(PlanningFailureKind, const AnalysisException &);
     PlanningFailureValue(PlanningFailureKind kind, std::string condition, std::string sql_state,
         std::map<std::string, std::string> parameters, PlanningFailureOriginValue origin, std::string message)

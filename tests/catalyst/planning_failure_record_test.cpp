@@ -3,6 +3,7 @@
 #include "cspark/catalyst/analysis/planning_stage_state.hpp"
 #include "cspark/catalyst/extended_analysis_exception.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
+#include "cspark/catalyst/catalog/catalog_errors.hpp"
 #include <atomic>
 #include <iostream>
 
@@ -22,6 +23,25 @@ public:
 inline ReviewedNativeError cspark::catalyst::NativeQualification<ReviewedNativeError>::prepare(ReviewedNativeError value) {
     return value; // This exact error has only its standard-library message.
 }
+class ReviewedNativeLeaf;
+namespace cspark::catalyst {
+template<> struct NativeQualification<ReviewedNativeLeaf> {
+    static ReviewedNativeLeaf prepare(ReviewedNativeLeaf);
+    static void validate(const ReviewedNativeLeaf &) {}
+};
+}
+class ReviewedNativeLeaf : public ReviewedNativeError {
+public:
+    bool is_exact_native_type() const noexcept override {
+        return cspark::catalyst::PlanningNativeErrorAdapter<ReviewedNativeLeaf>::is_exact(*this);
+    }
+    void validate_native_error() const override {
+        cspark::catalyst::PlanningNativeErrorAdapter<ReviewedNativeLeaf>::validate(*this);
+    }
+    const std::string label = "exact native leaf";
+};
+inline ReviewedNativeLeaf cspark::catalyst::NativeQualification<ReviewedNativeLeaf>::prepare(ReviewedNativeLeaf value) { return value; }
+class UnknownNativeLeaf final : public ReviewedNativeLeaf {};
 class UnknownDerivedError final : public ReviewedNativeError {};
 
 namespace {
@@ -129,9 +149,125 @@ void native_error_identity_and_closed_adapter() {
     check(received == unknown, "unknown derived payload cannot inherit native leaf eligibility");
     host.close();
 }
+void single_source_native_leaf_preserves_exact_exception() {
+    PlanningHeapHost host;
+    const auto original = std::make_exception_ptr(ReviewedNativeLeaf());
+    std::exception_ptr received;
+    try { host.invoke([&](PlanningOwnerAccess &access) {
+        auto record = PlanningFailure::capture(access, original);
+        PlanningFailure::rethrow(access, record);
+    }); } catch (const ReviewedNativeError &error) {
+        check(typeid(error) == typeid(ReviewedNativeLeaf), "native replay preserves reviewed descendant dynamic type through original parent catch");
+        check(dynamic_cast<const ReviewedNativeLeaf &>(error).label == "exact native leaf", "native leaf fields are not sliced");
+        received = std::current_exception();
+    }
+    check(received == original, "one inherited Source preserves original native exception pointer");
+    const auto unknown = std::make_exception_ptr(UnknownNativeLeaf());
+    try { host.invoke([&](PlanningOwnerAccess &access) { (void)PlanningFailure::capture(access, unknown); }); }
+    catch (...) { received = std::current_exception(); }
+    check(received == unknown, "a reviewed descendant cannot confer native eligibility on an unknown child");
+    host.close();
+}
+template<class Leaf> void structured_catalog_leaf(Leaf original) {
+    PlanningHeapHost host;
+    uint64_t identity = 0;
+    PlanningFailureHandle saved;
+    try { host.invoke([&](PlanningOwnerAccess &access) {
+        auto record = PlanningFailure::capture(access, std::make_exception_ptr(original));
+        identity = record->identity();
+        PlanningFailure::rethrow(access, record);
+    }); } catch (const AnalysisException &error) {
+        check(typeid(error) == typeid(Leaf), "structured replay preserves exact catalog leaf and its AnalysisException catch hierarchy");
+        check(error.condition == original.condition && error.sql_state == original.sql_state &&
+            error.parameters == original.parameters && error.get_simple_message() == original.get_simple_message(),
+            "catalog leaf loses original structured fields");
+        check(error.failure().identity() == identity, "leaf facade refers to its actual cached record");
+        saved = error.failure();
+    }
+    check(bool(saved), "catalog replay did not throw its typed facade");
+    host.collect();
+    try { saved.rethrow(); } catch (const Leaf &error) {
+        check(error.failure().identity() == identity, "catalog leaf repeated replay keeps its record identity across collection");
+        host.invoke([&](PlanningOwnerAccess &access) {
+            auto same = PlanningFailure::capture(access, std::make_exception_ptr(error));
+            check(same->identity() == identity, "capturing the exact leaf facade imports the same record without a new snapshot");
+        });
+    }
+    if constexpr (std::is_base_of_v<NoSuchDatabaseException, Leaf>) {
+        try { saved.rethrow(); } catch (const NoSuchDatabaseException &error) {
+            check(typeid(error)==typeid(Leaf), "namespace replay preserves the intermediate NoSuchDatabase catch hierarchy");
+        }
+    }
+    saved = {}; host.collect(); host.close();
+}
+void catalog_leaf_preserves_actual_plan_cause_and_origin() {
+    PlanningHeapHost host;
+    PlanningFailureHandle retained;
+    uint64_t identity=0, cause_identity=0;
+    execution::PlanningRoot<const LogicalPlan> actual;
+    try { host.invoke([&](PlanningOwnerAccess &access) {
+        auto plan=NodeFactory<OneRowRelation>::make(access);
+        actual=access.export_root(access.cast<const LogicalPlan>(plan));
+        auto cause=PlanningFailure::capture(access,std::make_exception_ptr(std::runtime_error("catalog root cause")));
+        cause_identity=cause->identity();
+        Origin origin;origin.line=7;origin.start_position=9;
+        origin.sql_text=std::make_shared<const std::u16string>(u"missing table");
+        NoSuchTableException error("TABLE_OR_VIEW_NOT_FOUND","42P01",{{"relationName","`db`.`table`"}},origin,
+            "table failure",PlanningFailure::export_handle(access,cause));
+        auto first=PlanningFailure::capture(access,std::make_exception_ptr(error));
+        auto record=PlanningFailure::from_fields(access,*first->value(),access.cast<const AnyTreeNode>(plan),first->cause(),
+            {PlanningFailureKind::Analysis,+[](PlanningFailureHandle handle){throw NoSuchTableException(std::move(handle));}});
+        identity=record->identity();PlanningFailure::rethrow(access,record);
+    }); } catch(const NoSuchTableException &error) {
+        check(error.origin.line==7 && error.origin.start_position==9 && error.origin.sql_text &&
+            *error.origin.sql_text==u"missing table", "exact catalog facade loses structured source location");
+        check(error.cause.identity()==cause_identity,"exact catalog facade loses actual cause record identity");
+        retained=error.failure();
+    }
+    check(retained && retained.identity()==identity,"catalog actual-plan replay lost its same record facade");
+    host.collect();
+    auto facade_plan=retained.plan();
+    host.invoke([&](PlanningOwnerAccess &access){
+        check(access.same_identity(access.borrow(actual),access.borrow(facade_plan)),"catalog replay substitutes or clones its actual checked plan");
+        try {retained.rethrow();}catch(const NoSuchTableException &error){
+            auto same=PlanningFailure::capture(access,std::make_exception_ptr(error));
+            check(same->identity()==identity && same->cause()->identity()==cause_identity &&
+                access.same_identity(same->actual(),access.cast<const AnyTreeNode>(access.borrow(actual))),
+                "catalog facade recapture loses plan/cause/record identity");
+        }
+    });
+    actual.reset();facade_plan.reset();retained={};host.collect();host.close();
+}
+
+class UnknownTableLeaf final : public NoSuchTableException {
+public:
+    UnknownTableLeaf() : NoSuchTableException(std::vector<std::string>{"db", "table"}) {}
+};
+void actual_catalog_failure_hierarchy() {
+    structured_catalog_leaf(NoSuchTableException(std::vector<std::string>{"db", "table"}));
+    structured_catalog_leaf(NoSuchFunctionException("db", "function"));
+    structured_catalog_leaf(NoSuchDatabaseException("DB_TEST", "42704", {{"database", "db"}}, Origin{}, "database failure"));
+    structured_catalog_leaf(NoSuchNamespaceException(std::vector<std::string>{"db", "namespace"}));
+    PlanningHeapHost host;
+    auto unknown = std::make_exception_ptr(UnknownTableLeaf()); std::exception_ptr received;
+    try { host.invoke([&](PlanningOwnerAccess &access) { (void)PlanningFailure::capture(access, unknown); }); }
+    catch (...) { received = std::current_exception(); }
+    check(received == unknown, "unknown catalog-derived payload is rethrown unchanged and cannot borrow its parent's adapter");
+    auto catalog_error = std::make_exception_ptr(CatalogNotFoundException("missing.catalog"));
+    try { host.invoke([&](PlanningOwnerAccess &access) {
+        auto record = PlanningFailure::capture(access, catalog_error); PlanningFailure::rethrow(access, record);
+    }); } catch (const NameResolutionError &error) {
+        check(typeid(error) == typeid(CatalogNotFoundException) && error.condition == "CATALOG_NOT_FOUND" &&
+            error.sql_state == "42P08" && error.parameters.at("catalogName") == "`missing`.`catalog`", "native catalog leaf keeps actual producer fields and parent catch");
+        received = std::current_exception();
+    }
+    check(received == catalog_error, "native CatalogNotFound preserves the actual original exception pointer");
+    host.close();
+}
+
 }
 int main() {
-    try { retained_record_and_actual_plan(); allocation_failure_retries_without_publishing_failure(); native_error_identity_and_closed_adapter(); }
+    try { retained_record_and_actual_plan(); allocation_failure_retries_without_publishing_failure(); native_error_identity_and_closed_adapter(); single_source_native_leaf_preserves_exact_exception(); actual_catalog_failure_hierarchy(); catalog_leaf_preserves_actual_plan_cause_and_origin(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "planning failure record tests passed\n";
 }

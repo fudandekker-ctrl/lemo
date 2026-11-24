@@ -17,13 +17,21 @@ private:
     template<class Exact> friend class PlanningNativeError;
     PlanningNativeErrorSource() = default;
 };
+// A reviewed leaf in an existing exception hierarchy overrides the same
+// Source virtuals through this adapter. It never adds a second Source base.
+template<class Exact> struct PlanningNativeErrorAdapter final {
+    static bool is_exact(const PlanningNativeErrorSource &source) noexcept {
+        return typeid(source) == typeid(Exact);
+    }
+    static void validate(const PlanningNativeErrorSource &source) {
+        if (!is_exact(source)) throw std::bad_cast();
+        NativeQualification<Exact>::validate(dynamic_cast<const Exact &>(source));
+    }
+};
 template<class Exact> class PlanningNativeError : public PlanningNativeErrorSource {
 public:
-    bool is_exact_native_type() const noexcept final { return typeid(*this) == typeid(Exact); }
-    void validate_native_error() const final {
-        if (!is_exact_native_type()) throw std::bad_cast();
-        NativeQualification<Exact>::validate(static_cast<const Exact &>(*this));
-    }
+    bool is_exact_native_type() const noexcept override { return PlanningNativeErrorAdapter<Exact>::is_exact(*this); }
+    void validate_native_error() const override { PlanningNativeErrorAdapter<Exact>::validate(*this); }
 protected:
     PlanningNativeError() = default;
 };
