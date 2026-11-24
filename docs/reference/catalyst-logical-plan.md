@@ -144,7 +144,7 @@ Scala 的 validConstraints lazy val 也有自己的发布/重试状态。C++ 以
 
 `catalyst_constraints` 使用测试计划夹具组合实际 trait，验证双向/单向/单轮推导、NULL-safe 自反排除、嵌套字段与数组索引、常量/输出范围/非确定性过滤、开关首次缓存、两层失败重试和并发发布；推导出的条件进入永久表达式编译，在含 NULL/重复/不匹配输入的真实原生批次上验证对所有源条件选中行成立。夹具不是正式 LogicalPlan 或 SQL Filter/Join 节点；其他节点的 validConstraints、跨类型域证明及实际优化规则仍待移植，不以本组通过代替整个约束传播能力完成。
 
-原constraints注册夹具已迁移真实NodeFactory/Trace：输出、valid集合及两层缓存均在同一owner图内，错误计数与fail开关保原行为。原12线程并发检查通过同一Root向owner派发，每次仅返回bool/整数，仍要求12次成功且compute一次；不把串行owner访问声称为并行规划。原36处check、4处rejects与全部字符串预期保持；未改产品约束推导，尚未构建/运行，待同批集中验证，新独立审查未执行。
+原constraints注册夹具已迁移真实NodeFactory/Trace：输出、valid集合及两层缓存均在同一owner图内，错误计数与fail开关保原行为。原12线程并发检查通过同一Root向owner派发，每次仅返回bool/整数，仍要求12次成功且compute一次；不把串行owner访问声称为并行规划。原36处check、4处rejects与全部字符串预期保持；未改产品约束推导；首轮三目标编译通过，但Constraints/InSet链接失败，基础AnalysisException适配误归高层analysis实现库，已按原expressions owner拆回，Extended计划附件仍留analysis；无反向依赖或异常身份合同变化。首轮零测试执行，待复验，新独立审查未执行。
 
 <a id="logical-plan-main"></a>
 ## 正式 LogicalPlan 主类与节点形状
