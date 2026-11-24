@@ -19,44 +19,45 @@
 #include <unordered_set>
 #include <limits>
 namespace cspark::catalyst {
-Generate::Generate(std::shared_ptr<const Generator> generator, std::vector<int32_t> unrequired, bool outer,
-    std::optional<std::string> qualifier, Attributes generated, Ptr child)
-    : UnaryNode(std::move(child)), generator_(std::move(generator)), unrequired_(std::move(unrequired)),
-      outer_(outer), qualifier_(std::move(qualifier)), generated_(std::move(generated)) {
-    if (!generator_) throw std::invalid_argument("null Generate generator");
-    for (const auto &attribute : generated_) if (!attribute) throw std::invalid_argument("null Generate output attribute");
+Generate::GCArgs Generate::prepare(PlanningOwnerAccess &access,PlanningBorrow<const Generator> generator,std::vector<int32_t> unrequired,
+        bool outer,std::optional<std::string> qualifier,Attributes generated,Ptr child) {
+    Children raw_children{std::move(child)};auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
+    if(!generator)throw std::invalid_argument("null Generate generator");for(const auto &attribute:generated)if(!attribute)throw std::invalid_argument("null Generate output attribute");
+    StoredOutput output;output.reserve(generated.size());for(const auto &attribute:generated)output.push_back(access.member(attribute));
+    return {std::move(origin),std::move(children),{access.member(generator),std::move(unrequired),outer,std::move(qualifier),std::move(output),std::nullopt,std::nullopt}};
 }
-const LogicalPlan::Attributes &Generate::required_child_output() const {
-    std::call_once(required_once_, [&] {
-        const std::unordered_set<int32_t> unrequired(unrequired_.begin(), unrequired_.end());
-        const auto output = child()->output(); Attributes required;
-        for (size_t i = 0; i < output.size(); ++i) {
-            if (i > static_cast<size_t>(std::numeric_limits<int32_t>::max()) || !unrequired.count(static_cast<int32_t>(i)))
-                required.push_back(output[i]);
-        }
-        required_ = std::move(required);
-    });
-    return required_;
+Generate::Generate(PlanningOwnerAccess &access,GCArgs &&args) noexcept:UnaryNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+LogicalPlan::Attributes Generate::required_child_output() const {
+    auto access=CurrentAccess::get();auto &cached=fields_.get<5>();
+    if(!cached){
+        const auto &indices=unrequired_child_index();const std::unordered_set<int32_t> unrequired(indices.begin(),indices.end());
+        const auto output=child()->output();StoredOutput required;
+        for(size_t i=0;i<output.size();++i)if(i>static_cast<size_t>(std::numeric_limits<int32_t>::max())||!unrequired.count(static_cast<int32_t>(i)))required.push_back(access.member(output[i]));
+        cached.emplace(std::move(required));
+    }
+    return FieldRead<StoredOutput>::read(access,*cached);
 }
 bool Generate::resolved() const {
-    std::call_once(resolved_once_, [&] {
-        if (!generator_->resolved() || !children_resolved()) { generate_resolved_ = false; return; }
-        const auto schema = generator_->element_schema();
-        if (!duckdb::StructType::IsStruct(schema))
-            throw std::logic_error("Generator element schema must be STRUCT/TUPLE");
-        if (duckdb::StructType::GetChildCount(schema) != generated_.size()) { generate_resolved_ = false; return; }
-        generate_resolved_ = std::all_of(generated_.begin(), generated_.end(), [](const auto &a) { return a->resolved(); });
-    });
-    return generate_resolved_;
+    auto &cached=fields_.get<6>();
+    if(!cached){
+        const auto compute=[&](){
+            if(!generator()->resolved()||!children_resolved())return false;
+            const auto schema=generator()->element_schema();if(!duckdb::StructType::IsStruct(schema))throw std::logic_error("Generator element schema must be STRUCT/TUPLE");
+            if(duckdb::StructType::GetChildCount(schema)!=fields_.get<4>().size())return false;
+            const auto generated=generator_output();return std::all_of(generated.begin(),generated.end(),[](const auto &a){return a->resolved();});
+        };
+        cached.emplace(compute());
+    }
+    return *cached;
 }
 LogicalPlan::Attributes Generate::nullable_output() const {
     Attributes result;
-    for (const auto &attribute : generated_) result.push_back(attribute->with_nullability(outer_ || attribute->nullable()));
+    for (const auto &attribute : generator_output()) result.push_back(attribute->with_nullability(outer() || attribute->nullable()));
     return result;
 }
 LogicalPlan::Attributes Generate::qualified_generator_output() const {
     auto result = nullable_output();
-    if (qualifier_) for (auto &attribute : result) attribute = attribute->with_qualifier({*qualifier_});
+    if (qualifier()) for (auto &attribute : result) attribute = attribute->with_qualifier({*qualifier()});
     return result;
 }
 LogicalPlan::Attributes Generate::output() const {
@@ -64,47 +65,49 @@ LogicalPlan::Attributes Generate::output() const {
     result.insert(result.end(), generated.begin(), generated.end()); return result;
 }
 AttributeSet Generate::produced_attributes() const {
-    return AttributeSet::from_expressions(Expressions(generated_.begin(), generated_.end()));
+    const auto attrs=generator_output();return AttributeSet::from_expressions(Expressions(attrs.begin(),attrs.end()));
 }
 LogicalPlan::Expressions Generate::expression_arguments() const {
-    Expressions result{generator_}; result.insert(result.end(), generated_.begin(), generated_.end()); return result;
+    Expressions result{generator()};const auto attrs=generator_output();result.insert(result.end(),attrs.begin(),attrs.end()); return result;
 }
 LogicalPlan::Ptr Generate::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != generated_.size() + 1) throw std::invalid_argument("Generate expression field arity");
-    auto generator = std::dynamic_pointer_cast<const Generator>(expressions[0]);
+    auto access=CurrentAccess::get();
+    if (expressions.size() != fields_.get<4>().size() + 1) throw std::invalid_argument("Generate expression field arity");
+    auto generator = access.cast<const Generator>(expressions[0]);
     if (!generator) throw std::invalid_argument("Generate requires Generator expression");
     Attributes generated;
     for (size_t i = 1; i < expressions.size(); ++i) {
-        auto attribute = std::dynamic_pointer_cast<const Attribute>(expressions[i]);
+        auto attribute = access.cast<const Attribute>(expressions[i]);
         if (!attribute) throw std::invalid_argument("Generate output requires Attributes");
         generated.push_back(std::move(attribute));
     }
-    return std::make_shared<Generate>(std::move(generator), unrequired_, outer_, qualifier_, std::move(generated), child());
+    return NodeFactory<Generate>::make(access, std::move(generator), unrequired_child_index(), outer(), qualifier(), std::move(generated), child());
 }
 bool Generate::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const Generate &>(plan);
-    if (unrequired_ != other.unrequired_ || outer_ != other.outer_ || qualifier_ != other.qualifier_ ||
-        generated_.size() != other.generated_.size() || !generator_->fast_equals(*other.generator_)) return false;
-    for (size_t i = 0; i < generated_.size(); ++i) if (!generated_[i]->fast_equals(*other.generated_[i])) return false;
+    if (unrequired_child_index() != other.unrequired_child_index() || outer() != other.outer() || qualifier() != other.qualifier() ||
+        fields_.get<4>().size() != other.fields_.get<4>().size() || !generator()->fast_equals(*other.generator())) return false;
+    const auto values=generator_output(),other_values=other.generator_output();
+    for(size_t i=0;i<values.size();++i)if(!values[i]->fast_equals(*other_values[i]))return false;
     return true;
 }
 size_t Generate::parameter_hash() const {
-    size_t hash = generator_->hash_code();
+    size_t hash = generator()->hash_code();
     auto add = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
-    for (int32_t index : unrequired_) add(std::hash<int32_t>{}(index));
-    add(outer_); add(qualifier_.has_value()); if (qualifier_) add(std::hash<std::string>{}(*qualifier_));
-    for (const auto &a : generated_) add(a->hash_code()); return hash;
+    for (int32_t index : unrequired_child_index()) add(std::hash<int32_t>{}(index));
+    add(outer()); add(qualifier().has_value()); if (qualifier()) add(std::hash<std::string>{}(*qualifier()));
+    for (const auto &a : generator_output()) add(a->hash_code()); return hash;
 }
 std::string Generate::arg_string(size_t fields) const {
-    std::string result = generator_->simple_string(fields) + ",[";
-    for (size_t i = 0; i < unrequired_.size() && i < fields; ++i) { if (i) result += ','; result += std::to_string(unrequired_[i]); }
-    if (unrequired_.size() > fields) result += "...";
-    result += "],outer=" + std::string(outer_ ? "true" : "false");
-    if (qualifier_) result += ",qualifier=" + *qualifier_;
+    std::string result = generator()->simple_string(fields) + ",[";
+    for (size_t i = 0; i < unrequired_child_index().size() && i < fields; ++i) { if (i) result += ','; result += std::to_string(unrequired_child_index()[i]); }
+    if (unrequired_child_index().size() > fields) result += "...";
+    result += "],outer=" + std::string(outer() ? "true" : "false");
+    if (qualifier()) result += ",qualifier=" + *qualifier();
     return result;
 }
 Generate::JsonFields Generate::json_fields() const {
-    return {{"outer", outer_ ? "true" : "false"}, {"qualifier", qualifier_ ? quote_json(*qualifier_) : "null"},
-            {"generatorOutputCount", std::to_string(generated_.size())}};
+    return {{"outer", outer() ? "true" : "false"}, {"qualifier", qualifier() ? quote_json(*qualifier()) : "null"},
+            {"generatorOutputCount", std::to_string(fields_.get<4>().size())}};
 }
 } // namespace cspark::catalyst

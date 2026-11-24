@@ -707,12 +707,20 @@ private:
 class Window final : public UnaryNode {
 public:
     using WindowExpressions = std::vector<Named>;
-    Window(WindowExpressions window_expressions, Expressions partition_spec, SortOrder::Ordering order_spec,
-           Ptr child, std::shared_ptr<const WindowHint> hint = {});
-    const WindowExpressions &window_expressions() const { return windows_; }
-    const Expressions &partition_spec() const { return partitions_; }
-    const SortOrder::Ordering &order_spec() const { return orders_; }
-    const std::shared_ptr<const WindowHint> &hint() const { return hint_; }
+private:
+    using StoredWindows=std::vector<cppgc::Member<const NamedExpression>>;
+    using StoredPartitions=std::vector<cppgc::Member<const Expression>>;
+    using StoredOrders=std::vector<cppgc::Member<const SortOrder>>;
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<StoredWindows,StoredPartitions,StoredOrders,cppgc::Member<const WindowHint>> fields; };
+    friend struct NodeFactory<Window>;
+    static GCArgs prepare(PlanningOwnerAccess &,WindowExpressions,Expressions,SortOrder::Ordering,Ptr,PlanningBorrow<const WindowHint> = {});
+public:
+    Window(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    WindowExpressions window_expressions() const { auto access=CurrentAccess::get();return FieldRead<StoredWindows>::read(access,fields_.get<0>()); }
+    Expressions partition_spec() const { auto access=CurrentAccess::get();return FieldRead<StoredPartitions>::read(access,fields_.get<1>()); }
+    SortOrder::Ordering order_spec() const { auto access=CurrentAccess::get();return FieldRead<StoredOrders>::read(access,fields_.get<2>()); }
+    PlanningBorrow<const WindowHint> hint() const { auto access=CurrentAccess::get();return access.local(fields_.get<3>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor);fields_.Trace(visitor); }
     Attributes output() const override;
     AttributeSet window_output_set() const;
     AttributeSet produced_attributes() const override { return window_output_set(); }
@@ -726,59 +734,67 @@ protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<Window>(windows_, partitions_, orders_, children.at(0), hint_);
+        auto access=CurrentAccess::get();return NodeFactory<Window>::make(access,window_expressions(),partition_spec(),order_spec(),children.at(0),hint());
     }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::WINDOW}; }
 private:
-    const WindowExpressions windows_;
-    const Expressions partitions_;
-    const SortOrder::Ordering orders_;
-    const std::shared_ptr<const WindowHint> hint_;
+    PlanningFields<StoredWindows,StoredPartitions,StoredOrders,cppgc::Member<const WindowHint>> fields_;
 };
 // basicLogicalOperators.scala:1223-1236. Generic LogicalPlan visitor fallback
 // is intentional, matching LogicalPlanVisitor.scala.
 class WindowGroupLimit final : public UnaryNode {
+private:
+    using StoredPartitions=std::vector<cppgc::Member<const Expression>>;
+    using StoredOrders=std::vector<cppgc::Member<const SortOrder>>;
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<StoredPartitions,StoredOrders,cppgc::Member<const Expression>,int32_t> fields; };
+    friend struct NodeFactory<WindowGroupLimit>;
+    static GCArgs prepare(PlanningOwnerAccess &,Expressions,SortOrder::Ordering,Expression::Ptr,int32_t,Ptr);
 public:
-    WindowGroupLimit(Expressions partition_spec, SortOrder::Ordering order_spec,
-                     Expression::Ptr rank_like_function, int32_t limit, Ptr child);
-    const Expressions &partition_spec() const { return partitions_; }
-    const SortOrder::Ordering &order_spec() const { return orders_; }
-    const Expression::Ptr &rank_like_function() const { return rank_; }
-    int32_t limit() const { return limit_; }
+    WindowGroupLimit(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    Expressions partition_spec() const { auto access=CurrentAccess::get();return FieldRead<StoredPartitions>::read(access,fields_.get<0>()); }
+    SortOrder::Ordering order_spec() const { auto access=CurrentAccess::get();return FieldRead<StoredOrders>::read(access,fields_.get<1>()); }
+    Expression::Ptr rank_like_function() const { auto access=CurrentAccess::get();return access.local(fields_.get<2>()); }
+    int32_t limit() const { return fields_.get<3>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor);fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     std::optional<int64_t> max_rows_per_partition() const override { return child()->max_rows_per_partition(); }
     std::string node_name() const override { return "WindowGroupLimit"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25) + ',' + child()->as_code(); }
-    JsonFields json_fields() const override { return {{"limit", std::to_string(limit_)}}; }
+    JsonFields json_fields() const override { return {{"limit", std::to_string(limit())}}; }
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<WindowGroupLimit>(partitions_, orders_, rank_, limit_, children.at(0));
+        auto access=CurrentAccess::get();return NodeFactory<WindowGroupLimit>::make(access,partition_spec(),order_spec(),rank_like_function(),limit(),children.at(0));
     }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::WINDOW_GROUP_LIMIT}; }
 private:
-    const Expressions partitions_;
-    const SortOrder::Ordering orders_;
-    const Expression::Ptr rank_;
-    const int32_t limit_;
+    PlanningFields<StoredPartitions,StoredOrders,cppgc::Member<const Expression>,int32_t> fields_;
 };
 class Generate final : public UnaryNode {
+private:
+    using StoredOutput=std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<cppgc::Member<const Generator>,std::vector<int32_t>,bool,std::optional<std::string>,StoredOutput,std::optional<StoredOutput>,std::optional<bool>> fields;
+    };
+    friend struct NodeFactory<Generate>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const Generator>,std::vector<int32_t>,bool,std::optional<std::string>,Attributes,Ptr);
 public:
-    Generate(std::shared_ptr<const Generator> generator, std::vector<int32_t> unrequired_child_index,
-             bool outer, std::optional<std::string> qualifier, Attributes generator_output, Ptr child);
-    const std::shared_ptr<const Generator> &generator() const { return generator_; }
-    const std::vector<int32_t> &unrequired_child_index() const { return unrequired_; }
-    bool outer() const { return outer_; }
-    const std::optional<std::string> &qualifier() const { return qualifier_; }
-    const Attributes &generator_output() const { return generated_; }
-    const Attributes &required_child_output() const;
+    Generate(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    PlanningBorrow<const Generator> generator() const { auto access=CurrentAccess::get();return access.local(fields_.get<0>()); }
+    const std::vector<int32_t> &unrequired_child_index() const { return fields_.get<1>(); }
+    bool outer() const { return fields_.get<2>(); }
+    const std::optional<std::string> &qualifier() const { return fields_.get<3>(); }
+    Attributes generator_output() const { auto access=CurrentAccess::get();return FieldRead<StoredOutput>::read(access,fields_.get<4>()); }
+    Attributes required_child_output() const;
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor);fields_.Trace(visitor); }
     Attributes nullable_output() const;
     Attributes qualified_generator_output() const;
     Attributes output() const override;
@@ -793,20 +809,13 @@ protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<Generate>(generator_, unrequired_, outer_, qualifier_, generated_, children.at(0));
+        auto access=CurrentAccess::get();return NodeFactory<Generate>::make(access,generator(),unrequired_child_index(),outer(),qualifier(),generator_output(),children.at(0));
     }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::GENERATE}; }
 private:
-    const std::shared_ptr<const Generator> generator_;
-    const std::vector<int32_t> unrequired_;
-    const bool outer_;
-    const std::optional<std::string> qualifier_;
-    const Attributes generated_;
-    mutable std::once_flag required_once_, resolved_once_;
-    mutable Attributes required_;
-    mutable bool generate_resolved_ = false;
+    mutable PlanningFields<cppgc::Member<const Generator>,std::vector<int32_t>,bool,std::optional<std::string>,StoredOutput,std::optional<StoredOutput>,std::optional<bool>> fields_;
 };
 class CollectMetrics final : public UnaryNode {
 public:

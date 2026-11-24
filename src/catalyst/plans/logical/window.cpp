@@ -17,62 +17,64 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
-Window::Window(WindowExpressions windows, Expressions partitions, SortOrder::Ordering orders, Ptr child,
-               std::shared_ptr<const WindowHint> hint)
-    : UnaryNode(std::move(child)), windows_(std::move(windows)), partitions_(std::move(partitions)),
-      orders_(std::move(orders)), hint_(std::move(hint)) {
-    for (const auto &e : windows_) if (!e) throw std::invalid_argument("null Window named expression");
-    for (const auto &e : partitions_) if (!e) throw std::invalid_argument("null Window partition expression");
-    for (const auto &e : orders_) if (!e) throw std::invalid_argument("null Window sort order");
+Window::GCArgs Window::prepare(PlanningOwnerAccess &access,WindowExpressions windows,Expressions partitions,SortOrder::Ordering orders,Ptr child,PlanningBorrow<const WindowHint> hint) {
+    Children raw_children{std::move(child)};auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
+    for(const auto &e:windows)if(!e)throw std::invalid_argument("null Window named expression");
+    for(const auto &e:partitions)if(!e)throw std::invalid_argument("null Window partition expression");
+    for(const auto &e:orders)if(!e)throw std::invalid_argument("null Window sort order");
+    StoredWindows w;w.reserve(windows.size());for(const auto &e:windows)w.push_back(access.member(e));
+    StoredPartitions p;p.reserve(partitions.size());for(const auto &e:partitions)p.push_back(access.member(e));
+    StoredOrders o;o.reserve(orders.size());for(const auto &e:orders)o.push_back(access.member(e));
+    return {std::move(origin),std::move(children),{std::move(w),std::move(p),std::move(o),access.member(hint)}};
 }
+Window::Window(PlanningOwnerAccess &access,GCArgs &&args) noexcept:UnaryNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
 LogicalPlan::Attributes Window::output() const {
     auto result = child()->output();
-    for (const auto &e : windows_) result.push_back(e->to_attribute());
+    for (const auto &e : window_expressions()) result.push_back(e->to_attribute());
     return result;
 }
 AttributeSet Window::window_output_set() const {
     Expressions output;
-    for (const auto &e : windows_) output.push_back(e->to_attribute());
+    for (const auto &e : window_expressions()) output.push_back(e->to_attribute());
     return AttributeSet::from_expressions(output);
 }
 LogicalPlan::Expressions Window::expression_arguments() const {
-    Expressions result(windows_.begin(), windows_.end());
-    result.insert(result.end(), partitions_.begin(), partitions_.end());
-    result.insert(result.end(), orders_.begin(), orders_.end());
-    return result;
+    const auto windows=window_expressions();const auto partitions=partition_spec();const auto orders=order_spec();
+    Expressions result(windows.begin(),windows.end());result.insert(result.end(),partitions.begin(),partitions.end());result.insert(result.end(),orders.begin(),orders.end());return result;
 }
 LogicalPlan::Ptr Window::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != windows_.size() + partitions_.size() + orders_.size())
+    auto access=CurrentAccess::get();
+    if (expressions.size() != fields_.get<0>().size() + fields_.get<1>().size() + fields_.get<2>().size())
         throw std::invalid_argument("Window expression field arity");
     size_t index = 0;
     WindowExpressions windows;
-    for (size_t i = 0; i < windows_.size(); ++i) {
-        auto named = std::dynamic_pointer_cast<const NamedExpression>(expressions[index++]);
+    for (size_t i = 0; i < fields_.get<0>().size(); ++i) {
+        auto named = access.cast<const NamedExpression>(expressions[index++]);
         if (!named) throw std::invalid_argument("Window requires NamedExpression outputs");
         windows.push_back(std::move(named));
     }
     Expressions partitions;
-    for (size_t i = 0; i < partitions_.size(); ++i) partitions.push_back(expressions[index++]);
+    for (size_t i = 0; i < fields_.get<1>().size(); ++i) partitions.push_back(expressions[index++]);
     SortOrder::Ordering orders;
-    for (size_t i = 0; i < orders_.size(); ++i) {
-        auto order = std::dynamic_pointer_cast<const SortOrder>(expressions[index++]);
+    for (size_t i = 0; i < fields_.get<2>().size(); ++i) {
+        auto order = access.cast<const SortOrder>(expressions[index++]);
         if (!order) throw std::invalid_argument("Window requires SortOrder entries");
         orders.push_back(std::move(order));
     }
-    return std::make_shared<Window>(std::move(windows), std::move(partitions), std::move(orders), child(), hint_);
+    return NodeFactory<Window>::make(access, std::move(windows), std::move(partitions), std::move(orders), child(), hint());
 }
 bool Window::same_parameters(const LogicalPlan &plan) const {
-    const auto &other = static_cast<const Window &>(plan);
-    if (hint_ != other.hint_ || windows_.size() != other.windows_.size() || partitions_.size() != other.partitions_.size() ||
-        orders_.size() != other.orders_.size()) return false;
+    const auto &other = static_cast<const Window &>(plan);auto access=CurrentAccess::get();
+    if (!access.same_identity(hint(),other.hint()) || fields_.get<0>().size() != other.fields_.get<0>().size() || fields_.get<1>().size() != other.fields_.get<1>().size() ||
+        fields_.get<2>().size() != other.fields_.get<2>().size()) return false;
     const auto left = expression_arguments(), right = other.expression_arguments();
     for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
 size_t Window::parameter_hash() const {
-    size_t hash = std::hash<const WindowHint *>{}(hint_.get());
+    auto access=CurrentAccess::get();size_t hash=access.identity_hash(hint());
     auto add = [&](size_t value) { hash ^= value + (hash << 6) + (hash >> 2); };
-    add(windows_.size()); add(partitions_.size()); add(orders_.size());
+    add(fields_.get<0>().size()); add(fields_.get<1>().size()); add(fields_.get<2>().size());
     for (const auto &e : expression_arguments()) add(e->hash_code());
     return hash;
 }
@@ -85,51 +87,52 @@ std::string Window::arg_string(size_t fields) const {
         if (expressions.size() > fields) text += "...";
         return text + ']';
     };
-    return list(windows_) + ',' + list(partitions_) + ',' + list(orders_);
+    return list(window_expressions()) + ',' + list(partition_spec()) + ',' + list(order_spec());
 }
 Window::JsonFields Window::json_fields() const {
-    return {{"windowExpressionCount", std::to_string(windows_.size())},
-            {"partitionKeyCount", std::to_string(partitions_.size())}, {"orderKeyCount", std::to_string(orders_.size())},
-            {"hasHint", hint_ ? "true" : "false"}};
+    return {{"windowExpressionCount", std::to_string(fields_.get<0>().size())},
+            {"partitionKeyCount", std::to_string(fields_.get<1>().size())}, {"orderKeyCount", std::to_string(fields_.get<2>().size())},
+            {"hasHint", hint() ? "true" : "false"}};
 }
-WindowGroupLimit::WindowGroupLimit(Expressions partitions, SortOrder::Ordering orders,
-                                   Expression::Ptr rank, int32_t limit, Ptr child)
-    : UnaryNode(std::move(child)), partitions_(std::move(partitions)), orders_(std::move(orders)),
-      rank_(std::move(rank)), limit_(limit) {
-    if (orders_.empty() || limit_ <= 0)
-        throw std::invalid_argument("WindowGroupLimit requires nonempty orderSpec and positive limit");
-    if (!rank_) throw std::invalid_argument("null WindowGroupLimit rankLikeFunction");
-    for (const auto &e : partitions_) if (!e) throw std::invalid_argument("null WindowGroupLimit partition expression");
-    for (const auto &e : orders_) if (!e) throw std::invalid_argument("null WindowGroupLimit sort order");
+WindowGroupLimit::GCArgs WindowGroupLimit::prepare(PlanningOwnerAccess &access,Expressions partitions,SortOrder::Ordering orders,Expression::Ptr rank,int32_t limit,Ptr child) {
+    Children raw_children{std::move(child)};auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
+    if(orders.empty()||limit<=0)throw std::invalid_argument("WindowGroupLimit requires nonempty orderSpec and positive limit");
+    if(!rank)throw std::invalid_argument("null WindowGroupLimit rankLikeFunction");
+    for(const auto &e:partitions)if(!e)throw std::invalid_argument("null WindowGroupLimit partition expression");
+    for(const auto &e:orders)if(!e)throw std::invalid_argument("null WindowGroupLimit sort order");
+    StoredPartitions p;p.reserve(partitions.size());for(const auto &e:partitions)p.push_back(access.member(e));
+    StoredOrders o;o.reserve(orders.size());for(const auto &e:orders)o.push_back(access.member(e));
+    return {std::move(origin),std::move(children),{std::move(p),std::move(o),access.member(rank),limit}};
 }
+WindowGroupLimit::WindowGroupLimit(PlanningOwnerAccess &access,GCArgs &&args) noexcept:UnaryNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
 LogicalPlan::Expressions WindowGroupLimit::expression_arguments() const {
-    auto result = partitions_;
-    result.insert(result.end(), orders_.begin(), orders_.end());
-    result.push_back(rank_);
+    auto result=partition_spec();const auto orders=order_spec();result.insert(result.end(),orders.begin(),orders.end());
+    result.push_back(rank_like_function());
     return result;
 }
 LogicalPlan::Ptr WindowGroupLimit::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != partitions_.size() + orders_.size() + 1)
+    auto access=CurrentAccess::get();
+    if (expressions.size() != fields_.get<0>().size() + fields_.get<1>().size() + 1)
         throw std::invalid_argument("WindowGroupLimit expression field arity");
-    Expressions partitions(expressions.begin(), expressions.begin() + partitions_.size());
+    Expressions partitions(expressions.begin(), expressions.begin() + fields_.get<0>().size());
     SortOrder::Ordering orders;
-    for (size_t i = 0; i < orders_.size(); ++i) {
-        auto order = std::dynamic_pointer_cast<const SortOrder>(expressions[partitions_.size() + i]);
+    for (size_t i = 0; i < fields_.get<1>().size(); ++i) {
+        auto order = access.cast<const SortOrder>(expressions[fields_.get<0>().size()+i]);
         if (!order) throw std::invalid_argument("WindowGroupLimit requires SortOrder entries");
         orders.push_back(std::move(order));
     }
-    return std::make_shared<WindowGroupLimit>(std::move(partitions), std::move(orders), expressions.back(), limit_, child());
+    return NodeFactory<WindowGroupLimit>::make(access, std::move(partitions), std::move(orders), expressions.back(), limit(), child());
 }
 bool WindowGroupLimit::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const WindowGroupLimit &>(plan);
-    if (limit_ != other.limit_ || partitions_.size() != other.partitions_.size() || orders_.size() != other.orders_.size()) return false;
+    if (limit() != other.limit() || fields_.get<0>().size() != other.fields_.get<0>().size() || fields_.get<1>().size() != other.fields_.get<1>().size()) return false;
     const auto left = expression_arguments(), right = other.expression_arguments();
     for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
 size_t WindowGroupLimit::parameter_hash() const {
-    size_t hash = static_cast<size_t>(limit_);
-    hash = hash * 31 + partitions_.size(); hash = hash * 31 + orders_.size();
+    size_t hash = static_cast<size_t>(limit());
+    hash = hash * 31 + fields_.get<0>().size(); hash = hash * 31 + fields_.get<1>().size();
     for (const auto &e : expression_arguments()) hash = hash * 31 + e->hash_code();
     return hash;
 }
@@ -140,6 +143,6 @@ std::string WindowGroupLimit::arg_string(size_t fields) const {
         if (i) result += ", ";
         result += expressions[i]->simple_string(fields);
     }
-    return result + ", " + std::to_string(limit_);
+    return result + ", " + std::to_string(limit());
 }
 } // namespace cspark::catalyst
