@@ -136,14 +136,14 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-24 全图迁移滚动集成更新：主分支保留4c097c3c已验证legacy图版本；全家族切换仅在独立`codex/planning-graph-migration`工作区推进，当前全图生产源码与测试家族仍未完成集中构建、测试和独立审查，不作为可运行交付；heap独立布局门禁已取得下述有限证据；后增identity-key源码不在该已验证制品内。已接实际Tree/Expression/LP/PP/QE家族、受控native服务、typed失败记录与持久闭包；每个完整包已独立本地commit。源码依据仍为固定Spark4.0.1、DuckDB2.0.0与固定cppgc来源，具体机制及差异由原reference owner持有。
+2026-11-24 全图迁移滚动集成更新：主分支保留4c097c3c已验证legacy图版本；全家族切换仅在独立`codex/planning-graph-migration`工作区推进，当前全图生产源码与测试家族仍未完成集中构建、测试和独立审查，不作为可运行交付；heap独立布局门禁已取得下述有限证据；后增identity-key及外部invoke/GC排队源码不在该已验证制品内。已接实际Tree/Expression/LP/PP/QE家族、受控native服务、typed失败记录与持久闭包；每个完整包已独立本地commit。源码依据仍为固定Spark4.0.1、DuckDB2.0.0与固定cppgc来源，具体机制及差异由原reference owner持有。
 
 | 模块组 / 持续负责人 | 当前实际推进及下一就绪 | 具体阻塞 / 主线程责任 |
 |---|---|---|
-| Tree/heap / planning_heap_contract | Member/Borrow/Root、heap所属通用view、native字段资格与布局门禁已集成；新增897ee396非保活精确对象身份key供AQE Submission鉴权，测试已准备未运行 | 固定cppgc默认GCInfo折叠不能安全终结偏移基类对象，已采用官方object-names编译选项；新配方SDK ac62已通过正式环境准备，planning_heap单项实际通过、固定7c3d37a4隔离独立审查无可操作finding，旧SDK保留；root协调其余全图集成和资源 |
-| Expression/native定义 / planning_compile_context | 实际compiler/ingress、native值精确保表示重建、身份容器及原Literal/InSet/Lambda/聚合/函数消费者已提交；最后12份直接Expr夹具已迁，全部仍待集中构建验证 | DuckDB现有WithType无cast实现解除先前深拷贝API疑问；TYPE bytes与嵌套元信息不以序列化重编码替代，尚待测试。跨组LocalRelation消费者由LP接续 |
-| QueryPlan/LP/Analyzer/Optimizer / owner_milestone_review | LP家族/source角色、registry/session、Catalog服务、固定Scan/inline实际producer及显式owner Resolver包已集成；QueryPlan/LogicalPlan/Project原三夹具已交，Analyzer/Optimizer剩余服务及规则继续滚动收敛 | 持久recipe编解码依赖已解除并集成；Resolver构造回链采用显式当前owner参数及依赖实对象同源核验，接口已统一、实现中。余下真实消费者/原测试未全闭合 |
-| PP/QE/RDD生产交接 / planning_owner_executor_impl | PP家族、QE/失败测试、受控同Runtime/Context/Connection、聚合证书已集成；正在完整native core/view切换及App/lower/observer消费 | eb8b3c93源码包已完整替换旧graphful core，原RDD身份/依赖保留，新owner编译与view源码已登记；lower/nativeJob/observer/App/cluster及真实入口尚未全切换。取证确认Coordinator catch-all可将规划facade传入旧native promise/error cells，存在隐藏Root边；用户已接受原AQE owner中的规划Future提案，运行负责人分派受管outcome/publication与外部句柄、自己收敛Submission/observer接线；普通lower与真实Session/CLI完整包已提交集成，全部仍未验证，不以仅Task错误假设绕过。原Job/Attempt权威不变，当前不能构建或宣称生产桥闭合 |
+| Tree/heap / planning_heap_contract | Member/Borrow/Root、heap所属通用view、native字段资格与布局门禁已集成；新增897ee396非保活精确身份key及ea7be518同Control外invoke在GC后排队；测试已准备未运行 | 固定cppgc默认GCInfo折叠不能安全终结偏移基类对象，已采用官方object-names编译选项；新配方SDK ac62已通过正式环境准备，planning_heap单项实际通过、固定7c3d37a4隔离独立审查无可操作finding，旧SDK保留；root协调其余全图集成和资源 |
+| Expression/native定义 / planning_compile_context | 实际compiler/ingress、native值精确保表示重建、身份容器及原Literal/InSet/Lambda/聚合/函数消费者已提交；最后12份直接Expr夹具已迁，全部仍待集中构建验证 | DuckDB原生转换cause高层包e5c2a74d已集成：只认证两exact CONVERSION类型，保原eptr；固定快照独立审查无可操作finding，尚未编译/测试。不泛化未知错误或替换异常对象 |
+| QueryPlan/LP/Analyzer/Optimizer / owner_milestone_review | LP家族/source角色、registry/session、Catalog服务、固定Scan/inline实际producer及显式owner Resolver包已集成；QueryPlan/LogicalPlan/Project原三夹具已交，本组LP/Analysis/Optimizer生产源码范围已交齐；原registered框架/规则夹具仍按独立文件组迁移，不据clean状态声称可构建 | 持久recipe编解码依赖已解除并集成；Resolver构造回链采用显式当前owner参数及依赖实对象同源核验，接口已统一、实现中。余下真实消费者/原测试未全闭合 |
+| PP/QE/RDD生产交接 / planning_owner_executor_impl | PP家族、QE/失败测试、受控同Runtime/Context/Connection、聚合证书已集成；core/view、lower、App与真实入口/多组原生夹具已集成；Future outcome/publication首包已落，observer最终接线及其余PP消费者继续 | eb8b3c93源码包已完整替换旧graphful core，原RDD身份/依赖保留，新owner编译与view源码已登记；lower/nativeJob/observer/App/cluster及真实入口尚未全切换。取证确认Coordinator catch-all可将规划facade传入旧native promise/error cells，存在隐藏Root边；用户已接受原AQE owner中的规划Future提案，运行负责人分派受管outcome/publication与外部句柄、自己收敛Submission/observer接线；普通lower与真实Session/CLI完整包已提交集成，全部仍未验证，不以仅Task错误假设绕过。原Job/Attempt权威不变，当前不能构建或宣称生产桥闭合 |
 | Rule/Planner/deferred/config / aqe_graph_lifetime_evidence | 持久closure/iterator/sequence/lazy与原消费者、SQLConf来源资格及settings精确往返codec均完整提交集成 | 本组未运行验证；其余模块按实际consumer闭合，不为并发增添新状态权威 |
 
 下一主干里程碑关闭条件：全家族可构造且持有边可追踪、真实Session→Planner→RDD view→原native core→EP闭合；旧支持域不收缩；所有持久graph回调/缓存无隐藏shared所有权；官方names SDK及布局拒绝单项已验证；待原与新增真实测试/生产源码完整登记后，固定源码集中构建、范围匹配验证和独立审查。估计仍需2–4轮模块收敛/集成后才能固定候选快照，非日期承诺；主要不确定性为RDD生产消费者与Analyzer/Resolver剩余隐藏持有边。root负责公共合同、构建登记、集成和唯一进度表，不把普通模块工作全部回收。无push；已集成与待验证明确分离。
@@ -171,6 +171,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 每个增量先完成源码、文档和环境预检，迭代只运行直接受影响的聚焦场景；最终制品运行一次去重后的范围匹配回归。全局入口切换影响无法局部界定时，对最终切换制品完整回归一次。nightly、真实多机及性能专项按各自明确授权，不随设计或发布自动触发。
 
 结果 oracle 使用固定 DuckDB 和已登记 PG 兼容语义，Spark 只在语义相同的场景作为结果对照；结构/规则验证直接采用固定上游反例。本地快照测试不能替代双 Worker、公开 PG 和故障验收。复用现有 analysis、physical_contract、native_physical_pipeline、optimizer、scheduler 与 PG 场景前先核对实际 runner 注册和断言；新规则/LP 专项通过同一 runner 注册，不凭拟定名称声称已经可运行。
+
+本次整图切换的最终C++集合须覆盖实际注册且受共同构造/持有/访问合同影响的Catalyst/Spark UT与IT、heap/failure/owner/request、native settings/read与所有被改动的RDD执行分支，不能只保最初主干下限或因旧夹具未迁移删测试名。固定4ca75c34的核心家族注册为322项，仅作选择基线而非完成数；最终按当前实际注册展开精确名称与原资源/timeout。正式PG另行使用原 `--tests pg_resident --case spark-read`，不能混入其它tests，也不能用native-default替代该Spark入口；原300秒、resource_2、双Worker及实际SQLExecutionRDD/袋/schema/分片断言保留。范围闭合、固定源码并补齐正式prepare回执后，统一运行一次C++受影响集合及一次独立PG case；其余模块后续实现继续在隔离工作区，不污染受验快照。
 
 阶段报告分别给出代码范围、上游依据、静态/聚焦/集成/集群证据及实际报告。环境失败与产品失败分开，验收有缺口不宣布默认切换，历史证据不能拼成最终制品通过。
 
