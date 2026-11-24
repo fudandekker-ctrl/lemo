@@ -284,14 +284,18 @@ Built compile(const TableDefinition &fixed,Case scenario,
         logical=make<c::Aggregate>(c::LogicalPlan::Expressions{attributes[0]},c::Aggregate::AggregateList{
             attributes[0],make<c::Alias>(count,"nonnull_count"),make<c::Alias>(star,"row_count")},logical);
     }
+    std::cerr << "NATIVE_AQE compile_step=execute_plan\n";
     const auto qe=session->execute_plan(logical);
+    std::cerr << "NATIVE_AQE compile_step=to_rdd\n";
     const auto view=qe->to_rdd();
     const auto wrapper=e::export_execution_rdd(view);
     const auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"native AQE omitted actual QueryExecution/SQLExecutionRDD");
     const auto root=native;
     check(root && root->get_num_partitions()==4 && splits->value==1,"native AQE changed the original static RDD domain");
+    std::cerr << "NATIVE_AQE compile_step=lower\n";
     auto execution=lower_native_rdd_execution(view,{p::PlanId(150),0},p::SessionId(151),{},planning_owner);
+    std::cerr << "NATIVE_AQE compile_step=lowered\n";
     check(execution.query.adaptive && execution.query.adaptive->shuffle_read_policy && execution.query.validation &&
         execution.query.stages.size()==2,"native AQE lacks immutable policy or real two-stage graph");
     const auto &policy=*execution.query.adaptive->shuffle_read_policy;
