@@ -328,19 +328,24 @@ protected:
 void mixed_aggregate_filter_profile(Fixture &f) {
     const auto input=f.scan();
     const auto count=bind_native_count(*f.connection,input->output()[0]);
-    // Use a supported DOUBLE SUM result, rather than widening BIGINT SUM's
-    // native HUGEINT result into this read profile without qualification.
-    const auto sum=bind_native_sum(*f.connection,std::make_shared<c::Literal>(d::Value::DOUBLE(1.0)));
+    // MAX is order-independent in the native definition; floating SUM is not.
+    const auto maximum=bind_native_max(*f.connection,input->output()[0]);
+    check(!maximum->order_dependent(),"mixed FALSE MAX requires actual order-independent native definition");
+    const auto floating_sum=bind_native_sum(*f.connection,std::make_shared<c::Literal>(d::Value::DOUBLE(1.0)));
+    check(floating_sum->order_dependent(),"floating SUM must retain its native order-dependent qualification");
+    const auto rejected_sum=std::make_shared<c::Aggregate>(c::LogicalPlan::Expressions{},
+        c::Aggregate::AggregateList{std::make_shared<c::Alias>(floating_sum->to_aggregate_expression(false,c::Literal::false_literal()),"unqualified_sum")},input);
+    rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,rejected_sum,c::OptimizerReadPhase::Before);});
     const auto ordinary=bind_native_count_star(*f.connection)->to_aggregate_expression();
     const auto false_count=count->to_aggregate_expression(false,c::Literal::false_literal());
-    const auto false_sum=sum->to_aggregate_expression(false,c::Literal::false_literal());
+    const auto false_max=maximum->to_aggregate_expression(false,c::Literal::false_literal());
     e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,f.settings());
     for(const bool grouped:{false,true}) {
         c::LogicalPlan::Expressions groups;
         c::Aggregate::AggregateList results;
         if(grouped) { groups.push_back(input->output()[0]); results.push_back(input->output()[0]); }
         results.push_back(std::make_shared<c::Alias>(false_count,"false_count"));
-        results.push_back(std::make_shared<c::Alias>(false_sum,"false_sum"));
+        results.push_back(std::make_shared<c::Alias>(false_max,"false_max"));
         results.push_back(std::make_shared<c::Alias>(ordinary,"ordinary_count"));
         const auto plan=std::make_shared<c::Aggregate>(groups,results,input);
         validate_native_optimizer_read_plan(*f.connection,plan,c::OptimizerReadPhase::Before);
@@ -349,13 +354,13 @@ void mixed_aggregate_filter_profile(Fixture &f) {
         const auto actual=std::dynamic_pointer_cast<const c::Aggregate>(optimized);
         check(actual && actual->aggregate_expressions().size()==results.size(),"mixed aggregate default optimizer changed result arity");
         const auto count_alias=std::dynamic_pointer_cast<const c::Alias>(actual->aggregate_expressions()[grouped?1:0]);
-        const auto sum_alias=std::dynamic_pointer_cast<const c::Alias>(actual->aggregate_expressions()[grouped?2:1]);
+        const auto max_alias=std::dynamic_pointer_cast<const c::Alias>(actual->aggregate_expressions()[grouped?2:1]);
         const auto count_literal=count_alias?std::dynamic_pointer_cast<const c::Literal>(count_alias->child()):nullptr;
-        const auto sum_literal=sum_alias?std::dynamic_pointer_cast<const c::Literal>(sum_alias->child()):nullptr;
+        const auto max_literal=max_alias?std::dynamic_pointer_cast<const c::Literal>(max_alias->child()):nullptr;
         check(count_literal && count_literal->value().type()==d::LogicalType::BIGINT && !count_literal->value().IsNull() &&
             count_literal->value().GetValue<int64_t>()==0,"default FALSE COUNT must use native typed empty result");
-        check(sum_literal && sum_literal->value().type()==d::LogicalType::DOUBLE && sum_literal->value().IsNull(),
-            "default FALSE SUM must retain native typed NULL empty result");
+        check(max_literal && max_literal->value().type()==d::LogicalType::BIGINT && max_literal->value().IsNull(),
+            "default FALSE MAX must retain native typed NULL empty result");
         check(c::AggregateExpression::contains_aggregate(*actual->aggregate_expressions().back()),
             "mixed default rewrite must retain an actual aggregate phase");
         for(size_t i=0;i<results.size();++i)
@@ -377,7 +382,7 @@ void mixed_aggregate_filter_profile(Fixture &f) {
     // Do not widen the current mandatory After proof while installing a service.
     for(const c::Aggregate::AggregateList &results:std::vector<c::Aggregate::AggregateList>{
             {std::make_shared<c::Alias>(false_count,"only_false")},
-            {std::make_shared<c::Alias>(false_count,"false_count"),std::make_shared<c::Alias>(false_sum,"false_sum")}}) {
+            {std::make_shared<c::Alias>(false_count,"false_count"),std::make_shared<c::Alias>(false_max,"false_max")}}) {
         const auto plan=std::make_shared<c::Aggregate>(c::LogicalPlan::Expressions{},results,input);
         validate_native_optimizer_read_plan(*f.connection,plan,c::OptimizerReadPhase::Before);
         rejects<c::UnsupportedOptimizerPath>([&]{optimizer.execute(plan);});

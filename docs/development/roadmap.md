@@ -498,3 +498,5 @@ Optimizer负责人第三完整包交付：为Before已支持mixed Aggregate接�
 本轮集中构建首次在mixed网络新fixture Schema accessor编译失败（不是依赖故障，测试尚未执行）；负责人已改为engine-free Schema DataType经现decode_duckdb_type与StructField.data_type逐列EqualsIncludingCollation比较，保类型/collation断言强度。修订仅测试，原报告保留，准备继续同一选择。
 
 跨模块集中r2（ecde461f）实际结果：[报告](../../runs/test-runner/20261124-module-rollup-r2/report.json)6主项4通过/2失败，documentation通过。executor捕获、Session诊断、含running取消的真实AQE及模块边界已获本快照证据；mixed网络与native_optimizer_read都在普通order-independent聚合资格拒绝，负责人正在定位函数资格/改写触发，不放宽guard，尚不关闭mixed包。独立review初审漏掉fixture编译错误，已更正并在ecde461f关闭该finding，未确认其它静态缺陷；静态结论不覆盖两项实际失败。collector取证进一步校正C++17 GN参数尚缺declare_args证明，原提案同步，不把裸参数当已能构建。
+
+两失败已定位新fixture错误使用DOUBLE SUM：固定DuckDB AggregateFunction默认ORDER_DEPENDENT，DOUBLE SUM构造未覆盖，原read guard正确拒绝；已改既有NOT_ORDER_DEPENDENT MAX FILTER FALSE，保typed NULL/COUNT0/完整袋/schema/重放，并补DOUBLE SUM明确拒绝反例。仅两测试及原owner文档修订，未改产品资格。接续只复验两失败+documentation，复用r2其它通过项，原失败留档。

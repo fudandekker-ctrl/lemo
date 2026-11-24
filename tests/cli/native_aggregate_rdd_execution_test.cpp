@@ -136,12 +136,13 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     c::Aggregate::AggregateList results;
     if(grouped){groups.push_back(attributes[0]);results.push_back(attributes[0]);}
     if(mixed_false) {
-        auto sum=bind_native_sum(*connection,std::make_shared<c::Literal>(d::Value::DOUBLE(1.0)));
-        check(sum->data_type()==d::LogicalType::DOUBLE,"mixed FALSE SUM must use supported native DOUBLE result");
+        auto maximum=bind_native_max(*connection,attributes[1]);
+        check(maximum->data_type()==d::LogicalType::BIGINT && !maximum->order_dependent(),
+            "mixed FALSE MAX requires supported order-independent native BIGINT result");
         results.push_back(std::make_shared<c::Alias>(std::make_shared<c::AggregateExpression>(
             count->aggregate_function(),c::AggregateMode::Complete,false,c::Literal::false_literal()),"false_count"));
         results.push_back(std::make_shared<c::Alias>(std::make_shared<c::AggregateExpression>(
-            sum,c::AggregateMode::Complete,false,c::Literal::false_literal()),"false_sum"));
+            maximum,c::AggregateMode::Complete,false,c::Literal::false_literal()),"false_max"));
         results.push_back(std::make_shared<c::Alias>(star,"row_count"));
     } else if(huge_sum) {
         auto sum=bind_native_sum(*connection,attributes[1]);
@@ -170,18 +171,18 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         for(size_t i=0;i<output.size();++i)
             check(output[i]->expr_id()==original_output[i]->expr_id() &&
                 output[i]->data_type()==original_output[i]->data_type(),"mixed FALSE output identity/type changed");
-        bool zero=false,null_sum=false;size_t calls=0;
+        bool zero=false,null_max=false;size_t calls=0;
         optimized->foreach_up([&](const c::LogicalPlan::Ptr &node) {
             for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value) {
                 if(const auto literal=std::dynamic_pointer_cast<const c::Literal>(value)) {
                     if(literal->data_type()==d::LogicalType::BIGINT && !literal->value().IsNull() &&
                         literal->value().GetValue<int64_t>()==0)zero=true;
-                    if(literal->data_type()==d::LogicalType::DOUBLE && literal->value().IsNull())null_sum=true;
+                    if(literal->data_type()==d::LogicalType::BIGINT && literal->value().IsNull())null_max=true;
                 }
                 if(std::dynamic_pointer_cast<const c::AggregateExpression>(value))++calls;
             });
         });
-        check(zero && null_sum && calls==1,"default optimizer must fold FALSE COUNT/SUM while retaining ordinary aggregate");
+        check(zero && null_max && calls==1,"default optimizer must fold FALSE COUNT/MAX while retaining ordinary aggregate");
     }
     auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
     check(bool(wrapper),"Aggregate did not use original QueryExecution/SQLExecutionRDD");
@@ -266,7 +267,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
 }
 std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty,bool star_only,bool mixed_false=false) {
     std::string sql="SELECT ";if(grouped)sql+="key,";
-    sql+=mixed_false?"count(value) FILTER (WHERE FALSE),sum(1.0::DOUBLE) FILTER (WHERE FALSE),count(*)":(star_only?"count(*)":"count(value),count(*)");if(projected)sql+=star_only?",count(*)":",count(value)";
+    sql+=mixed_false?"count(value) FILTER (WHERE FALSE),max(value) FILTER (WHERE FALSE),count(*)":(star_only?"count(*)":"count(value),count(*)");if(projected)sql+=star_only?",count(*)":",count(value)";
     sql+=" FROM "+source;if(empty)sql+=" WHERE value < -1000";
     if(grouped)sql+=" GROUP BY key";return sql;
 }
@@ -324,8 +325,8 @@ void run(const Directory &directory) {
             for(size_t i=0;i<output.size();++i)
                 check(decode_duckdb_type(output[i].type).EqualsIncludingCollation(
                     built.execution.public_schema.fields[i].data_type),"mixed FALSE result schema type changed");
-            check(oracle.query("SELECT * FROM ("+actual+") a("+(built.grouped?"group_key,":"")+"false_count,false_sum,row_count) WHERE false_count IS NULL OR false_count <> 0 OR false_sum IS NOT NULL").rows==0,
-                "mixed FALSE COUNT zero or SUM typed NULL was lost");
+            check(oracle.query("SELECT * FROM ("+actual+") a("+(built.grouped?"group_key,":"")+"false_count,false_max,row_count) WHERE false_count IS NULL OR false_count <> 0 OR false_max IS NOT NULL").rows==0,
+                "mixed FALSE COUNT zero or MAX typed NULL was lost");
         }
         if(built.empty)check(oracle.query(actual).rows==(built.grouped?0:1),"empty global aggregate row was lost or grouped empty result synthesized");
         std::map<uint32_t,std::set<uint32_t>> selected;unsigned selected_attempts=0;
