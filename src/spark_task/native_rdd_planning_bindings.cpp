@@ -73,7 +73,8 @@ std::vector<c::ExprId> hash_expr_ids(const c::HashPartitioning &partitioning) {
 }
 native_physical::NativeHashContract hash_contract(const e::SparkPlan::Attributes &input,const std::vector<uint32_t> &ordinals) {
     std::vector<d::LogicalType> types;
-    for (auto ordinal:ordinals) types.push_back(input.at(ordinal)->data_type());
+    for (auto ordinal:ordinals)
+        types.push_back(c::NativeQualification<d::LogicalType>::prepare(input.at(ordinal)->data_type()));
     return native_physical::NativeHashContract(std::move(types));
 }
 c::SortOrder::Ordering bind_sort_orders(d::Connection &connection, const e::SortExec &sort) {

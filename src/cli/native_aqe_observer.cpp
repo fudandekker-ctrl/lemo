@@ -65,6 +65,7 @@ private:
 } // namespace cspark::native_aqe_detail
 namespace cspark::catalyst {
 template<> struct NativeQualification<std::shared_ptr<native_aqe_detail::Submission>> {
+    static std::shared_ptr<native_aqe_detail::Submission> prepare(std::shared_ptr<native_aqe_detail::Submission> value) { return value; }
     static void validate(const std::shared_ptr<native_aqe_detail::Submission> &value) {
         if (!native_aqe_detail::Submission::is_issued(value))
             throw std::invalid_argument("foreign native Shuffle submission source");

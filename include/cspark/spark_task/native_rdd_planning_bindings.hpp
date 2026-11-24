@@ -28,11 +28,13 @@ private:
 
 namespace cspark::catalyst {
 template<> struct NativeQualification<Schema> {
+    static Schema prepare(Schema value) { return value; }
     // ColumnField/DataType own only enums, scalar values, strings and recursive
     // value vectors. Qualification adds no schema validity check or new failure.
     static void validate(const Schema &) noexcept {}
 };
 template<> struct NativeQualification<NativeHashFacts> {
+    static NativeHashFacts prepare(NativeHashFacts value) { return value; }
     static void validate(const NativeHashFacts &value) {
         // The exact final class owns this closed physical value, not a provider.
         const auto &contract = value.get().physical_contract();

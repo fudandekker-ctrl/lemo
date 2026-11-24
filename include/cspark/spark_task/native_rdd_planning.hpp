@@ -93,6 +93,7 @@ protected:
         std::vector<Ptr>, NativeRDDCoreAttachment);
     NativeBatchPlanningRDD(execution::PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
         : PlanningRDD(access), base_fields_(std::move(args)) {}
+public:
     void Trace(cppgc::Visitor *visitor) const override {
         PlanningRDD::Trace(visitor); base_fields_.Trace(visitor); visitor->Trace(seal_failure_);
     }
