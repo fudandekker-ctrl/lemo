@@ -184,7 +184,7 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts,boo
     const auto view=qe->to_rdd();
     const auto before_export = services->compilations;
     const auto wrapper=e::export_execution_rdd(view);
-    check(services->compilations == before_export + (source_parts == 1 ? 1 : 0),
+    check(services->compilations == before_export,
         "execution export changed the supported direct-compute owner seal count");
     const auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"TopK did not use QueryExecution/SQLExecutionRDD");
