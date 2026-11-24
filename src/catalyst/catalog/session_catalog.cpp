@@ -45,7 +45,7 @@ template<class IsBuiltin, class Lookup> auto lookup_temp_func_with_view_context(
     return result;
 }
 }
-std::optional<std::shared_ptr<const TemporaryViewRelation>> SessionCatalog::get_raw_local_or_global_temp_view(
+std::optional<PlanningBorrow<const TemporaryViewRelation>> SessionCatalog::get_raw_local_or_global_temp_view(
         const std::vector<std::string> &) const {
     throw UnsupportedAnalysisPath("SessionCatalog local/global temporary view lookup");
 }
@@ -53,32 +53,30 @@ bool SessionCatalog::is_temp_view(const std::vector<std::string> &parts) const {
     return get_raw_local_or_global_temp_view(parts).has_value();
 }
 Expression::Ptr SessionCatalog::resolve_builtin_or_temp_function(const std::string &name, const Expression::Children &arguments) const {
-    if (!function_registry || !builtin_registry_)
+    if (!function_registry() || !builtin_registry())
         throw UnsupportedAnalysisPath("SessionCatalog builtin/session function registries are not configured");
-    std::lock_guard<std::recursive_mutex> lock(function_mutex_);
-    if (!function_registry->function_exists(FunctionIdentifier(name))) return {};
+    if (!function_registry()->function_exists(FunctionIdentifier(name))) return {};
     return lookup_temp_func_with_view_context(name,
-        [&](const FunctionIdentifier &id) { return builtin_registry_->function_exists(id); },
-        [&](const FunctionIdentifier &id) { return function_registry->lookup_function(id, arguments); });
+        [&](const FunctionIdentifier &id) { return builtin_registry()->function_exists(id); },
+        [&](const FunctionIdentifier &id) { return function_registry()->lookup_function(id, arguments); });
 }
 Expression::Ptr SessionCatalog::resolve_persistent_function(const FunctionIdentifier &, const Expression::Children &) const {
     throw UnsupportedAnalysisPath("SessionCatalog persistent function qualification/loading/registration");
 }
-std::shared_ptr<const LogicalPlan> SessionCatalog::resolve_builtin_or_temp_table_function(
+PlanningBorrow<const LogicalPlan> SessionCatalog::resolve_builtin_or_temp_table_function(
         const std::string &, const Expression::Children &) const {
     throw UnsupportedAnalysisPath("SessionCatalog TableFunctionRegistry expression resolution");
 }
-std::shared_ptr<const ExpressionInfo> SessionCatalog::lookup_builtin_or_temp_function(const std::string &name) const {
+PlanningBorrow<const ExpressionInfo> SessionCatalog::lookup_builtin_or_temp_function(const std::string &name) const {
     const auto &operators = FunctionRegistry::builtin_operators();
     const auto found = operators.find(lower_operator_name(name));
     if (found != operators.end()) return found->second;
-    if (!function_registry || !builtin_registry_) throw UnsupportedAnalysisPath("SessionCatalog builtin/session function registries are not configured");
-    std::lock_guard<std::recursive_mutex> lock(function_mutex_);
+    if (!function_registry() || !builtin_registry()) throw UnsupportedAnalysisPath("SessionCatalog builtin/session function registries are not configured");
     return lookup_temp_func_with_view_context(name,
-        [&](const FunctionIdentifier &id) { return builtin_registry_->function_exists(id); },
-        [&](const FunctionIdentifier &id) { return function_registry->lookup_function(id); });
+        [&](const FunctionIdentifier &id) { return builtin_registry()->function_exists(id); },
+        [&](const FunctionIdentifier &id) { return function_registry()->lookup_function(id); });
 }
-std::shared_ptr<const ExpressionInfo> SessionCatalog::lookup_builtin_or_temp_table_function(const std::string &) const {
+PlanningBorrow<const ExpressionInfo> SessionCatalog::lookup_builtin_or_temp_table_function(const std::string &) const {
     throw UnsupportedAnalysisPath("SessionCatalog TableFunctionRegistry metadata lookup");
 }
 } // namespace cspark::catalyst

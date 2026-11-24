@@ -17,10 +17,10 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/expression.hpp"
+#include "cspark/catalyst/analysis/function_registry.hpp"
 #include "cspark/catalyst/function_identifier.hpp"
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <utility>
 #include <string>
@@ -32,28 +32,29 @@ class ExpressionInfo;
 class TemporaryViewRelation;
 // Namespace and scalar builtin/temp metadata/building contracts. Expression
 // builders perform native binding; persistent loading and other APIs remain unported.
-class SessionCatalog {
+class SessionCatalog : public execution::PlanningHeapObject {
+protected:
+    struct BaseGCArgs { std::tuple<cppgc::Member<const FunctionRegistry>,cppgc::Member<const FunctionRegistry>> fields; };
+    static BaseGCArgs prepare_base(PlanningOwnerAccess &access,PlanningBorrow<const FunctionRegistry> registry={},PlanningBorrow<const FunctionRegistry> builtins={}) {
+        return {{access.member(registry),access.member(builtins)}};
+    }
+    SessionCatalog(PlanningOwnerAccess &access,BaseGCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)) {}
 public:
-    // Registries are source-owned dependencies. Missing configuration rejects
-    // ordinary function lookup; namespace-only users retain the default seam.
-    explicit SessionCatalog(std::shared_ptr<FunctionRegistry> registry = {}, std::shared_ptr<const FunctionRegistry> builtins = {})
-        : function_registry(std::move(registry)), builtin_registry_(std::move(builtins)) {}
-    const std::shared_ptr<FunctionRegistry> function_registry;
-    virtual Expression::Ptr resolve_builtin_or_temp_function(const std::string &, const Expression::Children &) const;
-    virtual Expression::Ptr resolve_persistent_function(const FunctionIdentifier &, const Expression::Children &) const;
-    virtual std::shared_ptr<const LogicalPlan> resolve_builtin_or_temp_table_function(const std::string &, const Expression::Children &) const;
-    virtual std::shared_ptr<const ExpressionInfo> lookup_builtin_or_temp_function(const std::string &) const;
-    virtual std::shared_ptr<const ExpressionInfo> lookup_builtin_or_temp_table_function(const std::string &) const;
-    virtual std::optional<std::shared_ptr<const TemporaryViewRelation>> get_raw_local_or_global_temp_view(
-        const std::vector<std::string> &) const;
+    PlanningBorrow<const FunctionRegistry> function_registry() const { auto access=CurrentAccess::get();return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); }
+    virtual Expression::Ptr resolve_builtin_or_temp_function(const std::string &,const Expression::Children &) const;
+    virtual Expression::Ptr resolve_persistent_function(const FunctionIdentifier &,const Expression::Children &) const;
+    virtual PlanningBorrow<const LogicalPlan> resolve_builtin_or_temp_table_function(const std::string &,const Expression::Children &) const;
+    virtual PlanningBorrow<const ExpressionInfo> lookup_builtin_or_temp_function(const std::string &) const;
+    virtual PlanningBorrow<const ExpressionInfo> lookup_builtin_or_temp_table_function(const std::string &) const;
+    virtual std::optional<PlanningBorrow<const TemporaryViewRelation>> get_raw_local_or_global_temp_view(const std::vector<std::string> &) const;
     virtual bool is_temp_view(const std::vector<std::string> &) const;
-    virtual ~SessionCatalog() = default;
-    virtual std::string get_current_database() const = 0;
-    virtual void set_current_database(const std::string &) = 0;
-    virtual void set_current_database_with_name_check(
-        const std::string &, const std::function<void(const std::string &)> &) = 0;
+    virtual ~SessionCatalog()=default;
+    virtual std::string get_current_database() const=0;
+    virtual void set_current_database(const std::string &) const=0;
+    virtual void set_current_database_with_name_check(const std::string &,const std::function<void(const std::string &)> &) const=0;
 private:
-    const std::shared_ptr<const FunctionRegistry> builtin_registry_;
-    mutable std::recursive_mutex function_mutex_;
+    PlanningBorrow<const FunctionRegistry> builtin_registry() const { auto access=CurrentAccess::get();return access.local(fields_.get<1>()); }
+    PlanningFields<cppgc::Member<const FunctionRegistry>,cppgc::Member<const FunctionRegistry>> fields_;
 };
 } // namespace cspark::catalyst

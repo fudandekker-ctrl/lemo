@@ -21,150 +21,151 @@
 #include "cspark/catalyst/errors/query_compilation_errors.hpp"
 #include "cspark/catalyst/expressions/expression_info.hpp"
 #include "cspark/catalyst/function_identifier.hpp"
-#include <functional>
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include <iostream>
 #include <map>
-#include <mutex>
 namespace cspark::catalyst {
-template<class T> class FunctionRegistryBase {
+template<class T> class FunctionRegistryBase : public cppgc::GarbageCollectedMixin {
 public:
-    // A stable shared closure identity replaces Scala Function1 object identity.
-    // class_name is supplied by the native builder adapter, never JVM reflection.
-    struct Builder {
-        const std::string class_name;
-        const std::function<T(const Expression::Children &)> build;
-        Builder(std::string name, std::function<T(const Expression::Children &)> function)
-            : class_name(std::move(name)), build(std::move(function)) {
-            if (!build) throw std::invalid_argument("missing function builder");
+    class Builder final : public execution::PlanningHeapObject {
+        using Closure=PlanningClosure<T(const Expression::Children &)>;
+        using Stored=typename FieldCodec<Closure>::Stored;
+        struct GCArgs { std::tuple<std::string,Stored> fields; };
+        friend struct NodeFactory<Builder>;
+        static GCArgs prepare(PlanningOwnerAccess &access,std::string name,Closure function) {
+            if (!function) throw std::invalid_argument("missing function builder");
+            return {{std::move(name),FieldCodec<Closure>::store(access,function)}};
         }
+    public:
+        Builder(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+        const std::string &class_name() const { return fields_.template get<0>(); }
+        T build(const Expression::Children &children) const { auto access=CurrentAccess::get();return FieldRead<Stored>::read(access,fields_.template get<1>())(children); }
+        void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); }
+    private:
+        PlanningFields<std::string,Stored> fields_;
     };
-    using FunctionBuilder = std::shared_ptr<const Builder>;
-    using Info = std::shared_ptr<const ExpressionInfo>;
-    virtual ~FunctionRegistryBase() = default;
-    void register_function(const FunctionIdentifier &name, FunctionBuilder builder, std::string source) {
+    using FunctionBuilder=PlanningBorrow<const Builder>;
+    using Info=PlanningBorrow<const ExpressionInfo>;
+    virtual ~FunctionRegistryBase()=default;
+    void Trace(cppgc::Visitor *) const override {}
+    void register_function(const FunctionIdentifier &name,FunctionBuilder builder,std::string source) const {
         if (!builder) throw std::invalid_argument("missing function builder");
-        auto info = std::make_shared<ExpressionInfo>(builder->class_name, name.database, name.func_name,
-            std::nullopt, "", "", "", "", "", "", std::move(source));
-        register_function(name, std::move(info), std::move(builder));
+        auto access=CurrentAccess::get();
+        auto info=NodeFactory<ExpressionInfo>::make(access,builder->class_name(),name.database,name.func_name,
+            std::nullopt,"","","","","","",std::move(source));
+        register_function(name,std::move(info),std::move(builder));
     }
-    virtual void register_function(const FunctionIdentifier &, Info, FunctionBuilder) = 0;
-    void create_or_replace_temp_function(const std::string &name, FunctionBuilder builder, std::string source) {
-        register_function(FunctionIdentifier(name), std::move(builder), std::move(source));
-    }
-    virtual T lookup_function(const FunctionIdentifier &, const Expression::Children &) const = 0;
-    virtual std::vector<FunctionIdentifier> list_function() const = 0;
-    virtual Info lookup_function(const FunctionIdentifier &) const = 0;
-    virtual FunctionBuilder lookup_function_builder(const FunctionIdentifier &) const = 0;
-    virtual bool drop_function(const FunctionIdentifier &) = 0;
+    virtual void register_function(const FunctionIdentifier &,Info,FunctionBuilder) const=0;
+    void create_or_replace_temp_function(const std::string &name,FunctionBuilder builder,std::string source) const { register_function(FunctionIdentifier(name),std::move(builder),std::move(source)); }
+    virtual T lookup_function(const FunctionIdentifier &,const Expression::Children &) const=0;
+    virtual std::vector<FunctionIdentifier> list_function() const=0;
+    virtual Info lookup_function(const FunctionIdentifier &) const=0;
+    virtual FunctionBuilder lookup_function_builder(const FunctionIdentifier &) const=0;
+    virtual bool drop_function(const FunctionIdentifier &) const=0;
     virtual bool function_exists(const FunctionIdentifier &name) const { return bool(lookup_function(name)); }
-    virtual void clear() = 0;
+    virtual void clear() const=0;
 };
 template<class T> class SimpleFunctionRegistryBase : public virtual FunctionRegistryBase<T> {
 public:
-    using Base = FunctionRegistryBase<T>;
+    using Base=FunctionRegistryBase<T>;
     using typename Base::Info;
     using typename Base::FunctionBuilder;
-    using WarningSink = std::function<void(const FunctionIdentifier &)>;
+    using WarningSink=PlanningClosure<void(const FunctionIdentifier &)>;
     using Base::register_function;
-    explicit SimpleFunctionRegistryBase(WarningSink warning = {}) : warning_(std::move(warning)) {}
-    void register_function(const FunctionIdentifier &name, Info info, FunctionBuilder builder) override {
-        internal_register_function(normalize_func_name(name), std::move(info), std::move(builder));
-    }
-    void internal_register_function(const FunctionIdentifier &name, Info info, FunctionBuilder builder) {
+    void register_function(const FunctionIdentifier &name,Info info,FunctionBuilder builder) const override { internal_register_function(normalize_func_name(name),std::move(info),std::move(builder)); }
+    void internal_register_function(const FunctionIdentifier &name,Info info,FunctionBuilder builder) const {
         if (!info || !builder) throw std::invalid_argument("function entry requires info and builder");
-        std::lock_guard<std::recursive_mutex> lock(mutex_);
-        const auto found = function_builders_.find(name);
-        const bool replaced = found != function_builders_.end() && (found->second.first != info || found->second.second != builder);
-        function_builders_.insert_or_assign(name, std::make_pair(std::move(info), std::move(builder)));
-        if (replaced) {
-            if (warning_) warning_(name);
-            else std::clog << "The function " << name.to_string() << " replaced a previously registered function.\n";
-        }
+        auto access=CurrentAccess::get();auto &entries=fields_.template get<0>();const auto key=stored_key(name);
+        const auto found=entries.find(key);
+        const bool replaced=found!=entries.end() && (!access.same_identity(access.local(found->second.first),info) || !access.same_identity(access.local(found->second.second),builder));
+        entries.insert_or_assign(key,std::make_pair(access.member(info),access.member(builder)));
+        if (replaced) { auto warning=warning_sink();if (warning) warning(name);else std::clog<<"The function "<<name.to_string()<<" replaced a previously registered function.\n"; }
     }
-    T lookup_function(const FunctionIdentifier &name, const Expression::Children &children) const override {
-        FunctionBuilder builder;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mutex_);
-            const auto found = function_builders_.find(normalize_func_name(name));
-            if (found == function_builders_.end()) throw QueryCompilationErrors::unresolved_routine_error(name, {"system.builtin"});
-            builder = found->second.second;
-        }
+    T lookup_function(const FunctionIdentifier &name,const Expression::Children &children) const override {
+        auto access=CurrentAccess::get();const auto &entries=fields_.template get<0>();
+        const auto found=entries.find(stored_key(normalize_func_name(name)));
+        if (found==entries.end()) throw QueryCompilationErrors::unresolved_routine_error(name,{"system.builtin"});
+        const auto builder=access.local(found->second.second);
         return builder->build(children);
     }
-    std::vector<FunctionIdentifier> list_function() const override {
-        std::lock_guard<std::recursive_mutex> lock(mutex_);
-        std::vector<FunctionIdentifier> result;
-        for (const auto &entry : function_builders_) result.push_back(entry.first);
-        return result;
-    }
+    std::vector<FunctionIdentifier> list_function() const override { std::vector<FunctionIdentifier> result;for (const auto &entry:fields_.template get<0>()) result.push_back(local_key(entry.first));return result; }
     Info lookup_function(const FunctionIdentifier &name) const override {
-        std::lock_guard<std::recursive_mutex> lock(mutex_);
-        const auto found = function_builders_.find(normalize_func_name(name));
-        return found == function_builders_.end() ? Info{} : found->second.first;
+        auto access=CurrentAccess::get();const auto &entries=fields_.template get<0>();const auto found=entries.find(stored_key(normalize_func_name(name)));
+        return found==entries.end()?Info{}:access.local(found->second.first);
     }
     FunctionBuilder lookup_function_builder(const FunctionIdentifier &name) const override {
-        std::lock_guard<std::recursive_mutex> lock(mutex_);
-        const auto found = function_builders_.find(normalize_func_name(name));
-        return found == function_builders_.end() ? FunctionBuilder{} : found->second.second;
+        auto access=CurrentAccess::get();const auto &entries=fields_.template get<0>();const auto found=entries.find(stored_key(normalize_func_name(name)));
+        return found==entries.end()?FunctionBuilder{}:access.local(found->second.second);
     }
-    bool drop_function(const FunctionIdentifier &name) override {
-        std::lock_guard<std::recursive_mutex> lock(mutex_);
-        return function_builders_.erase(normalize_func_name(name)) != 0;
-    }
-    void clear() override { std::lock_guard<std::recursive_mutex> lock(mutex_); function_builders_.clear(); }
+    bool drop_function(const FunctionIdentifier &name) const override { return fields_.template get<0>().erase(stored_key(normalize_func_name(name)))!=0; }
+    void clear() const override { fields_.template get<0>().clear(); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
 protected:
+    // FunctionIdentifier::operator< compares these exact three fields in order.
+    using Key=std::tuple<std::string,std::optional<std::string>,std::optional<std::string>>;
+    using Entries=std::map<Key,std::pair<cppgc::Member<const ExpressionInfo>,cppgc::Member<const typename Base::Builder>>>;
+    using StoredWarning=typename FieldCodec<WarningSink>::Stored;
+    struct RegistryGCArgs { std::tuple<Entries,StoredWarning> fields; };
+    static RegistryGCArgs prepare_base(PlanningOwnerAccess &access,WarningSink warning={}) { return {{Entries{},FieldCodec<WarningSink>::store(access,warning)}}; }
+    SimpleFunctionRegistryBase(RegistryGCArgs &&args) noexcept:fields_(std::move(args.fields)) {}
+    WarningSink warning_sink() const { auto access=CurrentAccess::get();return FieldRead<StoredWarning>::read(access,fields_.template get<1>()); }
+    static Key stored_key(const FunctionIdentifier &name) { return {name.func_name,name.database,name.catalog}; }
+    static FunctionIdentifier local_key(const Key &key) { return FunctionIdentifier(std::get<0>(key),std::get<1>(key),std::get<2>(key)); }
     static FunctionIdentifier normalize_func_name(const FunctionIdentifier &name) {
-        auto lowered = name.func_name;
-        for (auto &c : lowered) {
-            if (static_cast<unsigned char>(c) >= 128) throw UnsupportedAnalysisPath("function registry Unicode ROOT case mapping");
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        }
-        // Source V1 registry retains database spelling and drops catalog.
-        return FunctionIdentifier(std::move(lowered), name.database);
+        auto lowered=name.func_name;
+        for (auto &c:lowered) { if (static_cast<unsigned char>(c)>=128) throw UnsupportedAnalysisPath("function registry Unicode ROOT case mapping");if (c>='A' && c<='Z') c=static_cast<char>(c-'A'+'a'); }
+        return FunctionIdentifier(std::move(lowered),name.database);
     }
-    mutable std::recursive_mutex mutex_;
-    std::map<FunctionIdentifier, std::pair<Info, FunctionBuilder>> function_builders_;
-    const WarningSink warning_;
+    mutable PlanningFields<Entries,StoredWarning> fields_;
 };
 template<class T> class EmptyFunctionRegistryBase : public virtual FunctionRegistryBase<T> {
 public:
-    using Base = FunctionRegistryBase<T>;
+    using Base=FunctionRegistryBase<T>;
     using typename Base::Info;
     using typename Base::FunctionBuilder;
     using Base::register_function;
-    void register_function(const FunctionIdentifier &, Info, FunctionBuilder) override { unsupported(); }
-    T lookup_function(const FunctionIdentifier &, const Expression::Children &) const override { unsupported(); }
+    void register_function(const FunctionIdentifier &,Info,FunctionBuilder) const override { unsupported(); }
+    T lookup_function(const FunctionIdentifier &,const Expression::Children &) const override { unsupported(); }
     std::vector<FunctionIdentifier> list_function() const override { unsupported(); }
     Info lookup_function(const FunctionIdentifier &) const override { unsupported(); }
     FunctionBuilder lookup_function_builder(const FunctionIdentifier &) const override { unsupported(); }
-    bool drop_function(const FunctionIdentifier &) override { unsupported(); }
-    void clear() override { unsupported(); }
+    bool drop_function(const FunctionIdentifier &) const override { unsupported(); }
+    void clear() const override { unsupported(); }
 private:
     [[noreturn]] static void unsupported() { throw UnsupportedAnalysisPath("EmptyFunctionRegistry"); }
 };
-class FunctionRegistry : public virtual FunctionRegistryBase<Expression::Ptr> {
+class FunctionRegistry : public execution::PlanningHeapObject, public virtual FunctionRegistryBase<Expression::Ptr> {
 public:
-    inline static const auto &func_alias = function_alias_tag;
-    static const std::map<std::string, Info> &builtin_operators();
-    virtual std::shared_ptr<FunctionRegistry> clone() const { throw std::logic_error("FunctionRegistry clone not supported"); }
+    inline static const auto &func_alias=function_alias_tag;
+    static std::map<std::string,Info> builtin_operators();
+    virtual PlanningBorrow<const FunctionRegistry> clone() const { throw std::logic_error("FunctionRegistry clone not supported"); }
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);FunctionRegistryBase<Expression::Ptr>::Trace(visitor); }
+protected:
+    explicit FunctionRegistry(PlanningOwnerAccess &access) noexcept:PlanningHeapObject(access) {}
 };
-class SimpleFunctionRegistry : public SimpleFunctionRegistryBase<Expression::Ptr>, public FunctionRegistry {
+class SimpleFunctionRegistry : public FunctionRegistry,public SimpleFunctionRegistryBase<Expression::Ptr> {
+    struct GCArgs { RegistryGCArgs base; };
+    friend struct NodeFactory<SimpleFunctionRegistry>;
+    static GCArgs prepare(PlanningOwnerAccess &access,WarningSink warning={}) { return {prepare_base(access,std::move(warning))}; }
 public:
-    using SimpleFunctionRegistryBase::SimpleFunctionRegistryBase;
-    std::shared_ptr<FunctionRegistry> clone() const override {
-        std::lock_guard<std::recursive_mutex> lock(mutex_);
-        auto result = std::make_shared<SimpleFunctionRegistry>(warning_);
-        for (const auto &entry : function_builders_) result->internal_register_function(entry.first, entry.second.first, entry.second.second);
+    SimpleFunctionRegistry(PlanningOwnerAccess &access,GCArgs &&args) noexcept:SimpleFunctionRegistry(access,std::move(args.base)) {}
+    void Trace(cppgc::Visitor *visitor) const override { FunctionRegistry::Trace(visitor);SimpleFunctionRegistryBase<Expression::Ptr>::Trace(visitor); }
+    PlanningBorrow<const FunctionRegistry> clone() const override {
+        auto access=CurrentAccess::get();auto result=NodeFactory<SimpleFunctionRegistry>::make(access,warning_sink());
+        for (const auto &entry:fields_.get<0>()) result->internal_register_function(local_key(entry.first),access.local(entry.second.first),access.local(entry.second.second));
         return result;
     }
+protected:
+    SimpleFunctionRegistry(PlanningOwnerAccess &access,RegistryGCArgs &&base) noexcept:FunctionRegistry(access),SimpleFunctionRegistryBase(std::move(base)) {}
 };
-class EmptyFunctionRegistry final : public EmptyFunctionRegistryBase<Expression::Ptr>, public FunctionRegistry {
+class EmptyFunctionRegistry final : public FunctionRegistry,public EmptyFunctionRegistryBase<Expression::Ptr> {
+    struct GCArgs {};
+    friend struct NodeFactory<EmptyFunctionRegistry>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
 public:
-    static const std::shared_ptr<EmptyFunctionRegistry> &instance() {
-        static const std::shared_ptr<EmptyFunctionRegistry> singleton(new EmptyFunctionRegistry()); return singleton;
-    }
-    std::shared_ptr<FunctionRegistry> clone() const override { return instance(); }
-private:
-    EmptyFunctionRegistry() = default;
+    EmptyFunctionRegistry(PlanningOwnerAccess &access,GCArgs &&) noexcept:FunctionRegistry(access) {}
+    void Trace(cppgc::Visitor *visitor) const override { FunctionRegistry::Trace(visitor); }
+    static PlanningBorrow<const EmptyFunctionRegistry> instance() { auto access=CurrentAccess::get();return access.host_service<EmptyFunctionRegistry>("analysis.empty_function_registry",[](PlanningOwnerAccess &a){return NodeFactory<EmptyFunctionRegistry>::make(a);}); }
+    PlanningBorrow<const FunctionRegistry> clone() const override { return instance(); }
 };
 } // namespace cspark::catalyst
