@@ -58,7 +58,7 @@ SparkPlan::Ptr ExpandExec::copy_with_children(Children children) const {
 }
 SparkPlan::Ptr ExpandExec::copy_with_expressions(Expressions expressions) const {
     auto access = catalyst::CurrentAccess::get();
-    catalyst::ExpressionFieldRewriter rewrite(expressions);auto projections=rewrite.rewrite(projections());auto output=rewrite.rewrite(output());rewrite.require_consumed();
+    catalyst::ExpressionFieldRewriter rewrite(expressions);auto projections=rewrite.rewrite(this->projections());auto output=rewrite.rewrite(this->output());rewrite.require_consumed();
     return catalyst::NodeFactory<ExpandExec>::make(access, projections,output,child());
 }
 bool ExpandExec::same_parameters(const SparkPlan &plan) const {

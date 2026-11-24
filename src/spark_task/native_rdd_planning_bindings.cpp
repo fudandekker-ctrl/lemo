@@ -6,6 +6,7 @@
 #include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/duckdb/types.hpp"
 #include "cspark/native_planning/state.hpp"
+#include "cspark/native_planning/distribution.hpp"
 #include "cspark/rdd/coalesced_partitioner.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/exchange/validate_requirements.hpp"
@@ -571,7 +572,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     if (is_sort) {
         require(request.grouping_expressions.size()==1 && parent->get_num_partitions()>0,
             "native SortAggregate requires one grouping key and a nonzero actual partition domain");
-        require(c::SortOrder::ordering_satisfies(request.child->output_ordering(),inputordering),
+        require(c::SortOrder::ordering_satisfies(request.child->output_ordering(),input_ordering),
             "native SortAggregate input ordering is not satisfied");
     }
     c::AttributeSeq attributes(input);
@@ -599,7 +600,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             "native aggregate RDD requires uniform ordinary certified phase functions");
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
         require(function && !function->order_dependent(),"native aggregate RDD requires frozen order-independent native aggregate functions");
-        const auto buffers=function->agg_buffer_attributes(), incoming=function->inputagg_buffer_attributes();
+        const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
         require(buffers.size()==1 && incoming.size()==1,"native aggregate RDD requires one native state per function");
         auto state=qualify_native_aggregate_state(connection,*function);
         require(state && buffers[0]->data_type().EqualsIncludingCollation(state->state_type()) &&
@@ -683,9 +684,9 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
                     shuffle->get_num_partitions()==1 && !shuffle->hash_binding(),"native global Final requires actual Single Shuffle domain");
             } else {
                 const auto hash=access.cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
-                require(hash && shuffle->hash_binding() && shuffle->hash_binding()->inputordinals()==groups,
+                require(hash && shuffle->hash_binding() && shuffle->hash_binding()->input_ordinals()==groups,
                     "native grouped Final requires complete qualified Hash grouping occurrences");
-                shuffle->hash_binding()->validate(*hash,partial->region()->output(),shuffle->inputschema());
+                shuffle->hash_binding()->validate(*hash,partial->region()->output(),shuffle->input_schema());
                 for(size_t i=0;i<groups.size();++i)
                     require(access.cast<const c::AttributeReference>(input[groups[i]]) &&
                         shuffle->hash_binding()->matches_key(i,*access.cast<const c::AttributeReference>(input[groups[i]])),

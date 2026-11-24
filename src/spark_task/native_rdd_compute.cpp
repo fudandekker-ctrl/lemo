@@ -71,7 +71,7 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
     auto executor = std::shared_ptr<DuckDBExecutor>(std::move(unique_executor));
     auto lifetime = std::make_shared<InputLifetime>();
     lifetime->services = std::move(services);
-    lifetime->selected = std::move(selected);
+    if (selected) lifetime->selected.emplace(std::move(*selected));
     std::vector<NativeFileInput> files;
     if (input_ == Input::FixedSource) {
         const auto &uris = *lifetime->selected;

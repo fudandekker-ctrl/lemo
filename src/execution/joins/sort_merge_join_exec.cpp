@@ -111,7 +111,7 @@ c::SortOrder::Ordering SortMergeJoinExec::get_key_ordering(const Expressions &ke
     if (!c::SortOrder::ordering_satisfies(child_ordering, required)) return required;
     c::SortOrder::Ordering result;
     for (size_t i = 0; i < keys.size(); ++i) {
-        auto same = c::ExpressionSet(child_ordering[i]->children()).removed(keys[i]);
+        auto same = c::ExpressionSet(child_ordering[i]->children().to_vector()).removed(keys[i]);
         result.push_back(c::NodeFactory<c::SortOrder>::make(access, keys[i], c::SortDirection::ascending(), same.iterator()));
     }
     return result;
@@ -123,7 +123,7 @@ c::SortOrder::Ordering SortMergeJoinExec::output_ordering() const {
         auto l = get_key_ordering(left_keys(), left()->output_ordering()), r = get_key_ordering(right_keys(), right()->output_ordering());
         c::SortOrder::Ordering result;
         for (size_t i = 0; i < std::min(l.size(), r.size()); ++i) {
-            auto same = c::ExpressionSet(l[i]->same_order_expressions()).concat(r[i]->children());
+            auto same = c::ExpressionSet(l[i]->same_order_expressions()).concat(r[i]->children().to_vector());
             result.push_back(c::NodeFactory<c::SortOrder>::make(access, l[i]->child(), c::SortDirection::ascending(), same.iterator()));
         }
         return result;
