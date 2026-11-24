@@ -22,9 +22,10 @@
 namespace cspark::catalyst {
 // Scala's PlanExpression[_] erases the concrete subtype of a plan family.
 // Keep that traversal contract while retaining checked typed public access.
-class PlanExpressionNode {
+class PlanExpressionNode : public cppgc::GarbageCollectedMixin {
 public:
     virtual ~PlanExpressionNode() = default;
+    void Trace(cppgc::Visitor *) const override {}
     virtual AnyTreeNode::AnyPtr plan_node() const = 0;
     virtual Expression::Ptr with_new_plan_node(AnyTreeNode::AnyPtr) const = 0;
 };
@@ -33,6 +34,7 @@ public:
 template<class PlanType> class PlanExpression : public Expression, public PlanExpressionNode {
 public:
     using PlanPtr = PlanningBorrow<const PlanType>;
+    void Trace(cppgc::Visitor *visitor) const override { Expression::Trace(visitor); PlanExpressionNode::Trace(visitor); }
     AnyTreeNode::AnyPtr plan_node() const final { return plan(); }
     Expression::Ptr with_new_plan_node(AnyTreeNode::AnyPtr node) const final {
         auto access = execution::CurrentAccess::get();
