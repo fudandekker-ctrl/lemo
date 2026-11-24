@@ -19,7 +19,7 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
 AliasHelper::AliasMap AliasHelper::get_alias_map(const Project &project) {
-    return get_alias_map(project.project_list());
+    return get_alias_map(project.project_list().to_vector());
 }
 AliasHelper::AliasMap AliasHelper::get_alias_map(const Aggregate &aggregate) {
     AliasMap::Entries aliases;
