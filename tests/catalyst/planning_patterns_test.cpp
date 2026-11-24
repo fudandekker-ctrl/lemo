@@ -19,23 +19,28 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include <iostream>
 
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
+
 using namespace cspark::catalyst;
 using Ptr = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
 using Extract = ExtractFiltersAndInnerJoins;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 Ptr source(const char *name) {
-    return NodeFactory<SubqueryAlias>::make(CurrentAccess::get(),name, NodeFactory<Project>::make(CurrentAccess::get(),
-        Project::ProjectList{NodeFactory<Alias>::make(CurrentAccess::get(),Literal::true_literal(), name)},
-        NodeFactory<OneRowRelation>::make(CurrentAccess::get())));
+    return make_node<SubqueryAlias>(name, make_node<Project>(Project::ProjectList{make_node<Alias>(Literal::true_literal(), name)},
+        make_node<OneRowRelation>()));
 }
-Ptr join(Ptr l, Ptr r, JoinType::Ptr type = NodeFactory<Inner>::make(CurrentAccess::get()),
+Ptr join(Ptr l, Ptr r, JoinType::Ptr type = make_node<Inner>(),
          std::optional<Expr> condition = {}, JoinHint hint = JoinHint::NONE) {
-    return NodeFactory<Join>::make(CurrentAccess::get(),std::move(l), std::move(r), std::move(type), std::move(condition), hint);
+    return make_node<Join>(std::move(l), std::move(r), std::move(type), std::move(condition), hint);
 }
-Ptr filter(Expr e, Ptr child) { return NodeFactory<Filter>::make(CurrentAccess::get(),std::move(e), std::move(child)); }
-Expr both(Expr a, Expr b) { return NodeFactory<And>::make(CurrentAccess::get(),std::move(a), std::move(b)); }
+Ptr filter(Expr e, Ptr child) { return make_node<Filter>(std::move(e), std::move(child)); }
+Expr both(Expr a, Expr b) { return make_node<And>(std::move(a), std::move(b)); }
 void expect(Ptr plan, std::vector<Ptr> inputs, std::vector<bool> cross, Expression::Children predicates) {
     const auto result = Extract::unapply(plan);
     check(result.has_value() && result->inputs.size() == inputs.size(), "extraction arity");
@@ -50,24 +55,24 @@ void source_join_cases() {
     auto p = x->output()[0], q = y->output()[0], r = z->output()[0];
     check(!Extract::unapply(x) && !Extract::unapply(filter(p, x)), "source and non-join Filter do not match");
     expect(join(x, y), {x, y}, {false, false}, {});
-    expect(join(x, y, NodeFactory<Inner>::make(CurrentAccess::get()), p), {x, y}, {false, false}, {p});
+    expect(join(x, y, make_node<Inner>(), p), {x, y}, {false, false}, {p});
     expect(filter(p, join(x, y)), {x, y}, {false, false}, {p});
     expect(join(join(x, y), z), {x, y, z}, {false, false, false}, {});
     expect(join(filter(p, join(x, y)), z), {x, y, z}, {false, false, false}, {p});
     auto right = join(x, z);
     expect(join(join(x, y), right), {x, y, right}, {false, false, false}, {});
     expect(filter(p, join(join(x, y), right)), {x, y, right}, {false, false, false}, {p});
-    expect(join(x, y, NodeFactory<Cross>::make(CurrentAccess::get())), {x, y}, {true, true}, {});
-    expect(join(join(x, y, NodeFactory<Cross>::make(CurrentAccess::get())), z, NodeFactory<Cross>::make(CurrentAccess::get())),
+    expect(join(x, y, make_node<Cross>()), {x, y}, {true, true}, {});
+    expect(join(join(x, y, make_node<Cross>()), z, make_node<Cross>()),
            {x, y, z}, {true, true, true}, {});
-    expect(join(join(x, y, NodeFactory<Cross>::make(CurrentAccess::get()), p), z, NodeFactory<Cross>::make(CurrentAccess::get())),
+    expect(join(join(x, y, make_node<Cross>(), p), z, make_node<Cross>()),
            {x, y, z}, {true, true, true}, {p});
-    expect(join(join(x, y, NodeFactory<Inner>::make(CurrentAccess::get()), p), z, NodeFactory<Cross>::make(CurrentAccess::get())),
+    expect(join(join(x, y, make_node<Inner>(), p), z, make_node<Cross>()),
            {x, y, z}, {false, false, true}, {p});
-    expect(join(join(x, y, NodeFactory<Cross>::make(CurrentAccess::get()), p), z),
+    expect(join(join(x, y, make_node<Cross>(), p), z),
            {x, y, z}, {true, true, false}, {p});
-    auto left = filter(both(q, q), join(x, y, NodeFactory<Inner>::make(CurrentAccess::get()), both(p, p)));
-    expect(filter(both(r, p), join(left, z, NodeFactory<Inner>::make(CurrentAccess::get()), q)),
+    auto left = filter(both(q, q), join(x, y, make_node<Inner>(), both(p, p)));
+    expect(filter(both(r, p), join(left, z, make_node<Inner>(), q)),
            {x, y, z}, {false, false, false}, {p, p, q, q, q, r, p});
 }
 class Flagged final : public UnaryExpression {
@@ -93,7 +98,7 @@ protected:
     }
     size_t parameter_hash() const override { return stable() | (broken() << 1); }
     Ptr copy_with_children(Children children) const override {
-        return NodeFactory<Flagged>::make(CurrentAccess::get(),children.at(0), stable(), broken());
+        return make_node<Flagged>(children.at(0), stable(), broken());
     }
 private:
     bool stable()const{return fields_.get<0>();}bool broken()const{return fields_.get<1>();}
@@ -104,38 +109,38 @@ void boundaries() {
     auto p = x->output()[0];
     for (const auto &hint : {JoinHint{HintInfo{BROADCAST}, {}}, JoinHint{{}, HintInfo{}},
                              JoinHint{HintInfo{}, {}}}) {
-        auto hinted = join(x, y, NodeFactory<Inner>::make(CurrentAccess::get()), p, hint);
+        auto hinted = join(x, y, make_node<Inner>(), p, hint);
         check(!Extract::unapply(hinted) && !Extract::unapply(filter(p, hinted)), "any present hint stops root match");
         expect(join(hinted, z), {hinted, z}, {false, false}, {});
         auto filtered = filter(p, hinted);
-        expect(join(filtered, z, NodeFactory<Cross>::make(CurrentAccess::get())), {filtered, z}, {true, true}, {});
+        expect(join(filtered, z, make_node<Cross>()), {filtered, z}, {true, true}, {});
     }
-    for (JoinType::Ptr type : {JoinType::Ptr(NodeFactory<LeftOuter>::make(CurrentAccess::get())),
-                              JoinType::Ptr(NodeFactory<LeftSemi>::make(CurrentAccess::get())),
-                              JoinType::Ptr(NodeFactory<LeftAnti>::make(CurrentAccess::get())),
-                              JoinType::Ptr(NodeFactory<LeftSingle>::make(CurrentAccess::get()))}) {
+    for (JoinType::Ptr type : {JoinType::Ptr(make_node<LeftOuter>()),
+                              JoinType::Ptr(make_node<LeftSemi>()),
+                              JoinType::Ptr(make_node<LeftAnti>()),
+                              JoinType::Ptr(make_node<LeftSingle>())}) {
         auto opaque = join(x, y, type, p);
         expect(opaque, {opaque}, {false}, {}); // Source unapply accepts non-inner Join roots.
         check(!Extract::unapply(filter(p, opaque)), "Filter over non-inner Join does not match");
-        expect(join(opaque, z, NodeFactory<Cross>::make(CurrentAccess::get())), {opaque, z}, {true, true}, {});
+        expect(join(opaque, z, make_node<Cross>()), {opaque, z}, {true, true}, {});
     }
     auto hidden = filter(p, filter(p, join(x, y)));
     check(!Extract::unapply(hidden), "only immediately adjacent Filter/Join matches");
-    auto unstable = NodeFactory<Flagged>::make(CurrentAccess::get(),p, false);
+    auto unstable = make_node<Flagged>(p, false);
     expect(filter(unstable, join(x, y)), {x, y}, {false, false}, {unstable});
-    auto project = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{p}, join(x, y));
+    auto project = make_node<Project>(Project::ProjectList{p}, join(x, y));
     check(!Extract::unapply(project), "extractor does not peel Project or aliases");
-    auto manual = Extract::flatten_join(x, NodeFactory<Cross>::make(CurrentAccess::get()));
+    auto manual = Extract::flatten_join(x, make_node<Cross>());
     check(manual.inputs.size() == 1 && manual.inputs[0].second->explicit_cartesian(), "explicit fallback parent type");
 }
 void deterministic_prefix() {
     auto base = source("base");
     auto p = base->output()[0];
-    auto unstable = NodeFactory<Flagged>::make(CurrentAccess::get(),p, false);
-    auto throwing = NodeFactory<Flagged>::make(CurrentAccess::get(),p, true);
-    auto broken = NodeFactory<Flagged>::make(CurrentAccess::get(),p, true, true);
+    auto unstable = make_node<Flagged>(p, false);
+    auto throwing = make_node<Flagged>(p, true);
+    auto broken = make_node<Flagged>(p, true, true);
     auto project = [&](Expr e, Ptr child) -> Ptr {
-        return NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{NodeFactory<Alias>::make(CurrentAccess::get(),e, "out")}, child);
+        return make_node<Project>(Project::ProjectList{make_node<Alias>(e, "out")}, child);
     };
     using Pattern = NodeWithOnlyDeterministicProjectAndFilter;
     check(Pattern::unapply(filter(p, project(p, base))) == base, "strip mixed deterministic prefix");
@@ -144,10 +149,10 @@ void deterministic_prefix() {
     auto stop_project = project(unstable, base);
     check(Pattern::unapply(project(p, stop_filter)) == stop_filter, "stop exactly at nondeterministic Filter");
     check(Pattern::unapply(filter(p, stop_project)) == stop_project, "stop exactly at nondeterministic Project");
-    auto empty = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{}, base);
+    auto empty = make_node<Project>(Project::ProjectList{}, base);
     check(Pattern::unapply(empty) == base, "empty Project is deterministic");
-    auto short_circuit = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{
-        NodeFactory<Alias>::make(CurrentAccess::get(),unstable, "unstable"), NodeFactory<Alias>::make(CurrentAccess::get(),broken, "broken")}, base);
+    auto short_circuit = make_node<Project>(Project::ProjectList{
+        make_node<Alias>(unstable, "unstable"), make_node<Alias>(broken, "broken")}, base);
     check(Pattern::unapply(short_circuit) == short_circuit, "preserve forall short circuit");
     try { Pattern::unapply(filter(broken, base)); throw std::logic_error("missing binding failure"); }
     catch (const std::runtime_error &e) { check(std::string(e.what()) == "determinism fact unavailable", "propagate fact failure"); }

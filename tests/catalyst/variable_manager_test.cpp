@@ -22,12 +22,18 @@
 #include "cspark/catalyst/sql_scripting_local_variable_manager.hpp"
 #include <future>
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
+
 using namespace cspark::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 VariableDefinition definition(const std::string &name, int value) {
     return {Identifier::of({"session"}, name), "DEFAULT " + std::to_string(value),
-            NodeFactory<Literal>::make(CurrentAccess::get(),duckdb::Value::INTEGER(value))};
+            make_node<Literal>(duckdb::Value::INTEGER(value))};
 }
 class Plugin final : public CatalogPlugin {
     struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
@@ -46,7 +52,7 @@ public:
     void set_current_database_with_name_check(const std::string &name,const std::function<void(const std::string &)> &check_name)const override{check_name(name);}
 };
 void state_and_errors() {
-    auto manager=NodeFactory<TempVariableManager>::make(CurrentAccess::get());
+    auto manager=make_node<TempVariableManager>();
     check(manager->is_empty() && !manager->get({"missing"}) && !manager->remove({"missing"}), "initial state and absent get/remove");
     auto first = definition("v", 1), replacement = definition("v", 2);
     manager->create({"v"}, first, false);
@@ -115,7 +121,7 @@ void catalog_ownership_and_atomic_create(cspark::execution::PlanningHeapHost &ho
 }
 void lexical_context() {
     using Context = SqlScriptingLocalVariableManager;
-    auto outer=NodeFactory<TempVariableManager>::make(CurrentAccess::get()),inner=NodeFactory<TempVariableManager>::make(CurrentAccess::get());
+    auto outer=make_node<TempVariableManager>(),inner=make_node<TempVariableManager>();
     outer->create({"v"}, definition("v", 1), false);
     auto handle = Context::create(outer);
     check(!Context::get(), "creating handle does not install state");

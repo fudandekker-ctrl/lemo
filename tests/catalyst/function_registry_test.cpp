@@ -18,12 +18,18 @@
 #include "cspark/catalyst/analysis/function_registry.hpp"
 #include "cspark/catalyst/analysis/unresolved_function.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
+
 using namespace cspark::catalyst;
 using Expr = Expression::Ptr;
 using Base = FunctionRegistryBase<Expr>;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
-auto integer(int n = 1) { return NodeFactory<Literal>::make(CurrentAccess::get(),duckdb::Value::INTEGER(n)); }
+auto integer(int n = 1) { return make_node<Literal>(duckdb::Value::INTEGER(n)); }
 template<class E, class F> void rejects(F f) {
     bool caught = false; try { f(); } catch (const E &) { caught = true; }
     check(caught, "expected rejection missing");
@@ -35,9 +41,9 @@ void identifier_and_node_contract() {
     check(!(FunctionIdentifier("db.f") == FunctionIdentifier("f", "db")), "one-part dotted name is not database-qualified identity");
     rejects<std::invalid_argument>([] { FunctionIdentifier invalid("f", {}, "catalog"); });
     auto argument = integer(1), filter = integer(2);
-    auto ordering = NodeFactory<SortOrder>::make(CurrentAccess::get(),integer(3), SortDirection::descending());
+    auto ordering = make_node<SortOrder>(integer(3), SortDirection::descending());
     for (bool with_filter : {false, true}) for (bool with_order : {false, true}) {
-        auto function = NodeFactory<UnresolvedFunction>::make(CurrentAccess::get(),std::vector<std::string>{"db", "f"}, Expression::Children{argument}, true,
+        auto function = make_node<UnresolvedFunction>(std::vector<std::string>{"db", "f"}, Expression::Children{argument}, true,
             with_filter ? std::optional<Expr>(filter) : std::nullopt, true, with_order ? SortOrder::Ordering{ordering} : SortOrder::Ordering{}, true);
         check(!function->resolved() && !function->foldable() && function->pretty_name() == "`db`.`f`" &&
               function->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_FUNCTION), "permanent unresolved descriptor");
@@ -45,7 +51,7 @@ void identifier_and_node_contract() {
         if (with_filter) check(function->children()[1] == filter, "filter follows arguments");
         Expression::Children children(function->children().begin(),function->children().end()); children[0] = integer(4);
         if (with_filter) children[1] = integer(5);
-        if (with_order) children.back() = NodeFactory<SortOrder>::make(CurrentAccess::get(),integer(6), SortDirection::ascending());
+        if (with_order) children.back() = make_node<SortOrder>(integer(6), SortDirection::ascending());
         auto copy = CurrentAccess::get().cast<const UnresolvedFunction>(function->with_new_children(children));
         check(copy && copy->arguments()[0] == children[0] && copy->name_parts() == function->name_parts() &&
               copy->is_distinct() && copy->ignore_nulls() && copy->is_internal() && bool(copy->filter()) == with_filter &&
@@ -60,16 +66,16 @@ void identifier_and_node_contract() {
     }
 }
 void info_contract() {
-    auto simple=NodeFactory<ExpressionInfo>::make(CurrentAccess::get(),"NativeAdapter","f");
+    auto simple=make_node<ExpressionInfo>("NativeAdapter","f");
     check(simple->get_name() == "f" && simple->get_usage() == "N/A." && !simple->get_db() && simple->get_extended().find("for f") != std::string::npos, "source missing metadata defaults and placeholder");
-    auto full=NodeFactory<ExpressionInfo>::make(CurrentAccess::get(),"Adapter", "db", "f", "_FUNC_(x)", "args", "    Examples: _FUNC_()", "    note  ",
+    auto full=make_node<ExpressionInfo>("Adapter", "db", "f", "_FUNC_(x)", "args", "    Examples: _FUNC_()", "    note  ",
                         "math_funcs", "4.0.1", "    old  ", "built-in");
     check(full->get_usage() == "f(x)" && full->get_original_examples().find("_FUNC_") != std::string::npos && full->get_examples().find("f()") != std::string::npos &&
           full->get_extended().find("Note:\n      note") != std::string::npos && full->get_extended().find("Since: 4.0.1") != std::string::npos &&
           full->get_extended().find("Deprecated:\n      old") != std::string::npos && full->get_db() == "db", "complete owned documentation fields");
-    auto legacy=NodeFactory<ExpressionInfo>::make(CurrentAccess::get(),std::nullopt,std::nullopt,"f","_FUNC_","legacy extended"); check(legacy->get_extended() == "legacy extended", "old extended constructor uses arguments");
+    auto legacy=make_node<ExpressionInfo>(std::nullopt,std::nullopt,"f","_FUNC_","legacy extended"); check(legacy->get_extended() == "legacy extended", "old extended constructor uses arguments");
     auto make = [](std::string note, std::string group, std::string since, std::string deprecated, std::string source) {
-        return NodeFactory<ExpressionInfo>::make(CurrentAccess::get(),"Adapter",std::nullopt,"f",std::nullopt, "", "", std::move(note), std::move(group), std::move(since), std::move(deprecated), std::move(source));
+        return make_node<ExpressionInfo>("Adapter",std::nullopt,"f",std::nullopt, "", "", std::move(note), std::move(group), std::move(since), std::move(deprecated), std::move(source));
     };
     for (const auto &source : {"built-in", "hive", "python_udf", "scala_udf", "sql_udf", "java_udf", "python_udtf", "internal"})
         check(make("", "", "", "", source)->get_source() == source, "source labels retained without claiming these execution engines");
@@ -82,7 +88,7 @@ void info_contract() {
     }
     check(make("", "", "3.anything", "", "")->get_since() == "3.anything", "constructor validates major version only, not full x.y.z");
     rejects<std::invalid_argument>([&] { make("", "", "not-a-number", "", ""); });
-    rejects<std::logic_error>([] { NodeFactory<ExpressionInfo>::make(CurrentAccess::get(),"Adapter",std::nullopt,"f$","_FUNC_","")->get_usage(); });
+    rejects<std::logic_error>([] { make_node<ExpressionInfo>("Adapter",std::nullopt,"f$","_FUNC_","")->get_usage(); });
 }
 struct BuilderFailure : std::runtime_error { BuilderFailure() : std::runtime_error("builder failed") {} };
 class Counter final : public cspark::execution::PlanningHeapObject {
