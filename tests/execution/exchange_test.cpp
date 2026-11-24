@@ -42,6 +42,7 @@ protected:
 } // namespace
 namespace cspark::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::MetadataRDD>> {
+    static std::shared_ptr<::MetadataRDD> prepare(std::shared_ptr<::MetadataRDD> value){validate(value);return value;}
     static void validate(const std::shared_ptr<::MetadataRDD> &value) { if (!::MetadataRDD::is_source(value)) throw std::invalid_argument("metadata RDD requires its actual native source owner"); }
 };
 }

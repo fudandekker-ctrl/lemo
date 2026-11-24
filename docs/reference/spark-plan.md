@@ -1067,3 +1067,6 @@ BaseLimit的b6cc6058固定快照独立审查确认一项P2：实际Sort(k)→Pro
 
 
 全图迁移集中构建的物理夹具配套（隔离分支，尚未重验）：Range/投影属性/ShuffledJoin/具体Join的owner内动态类型断言使用现有Borrow受检访问，移除旧shared-pointer get调用；Union保重复孩子及顺序的比较通过成员视图显式vector快照，聚合表达式观察同样快照。ReusedExchange生命周期夹具显式调用SparkPlan::prepare，避开同名私有分配工厂，仍核同一exchange/RDD身份和原准备次数。所有原断言字符串与数量保留，未改产品分布/排序/Join/Exchange状态或公共Borrow合同。固定collector 4e8556c99的424项集中构建尚在收集错误，本配套未构建/执行，不据此称所有物理或生产交接已通过。
+
+
+集中注册构建第二轮的Exchange/Window夹具配套（未重验）：MetadataRDD专属NativeQualification补prepare，先调用已有is_source校验再复用同一native宿主，不允许任意shared RDD；OptimizeWindowFunctions原Window/WindowSpec构造显式取partition/order成员视图快照。原生命周期、native身份、窗口规则及拒绝/断言字符串不改，未增加通用资格或产品执行机制。collector 5706834fb的424项构建仍在原快照收集阶段，未运行测试。

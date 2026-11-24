@@ -37,7 +37,7 @@ struct Fixture{
     }
     cspark::execution::PlanningBorrow<const c::Window> window(Expr function,cspark::execution::PlanningBorrow<const c::WindowSpecDefinition> spec){
         auto alias=make_node<c::Alias>(make_node<c::WindowExpression>(std::move(function),spec),"result");
-        return make_node<c::Window>(c::Window::WindowExpressions{alias},spec->partition_spec(),spec->order_spec(),leaf);
+        return make_node<c::Window>(c::Window::WindowExpressions{alias},spec->partition_spec().to_vector(),spec->order_spec().to_vector(),leaf);
     }
 };
 cspark::execution::PlanningBorrow<const c::WindowExpression> expression(const LP &plan){auto w=cspark::execution::CurrentAccess::get().cast<const c::Window>(plan);check(bool(w),"same Window root");return cspark::execution::CurrentAccess::get().cast<const c::WindowExpression>(cspark::execution::CurrentAccess::get().cast<const c::Alias>(w->window_expressions()[0])->child());}
@@ -90,7 +90,7 @@ void source_shapes_and_qualification(){
     auto native=cspark::bind_native_nth_value(*f.connection,unbound);auto changed=native->with_new_children({f.v,number(2)});check(!changed->resolved(),"offset change invalidates old native binding");
     rejects([&]{cspark::compile_native_nth_value_window_expression(*f.connection,*make_node<c::WindowExpression>(native,f.spec(false,true,false)),c::AttributeSeq(f.attrs));},"requires analyzed ORDER");
     rejects([&]{cspark::compile_native_nth_value_window_expression(*f.connection,*make_node<c::WindowExpression>(native,f.spec(false,true,true,c::RangeFrame)),c::AttributeSeq(f.attrs));},"qualified ROWS frame");
-    auto unresolved_frame=make_node<c::WindowSpecDefinition>(c::Expression::Children{f.p},f.spec(false)->order_spec(),make_node<c::UnspecifiedFrame>());
+    auto unresolved_frame=make_node<c::WindowSpecDefinition>(c::Expression::Children{f.p},f.spec(false)->order_spec().to_vector(),make_node<c::UnspecifiedFrame>());
     rejects([&]{cspark::compile_native_nth_value_window_expression(*f.connection,*make_node<c::WindowExpression>(native,unresolved_frame),c::AttributeSeq(f.attrs));},"requires analyzed ORDER");
 
     rejects([&]{cspark::bind_native_nth_value(*f.connection,zero);},"VALUE_OUT_OF_RANGE");
