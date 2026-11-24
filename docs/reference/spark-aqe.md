@@ -112,7 +112,7 @@ managed Factory Root保留实际NativeShuffledPlanningRDD.region中的detached E
 | LogicalQueryStage / logical_、physical_ | [当前C++](../../include/cspark/execution/adaptive/logical_query_stage.hpp)为non-child强引用，physical对象可被多轮规划复用 | 保持同对象、同完成cell的可见性；外部仅保留LP或PP时均不能悬空；内部边不能意外反过来保活所有外部拥有根 |
 | QueryStageExec / plan_、canonicalized_、共享result/error引用 | [当前C++](../../include/cspark/execution/adaptive/query_stage_exec.hpp)保留非普通孩子plan、冻结canonical身份及共享完成事实 | 图寿命与任务/物化句柄寿命分别证明；普通clone与reuse不得混用；future/事件仍存活时不能释放其访问对象 |
 | AdaptiveExecutionContext / session、qe | 固定源949–964，当前未实现 | 处理第二种QE/wrapper/context环，并保留共享子查询及缓存访问主QE/会话元信息的合法期，不能仅用weak消掉边后依赖偶然其它owner |
-| AdaptiveExecutionContext / stageCache、subqueryCache | 固定源strong canonical key和值，跨主/子查询共享；当前未实现 | cache属于复用而非Attempt状态；保留键/值/复用stage的寿命，明确共享context整体释放条件 |
+| AdaptiveExecutionContext / stageCache、subqueryCache | 固定源strong canonical key和值，跨主/子查询共享；已迁owner内受管缓存并通过限定身份/环寿命测试，生产控制器共享接线仍缺 | cache属于复用而非Attempt状态；保留键/值/复用stage的寿命，明确共享context整体释放条件 |
 | CacheManager.cachedData / relation→CachedRDDBuilder.cachedPlan | 固定源长期根；当前QueryExecutionSession只定义use_cached_data交接，真实缓存尚未接入 | 正确跨越创建缓存的局部QE及后续查询；uncache/RDD unpersist与最后一个plan/reader根释放不是同一个事件 |
 | SubqueryExpression/ExecSubqueryExpression / 内部plan字段 | 现有[PlanExpression桥](catalyst-query-plan.md)跨LP/PP家族而不成为普通child；后续AQE共享执行子查询未完成 | 作用域、异步回调及句柄逃逸均须携带正确寿命，不能只遍历普通children便认定没有持有边 |
 | TreeNode / children、non-child参数、plan-valued tags及缓存 | [当前TreeNode](../../include/cspark/catalyst/trees/tree_node.hpp)以shared_ptr和typed tag/std::any承载，未更换指针模型 | 若选择新的内部边/外部根模型，必须覆盖构造器、clone/map/copy、容器、标签及对外getter；未遍历的字段不能靠“同一query”假设自动安全 |
@@ -497,7 +497,7 @@ owner方法内需要当前Access时用受限CurrentAccess提供的受检按值ac
 | 所属模块 / 待办或阻塞 | 影响与完成条件 |
 |---|---|
 | execution/exchange / Shuffle、Broadcast QueryStage具体类 | 具体ShuffleQueryStage及execution-local runtime/typed completion、actual reuse映射和原生完成observer已接入并通过限定验证，见[合同](#native-shuffle-query-stage-observer)。独立map-stage取消明确不支持；完整失败/恢复、Broadcast stage及其runtime仍待接入，不能由本批验收替代 |
-| adaptive / AdaptiveExecutionContext | 已按固定源真实定义与stageCache消费实现owner内受管类型，session/qe、canonical subquery/stage两类缓存和shuffleIds均由同一图持有；单owner替代TrieMap并发访问，缓存first-writer保持原对象，不发布Completion或Attempt事实。首包未构建/运行；QE原保留阶段夹具已接context Root，缓存完整命中/跨子查询共享及第二类QE/context环、控制器实际消费者仍待后继，生产回链保护不变 |
+| adaptive / AdaptiveExecutionContext | 已按固定源真实定义与stageCache消费实现owner内受管类型，session/qe、canonical subquery/stage两类缓存和shuffleIds均由同一图持有；单owner替代TrieMap并发访问，缓存first-writer保持原对象，不发布Completion或Attempt事实。首包及缓存命中/first-writer/查询隔离/Context↔Stage环寿命已获下述集中验证；QE原保留阶段夹具通过context Root保活，真实跨子查询控制器共享及第二类QE/context环、控制器实际消费者仍待后继，生产回链保护不变 |
 | adaptive / AdaptiveSparkPlanExec与插入规则 | 事件队列、成功/失败发布、Broadcast优先启动、逻辑stage替换、重规划/安装、失败取消仍未迁入；固定InsertAdaptiveSparkPlan源码已核读入口及资格，但未以抽象stage验收这些机制。按原模块完成后才能放行默认preparations/AQE |
 | adaptive / TableCache、ResultQueryStage | 本批未实现这两类；保留其独立lazy缓存与结果线程上下文/完成异常解包职责，不借Exchange基类模拟。先核对runtime/RDD及结果所有者再接入与验证 |
 | execution/query ownership / PP→LP回链 | JVM GC允许PP→LogicalQueryStage→PP环；隔离迁移已采用Member，但完整源关系和长期根验收尚未闭合。SparkPlan.set_logical_link对普通树、表达式子查询以及EmptyRelation.logical保留字段中含typed LogicalQueryStage的输入在改动任何tag前明确拒绝；因此尚不能执行AQE重规划回链。先按[规划图生命周期约束](#planning-graph-lifetime)确定外部根与内部引用交接，覆盖第二种QE/context环和长期缓存，再启用该路径；不以全局弱化普通logical link换取表面无环 |
@@ -589,3 +589,8 @@ C++首包新增同名类于原spark-execution owner，真实Session/QE和缓存k
 Context缓存实际对象夹具已补：以原ExchangeQueryStageExec/BaseSubqueryExec派生元数据对象，核不同但fast_equals的canonical键命中、两cache保首次实际对象、独立查询不共享、插入不发布materialization；以Context↔Stage Member环验证跨frame/GC保活、Context Root→Stage Root交接和最后撤根回收。所有对象禁止任务提交/取消及假物化，Stage生命周期计数只用于回收断言。此证明范围是cache环及持有的QE/session，不替代尚未实现的AdaptiveSparkPlanExec→Context→QE实际控制器环。首包与此夹具将集中验证，当前尚未构建/运行。
 
 Context/cache集中首轮在源码编译阶段停止、零测试执行（runner标签environment-failure不作为环境归因）：QE.session为私有访问器，context身份校验现通过限定AdaptiveExecutionContext友元保原封装，未公开通用getter；原保留阶段夹具从Context取回基类QE后显式cast原Query派生类型再读原prepare/planner计数。测试构造时用原Session实参核两者身份，不绕过prepare身份检查；原阶段不重算断言保持。首轮报告 `20261125-aqe-context-cache-lifetime-r1/report.json` 保留，待同组选项重验。
+
+
+collector 05f5e801c 的[Context/cache关联四项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-aqe-context-cache-lifetime-r2/report.json)全部构建及运行通过：spark_query_execution、spark_query_stage、spark_reuse_exchange_and_subquery、module_boundaries。新增实际缓存对象/等价canonical key/首次对象/独立查询/无假publication、Context↔Stage环跨GC/Root交接/末根释放，以及原QE阶段保活和不重算断言通过。首轮新增访问控制/基类fixture编译失败报告保留；本结果只证明受管context基础，不证明生产AQE安装、真正控制器QE环或跨子查询cache接线，未新增独立审查。
+
+下一公共消费者依据已实读固定 LogicalQueryStageStrategy.scala 全文（33–60）：顺序为带Broadcast stage的等值Join、单列null-aware anti、一般Join，最后才是LogicalQueryStage物理计划返回，且须先于普通Join策略。现BroadcastQueryStageExec缺失，BroadcastExchangeLike亦明确缺真实relation/completion/submission/cancel角色。不能只迁普通stage分支并宣称该策略完整；下一工作包先核并接Broadcast stage及其原future/复用/publication交接，再迁完整策略。继续复用已确认的受管outcome/显式外部句柄，新增runtime合同如需扩展原权威或核心方向，按AGENTS先讨论；不默认放开受保护back-link。
