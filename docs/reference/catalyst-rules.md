@@ -3693,6 +3693,9 @@ INVALID_SQL_ARG保留42K08、name与arg表达式Origin；CheckAnalysis在原seed
 
 [真实测试](../../tests/duckdb/implicit_type_coercion_test.cpp)连接 ResolveFunctions/FunctionResolution/registry→声明参数类型的 ApplyFunctionExpression→ImplicitTypeCasts→完整原生函数，保留定义/输出身份；另接既有 native 二元算术/比较binder，并验证typed NULL、Decimal职责、Implicit→DateTimeOperations原Combined次序、未解析/analyzed、不可转换保留与compiler拒绝、provider错误/非法描述及closure寿命。注意：source二元换子不伪造 native父绑定；一般Analyzer原生准备的生产接入仍缺，测试显式调用真实binder。[新测试最终报告](../../runs/test-runner/20261123-implicit-type-coercion-final-r4/report.json)通过；[首轮六项执行报告](../../runs/test-runner/20261123-implicit-type-coercion-final-r2/report.json)中其余五项通过。新测试初次因读取未解析输出ExprId而失败；[随后单项报告](../../runs/test-runner/20261123-implicit-type-coercion-final-r3/report.json)因夹具期望更深层错误文本而失败，公开compiler入口实际先拒绝未解析表达式；两处按现有合同纠正。期间补完整公共类型provider的不完整结果拒绝，未改变既有规则行为。最初准备另因optional给不可变AnnotatedType赋值而编译失败，已改emplace，不将runner的environment-failure解释为外部环境故障。其余五项代码/测试未变，当前制品哈希可复用；不据此宣称完整普通/ANSI组合、默认Analyzer或PG SQL已接通。
 
+全图迁移隔离分支已适配Implicit原完整消费者：真实registry/Session/Catalog/ResolveFunctions链路及规则/helper全部经NodeFactory分配；Builder显式捕获原native函数定义，名称resolver与负向provider使用确切PlanningClosure，Combined的Cast服务显式持受控连接。保原23处check调用（含辅助函数）、11处rejects调用及全部原字符串/SQL，未改产品类型选择、默认Analyzer装配或Task协议。本包尚未构建/运行，待与IN、FunctionArgument在固定collector快照集中验证；作者静态核对不替代独立审查。
+
+
 待办（不从最终目标移除）：完整普通/ANSI typeCoercionRules原序列、ProcedureArgumentCoercion、DecimalPrecision、其余输入族/附件及ScalaUDF、默认分析的native父节点准备与真实目录供给仍未闭合；完成须补齐必要原规则、native资格、真实消费者及范围匹配验证。固定 TypeCoercionSuite 的 datetime comparison/NULL输入主题已读取，Numeric NULL的源Double预期不被拿来冒充本native抽象族已支持；未运行JVM套件。
 
 

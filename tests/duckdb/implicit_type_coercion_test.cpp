@@ -1,3 +1,7 @@
+#include "../planning_fixture.hpp"
+#include "../execution/managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 #include "cspark/native_planning/catalyst_type_coercion.hpp"
 #include "cspark/native_planning/catalyst_callable.hpp"
 #include "cspark/native_planning/catalyst_arithmetic.hpp"
@@ -21,6 +25,7 @@
 namespace {
 using namespace cspark::catalyst;
 namespace d = duckdb;
+using cspark::test::planning_node;using cspark::test::planning_cast;
 using E = Expression::Ptr;
 using P = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -28,117 +33,123 @@ template<class F> void rejects(F action, const std::string &text) {
     try { action(); } catch (const std::exception &e) { if (std::string(e.what()).find(text) != std::string::npos) return; throw; }
     throw std::runtime_error("expected rejection");
 }
-E lit(d::Value v) { return std::make_shared<Literal>(std::move(v)); }
+E lit(d::Value v) { return planning_node<Literal>(std::move(v)); }
 E number(int v) { return lit(d::Value::INTEGER(v)); }
-P project(E e) { return std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(std::move(e), "v")}, std::make_shared<OneRowRelation>()); }
-E value(const P &p) { return std::dynamic_pointer_cast<const Alias>(std::dynamic_pointer_cast<const Project>(p)->project_list()[0])->child(); }
+P project(E e) { return planning_node<Project>(Project::ProjectList{planning_node<Alias>(std::move(e), "v")}, planning_node<OneRowRelation>()); }
+E value(const P &p) { return planning_cast<const Alias>(planning_cast<const Project>(p)->project_list()[0])->child(); }
 d::Value oracle(d::Connection &connection, const std::string &sql) {
     auto r = connection.Query(sql); check(!r->HasError(), "SQL oracle failed"); auto c = r->Fetch(); check(c && c->size() == 1, "oracle cardinality"); return c->GetValue(0, 0);
 }
-class Session final : public SessionCatalog {
+class Session final:public SessionCatalog {
+    struct GCArgs { BaseGCArgs base; };
+    friend struct cspark::catalyst::NodeFactory<Session>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const FunctionRegistry> registry,
+        PlanningBorrow<const FunctionRegistry> builtins) { return {prepare_base(access,registry,builtins)}; }
 public:
-    using SessionCatalog::SessionCatalog;
-    std::string get_current_database() const override { return "default"; }
-    void set_current_database(const std::string &) override {}
-    void set_current_database_with_name_check(const std::string &, const std::function<void(const std::string &)> &) override {}
+    Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
+    std::string get_current_database()const override{return "default";}
+    void set_current_database(const std::string&)const override{}
+    void set_current_database_with_name_check(const std::string&,const std::function<void(const std::string&)> &)const override{}
 };
-class Plugin final : public CatalogPlugin {
+class Plugin final:public CatalogPlugin {
+    struct GCArgs{};
+    friend struct cspark::catalyst::NodeFactory<Plugin>;
+    static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
-    void initialize(std::string, CaseInsensitiveStringMap) override {}
-    std::string name() const override { return "spark_catalog"; }
+    Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
+    void initialize(std::string,CaseInsensitiveStringMap)const override{}
+    std::string name()const override{return "spark_catalog";}
 };
 void declared_function_and_real_lookup() {
-    d::DuckDB database(nullptr); d::Connection connection(database);
+    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
     cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto helper = std::make_shared<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(connection));
-    ImplicitTypeCasts rule(helper, true);
+    auto helper = planning_node<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(access,owner));
+    auto rule=planning_node<ImplicitTypeCasts>(helper,true);
     auto function = cspark::bind_native_scalar_function(connection, "main", "pow", {AnnotatedType(d::LogicalType::DOUBLE), AnnotatedType(d::LogicalType::DOUBLE)});
-    auto registry = std::make_shared<SimpleFunctionRegistry>();
-    auto session = std::make_shared<Session>(registry, std::make_shared<SimpleFunctionRegistry>());
-    auto manager = std::make_shared<CatalogManager>(std::make_shared<Plugin>(), session);
-    auto relations = std::make_shared<RelationResolution>(manager, [](const auto &a, const auto &b) { return a == b; });
-    auto functions = std::make_shared<FunctionResolution>(manager, relations, std::make_shared<SimpleFunctionRegistry>());
-    auto builder = std::make_shared<FunctionRegistry::Builder>("DeclaredNativePow", [function](const Expression::Children &children) -> E {
-        return std::make_shared<ApplyFunctionExpression>(function, children);
-    });
-    registry->register_function(FunctionIdentifier("declared_pow"), std::make_shared<ExpressionInfo>("DeclaredNativePow", "declared_pow"), builder);
-    auto input = project(std::make_shared<UnresolvedFunction>(std::vector<std::string>{"declared_pow"}, Expression::Children{number(2), lit(d::Value::SMALLINT(3))}, false));
-    auto found = ResolveFunctions(functions).apply(input);
+    auto registry = planning_node<SimpleFunctionRegistry>();
+    auto session = planning_node<Session>(registry, planning_node<SimpleFunctionRegistry>());
+    auto manager = planning_node<CatalogManager>(planning_node<Plugin>(), session);
+    auto relations = planning_node<RelationResolution>(manager, PlanningClosure<bool(const std::string &,const std::string &)>::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;}));
+    auto functions = planning_node<FunctionResolution>(manager, relations, planning_node<SimpleFunctionRegistry>());
+    auto builder = planning_node<FunctionRegistry::Builder>("DeclaredNativePow", PlanningClosure<E(const Expression::Children &)>::make(access,qualify_native(function),[](PlanningOwnerAccess &,const QualifiedNative<decltype(function)> &capture,const Expression::Children &children)->E{return planning_node<ApplyFunctionExpression>(capture.get(),children);}));
+    registry->register_function(FunctionIdentifier("declared_pow"), planning_node<ExpressionInfo>("DeclaredNativePow", "declared_pow"), builder);
+    auto input = project(planning_node<UnresolvedFunction>(std::vector<std::string>{"declared_pow"}, Expression::Children{number(2), lit(d::Value::SMALLINT(3))}, false));
+    auto found = planning_node<ResolveFunctions>(functions)->apply(input);
     check(!value(found)->resolved(), "lookup returns declared function before argument coercion");
-    auto result = rule.apply(found);
-    auto apply = std::dynamic_pointer_cast<const ApplyFunctionExpression>(value(result));
-    check(apply && apply->resolved() && apply->function() == function && result->output()[0]->expr_id() == std::dynamic_pointer_cast<const Alias>(std::dynamic_pointer_cast<const Project>(found)->project_list()[0])->expr_id(), "implicit cast retains declaration and output identity");
-    check(dynamic_cast<const Cast *>(apply->children()[0].get()) && dynamic_cast<const Cast *>(apply->children()[1].get()), "formal native input types produce actual Cast nodes");
+    auto result = rule->apply(found);
+    auto apply = planning_cast<const ApplyFunctionExpression>(value(result));
+    check(apply && apply->resolved() && apply->function() == function && result->output()[0]->expr_id() == planning_cast<const Alias>(planning_cast<const Project>(found)->project_list()[0])->expr_id(), "implicit cast retains declaration and output identity");
+    check(dynamic_cast<const Cast *>((&*apply->children()[0])) && dynamic_cast<const Cast *>((&*apply->children()[1])), "formal native input types produce actual Cast nodes");
     check(compiler.evaluate_constant(apply) == oracle(connection, "SELECT pow(2::DOUBLE,3::DOUBLE)"), "function lookup to native cast to complete native expression");
-    check(rule.apply(result)->fast_equals(*result), "coercion fixed point");
-    auto null_call = std::make_shared<ApplyFunctionExpression>(function, Expression::Children{lit(d::Value(d::LogicalType::SQLNULL)), number(3)});
-    auto null_result = value(rule.apply(project(null_call)));
-    check(null_result->resolved() && dynamic_cast<const Cast *>(null_result->children()[0].get()) && compiler.evaluate_constant(null_result).IsNull(), "implicit NULL uses declared target Cast");
-    auto bad = std::make_shared<ApplyFunctionExpression>(function, Expression::Children{lit(d::Value("bad")), number(3)});
-    auto bad_result = value(rule.apply(project(bad)));
+    check(rule->apply(result)->fast_equals(*result), "coercion fixed point");
+    auto null_call = planning_node<ApplyFunctionExpression>(function, Expression::Children{lit(d::Value(d::LogicalType::SQLNULL)), number(3)});
+    auto null_result = value(rule->apply(project(null_call)));
+    check(null_result->resolved() && dynamic_cast<const Cast *>((&*null_result->children()[0])) && compiler.evaluate_constant(null_result).IsNull(), "implicit NULL uses declared target Cast");
+    auto bad = planning_node<ApplyFunctionExpression>(function, Expression::Children{lit(d::Value("bad")), number(3)});
+    auto bad_result = value(rule->apply(project(bad)));
     check(!bad_result->resolved() && bad_result->children()[0] == bad->children()[0], "native unavailable implicit cast retains original input");
     rejects([&] { compiler.compile(bad_result); }, "resolved expression");
-    auto malformed = std::make_shared<ApplyFunctionExpression>(function, Expression::Children{number(2)});
-    rejects([&] { rule.apply(project(malformed)); }, "arity");
+    auto malformed = planning_node<ApplyFunctionExpression>(function, Expression::Children{number(2)});
+    rejects([&] { rule->apply(project(malformed)); }, "arity");
 }
 void binary_and_null_requirements() {
-    d::DuckDB database(nullptr); d::Connection connection(database);
+    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
     cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto helper = std::make_shared<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(connection));
-    ImplicitTypeCasts rule(helper, true);
-    auto binary = std::make_shared<Add>(number(2), lit(d::Value::DOUBLE(0.5)), EvalMode::Ansi);
-    auto converted = std::dynamic_pointer_cast<const BinaryArithmetic>(value(rule.apply(project(binary))));
-    check(converted->left()->data_type() == d::LogicalType::DOUBLE && converted->right() == binary->right() && dynamic_cast<const Cast *>(converted->left().get()), "native common type casts only changed operand");
+    auto helper = planning_node<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(access,owner));
+    auto rule=planning_node<ImplicitTypeCasts>(helper,true);
+    auto binary = planning_node<Add>(number(2), lit(d::Value::DOUBLE(0.5)), EvalMode::Ansi);
+    auto converted = planning_cast<const BinaryArithmetic>(value(rule->apply(project(binary))));
+    check(converted->left()->data_type() == d::LogicalType::DOUBLE && converted->right() == binary->right() && dynamic_cast<const Cast *>((&*converted->left())), "native common type casts only changed operand");
     check(!converted->resolved(), "casts do not manufacture a parent arithmetic binding");
     auto bound = cspark::bind_native_binary_arithmetic(connection, converted);
     check(bound->resolved() && compiler.evaluate_constant(bound) == oracle(connection, "SELECT 2 + 0.5::DOUBLE"), "existing native arithmetic binder consumes coerced operands");
-    auto equal = std::make_shared<EqualTo>(number(2), lit(d::Value::DOUBLE(2)));
-    auto comparison = std::dynamic_pointer_cast<const BinaryComparison>(value(rule.apply(project(equal))));
+    auto equal = planning_node<EqualTo>(number(2), lit(d::Value::DOUBLE(2)));
+    auto comparison = planning_cast<const BinaryComparison>(value(rule->apply(project(equal))));
     check(compiler.evaluate_constant(compiler.bind_comparison(comparison)) == oracle(connection, "SELECT 2 = 2::DOUBLE"), "comparison consumes native common-type preparation");
     auto decimal = lit(d::Value::DECIMAL(123, 6, 2));
-    auto deferred = std::make_shared<Add>(decimal, number(2), EvalMode::Ansi);
+    auto deferred = planning_node<Add>(decimal, number(2), EvalMode::Ansi);
     check(helper->apply(deferred) == deferred, "source decimal precision responsibility is retained");
-    auto decimal_null = std::make_shared<Add>(decimal, lit(d::Value(d::LogicalType::SQLNULL)), EvalMode::Ansi);
+    auto decimal_null = planning_node<Add>(decimal, lit(d::Value(d::LogicalType::SQLNULL)), EvalMode::Ansi);
     auto prepared_null = helper->apply(decimal_null);
-    check(prepared_null->children()[1]->data_type() == decimal->data_type() && dynamic_cast<const Cast *>(prepared_null->children()[1].get()), "source decimal plus untyped NULL exception");
-    auto date_null = std::make_shared<DateAdd>(lit(d::Value(d::LogicalType::SQLNULL)), lit(d::Value(d::LogicalType::SQLNULL)));
-    auto typed = value(rule.apply(project(date_null)));
-    check(typed->resolved() && typed->children()[0]->data_type() == d::LogicalType::DATE && typed->children()[1]->data_type() == d::LogicalType::INTEGER && dynamic_cast<const Literal *>(typed->children()[1].get()), "ExpectsInputTypes creates typed native NULL literals using declared defaults");
+    check(prepared_null->children()[1]->data_type() == decimal->data_type() && dynamic_cast<const Cast *>((&*prepared_null->children()[1])), "source decimal plus untyped NULL exception");
+    auto date_null = planning_node<DateAdd>(lit(d::Value(d::LogicalType::SQLNULL)), lit(d::Value(d::LogicalType::SQLNULL)));
+    auto typed = value(rule->apply(project(date_null)));
+    check(typed->resolved() && typed->children()[0]->data_type() == d::LogicalType::DATE && typed->children()[1]->data_type() == d::LogicalType::INTEGER && dynamic_cast<const Literal *>((&*typed->children()[1])), "ExpectsInputTypes creates typed native NULL literals using declared defaults");
     check(compiler.evaluate_constant(typed).IsNull(), "typed NULLs reach native date calculation");
-    auto cast = [&compiler](E input, d::LogicalType target) { return compiler.bind_cast(std::make_shared<Cast>(std::move(input), std::move(target))); };
-    CombinedTypeCoercionRule combined({std::make_shared<ImplicitTypeCasts>(helper), std::make_shared<DateTimeOperations>(cast)});
-    auto start_string = std::make_shared<DateSub>(lit(d::Value("2021-01-01")), lit(d::Value(d::LogicalType::SQLNULL)));
-    auto combined_result = value(combined.apply(project(start_string)));
+    auto cast=CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &capture,E input,d::LogicalType target)->PlanningBorrow<const Cast>{cspark::CatalystExpressionCompiler compiler(*capture.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(input),std::move(target)));});
+    auto combined=planning_node<CombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{planning_node<ImplicitTypeCasts>(helper),planning_node<DateTimeOperations>(cast)});
+    auto start_string = planning_node<DateSub>(lit(d::Value("2021-01-01")), lit(d::Value(d::LogicalType::SQLNULL)));
+    auto combined_result = value(combined->apply(project(start_string)));
     check(combined_result->resolved() && compiler.evaluate_constant(combined_result).IsNull(), "source ImplicitTypeCasts precedes DateTimeOperations in real Combined consumer");
-    auto unresolved = project(std::make_shared<Add>(std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"a"}), number(2)));
-    check(rule.apply(unresolved)->fast_equals(*unresolved), "unresolved inputs wait without a type read");
-    auto analyzed = project(binary); analyzed->set_analyzed(); check(rule.apply(analyzed) == analyzed, "analyzed subtree skipped");
-    rejects([&] { helper->apply(std::make_shared<UnaryPositive>(lit(d::Value(d::LogicalType::SQLNULL)))); }, "abstract family");
+    auto unresolved = project(planning_node<Add>(planning_node<UnresolvedAttribute>(std::vector<std::string>{"a"}), number(2)));
+    check(rule->apply(unresolved)->fast_equals(*unresolved), "unresolved inputs wait without a type read");
+    auto analyzed = project(binary); analyzed->set_analyzed(); check(rule->apply(analyzed) == analyzed, "analyzed subtree skipped");
+    rejects([&] { helper->apply(planning_node<UnaryPositive>(lit(d::Value(d::LogicalType::SQLNULL)))); }, "abstract family");
 }
 void service_errors() {
-    d::DuckDB database(nullptr); d::Connection connection(database);
+    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
     cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
     auto function = cspark::bind_native_scalar_function(connection, "main", "abs", {AnnotatedType(d::LogicalType::DOUBLE)});
-    auto node = std::make_shared<ApplyFunctionExpression>(function, Expression::Children{number(2)});
-    ImplicitTypeCoercion missing;
-    rejects([&] { missing.apply(node); }, "implicit-cast service");
-    rejects([&] { missing.apply(std::make_shared<Add>(number(1), lit(d::Value::DOUBLE(2)))); }, "common-type service");
-    ImplicitTypeCoercion incomplete([](const AnnotatedType &, const AnnotatedType &) -> std::optional<AnnotatedType> { return AnnotatedType(d::LogicalType()); });
-    rejects([&] { incomplete.apply(std::make_shared<Add>(number(1), lit(d::Value::DOUBLE(2)))); }, "incomplete");
-    ImplicitTypeCoercion bad({}, [](const E &, const NativeInputType &) -> std::optional<E> { return lit(d::Value::DOUBLE(3)); });
-    rejects([&] { bad.apply(node); }, "incompatible");
-    ImplicitTypeCoercion broken({}, [](const E &, const NativeInputType &) -> std::optional<E> { throw std::runtime_error("native failure"); });
-    rejects([&] { broken.apply(node); }, "native failure");
-    auto unsupported = std::make_shared<DateAdd>(lit(d::Value(d::LogicalType::SQLNULL)), number(1));
-    ImplicitTypeCoercion bad_default({}, {}, [](const NativeInputType &) { return AnnotatedType(d::LogicalType::VARCHAR); });
-    rejects([&] { bad_default.apply(unsupported); }, "violates");
-    auto native = std::make_shared<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(connection));
-    auto transform = ImplicitTypeCasts(native).transform();
+    auto node = planning_node<ApplyFunctionExpression>(function, Expression::Children{number(2)});
+    auto missing=planning_node<ImplicitTypeCoercion>();
+    rejects([&] { missing->apply(node); }, "implicit-cast service");
+    rejects([&] { missing->apply(planning_node<Add>(number(1), lit(d::Value::DOUBLE(2)))); }, "common-type service");
+    auto incomplete=planning_node<ImplicitTypeCoercion>(ImplicitTypeCoercion::FindTightestCommonType::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const AnnotatedType &,const AnnotatedType &)->std::optional<AnnotatedType>{return AnnotatedType(d::LogicalType());}));
+    rejects([&] { incomplete->apply(planning_node<Add>(number(1), lit(d::Value::DOUBLE(2)))); }, "incomplete");
+    auto bad=planning_node<ImplicitTypeCoercion>(ImplicitTypeCoercion::FindTightestCommonType{},ImplicitTypeCoercion::ImplicitCast::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const E &,const NativeInputType &)->std::optional<E>{return lit(d::Value::DOUBLE(3));}));
+    rejects([&] { bad->apply(node); }, "incompatible");
+    auto broken=planning_node<ImplicitTypeCoercion>(ImplicitTypeCoercion::FindTightestCommonType{},ImplicitTypeCoercion::ImplicitCast::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const E &,const NativeInputType &)->std::optional<E>{throw std::runtime_error("native failure");}));
+    rejects([&] { broken->apply(node); }, "native failure");
+    auto unsupported = planning_node<DateAdd>(lit(d::Value(d::LogicalType::SQLNULL)), number(1));
+    auto bad_default=planning_node<ImplicitTypeCoercion>(ImplicitTypeCoercion::FindTightestCommonType{},ImplicitTypeCoercion::ImplicitCast{},ImplicitTypeCoercion::DefaultConcreteType::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const NativeInputType &)->AnnotatedType{return AnnotatedType(d::LogicalType::VARCHAR);}));
+    rejects([&] { bad_default->apply(unsupported); }, "violates");
+    auto native = planning_node<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(access,owner));
+    auto transform = planning_node<ImplicitTypeCasts>(native)->transform();
     check((*transform(node))->resolved(), "helper ownership outlives temporary rule");
-    rejects([&] { (void)RuleIdCollection().get_rule_id(ImplicitTypeCasts(native).rule_name()); }, "not registered");
+    rejects([&] { (void)RuleIdCollection().get_rule_id(planning_node<ImplicitTypeCasts>(native)->rule_name()); }, "not registered");
 }
 }
 int main() {
-    try { declared_function_and_real_lookup(); binary_and_null_requirements(); service_errors(); std::cout << "implicit coercion native contracts passed\n"; return 0; }
+    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{declared_function_and_real_lookup(); binary_and_null_requirements(); service_errors();}); std::cout << "implicit coercion native contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
