@@ -680,6 +680,9 @@ ResolveUnion 的完整对象及原生递归组合已接入，见下节；完整 
 
 [catalyst_resolve_union](../../tests/duckdb/resolve_union_test.cpp)覆盖源重排/两侧缺列/三路 reduceLeft、错误标识/排序/大小写、叶子类型留后续并由 RuleExecutor 组合 WidenSetOperationTypes、复杂 struct 双向递归、整体 NULL guard、数组 NULL/空/NULL 元素/数组嵌套数组、Map 保留、未解析/analyzed/重复应用边界、配置/tags、Literal 附件与 Union 嵌套 NULL 事实。生成的 Project 用真实编译器转原生表达式，在独立引擎恢复并执行；它不是新 LP 的完整 Union 执行器或 PG SQL/分布式 Task 验证。完整 CheckAnalysis 和 Analyzer 批次尚未接入，不能把保留的非法 Map/额外列当作已完成错误交付。
 
+全图迁移隔离分支已适配ResolveUnion原完整消费者：规则/计划及Resolution实际规则列表经NodeFactory/Member存储，named-struct绑定及后续WidenSetOperation类型/Cast服务显式持同一受控连接；敏感大小写及缺失服务实例仍走真实规则。保原40处check调用（含辅助函数）、3处rejects调用、全部原字符串/SQL和独立引擎恢复计算。未改按名对齐/补列、结构化错误、递归数组/struct、父输出或类型策略。本包尚未编译/运行，待与WidenSetOperation/Unpivot在固定collector快照集中验证，不替代完整Analyzer/生产集合执行闭合或独立审查。
+
+
 <a id="rewrite-distinct-aggregates"></a>
 ## RewriteDistinctAggregates
 
