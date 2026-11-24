@@ -284,7 +284,7 @@ void native_windows(Fixture &f){
         // Existing native LogicalWindow fixture adapter consumes the logical
         // Window's authoritative partition fields. This is explicitly not a
         // WindowExec Task backend, which this delivery does not implement.
-        auto physical_spec=make<c::WindowSpecDefinition>(rewritten->partition_spec().to_vector(),rewritten->order_spec().to_vector(),original->window_spec()->frame_specification());
+        auto physical_spec=make<c::WindowSpecDefinition>(rewritten->partition_spec(),rewritten->order_spec(),original->window_spec()->frame_specification());
         auto prepared=make<c::WindowExpression>(original->window_function(),physical_spec);
         const std::string name=type==d::LogicalType::FLOAT?"FLOAT":"DOUBLE";
         auto values="(VALUES ('NaN'::"+name+",1),('NaN'::"+name+",2),('-0.0'::"+name+",3),('0.0'::"+name+",4),(NULL::"+name+",5),(NULL::"+name+",6),(1::"+name+",7))";
