@@ -62,9 +62,11 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
     require(bool(left) && bool(right), "Native join requires both planned input subtrees");
     require(execution::exchange::ValidateRequirements::validate_node(join), "Native join has unmet physical distribution or ordering requirements");
     validate_input(*join.left(), *left); validate_input(*join.right(), *right);
+    const auto left_keys = join.left_keys();
+    const auto right_keys = join.right_keys();
     if (require_equi_keys)
-        require(!join.left_keys().empty() && join.left_keys().size() == join.right_keys().size(), "Native shuffled join requires paired nonempty equi keys");
-    else require(join.left_keys().empty() && join.right_keys().empty(), "Native keyless join must not contain equi-key fields");
+        require(!left_keys.empty() && left_keys.size() == right_keys.size(), "Native shuffled join requires paired nonempty equi keys");
+    else require(left_keys.empty() && right_keys.empty(), "Native keyless join must not contain equi-key fields");
     auto attributes = join.left()->output();
     const auto right_attributes = join.right()->output();
     std::unordered_set<c::ExprId, c::ExprIdHash> identities;
@@ -81,8 +83,8 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
     d::vector<d::JoinCondition> conditions;
     // A key must only reference its own input domain. Do not let a misplaced
     // reference silently become an arbitrary cross-input native predicate.
-    for (size_t i = 0; i < join.left_keys().size(); ++i) {
-        const auto &l = join.left_keys()[i], &r = join.right_keys()[i];
+    for (size_t i = 0; i < left_keys.size(); ++i) {
+        const auto &l = left_keys[i], &r = right_keys[i];
         require(l->resolved() && r->resolved() && l->data_type().EqualsIncludingCollation(r->data_type()) &&
             c::same_type_annotations(l->type_annotations(), r->type_annotations()), "Native join keys require matching resolved native types; rebind or coerce the logical plan");
         require(l->references().subset_of(join.left()->output_set()) && r->references().subset_of(join.right()->output_set()),
@@ -96,7 +98,7 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
             std::move(d::BoundComparisonExpression::RightMutable(comparison)), d::ExpressionType::COMPARE_EQUAL);
     }
     if (join.condition()) {
-        const auto &condition = *join.condition();
+        const auto condition = *join.condition();
         require(condition->resolved() && condition->data_type() == d::LogicalType::BOOLEAN, "Native join ON condition must be resolved BOOLEAN");
         // Keep ON in the candidate-pair evaluation domain. The context-taking
         // CreateJoin overload extracts single-side filters without a volatility
