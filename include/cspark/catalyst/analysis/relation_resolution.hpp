@@ -53,13 +53,21 @@ template<> struct FieldRead<RelationResolutionSettingsStored> {
 class RelationResolution : public execution::PlanningHeapObject,public LookupCatalog {
 public:
     using NameComparator=PlanningClosure<bool(const std::string &,const std::string &)>;
-private:
+protected:
     using StoredComparator=FieldCodec<NameComparator>::Stored;
-    struct GCArgs { LookupBaseGCArgs lookup;std::tuple<cppgc::Member<const CatalogManager>,StoredComparator,RelationResolutionSettingsStored,cppgc::Member<const SessionCatalog>> fields; };
+    struct BaseGCArgs { LookupBaseGCArgs lookup;std::tuple<cppgc::Member<const CatalogManager>,StoredComparator,RelationResolutionSettingsStored,cppgc::Member<const SessionCatalog>> fields; };
+    static BaseGCArgs prepare_base(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,NameComparator,LookupCatalogSettings = {},RelationResolutionSettings = {});
+    RelationResolution(PlanningOwnerAccess &access,BaseGCArgs &&args) noexcept
+        : PlanningHeapObject(access),LookupCatalog(access,std::move(args.lookup)),fields_(std::move(args.fields)) {}
+private:
+    struct GCArgs { BaseGCArgs base; };
     friend struct NodeFactory<RelationResolution>;
-    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,NameComparator,LookupCatalogSettings = {},RelationResolutionSettings = {});
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,NameComparator comparator,
+        LookupCatalogSettings settings = {},RelationResolutionSettings relation_settings = {}) {
+        return {prepare_base(access,catalog,std::move(comparator),std::move(settings),std::move(relation_settings))};
+    }
 public:
-    RelationResolution(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),LookupCatalog(access,std::move(args.lookup)),fields_(std::move(args.fields)) {}
+    RelationResolution(PlanningOwnerAccess &access,GCArgs &&args) noexcept : RelationResolution(access,std::move(args.base)) {}
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);LookupCatalog::Trace(visitor);fields_.Trace(visitor); }
     virtual std::vector<std::string> expand_identifier(const std::vector<std::string> &) const;
     virtual std::optional<LogicalPlan::Ptr> resolve_relation(const PlanningBorrow<const UnresolvedRelation> &,std::optional<TimeTravelSpec> = {}) const;

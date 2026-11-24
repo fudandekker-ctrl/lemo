@@ -22,7 +22,7 @@
 #include "cspark/catalyst/plans/logical/data_source_v2_relation.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
-RelationResolution::GCArgs RelationResolution::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,NameComparator comparator,LookupCatalogSettings settings,RelationResolutionSettings relation_settings) {
+RelationResolution::BaseGCArgs RelationResolution::prepare_base(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,NameComparator comparator,LookupCatalogSettings settings,RelationResolutionSettings relation_settings) {
     auto lookup=prepare_lookup_base(access,std::move(settings));
     const auto session=catalog?catalog->v1_session_catalog():PlanningBorrow<const SessionCatalog>{};
     if (!catalog || !comparator) throw std::invalid_argument("invalid RelationResolution dependencies");
