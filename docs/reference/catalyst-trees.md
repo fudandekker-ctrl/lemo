@@ -46,6 +46,8 @@ QueryContext 在不可变数据快照上构造；没有移植 JVM 自动栈捕�
 | treeString / numberedTreeString / JSON | 树形与 innerChildren 编号、元数据 JSON、有界字符串、引用身份 |
 | SQLQueryContext fragment / invalid interval | 正常 fragment/summary、越界不输出、UTF-16 代理对；SQL/DataFrame 类型与不适用访问器、外部 context 覆盖 |
 
+当前shared_ptr/children/Rule接口仍是已实现合同；下一次整图迁移的Root/内部Member/owner局部Borrow及prepared构造方案统一见[贯穿接口提案](spark-aqe.md#planning-graph-api-proposal)。copyable Borrow语义已由主线程确定、正在隔离实现，不能仅替换Ptr别名或把既有shared图装进GC wrapper便宣称树已迁移。
+
 依赖本树的[规则执行器](catalyst-rules.md)、[表达式与身份](catalyst-expressions.md)和[QueryPlan](catalyst-query-plan.md)独立维护当前范围。LogicalPlan/PhysicalPlan、具体子查询与完整语义绑定等继续按清单依赖推进。当前小型 `native_planning/logical.hpp` 是待替换原型，不作为本模块的树基类。生产切换和完整 SQL、分布式故障验收仍是后续目标的一部分。
 
 `has_own_pattern` 为 C++ 类型匹配提供只读的 intrinsic nodePatterns 检查，与递归 treePatternBits 分开。正式 Project 用它识别当前表达式作用域内的特殊表达式，防止把 PlanExpression 所持子查询的 aggregate/generator/window 分类混入外层；未增加另一份可变 kind 字段。该边界由 `catalyst_project` 的内外层计划反例验证。
