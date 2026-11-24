@@ -25,6 +25,11 @@
 #include <iostream>
 #include <map>
 namespace cspark::catalyst {
+using FunctionRegistryStoredKey=std::tuple<std::string,std::optional<std::string>,std::optional<std::string>>;
+struct FunctionRegistryKeyLess {
+    bool operator()(const FunctionRegistryStoredKey &a,const FunctionRegistryStoredKey &b) const { return a<b; }
+};
+template<> struct PlanningNativePolicy<FunctionRegistryKeyLess> : std::true_type {};
 template<class T> class FunctionRegistryBase : public cppgc::GarbageCollectedMixin {
 public:
     class Builder final : public execution::PlanningHeapObject {
@@ -102,8 +107,8 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
 protected:
     // FunctionIdentifier::operator< compares these exact three fields in order.
-    using Key=std::tuple<std::string,std::optional<std::string>,std::optional<std::string>>;
-    using Entries=std::map<Key,std::pair<cppgc::Member<const ExpressionInfo>,cppgc::Member<const typename Base::Builder>>>;
+    using Key=FunctionRegistryStoredKey;
+    using Entries=std::map<Key,std::pair<cppgc::Member<const ExpressionInfo>,cppgc::Member<const typename Base::Builder>>,FunctionRegistryKeyLess>;
     using StoredWarning=typename FieldCodec<WarningSink>::Stored;
     struct RegistryGCArgs { std::tuple<Entries,StoredWarning> fields; };
     static RegistryGCArgs prepare_base(PlanningOwnerAccess &access,WarningSink warning={}) { return {{Entries{},FieldCodec<WarningSink>::store(access,warning)}}; }
