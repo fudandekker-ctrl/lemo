@@ -11,7 +11,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
-#include <unordered_set>
+
 
 namespace cspark::execution::heap_detail {
 namespace {
@@ -33,6 +33,13 @@ std::shared_ptr<ProcessRuntime> process_runtime() {
     static auto runtime = std::make_shared<ProcessRuntime>();
     return runtime;
 }
+struct HeapState;
+struct ObjectRecord {
+    HeapState *state;
+    PlanningHeapObject *object = nullptr;
+    ObjectRecord *previous = nullptr, *next = nullptr;
+    explicit ObjectRecord(HeapState *owner) noexcept : state(owner) {}
+};
 struct HeapState {
     struct Entry {
         cppgc::Persistent<PlanningHeapObject> object;
@@ -44,7 +51,7 @@ struct HeapState {
     std::map<uint64_t, Entry> roots;
     uint64_t next = 0;
     size_t live_objects = 0;
-    std::unordered_set<const PlanningHeapObject *> objects;
+    ObjectRecord *objects = nullptr;
     bool collecting = false;
     void assert_owner() const {
         if (owner != std::this_thread::get_id()) throw std::logic_error("planning heap access requires owner thread");
@@ -89,7 +96,7 @@ public:
         // unwound. No managed pointer or user Borrow remains on this stack.
         if (state.owner != std::this_thread::get_id() || !state.roots.empty()) std::terminate();
         state.collect();
-        if (state.live_objects != 0 || !state.objects.empty()) std::terminate();
+        if (state.live_objects != 0 || state.objects != nullptr) std::terminate();
         auto runtime = state.runtime;
         state.heap.reset();
         slot_->reset();
@@ -105,6 +112,7 @@ struct AccessFrame {
     HeapState *const state;
     const std::thread::id owner = std::this_thread::get_id();
     std::atomic<bool> active{true};
+    ConstructionScope *construction = nullptr;
     AccessFrame(std::shared_ptr<Control> value, HeapState *heap) : control(std::move(value)), state(heap) {}
 };
 
@@ -233,25 +241,66 @@ bool owns(const std::shared_ptr<AccessFrame> &frame, const PlanningHeapObject *o
     check_frame(frame);
     // Native address membership rejects a foreign Member without dereferencing
     // that other heap's managed object on this owner.
-    return object && frame->state->objects.count(object) != 0;
+    if (!object) return false;
+    for (auto *record = frame->state->objects; record; record = record->next)
+        if (record->object == object) return true;
+    return false;
 }
-void *object_created(const std::shared_ptr<AccessFrame> &frame, PlanningHeapObject *object) {
-    check_frame(frame);
-    if (!frame->state->objects.insert(object).second) throw std::logic_error("duplicate managed planning object");
+ConstructionScope::ConstructionScope(std::shared_ptr<AccessFrame> frame) : frame_(std::move(frame)) {
+    check_frame(frame_);
+    if (frame_->construction) throw std::logic_error("planning managed construction cannot consume another pending record");
+    // This is the only potentially allocating bookkeeping step. Failure leaves
+    // the frame unchanged, before cppgc reserves or constructs managed memory.
+    record_ = new ObjectRecord(frame_->state);
+    frame_->construction = this;
+}
+ConstructionScope::~ConstructionScope() noexcept {
+    if (!record_) return; // The managed base took ownership without allocation.
+    if (frame_->construction != this) std::terminate();
+    frame_->construction = nullptr;
+    delete static_cast<ObjectRecord *>(record_);
+}
+void *object_created(const std::shared_ptr<AccessFrame> &frame, PlanningHeapObject *object) noexcept {
+    // No throwing validation, allocation, container insertion or callback is
+    // allowed after cppgc placement construction has started. The scope above
+    // validated owner/mutator access before entering that construction.
+    if (!frame->active || frame->owner != std::this_thread::get_id() || !frame->construction || !object)
+        std::terminate();
+    const auto &handle = frame->state->heap->GetHeapHandle();
+    if (frame->state->collecting || cppgc::subtle::HeapState::IsInAtomicPause(handle) ||
+            cppgc::subtle::HeapState::IsSweepingOnOwningThread(handle))
+        std::terminate(); // An old finalizer must never consume this reservation.
+    auto &scope = *frame->construction;
+    auto *record = static_cast<ObjectRecord *>(scope.record_);
+    if (!record || record->state != frame->state || record->object) std::terminate();
+    scope.record_ = nullptr;
+    frame->construction = nullptr;
+    record->object = object;
+    record->next = frame->state->objects;
+    if (record->next) record->next->previous = record;
+    frame->state->objects = record;
     ++frame->state->live_objects;
-    return frame->state;
+    return record;
 }
 void object_destroyed(void *opaque, PlanningHeapObject *object) noexcept {
-    auto &state = *static_cast<HeapState *>(opaque);
-    if (state.owner != std::this_thread::get_id() || !state.live_objects || state.objects.erase(object) != 1)
+    auto *record = static_cast<ObjectRecord *>(opaque);
+    auto &state = *record->state;
+    if (state.owner != std::this_thread::get_id() || !state.live_objects || record->object != object)
         std::terminate();
+    if (record->previous) record->previous->next = record->next;
+    else {
+        if (state.objects != record) std::terminate();
+        state.objects = record->next;
+    }
+    if (record->next) record->next->previous = record->previous;
     --state.live_objects;
+    delete record;
 }
 } // namespace cspark::execution::heap_detail
 
 namespace cspark::execution {
-PlanningHeapObject::PlanningHeapObject(PlanningOwnerAccess &access) : heap_state_(heap_detail::object_created(access.frame_, this)) {}
-PlanningHeapObject::~PlanningHeapObject() noexcept { heap_detail::object_destroyed(heap_state_, this); }
+PlanningHeapObject::PlanningHeapObject(PlanningOwnerAccess &access) noexcept : heap_record_(heap_detail::object_created(access.frame_, this)) {}
+PlanningHeapObject::~PlanningHeapObject() noexcept { heap_detail::object_destroyed(heap_record_, this); }
 void PlanningOwnerAccess::check_object(PlanningHeapObject *object) const {
     heap_detail::check_frame(frame_);
     if (!heap_detail::owns(frame_, object))

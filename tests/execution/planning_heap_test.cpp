@@ -23,7 +23,7 @@ struct Facts {
 };
 class Node final : public PlanningHeapObject {
 public:
-    Node(PlanningOwnerAccess &access, std::shared_ptr<Facts> facts, int value)
+    Node(PlanningOwnerAccess &access, std::shared_ptr<Facts> facts, int value) noexcept
         : PlanningHeapObject(access), facts_(std::move(facts)), value_(value) {
         if (facts_->created++ == 0) facts_->owner = std::this_thread::get_id();
         else if (facts_->owner != std::this_thread::get_id()) facts_->wrong_owner = true;
@@ -55,6 +55,97 @@ static_assert(!std::is_copy_constructible_v<PlanningRoot<Node>>);
 static_assert(!std::is_move_constructible_v<PlanningBorrow<Node>>);
 static_assert(!PlanningOwnerResultTraits<PlanningRoot<Node>>::value);
 static_assert(!PlanningOwnerResultTraits<PlanningBorrow<Node>>::value);
+
+template<class Factory, class T, class... Args>
+auto can_make_root(int) -> decltype(std::declval<Factory &>().template make_root<T>(std::declval<Args>()...), std::true_type{});
+template<class Factory, class T, class... Args>
+std::false_type can_make_root(...);
+class ThrowingManagedConstructor final : public PlanningHeapObject {
+public:
+    explicit ThrowingManagedConstructor(PlanningOwnerAccess &); // potentially throwing: must not be accepted
+};
+struct ThrowingMovePayload {
+    ThrowingMovePayload(ThrowingMovePayload &&) noexcept(false);
+};
+class UnsafeArgumentMove final : public PlanningHeapObject {
+public:
+    UnsafeArgumentMove(PlanningOwnerAccess &, ThrowingMovePayload) noexcept;
+};
+static_assert(!decltype(can_make_root<PlanningOwnerAccess, ThrowingManagedConstructor>(0))::value);
+static_assert(!decltype(can_make_root<PlanningHeapHost, ThrowingManagedConstructor>(0))::value);
+static_assert(!decltype(can_make_root<PlanningOwnerAccess, UnsafeArgumentMove, ThrowingMovePayload>(0))::value);
+static_assert(!decltype(can_make_root<PlanningHeapHost, UnsafeArgumentMove, ThrowingMovePayload>(0))::value);
+static_assert(decltype(can_make_root<PlanningOwnerAccess, Node, std::shared_ptr<Facts>, int>(0))::value);
+static_assert(decltype(can_make_root<PlanningHeapHost, Node, std::shared_ptr<Facts> &, int>(0))::value);
+static_assert(noexcept(heap_detail::object_created(
+    std::declval<const std::shared_ptr<heap_detail::AccessFrame> &>(), std::declval<PlanningHeapObject *>())));
+
+struct PreparedPayload {
+    std::shared_ptr<Facts> facts;
+    std::string label;
+    bool fail_copy = false;
+    PreparedPayload(std::shared_ptr<Facts> value, std::string text) noexcept
+        : facts(std::move(value)), label(std::move(text)) {}
+    PreparedPayload(PreparedPayload &&) noexcept = default;
+    PreparedPayload(const PreparedPayload &other) : facts(other.facts), label(other.label), fail_copy(other.fail_copy) {
+        if (fail_copy) throw std::runtime_error("native prepared payload copy failed");
+    }
+    static PreparedPayload prepare(const std::shared_ptr<Facts> &facts, bool fail) {
+        if (fail) throw std::runtime_error("native payload preparation failed");
+        // All allocation/validation happens before entering managed placement
+        // construction. Only the nothrow move below is used inside cppgc.
+        return PreparedPayload(facts, std::string(1024, 'p'));
+    }
+};
+class PreparedNode final : public PlanningHeapObject {
+public:
+    PreparedNode(PlanningOwnerAccess &access, PreparedPayload payload) noexcept
+        : PlanningHeapObject(access), payload_(std::move(payload)) {
+        if (payload_.facts->created++ == 0) payload_.facts->owner = std::this_thread::get_id();
+        else if (payload_.facts->owner != std::this_thread::get_id()) payload_.facts->wrong_owner = true;
+    }
+    ~PreparedNode() noexcept override {
+        if (payload_.facts->owner != std::this_thread::get_id()) payload_.facts->wrong_owner = true;
+        ++payload_.facts->destroyed;
+    }
+    size_t label_size() const noexcept { return payload_.label.size(); }
+private:
+    PreparedPayload payload_;
+};
+static_assert(std::is_nothrow_constructible_v<PreparedNode, PlanningOwnerAccess &, PreparedPayload &&>);
+static_assert(!std::is_nothrow_constructible_v<PreparedNode, PlanningOwnerAccess &, PreparedPayload &>);
+static_assert(decltype(can_make_root<PlanningHeapHost, PreparedNode, PreparedPayload &>(0))::value);
+static_assert(!decltype(can_make_root<PlanningOwnerAccess, PreparedNode, PreparedPayload &>(0))::value);
+
+void prepared_construction_contract() {
+    PlanningHeapHost host;
+    auto facts = std::make_shared<Facts>();
+    bool preparation_failed = false;
+    try { host.make_root<PreparedNode>(PreparedPayload::prepare(facts, true)); }
+    catch (const std::runtime_error &failure) { preparation_failed = std::string(failure.what()) == "native payload preparation failed"; }
+    auto native_payload = PreparedPayload::prepare(facts, false);
+    native_payload.fail_copy = true;
+    bool copy_failed = false;
+    try { host.make_root<PreparedNode>(native_payload); }
+    catch (const std::runtime_error &failure) { copy_failed = std::string(failure.what()) == "native prepared payload copy failed"; }
+    host.collect();
+    check(preparation_failed && copy_failed && facts->created == 0 && facts->destroyed == 0,
+        "preparation and caller-side payload-copy failures propagate before any managed construction");
+    auto root = host.make_root<PreparedNode>(PreparedPayload::prepare(facts, false));
+    check(host.invoke([&](PlanningOwnerAccess &access) {
+        auto borrowed = access.borrow(root);
+        return borrowed->label_size();
+    }) == 1024, "managed constructor consumes a genuinely prepared nothrow payload");
+    root.reset();
+    host.collect();
+    // Failure must not leave a reservation that a later valid construction
+    // accidentally consumes, or let an already-destroyed base be finalized twice.
+    auto next = host.make_root<Node>(facts, 12);
+    next.reset();
+    host.close();
+    check(facts->created == 2 && facts->destroyed == 2 && !facts->wrong_owner,
+        "prepared failure leaves admission/bookkeeping intact and each complete object finalizes exactly once");
+}
 
 void concurrent_process_hosts() {
     auto create_and_close = [] {
@@ -209,7 +300,7 @@ void facade_and_admitted_lifetimes() {
 }
 } // namespace
 int main() {
-    try { concurrent_process_hosts(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); }
+    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

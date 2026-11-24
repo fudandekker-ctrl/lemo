@@ -145,6 +145,8 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 
 两个源环在此模型下的处理应当是：外部保留任一LP或PP根，就沿普通link、stage非child字段和context继续保留同一对象；最后一个外部根消失后，内部互持不再构成根，整个不可达环可被回收。CacheManager只对仍登记的缓存入口提供根；后续查询引用该入口时保留可达子图，不能通过合并整批query arena让无关旧计划随长期缓存永久存活。取消仅改变既有运行状态及其持有者；迟到回调的根在其终态释放，不把cancel当强制清空对象图操作。
 
+**受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/cspark/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)新增 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，尚待真实依赖编译运行。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
+
 **标签与延迟值是实施门槛。** 当前map<string,std::any>没有可追踪描述；候选需要为tag payload同时携带类型化trace与复制操作，保留“目标tags非空不合并”的源合同。含规划引用的容器、内嵌结构及lambda捕获均须明确追踪，未知payload不允许隐藏内部根或裸指针；仅约定“写代码时注意”不能作为完成证据。LazyTry/LazySequence中的已缓存值与未消费闭包也须覆盖。原生类型、绑定附件及result/error opaque句柄不因引入此模型就自动变成受管理对象；其中是否持有规划对象必须逐项核查。
 
 **析构与执行资源分开。** 受管理对象不可依赖环内其它对象的析构顺序，不能在finalizer中访问可能同时被回收的计划。Task/Attempt、future、Shuffle输出和原生内存仍由原owner显式取消、完成、释放；规划对象持有其合法句柄，GC不得代替这些状态转换。进程或heap退出时仍存活的外部根如何排空、诊断，属于此接口的必验边界。

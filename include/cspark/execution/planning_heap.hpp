@@ -30,13 +30,29 @@ cppgc::AllocationHandle &allocation(const std::shared_ptr<AccessFrame> &);
 uint64_t add_root(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *, bool borrow);
 PlanningHeapObject *resolve(const std::shared_ptr<AccessFrame> &, const std::shared_ptr<Control> &, uint64_t);
 bool owns(const std::shared_ptr<AccessFrame> &, const PlanningHeapObject *);
-void *object_created(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *);
+// Native preparation precedes cppgc allocation. Consuming its record in the
+// managed base performs no allocation and cannot unwind through placement new.
+class ConstructionScope final {
+public:
+    explicit ConstructionScope(std::shared_ptr<AccessFrame>);
+    ~ConstructionScope() noexcept;
+    ConstructionScope(const ConstructionScope &) = delete;
+    ConstructionScope &operator=(const ConstructionScope &) = delete;
+private:
+    friend void *object_created(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *) noexcept;
+    const std::shared_ptr<AccessFrame> frame_;
+    void *record_ = nullptr;
+};
+void *object_created(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *) noexcept;
 void object_destroyed(void *, PlanningHeapObject *) noexcept;
 } // namespace heap_detail
 
 // Non-final cppgc base: derived types override virtual Trace and trace every
 // Member, including non-child caches/backlinks. Destructors must not allocate,
-// resurrect roots, enter callbacks, or access other managed objects.
+// resurrect roots, enter callbacks, or access other managed objects. All
+// fallible payload preparation must precede make_root. Managed constructors
+// consume prepared values without throwing or allocating; do not specialize
+// cppgc construction traits to bypass this contract.
 class PlanningHeapObject : public cppgc::GarbageCollected<PlanningHeapObject> {
 public:
     virtual ~PlanningHeapObject() noexcept;
@@ -44,10 +60,10 @@ public:
     PlanningHeapObject(const PlanningHeapObject &) = delete;
     PlanningHeapObject &operator=(const PlanningHeapObject &) = delete;
 protected:
-    explicit PlanningHeapObject(PlanningOwnerAccess &);
+    explicit PlanningHeapObject(PlanningOwnerAccess &) noexcept;
 private:
     friend class PlanningOwnerAccess;
-    void *const heap_state_;
+    void *const heap_record_;
 };
 
 // External native token only. No managed pointer, dereference or cppgc handle
@@ -102,8 +118,11 @@ class PlanningOwnerAccess final {
 public:
     PlanningOwnerAccess(const PlanningOwnerAccess &) = delete;
     PlanningOwnerAccess &operator=(const PlanningOwnerAccess &) = delete;
-    template<class T, class... Args> PlanningRoot<T> make_root(Args &&...args) {
-        static_assert(std::is_base_of_v<PlanningHeapObject, T>, "planning allocation requires the managed base");
+    template<class T, class... Args, std::enable_if_t<
+        std::is_base_of_v<PlanningHeapObject, T> &&
+        std::is_nothrow_constructible_v<T, PlanningOwnerAccess &, Args &&...>, int> = 0>
+    PlanningRoot<T> make_root(Args &&...args) {
+        heap_detail::ConstructionScope construction(frame_);
         auto *object = cppgc::MakeGarbageCollected<T>(heap_detail::allocation(frame_), *this, std::forward<Args>(args)...);
         return root_object(object);
     }
@@ -164,9 +183,14 @@ public:
             return std::move(*result);
         }
     }
-    template<class T, class... Args> PlanningRoot<T> make_root(Args &&...args) {
+    // Caller-side copies into this native payload may throw, before any GC
+    // allocation. The owner then moves these exact decayed argument types.
+    template<class T, class... Args, std::enable_if_t<
+        std::is_base_of_v<PlanningHeapObject, T> &&
+        std::is_nothrow_constructible_v<T, PlanningOwnerAccess &, std::decay_t<Args> &&...>, int> = 0>
+    PlanningRoot<T> make_root(Args &&...args) {
         std::optional<PlanningRoot<T>> result;
-        invoke([arguments = std::make_tuple(std::forward<Args>(args)...), &result](PlanningOwnerAccess &access) mutable {
+        invoke([arguments = std::tuple<std::decay_t<Args>...>(std::forward<Args>(args)...), &result](PlanningOwnerAccess &access) mutable {
             std::apply([&](auto &&...values) { result.emplace(access.make_root<T>(std::move(values)...)); }, arguments);
         });
         return std::move(*result);
