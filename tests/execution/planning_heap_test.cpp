@@ -437,6 +437,11 @@ void current_frames_and_mixin_views() {
         auto member = access.member(view);
         auto local = access.local(member);
         check(local->value() == 101 && access.same_identity(local, concrete), "mixin Member local promotion preserves identity");
+        for (int i = 0; i < 64; ++i) {
+            auto repeated = access.local(member);
+            check(repeated->value() == 101 && access.same_identity(repeated, concrete),
+                "repeated typed view lookup preserves the original canonical root");
+        }
         rejects([&] { auto invalid = access.local(foreign_member); });
         concrete->link(access, access.cast<MixinView>(access.borrow(second)));
         view_root = access.export_root(local);

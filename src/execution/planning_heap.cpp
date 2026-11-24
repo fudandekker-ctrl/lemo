@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include <unordered_map>
 
 
 namespace cspark::execution::heap_detail {
@@ -127,6 +128,20 @@ private:
 };
 } // namespace
 
+struct ViewKey {
+    const void *candidate;
+    bool (*matches)(PlanningHeapObject *, const void *);
+    bool operator==(const ViewKey &other) const noexcept {
+        return candidate == other.candidate && matches == other.matches;
+    }
+};
+struct ViewKeyHash {
+    size_t operator()(const ViewKey &key) const noexcept {
+        const auto left = std::hash<const void *>{}(key.candidate);
+        const auto right = std::hash<decltype(key.matches)>{}(key.matches);
+        return left ^ (right + size_t{0x9e3779b9} + (left << 6) + (left >> 2));
+    }
+};
 struct AccessFrame {
     const std::shared_ptr<Control> control;
     HeapState *const state;
@@ -134,6 +149,9 @@ struct AccessFrame {
     std::atomic<bool> active{true};
     ConstructionScope *construction = nullptr;
     std::vector<uint64_t> pins;
+    // Non-owning lookup hints into this frame's existing root registry. No
+    // managed pointer/Persistent is cached and no root outlives frame cleanup.
+    std::unordered_map<ViewKey, uint64_t, ViewKeyHash> views;
     AccessFrame(std::shared_ptr<Control> value, HeapState *heap) : control(std::move(value)), state(heap) {}
 };
 
@@ -403,6 +421,27 @@ std::shared_ptr<BorrowPin> pin_local(const std::shared_ptr<AccessFrame> &frame, 
     const auto token = frame->control->add(*frame->state, object, RootRole::Borrow);
     frame->pins.push_back(token);
     pin->token = token;
+    return pin;
+}
+std::shared_ptr<BorrowPin> pin_view(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
+        bool (*matches)(PlanningHeapObject *, const void *)) {
+    check_frame(frame);
+    const ViewKey key{candidate, matches};
+    const auto cached = frame->views.find(key);
+    if (cached != frame->views.end()) {
+        const auto root = frame->state->roots.find(cached->second);
+        if (root != frame->state->roots.end() && root->second.role == RootRole::Borrow &&
+                matches(root->second.object.Get(), candidate)) {
+            auto pin = std::make_shared<BorrowPin>(frame);
+            pin->token = cached->second;
+            return pin;
+        }
+        frame->views.erase(cached);
+    }
+    auto pin = pin_local(frame, canonical(frame, candidate, matches));
+    // Publish only after the normal completed-object check and real pin succeed.
+    // A failed native insertion leaves the pin owned by ordinary frame cleanup.
+    frame->views.emplace(key, pin->token);
     return pin;
 }
 void check_pin(const std::shared_ptr<BorrowPin> &pin) {

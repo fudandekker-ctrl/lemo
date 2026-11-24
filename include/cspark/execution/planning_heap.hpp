@@ -43,6 +43,8 @@ void check_dispatcher_owner(const std::shared_ptr<DispatcherLease> &);
 void release_native(const std::shared_ptr<DispatcherLease> &, std::function<void()>) noexcept;
 void release_root(const std::shared_ptr<Control> &, uint64_t) noexcept;
 std::shared_ptr<BorrowPin> pin_local(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *);
+std::shared_ptr<BorrowPin> pin_view(const std::shared_ptr<AccessFrame> &, const void *,
+    bool (*matches)(PlanningHeapObject *, const void *));
 void check_pin(const std::shared_ptr<BorrowPin> &);
 void check_pin_in(const std::shared_ptr<AccessFrame> &, const std::shared_ptr<BorrowPin> &);
 void check_pin_pair(const std::shared_ptr<BorrowPin> &, const std::shared_ptr<BorrowPin> &);
@@ -383,23 +385,25 @@ private:
     template<class T> PlanningBorrow<T> local_object(T *object) {
         heap_detail::check_frame(frame_);
         if (!object) return {};
-        auto *base = canonical_object(object);
-        return PlanningBorrow<T>(heap_detail::pin_local(frame_, base), object);
+        return PlanningBorrow<T>(heap_detail::pin_view(frame_, object, canonical_matcher<T>()), object);
     }
     template<class T> PlanningRoot<T> root_object(T *object) {
         auto *base = canonical_object(object);
         const auto token = heap_detail::add_root(frame_, base, false);
         return PlanningRoot<T>(heap_detail::control(frame_), token);
     }
-    template<class T> PlanningHeapObject *canonical_object(T *object) const {
+    template<class T> static auto canonical_matcher() {
         static_assert(std::is_base_of_v<PlanningHeapObject, std::remove_const_t<T>> ||
             std::is_base_of_v<cppgc::GarbageCollectedMixin, std::remove_const_t<T>>,
             "planning views require the managed base or official cppgc mixin");
-        return heap_detail::canonical(frame_, object, [](PlanningHeapObject *base, const void *candidate) {
+        return +[](PlanningHeapObject *base, const void *candidate) {
             // Only the already validated native registry object is cast. A
             // foreign Member is an opaque candidate address, never dereferenced.
             return dynamic_cast<T *>(base) == candidate;
-        });
+        };
+    }
+    template<class T> PlanningHeapObject *canonical_object(T *object) const {
+        return heap_detail::canonical(frame_, object, canonical_matcher<T>());
     }
     const std::shared_ptr<heap_detail::AccessFrame> frame_;
 };

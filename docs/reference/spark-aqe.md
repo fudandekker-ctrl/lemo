@@ -233,6 +233,9 @@ standalone依赖配方与独立宿主基础已经实现，TreeNode/Expression/LP
 <a id="planning-heap-host"></a>
 #### 独立heap宿主基础（已实现并通过限定验证）
 
+受管图迁移分支的内部查找增量：AccessFrame 仅缓存 `(候选地址, typed matcher) → 已登记 Borrow token`，首次读取仍由原完成对象链认证，命中从同frame原根表取得对象并再次核 Borrow角色与typed地址匹配。缓存不持 managed指针/Persistent、不另发身份，不延长原frame根寿命；frame先失效后统一撤根，foreign/incomplete/finalizer拒绝沿原路径。失配提示删除后走原扫描，native缓存插入仅在真实pin成功后发布。固定cppgc Persistent::Get仍是唯一受管根读取；这项内部优化待同快照heap/失败合同及正式PG复验，不能由源码宣称性能提升。
+
+
 [PlanningHeap](../../include/cspark/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow为可复制/移动的frame-bound局部lease，副本只共享weak native pin-cell；真实Persistent由最外层同Host帧统一登记并在退出时撤销。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。
 
 **受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/cspark/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)覆盖 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，已纳入下述真实宿主验证。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
