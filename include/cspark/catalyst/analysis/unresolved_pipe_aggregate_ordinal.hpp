@@ -21,23 +21,32 @@
 namespace cspark::catalyst {
 class UnresolvedPipeAggregateOrdinal final : public NonSQLExpression<UnevaluableExpression<LeafExpression>> {
 public:
-    explicit UnresolvedPipeAggregateOrdinal(int32_t ordinal) : ordinal_(ordinal) {}
-    int32_t ordinal() const { return ordinal_; }
+private:
+    using Fields = PlanningFields<int32_t>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<UnresolvedPipeAggregateOrdinal>;
+    static Prepared prepare(PlanningOwnerAccess &access, int32_t ordinal) { auto origin = capture_origin(); auto children = LeafLike<Expression>::prepare_children(access, Children{}); return {{std::move(origin), std::move(children), Fields(std::make_tuple(ordinal))}}; }
+public:
+    UnresolvedPipeAggregateOrdinal(PlanningOwnerAccess &access, GCArgs &&args) noexcept : NonSQLExpression(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { NonSQLExpression::Trace(v); fields_.Trace(v); }
+    int32_t ordinal() const { return fields_.get<0>(); }
     bool resolved() const override { return false; }
     duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved ordinal: dataType"); }
     bool nullable() const override { throw std::logic_error("unresolved ordinal: nullable"); }
     std::string node_name() const override { return "UnresolvedPipeAggregateOrdinal"; }
-    std::string arg_string(size_t) const override { return std::to_string(ordinal_); }
+    std::string arg_string(size_t) const override { return std::to_string(ordinal()); }
     std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {{"ordinal", std::to_string(ordinal_)}}; }
+    JsonFields json_fields() const override { return {{"ordinal", std::to_string(ordinal())}}; }
 protected:
     Ptr copy_with_children(Children c) const override {
+        auto access = execution::CurrentAccess::get();
         if (!c.empty()) throw std::invalid_argument("UnresolvedPipeAggregateOrdinal is a leaf");
-        return std::make_shared<UnresolvedPipeAggregateOrdinal>(ordinal_);
+        return NodeFactory<UnresolvedPipeAggregateOrdinal>::make(access, ordinal());
     }
-    bool same_parameters(const Expression &e) const override { return ordinal_ == static_cast<const UnresolvedPipeAggregateOrdinal &>(e).ordinal_; }
-    size_t parameter_hash() const override { return std::hash<int32_t>{}(ordinal_); }
+    bool same_parameters(const Expression &e) const override { return ordinal() == static_cast<const UnresolvedPipeAggregateOrdinal &>(e).ordinal(); }
+    size_t parameter_hash() const override { return std::hash<int32_t>{}(ordinal()); }
 private:
-    const int32_t ordinal_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

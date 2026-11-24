@@ -18,11 +18,13 @@
 #include "cspark/catalyst/analysis/parameter.hpp"
 namespace cspark::catalyst {
 Expression::Ptr NamedParameter::copy_with_children(Children c) const {
+    auto access = execution::CurrentAccess::get();
     if (!c.empty()) throw std::invalid_argument("NamedParameter has no children");
-    return std::make_shared<NamedParameter>(name_);
+    return NodeFactory<NamedParameter>::make(access, name());
 }
 Expression::Ptr PosParameter::copy_with_children(Children c) const {
+    auto access = execution::CurrentAccess::get();
     if (!c.empty()) throw std::invalid_argument("PosParameter has no children");
-    return std::make_shared<PosParameter>(pos_);
+    return NodeFactory<PosParameter>::make(access, pos());
 }
 } // namespace cspark::catalyst

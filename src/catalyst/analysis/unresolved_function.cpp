@@ -28,48 +28,60 @@ Expression::Children collect_children(const Expression::Children &args, const st
     return children;
 }
 }
-UnresolvedFunction::UnresolvedFunction(std::vector<std::string> name, Children arguments, bool distinct,
-    std::optional<Ptr> filter, bool ignore_nulls, SortOrder::Ordering ordering, bool internal)
-    : name_parts_(std::move(name)), arguments_(std::move(arguments)), is_distinct_(distinct), filter_(std::move(filter)),
-      ignore_nulls_(ignore_nulls), ordering_(std::move(ordering)), is_internal_(internal), children_(collect_children(arguments_, filter_, ordering_)) {}
-std::string UnresolvedFunction::pretty_name() const { return quote_resolution_name(name_parts_); }
+UnresolvedFunction::Prepared UnresolvedFunction::prepare(PlanningOwnerAccess &access, std::vector<std::string> name, Children arguments, bool distinct,
+    std::optional<Ptr> filter, bool ignore_nulls, SortOrder::Ordering ordering, bool internal) {
+    auto origin = capture_origin();
+    auto children = collect_children(arguments, filter, ordering);
+    std::vector<cppgc::Member<const Expression>> stored_arguments, stored_children;
+    std::vector<cppgc::Member<const SortOrder>> stored_orders;
+    stored_arguments.reserve(arguments.size()); stored_children.reserve(children.size()); stored_orders.reserve(ordering.size());
+    for (const auto &e : arguments) stored_arguments.push_back(access.member(e));
+    for (const auto &e : children) stored_children.push_back(access.member(e));
+    for (const auto &e : ordering) stored_orders.push_back(access.member(e));
+    std::optional<cppgc::Member<const Expression>> stored_filter;
+    if (filter) stored_filter.emplace(access.member(*filter));
+    return {{std::move(origin), Fields(std::make_tuple(std::move(name), std::move(stored_arguments), distinct,
+        std::move(stored_filter), ignore_nulls, std::move(stored_orders), internal, std::move(stored_children)))}};
+}
+std::string UnresolvedFunction::pretty_name() const { return quote_resolution_name(name_parts()); }
 std::string UnresolvedFunction::arg_string(size_t fields) const {
-    std::string result = "'" + pretty_name() + '(' + (is_distinct_ ? "distinct " : "");
-    for (size_t i = 0; i < std::min(fields, children_.size()); ++i) { if (i) result += ", "; result += children_[i]->simple_string(fields); }
+    std::string result = "'" + pretty_name() + '(' + (is_distinct() ? "distinct " : "");
+    for (size_t i = 0; i < std::min(fields, this->children().size()); ++i) { if (i) result += ", "; result += this->children()[i]->simple_string(fields); }
     return result + ')';
 }
-std::string UnresolvedFunction::code_arguments() const { return arg_string(children_.size()); }
+std::string UnresolvedFunction::code_arguments() const { return arg_string(this->children().size()); }
 UnresolvedFunction::JsonFields UnresolvedFunction::json_fields() const {
     std::string name = "[", args = "[", orders = "[";
-    for (const auto &part : name_parts_) { if (name.size() > 1) name += ','; name += quote_json(part); }
-    for (const auto &arg : arguments_) { if (args.size() > 1) args += ','; args += arg->to_json(); }
-    for (const auto &order : ordering_) { if (orders.size() > 1) orders += ','; orders += order->to_json(); }
-    return {{"nameParts", name + ']'}, {"arguments", args + ']'}, {"isDistinct", is_distinct_ ? "true" : "false"},
-        {"filter", filter_ ? (*filter_)->to_json() : "null"}, {"ignoreNulls", ignore_nulls_ ? "true" : "false"},
-        {"orderingWithinGroup", orders + ']'}, {"isInternal", is_internal_ ? "true" : "false"}};
+    for (const auto &part : name_parts()) { if (name.size() > 1) name += ','; name += quote_json(part); }
+    for (const auto &arg : arguments()) { if (args.size() > 1) args += ','; args += arg->to_json(); }
+    for (const auto &order : ordering_within_group()) { if (orders.size() > 1) orders += ','; orders += order->to_json(); }
+    return {{"nameParts", name + ']'}, {"arguments", args + ']'}, {"isDistinct", is_distinct() ? "true" : "false"},
+        {"filter", this->filter() ? (*this->filter())->to_json() : "null"}, {"ignoreNulls", ignore_nulls() ? "true" : "false"},
+        {"orderingWithinGroup", orders + ']'}, {"isInternal", is_internal() ? "true" : "false"}};
 }
 Expression::Ptr UnresolvedFunction::copy_with_children(Children children) const {
-    if (children.size() != children_.size()) throw std::invalid_argument("UnresolvedFunction child count changed");
-    Children args(children.begin(), children.begin() + arguments_.size());
+    auto access = execution::CurrentAccess::get();
+    if (children.size() != this->children().size()) throw std::invalid_argument("UnresolvedFunction child count changed");
+    Children args(children.begin(), children.begin() + arguments().size());
     std::optional<Ptr> filter;
-    size_t offset = arguments_.size();
-    if (filter_) filter = children[offset++];
+    size_t offset = arguments().size();
+    if (this->filter()) filter = children[offset++];
     SortOrder::Ordering ordering;
     while (offset < children.size()) {
-        auto order = std::dynamic_pointer_cast<const SortOrder>(children[offset++]);
+        auto order = access.cast<const SortOrder>(children[offset++]);
         if (!order) throw std::invalid_argument("UnresolvedFunction ordering child must be SortOrder");
         ordering.push_back(std::move(order));
     }
-    return std::make_shared<UnresolvedFunction>(name_parts_, std::move(args), is_distinct_, std::move(filter), ignore_nulls_, std::move(ordering), is_internal_);
+    return NodeFactory<UnresolvedFunction>::make(access, name_parts(), std::move(args), is_distinct(), std::move(filter), ignore_nulls(), std::move(ordering), is_internal());
 }
 bool UnresolvedFunction::same_parameters(const Expression &e) const {
     const auto &other = static_cast<const UnresolvedFunction &>(e);
-    return name_parts_ == other.name_parts_ && arguments_.size() == other.arguments_.size() && is_distinct_ == other.is_distinct_ &&
-        bool(filter_) == bool(other.filter_) && ignore_nulls_ == other.ignore_nulls_ && ordering_.size() == other.ordering_.size() && is_internal_ == other.is_internal_;
+    return name_parts() == other.name_parts() && arguments().size() == other.arguments().size() && is_distinct() == other.is_distinct() &&
+        bool(this->filter()) == bool(other.filter()) && ignore_nulls() == other.ignore_nulls() && ordering_within_group().size() == other.ordering_within_group().size() && is_internal() == other.is_internal();
 }
 size_t UnresolvedFunction::parameter_hash() const {
-    size_t result = arguments_.size();
-    for (const auto &part : name_parts_) result ^= std::hash<std::string>{}(part) + 0x9e3779b9 + (result << 6) + (result >> 2);
-    return result ^ (size_t(is_distinct_) << 1) ^ (size_t(bool(filter_)) << 2) ^ (size_t(ignore_nulls_) << 3) ^ (size_t(is_internal_) << 4) ^ ordering_.size();
+    size_t result = arguments().size();
+    for (const auto &part : name_parts()) result ^= std::hash<std::string>{}(part) + 0x9e3779b9 + (result << 6) + (result >> 2);
+    return result ^ (size_t(is_distinct()) << 1) ^ (size_t(bool(this->filter())) << 2) ^ (size_t(ignore_nulls()) << 3) ^ (size_t(is_internal()) << 4) ^ ordering_within_group().size();
 }
 } // namespace cspark::catalyst

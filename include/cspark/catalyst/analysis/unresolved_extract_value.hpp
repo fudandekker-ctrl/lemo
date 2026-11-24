@@ -22,9 +22,15 @@
 namespace cspark::catalyst {
 class UnresolvedExtractValue final : public UnevaluableExpression<BinaryExpression> {
 public:
-    UnresolvedExtractValue(Ptr child, Ptr extraction) : UnevaluableExpression(std::move(child), std::move(extraction)) {}
-    const Ptr &child() const { return left(); }
-    const Ptr &extraction() const { return right(); }
+private:
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<UnresolvedExtractValue>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, Ptr extraction) { auto origin = capture_origin(); auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(child), std::move(extraction)}); return {{std::move(origin), std::move(children)}}; }
+public:
+    UnresolvedExtractValue(PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnevaluableExpression(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr child() const { return left(); }
+    Ptr extraction() const { return right(); }
     duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved extract value: dataType"); }
     bool nullable() const override { throw std::logic_error("unresolved extract value: nullable"); }
     bool resolved() const override { return false; }
@@ -37,7 +43,8 @@ protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<UnresolvedExtractValue>(children.at(0), children.at(1));
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<UnresolvedExtractValue>::make(access, children.at(0), children.at(1));
     }
 };
 } // namespace cspark::catalyst

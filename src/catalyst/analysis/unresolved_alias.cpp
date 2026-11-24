@@ -25,38 +25,47 @@ std::string names_json(const std::vector<std::string> &names) {
     return result + ']';
 }
 }
-MultiAlias::MultiAlias(Ptr child, std::vector<std::string> names) : children_{std::move(child)}, names_(std::move(names)) {
-    if (!children_[0]) throw std::invalid_argument("null MultiAlias child");
+MultiAlias::Prepared MultiAlias::prepare(PlanningOwnerAccess &access, Ptr child, std::vector<std::string> names) {
+    auto origin = capture_origin();
+    if (!child) throw std::invalid_argument("null MultiAlias child");
+    std::vector<cppgc::Member<const Expression>> children{access.member(child)};
+    return {{std::move(origin), Fields(std::make_tuple(std::move(children), std::move(names)))}};
 }
 std::string MultiAlias::simple_string(size_t fields) const {
     auto result = child()->simple_string(fields) + " AS (";
-    for (size_t i = 0; i < names_.size(); ++i) { if (i) result += ", "; result += names_[i]; }
+    for (size_t i = 0; i < names().size(); ++i) { if (i) result += ", "; result += names()[i]; }
     return result + ')';
 }
-std::string MultiAlias::arg_string(size_t) const { return names_json(names_); }
-std::string MultiAlias::code_arguments() const { return child()->as_code() + ", " + names_json(names_); }
-AnyTreeNode::JsonFields MultiAlias::json_fields() const { return {{"child", child()->to_json()}, {"names", names_json(names_)}}; }
-bool MultiAlias::same_parameters(const Expression &other) const { return names_ == static_cast<const MultiAlias &>(other).names_; }
+std::string MultiAlias::arg_string(size_t) const { return names_json(names()); }
+std::string MultiAlias::code_arguments() const { return child()->as_code() + ", " + names_json(names()); }
+AnyTreeNode::JsonFields MultiAlias::json_fields() const { return {{"child", child()->to_json()}, {"names", names_json(names())}}; }
+bool MultiAlias::same_parameters(const Expression &other) const { return names() == static_cast<const MultiAlias &>(other).names(); }
 size_t MultiAlias::parameter_hash() const {
     size_t hash = 0;
-    for (const auto &name : names_) hash ^= std::hash<std::string>{}(name) + (hash << 6) + (hash >> 2);
+    for (const auto &name : names()) hash ^= std::hash<std::string>{}(name) + (hash << 6) + (hash >> 2);
     return hash;
 }
 Expression::Ptr MultiAlias::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("MultiAlias arity");
-    return std::make_shared<MultiAlias>(children[0], names_);
+    return NodeFactory<MultiAlias>::make(access, children[0], names());
 }
-UnresolvedAlias::UnresolvedAlias(Ptr child, AliasFunctionPtr alias_function) : children_{std::move(child)}, alias_function_(std::move(alias_function)) {
-    if (!children_[0]) throw std::invalid_argument("null UnresolvedAlias child");
+UnresolvedAlias::Prepared UnresolvedAlias::prepare(PlanningOwnerAccess &access, Ptr child, AliasFunctionPtr function) {
+    auto origin = capture_origin();
+    if (!child) throw std::invalid_argument("null UnresolvedAlias child");
+    std::vector<cppgc::Member<const Expression>> children{access.member(child)};
+    auto stored = FieldCodec<AliasFunctionPtr>::store(access, function);
+    return {{std::move(origin), Fields(std::make_tuple(std::move(children), std::move(stored)))}};
 }
-std::string UnresolvedAlias::code_arguments() const { return child()->as_code() + (alias_function_ ? ", <function>" : ", None"); }
+std::string UnresolvedAlias::code_arguments() const { return child()->as_code() + (alias_function() ? ", <function>" : ", None"); }
 AnyTreeNode::JsonFields UnresolvedAlias::json_fields() const {
-    return {{"child", child()->to_json()}, {"aliasFunc", alias_function_ ? quote_json("<function>") : "null"}};
+    return {{"child", child()->to_json()}, {"aliasFunc", alias_function() ? quote_json("<function>") : "null"}};
 }
-bool UnresolvedAlias::same_parameters(const Expression &other) const { return alias_function_ == static_cast<const UnresolvedAlias &>(other).alias_function_; }
-size_t UnresolvedAlias::parameter_hash() const { return std::hash<const void *>{}(alias_function_.get()); }
+bool UnresolvedAlias::same_parameters(const Expression &other) const { auto access = execution::CurrentAccess::get(); return access.same_identity(alias_function().state(), static_cast<const UnresolvedAlias &>(other).alias_function().state()); }
+size_t UnresolvedAlias::parameter_hash() const { return execution::CurrentAccess::get().identity_hash(alias_function().state()); }
 Expression::Ptr UnresolvedAlias::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("UnresolvedAlias arity");
-    return std::make_shared<UnresolvedAlias>(children[0], alias_function_);
+    return NodeFactory<UnresolvedAlias>::make(access, children[0], alias_function());
 }
 } // namespace cspark::catalyst

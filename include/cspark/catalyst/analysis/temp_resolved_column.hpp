@@ -22,38 +22,45 @@ namespace cspark::catalyst {
 // unresolved.scala:1118-1135. A real unary child, but no missing-input reference.
 class TempResolvedColumn final : public UnevaluableExpression<UnaryExpression> {
 public:
-    TempResolvedColumn(Ptr child, std::vector<std::string> name_parts, bool has_tried=false)
-        : UnevaluableExpression(std::move(child)),name_parts_(std::move(name_parts)),has_tried_(has_tried) {}
-    const auto &name_parts() const { return name_parts_; }
-    bool has_tried() const { return has_tried_; }
-    bool resolved() const override { return child()->resolved() && !has_tried_; }
+private:
+    using Fields = PlanningFields<std::vector<std::string>, bool>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<TempResolvedColumn>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, std::vector<std::string> names, bool tried = false) { auto origin = capture_origin(); auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)}); return {{std::move(origin), std::move(children), Fields(std::make_tuple(std::move(names), tried))}}; }
+public:
+    TempResolvedColumn(PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnevaluableExpression(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { UnevaluableExpression::Trace(v); fields_.Trace(v); }
+    const auto &name_parts() const { return fields_.get<0>(); }
+    bool has_tried() const { return fields_.get<1>(); }
+    bool resolved() const override { return child()->resolved() && !has_tried(); }
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     bool nullable() const override { return child()->nullable(); }
     AttributeSet references() const override { return {}; }
     std::string node_name() const override { return "TempResolvedColumn"; }
-    std::string arg_string(size_t fields) const override { return child()->simple_string(fields)+", hasTried="+(has_tried_?"true":"false"); }
-    std::string code_arguments() const override { return child()->as_code()+","+(has_tried_?"true":"false"); }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields)+", hasTried="+(has_tried()?"true":"false"); }
+    std::string code_arguments() const override { return child()->as_code()+","+(has_tried()?"true":"false"); }
     JsonFields json_fields() const override {
-        std::string parts="[";for(size_t i=0;i<name_parts_.size();++i){if(i)parts+=',';parts+=quote_json(name_parts_[i]);}
-        return {{"child",child()->to_json()},{"nameParts",parts+']'},{"hasTried",has_tried_?"true":"false"}};
+        std::string parts="[";for(size_t i=0;i<name_parts().size();++i){if(i)parts+=',';parts+=quote_json(name_parts()[i]);}
+        return {{"child",child()->to_json()},{"nameParts",parts+']'},{"hasTried",has_tried()?"true":"false"}};
     }
 protected:
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if(children.size()!=1)throw std::invalid_argument("TempResolvedColumn arity");
-        return std::make_shared<TempResolvedColumn>(children[0],name_parts_,has_tried_);
+        return NodeFactory<TempResolvedColumn>::make(access, children[0],name_parts(),has_tried());
     }
     Ptr compute_canonicalized() const override { return child()->canonicalized(); }
     bool same_parameters(const Expression &e) const override {
         const auto &other=static_cast<const TempResolvedColumn &>(e);
-        return name_parts_==other.name_parts_ && has_tried_==other.has_tried_;
+        return name_parts()==other.name_parts() && has_tried()==other.has_tried();
     }
     size_t parameter_hash() const override {
-        size_t hash=has_tried_;for(const auto &part:name_parts_)hash^=std::hash<std::string>{}(part)+(hash<<6)+(hash>>2);return hash;
+        size_t hash=has_tried();for(const auto &part:name_parts())hash^=std::hash<std::string>{}(part)+(hash<<6)+(hash>>2);return hash;
     }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::TEMP_RESOLVED_COLUMN}; }
 private:
-    const std::vector<std::string> name_parts_;
-    const bool has_tried_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

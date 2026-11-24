@@ -21,16 +21,26 @@
 namespace cspark::catalyst {
 class UnresolvedFunction final : public Unevaluable {
 public:
-    UnresolvedFunction(std::vector<std::string> name_parts, Children arguments, bool is_distinct,
-        std::optional<Ptr> filter = {}, bool ignore_nulls = false, SortOrder::Ordering ordering_within_group = {}, bool is_internal = false);
-    const auto &name_parts() const { return name_parts_; }
-    const Children &arguments() const { return arguments_; }
-    bool is_distinct() const { return is_distinct_; }
-    const std::optional<Ptr> &filter() const { return filter_; }
-    bool ignore_nulls() const { return ignore_nulls_; }
-    const SortOrder::Ordering &ordering_within_group() const { return ordering_; }
-    bool is_internal() const { return is_internal_; }
-    const Children &children() const override { return children_; }
+private:
+    using Fields = PlanningFields<std::vector<std::string>, std::vector<cppgc::Member<const Expression>>, bool,
+        std::optional<cppgc::Member<const Expression>>, bool, std::vector<cppgc::Member<const SortOrder>>, bool,
+        std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<UnresolvedFunction>;
+    static Prepared prepare(PlanningOwnerAccess &, std::vector<std::string>, Children, bool,
+        std::optional<Ptr> = {}, bool = false, SortOrder::Ordering = {}, bool = false);
+public:
+    UnresolvedFunction(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Unevaluable(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    const auto &name_parts() const { return fields_.get<0>(); }
+    PlanningChildrenView<const Expression> arguments() const { return member_view(fields_.get<1>()); }
+    bool is_distinct() const { return fields_.get<2>(); }
+    std::optional<Ptr> filter() const { auto access = execution::CurrentAccess::get(); const auto &f = fields_.get<3>(); return f ? std::optional<Ptr>(access.local(*f)) : std::nullopt; }
+    bool ignore_nulls() const { return fields_.get<4>(); }
+    PlanningChildrenView<const SortOrder> ordering_within_group() const { return member_view(fields_.get<5>()); }
+    bool is_internal() const { return fields_.get<6>(); }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<7>()); }
+    void Trace(cppgc::Visitor *v) const override { Unevaluable::Trace(v); fields_.Trace(v); }
     bool resolved() const override { return false; }
     duckdb::LogicalType data_type() const override { throw std::logic_error("unresolved function: dataType"); }
     bool nullable() const override { throw std::logic_error("unresolved function: nullable"); }
@@ -45,13 +55,6 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::UNRESOLVED_FUNCTION}; }
 private:
-    const std::vector<std::string> name_parts_;
-    const Children arguments_;
-    const bool is_distinct_;
-    const std::optional<Ptr> filter_;
-    const bool ignore_nulls_;
-    const SortOrder::Ordering ordering_;
-    const bool is_internal_;
-    const Children children_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

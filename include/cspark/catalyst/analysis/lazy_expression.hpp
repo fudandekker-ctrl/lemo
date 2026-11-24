@@ -20,7 +20,13 @@
 namespace cspark::catalyst {
 class LazyExpression final : public UnevaluableExpression<UnaryExpression> {
 public:
-    explicit LazyExpression(Ptr child) : UnevaluableExpression(std::move(child)) {}
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<LazyExpression>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child) { auto origin = capture_origin(); auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)}); return {{std::move(origin), std::move(children)}}; }
+public:
+    LazyExpression(PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnevaluableExpression(access, std::move(args.origin), std::move(args.children)) {}
     bool resolved() const override { return false; }
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
@@ -29,7 +35,7 @@ public:
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Ptr copy_with_children(Children c) const override { return std::make_shared<LazyExpression>(c.at(0)); }
+    Ptr copy_with_children(Children c) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<LazyExpression>::make(access, c.at(0)); }
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::LAZY_EXPRESSION}; }
