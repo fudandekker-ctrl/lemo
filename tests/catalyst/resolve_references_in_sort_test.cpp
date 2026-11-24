@@ -23,57 +23,65 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace cspark::catalyst;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 class Session final : public SessionCatalog {
+    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
 public:
-    std::string get_current_database() const override { return "default"; }
-    void set_current_database(const std::string &) override {}
-    void set_current_database_with_name_check(const std::string &s, const std::function<void(const std::string &)> &f) override { f(s); }
+    Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
+    std::string get_current_database()const override{return "default";}
+    void set_current_database(const std::string &)const override{}
+    void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)const override{f(s);}
 };
 class Plugin final : public CatalogPlugin {
+    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
-    void initialize(std::string, CaseInsensitiveStringMap) override {}
-    std::string name() const override { return "spark_catalog"; }
+    Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
+    void initialize(std::string,CaseInsensitiveStringMap)const override{}
+    std::string name()const override{return "spark_catalog";}
 };
-class Hint final : public SortHint {};
-auto attr(const std::string &name) { return std::make_shared<UnresolvedAttribute>(std::vector<std::string>{name}); }
-std::shared_ptr<const Sort> sorted(const LogicalPlan::Ptr &p) {
-    auto result = std::dynamic_pointer_cast<const Sort>(p);
+ColumnResolutionSettings exact_settings(){auto access=CurrentAccess::get();return {PlanningClosure<bool(const std::string &,const std::string &)>::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;}),true};}
+class Hint final : public SortHint {struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Hint>;static GCArgs prepare(PlanningOwnerAccess &){return {};}public:Hint(PlanningOwnerAccess &access,GCArgs &&)noexcept:SortHint(access){}};
+auto attr(const std::string &name) { return make_node<UnresolvedAttribute>(std::vector<std::string>{name}); }
+PlanningBorrow<const Sort> sorted(const LogicalPlan::Ptr &p) {
+    auto result = CurrentAccess::get().cast<const Sort>(p);
     check(bool(result), "expected Sort"); return result;
 }
 }
 int main() {
     try {
+        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
         using namespace cspark::catalyst;
-        auto manager = std::make_shared<CatalogManager>(std::make_shared<Plugin>(), std::make_shared<Session>());
-        const ColumnResolutionSettings settings{[](const std::string &a, const std::string &b) { return a == b; }, true};
-        ResolveReferencesInSort helper(manager, settings);
-        auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER, false);
-        auto b = std::make_shared<AttributeReference>("b", duckdb::LogicalType::INTEGER);
-        auto data = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a,b});
-        auto hint = std::make_shared<Hint>();
-        auto order = std::make_shared<SortOrder>(attr("a"), SortDirection::descending(), NullOrdering::nulls_first(), Expression::Children{b});
-        auto basic = std::make_shared<Sort>(SortOrder::Ordering{order}, true, data, hint);
-        auto bound = sorted(helper.apply(basic));
+        auto manager = make_node<CatalogManager>(make_node<Plugin>(), make_node<Session>());
+        const auto settings=exact_settings();
+        auto helper=make_node<ResolveReferencesInSort>(manager,settings);
+        auto a = make_node<AttributeReference>("a", duckdb::LogicalType::INTEGER, false);
+        auto b = make_node<AttributeReference>("b", duckdb::LogicalType::INTEGER);
+        auto data = make_node<LocalRelation>(LogicalPlan::Attributes{a,b});
+        auto hint = make_node<Hint>();
+        auto order = make_node<SortOrder>(attr("a"), SortDirection::descending(), NullOrdering::nulls_first(), Expression::Children{b});
+        auto basic = make_node<Sort>(SortOrder::Ordering{order}, true, data, hint);
+        auto bound = sorted(helper->apply(basic));
         check(bound->order()[0]->child()->fast_equals(*a) && bound->child() == data && bound->global() && bound->hint() == hint,
               "basic reference binding retains child/global/hint");
         check(bound->order()[0]->same_order_expressions()[0] == b && !bound->order()[0]->native_binding(),
               "reference binding retains same-order keys and does not forge native capability");
-        auto project = std::make_shared<Project>(Project::ProjectList{a}, data);
-        auto missing = std::make_shared<Sort>(SortOrder::Ordering{std::make_shared<SortOrder>(attr("b"), SortDirection::ascending())}, true, project, hint);
-        auto recovered = std::dynamic_pointer_cast<const Project>(helper.apply(missing));
+        auto project = make_node<Project>(Project::ProjectList{a}, data);
+        auto missing = make_node<Sort>(SortOrder::Ordering{make_node<SortOrder>(attr("b"), SortDirection::ascending())}, true, project, hint);
+        auto recovered = CurrentAccess::get().cast<const Project>(helper->apply(missing));
         check(recovered && recovered->output().size() == 1 && recovered->output()[0]->fast_equals(*a), "missing sort key is projected away from public output");
         auto inner = sorted(recovered->child());
         check(inner->child()->output().size() == 2 && inner->order()[0]->child()->fast_equals(*b) && inner->hint() == hint,
               "descendant key propagated only through the sort child");
-        check(helper.apply(inner)->fast_equals(*inner), "reanalysis preserves recovered sort");
+        check(helper->apply(inner)->fast_equals(*inner), "reanalysis preserves recovered sort");
         for (bool ascending : {false,true}) for (bool first : {false,true}) {
             const auto direction = ascending ? SortDirection::ascending() : SortDirection::descending();
             const auto nulls = first ? NullOrdering::nulls_first() : NullOrdering::nulls_last();
-            auto all_order = std::make_shared<SortOrder>(attr("aLl"), direction, nulls, Expression::Children{b});
-            auto all = sorted(helper.apply(std::make_shared<Sort>(SortOrder::Ordering{all_order}, true, data, hint)));
+            auto all_order = make_node<SortOrder>(attr("aLl"), direction, nulls, Expression::Children{b});
+            auto all = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order}, true, data, hint)));
             check(all->order().size() == 2 && all->hint() == hint, "global ALL expands every output column");
             const auto output = data->output();
             for (size_t i=0; i<2; ++i) check(all->order()[i]->child()->fast_equals(*output[i]) &&
@@ -81,38 +89,39 @@ int main() {
                 all->order()[i]->same_order_expressions()[0] == b && !all->order()[i]->native_binding(),
                 "ALL preserves direction/nulls/same-order fields without native binding");
         }
-        auto all_order = std::make_shared<SortOrder>(attr("ALL"), SortDirection::ascending());
-        auto local = sorted(helper.apply(std::make_shared<Sort>(SortOrder::Ordering{all_order}, false, data)));
+        auto all_order = make_node<SortOrder>(attr("ALL"), SortDirection::ascending());
+        auto local = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order}, false, data)));
         check(!local->order()[0]->child()->resolved(), "local SORT BY ALL is not expanded");
-        auto multi = sorted(helper.apply(std::make_shared<Sort>(SortOrder::Ordering{all_order,order}, true, data)));
+        auto multi = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order,order}, true, data)));
         check(multi->order().size()==2 && !multi->order()[0]->child()->resolved(), "ALL with multiple keys is not expanded");
-        auto qualified = std::make_shared<SortOrder>(std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"x","ALL"}), SortDirection::ascending());
-        check(!sorted(helper.apply(std::make_shared<Sort>(SortOrder::Ordering{qualified}, true, data)))->order()[0]->child()->resolved(),
+        auto qualified = make_node<SortOrder>(make_node<UnresolvedAttribute>(std::vector<std::string>{"x","ALL"}), SortDirection::ascending());
+        check(!sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{qualified}, true, data)))->order()[0]->child()->resolved(),
               "qualified ALL is an ordinary unresolved attribute");
-        auto real_all = std::make_shared<AttributeReference>("ALL", duckdb::LogicalType::INTEGER);
-        auto all_data = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a,real_all});
-        auto shadowed = sorted(helper.apply(std::make_shared<Sort>(SortOrder::Ordering{all_order}, true, all_data)));
+        auto real_all = make_node<AttributeReference>("ALL", duckdb::LogicalType::INTEGER);
+        auto all_data = make_node<LocalRelation>(LogicalPlan::Attributes{a,real_all});
+        auto shadowed = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order}, true, all_data)));
         check(shadowed->order().size()==1 && shadowed->order()[0]->child()->fast_equals(*real_all), "real ALL column shadows expansion");
-        auto hidden = std::make_shared<Project>(Project::ProjectList{a},all_data);
-        auto hidden_result = std::dynamic_pointer_cast<const Project>(helper.apply(std::make_shared<Sort>(SortOrder::Ordering{all_order},true,hidden)));
+        auto hidden = make_node<Project>(Project::ProjectList{a},all_data);
+        auto hidden_result = CurrentAccess::get().cast<const Project>(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order},true,hidden)));
         check(hidden_result && sorted(hidden_result->child())->order()[0]->child()->fast_equals(*real_all), "descendant ALL resolves before syntax expansion");
-        AnalysisContext::with_outer_plan(std::make_shared<Project>(Project::ProjectList{real_all}, all_data), [&] {
-            auto all = sorted(helper.apply(std::make_shared<Sort>(SortOrder::Ordering{all_order},true,data)));
+        AnalysisContext::with_outer_plan(make_node<Project>(Project::ProjectList{real_all}, all_data), [&] {
+            auto all = sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{all_order},true,data)));
             check(all->order().size()==2 && all->order()[0]->child()->fast_equals(*a), "ALL expansion precedes outer reference lookup");
         });
-        auto key = std::make_shared<Alias>(a,"key");
-        auto aggregate = std::make_shared<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{key},data);
-        auto alias_order = std::make_shared<SortOrder>(attr("key"),SortDirection::ascending());
-        check(sorted(helper.apply(std::make_shared<Sort>(SortOrder::Ordering{alias_order},true,aggregate)))->order()[0]->child()->fast_equals(*key->to_attribute()),
+        auto key = make_node<Alias>(a,"key");
+        auto aggregate = make_node<Aggregate>(LogicalPlan::Expressions{a},Aggregate::AggregateList{key},data);
+        auto alias_order = make_node<SortOrder>(attr("key"),SortDirection::ascending());
+        check(sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{alias_order},true,aggregate)))->order()[0]->child()->fast_equals(*key->to_attribute()),
               "aggregate output alias resolves before aggregate input candidates");
-        auto having = std::make_shared<Filter>(std::make_shared<Literal>(duckdb::Value::BOOLEAN(true)),aggregate);
+        auto having = make_node<Filter>(make_node<Literal>(duckdb::Value::BOOLEAN(true)),aggregate);
         for (const LogicalPlan::Ptr child : {LogicalPlan::Ptr(aggregate), LogicalPlan::Ptr(having)}) {
-            const auto candidate=sorted(helper.apply(std::make_shared<Sort>(SortOrder::Ordering{order},true,child)));
-            const auto temp=std::dynamic_pointer_cast<const TempResolvedColumn>(candidate->order()[0]->child());
+            const auto candidate=sorted(helper->apply(make_node<Sort>(SortOrder::Ordering{order},true,child)));
+            const auto temp=CurrentAccess::get().cast<const TempResolvedColumn>(candidate->order()[0]->child());
             check(temp && temp->child()->fast_equals(*a) && temp->resolved(),"Aggregate and Filter(Aggregate) probe input names as temporary columns");
         }
-        ResolveReferences parent(manager,settings,{},false);
-        check(sorted(parent.apply(basic))->order()[0]->child()->fast_equals(*a), "parent dispatches to source Sort helper");
+        auto parent=make_node<ResolveReferences>(manager,settings,PlanningBorrow<const CollationRulesRunner>{},false);
+        check(sorted(parent->apply(basic))->order()[0]->child()->fast_equals(*a), "parent dispatches to source Sort helper");
+        });
         std::cout << "ResolveReferencesInSort contracts passed\n";
         return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

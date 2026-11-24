@@ -24,26 +24,36 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace cspark::catalyst;
 void check(bool v, const char *message) { if (!v) throw std::runtime_error(message); }
 class Session final : public SessionCatalog {
+    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
 public:
-    std::string get_current_database() const override { return "default"; }
-    void set_current_database(const std::string &) override {}
-    void set_current_database_with_name_check(const std::string &s, const std::function<void(const std::string &)> &f) override { f(s); }
+    Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
+    std::string get_current_database()const override{return "default";}
+    void set_current_database(const std::string &)const override{}
+    void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)const override{f(s);}
 };
 class Plugin final : public CatalogPlugin {
+    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
-    void initialize(std::string, CaseInsensitiveStringMap) override {}
-    std::string name() const override { return "spark_catalog"; }
+    Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
+    void initialize(std::string,CaseInsensitiveStringMap)const override{}
+    std::string name()const override{return "spark_catalog";}
 };
+ColumnResolutionSettings exact_settings(){auto access=CurrentAccess::get();return {PlanningClosure<bool(const std::string &,const std::string &)>::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;}),true};}
 // Describes a resolved aggregate only. No kernel or state implementation is supplied.
 // Reference resolution must never request execution state from this fixture.
 class Function final : public AggregateFunction {
+    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const Expression>>> fields;};friend struct cspark::catalyst::NodeFactory<Function>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Children args){auto origin=capture_origin();return {std::move(origin),{FieldCodec<Children>::store(access,std::move(args))}};}
 public:
-    explicit Function(Children args) : args_(std::move(args)) {}
-    const Children &children() const override { return args_; }
+    Function(PlanningOwnerAccess &access,GCArgs &&args)noexcept:AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{AggregateFunction::Trace(v);fields_.Trace(v);}
+    PlanningChildrenView<const Expression> children()const override{return this->member_view(fields_.get<0>());}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
     duckdb::LogicalType agg_buffer_schema() const override { throw std::logic_error("execution state requested during reference resolution"); }
@@ -56,78 +66,80 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children args) const override { return std::make_shared<Function>(std::move(args)); }
+    Ptr copy_with_children(Children args) const override { return make_node<Function>(std::move(args)); }
 private:
-    const Children args_;
+    PlanningFields<std::vector<cppgc::Member<const Expression>>> fields_;
 };
-auto attr(const std::string &name) { return std::make_shared<UnresolvedAttribute>(std::vector<std::string>{name}); }
+auto attr(const std::string &name) { return make_node<UnresolvedAttribute>(std::vector<std::string>{name}); }
 }
 int main() {
     try {
+        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
         using namespace cspark::catalyst;
-        auto manager = std::make_shared<CatalogManager>(std::make_shared<Plugin>(), std::make_shared<Session>());
-        const ColumnResolutionSettings settings{[](const std::string &a, const std::string &b) { return a == b; }, true};
-        ResolveReferencesInAggregate helper(manager, settings);
-        auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER, false);
-        auto b = std::make_shared<AttributeReference>("b", duckdb::LogicalType::INTEGER);
-        auto data = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a,b});
-        const auto native_shape = std::make_shared<AggregateExpression>(std::make_shared<Function>(Expression::Children{b}), AggregateMode::Complete, false);
-        const auto total = std::make_shared<Alias>(native_shape, "total");
-        auto basic = std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("a")}, Aggregate::AggregateList{attr("a"),total}, data);
-        const auto resolved = helper.apply(basic);
+        auto manager = make_node<CatalogManager>(make_node<Plugin>(), make_node<Session>());
+        const auto settings=exact_settings();
+        auto helper=make_node<ResolveReferencesInAggregate>(manager,settings);
+        auto a = make_node<AttributeReference>("a", duckdb::LogicalType::INTEGER, false);
+        auto b = make_node<AttributeReference>("b", duckdb::LogicalType::INTEGER);
+        auto data = make_node<LocalRelation>(LogicalPlan::Attributes{a,b});
+        const auto native_shape = make_node<AggregateExpression>(make_node<Function>(Expression::Children{b}), AggregateMode::Complete, false);
+        const auto total = make_node<Alias>(native_shape, "total");
+        auto basic = make_node<Aggregate>(LogicalPlan::Expressions{attr("a")}, Aggregate::AggregateList{attr("a"),total}, data);
+        const auto resolved = helper->apply(basic);
         check(resolved->resolved() && resolved->grouping_expressions()[0] == a && resolved->aggregate_expressions()[0] == a,
               "basic group/select names resolve to child attributes");
-        const auto key = std::make_shared<Alias>(a,"key");
-        auto alias_group = std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("key")}, Aggregate::AggregateList{key,total}, data);
-        const auto alias_result = helper.apply(alias_group);
+        const auto key = make_node<Alias>(a,"key");
+        auto alias_group = make_node<Aggregate>(LogicalPlan::Expressions{attr("key")}, Aggregate::AggregateList{key,total}, data);
+        const auto alias_result = helper->apply(alias_group);
         check(alias_result->grouping_expressions()[0] == a && alias_result->aggregate_expressions()[0] == key,
               "GROUP BY alias resolves after SELECT then trims grouping alias only");
-        ResolveReferencesInAggregate alias_disabled(manager, settings, false);
-        check(!alias_disabled.apply(alias_group)->grouping_expressions()[0]->resolved(), "GROUP BY alias config false stays unresolved");
-        auto shadow = std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("a")}, Aggregate::AggregateList{std::make_shared<Alias>(b,"a"),total}, data);
-        check(helper.apply(shadow)->grouping_expressions()[0] == a, "child attribute takes priority over SELECT alias");
-        auto already_resolved = std::make_shared<Aggregate>(LogicalPlan::Expressions{std::make_shared<Alias>(a,"group")}, Aggregate::AggregateList{a,total}, data);
+        auto alias_disabled=make_node<ResolveReferencesInAggregate>(manager,settings,false);
+        check(!alias_disabled->apply(alias_group)->grouping_expressions()[0]->resolved(), "GROUP BY alias config false stays unresolved");
+        auto shadow = make_node<Aggregate>(LogicalPlan::Expressions{attr("a")}, Aggregate::AggregateList{make_node<Alias>(b,"a"),total}, data);
+        check(helper->apply(shadow)->grouping_expressions()[0] == a, "child attribute takes priority over SELECT alias");
+        auto already_resolved = make_node<Aggregate>(LogicalPlan::Expressions{make_node<Alias>(a,"group")}, Aggregate::AggregateList{a,total}, data);
         check(already_resolved->resolved(), "resolved grouping alias counterexample setup");
-        check(helper.apply(already_resolved)->grouping_expressions()[0] == a, "resolved Aggregate still cleans grouping alias");
-        const auto literal = std::make_shared<Alias>(std::make_shared<Literal>(duckdb::Value::INTEGER(99)), "constant");
-        auto all = std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("aLl")}, Aggregate::AggregateList{key,literal,total}, data);
-        const auto all_result = helper.apply(all);
+        check(helper->apply(already_resolved)->grouping_expressions()[0] == a, "resolved Aggregate still cleans grouping alias");
+        const auto literal = make_node<Alias>(make_node<Literal>(duckdb::Value::INTEGER(99)), "constant");
+        auto all = make_node<Aggregate>(LogicalPlan::Expressions{attr("aLl")}, Aggregate::AggregateList{key,literal,total}, data);
+        const auto all_result = helper->apply(all);
         check(all_result->grouping_expressions().size() == 2 && all_result->grouping_expressions()[0] == a &&
               IntegerLiteral::unapply(*all_result->grouping_expressions()[1]) == std::optional<int32_t>(2),
               "ALL infers nonaggregates and rewrites integer grouping to one-based expansion index");
-        check(helper.apply(all_result)->fast_equals(*all_result), "ALL expansion is stable across reanalysis");
-        auto only_aggregate = std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{total}, data);
-        const auto global = helper.apply(only_aggregate);
+        check(helper->apply(all_result)->fast_equals(*all_result), "ALL expansion is stable across reanalysis");
+        auto only_aggregate = make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{total}, data);
+        const auto global = helper->apply(only_aggregate);
         check(global->grouping_expressions().empty() && global->resolved(), "successful empty inference becomes global aggregate");
-        helper.check_unresolved_group_by_all(global);
-        const auto mixed = std::make_shared<Alias>(std::make_shared<Coalesce>(Expression::Children{a,native_shape}), "mixed");
-        auto cannot_infer = std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{mixed}, data);
-        const auto retained_all = helper.apply(cannot_infer);
+        helper->check_unresolved_group_by_all(global);
+        const auto mixed = make_node<Alias>(make_node<Coalesce>(Expression::Children{a,native_shape}), "mixed");
+        auto cannot_infer = make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{mixed}, data);
+        const auto retained_all = helper->apply(cannot_infer);
         check(!retained_all->grouping_expressions()[0]->resolved(), "ALL with outside attribute inside aggregate-containing expression stays unresolved");
         bool failed_inference = false;
-        try { helper.check_unresolved_group_by_all(retained_all); }
+        try { helper->check_unresolved_group_by_all(retained_all); }
         catch (const AnalysisException &error) { failed_inference = error.condition == "UNRESOLVED_ALL_IN_GROUP_BY" && error.sql_state == "42803"; }
         check(failed_inference, "failed ALL inference has source error identity");
-        auto all_column = std::make_shared<AttributeReference>("ALL", duckdb::LogicalType::INTEGER);
-        auto all_data = std::make_shared<LocalRelation>(LogicalPlan::Attributes{all_column,b});
-        auto real_all = std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{total}, all_data);
-        check(helper.apply(real_all)->grouping_expressions()[0] == all_column, "real ALL column is never mistaken for GROUP BY ALL syntax");
-        auto alias_all = std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("ALL")},
-            Aggregate::AggregateList{std::make_shared<Alias>(b,"ALL"),key,total}, data);
-        check(helper.apply(alias_all)->grouping_expressions().size() == 1 && helper.apply(alias_all)->grouping_expressions()[0] == b,
+        auto all_column = make_node<AttributeReference>("ALL", duckdb::LogicalType::INTEGER);
+        auto all_data = make_node<LocalRelation>(LogicalPlan::Attributes{all_column,b});
+        auto real_all = make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{total}, all_data);
+        check(helper->apply(real_all)->grouping_expressions()[0] == all_column, "real ALL column is never mistaken for GROUP BY ALL syntax");
+        auto alias_all = make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")},
+            Aggregate::AggregateList{make_node<Alias>(b,"ALL"),key,total}, data);
+        check(helper->apply(alias_all)->grouping_expressions().size() == 1 && helper->apply(alias_all)->grouping_expressions()[0] == b,
               "SELECT alias ALL takes priority over ALL expansion");
-        auto pending_total = std::make_shared<Alias>(std::make_shared<UnresolvedFunction>(std::vector<std::string>{"sum"}, Expression::Children{b}, false), "pending");
-        auto pending = std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("key")}, Aggregate::AggregateList{key,pending_total}, data);
-        const auto deferred = helper.apply(pending);
+        auto pending_total = make_node<Alias>(make_node<UnresolvedFunction>(std::vector<std::string>{"sum"}, Expression::Children{b}, false), "pending");
+        auto pending = make_node<Aggregate>(LogicalPlan::Expressions{attr("key")}, Aggregate::AggregateList{key,pending_total}, data);
+        const auto deferred = helper->apply(pending);
         check(!deferred->grouping_expressions()[0]->resolved(), "group alias waits until every SELECT expression resolves");
-        helper.check_unresolved_group_by_all(std::make_shared<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{pending_total},data));
-        auto unresolved_alias = std::make_shared<Alias>(attr("missing"),"pending_group");
-        auto unresolved_group = std::make_shared<Aggregate>(LogicalPlan::Expressions{unresolved_alias}, Aggregate::AggregateList{a}, data);
-        check(dynamic_cast<const Alias *>(helper.apply(unresolved_group)->grouping_expressions()[0].get()), "unresolved grouping alias is not trimmed prematurely");
+        helper->check_unresolved_group_by_all(make_node<Aggregate>(LogicalPlan::Expressions{attr("ALL")}, Aggregate::AggregateList{pending_total},data));
+        auto unresolved_alias = make_node<Alias>(attr("missing"),"pending_group");
+        auto unresolved_group = make_node<Aggregate>(LogicalPlan::Expressions{unresolved_alias}, Aggregate::AggregateList{a}, data);
+        check(bool(CurrentAccess::get().cast<const Alias>(helper->apply(unresolved_group)->grouping_expressions()[0])), "unresolved grouping alias is not trimmed prematurely");
         ResolveReferences rule(manager, settings, {}, false);
-        const auto integrated = std::dynamic_pointer_cast<const Aggregate>(rule.apply(alias_group));
+        const auto integrated = CurrentAccess::get().cast<const Aggregate>(rule.apply(alias_group));
         check(integrated && integrated->resolved() && integrated->grouping_expressions()[0] == a && !integrated->analyzed(),
               "real parent rule consumes virtual aggregate resolver without certifying analysis");
+        });
         std::cout << "ResolveReferencesInAggregate contracts passed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
