@@ -23,12 +23,13 @@ namespace cspark::catalyst {
 // SQLConf and diagnostics remain query-owned adapters; this trait owns only
 // the source's typed resolution entry point, never a fallback execution path.
 template<class UnresolvedNode, class ResolvedNode>
-class TreeNodeResolver {
+class TreeNodeResolver : public cppgc::GarbageCollectedMixin {
     static_assert(std::is_base_of_v<AnyTreeNode, UnresolvedNode>);
     static_assert(std::is_base_of_v<AnyTreeNode, ResolvedNode>);
 public:
     virtual ~TreeNodeResolver() = default;
-    virtual std::shared_ptr<const ResolvedNode> resolve(
-        const std::shared_ptr<const UnresolvedNode> &unresolved_node) = 0;
+    virtual PlanningBorrow<const ResolvedNode> resolve(
+        const PlanningBorrow<const UnresolvedNode> &unresolved_node) const = 0;
+    void Trace(cppgc::Visitor *) const override {}
 };
 } // namespace cspark::catalyst

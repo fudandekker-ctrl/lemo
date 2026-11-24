@@ -20,12 +20,14 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
 using LogicalPlanResolver = TreeNodeResolver<LogicalPlan, LogicalPlan>;
-class ResolverExtension {
+class ResolverExtension : public execution::PlanningHeapObject {
 public:
     virtual ~ResolverExtension() = default;
     virtual std::optional<LogicalPlan::Ptr> resolve_operator(
-        const LogicalPlan::Ptr &, LogicalPlanResolver &) const = 0;
+        const LogicalPlan::Ptr &, const LogicalPlanResolver &) const = 0;
     // C++ has no JVM simple class name; adapter supplies a diagnostic name.
     virtual std::string name() const = 0;
+protected:
+    explicit ResolverExtension(PlanningOwnerAccess &access) noexcept:PlanningHeapObject(access) {}
 };
 } // namespace cspark::catalyst

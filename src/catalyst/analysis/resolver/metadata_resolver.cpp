@@ -20,37 +20,37 @@
 #include "cspark/catalyst/expressions/plan_expression.hpp"
 #include <variant>
 namespace cspark::catalyst {
-MetadataResolver::MetadataResolver(std::shared_ptr<CatalogManager> catalog, RelationResolution &resolution,
-    std::vector<std::shared_ptr<const ResolverExtension>> extensions, LookupCatalogSettings settings)
-    : RelationMetadataProvider(std::move(catalog), resolution, std::move(settings)), extensions_(std::move(extensions)) {
-    for (const auto &extension : extensions_) if (!extension) throw std::invalid_argument("null metadata extension");
+MetadataResolver::GCArgs MetadataResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,PlanningBorrow<const RelationResolution> resolution,std::vector<PlanningBorrow<const ResolverExtension>> extensions,LookupCatalogSettings settings){
+    auto base=prepare_base(access,catalog,resolution,std::move(settings));
+    StoredExtensions stored;stored.reserve(extensions.size());for(const auto &extension:extensions){if(!extension)throw std::invalid_argument("null metadata extension");stored.push_back(access.member(extension));}
+    auto prohibited=NodeFactory<ProhibitedResolver>::make(access);return {std::move(base),{std::move(stored),access.member(prohibited)}};
 }
-void MetadataResolver::resolve(const LogicalPlan::Ptr &root) {
+void MetadataResolver::resolve(const LogicalPlan::Ptr &root) const {
     if (!root) throw std::invalid_argument("null metadata traversal root");
     using Node = std::variant<LogicalPlan::Ptr, Expression::Ptr>;
     std::vector<Node> stack{Node{root}};
     while (!stack.empty()) {
         auto node = std::move(stack.back()); stack.pop_back();
         if (auto *plan = std::get_if<LogicalPlan::Ptr>(&node)) {
-            if (auto relation = std::dynamic_pointer_cast<const UnresolvedRelation>(*plan)) {
+            if (auto relation = CurrentAccess::get().cast<const UnresolvedRelation>(*plan)) {
                 auto id = relation_id_from_unresolved_relation(relation);
-                if (!relations_with_resolved_metadata_.count(id)) {
+                if (!has_metadata(id)) {
                     auto metadata = AnalysisHelperContext::allow_invoking_transforms_in_analyzer([&] {
-                        return relation_resolution_.resolve_relation(relation);
+                        return relation_resolution()->resolve_relation(relation);
                     });
-                    if (!metadata) metadata = try_delegate_resolution_to_extension(relation, prohibited_resolver_);
-                    if (metadata) relations_with_resolved_metadata_.insert_or_assign(std::move(id), *metadata);
+                    if (!metadata) metadata = try_delegate_resolution_to_extension(relation, *prohibited_resolver());
+                    if (metadata) store_metadata(std::move(id), *metadata);
                 }
             }
             for (const auto &child : (*plan)->children()) stack.emplace_back(child);
             for (const auto &child : (*plan)->inner_children())
-                if (auto logical = std::dynamic_pointer_cast<const LogicalPlan>(child)) stack.emplace_back(logical);
+                if (auto logical = CurrentAccess::get().cast<const LogicalPlan>(child)) stack.emplace_back(logical);
             for (const auto &expression : (*plan)->expressions()) stack.emplace_back(expression);
         } else {
             const auto &expression = std::get<Expression::Ptr>(node);
             for (const auto &child : expression->children()) stack.emplace_back(child);
-            if (const auto *plan_expression = dynamic_cast<const PlanExpressionNode *>(expression.get()))
-                if (auto logical = std::dynamic_pointer_cast<const LogicalPlan>(plan_expression->plan_node())) stack.emplace_back(logical);
+            if (const auto plan_expression=CurrentAccess::get().cast<const PlanExpressionNode>(expression))
+                if (auto logical = CurrentAccess::get().cast<const LogicalPlan>(plan_expression->plan_node())) stack.emplace_back(logical);
         }
     }
 }

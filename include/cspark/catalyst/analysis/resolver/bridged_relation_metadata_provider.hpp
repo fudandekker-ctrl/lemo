@@ -20,12 +20,14 @@
 #include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
 namespace cspark::catalyst {
 class BridgedRelationMetadataProvider final : public RelationMetadataProvider {
+    struct GCArgs{ProviderGCArgs base;std::tuple<cppgc::Member<const AnalyzerBridgeState>> fields;};friend struct NodeFactory<BridgedRelationMetadataProvider>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,PlanningBorrow<const RelationResolution>,PlanningBorrow<const AnalyzerBridgeState>,LookupCatalogSettings = {});
 public:
-    BridgedRelationMetadataProvider(std::shared_ptr<CatalogManager>, RelationResolution &,
-                                   std::shared_ptr<AnalyzerBridgeState>, LookupCatalogSettings = {});
-    void resolve(const LogicalPlan::Ptr &) override;
+    BridgedRelationMetadataProvider(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RelationMetadataProvider(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{RelationMetadataProvider::Trace(v);fields_.Trace(v);}
+    void resolve(const LogicalPlan::Ptr &)const override;
 private:
-    void update_relations_with_resolved_metadata();
-    const std::shared_ptr<AnalyzerBridgeState> analyzer_bridge_state_;
+    void update_relations_with_resolved_metadata()const;
+    PlanningFields<cppgc::Member<const AnalyzerBridgeState>> fields_;
 };
 } // namespace cspark::catalyst

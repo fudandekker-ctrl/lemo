@@ -22,8 +22,8 @@ class DelegatesResolutionToExtensions {
 public:
     virtual ~DelegatesResolutionToExtensions() = default;
 protected:
-    virtual const std::vector<std::shared_ptr<const ResolverExtension>> &extensions() const = 0;
+    virtual std::vector<PlanningBorrow<const ResolverExtension>> extensions() const = 0;
     std::optional<LogicalPlan::Ptr> try_delegate_resolution_to_extension(
-        const LogicalPlan::Ptr &, LogicalPlanResolver &) const;
+        const LogicalPlan::Ptr &, const LogicalPlanResolver &) const;
 };
 } // namespace cspark::catalyst

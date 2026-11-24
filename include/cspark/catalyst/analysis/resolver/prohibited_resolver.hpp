@@ -19,9 +19,13 @@
 #include "cspark/catalyst/analysis/resolver/resolver_extension.hpp"
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
 namespace cspark::catalyst {
-class ProhibitedResolver final : public LogicalPlanResolver {
+class ProhibitedResolver final : public execution::PlanningHeapObject,public LogicalPlanResolver {
+    struct GCArgs{};friend struct NodeFactory<ProhibitedResolver>;
+    static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
-    LogicalPlan::Ptr resolve(const LogicalPlan::Ptr &) override {
+    ProhibitedResolver(PlanningOwnerAccess &access,GCArgs &&)noexcept:PlanningHeapObject(access){}
+    void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);LogicalPlanResolver::Trace(v);}
+    LogicalPlan::Ptr resolve(const LogicalPlan::Ptr &) const override {
         throw CatalystInternalError("Resolver cannot be used here", Origin{});
     }
 };

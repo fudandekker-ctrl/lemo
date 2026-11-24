@@ -19,7 +19,7 @@
 #include "cspark/catalyst/expressions/named_expression.hpp"
 namespace cspark::catalyst {
 struct ResolvedProjectList {
-    ResolvedProjectList(std::vector<std::shared_ptr<const NamedExpression>> expressions,
+    ResolvedProjectList(std::vector<PlanningBorrow<const NamedExpression>> expressions,
                         bool has_aggregate_expressions, bool has_attributes,
                         bool has_lateral_column_alias)
         : expressions(std::move(expressions)), has_aggregate_expressions(has_aggregate_expressions),
@@ -36,7 +36,7 @@ struct ResolvedProjectList {
         return true;
     }
 
-    std::vector<std::shared_ptr<const NamedExpression>> expressions;
+    std::vector<PlanningBorrow<const NamedExpression>> expressions;
     bool has_aggregate_expressions;
     bool has_attributes;
     bool has_lateral_column_alias;

@@ -21,8 +21,8 @@ namespace cspark::catalyst {
 class ResolvesExpressionChildren {
 protected:
     template<class ExpressionType, class F>
-    std::shared_ptr<const ExpressionType> with_resolved_children(
-        const std::shared_ptr<const ExpressionType> &unresolved_expression,
+    PlanningBorrow<const ExpressionType> with_resolved_children(
+        const PlanningBorrow<const ExpressionType> &unresolved_expression,
         F &&resolve_child) const {
         if (!unresolved_expression) throw std::invalid_argument("null unresolved expression");
         Expression::Children children;
@@ -30,7 +30,7 @@ protected:
         for (const auto &child : unresolved_expression->children()) {
             children.push_back(resolve_child(child));
         }
-        auto result = std::dynamic_pointer_cast<const ExpressionType>(
+        auto result = CurrentAccess::get().template cast<const ExpressionType>(
             unresolved_expression->with_new_children(std::move(children)));
         if (!result) throw std::logic_error("withNewChildren changed expression type");
         return result;

@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include <memory>
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include <optional>
 #include <type_traits>
 #include <unordered_map>
@@ -24,8 +25,10 @@ namespace cspark::catalyst {
 namespace detail {
 template<class T> struct IsSharedPointer : std::false_type {};
 template<class T> struct IsSharedPointer<std::shared_ptr<T>> : std::true_type {};
+template<class T> struct IsPlanningBorrow : std::false_type {};
+template<class T> struct IsPlanningBorrow<PlanningBorrow<T>> : std::true_type {};
 template<class T> bool null_map_value(const T &value) {
-    if constexpr (std::is_pointer_v<T> || IsSharedPointer<T>::value) return !value;
+    if constexpr (std::is_pointer_v<T> || IsSharedPointer<T>::value || IsPlanningBorrow<T>::value) return !value;
     return false;
 }
 }

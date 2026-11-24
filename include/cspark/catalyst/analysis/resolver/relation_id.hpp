@@ -17,7 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include <functional>
-#include <functional>
+#include "cspark/catalyst/plans/logical/planning_native_relations.hpp"
 #include "cspark/catalyst/util/case_insensitive_string_map.hpp"
 namespace cspark::catalyst {
 struct RelationId {
@@ -35,4 +35,12 @@ struct RelationId {
     }
 };
 struct RelationIdHash { size_t operator()(const RelationId &id) const { return id.hash_code(); } };
+template<>struct NativeQualification<RelationId>{
+    static RelationId prepare(RelationId value){value.options=NativeQualification<CaseInsensitiveStringMap>::prepare(std::move(value.options));return value;}
+    static void validate(const RelationId &value){NativeQualification<CaseInsensitiveStringMap>::validate(value.options);}
+};
+struct StoredRelationIdHash{size_t operator()(const QualifiedNative<RelationId> &id)const{return id.get().hash_code();}};
+struct StoredRelationIdEquals{bool operator()(const QualifiedNative<RelationId> &a,const QualifiedNative<RelationId> &b)const{return a.get()==b.get();}};
+template<>struct PlanningNativePolicy<StoredRelationIdHash>:std::true_type{};
+template<>struct PlanningNativePolicy<StoredRelationIdEquals>:std::true_type{};
 } // namespace cspark::catalyst

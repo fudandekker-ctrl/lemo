@@ -20,18 +20,23 @@
 #include "cspark/catalyst/analysis/resolver/relation_id.hpp"
 #include <unordered_map>
 namespace cspark::catalyst {
-class RelationMetadataProvider : public LookupCatalog {
+class RelationMetadataProvider : public execution::PlanningHeapObject,public LookupCatalog {
 public:
-    using RelationsWithResolvedMetadata = std::unordered_map<RelationId, LogicalPlan::Ptr, RelationIdHash>;
-    virtual void resolve(const LogicalPlan::Ptr &) = 0;
-    std::optional<LogicalPlan::Ptr> get_relation_with_resolved_metadata(
-        const std::shared_ptr<const UnresolvedRelation> &) const;
-    RelationId relation_id_from_unresolved_relation(const std::shared_ptr<const UnresolvedRelation> &) const;
+    using RelationsWithResolvedMetadata=std::unordered_map<RelationId,LogicalPlan::Ptr,RelationIdHash>;
+    virtual void resolve(const LogicalPlan::Ptr &)const=0;
+    std::optional<LogicalPlan::Ptr> get_relation_with_resolved_metadata(const PlanningBorrow<const UnresolvedRelation> &)const;
+    RelationId relation_id_from_unresolved_relation(const PlanningBorrow<const UnresolvedRelation> &)const;
+    void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);LookupCatalog::Trace(v);fields_.Trace(v);}
 protected:
-    RelationMetadataProvider(std::shared_ptr<CatalogManager>, RelationResolution &, LookupCatalogSettings = {});
-    CatalogManager &catalog_manager() const override { return *catalog_manager_; }
-    const std::shared_ptr<CatalogManager> catalog_manager_;
-    RelationResolution &relation_resolution_;
-    RelationsWithResolvedMetadata relations_with_resolved_metadata_;
+    using Entries=std::unordered_map<QualifiedNative<RelationId>,cppgc::Member<const LogicalPlan>,StoredRelationIdHash,StoredRelationIdEquals>;
+    struct ProviderGCArgs{LookupBaseGCArgs lookup;std::tuple<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,Entries> fields;};
+    static ProviderGCArgs prepare_base(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,PlanningBorrow<const RelationResolution>,LookupCatalogSettings = {});
+    static RelationId prepare_relation_id(PlanningBorrow<const CatalogManager>,PlanningBorrow<const RelationResolution>,const LookupCatalogSettings &,const PlanningBorrow<const UnresolvedRelation> &);
+    RelationMetadataProvider(PlanningOwnerAccess &access,ProviderGCArgs &&args)noexcept:PlanningHeapObject(access),LookupCatalog(access,std::move(args.lookup)),fields_(std::move(args.fields)){}
+    PlanningBorrow<const CatalogManager> catalog_manager()const override{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+    PlanningBorrow<const RelationResolution> relation_resolution()const{auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
+    bool has_metadata(const RelationId &id)const{return fields_.get<2>().count(qualify_native(id));}
+    void store_metadata(RelationId id,LogicalPlan::Ptr plan)const{auto access=CurrentAccess::get();fields_.get<2>().insert_or_assign(qualify_native(std::move(id)),access.member(plan));}
+private:mutable PlanningFields<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,Entries> fields_;
 };
 } // namespace cspark::catalyst

@@ -20,15 +20,18 @@
 #include "cspark/catalyst/analysis/resolver/delegates_resolution_to_extensions.hpp"
 #include "cspark/catalyst/analysis/resolver/prohibited_resolver.hpp"
 namespace cspark::catalyst {
-class MetadataResolver final : public RelationMetadataProvider, public DelegatesResolutionToExtensions {
+class MetadataResolver final : public RelationMetadataProvider,public DelegatesResolutionToExtensions {
+    using StoredExtensions=std::vector<cppgc::Member<const ResolverExtension>>;
+    struct GCArgs{ProviderGCArgs base;std::tuple<StoredExtensions,cppgc::Member<const ProhibitedResolver>> fields;};friend struct NodeFactory<MetadataResolver>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,PlanningBorrow<const RelationResolution>,std::vector<PlanningBorrow<const ResolverExtension>> = {},LookupCatalogSettings = {});
 public:
-    MetadataResolver(std::shared_ptr<CatalogManager>, RelationResolution &,
-        std::vector<std::shared_ptr<const ResolverExtension>> extensions = {}, LookupCatalogSettings = {});
-    void resolve(const LogicalPlan::Ptr &) override;
+    MetadataResolver(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RelationMetadataProvider(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{RelationMetadataProvider::Trace(v);fields_.Trace(v);}
+    void resolve(const LogicalPlan::Ptr &)const override;
 protected:
-    const std::vector<std::shared_ptr<const ResolverExtension>> &extensions() const override { return extensions_; }
+    std::vector<PlanningBorrow<const ResolverExtension>> extensions()const override{auto access=CurrentAccess::get();return FieldRead<StoredExtensions>::read(access,fields_.get<0>());}
 private:
-    const std::vector<std::shared_ptr<const ResolverExtension>> extensions_;
-    ProhibitedResolver prohibited_resolver_;
+    PlanningBorrow<const ProhibitedResolver> prohibited_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
+    PlanningFields<StoredExtensions,cppgc::Member<const ProhibitedResolver>> fields_;
 };
 } // namespace cspark::catalyst

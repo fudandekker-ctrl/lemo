@@ -20,12 +20,12 @@
 namespace cspark::catalyst {
 class ResolvesOperatorChildren {
 protected:
-    template<class Operator,class F> std::shared_ptr<const Operator> with_resolved_children(
-        const std::shared_ptr<const Operator> &unresolved,F &&resolve) const {
+    template<class Operator,class F> PlanningBorrow<const Operator> with_resolved_children(
+        const PlanningBorrow<const Operator> &unresolved,F &&resolve) const {
         if (!unresolved) throw std::invalid_argument("null unresolved operator");
         LogicalPlan::Children children;
         for (const auto &child:unresolved->children()) children.push_back(resolve(child));
-        auto result=std::dynamic_pointer_cast<const Operator>(unresolved->with_new_children(std::move(children)));
+        auto result=CurrentAccess::get().template cast<const Operator>(unresolved->with_new_children(std::move(children)));
         if (!result) throw std::logic_error("withNewChildren changed operator type");
         return result;
     }

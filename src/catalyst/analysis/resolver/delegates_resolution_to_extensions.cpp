@@ -19,9 +19,9 @@
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
 namespace cspark::catalyst {
 std::optional<LogicalPlan::Ptr> DelegatesResolutionToExtensions::try_delegate_resolution_to_extension(
-    const LogicalPlan::Ptr &plan, LogicalPlanResolver &resolver) const {
+    const LogicalPlan::Ptr &plan, const LogicalPlanResolver &resolver) const {
     std::optional<LogicalPlan::Ptr> result;
-    std::shared_ptr<const ResolverExtension> matched;
+    PlanningBorrow<const ResolverExtension> matched;
     for (const auto &extension : extensions()) {
         auto candidate = extension->resolve_operator(plan, resolver);
         if (candidate && !*candidate) throw CatalystInternalError("ResolverExtension returned null plan", plan->origin());
