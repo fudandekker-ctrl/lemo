@@ -23,10 +23,10 @@ LogicalPlan::Ptr ResolveUpCast::apply(const Ptr &plan) const {
     return plan->resolve_operators_up_with_pruning(has_upcast, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
         if (!node->children_resolved() || node->resolved()) return {};
         return node->transform_expressions_with_pruning(has_upcast, rule_id(), [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            const auto upcast = std::dynamic_pointer_cast<const UpCast>(expression);
+            const auto upcast = CurrentAccess::get().cast<const UpCast>(expression);
             if (!upcast) return {};
             if (!upcast->child()->resolved()) return upcast;
-            return resolution_->resolve(upcast);
+            return resolution()->resolve(upcast);
         });
     });
 }

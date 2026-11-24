@@ -21,13 +21,21 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
 class ResolveUpCast final : public Rule<LogicalPlan> {
-public:
-    explicit ResolveUpCast(std::shared_ptr<const UpCastResolution> resolution)
-        : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveUpCast"), resolution_(std::move(resolution)) {
-        if (!resolution_) throw std::invalid_argument("ResolveUpCast requires native resolution");
+private:
+    struct GCArgs { std::string name; std::tuple<cppgc::Member<const UpCastResolution>> fields; };
+    friend struct NodeFactory<ResolveUpCast>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const UpCastResolution> resolution) {
+        auto name = std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveUpCast");
+        if (!resolution) throw std::invalid_argument("ResolveUpCast requires native resolution");
+        return {std::move(name), {access.member(resolution)}};
     }
+public:
+    ResolveUpCast(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const UpCastResolution> resolution_;
+    PlanningBorrow<const UpCastResolution> resolution() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const UpCastResolution>> fields_;
 };
 } // namespace cspark::catalyst
