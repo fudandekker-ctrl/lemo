@@ -269,14 +269,19 @@ public:
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const final { return child()->max_rows(); }
 protected:
-    explicit RepartitionOperation(Ptr child):UnaryNode(std::move(child)) {}
+    RepartitionOperation(PlanningOwnerAccess &access,PreparedOrigin &&origin,UnaryLike<LogicalPlan>::PreparedChildren &&children) noexcept:UnaryNode(access,std::move(origin),std::move(children)) {}
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::REPARTITION_OPERATION}; }
 };
 class Repartition final : public RepartitionOperation {
+private:
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<int32_t,bool> fields; };
+    friend struct NodeFactory<Repartition>;
+    static GCArgs prepare(PlanningOwnerAccess &,int32_t,bool,Ptr);
 public:
-    Repartition(int32_t num_partitions,bool shuffle,Ptr child);
-    int32_t num_partitions() const override { return count_; }
-    bool shuffle() const override { return shuffle_; }
+    Repartition(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *v) const override { RepartitionOperation::Trace(v);fields_.Trace(v); }
+    int32_t num_partitions() const override { return fields_.get<0>(); }
+    bool shuffle() const override { return fields_.get<1>(); }
     PartitioningPtr partitioning() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_repartition(*this); }
     std::string node_name() const override { return "Repartition"; }
@@ -286,60 +291,72 @@ public:
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Repartition>(count_,shuffle_,children.at(0)); }
+    Ptr copy_with_children(Children children) const override { return NodeFactory<Repartition>::make(CurrentAccess::get(),num_partitions(),shuffle(),children.at(0)); }
     bool same_parameters(const LogicalPlan &) const override;
-    size_t parameter_hash() const override { return std::hash<int32_t>{}(count_)^static_cast<size_t>(shuffle_); }
-private:const int32_t count_;const bool shuffle_;
+    size_t parameter_hash() const override { return std::hash<int32_t>{}(num_partitions())^static_cast<size_t>(shuffle()); }
+private:PlanningFields<int32_t,bool> fields_;
 };
 class HasPartitionExpressions {
 public:
     virtual ~HasPartitionExpressions()=default;
-    virtual const Expression::Children &partition_expressions() const=0;
+    virtual Expression::Children partition_expressions() const=0;
     virtual std::optional<int32_t> opt_num_partitions() const=0;
     virtual std::optional<int64_t> opt_advisory_partition_size() const=0;
-    int32_t num_partitions() const { return count_; }
-    const PartitionExpressionOptions &partition_expression_options() const { return options_; }
+    int32_t num_partitions() const { return partition_fields_.get<0>(); }
+    PartitionExpressionOptions partition_expression_options() const { return {partition_fields_.get<1>()}; }
 protected:
-    HasPartitionExpressions(std::optional<int32_t>,PartitionExpressionOptions);
+    HasPartitionExpressions(int32_t count,PartitionExpressionOptions options) noexcept:partition_fields_(std::tuple<int32_t,int32_t>{count,options.num_shuffle_partitions}) {}
     PartitioningPtr compute_partitioning() const;
     void check_partition_options() const;
     bool same_partition_expression_parameters(const HasPartitionExpressions &) const;
     size_t partition_expression_parameter_hash() const;
-private:const PartitionExpressionOptions options_;const int32_t count_;
+private:PlanningFields<int32_t,int32_t> partition_fields_;
 };
 class RepartitionByExpression final : public RepartitionOperation, public HasPartitionExpressions {
+private:
+    using StoredExpressions=std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;int32_t count;PartitionExpressionOptions options;std::tuple<StoredExpressions,std::optional<int32_t>,std::optional<int64_t>,cppgc::Member<const Partitioning>> fields; };
+    friend struct NodeFactory<RepartitionByExpression>;
+    static GCArgs prepare(PlanningOwnerAccess &,Expressions,Ptr,std::optional<int32_t>,std::optional<int64_t> = {},PartitionExpressionOptions = {});
 public:
-    RepartitionByExpression(Expressions partition_expressions,Ptr child,std::optional<int32_t> opt_num_partitions,
-        std::optional<int64_t> opt_advisory_partition_size={},PartitionExpressionOptions options={});
+    RepartitionByExpression(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *v) const override { RepartitionOperation::Trace(v);fields_.Trace(v); }
+
     int32_t num_partitions() const override { return HasPartitionExpressions::num_partitions(); }
     bool shuffle() const override { return true; }
-    const Expressions &partition_expressions() const override { return expressions_; }
-    std::optional<int32_t> opt_num_partitions() const override { return count_; }
-    std::optional<int64_t> opt_advisory_partition_size() const override { return advisory_; }
-    PartitioningPtr partitioning() const override { return partitioning_; }
+    Expressions partition_expressions() const override { auto access=CurrentAccess::get();return FieldRead<StoredExpressions>::read(access,fields_.get<0>()); }
+    std::optional<int32_t> opt_num_partitions() const override { return fields_.get<1>(); }
+    std::optional<int64_t> opt_advisory_partition_size() const override { return fields_.get<2>(); }
+    PartitioningPtr partitioning() const override { auto access=CurrentAccess::get();return access.local(fields_.get<3>()); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_repartition_by_expr(*this); }
     std::string node_name() const override { return "RepartitionByExpression"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return expressions_; }
+    Expressions expression_arguments() const override { return partition_expressions(); }
     Ptr copy_with_expressions(Expressions expressions) const override;
     Ptr copy_with_children(Children children) const override;
     bool same_parameters(const LogicalPlan &other) const override { return same_partition_expression_parameters(static_cast<const RepartitionByExpression &>(other)); }
     size_t parameter_hash() const override { return partition_expression_parameter_hash(); }
 private:
-    PartitioningPtr init_partitioning() const;
-    const Expressions expressions_;const std::optional<int32_t> count_;const std::optional<int64_t> advisory_;const PartitioningPtr partitioning_;
+    PlanningFields<StoredExpressions,std::optional<int32_t>,std::optional<int64_t>,cppgc::Member<const Partitioning>> fields_;
 };
+
 class RebalancePartitions final : public UnaryNode, public HasPartitionExpressions {
+private:
+    using StoredExpressions=std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;int32_t count;PartitionExpressionOptions options;std::tuple<StoredExpressions,std::optional<int32_t>,std::optional<int64_t>,cppgc::Member<const Partitioning>> fields; };
+    friend struct NodeFactory<RebalancePartitions>;
+    static GCArgs prepare(PlanningOwnerAccess &,Expressions,Ptr,std::optional<int32_t> = {},std::optional<int64_t> = {},PartitionExpressionOptions = {});
 public:
-    RebalancePartitions(Expressions partition_expressions,Ptr child,std::optional<int32_t> opt_num_partitions={},
-        std::optional<int64_t> opt_advisory_partition_size={},PartitionExpressionOptions options={});
-    const Expressions &partition_expressions() const override { return expressions_; }
-    std::optional<int32_t> opt_num_partitions() const override { return count_; }
-    std::optional<int64_t> opt_advisory_partition_size() const override { return advisory_; }
-    PartitioningPtr partitioning() const { return partitioning_; }
+    RebalancePartitions(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *v) const override { UnaryNode::Trace(v);fields_.Trace(v); }
+
+    Expressions partition_expressions() const override { auto access=CurrentAccess::get();return FieldRead<StoredExpressions>::read(access,fields_.get<0>()); }
+    std::optional<int32_t> opt_num_partitions() const override { return fields_.get<1>(); }
+    std::optional<int64_t> opt_advisory_partition_size() const override { return fields_.get<2>(); }
+    PartitioningPtr partitioning() const { auto access=CurrentAccess::get();return access.local(fields_.get<3>()); }
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_rebalance_partitions(*this); }
@@ -348,15 +365,14 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return expressions_; }
+    Expressions expression_arguments() const override { return partition_expressions(); }
     Ptr copy_with_expressions(Expressions expressions) const override;
     Ptr copy_with_children(Children children) const override;
     bool same_parameters(const LogicalPlan &other) const override { return same_partition_expression_parameters(static_cast<const RebalancePartitions &>(other)); }
     size_t parameter_hash() const override { return partition_expression_parameter_hash(); }
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::REBALANCE_PARTITIONS}; }
 private:
-    PartitioningPtr init_partitioning() const;
-    const Expressions expressions_;const std::optional<int32_t> count_;const std::optional<int64_t> advisory_;const PartitioningPtr partitioning_;
+    PlanningFields<StoredExpressions,std::optional<int32_t>,std::optional<int64_t>,cppgc::Member<const Partitioning>> fields_;
 };
 class SetOperation:public BinaryNode {
 public:
