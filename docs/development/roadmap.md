@@ -145,7 +145,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 | Session、Analyzer、resolver/catalog、QueryExecution入口 / planning_compile_context | 生产并发入口及失败诊断scope已验证；准备句柄首片签名，暂无第二个不扩域的代码ready包 | 图Ptr迁移依赖成熟heap；不存在的ConcreteSubqueryExec不列迁移任务 | 跨模块句柄与Session服务边界 |
 | 规则执行、默认Optimizer、statistics/CBO / aqe_next_control_evidence | fixed rows/Least/mixed空聚合已按所选证据验证；独立worktree接六CBO配置与同一统计快照 | Reorder/Rand/Object原资格仍归原owner待决，不扩大支持政策 | 新资格/公共服务改变；普通既有binder接线负责人决定 |
 | Planner、物理属性/preparations、RDD→Task / cppgc_runtime_evidence | owner observer代理已验证；Task冻结/必要准备核查无新确定缺陷；提前取证SortAggregate真实backend/phase/order合同 | SMJ codec、zero-domain、Expand原公共待决；具体包另按真实接口说明 | 跨模块协议、执行阶段、分布权威 |
-| 运行RDD/Stage/Task、调度、Shuffle恢复/AQE交接 / aqe_graph_lifetime_evidence | 真实running取消/排空/解绑见证已验证；完整Task.run依赖metrics恢复与异常附属信息合同 | 规划回链依赖heap；运行取消/终态等只按实际依赖判断，不整体暂停 | 状态权威、恢复语义与发布合同 |
+| 运行RDD/Stage/Task、调度、Shuffle恢复/AQE交接 / aqe_graph_lifetime_evidence | 真实running取消/排空/解绑见证已验证；Task.run无生产caller；先明确实际EP Context与source provenance/host交接，复用原Worker finally | 规划回链依赖heap；运行取消/终态等只按实际依赖判断，不整体暂停 | 状态权威、恢复语义与发布合同 |
 
 各负责人持续维护本组ready/提前取证/具体blocked队列，模块内可按总16额度分派实现/测试准备/独立取证并先收敛调用方、测试和原owner文档；交付后主动安排下一ready项，不等待主线程逐项续派。根统一CMake、公共接口、唯一进度与最终提交/制品资源，禁止互改归属文件或建立平行权威。完整包先本地提交标未验证，集中里程碑再验证；受验快照固定后下一实现必须隔离。当前不启动新回归，已验证切片与本次新捕获修复分开记录。
 
@@ -520,3 +520,5 @@ SortAggregate首轮[报告](../../runs/test-runner/20261124-sort-aggregate-hando
 独立CBO组合包b28885ae已集成5e815806，[正式runner报告](../../runs/test-runner/20261124-cbo-shuffled-join-handoff/report.json)native_shuffled_join_rdd_execution与documentation通过，隔离review无可操作问题。真实footer→原DP→公开后置SHJ hint→Planner/EP/双Worker，原两表三执行保留，新增off/on/unknown/replay四执行56selected。严格限定显式策略组合，不宣称自然SHJ或任意三表域。新包完成时Sort修复仍在独立工作区推进，未串行等待全部模块。
 
 Sort阻断修复2c52a031已集成a45b2510，[r2](../../runs/test-runner/20261124-sort-aggregate-producer-r2/report.json)原Hash RDD与新Sort RDD通过，网络唯一失败仍是driver typed_execution keyed Shuffle/Narrow资格，documentation通过。精确Source取证与独立review一致：39/40无output_lineage且RegionIR不保ValueId/OrderSpec，不能从相同schema/partition推断真实Hash key；直接放宽校验不成立。原“仅core→Sort现39/40无需新wire证明”推断已被实际验证否定，完整Sort目标不缩减，正在原owner形成显式版本化lineage具体扩展提案，未实施protocol。新Remote cleanup/order验收包0ae4bbdd已集成0b5574ce、静态review无可操作问题但未运行，只观察最终reducer/Complete顺序不夸Partial中间实测。
+
+运行模块独立取证已归[原Task owner](../reference/spark-scheduler.md#worker-task-context-handoff)：生产Worker已执行原TaskRuntime路径，不能靠补空Task.run类减少主干缺口。真前置是actualEP上下文/source多对一映射、非advisory身份、真实metrics与listener边界，当前无完整稳定实现包；不凭task_id/attempt猜source身份，不引第二Attempt状态机。只有Sort lineage协议与collector依赖的具体确认仍pending，未擅自实施；Task Context作为后续合同取证，不再制造并行旁支。

@@ -436,6 +436,17 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 **真正下一步：** 生产MetricsSystem loader/sink/UI安装、Context/Env/Task宿主和完整退出围栏仍缺；必要类型接口/Source/Sink函数按真实依赖继续移植。文件Properties codec、servlet/额外reporter和观测日志格式的非阻塞范围留本节，完成须核对原实现并通过实际交接；不因为静态计数或生命周期UT通过就完成整个scheduler。Task错误附属信息方案见[待讨论接缝](#task-error-attachment-adaptation)，用户决定前不改runTaskWithListeners错误合同。
 
 
+<a id="worker-task-context-handoff"></a>
+### Worker 执行上下文的真实前置（取证完成，合同待设计）
+
+固定Spark 4.0.1 Task.scala:95–169、TaskContext.scala:164–191及Executor.scala:562–675/777–815/868–875分别拥有线程Context、body/listener、取消分类与finally。当前生产链为Worker server执行线程→WorkerNode::execute→execute_task→DuckDB fragment；没有scheduler::Task::run消费者。原TaskRuntime已经拥有Attempt、取消/停止、输入排空、执行退出与槽位finally。Task.run的明确Unsupported不能写成生产任务不能执行，也不能用新增空SparkTask再造执行状态机。
+
+必要新合同是实际EP Task上下文与source provenance的交接。TaskIdentity已有query/EP stage/task/attempt；PlanTask.partition_id有真实parent-RDD域，不能取Union task_id代替。DAG/TaskSet拥有实际round，但RemoteTask.log_context.stage_round明确advisory，不得升级为执行授权。NativeCompiledStage允许多个source Stage共享一个execution Stage，因此一个Worker Task没有天然唯一的Spark source Task；后续须明确实际EP Context与可选source映射，不任取source Stage、不由attempt_id猜全局TaskAttemptId。原NativeJob properties有来源，但当前TaskSpec没有完整Context描述。CPUs/resources也须真实宿主供给，Worker slot不能冒充CPU分配。
+
+最小host接缝只提供来源明确的不可变执行描述、真实Context/metrics provider、现Attempt取消观察与DuckDB停止连接、原body；不提供第二套start/succeed/retry/select-output。Context/TLS安装、预取消和listener结束必须位于原执行线程并先于对外成功发布，具体body边界要结合输入准备/排空及真实listener资源消费者确定。退出/槽位仍归原finally。body主exception_ptr及现catch分类保持，附属listener错误仅按[原错误接缝](#task-error-attachment-adaptation)拥有型sidecar讨论；远程只交诊断值，不能序列化任意异常。TaskMetrics需要driver原身份恢复、回传和真实接纳，不能以Worker diagnostics或empty metrics替代。
+
+当前没有无需上述身份/host/wire决定就可完整实施的Task.run包；完整远程Context消费者需补缺字段，但尚未决定协议范围或版本号，未实施。后续关闭须有真实Local/Remote Worker消费者，证明并行TLS隔离、预取消/运行取消/失败收尾、主异常身份与fetch/cancel分类、全部listener及附属错误、TLS恢复、metrics接纳和原输出/Attempt/槽位权威。此取证不关闭完整runtime-scheduler模块，也不把JVM closure/Unsafe内存/GC指标照搬到DuckDB职责内。
+
 <a id="task-core"></a>
 ## 原Task基类、kill与累加器收集
 
