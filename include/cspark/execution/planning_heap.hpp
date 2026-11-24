@@ -293,6 +293,10 @@ public:
         auto *object = dynamic_cast<U *>(value.pointer_);
         return object ? PlanningBorrow<U>(value.pin_, object) : PlanningBorrow<U>();
     }
+    template<class T> size_t identity_hash(const PlanningBorrow<T> &value) {
+        heap_detail::check_pin_in(frame_, value.pin_);
+        return std::hash<const void *>{}(heap_detail::pin_object(frame_, value.pin_));
+    }
     template<class A, class B> bool same_identity(const PlanningBorrow<A> &left,
                                                 const PlanningBorrow<B> &right) {
         heap_detail::check_pin_in(frame_, left.pin_);
@@ -363,6 +367,17 @@ private:
     template<class T> static PlanningBorrow<const T> local_self(const T &object) {
         auto access = get();
         return access.local_object(&object);
+    }
+};
+// Explicit local-container policies. They never turn a Borrow into a stored field.
+struct PlanningBorrowIdentityHash {
+    template<class T> size_t operator()(const PlanningBorrow<T> &value) const {
+        return CurrentAccess::get().identity_hash(value);
+    }
+};
+struct PlanningBorrowIdentityEqual {
+    template<class A, class B> bool operator()(const PlanningBorrow<A> &left, const PlanningBorrow<B> &right) const {
+        return CurrentAccess::get().same_identity(left, right);
     }
 };
 template<class T> PlanningBorrow<const T> PlanningHeapObject::local_self() const {

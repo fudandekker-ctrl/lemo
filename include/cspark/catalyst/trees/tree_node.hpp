@@ -93,7 +93,7 @@ protected:
         explicit PreparedOrigin(Origin value) noexcept : origin_(std::move(value)) {}
         Origin origin_;
     };
-    static PreparedOrigin capture_origin() { return PreparedOrigin(CurrentOrigin::get()); }
+    static PreparedOrigin capture_origin() { return PreparedOrigin(prepare_origin(CurrentOrigin::get())); }
 public:
     virtual ~AnyTreeNode() = default;
     void Trace(cppgc::Visitor *visitor) const override {

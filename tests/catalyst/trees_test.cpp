@@ -526,8 +526,37 @@ void typed_graph_tags_and_atomic_copy() {
     target.reset(); nonempty.reset(); host.close();
     check(Number::destroyed == before + 4, "last external roots release all actual tag test nodes");
 }
+void origin_owns_native_control_blocks() {
+    cspark::execution::PlanningHeapHost host;
+    using Root = cspark::execution::PlanningRoot<const Node>;
+    std::weak_ptr<Root> external_envelope;
+    const auto before = Number::destroyed;
+    auto result = host.export_root([&](PlanningOwnerAccess &access) {
+        auto hidden = number(81);
+        auto holder = std::make_shared<Root>(access.export_root(hidden));
+        external_envelope = holder;
+        Origin input;
+        input.sql_text = std::shared_ptr<const std::u16string>(new std::u16string(u"select 82"),
+            [holder](const std::u16string *text) { delete text; });
+        input.stack_trace = std::shared_ptr<const std::vector<StackTraceElement>>(
+            new std::vector<StackTraceElement>{{u"method", u"description"}},
+            [holder](const std::vector<StackTraceElement> *trace) { delete trace; });
+        return CurrentOrigin::with_origin(input, [] { return number(82); });
+    });
+    check(external_envelope.expired(), "managed Origin must not retain caller control-block deleter roots");
+    host.collect();
+    check(Number::destroyed == before + 1, "detached native Origin does not keep its hidden graph root");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        const auto origin = access.borrow(result)->origin();
+        check(origin.sql_text && *origin.sql_text == u"select 82" && origin.stack_trace &&
+            origin.stack_trace->front().method_name == u"method", "normalization preserves Origin content");
+    });
+    result.reset(); host.close();
+    check(Number::destroyed == before + 2, "Origin test releases all managed nodes");
+}
+
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); view_lifetime_contracts(); typed_graph_tags_and_atomic_copy(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); view_lifetime_contracts(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

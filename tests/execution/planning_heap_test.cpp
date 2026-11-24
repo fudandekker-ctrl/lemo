@@ -342,6 +342,9 @@ void current_frames_and_mixin_views() {
             "official mixin test must exercise a nonzero view offset");
         check(access.same_identity(concrete, view) && access.same_identity(concrete, concrete->self()),
             "self and mixin identity use the canonical allocation");
+        check(access.identity_hash(concrete) == access.identity_hash(view) &&
+            PlanningBorrowIdentityHash{}(view) == access.identity_hash(concrete),
+            "identity hash uses the canonical object across mixin offsets");
         auto member = access.member(view);
         auto local = access.local(member);
         check(local->value() == 101 && access.same_identity(local, concrete), "mixin Member local promotion preserves identity");

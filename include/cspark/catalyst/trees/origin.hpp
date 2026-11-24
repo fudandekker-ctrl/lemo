@@ -44,6 +44,14 @@ struct Origin {
     std::u16string sql_fragment() const;
     std::u16string sql_summary() const;
 };
+// Preserve content while detaching caller-supplied shared control blocks.
+// A custom deleter on either incoming attachment may otherwise retain a graph.
+inline Origin prepare_origin(const Origin &source) {
+    Origin result = source;
+    if (source.sql_text) result.sql_text = std::make_shared<const std::u16string>(*source.sql_text);
+    if (source.stack_trace) result.stack_trace = std::make_shared<const std::vector<StackTraceElement>>(*source.stack_trace);
+    return result;
+}
 class CurrentOrigin {
 public:
     static const Origin &get();
