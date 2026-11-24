@@ -40,19 +40,19 @@ namespace {
 using namespace cspark::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-class Plugin final : public CatalogPlugin {
-    struct GCArgs {};friend struct NodeFactory<Plugin>;
+class GuardPlugin final : public CatalogPlugin {
+    struct GCArgs {};friend struct NodeFactory<GuardPlugin>;
     static GCArgs prepare(PlanningOwnerAccess &) {return {};}
 public:
-    Plugin(PlanningOwnerAccess &access,GCArgs &&) noexcept : CatalogPlugin(access) {}
+    GuardPlugin(PlanningOwnerAccess &access,GCArgs &&) noexcept : CatalogPlugin(access) {}
     void initialize(std::string, CaseInsensitiveStringMap) const override { throw std::logic_error("guard must not initialize catalogs"); }
     std::string name() const override { throw std::logic_error("guard must not look up metadata"); }
 };
-class Session final : public SessionCatalog {
-    struct GCArgs {BaseGCArgs base;};friend struct NodeFactory<Session>;
+class GuardSession final : public SessionCatalog {
+    struct GCArgs {BaseGCArgs base;};friend struct NodeFactory<GuardSession>;
     static GCArgs prepare(PlanningOwnerAccess &access) {return {prepare_base(access)};}
 public:
-    Session(PlanningOwnerAccess &access,GCArgs &&args) noexcept : SessionCatalog(access,std::move(args.base)) {}
+    GuardSession(PlanningOwnerAccess &access,GCArgs &&args) noexcept : SessionCatalog(access,std::move(args.base)) {}
     std::string get_current_database() const override { throw std::logic_error("guard must not read namespace"); }
     void set_current_database(const std::string &) const override { throw std::logic_error("guard must not alter namespace"); }
     void set_current_database_with_name_check(const std::string &, const std::function<void(const std::string &)> &) const override {
@@ -63,7 +63,7 @@ class ProbeCatalog final : public CatalogManager {
     struct GCArgs {BaseGCArgs base;std::tuple<size_t,bool> fields;};
     friend struct NodeFactory<ProbeCatalog>;
     static GCArgs prepare(PlanningOwnerAccess &access) {
-        auto plugin=make<Plugin>();auto session=make<Session>();auto settings=make<CatalogManagerSettings>();
+        auto plugin=make<GuardPlugin>();auto session=make<GuardSession>();auto settings=make<CatalogManagerSettings>();
         return {prepare_base(access,plugin,session,settings),{0,false}};
     }
 public:

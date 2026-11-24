@@ -24,8 +24,6 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <utility>
-namespace resolve_catalogs_fixture { struct NameLess {bool operator()(const std::vector<std::string> &a,const std::vector<std::string> &b) const {return a<b;}}; }
-namespace cspark::catalyst {template<> struct PlanningNativePolicy<resolve_catalogs_fixture::NameLess>:std::true_type {};}
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
     auto access=cspark::execution::CurrentAccess::get();
@@ -76,17 +74,17 @@ public:
 private:mutable PlanningFields<int,std::vector<Namespace>,Properties,bool> fields_;
 };
 class Session final : public SessionCatalog {
-    using Views=std::set<std::vector<std::string>,resolve_catalogs_fixture::NameLess>;
+    using Views=std::vector<std::vector<std::string>>;
     struct GCArgs{BaseGCArgs base;std::tuple<std::string,Views,int> fields;};friend struct cspark::catalyst::NodeFactory<Session>;
     static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{"db1",Views{},0}};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{SessionCatalog::Trace(v);fields_.Trace(v);}
-    void add_view(std::vector<std::string> name)const{fields_.get<1>().insert(std::move(name));}int temp_probes()const{return fields_.get<2>();}
+    void add_view(std::vector<std::string> name)const{auto &views=fields_.get<1>();if(std::find(views.begin(),views.end(),name)==views.end())views.push_back(std::move(name));}int temp_probes()const{return fields_.get<2>();}
     std::string get_current_database()const override{return fields_.get<0>();}
     void set_current_database(const std::string &name)const override{fields_.get<0>()=name;}
     void set_current_database_with_name_check(const std::string &name,const std::function<void(const std::string &)> &f)const override{f(name);fields_.get<0>()=name;}
-    bool is_temp_view(const std::vector<std::string> &name)const override{++fields_.get<2>();return fields_.get<1>().count(name);}
+    bool is_temp_view(const std::vector<std::string> &name)const override{++fields_.get<2>();const auto &views=fields_.get<1>();return std::find(views.begin(),views.end(),name)!=views.end();}
 private:mutable PlanningFields<std::string,Views,int> fields_;
 };
 struct Fixture {

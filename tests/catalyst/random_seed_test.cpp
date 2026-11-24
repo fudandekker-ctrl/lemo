@@ -30,7 +30,7 @@ PlanningBorrow<const Project> project(Expression::Children expressions, LogicalP
     return make_node<Project>(std::move(list), std::move(child));
 }
 E expression(const LogicalPlan::Ptr &plan, size_t i = 0) {
-    return dynamic_cast<const Alias &>(*dynamic_cast<const Project &>(*plan).project_list().at(i)).child();
+    return dynamic_cast<const Alias &>(*dynamic_cast<const Project &>(*plan).project_list()[i]).child();
 }
 int64_t seed(const E &e) {
     auto literal = CurrentAccess::get().cast<const Literal>(dynamic_cast<const ExpressionWithRandomSeed &>(*e).seed_expression());

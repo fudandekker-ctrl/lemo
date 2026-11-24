@@ -58,7 +58,7 @@ auto project(Expression::Ptr expression, LogicalPlan::Ptr child = make_node<OneR
 Expression::Ptr selected(const LogicalPlan::Ptr &plan) {
     const auto p = CurrentAccess::get().cast<const Project>(plan);
     check(bool(p), "Project expected");
-    return CurrentAccess::get().cast<const Alias>(p->project_list().at(0))->child();
+    return CurrentAccess::get().cast<const Alias>(p->project_list()[0])->child();
 }
 // Only a pattern carrier for the source constructor guard: this does not
 // pretend that TABLE argument parsing, resolution or execution is implemented.

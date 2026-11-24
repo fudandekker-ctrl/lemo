@@ -25,7 +25,7 @@ E lit(int32_t i){return make_node<Literal>(d::Value::INTEGER(i));}
 E named(std::string n){return make_node<NamedParameter>(std::move(n));}
 P leaf(){return make_node<LocalRelation>(LogicalPlan::Attributes{});}
 PlanningBorrow<const Project> project(Expression::Children es){Project::ProjectList list;for(size_t i=0;i<es.size();++i)list.push_back(make_node<Alias>(es[i],"c"+std::to_string(i)));return make_node<Project>(std::move(list),leaf());}
-E value(const P &p,size_t i=0){return dynamic_cast<const Alias &>(*dynamic_cast<const Project &>(*p).project_list().at(i)).child();}
+E value(const P &p,size_t i=0){return dynamic_cast<const Alias &>(*dynamic_cast<const Project &>(*p).project_list()[i]).child();}
 class Checker final:public cspark::execution::PlanningHeapObject,public CheckAnalysis {
     struct GCArgs{GCBase base;};friend struct cspark::catalyst::NodeFactory<Checker>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,SubqueryValidationSettings{},CheckAnalysisSettings{})};}
 public:Checker(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),CheckAnalysis(access,std::move(args.base)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);CheckAnalysis::Trace(v);}

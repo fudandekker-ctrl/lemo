@@ -52,7 +52,7 @@ public:
     RandomFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:NondeterministicExpression<LeafExpression>(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{NondeterministicExpression<LeafExpression>::Trace(v);fields_.Trace(v);}
     bool nullable() const override { return false; }
-    d::LogicalType data_type() const override { return d::LogicalType::DOUBLE; }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::DOUBLE; }
     std::string node_name() const override { return "MetadataRandomFixture"; }
     std::string arg_string(size_t) const override { return std::to_string(fields_.get<0>()); }
     std::string code_arguments() const override { return arg_string(0); }

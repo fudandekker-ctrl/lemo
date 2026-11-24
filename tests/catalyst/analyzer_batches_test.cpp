@@ -148,8 +148,8 @@ int main() {
         auto output = make<Alias>(inner, "output");
         auto input = make<Aggregate>(LogicalPlan::Expressions{random}, Aggregate::AggregateList{output}, data);
         check(input->resolved(), "post-resolution fixture requires resolved input");
-        QueryPlanningTracker tracker;
-        const auto result = cast<const Aggregate>(host->execute_and_track(input,tracker));
+        auto tracker=make<QueryPlanningTracker>();
+        const auto result = cast<const Aggregate>(host->execute_and_track(input,*tracker));
         const auto projection = result ? cast<const Project>(result->child()) : nullptr;
         check(projection && projection->output().size()==2 && result->grouping_expressions()[0]->deterministic(),
               "actual nondeterministic batch extracts grouping into a child projection");

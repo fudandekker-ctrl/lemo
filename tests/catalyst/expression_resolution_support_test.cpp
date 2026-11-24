@@ -46,18 +46,18 @@ public:
 private:PlanningFields<cppgc::Member<const Expression>> fields_;
 };
 void result_contracts() {
-    ExpressionResolutionContext context;
-    check(!context.has_aggregate_expressions_in_a_subtree &&
-          !context.has_attribute_in_a_subtree && !context.has_lateral_column_alias,
+    auto context=make_node<ExpressionResolutionContext>();
+    check(!context->has_aggregate_expressions_in_a_subtree() &&
+          !context->has_attribute_in_a_subtree() && !context->has_lateral_column_alias(),
           "context starts with all flags false");
-    ExpressionResolutionContext aggregate(true, false, false), attribute(false, true, false);
-    context.merge(aggregate);
-    context.merge(attribute);
-    context.merge(ExpressionResolutionContext(false, false, true));
-    context.merge(ExpressionResolutionContext{});
-    check(context.has_aggregate_expressions_in_a_subtree && context.has_attribute_in_a_subtree &&
-          context.has_lateral_column_alias, "merge accumulates independent subtree facts");
-    check(!aggregate.has_attribute_in_a_subtree && !attribute.has_lateral_column_alias,
+    auto aggregate=make_node<ExpressionResolutionContext>(true,false,false);auto attribute=make_node<ExpressionResolutionContext>(false,true,false);
+    context->merge(*aggregate);
+    context->merge(*attribute);
+    context->merge(*make_node<ExpressionResolutionContext>(false,false,true));
+    context->merge(*make_node<ExpressionResolutionContext>());
+    check(context->has_aggregate_expressions_in_a_subtree() && context->has_attribute_in_a_subtree() &&
+          context->has_lateral_column_alias(), "merge accumulates independent subtree facts");
+    check(!aggregate->has_attribute_in_a_subtree() && !attribute->has_lateral_column_alias(),
           "merge does not mutate child contexts");
     auto a = make_node<AttributeReference>("a", duckdb::LogicalType::INTEGER);
     ResolvedProjectList first({a}, true, false, true);
@@ -87,7 +87,7 @@ void child_resolution() {
         return child == one ? Expression::Ptr(two) : Expression::Ptr(one);
     });
     check(seen == Expression::Children{one, two, one} &&
-          copied->children() == Expression::Children{two, one, two},
+          copied->children().to_vector() == Expression::Children{two, one, two},
           "child mapping preserves order and duplicate positions");
     auto leaf = helper.with_resolved_children(one, [&](const Expression::Ptr &) -> Expression::Ptr {
         throw std::runtime_error("leaf has no callback");

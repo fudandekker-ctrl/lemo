@@ -16,7 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/analysis/resolver/resolution_validator.hpp"
-#include "cspark/catalyst/analysis/resolver/expression_id_assigner->hpp"
+#include "cspark/catalyst/analysis/resolver/expression_id_assigner.hpp"
 #include "cspark/catalyst/extended_analysis_exception.hpp"
 #include "cspark/catalyst/analysis/unresolved_relation.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"

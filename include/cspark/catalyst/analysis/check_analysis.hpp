@@ -140,6 +140,7 @@ protected:
     }
     virtual bool is_view(const std::vector<std::string> &) const = 0;
     void check_trailing_comma_in_select(const LogicalPlan::Ptr &, bool star_removed = false) const;
+    void clear_preempted_error() const { deferred_error().clear(); }
 private:
     void check_limit_like_clause(const std::string &, const Expression::Ptr &) const;
     duckdb::Value evaluate_constant(const Expression::Ptr &) const;

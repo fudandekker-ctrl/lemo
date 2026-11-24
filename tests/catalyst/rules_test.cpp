@@ -545,7 +545,7 @@ void ordered_failure_and_success_contracts() {
             check(error.error_class() == "PLAN_VALIDATION_FAILED_RULE_IN_BATCH" && error.parameters().at("rule") == "ordered" &&
                 error.parameters().at("batch") == "validation-failure" && error.parameters().at("reason") == "invalid replacement", "validation error retains source fields");
         }
-        check(QueryPlanningTracker::get() == outer.get(), "validation failure restores previous tracker");
+        check(QueryPlanningTracker::get() == &*outer, "validation failure restores previous tracker");
     });
     check(events == std::vector<std::string>{"initial", "apply", "log", "validate"} && !ran_later &&
         meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker->rules().empty() && outer->rules().empty(),
@@ -636,7 +636,7 @@ void tracking_and_logging_contracts() {
     executor.sequence = {{"once", Executor::fixed_point(1), {decrement()}}};
     QueryPlanningTracker::with_tracker(*outer, [&] {
         executor.execute_and_track(number(2), *tracker);
-        check(QueryPlanningTracker::get() == outer.get(), "nested tracker restoration");
+        check(QueryPlanningTracker::get() == &*outer, "nested tracker restoration");
     });
     check(!QueryPlanningTracker::get() && tracker->rules().at("Decrement").num_invocations == 1 &&
         tracker->rules().at("Decrement").num_effective_invocations == 1 && outer->rules().empty(), "executeAndTrack statistics");

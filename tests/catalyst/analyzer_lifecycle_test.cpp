@@ -63,7 +63,7 @@ public:
     int calls() const { return fields_.get<1>(); }
     template<class Error> void set_error(Error error,std::optional<int> priority={}) const {set_preempted_error(std::move(error),priority);}
     auto error() const {return preempted_error();}
-    void clear_error() const {deferred_error().clear();}
+    void clear_error() const {clear_preempted_error();}
     bool is_view(const std::vector<std::string> &) const override { throw UnsupportedAnalysisPath("fixture has no view lookup"); }
     void check_analysis0(const Plan &plan) const override {
         ++fields_.get<1>();

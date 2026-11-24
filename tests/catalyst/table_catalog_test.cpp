@@ -76,18 +76,18 @@ public:
 private:mutable PlanningFields<int,Mode,std::vector<std::string>,cppgc::Member<const Table>> fields_;
 };
 class Dispatch final:public Catalog {
-    struct GCArgs{BaseGCArgs base;std::tuple<std::set<TableWritePrivilege>,std::string,int64_t,int,int,int> fields;};friend struct cspark::catalyst::NodeFactory<Dispatch>;
-    static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{std::set<TableWritePrivilege>{},std::string{},0,0,0,0}};}
+    struct GCArgs{BaseGCArgs base;std::tuple<std::vector<TableWritePrivilege>,std::string,int64_t,int,int,int> fields;};friend struct cspark::catalyst::NodeFactory<Dispatch>;
+    static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{std::vector<TableWritePrivilege>{},std::string{},0,0,0,0}};}
 public:
     Dispatch(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Catalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{Catalog::Trace(v);fields_.Trace(v);}
     using Catalog::load_table;
-    const std::set<TableWritePrivilege> &privileges()const{return fields_.get<0>();}const std::string &version()const{return fields_.get<1>();}
+    std::set<TableWritePrivilege> privileges()const{return {fields_.get<0>().begin(),fields_.get<0>().end()};}const std::string &version()const{return fields_.get<1>();}
     int64_t timestamp()const{return fields_.get<2>();}int writes()const{return fields_.get<3>();}int versions()const{return fields_.get<4>();}int timestamps()const{return fields_.get<5>();}
-    TablePtr load_table(const Identifier &id,const std::set<TableWritePrivilege> &p)const override{fields_.get<0>()=p;++fields_.get<3>();return Catalog::load_table(id);}
+    TablePtr load_table(const Identifier &id,const std::set<TableWritePrivilege> &p)const override{fields_.get<0>().assign(p.begin(),p.end());++fields_.get<3>();return Catalog::load_table(id);}
     TablePtr load_table(const Identifier &id,const std::string &v)const override{fields_.get<1>()=v;++fields_.get<4>();return Catalog::load_table(id);}
     TablePtr load_table(const Identifier &id,int64_t ts)const override{fields_.get<2>()=ts;++fields_.get<5>();return Catalog::load_table(id);}
-private:mutable PlanningFields<std::set<TableWritePrivilege>,std::string,int64_t,int,int,int> fields_;
+private:mutable PlanningFields<std::vector<TableWritePrivilege>,std::string,int64_t,int,int,int> fields_;
 };
 class SchemaCreate final:public Catalog {
     struct GCArgs{BaseGCArgs base;std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<SchemaCreate>;

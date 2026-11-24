@@ -155,7 +155,7 @@ void project_contracts(){
     auto marker=CurrentAccess::get().cast<const LateralColumnAliasReference>(CurrentAccess::get().cast<const Alias>(wrapped->project_list()[1])->child());
     check(marker && !marker->resolved(),"unresolved prior alias still becomes hidden LCA");
     AnalysisContext::with_outer_plan(make_node<Project>(Project::ProjectList{column},data),[&]{
-        auto protected_plan=f.refs->apply(make_node<Project>(wrapped->project_list(),leaf()));
+        auto protected_plan=f.refs->apply(make_node<Project>(wrapped->project_list().to_vector(),leaf()));
         check(!protected_plan->resolved() && !protected_plan->tree_pattern_bits().contains_pattern(TreePattern::OUTER_REFERENCE),"unresolved LCA is not captured by outer scope");
     });
     auto structure=alias(make_node<Literal>(duckdb::Value::STRUCT({{"field",duckdb::Value::INTEGER(1)}})),"s");

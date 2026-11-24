@@ -323,6 +323,9 @@ Tracker 的 LogicalPlan 回调使用正式永久类型，不用旧 variant LP �
 
 [rules_test.cpp](../../tests/catalyst/rules_test.cpp) 由 runner 的 `catalyst_rules` 入口执行：
 
+全图迁移集中注册消费者构建（collector 4e8556c99，424个所选登记入口）发现旧接口搜索未覆盖的已迁移夹具配套缺口。首组修正覆盖Lazy成功对象Borrow身份、Tracker嵌套恢复、Project/表达式成员视图取值/显式vector快照、ExpressionResolutionContext托管实例与访问器、Catalog派生类型命名遮蔽、Column owner参数、RandomFixture类型名和validator头路径。Catalog/Hint测试内原native集合观察改用已支持vector字段存储，出口仍还原同一set值，临时视图保唯一成员判断；未加入set通用字段豁免。CheckAnalysis为原可清理deferred状态补protected清理方法，仍沿同一PreemptedError清理，不导出可持有引用/不另建状态；原生命周期夹具消费该方法。ReusedSubquery夹具显式调用原SparkPlan生命周期prepare，避免与私有分配工厂同名遮蔽。原断言数与字符串均保留（仅纠正一个错误include字符串）。本组修正已实现、未重新构建/执行；固定collector仍在原快照集中收集错误，native RDD/QE消费者缺口另待收敛。不能将424个选择名单或构建步骤当成运行通过证据。
+
+
 - 覆盖上游幂等、只跑一次、固定点、多轮上限、初始输入校验、有效改写校验、full/lightweight 四种组合、空指标 dump。
 - 增加 Once 排除、上限先于收敛、生产告警与 errorOnExceed、batch/rule 串行顺序、规则异常后的 TLS 恢复与未计成功调用、结构化错误字段。
 - 覆盖 Tracker 嵌套/线程隔离、阶段合并、失败阶段、规则累计、top-K、回调次数；增加日志过滤、全局指标并发累计和快照差值。

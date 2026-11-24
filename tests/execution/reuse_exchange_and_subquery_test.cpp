@@ -161,7 +161,7 @@ auto exchange(PP child) { return make<x::ShuffleExchangeExec>(c::SinglePartition
 auto subquery(PP child) { return make<Subquery>(std::move(child)); }
 auto expression(e::PlanningBorrow<const e::BaseSubqueryExec> plan) { return make<SubqueryExpression>(std::move(plan)); }
 auto sub_at(PP plan, size_t index) {
-    auto expression = cast<e::ExecSubqueryExpression>(plan->expressions().at(index));
+    auto expression = cast<e::ExecSubqueryExpression>(plan->expressions()[index]);
     check(bool(expression), "expected physical subquery expression"); return expression->plan();
 }
 auto reused_exchange(PP plan) {
@@ -283,13 +283,13 @@ void wrapper_lifecycle_and_leaf_boundary() {
     check(visits == 1, "ordinary traversal does not visit retained subquery");
     check(make<Rule>()->apply(wrapper) == wrapper, "rule pruning does not rewrite a wrapper's retained field");
     check(wrapper->same_result(*source) && source->same_result(*wrapper), "wrapper canonical identity is underlying subquery");
-    wrapper->prepare(); wrapper->prepare(); clone->prepare();
+    wrapper->e::SparkPlan::prepare(); wrapper->e::SparkPlan::prepare(); clone->e::SparkPlan::prepare();
     check(state->prepares() == 1, "prepare delegates once to shared source");
     check(!wrapper->execute() && !wrapper->execute() && !clone->execute() && state->executes() == 1, "execute delegates once without claiming row collection");
     auto preparation = make<State>(); preparation->prepare_failures() = 1;
     auto retrying = make<e::ReusedSubqueryExec>(make<Subquery>(input(), preparation));
-    fails_with([&] { retrying->prepare(); }, "subquery prepare marker");
-    retrying->prepare(); retrying->prepare();
+    fails_with([&] { retrying->e::SparkPlan::prepare(); }, "subquery prepare marker");
+    retrying->e::SparkPlan::prepare(); retrying->e::SparkPlan::prepare();
     check(preparation->prepares() == 2, "failed prepare remains visible and successful retry prepares source once");
     auto failure = make<State>(); failure->fail() = true;
     auto failing_source = make<Subquery>(input(), failure);

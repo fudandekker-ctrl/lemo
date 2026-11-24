@@ -62,7 +62,7 @@ public:
     Manager(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CatalogManager(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{CatalogManager::Trace(v);fields_.Trace(v);}
     std::vector<std::string>current_namespace()const override{++fields_.get<0>();return CatalogManager::current_namespace();}
-    CatalogManager::Plugin current_catalog()const override{++fields_.get<1>();return CatalogManager::current_catalog();}
+    PlanningBorrow<const CatalogPlugin> current_catalog()const override{++fields_.get<1>();return CatalogManager::current_catalog();}
     void reset_counts()const{fields_.get<0>()=0;fields_.get<1>()=0;}
     size_t namespace_reads()const{return fields_.get<0>();}size_t catalog_reads()const{return fields_.get<1>();}
 private:mutable PlanningFields<size_t,size_t>fields_;

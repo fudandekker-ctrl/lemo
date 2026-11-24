@@ -60,7 +60,7 @@ public:
     Data(PlanningOwnerAccess &access,GCArgs &&)noexcept:Table(access){}
     std::string name()const override{return "source.table";}
     PlanSchema schema()const override{throw std::logic_error("use columns");}
-    std::vector<Column::Ptr> columns()const override{return {Column::create("id",AnnotatedType(duckdb::LogicalType::INTEGER),false)};}
+    std::vector<Column::Ptr> columns()const override{auto access=CurrentAccess::get();return {Column::create(access,"id",AnnotatedType(duckdb::LogicalType::INTEGER),false)};}
     std::set<TableCapability> capabilities()const override{return {TableCapability::BATCH_READ};}
 };
 class Tables final : public CatalogPlugin,public TableCatalog {

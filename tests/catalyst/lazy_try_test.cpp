@@ -195,7 +195,7 @@ void managed_lazy_contracts() {
             });
         probe->link(lazy.state());
         check(probe->calls() == 0, "managed initializer remains deferred");
-        check(lazy.get().get() == probe.get() && lazy.get().get() == probe.get() && probe->calls() == 1,
+        check(lazy.get() == probe && lazy.get() == probe && probe->calls() == 1,
             "managed success caches the same graph object once");
         root = access.export_root(lazy.state());
         expired.emplace(lazy);

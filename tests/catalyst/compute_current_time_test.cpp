@@ -42,7 +42,7 @@ auto project(Expression::Children expressions) {
 }
 Expression::Ptr selected(const LogicalPlan::Ptr &plan,size_t index=0) {
     auto p=CurrentAccess::get().cast<const Project>(plan); check(bool(p),"Project expected");
-    auto a=CurrentAccess::get().cast<const Alias>(p->project_list().at(index)); check(bool(a),"Alias expected"); return a->child();
+    auto a=CurrentAccess::get().cast<const Alias>(p->project_list()[index]); check(bool(a),"Alias expected"); return a->child();
 }
 auto literal(const Expression::Ptr &e) { auto result=CurrentAccess::get().cast<const Literal>(e); check(bool(result),"Literal expected");return result; }
 class FixedProvider final:public CurrentTimeProvider {

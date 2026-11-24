@@ -119,7 +119,7 @@ void deduplicate_rule(const Backend &backend, d::Connection &connection) {
     check(rule->apply(host) == host, "dedup does not enter held subquery");
 }
 auto marker(const PlanningBorrow<const Project> &project, size_t index) {
-    return as<Literal>(as<Alias>(project->project_list().at(index))->child());
+    return as<Literal>(as<Alias>(project->project_list()[index])->child());
 }
 void all_rules(const Backend &backend, d::Connection &connection) {
     auto a = attr("a"), b = attr("b"), c = attr("c"), e = attr("d");

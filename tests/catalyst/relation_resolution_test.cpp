@@ -64,16 +64,16 @@ public:
 private:mutable PlanningFields<StoredColumns> fields_;
 };
 class Tables final:public CatalogPlugin,public TableCatalog {
-    using Fields=PlanningFields<std::string,cppgc::Member<const Data>,int,int,std::vector<std::string>,std::vector<std::string>,std::vector<int64_t>,std::set<TableWritePrivilege>,bool,bool>;
-    struct GCArgs{std::tuple<std::string,cppgc::Member<const Data>,int,int,std::vector<std::string>,std::vector<std::string>,std::vector<int64_t>,std::set<TableWritePrivilege>,bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<Tables>;
-    static GCArgs prepare(PlanningOwnerAccess &access){auto data=make_node<Data>();return {{std::string{},access.member(data),0,0,std::vector<std::string>{},std::vector<std::string>{},std::vector<int64_t>{},std::set<TableWritePrivilege>{},false,false}};}
+    using Fields=PlanningFields<std::string,cppgc::Member<const Data>,int,int,std::vector<std::string>,std::vector<std::string>,std::vector<int64_t>,std::vector<TableWritePrivilege>,bool,bool>;
+    struct GCArgs{std::tuple<std::string,cppgc::Member<const Data>,int,int,std::vector<std::string>,std::vector<std::string>,std::vector<int64_t>,std::vector<TableWritePrivilege>,bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<Tables>;
+    static GCArgs prepare(PlanningOwnerAccess &access){auto data=make_node<Data>();return {{std::string{},access.member(data),0,0,std::vector<std::string>{},std::vector<std::string>{},std::vector<int64_t>{},std::vector<TableWritePrivilege>{},false,false}};}
 public:
     Tables(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CatalogPlugin(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{CatalogPlugin::Trace(v);TableCatalog::Trace(v);fields_.Trace(v);}
     void initialize(std::string name,CaseInsensitiveStringMap)const override{fields_.get<0>()=std::move(name);}std::string name()const override{return fields_.get<0>();}
     std::vector<std::shared_ptr<const Identifier>> list_tables(const std::vector<std::string> &)const override{return {};}
     TablePtr load_table(const Identifier &id)const override{++fields_.get<2>();fields_.get<4>()=id.name_space();fields_.get<4>().push_back(id.name());if(fields_.get<9>())throw std::domain_error("table load failure");if(fields_.get<8>())throw NoSuchTableException(id);return data();}
-    TablePtr load_table(const Identifier &id,const std::set<TableWritePrivilege> &p)const override{++fields_.get<3>();fields_.get<7>()=p;return load_table(id);}
+    TablePtr load_table(const Identifier &id,const std::set<TableWritePrivilege> &p)const override{++fields_.get<3>();fields_.get<7>().assign(p.begin(),p.end());return load_table(id);}
     TablePtr load_table(const Identifier &id,const std::string &v)const override{fields_.get<5>().push_back(v);return load_table(id);}
     TablePtr load_table(const Identifier &id,int64_t t)const override{fields_.get<6>().push_back(t);return load_table(id);}
     TablePtr alter_table(const Identifier &,const std::vector<std::shared_ptr<const TableChange>> &)override{throw std::logic_error("unused");}
@@ -81,7 +81,7 @@ public:
     PlanningBorrow<const Data> data()const{auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
     int loads()const{return fields_.get<2>();}int writes()const{return fields_.get<3>();}
     const std::vector<std::string> &names()const{return fields_.get<4>();}const std::vector<std::string> &versions()const{return fields_.get<5>();}
-    const std::vector<int64_t> &timestamps()const{return fields_.get<6>();}const std::set<TableWritePrivilege> &privileges()const{return fields_.get<7>();}
+    const std::vector<int64_t> &timestamps()const{return fields_.get<6>();}std::set<TableWritePrivilege> privileges()const{return {fields_.get<7>().begin(),fields_.get<7>().end()};}
     void missing(bool value)const{fields_.get<8>()=value;}void fail(bool value)const{fields_.get<9>()=value;}
 private:mutable Fields fields_;
 };
