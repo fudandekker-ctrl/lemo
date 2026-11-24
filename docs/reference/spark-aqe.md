@@ -292,7 +292,7 @@ owner执行切片已实现并完成下述集中验证：NativeReadPlanningApplic
 <a id="planning-collector-dependency-proposal"></a>
 #### 成熟collector依赖与owner heap宿主提案（待确认）
 
-必要性：已批准的规划失败记录和真实LP/PP/QE强回链需要可追踪拥有边及环回收；现shared_ptr与私有observer registry只完成线程隔离，不能承担整图寿命。建议引入固定V8 12.4.254.21 standalone cppgc（8ab91836885699b9ef686c3a30df4778501ef7d1），官方GN目标cppgc、cppgc_is_standalone=true、use_cxx17=true；固定Chromium build bca39698b291b392f0b4336857caf929c603ada3。不依赖JS isolate，但实际链接闭包仍含heap_base/libbase/libplatform、生成头和平台设施。当前只读源码证据支持，C++17完整构建/链接及ABI尚未实测，不能预先承诺产物闭包。
+必要性：已批准的规划失败记录和真实LP/PP/QE强回链需要可追踪拥有边及环回收；现shared_ptr与私有observer registry只完成线程隔离，不能承担整图寿命。建议引入固定V8 12.4.254.21 standalone cppgc（8ab91836885699b9ef686c3a30df4778501ef7d1），官方GN目标cppgc、cppgc_is_standalone=true；C++17配置仍须GN参数预检及实际命令证明，不能仅因compiler配置存在defined(use_cxx17)分支就假定裸参数可用；固定Chromium build bca39698b291b392f0b4336857caf929c603ada3。不依赖JS isolate，但实际链接闭包仍含heap_base/libbase/libplatform、生成头和平台设施。当前只读源码证据支持standalone目标；尚未找到use_cxx17的declare_args证明，必要时须先提出最小受记录build overlay。C++17完整构建/链接及ABI尚未实测，不能预先承诺产物闭包。
 
 拟实施范围：沿现prepare_dev/run_tests与native dependency provenance/cache配方准备固定源码及GN/buildtools；记录编译器/stdlib/架构/宏/头和库实际hash；先证明C++17真实Heap/Persistent/Member/Trace消费，再加入owner startup/teardown及opaque根注册合同。公共头与库必须匹配配置，不直接采用遗漏heap_base/libplatform且生成C++14的旧gen_cmake.py。依赖包、宿主合同、真实消费测试可分完整包提交；主工程接线由主线程统一，普通配套不再逐项确认。
 

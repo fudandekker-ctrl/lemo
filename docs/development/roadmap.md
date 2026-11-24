@@ -496,3 +496,5 @@ Session负责人交付完整分析失败诊断恢复包：NativeReadSession::ana
 Optimizer负责人第三完整包交付：为Before已支持mixed Aggregate接原empty evaluator，保留至少一个真实聚合，全FALSE/group-only域仍拒绝；真实默认链资格/反证、typed零/NULL和网络4场景各重放一次测试已准备。工厂明确原idle独占Connection合同，生产owner每query独立Connection同步compile满足；不变类型资格/执行阶段/协议。五文件本地提交未构建/测试/审查。当前executor捕获、Least默认服务、Session诊断、running取消及mixed聚合五包收敛，可固定最终快照作下一集中验证；负责人后续工作需隔离且不得污染受验制品。
 
 本轮集中构建首次在mixed网络新fixture Schema accessor编译失败（不是依赖故障，测试尚未执行）；负责人已改为engine-free Schema DataType经现decode_duckdb_type与StructField.data_type逐列EqualsIncludingCollation比较，保类型/collation断言强度。修订仅测试，原报告保留，准备继续同一选择。
+
+跨模块集中r2（ecde461f）实际结果：[报告](../../runs/test-runner/20261124-module-rollup-r2/report.json)6主项4通过/2失败，documentation通过。executor捕获、Session诊断、含running取消的真实AQE及模块边界已获本快照证据；mixed网络与native_optimizer_read都在普通order-independent聚合资格拒绝，负责人正在定位函数资格/改写触发，不放宽guard，尚不关闭mixed包。独立review初审漏掉fixture编译错误，已更正并在ecde461f关闭该finding，未确认其它静态缺陷；静态结论不覆盖两项实际失败。collector取证进一步校正C++17 GN参数尚缺declare_args证明，原提案同步，不把裸参数当已能构建。
