@@ -28,6 +28,6 @@ public:
     ResolveGenerate(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
-    static LogicalPlan::Attributes make_generator_output(const std::shared_ptr<const Generator> &, const std::vector<std::string> &);
+    static LogicalPlan::Attributes make_generator_output(const PlanningBorrow<const Generator> &, const std::vector<std::string> &);
 };
 } // namespace cspark::catalyst

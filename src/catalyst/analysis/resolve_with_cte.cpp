@@ -34,7 +34,7 @@ LogicalPlan::Ptr ResolveWithCTE::resolve_with_cte(const Ptr &plan, Definitions &
     // side effect, so no ineffective-rule cache may suppress a later pass.
     return plan->resolve_operators_down_with_pruning(has_cte, unknown_rule_id,
         [&](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto with = std::dynamic_pointer_cast<const WithCTE>(node)) {
+        if (const auto with = CurrentAccess::get().cast<const WithCTE>(node)) {
             WithCTE::Definitions updated;
             for (const auto &definition : with->cte_defs()) {
                 if (!definition->has_self_reference_as_cte_ref()) {
@@ -43,17 +43,17 @@ LogicalPlan::Ptr ResolveWithCTE::resolve_with_cte(const Ptr &plan, Definitions &
                     continue;
                 }
                 check_number_of_self_references(definition);
-                const auto alias = std::dynamic_pointer_cast<const SubqueryAlias>(definition->child());
-                std::shared_ptr<const UnresolvedSubqueryColumnAliases> column_alias;
+                const auto alias = CurrentAccess::get().cast<const SubqueryAlias>(definition->child());
+                PlanningBorrow<const UnresolvedSubqueryColumnAliases> column_alias;
                 Ptr body;
                 if (alias) {
                     body = alias->child();
-                    column_alias = std::dynamic_pointer_cast<const UnresolvedSubqueryColumnAliases>(body);
+                    column_alias = CurrentAccess::get().cast<const UnresolvedSubqueryColumnAliases>(body);
                     if (column_alias) body = column_alias->child();
                 }
-                const auto distinct = std::dynamic_pointer_cast<const Distinct>(body);
+                const auto distinct = CurrentAccess::get().cast<const Distinct>(body);
                 if (distinct) body = distinct->child();
-                const auto uni = std::dynamic_pointer_cast<const Union>(body);
+                const auto uni = CurrentAccess::get().cast<const Union>(body);
                 if (!alias || !uni || uni->children().size() != 2 || uni->by_name() || uni->allow_missing_col()) {
                     throw AnalysisException("INVALID_RECURSIVE_CTE", "42836", {}, CurrentOrigin::get(), "Invalid recursive CTE shape");
                 }
@@ -64,27 +64,27 @@ LogicalPlan::Ptr ResolveWithCTE::resolve_with_cte(const Ptr &plan, Definitions &
                 auto recursion = rewrite_recursive_cte_refs(uni->children()[1], anchor, definition->id(), names);
                 Ptr loop_anchor = anchor;
                 if (distinct) {
-                    loop_anchor = std::make_shared<Distinct>(anchor);
-                    recursion = std::make_shared<Except>(recursion,
-                        std::make_shared<UnionLoopRef>(definition->id(), anchor->output(), true), false);
+                    loop_anchor = [&] { auto access = CurrentAccess::get(); return NodeFactory<Distinct>::make(access, anchor); }();
+                    recursion = [&] { auto access = CurrentAccess::get(); return NodeFactory<Except>::make(access, recursion,
+                        [&] { auto access = CurrentAccess::get(); return NodeFactory<UnionLoopRef>::make(access, definition->id(), anchor->output(), true); }(), false); }();
                 }
-                Ptr loop = std::make_shared<UnionLoop>(definition->id(), loop_anchor, recursion);
+                Ptr loop = [&] { auto access = CurrentAccess::get(); return NodeFactory<UnionLoop>::make(access, definition->id(), loop_anchor, recursion); }();
                 if (column_alias) loop = column_alias->with_new_children({loop});
                 const auto rewritten_alias = alias->with_new_children({loop});
-                updated.push_back(std::dynamic_pointer_cast<const CTERelationDef>(definition->with_new_children({rewritten_alias})));
+                updated.push_back(CurrentAccess::get().cast<const CTERelationDef>(definition->with_new_children({rewritten_alias})));
             }
-            return std::make_shared<WithCTE>(with->plan(), std::move(updated));
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<WithCTE>::make(access, with->plan(), std::move(updated)); }();
         }
-        if (const auto reference = std::dynamic_pointer_cast<const CTERelationRef>(node); reference && !reference->resolved()) {
+        if (const auto reference = CurrentAccess::get().cast<const CTERelationRef>(node); reference && !reference->resolved()) {
             const auto found = definitions.find(reference->cte_id());
             if (found == definitions.end()) return {};
             const auto &definition = found->second;
-            return std::make_shared<CTERelationRef>(definition->id(), definition->resolved(), definition->output(), definition->is_streaming());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<CTERelationRef>::make(access, definition->id(), definition->resolved(), definition->output(), definition->is_streaming()); }();
         }
         return node->transform_expressions_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_pattern(TreePattern::PLAN_EXPRESSION) && has_cte(bits);
         }, unknown_rule_id, [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            if (const auto subquery = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(expression)) {
+            if (const auto subquery = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(expression)) {
                 return subquery->with_new_plan(resolve_with_cte(subquery->plan(), definitions));
             }
             return {};
@@ -94,17 +94,17 @@ LogicalPlan::Ptr ResolveWithCTE::resolve_with_cte(const Ptr &plan, Definitions &
 LogicalPlan::Ptr ResolveWithCTE::rewrite_recursive_cte_refs(const Ptr &recursion, const Ptr &anchor,
     int64_t cte_id, const std::optional<std::vector<std::string>> &names) {
     return recursion->transform_with_pruning(has_cte, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto ref = std::dynamic_pointer_cast<const CTERelationRef>(node);
+        const auto ref = CurrentAccess::get().cast<const CTERelationRef>(node);
         if (!ref || !ref->recursive() || ref->cte_id() != cte_id) return {};
-        Ptr result = std::make_shared<UnionLoopRef>(ref->cte_id(), anchor->output(), false);
-        if (names) result = std::make_shared<UnresolvedSubqueryColumnAliases>(*names, result);
+        Ptr result = [&] { auto access = CurrentAccess::get(); return NodeFactory<UnionLoopRef>::make(access, ref->cte_id(), anchor->output(), false); }();
+        if (names) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<UnresolvedSubqueryColumnAliases>::make(access, *names, result); }();
         return result;
     });
 }
-void ResolveWithCTE::check_number_of_self_references(const std::shared_ptr<const CTERelationDef> &definition) {
-    const auto references = definition->collect_with_subqueries<std::shared_ptr<const CTERelationRef>>(
-        [&](const Ptr &node) -> std::optional<std::shared_ptr<const CTERelationRef>> {
-            const auto ref = std::dynamic_pointer_cast<const CTERelationRef>(node);
+void ResolveWithCTE::check_number_of_self_references(const PlanningBorrow<const CTERelationDef> &definition) {
+    const auto references = definition->collect_with_subqueries<PlanningBorrow<const CTERelationRef>>(
+        [&](const Ptr &node) -> std::optional<PlanningBorrow<const CTERelationRef>> {
+            const auto ref = CurrentAccess::get().cast<const CTERelationRef>(node);
             if (ref && ref->cte_id() == definition->id()) return ref;
             return {};
         });
@@ -112,17 +112,17 @@ void ResolveWithCTE::check_number_of_self_references(const std::shared_ptr<const
 }
 void ResolveWithCTE::check_if_self_reference_is_placed_correctly(const Ptr &plan, int64_t cte_id, bool allow) {
     if (!plan) throw std::invalid_argument("null recursive reference position plan");
-    if (const auto join = std::dynamic_pointer_cast<const Join>(plan)) {
+    if (const auto join = CurrentAccess::get().cast<const Join>(plan)) {
         const auto &type = join->join_type();
         bool left = false, right = false;
-        if (std::dynamic_pointer_cast<const Inner>(type)) left = right = allow;
-        else if (std::dynamic_pointer_cast<const LeftOuter>(type) || std::dynamic_pointer_cast<const LeftSemi>(type) || std::dynamic_pointer_cast<const LeftAnti>(type)) left = allow;
-        else if (std::dynamic_pointer_cast<const RightOuter>(type)) right = allow;
+        if (CurrentAccess::get().cast<const Inner>(type)) left = right = allow;
+        else if (CurrentAccess::get().cast<const LeftOuter>(type) || CurrentAccess::get().cast<const LeftSemi>(type) || CurrentAccess::get().cast<const LeftAnti>(type)) left = allow;
+        else if (CurrentAccess::get().cast<const RightOuter>(type)) right = allow;
         check_if_self_reference_is_placed_correctly(join->left(), cte_id, left);
         check_if_self_reference_is_placed_correctly(join->right(), cte_id, right);
-    } else if (const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(plan)) {
+    } else if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(plan)) {
         check_if_self_reference_is_placed_correctly(aggregate->child(), cte_id, false);
-    } else if (const auto ref = std::dynamic_pointer_cast<const UnionLoopRef>(plan); ref && !allow && ref->loop_id() == cte_id) {
+    } else if (const auto ref = CurrentAccess::get().cast<const UnionLoopRef>(plan); ref && !allow && ref->loop_id() == cte_id) {
         throw AnalysisException("INVALID_RECURSIVE_REFERENCE.PLACE", "42836", {}, CurrentOrigin::get(), "Invalid recursive CTE reference position");
     } else {
         for (const auto &child : plan->children()) check_if_self_reference_is_placed_correctly(child, cte_id, allow);

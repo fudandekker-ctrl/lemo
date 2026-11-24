@@ -20,15 +20,15 @@
 #include "cspark/catalyst/errors/query_compilation_errors.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
-LogicalPlan::Attributes ResolveGenerate::make_generator_output(const std::shared_ptr<const Generator> &generator,
+LogicalPlan::Attributes ResolveGenerate::make_generator_output(const PlanningBorrow<const Generator> &generator,
                                                               const std::vector<std::string> &names) {
     if (!generator) throw std::invalid_argument("null generator output input");
     const auto schema = generator->element_schema_annotations();
     if (!schema || !duckdb::StructType::IsStruct(schema->data_type())) throw std::logic_error("generator requires annotated STRUCT schema");
     LogicalPlan::Attributes attributes;
     for (const auto &field : schema->fields()) {
-        attributes.push_back(std::make_shared<AttributeReference>(field.name, field.data_type, field.nullable, field.metadata,
-            ExprId::new_expr_id(), std::vector<std::string>{}, field.type_annotations));
+        attributes.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(access, field.name, field.data_type, field.nullable, field.metadata,
+            ExprId::new_expr_id(), std::vector<std::string>{}, field.type_annotations); }());
     }
     if (names.size() == attributes.size()) {
         for (size_t i = 0; i < names.size(); ++i) attributes[i] = attributes[i]->with_name(names[i]);
@@ -43,7 +43,7 @@ LogicalPlan::Ptr ResolveGenerate::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null generator resolution plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::GENERATE); },
         rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-            const auto generate = std::dynamic_pointer_cast<const Generate>(node);
+            const auto generate = CurrentAccess::get().cast<const Generate>(node);
             if (!generate || !generate->child()->resolved() || !generate->generator()->resolved() || generate->resolved()) return {};
             return CurrentOrigin::with_origin(generate->origin(), [&]() -> Ptr {
                 for (const auto &child : generate->generator()->children()) {
@@ -51,8 +51,8 @@ LogicalPlan::Ptr ResolveGenerate::apply(const Ptr &plan) const {
                 }
                 std::vector<std::string> names;
                 for (const auto &attribute : generate->generator_output()) names.push_back(attribute->name());
-                return std::make_shared<Generate>(generate->generator(), generate->unrequired_child_index(), generate->outer(),
-                    generate->qualifier(), make_generator_output(generate->generator(), names), generate->child());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<Generate>::make(access, generate->generator(), generate->unrequired_child_index(), generate->outer(),
+                    generate->qualifier(), make_generator_output(generate->generator(), names), generate->child()); }();
             });
         });
 }

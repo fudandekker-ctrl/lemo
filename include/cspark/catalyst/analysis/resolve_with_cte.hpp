@@ -31,10 +31,10 @@ public:
     Ptr apply(const Ptr &) const override;
     static void check_if_self_reference_is_placed_correctly(const Ptr &, int64_t cte_id, bool allow_recursive_ref = true);
 private:
-    using Definitions = std::unordered_map<int64_t, std::shared_ptr<const CTERelationDef>>;
+    using Definitions = std::unordered_map<int64_t, PlanningBorrow<const CTERelationDef>>;
     static Ptr resolve_with_cte(const Ptr &, Definitions &);
     static Ptr rewrite_recursive_cte_refs(const Ptr &recursion, const Ptr &anchor, int64_t,
         const std::optional<std::vector<std::string>> &column_names);
-    static void check_number_of_self_references(const std::shared_ptr<const CTERelationDef> &);
+    static void check_number_of_self_references(const PlanningBorrow<const CTERelationDef> &);
 };
 } // namespace cspark::catalyst

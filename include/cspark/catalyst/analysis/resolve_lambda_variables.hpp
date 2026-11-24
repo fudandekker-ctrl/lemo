@@ -30,7 +30,8 @@ public:
 private:
     struct GCArgs { std::string name; std::tuple<bool, bool> fields; };
     friend struct NodeFactory<ResolveLambdaVariables>;
-    static GCArgs prepare(PlanningOwnerAccess &, Options options = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &access) { return prepare(access, Options{}); }
+    static GCArgs prepare(PlanningOwnerAccess &, Options options) {
         return {"org.apache.spark.sql.catalyst.analysis.ResolveLambdaVariables", {options.case_sensitive, options.allow_subqueries}};
     }
 public:
