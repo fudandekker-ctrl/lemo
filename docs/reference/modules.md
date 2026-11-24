@@ -917,3 +917,5 @@ Native Result Job（B）新增私有依赖 cspark_master→cspark_scheduler_core
 
 
 全图迁移隔离分支的构建登记：Catalyst公开消费planning_heap，规划相关execution/native_planning/spark_task可直接消费同一heap基础；heap/member-view本身不依赖Catalyst或执行角色。低层planning_failure.cpp归现cspark_catalyst，具体analysis错误重放仍归原analysis层，不新建失败权威或库。新增deferred、managed_rules、planning_sql_conf、failure_record与native_materialization_failure测试沿现UT/plan/resource_1/30秒登记；本登记尚未集中构建验证，不代表完整图生产交接已闭合。
+
+`spark_task/native_rdd_compute.hpp`归`cspark_spark_task`，通过显式 PUBLIC `cspark_protocol` 依赖消费既有 `TaskComputationBase`。封闭计算描述沿原 Task 协议交给 DuckDB，不新增 wire 字段、调度或输出状态权威。

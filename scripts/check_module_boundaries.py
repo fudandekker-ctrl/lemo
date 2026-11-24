@@ -11,7 +11,7 @@ ALLOWED = {
     "configuration": {"configuration"},
     "sql": {"sql", "configuration", "rdd"},
     "catalyst": {"catalyst", "sql", "planning_heap"},
-    "spark_task": {"planning_heap", "spark_task", "execution", "catalyst", "duckdb", "native_planning", "common", "task_backend", "executor", "rdd"},
+    "spark_task": {"protocol", "planning_heap", "spark_task", "execution", "catalyst", "duckdb", "native_planning", "common", "task_backend", "executor", "rdd"},
     "common": {"common"},
     "duckdb": {"duckdb", "common"},
     "client": {"client", "common", "plan", "protocol", "transport"},
