@@ -152,6 +152,42 @@ def cmake_quote(value):
     return '"' + str(value).replace('\\', '/').replace('"', '\\"') + '"'
 
 
+def prepare_gn_history(source, pin, offline):
+    """Supply the real history required by GN's official version generator.
+
+    gen.py uses git describe --match initial-commit, not a supplied build
+    number. Pin the annotated tag object and its root commit, and require the
+    complete ancestry of the already pinned GN HEAD before invoking gen.py.
+    """
+    shallow = run(['git', '-C', source, 'rev-parse', '--is-shallow-repository'], capture=True)
+    if shallow == 'true':
+        if offline:
+            raise RuntimeError('Offline GN bootstrap requires complete pinned HEAD history')
+        run(['git', '-C', source, 'fetch', '--unshallow', '--no-tags',
+             'origin', pin['commit']])
+    tag_ref = 'refs/tags/' + pin['root_tag']
+    present = subprocess.run(['git', '-C', str(source), 'rev-parse', '--verify', tag_ref],
+                             text=True, capture_output=True)
+    if present.returncode != 0:
+        if offline:
+            raise RuntimeError('Offline GN bootstrap requires the pinned official initial-commit tag')
+        run(['git', '-C', source, 'fetch', '--no-tags', 'origin', tag_ref + ':' + tag_ref])
+    if run(['git', '-C', source, 'rev-parse', tag_ref], capture=True) != pin['root_tag_object']:
+        raise RuntimeError('GN official initial-commit tag object checksum mismatch')
+    if run(['git', '-C', source, 'rev-parse', tag_ref + '^{commit}'], capture=True) != pin['root_commit']:
+        raise RuntimeError('GN official initial-commit peeled root mismatch')
+    if run(['git', '-C', source, 'rev-list', '--parents', '-n', '1', pin['root_commit']],
+           capture=True) != pin['root_commit']:
+        raise RuntimeError('Pinned GN initial commit unexpectedly has parents')
+    run(['git', '-C', source, 'merge-base', '--is-ancestor', pin['root_commit'], pin['commit']])
+    run(['git', '-C', source, 'fsck', '--no-reflogs', '--no-dangling'])
+    description = run(['git', '-C', source, 'describe', 'HEAD', '--abbrev=12',
+                       '--match', pin['root_tag']], capture=True)
+    if not description.startswith(pin['root_tag'] + '-') or not description.endswith('-g' + pin['commit'][:12]):
+        raise RuntimeError('GN official commit-position description mismatch: ' + description)
+    return description
+
+
 def install(root, destination, jobs=4, build_type='Release', offline=False, **unused):
     destination = Path(destination).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -178,12 +214,12 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
         checkout(pin, source if pin['path'] == '.' else source / pin['path'], offline)
     gn_source = material / 'gn'
     checkout(pins['gn'], gn_source, offline)
+    gn_description = prepare_gn_history(gn_source, pins['gn'], offline)
     gn = gn_source / 'out/gn'
     environment = dict(os.environ, CXX=ident['toolchain']['cxx']['path'],
                        CC=ident['toolchain']['cc']['path'], AR=ident['toolchain']['ar']['path'])
-    if not gn.is_file():
-        run([sys.executable, 'build/gen.py', '--no-last-commit-position'], cwd=gn_source, env=environment)
-        run([ident['toolchain']['ninja']['path'], '-C', 'out', '-j', jobs, 'gn'], cwd=gn_source, env=environment)
+    run([sys.executable, 'build/gen.py'], cwd=gn_source, env=environment)
+    run([ident['toolchain']['ninja']['path'], '-C', 'out', '-j', jobs, 'gn'], cwd=gn_source, env=environment)
     overlay = pins['overlay']
     overlay_path = source / overlay['path']
     original = subprocess.check_output(['git', '-C', str(source / 'build'), 'show',
@@ -306,7 +342,8 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
         manifest = {'identity': ident, 'gn_args': args, 'targets': sorted(closure),
                     'objects': {str(obj.relative_to(out)): digest(obj) for obj in objects},
                     'defines': public_defines, 'libraries': sorted(libraries), 'frameworks': sorted(frameworks),
-                    'gn_binary_sha256': digest(gn)}
+                    'gn_binary_sha256': digest(gn), 'gn_commit_description': gn_description,
+                    'gn_version_header_sha256': digest(gn_source / 'out/last_commit_position.h')}
         (stage / 'cppgc-manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
         write_receipt(root, stage, SOURCES, OUTPUTS)
         if destination.exists():

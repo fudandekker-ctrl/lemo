@@ -10,6 +10,8 @@
     {"path": "third_party/zlib", "url": "https://chromium.googlesource.com/chromium/src/third_party/zlib.git", "commit": "c5bf1b566e5df14e763507e2ce30cbfebefeeccf"},
     {"path": "third_party/fp16/src", "url": "https://chromium.googlesource.com/external/github.com/Maratyszcza/FP16.git", "commit": "0a92994d729ff76a58f692d3028ca1b64b145d91"}
   ],
-  "gn": {"url": "https://gn.googlesource.com/gn.git", "commit": "59c4bb920542ee903ee1df39097ae024e2e8226f"},
+  "gn": {"url": "https://gn.googlesource.com/gn.git", "commit": "59c4bb920542ee903ee1df39097ae024e2e8226f",
+         "root_tag": "initial-commit", "root_tag_object": "f0be552ab5313bb64a75c9365af22155d979949f",
+         "root_commit": "95374957437b818e9addc26c83340b27a1b38202"},
   "overlay": {"path": "build/config/compiler/BUILD.gn", "sha256": "9741fdb964b8fd938e50a656361a8219aa59a12b865eca80ef652c09fffe8f1b", "prefix": "# cspark standalone dependency: retain the main project's C++17 contract.\nuse_cxx17 = true\n"}
 }
