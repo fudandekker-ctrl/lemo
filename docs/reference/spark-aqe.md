@@ -343,6 +343,25 @@ native叶准入逐型取证而非泛化豁免：已核`origin.hpp:29–42`，Ori
 
 上述是可实施分包提案，尚未改字段或运行验证。主线程须先确认字段/TagCodec/CurrentAccess/view公共签名并划定同一可构建切换快照，之后各族可并行编码；现prepared包不扩大到这些签名。验收须覆盖两临时view迭代、iterator离开view仍有效/离开frame拒绝、tag隐藏边跨GC保活与复制原子失败、self同identity及构造未发布拒绝，再以真实CombineFilters和QE两源环验证；不能用小环代替全字段漏边检查。
 
+#### 共享基座可直接分派的实施清单（未编码）
+
+整图隔离分支基线采用主线程当前集中验证**终态之后**的固定main，包含已审包1、同owner生产包及prepared旧图完整前置；不从本提案分支直接复制旧Tree覆盖prepared改动。先cherry-pick必要owner修订再分派，同一分支集成各族不可构建的中间提交只供协作，不进入main；最终一次完整构建快照须同时闭合所有共享虚接口与生产返回。
+
+| 文件归属 | 直接实施内容与公共接缝 |
+|---|---|
+| Tree共享负责人新增`include/cspark/catalyst/trees/planning_fields.hpp` | 实际`PlanningFields<Ts...>` tuple、封闭`PlanningFieldTraits`、Member与明确容器逐边Trace、字段copy；没有旧shared图适配器，也不预先放行未知leaf |
+| 同负责人新增`planning_children_view.hpp` | `PlanningChildrenView<T>`与forward iterator；构造仅Tree/字段存储可调用，父pin+const storage身份+index，value_type/解引用为Borrow值，跨临时view同storage配对 |
+| 同负责人新增`planning_tags.hpp` | `TreeNodeTag<Local>`/`TagCodec<Local>`、独占native entry实际Stored tuple、prepare/read/clone/Trace；两个实际图tag与LP/规则owner同期接入，禁止只交空codec框架 |
+| 同负责人修改`execution/planning_heap.hpp/.cpp` | 仅受限CurrentAccess self/当前frame校验接缝和必要friend；沿现Host/分配ConstructionScope，不增heap、通用raw-pin或invoke结果通道 |
+| Tree切换批次才修改`trees/tree_node.hpp` | AnyTreeNode唯一managed基、各层实际fields/Trace、view虚接口、self、tag copy、factory/copy_with_children；与prepared负责人串行解决同文件，不在其当前包预改 |
+| 真实验证归现有`tests/catalyst/trees_test.cpp`及heap test | 改现真实派生夹具与规则消费者；父view临时寿命/错容器/frame失效、hidden tag Trace/原子copy、构造触发GC与self发布门禁；不新增shadow节点证明生产已迁 |
+
+**需要先统一的factory精确形状。** 推荐每个具体节点`T`私有声明`struct GCArgs`与`static Prepared prepare(Access&, PublicArgs...)`；`Prepared`只在工厂实现内拥有GCArgs及输入pin guard，不作为public返回类型。唯一受审`NodeFactory<T>::make(Access&, PublicArgs...) -> PlanningBorrow<const T>`是该节点friend：调用private prepare，在GC前处理可抛校验/分配，然后调用既有`Access.make_local<T>(std::move(prepared.args))`。`GCArgs`具有public不抛move、删除copy，内容只能为该节点/父链封闭fields；它的类型本身private，任何public API均不交付实例。保留现`make_local`的`is_nothrow_constructible<T, Access&, GCArgs&&>`门禁，故`T(Access&, GCArgs&&) noexcept`需是public构造函数，但其**准确参数类型private且无公开产生途径**，不用通用模板构造或可获取的公共passkey规避门禁。cppgc经模板推导可调用public精确构造，无需friend cppgc内部模板、不改上游allocation机制。
+
+此设计不提供独立的可二次消费构造token：caller只拿到Borrow，Prepared/GCArgs不返回；friend工厂局部prepare一次、move一次，构造后不再使用moved args。GCArgs没有public默认工厂、转换构造或提取函数；不抛构造只移动fields并链式调用各private prepared基类构造，不执行“检查是否已消费再抛错”。`PlanningHeapObject`仍由原ConstructionScope核受控分配，不能让用户stack/new构造managed对象。若需将不同节点的prepared基类状态组合，由具体节点friend内部使用private父链prepared入口，不能把完整Prepared与guard传入GC构造。private类型/访问控制不能证明恶意friend正确，factory实现必须逐节点受审；这比公开token后声称一次性安全有明确更小的权限面。
+
+NodeFactory不是无消费者通用框架包：第一份实现须与Literal/AttributeReference/And及实际输入LP/Filter工厂同snapshot落地；Tree基座负责人拥有factory准入协议，各族负责人拥有其private GCArgs/prepare/构造和所有new/make_shared/clone调用替换。上述新增头可先在隔离工作区准备，但Tree/Expr/QueryPlan签名切换等主线程建立整图分支并完成文件分工后才编码；本轮仅提交可实施合同。
+
 最小验证计划（本提案未运行）：帧内复制/移动和重入、帧外/异线程拒绝、失效副本最后在caller释放且close不被卡住；prepared失败与分配触发GC时目标保活；clone/cache重算、typed tag复制、真实规则同identity返回；Iterator单次和Sequence replay区别；实际NativeRead成功及planning失败导出；跨query根保留一子图仍回收其它图、取消迟到回调与最后根撤销。原两类源环及长期cache未闭合前，LogicalQueryStage回链保护继续保留。
 
 ## 运行状态权威与尚未接线的边界
