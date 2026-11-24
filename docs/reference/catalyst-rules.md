@@ -799,6 +799,8 @@ split 先完整分出 deterministic && !throwable，再完整分左引用、右�
 
 单侧推送不调用 canEvaluateWithinJoin：例如 deterministic、不可抛错、只引用左侧的 Exists 可形成左 Filter；但包含 Exists 的跨侧 OR 不进入 ON。所有复制保留 hint；RightOuter 使用相同源类型。C++ 查询快照承接新 And 的 CommutativeOptions，普通新 Filter 沿既有默认的保守属性合同；完整 session/BindingEnvironment 接入仍由查询上下文 owner 负责。
 
+规划图适配已完成原 PushPredicateThroughJoin 注册夹具：Facts 的元数据事件通过显式 managed Events 保持原先读取顺序；输入/策略/Planner、HintHandler、JoinSelection backend、统计 Source 与 RuleExecutor 批次均使用 NodeFactory/Member/Trace。72组 Task 前后等价及原异常顺序、LeftSingle/FullOuter门禁与556行统计交接断言保留。本包未改产品规则，尚未构建/运行，不能用夹具存在证明同快照通过。
+
 [验证](../../tests/duckdb/push_predicate_through_join_test.cpp)直接比较 WHERE/ON 九类 Join 的整树方向、条件次序、hint、原 ON 嵌套和重复条件。真实 VARCHAR→INTEGER Cast 再接原生比较，先确认 deterministic=true/throwable=true，再验证不会推送；error() 的 volatile/fallible 双重性质未被当作 throwable 单因素证明。元数据夹具还覆盖 eager 检查异常次序、非确定性对 throwable 的短路、FullOuter 不读事实和 LeftSingle 先 split。Semi/Anti 上含非法右引用的局部矩阵仅验证源 helper 分组，不宣称是 Analyzer 合法 SQL。
 
 同一测试另以已有 SparkPlanner、JoinSelection、BasicOperators、EnsureRequirements 和 compile_native_task_region，构造一次完整 DuckDB 原生 Task 树执行推送前后计划，比较72组行袋（九类 Join 的 WHERE/ON、FALSE/NULL/空输入/重复行），并验证每个输入仅构造一次。再验证真实转换在合法值上的等价和非法值错误传播。它是 DuckDB 同后端的前后等价，不是独立 Spark 结果 oracle，也不证明真实分布式 Task 已运行。
