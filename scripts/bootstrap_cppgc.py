@@ -419,7 +419,7 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
         libraries.update(item.get('libs', []))
         frameworks.update(item.get('frameworks', []))
     run([ident['toolchain']['ninja']['path'], '-C', out, '-j', jobs, 'cppgc'], cwd=source, env=environment)
-    commands = json.loads(run([ident['toolchain']['ninja']['path'], '-C', out, '-t', 'compdb', '-a'], capture=True))
+    commands = json.loads(run([ident['toolchain']['ninja']['path'], '-C', out, '-t', 'compdb'], capture=True))
     objects = []
     for entry in commands:
         directory = Path(entry.get('directory', out))
