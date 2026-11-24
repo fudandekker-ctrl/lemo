@@ -2,6 +2,8 @@
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
+#include "../execution/native_query_services_fixture.hpp"
+#include "cspark/spark_task/native_rdd_planning.hpp"
 #include "cspark/cli/native_read_planning.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
@@ -38,6 +40,11 @@ namespace e = execution;
 namespace p = physical;
 namespace d = duckdb;
 namespace fs = std::filesystem;
+using test::native_query::make;
+using test::native_query::cast;
+using test::native_query::SplitCounter;
+template<class T> using Borrow = e::PlanningBorrow<const T>;
+using Services = test::native_query::PlanningServices;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { return; }
@@ -56,35 +63,17 @@ struct Directory {
 };
 // Real query runtime, each helper owns a distinct binding connection. No Task
 // executor/lease provider is installed on this Master compilation path.
-class Compile final : public NativeRDDCompileSession {
-public:
-    explicit Compile(std::shared_ptr<NativePlanningRuntime> runtime)
-        : runtime_(std::move(runtime)), connection_(runtime_->database()) {}
-    d::Connection &connection() override { return connection_; }
-private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_;
-    d::Connection connection_;
-};
-class Services final : public NativeRDDPlanningServices {
-public:
-    Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
-        : runtime_(std::move(runtime)), context_(std::move(context)) {}
-    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
-    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
-        ++compilations;return std::make_unique<Compile>(runtime_);
-    }
-    mutable int compilations=0;
-private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_;
-    const std::shared_ptr<NativeSparkContext> context_;
-};
 class Hints final : public c::HintErrorHandler {
+    friend struct c::NodeFactory<Hints>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
-    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
-    void hint_overridden(const c::HintInfo &) override { fail(); }
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { fail(); }
+    void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("Aggregate fixture has no hints"); }
 };
@@ -101,33 +90,44 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
 }
 struct Built {
     NativeRDDExecution execution;
-    std::weak_ptr<NativeReadSession> session;
+    bool owner_closed = false;
     std::weak_ptr<NativePlanningRuntime> runtime;
-    std::weak_ptr<const NativeFixedInput> source;
     bool grouped=false,projected=false,empty=false,star_only=false,mixed_false=false;
 };
-Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false) {
-    auto runtime=std::make_shared<NativePlanningRuntime>();
-    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false) {
+    if (!owner_call) {
+        e::PlanningHeapHost host; std::optional<Built> result;
+        host.invoke([&](e::PlanningOwnerAccess &) {
+            auto binding=util::ThreadContext::bind_root();
+            result.emplace(compile(fixed,grouped,projected,empty,huge_sum,star_only,mixed_false,true));
+        });
+        host.collect();host.close();result->owner_closed=true;return std::move(*result);
+    }
+    auto access=e::CurrentAccess::get();
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(runtime,context);
-    auto connection=std::make_shared<d::Connection>(runtime->database());
-    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    auto services=Services::create(runtime,context);
+    auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection=connection_owner.get();
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
     NativeReadSessionOptions options;
     options.planner.join_selection.join_selection.num_shuffle_partitions=4;
     options.preparations.requirements.num_shuffle_partitions=4;
     options.preparations.requirements.default_num_shuffle_partitions=4;
-    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
-        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+    auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+        make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration,options);
     auto query=test::scan_query_fixture("orders",fixed);
     if(empty) query.native_blocks[0].filter=comparison_expression("<",test::query_column(query,1,"value"),integer_expression(-1000));
     test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
-    auto splits=std::make_shared<std::atomic<int>>(0);
-    auto provider=make_native_fixed_read_builder({{"orders",fixed}},[splits](p::SourcePartitionDomain domain) {
-        ++*splits;return p::fixed_source_domain_partitions(domain);
-    });
+    auto splits=make<SplitCounter>();
+    auto provider=make_native_fixed_read_builder(access,{{"orders",fixed}},NativeFixedSplitProvider::make(access,std::tuple{splits},
+        [](e::PlanningOwnerAccess &,const std::tuple<Borrow<SplitCounter>> &capture,p::SourcePartitionDomain domain) {
+        auto splits=std::get<0>(capture);
+        ++splits->value;return p::fixed_source_domain_partitions(domain);
+    }));
     auto logical=build_catalyst_query(*connection,query,provider);
     const auto attributes=logical->output();check(attributes.size()==2,"Aggregate fixture input width");
     auto count=bind_native_count(*connection,attributes[1])->to_aggregate_expression();
@@ -139,28 +139,28 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         auto maximum=bind_native_max(*connection,attributes[1]);
         check(maximum->data_type()==d::LogicalType::BIGINT && !maximum->order_dependent(),
             "mixed FALSE MAX requires supported order-independent native BIGINT result");
-        results.push_back(std::make_shared<c::Alias>(std::make_shared<c::AggregateExpression>(
+        results.push_back(make<c::Alias>(make<c::AggregateExpression>(
             count->aggregate_function(),c::AggregateMode::Complete,false,c::Literal::false_literal()),"false_count"));
-        results.push_back(std::make_shared<c::Alias>(std::make_shared<c::AggregateExpression>(
+        results.push_back(make<c::Alias>(make<c::AggregateExpression>(
             maximum,c::AggregateMode::Complete,false,c::Literal::false_literal()),"false_max"));
-        results.push_back(std::make_shared<c::Alias>(star,"row_count"));
+        results.push_back(make<c::Alias>(star,"row_count"));
     } else if(huge_sum) {
         auto sum=bind_native_sum(*connection,attributes[1]);
         check(sum->data_type().id()==d::LogicalTypeId::HUGEINT,"negative case is not actual native BIGINT SUM -> HUGEINT");
-        results.push_back(std::make_shared<c::Alias>(sum->to_aggregate_expression(),"sum_result"));
+        results.push_back(make<c::Alias>(sum->to_aggregate_expression(),"sum_result"));
     } else {
-        if(!star_only)results.push_back(std::make_shared<c::Alias>(count,"nonnull_count"));
-        results.push_back(std::make_shared<c::Alias>(star,"row_count"));
+        if(!star_only)results.push_back(make<c::Alias>(count,"nonnull_count"));
+        results.push_back(make<c::Alias>(star,"row_count"));
     }
-    logical=std::make_shared<c::Aggregate>(groups,results,logical);
+    logical=make<c::Aggregate>(groups,results,logical);
     if(projected) {
         const auto output=logical->output();c::Project::ProjectList projection;
-        if(grouped)projection.push_back(std::make_shared<c::Alias>(output[0],"duplicate"));
+        if(grouped)projection.push_back(make<c::Alias>(output[0],"duplicate"));
         const size_t offset=grouped?1:0;
-        projection.push_back(std::make_shared<c::Alias>(output[offset],"duplicate"));
-        if(!star_only)projection.push_back(std::make_shared<c::Alias>(output[offset+1],"duplicate"));
-        projection.push_back(std::make_shared<c::Alias>(output[offset],"duplicate"));
-        logical=std::make_shared<c::Project>(std::move(projection),logical);
+        projection.push_back(make<c::Alias>(output[offset],"duplicate"));
+        if(!star_only)projection.push_back(make<c::Alias>(output[offset+1],"duplicate"));
+        projection.push_back(make<c::Alias>(output[offset],"duplicate"));
+        logical=make<c::Project>(std::move(projection),logical);
     }
     const auto original_output=logical->output();
     auto expected_output=original_output;
@@ -168,10 +168,10 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         // Fixed RemoveRedundantAliases removes this actual ingress same-name
         // Alias(Attribute), then rewrites both parent grouping and output.
         // Capture its exact identity mapping; unrelated output IDs stay fixed.
-        const auto aggregate=std::dynamic_pointer_cast<const c::Aggregate>(logical);
-        const auto project=aggregate?std::dynamic_pointer_cast<const c::Project>(aggregate->child()):nullptr;
-        const auto alias=project?std::dynamic_pointer_cast<const c::Alias>(project->project_list().at(0)):nullptr;
-        const auto attribute=alias?std::dynamic_pointer_cast<const c::Attribute>(alias->child()):nullptr;
+        const auto aggregate=cast<c::Aggregate>(logical);
+        const auto project=aggregate?cast<c::Project>(aggregate->child()):Borrow<c::Project>{};
+        const auto alias=project?cast<c::Alias>(project->project_list().at(0)):Borrow<c::Alias>{};
+        const auto attribute=alias?cast<c::Attribute>(alias->child()):Borrow<c::Attribute>{};
         check(attribute && alias->expr_id()==original_output[0]->expr_id() &&
             alias->name()==attribute->name() &&
             (alias->metadata()==c::Metadata{} || alias->metadata()==attribute->metadata()) &&
@@ -204,43 +204,47 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
                 " same_type="+std::to_string(output[i]->data_type()==original_output[i]->data_type())).c_str());
         }
         if(grouped) {
-            const auto aggregate=std::dynamic_pointer_cast<const c::Aggregate>(optimized);
+            const auto aggregate=cast<c::Aggregate>(optimized);
             const auto key=aggregate && aggregate->grouping_expressions().size()==1?
-                std::dynamic_pointer_cast<const c::Attribute>(aggregate->grouping_expressions()[0]):nullptr;
+                cast<c::Attribute>(aggregate->grouping_expressions()[0]):Borrow<c::Attribute>{};
             check(key && key->expr_id()==expected_output[0]->expr_id() &&
                 key->expr_id()==output[0]->expr_id(),"optimized grouping/result must share the exact rewritten ingress key identity");
         }
         bool zero=false,null_max=false;size_t calls=0;
         optimized->foreach_up([&](const c::LogicalPlan::Ptr &node) {
             for(const auto &expression:node->expressions())expression->foreach([&](const c::Expression::Ptr &value) {
-                if(const auto literal=std::dynamic_pointer_cast<const c::Literal>(value)) {
+                if(const auto literal=cast<c::Literal>(value)) {
                     if(literal->data_type()==d::LogicalType::BIGINT && !literal->value().IsNull() &&
                         literal->value().GetValue<int64_t>()==0)zero=true;
                     if(literal->data_type()==d::LogicalType::BIGINT && literal->value().IsNull())null_max=true;
                 }
-                if(std::dynamic_pointer_cast<const c::AggregateExpression>(value))++calls;
+                if(cast<c::AggregateExpression>(value))++calls;
             });
         });
         check(zero && null_max && calls==1,"default optimizer must fold FALSE COUNT/MAX while retaining ordinary aggregate");
     }
-    auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    const auto view=qe->to_rdd();
+    const auto before_export=services->compilations;
+    const auto wrapper=e::export_execution_rdd(view);
+    check(services->compilations==before_export,"Final/Shuffle export fabricated supported direct Task compilation");
+    const auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"Aggregate did not use original QueryExecution/SQLExecutionRDD");
-    auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    auto root=native;
     check(bool(root),"Aggregate has no actual native RDD");
     auto aggregate_root=root;
     // The original CollapseProject may legally absorb aliases into Aggregate
     // results. Follow actual narrow parents rather than requiring a test shape.
-    while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(aggregate_root))
+    while(const auto narrow=cast<NativeNarrowPlanningRDD>(aggregate_root))
         aggregate_root=narrow->parent();
-    const auto final=std::dynamic_pointer_cast<NativeAggregateRDD>(aggregate_root);
+    const auto final=cast<NativeAggregatePlanningRDD>(aggregate_root);
     check(final && final->phase_binding()->phase()==c::AggregateMode::Final,"root has no selected actual Final aggregate RDD");
-    auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(final->parent());
-    auto partial=shuffle?std::dynamic_pointer_cast<NativeAggregateRDD>(shuffle->parent()):nullptr;
-    check(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial && *splits==1,
+    auto shuffle=cast<NativeShuffledPlanningRDD>(final->parent());
+    auto partial=shuffle?cast<NativeAggregatePlanningRDD>(shuffle->parent()):Borrow<NativeAggregatePlanningRDD>{};
+    check(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial && splits->value==1,
         "permanent AggUtils did not retain one Partial/Shuffle/Final chain");
     if(star_only) {
         check(!grouped && partial->parent()->region()->output().empty() &&
-            bool(std::dynamic_pointer_cast<const e::ProjectExec>(partial->parent()->region())),
+            bool(cast<e::ProjectExec>(partial->parent()->region())),
             "COUNTSTAR did not retain the original ColumnPruning zero-column Project");
         const auto &states=partial->phase_binding()->states();
         check(states.size()==1 && final->phase_binding()->states().size()==1 &&
@@ -261,8 +265,9 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     const uint32_t reducers=grouped?4:1;
     check(root->get_num_partitions()==int32_t(reducers) && shuffle->get_num_partitions()==int32_t(reducers) &&
         partial->get_num_partitions()==3,"Aggregate changed actual map/reducer domain");
-    auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(120),0},p::SessionId(121));
-    if(huge_sum)return {std::move(execution),session,runtime,{},false,false,false};
+    auto execution=lower_native_rdd_execution(view,{p::PlanId(120),0},p::SessionId(121));
+    check(services->compilation_thread==std::this_thread::get_id(),"Aggregate EP compilation escaped its owner");
+    if(huge_sum)return {std::move(execution),false,runtime,false,false,false};
     check(execution.query.validation && validate_plan(execution.query).size()==2 && execution.query.stages.size()==2,
         "Aggregate phases or public projection introduced an extra materialization Stage");
     const PlanStage *maps=nullptr,*reduce=nullptr;
@@ -302,7 +307,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     check(bool(reduce->native_fragment),"Aggregate reducer has no native fragment");
     for(const auto &field:reduce->native_fragment->output_schema)
         check(field.type.kind!=TypeKind::Uuid,"ordinary COUNT result leaked a private UUID carrier");
-    return {std::move(execution),session,runtime,partial->parent()->source_rdd().input(),grouped,projected,empty,star_only,mixed_false};
+    return {std::move(execution),false,runtime,grouped,projected,empty,star_only,mixed_false};
 }
 std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty,bool star_only,bool mixed_false=false) {
     std::string sql="SELECT ";if(grouped)sql+="key,";
@@ -323,17 +328,17 @@ void run(const Directory &directory) {
     std::vector<Built> plans;
     for(bool grouped:{false,true})for(bool projected:{false,true})for(bool empty:{false,true}) {
         plans.push_back(compile(fixed,grouped,projected,empty));
-        check(plans.back().session.expired() && plans.back().runtime.expired() && plans.back().source.expired(),
+        check(plans.back().owner_closed && plans.back().runtime.expired(),
             "EP retained compilation Session/runtime/source callback owners");
     }
     for(bool projected:{false,true})for(bool empty:{false,true}) {
         plans.push_back(compile(fixed,false,projected,empty,false,true));
-        check(plans.back().session.expired() && plans.back().runtime.expired() && plans.back().source.expired(),
+        check(plans.back().owner_closed && plans.back().runtime.expired(),
             "COUNTSTAR EP retained its planning owners");
     }
     for(bool grouped:{false,true})for(bool empty:{false,true}) {
         plans.push_back(compile(fixed,grouped,false,empty,false,false,true));
-        check(plans.back().session.expired() && plans.back().runtime.expired() && plans.back().source.expired(),
+        check(plans.back().owner_closed && plans.back().runtime.expired(),
             "mixed FALSE EP retained planning owners");
     }
     const size_t mixed_begin=plans.size()-4;

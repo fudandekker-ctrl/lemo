@@ -2,6 +2,8 @@
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
+#include "../execution/native_query_services_fixture.hpp"
+#include "cspark/spark_task/native_rdd_planning.hpp"
 #include "cspark/cli/native_read_planning.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/execution/limit.hpp"
@@ -37,6 +39,11 @@ namespace e = execution;
 namespace p = physical;
 namespace d = duckdb;
 namespace fs = std::filesystem;
+using test::native_query::make;
+using test::native_query::cast;
+using test::native_query::SplitCounter;
+template<class T> using Borrow = e::PlanningBorrow<const T>;
+using Services = test::native_query::PlanningServices;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &message) {
     try { action(); } catch (const std::exception &error) {
@@ -55,37 +62,17 @@ struct Directory {
         else std::cerr<<"Limit fixture retained: "<<path<<'\n';
     }
 };
-// Real query runtime, each helper owns a distinct binding connection. No Task
-// executor/lease provider is installed on this Master compilation path.
-class Compile final : public NativeRDDCompileSession {
-public:
-    explicit Compile(std::shared_ptr<NativePlanningRuntime> runtime)
-        : runtime_(std::move(runtime)), connection_(runtime_->database()) {}
-    d::Connection &connection() override { return connection_; }
-private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_;
-    d::Connection connection_;
-};
-class Services final : public NativeRDDPlanningServices {
-public:
-    Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
-        : runtime_(std::move(runtime)), context_(std::move(context)) {}
-    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
-    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
-        ++compilations;return std::make_unique<Compile>(runtime_);
-    }
-    mutable int compilations=0;
-private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_;
-    const std::shared_ptr<NativeSparkContext> context_;
-};
 class Hints final : public c::HintErrorHandler {
+    friend struct c::NodeFactory<Hints>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
-    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
-    void hint_overridden(const c::HintInfo &) override { fail(); }
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { fail(); }
+    void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("Limit fixture has no hints"); }
 };
@@ -104,89 +91,107 @@ struct Case {
 };
 struct Built {
     NativeRDDExecution execution;
-    std::weak_ptr<NativeReadSession> session;
+    bool owner_closed = false;
     std::weak_ptr<NativePlanningRuntime> runtime;
-    std::weak_ptr<const NativeFixedInput> source;
     Case scenario;
     size_t source_parts;
 };
-Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts) {
-    auto runtime=std::make_shared<NativePlanningRuntime>();
-    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts,bool owner_call=false) {
+    if (!owner_call) {
+        e::PlanningHeapHost host; std::optional<Built> result;
+        host.invoke([&](e::PlanningOwnerAccess &) {
+            auto binding = util::ThreadContext::bind_root();
+            result.emplace(compile(fixed, scenario, source_parts, true));
+        });
+        host.collect(); host.close(); result->owner_closed = true;
+        return std::move(*result);
+    }
+    auto access = e::CurrentAccess::get();
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(runtime,context);
-    auto connection=std::make_shared<d::Connection>(runtime->database());
-    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    auto services=Services::create(runtime,context);
+    auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection=connection_owner.get();
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     if(scenario.optimizations_off)
         conf->set_conf_string("spark.sql.optimizer.excludedRules",
             conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
             ",org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.LimitPushDown");
-    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
-        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+    auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+        make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration,NativeReadSessionOptions{});
     auto query=test::scan_query_fixture("orders",fixed);
     test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
-    auto splits=std::make_shared<std::atomic<int>>(0);
-    auto provider=make_native_fixed_read_builder({{"orders",fixed}},[splits](p::SourcePartitionDomain domain) {
-        ++*splits;return p::fixed_source_domain_partitions(domain);
-    });
+    auto splits=make<SplitCounter>();
+    auto provider=make_native_fixed_read_builder(access,{{"orders",fixed}},NativeFixedSplitProvider::make(access,std::tuple{splits},
+        [](e::PlanningOwnerAccess &,const std::tuple<Borrow<SplitCounter>> &capture,p::SourcePartitionDomain domain) {
+        auto splits=std::get<0>(capture);
+        ++splits->value;return p::fixed_source_domain_partitions(domain);
+    }));
     auto logical=build_catalyst_query(*connection,query,provider);
     if(scenario.ordered) {
         check(source_parts==1,"ordered Collect fixture requires an actual single source partition");
         CatalystExpressionCompiler compiler(*connection,c::AttributeSeq(logical->output()));
         c::SortOrder::Ordering order;
-        for(const auto &attribute:logical->output())order.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(
+        for(const auto &attribute:logical->output())order.push_back(compiler.bind_order(make<c::SortOrder>(
             attribute,c::SortDirection::ascending(),c::NullOrdering::nulls_first())));
-        logical=std::make_shared<c::Sort>(std::move(order),false,logical);
+        logical=make<c::Sort>(std::move(order),false,logical);
     }
     if(scenario.duplicate_labels) {
         const auto output=logical->output();
-        logical=std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(output[0],"duplicate"),std::make_shared<c::Alias>(output[1],"duplicate")},logical);
+        logical=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(output[0],"duplicate"),make<c::Alias>(output[1],"duplicate")},logical);
     }
-    const auto integer=[](int32_t value){return std::make_shared<c::Literal>(d::Value::INTEGER(value));};
+    const auto integer=[](int32_t value){return make<c::Literal>(d::Value::INTEGER(value));};
     // Limit then Offset preserves the actual upper field rather than adding
     // offset for a second time. Offset-only selects CollectLimit(-1,offset).
     if(scenario.offset_first) {
-        logical=std::make_shared<c::Offset>(integer(scenario.offset),logical);
+        logical=make<c::Offset>(integer(scenario.offset),logical);
         logical=c::Limit::apply(integer(scenario.upper-scenario.offset),logical);
     } else {
         if(scenario.upper>0)logical=c::Limit::apply(integer(scenario.upper),logical);
-        if(scenario.offset>0)logical=std::make_shared<c::Offset>(integer(scenario.offset),logical);
+        if(scenario.offset>0)logical=make<c::Offset>(integer(scenario.offset),logical);
     }
     auto qe=session->execute_plan(logical);
-    const auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    const auto view=qe->to_rdd();
+    const auto before_export = services->compilations;
+    const auto wrapper=e::export_execution_rdd(view);
+    check(services->compilations == before_export + (source_parts == 1 ? 1 : 0),
+        "execution export changed the supported direct-compute owner seal count");
+    const auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"Collect did not use QueryExecution/SQLExecutionRDD");
-    const auto final=std::dynamic_pointer_cast<NativeCollectLimitRDD>(wrapper->sql_rdd);
+    const auto final=cast<NativeCollectLimitPlanningRDD>(native);
     check(final && final->phase_binding()->scope()==NativeCollectLimitScope::Final,"SpecialLimits did not select actual Collect Final");
-    const auto selected=std::dynamic_pointer_cast<const e::CollectLimitExec>(final->region());
+    const auto selected=cast<e::CollectLimitExec>(final->region());
     check(selected && selected->limit()==scenario.upper && selected->offset()==scenario.offset && selected->output_ordering().empty(),
         "Collect selected bounds/public ordering changed");
     final->phase_binding()->validate(*selected,*final->parent());
     check(final->get_num_partitions()==1,"Collect Final lost complete Single domain");
-    std::shared_ptr<NativeBatchRDD> current=final->parent();
+    NativeBatchPlanningRDD::Ptr current=final->parent();
     if(source_parts>1) {
-        const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(current);
+        const auto shuffle=cast<NativeShuffledPlanningRDD>(current);
         check(shuffle && shuffle->collect_origin() && shuffle->collect_origin()->fast_equals(*selected) &&
             shuffle->partition_specs().size()==1 && shuffle->handle()->num_partitions()==1 &&
-            !std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(shuffle->region()),
+            !cast<e::exchange::ShuffleExchangeExec>(shuffle->region()),
             "Collect lost actual internal Single Shuffle or invented Exchange PP");
         current=shuffle->parent();
         if(scenario.upper>0) {
-            const auto candidate=std::dynamic_pointer_cast<NativeCollectLimitRDD>(current);
+            const auto candidate=cast<NativeCollectLimitPlanningRDD>(current);
             check(candidate && candidate->phase_binding()->scope()==NativeCollectLimitScope::Candidate &&
                 candidate->phase_binding()->count()==std::optional<uint64_t>(uint64_t(scenario.upper)) &&
                 candidate->phase_binding()->skip()==0 && candidate->get_num_partitions()==int32_t(source_parts),
                 "Collect candidate repeated offset or lost parent partitions");
             candidate->phase_binding()->validate(*selected,*candidate->parent());current=candidate->parent();
         }
-    } else check(!std::dynamic_pointer_cast<NativeCollectLimitRDD>(current) &&
-        !std::dynamic_pointer_cast<NativeShuffledRDD>(current),"single Collect invented candidate/Shuffle");
-    while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(current))current=narrow->parent();
-    const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(current);
-    check(source && size_t(source->get_num_partitions())==source_parts && *splits==1,"Collect lost/resplit actual fixed source domain");
+    } else check(!cast<NativeCollectLimitPlanningRDD>(current) &&
+        !cast<NativeShuffledPlanningRDD>(current),"single Collect invented candidate/Shuffle");
+    while(const auto narrow=cast<NativeNarrowPlanningRDD>(current))current=narrow->parent();
+    const auto source=cast<NativeDataSourcePlanningRDD>(current);
+    check(source && size_t(source->get_num_partitions())==source_parts && splits->value==1,"Collect lost/resplit actual fixed source domain");
     Schema storage{{101,"pg_key",{},true},{109,"pg_value",{},true}};
-    auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(160),0},p::SessionId(161),storage);
+    auto execution=lower_native_rdd_execution(view,{p::PlanId(160),0},p::SessionId(161),storage);
+    check(services->compilation_thread == std::this_thread::get_id(), "native EP compilation escaped the planning owner");
     const auto stages=source_parts>1?2U:1U;
     check(execution.query.validation && validate_plan(execution.query).size()==stages && execution.query.stages.size()==stages,
         "Collect candidate/final acquired ordinary-operator materialization");
@@ -199,7 +204,7 @@ Built compile(const TableDefinition &fixed,Case scenario,size_t source_parts) {
         if(stage.id!=execution.query.result_stage)check(stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
             "Collect internal Single Shuffle writer missing");
     }
-    return {std::move(execution),session,runtime,source->input(),scenario,source_parts};
+    return {std::move(execution),false,runtime,scenario,source_parts};
 }
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
@@ -213,7 +218,7 @@ void run(const Directory &directory) {
         plans.push_back(compile(single,scenario,1));
     for(const auto scenario:std::vector<Case>{{4,0},{4,2},{-1,2},{-1,100},{4,2,false,true},{4,2,false,false,true},{6,2,false,false,false,true}})
         plans.push_back(compile(multi,scenario,3));
-    for(const auto &built:plans)check(built.session.expired() && built.runtime.expired() && built.source.expired(),
+    for(const auto &built:plans)check(built.owner_closed && built.runtime.expired(),
         "Collect EP retained Session/runtime/fixed-source owners");
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();

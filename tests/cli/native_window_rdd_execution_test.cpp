@@ -2,6 +2,8 @@
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
+#include "../execution/native_query_services_fixture.hpp"
+#include "cspark/spark_task/native_rdd_planning.hpp"
 #include "cspark/cli/native_read_planning.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_ranking_window.hpp"
@@ -45,6 +47,11 @@ namespace e = execution;
 namespace p = physical;
 namespace d = duckdb;
 namespace fs = std::filesystem;
+using test::native_query::make;
+using test::native_query::cast;
+using test::native_query::SplitCounter;
+template<class T> using Borrow = e::PlanningBorrow<const T>;
+using Services = test::native_query::PlanningServices;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { return; }
@@ -63,35 +70,17 @@ struct Directory {
 };
 // Real query runtime, each helper owns a distinct binding connection. No Task
 // executor/lease provider is installed on this Master compilation path.
-class Compile final : public NativeRDDCompileSession {
-public:
-    explicit Compile(std::shared_ptr<NativePlanningRuntime> runtime)
-        : runtime_(std::move(runtime)), connection_(runtime_->database()) {}
-    d::Connection &connection() override { return connection_; }
-private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_;
-    d::Connection connection_;
-};
-class Services final : public NativeRDDPlanningServices {
-public:
-    Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
-        : runtime_(std::move(runtime)), context_(std::move(context)) {}
-    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
-    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
-        ++compilations;return std::make_unique<Compile>(runtime_);
-    }
-    mutable int compilations=0;
-private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_;
-    const std::shared_ptr<NativeSparkContext> context_;
-};
 class Hints final : public c::HintErrorHandler {
+    friend struct c::NodeFactory<Hints>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
-    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
-    void hint_overridden(const c::HintInfo &) override { fail(); }
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { fail(); }
+    void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("Window fixture has no hints"); }
 };
@@ -132,31 +121,30 @@ std::string upper_shape(Upper upper) {
     if(upper==Upper::DenseFilter)return "PF";
     return "";
 }
-std::shared_ptr<const c::Window> actual_logical_window(c::LogicalPlan::Ptr root,Upper upper) {
+Borrow<c::Window> actual_logical_window(c::LogicalPlan::Ptr root,Upper upper) {
     std::string shape;
-    while(std::dynamic_pointer_cast<const c::Project>(root) || std::dynamic_pointer_cast<const c::Filter>(root)) {
-        shape+=std::dynamic_pointer_cast<const c::Project>(root)?'P':'F';
+    while(cast<c::Project>(root) || cast<c::Filter>(root)) {
+        shape+=cast<c::Project>(root)?'P':'F';
         check(root->children().size()==1,"Window upper logical path lost unary arity");root=root->children()[0];
     }
-    const auto window=std::dynamic_pointer_cast<const c::Window>(root);
+    const auto window=cast<c::Window>(root);
     check(window && shape==upper_shape(upper),"actual Analyzer/Optimizer removed or changed the requested upper P/F shape");
     return window;
 }
 struct Case { Kind kind; bool descending=false, nulls_first=true, stronger=false, empty=false, single=false; Upper upper=Upper::None; };
 struct Built {
     NativeRDDExecution execution;
-    std::weak_ptr<NativeReadSession> session;
+    bool owner_closed = false;
     std::weak_ptr<NativePlanningRuntime> runtime;
-    std::weak_ptr<const NativeFixedInput> source;
     Case scenario;
     size_t maps=0;
 };
-std::shared_ptr<const c::RankingWindowFunction> function(d::Connection &connection,Kind kind,
+Borrow<c::RankingWindowFunction> function(d::Connection &connection,Kind kind,
         c::Expression::Children internal_order={}) {
-    std::shared_ptr<const c::RankingWindowFunction> raw;
-    if(kind==Kind::RowNumber)raw=std::make_shared<c::RowNumber>();
-    else if(kind==Kind::Rank)raw=std::make_shared<c::Rank>(internal_order);
-    else raw=std::make_shared<c::DenseRank>(internal_order);
+    Borrow<c::RankingWindowFunction> raw;
+    if(kind==Kind::RowNumber)raw=make<c::RowNumber>();
+    else if(kind==Kind::Rank)raw=make<c::Rank>(internal_order);
+    else raw=make<c::DenseRank>(internal_order);
     return bind_native_ranking_window(connection,raw);
 }
 c::LogicalPlan::Ptr add_upper(d::Connection &connection,const c::LogicalPlan::Ptr &window,Upper upper) {
@@ -166,45 +154,56 @@ c::LogicalPlan::Ptr add_upper(d::Connection &connection,const c::LogicalPlan::Pt
             const std::vector<std::string> &names)->c::LogicalPlan::Ptr {
         const auto attributes=input->output();c::Project::ProjectList list;
         check(ordinals.size()==names.size(),"Window upper fixture alias arity");
-        for(size_t i=0;i<ordinals.size();++i)list.push_back(std::make_shared<c::Alias>(attributes.at(ordinals[i]),names[i]));
-        return std::make_shared<c::Project>(std::move(list),input);
+        for(size_t i=0;i<ordinals.size();++i)list.push_back(make<c::Alias>(attributes.at(ordinals[i]),names[i]));
+        return make<c::Project>(std::move(list),input);
     };
     const auto rank_filter=[&](const c::LogicalPlan::Ptr &input,bool empty,int64_t limit)->c::LogicalPlan::Ptr {
         const auto attributes=input->output();CatalystExpressionCompiler compiler(connection,c::AttributeSeq(attributes));
-        std::shared_ptr<const c::BinaryComparison> predicate;
-        const auto value=std::make_shared<c::Literal>(d::Value::BIGINT(limit));
-        if(empty)predicate=std::make_shared<c::EqualTo>(attributes.back(),value);
-        else predicate=std::make_shared<c::LessThanOrEqual>(attributes.back(),value);
-        return std::make_shared<c::Filter>(compiler.bind_comparison(predicate),input);
+        Borrow<c::BinaryComparison> predicate;
+        const auto value=make<c::Literal>(d::Value::BIGINT(limit));
+        if(empty)predicate=make<c::EqualTo>(attributes.back(),value);
+        else predicate=make<c::LessThanOrEqual>(attributes.back(),value);
+        return make<c::Filter>(compiler.bind_comparison(predicate),input);
     };
     if(upper==Upper::RetainOrder)return project(window,{0,1,2},{"kept_key","kept_value","kept_ranking"});
     if(upper==Upper::DropOrder)return project(window,{2,3,4},{"kept_rn","kept_rank","kept_dense"});
     if(upper==Upper::RankFilter)return rank_filter(window,false,3);
     if(upper==Upper::Empty)return rank_filter(window,true,0);
-    auto filtered=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(output[0]),window);
+    auto filtered=make<c::Filter>(make<c::IsNotNull>(output[0]),window);
     if(upper==Upper::DenseFilter)return project(filtered,{0,2},{"dense_key","kept_dense"});
     const auto intermediate=project(filtered,{0,1,2},{"second_key","second_value","second_rank"});
     return project(rank_filter(intermediate,false,8),{0,2},{"final_key","final_rank"});
 }
-Built compile(const TableDefinition &fixed,Case scenario) {
-    auto runtime=std::make_shared<NativePlanningRuntime>();
-    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+Built compile(const TableDefinition &fixed,Case scenario,bool owner_call=false) {
+    if (!owner_call) {
+        e::PlanningHeapHost host;std::optional<Built> result;
+        host.invoke([&](e::PlanningOwnerAccess &) {
+            auto binding=util::ThreadContext::bind_root();result.emplace(compile(fixed,scenario,true));
+        });
+        host.collect();host.close();result->owner_closed=true;return std::move(*result);
+    }
+    auto access=e::CurrentAccess::get();
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(runtime,context);
-    auto connection=std::make_shared<d::Connection>(runtime->database());
-    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);configure_upper(conf,scenario.upper);
-    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
-        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+    auto services=Services::create(runtime,context);
+    auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection=connection_owner.get();
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);configure_upper(conf,scenario.upper);
+    auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+        make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration,{});
     auto query=test::scan_query_fixture("orders",fixed);
     // Actual data-dependent equality is empty in this fixture. It cannot be
     // folded to a source-free zero-partition relation by a literal-false rule.
     if(scenario.empty)query.native_blocks[0].filter=comparison_expression("=",test::query_column(query,1,"key"),test::query_column(query,1,"value"));
     test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
-    auto splits=std::make_shared<std::atomic<int>>(0);
-    auto provider=make_native_fixed_read_builder({{"orders",fixed}},[splits](p::SourcePartitionDomain domain) {
-        ++*splits;return p::fixed_source_domain_partitions(domain);
-    });
+    auto splits=make<SplitCounter>();
+    auto provider=make_native_fixed_read_builder(access,{{"orders",fixed}},NativeFixedSplitProvider::make(access,std::tuple{splits},
+        [](e::PlanningOwnerAccess &,const std::tuple<Borrow<SplitCounter>> &capture,p::SourcePartitionDomain domain) {
+        auto splits=std::get<0>(capture);
+        ++splits->value;return p::fixed_source_domain_partitions(domain);
+    }));
     auto logical=build_catalyst_query(*connection,query,provider);
     const auto attributes=logical->output();
     CatalystExpressionCompiler binder(*connection,c::AttributeSeq(attributes));
@@ -212,68 +211,72 @@ Built compile(const TableDefinition &fixed,Case scenario) {
     const auto nulls=scenario.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last();
     c::SortOrder::Ordering orders;
     const bool tie_breaker=scenario.kind==Kind::RowNumber || scenario.kind==Kind::All;
-    if(tie_breaker)orders.push_back(binder.bind_order(std::make_shared<c::SortOrder>(attributes[0],direction,nulls)));
-    orders.push_back(binder.bind_order(std::make_shared<c::SortOrder>(attributes[1],direction,nulls)));
+    if(tie_breaker)orders.push_back(binder.bind_order(make<c::SortOrder>(attributes[0],direction,nulls)));
+    orders.push_back(binder.bind_order(make<c::SortOrder>(attributes[1],direction,nulls)));
     if(scenario.stronger) {
-        auto full=orders;full.push_back(binder.bind_order(std::make_shared<c::SortOrder>(attributes[0],direction,nulls)));
-        logical=std::make_shared<c::Sort>(full,false,std::make_shared<c::Repartition>(1,true,logical));
+        auto full=orders;full.push_back(binder.bind_order(make<c::SortOrder>(attributes[0],direction,nulls)));
+        logical=make<c::Sort>(full,false,make<c::Repartition>(1,true,logical));
     }
     // A consumer needs real exported AttributeReferences. Alias::to_attribute
     // intentionally returns UnresolvedAttribute while its Window frame is raw.
     // The original root matrix keeps raw frame/Rank ORDER resolution coverage;
     // typed upper fixtures supply canonical syntax for real exported attributes.
-    std::shared_ptr<const c::WindowFrame> frame=std::make_shared<c::UnspecifiedFrame>();
+    Borrow<c::WindowFrame> frame=make<c::UnspecifiedFrame>();
     c::Expression::Children internal_order;
     if(scenario.upper!=Upper::None) {
-        frame=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,
-            std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
+        frame=make<c::SpecifiedWindowFrame>(c::RowFrame,
+            make<c::UnboundedPreceding>(),make<c::CurrentRow>());
         for(const auto &order:orders)internal_order.push_back(order->child());
     }
-    auto specification=std::make_shared<c::WindowSpecDefinition>(c::Expression::Children{},orders,frame);
+    auto specification=make<c::WindowSpecDefinition>(c::Expression::Children{},orders,frame);
     c::Window::WindowExpressions windows;
     for(auto kind:scenario.kind==Kind::All?std::vector<Kind>{Kind::RowNumber,Kind::Rank,Kind::DenseRank}:std::vector<Kind>{scenario.kind}) {
         const auto name=kind==Kind::RowNumber?"rn":kind==Kind::Rank?"ranking":"dense";
-        windows.push_back(std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(function(*connection,kind,internal_order),specification),name));
+        windows.push_back(make<c::Alias>(make<c::WindowExpression>(function(*connection,kind,internal_order),specification),name));
     }
-    logical=std::make_shared<c::Window>(windows,c::Expression::Children{},orders,logical);
+    logical=make<c::Window>(windows,c::Expression::Children{},orders,logical);
     logical=add_upper(*connection,logical,scenario.upper);
     const auto qe=session->execute_plan(logical);
     const auto analyzed=actual_logical_window(qe->analyzed(),scenario.upper);
     (void)actual_logical_window(qe->optimized_plan(),scenario.upper);
     check(analyzed && specification->frame_specification()==frame &&
-        (scenario.upper==Upper::None?bool(std::dynamic_pointer_cast<const c::UnspecifiedFrame>(frame)):specification->resolved()),
+        (scenario.upper==Upper::None?bool(cast<c::UnspecifiedFrame>(frame)):specification->resolved()),
         "read qualification mutated the typed input or Analyzer lost the actual Window root");
     for(const auto &named:analyzed->window_expressions()) {
-        const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
-        const auto expression=alias?std::dynamic_pointer_cast<const c::WindowExpression>(alias->child()):nullptr;
-        const auto frame=expression?std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):nullptr;
+        const auto alias=cast<c::Alias>(named);
+        const auto expression=alias?cast<c::WindowExpression>(alias->child()):Borrow<c::WindowExpression>{};
+        const auto frame=expression?cast<c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):Borrow<c::SpecifiedWindowFrame>{};
         check(frame && frame->frame_type()==c::RowFrame &&
-            std::dynamic_pointer_cast<const c::UnboundedPreceding>(frame->lower()) &&
-            std::dynamic_pointer_cast<const c::CurrentRow>(frame->upper()),
+            cast<c::UnboundedPreceding>(frame->lower()) &&
+            cast<c::CurrentRow>(frame->upper()),
             "actual original Analyzer did not resolve the ranking required ROWS frame");
-        const auto rank=std::dynamic_pointer_cast<const c::RankLike>(expression->window_function());
+        const auto rank=cast<c::RankLike>(expression->window_function());
         if(rank) {
-            const auto function=std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression->window_function());
+            const auto function=cast<c::RankingWindowFunction>(expression->window_function());
             check(function && function->children().size()==orders.size(),"actual Analyzer did not inject Rank internal ORDER");
             for(size_t i=0;i<orders.size();++i)
                 check(function->children()[i]->fast_equals(*expression->window_spec()->order_spec()[i]->child()),
                     "actual Analyzer Rank internal ORDER differs from the resolved spec");
         }
     }
-    const auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    const auto view=qe->to_rdd();
+    const auto before_export=services->compilations;
+    const auto wrapper=e::export_execution_rdd(view);
+    check(services->compilations==before_export,"Window export fabricated supported direct Task compilation");
+    const auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"Window did not use actual QueryExecution/SQLExecutionRDD");
-    const auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    const auto root=native;
     check(bool(root),"Window upper root did not use its real NativeBatchRDD");
     const auto window=native_window_input(*root); // Borrowed from the actual upper lineage.
     check(window && window->get_num_partitions()==1,"Window did not create its actual Single OneToOne RDD");
     bool actual_filter_refined=false;
-    std::string physical_shape;const NativeBatchRDD *cursor=root.get();
+    std::string physical_shape;NativeBatchPlanningRDD::Ptr cursor=root;
     while(cursor!=window) {
-        const auto narrow=dynamic_cast<const NativeNarrowRDD *>(cursor);
+        const auto narrow=cast<NativeNarrowPlanningRDD>(cursor);
         check(narrow && narrow->get_num_partitions()==1,"Window upper root lost actual narrow Single lineage");
         const auto node=narrow->region();
-        const auto project=std::dynamic_pointer_cast<const e::ProjectExec>(node);
-        const auto filter=std::dynamic_pointer_cast<const e::FilterExec>(node);
+        const auto project=cast<e::ProjectExec>(node);
+        const auto filter=cast<e::FilterExec>(node);
         check((project || filter) && !narrow->sort_binding() && !narrow->limit_binding(),
             "Window upper actual RDD contains another operator family");
         if(filter) {
@@ -281,38 +284,39 @@ Built compile(const TableDefinition &fixed,Case scenario) {
             for(size_t i=0;i<input.size();++i)
                 actual_filter_refined|=input[i]->nullable() && !output[i]->nullable();
         }
-        physical_shape+=project?'P':'F';cursor=narrow->parent().get();
+        physical_shape+=project?'P':'F';cursor=narrow->parent();
     }
     check(physical_shape==upper_shape(scenario.upper),"Window upper RDD differs from its actual logical P/F chain");
     window->validate();
-    const auto actual=std::dynamic_pointer_cast<const e::window::WindowExec>(window->region());
-    const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(window->parent());
-    const auto shuffle=sorted?std::dynamic_pointer_cast<NativeShuffledRDD>(sorted->parent()):nullptr;
+    const auto actual=cast<e::window::WindowExec>(window->region());
+    const auto sorted=cast<NativeNarrowPlanningRDD>(window->parent());
+    const auto shuffle=sorted?cast<NativeShuffledPlanningRDD>(sorted->parent()):Borrow<NativeShuffledPlanningRDD>{};
     check(actual && sorted && sorted->sort_binding() && shuffle && shuffle->get_num_partitions()==1 &&
         actual->partition_spec().empty() && e::exchange::ValidateRequirements::validate_node(*actual) &&
-        std::dynamic_pointer_cast<const c::SinglePartition>(actual->child()->output_partitioning()),
+        cast<c::SinglePartition>(actual->child()->output_partitioning()),
         "Window bypassed its original AllTuples/Gather/Sort contract");
     check(actual->output_ordering().size()==(scenario.stronger?2U:orders.size()),
         "Window lost its actual complete inherited child ordering");
-    auto source=shuffle->parent();while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(source))source=narrow->parent();
-    const auto fixed_source=std::dynamic_pointer_cast<NativeDataSourceRDD>(source);
+    auto source=shuffle->parent();while(const auto narrow=cast<NativeNarrowPlanningRDD>(source))source=narrow->parent();
+    const auto fixed_source=cast<NativeDataSourcePlanningRDD>(source);
     const size_t maps=scenario.single?1:3;
-    check(fixed_source && fixed_source->get_num_partitions()==int32_t(maps) && *splits==1,
+    check(fixed_source && fixed_source->get_num_partitions()==int32_t(maps) && splits->value==1,
         "Window changed its actual positive source domain or rediscovered input");
-    const auto common_layout=native_rdd_output_layout(*window);
+    const auto common_layout=native_rdd_output_layout(window);
     const auto common_output=actual->output(),root_output=root->region()->output();
-    check(common_layout.owner().get()==window && common_output.size()==2+windows.size() &&
-        common_layout.business_attributes().size()==common_output.size(),
+    check(common_layout->owner()==window && common_output.size()==2+windows.size() &&
+        common_layout->business_attributes().size()==common_output.size(),
         "upper consumer projected away the complete common Window layout");
     for(size_t i=0;i<common_output.size();++i)
-        check(common_layout.business_attributes()[i]->fast_equals(*common_output[i]),
+        check(common_layout->business_attributes()[i]->fast_equals(*common_output[i]),
             "Window common layout lost an actual input/ranking occurrence");
     for(size_t i=2;i<common_output.size();++i)
         check(common_output[i]->data_type()==d::LogicalType::BIGINT && !common_output[i]->nullable(),
             "upper P/F changed common native ranking metadata");
     if(scenario.upper==Upper::Multi || scenario.upper==Upper::DenseFilter)
         check(actual_filter_refined,"actual upper IsNotNull Filter lost its nullable refinement");
-    auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(320),0},p::SessionId(321));
+    auto execution=lower_native_rdd_execution(view,{p::PlanId(320),0},p::SessionId(321));
+    check(services->compilation_thread==std::this_thread::get_id(),"Window EP compilation escaped owner");
     check(execution.query.validation && execution.query.stages.size()==2 && execution.public_schema.fields.size()==root_output.size(),
         "Window introduced a stage beyond the original Gather or lost native outputs");
     const PlanStage *map_stage=nullptr,*window_stage=nullptr;
@@ -357,7 +361,7 @@ Built compile(const TableDefinition &fixed,Case scenario) {
                 execution.public_schema.fields[i].nullable==root_output[i]->nullable(),
                 "upper Window final public output differs from its real P/F root");
     }
-    return {std::move(execution),session,runtime,fixed_source->input(),scenario,maps};
+    return {std::move(execution),false,runtime,scenario,maps};
 }
 std::string ordering(const Case &scenario,bool inherited=false) {
     const auto suffix=std::string(scenario.descending?" DESC":" ASC")+(scenario.nulls_first?" NULLS FIRST":" NULLS LAST");
@@ -414,9 +418,8 @@ struct HashCase {
 };
 struct HashBuilt {
     NativeRDDExecution execution;
-    std::weak_ptr<NativeReadSession> session;
+    bool owner_closed = false;
     std::weak_ptr<NativePlanningRuntime> runtime;
-    std::weak_ptr<const NativeFixedInput> source;
     HashCase scenario;
 };
 c::LogicalPlan::Ptr hash_upper(d::Connection &connection,const c::LogicalPlan::Ptr &window,HashUpper upper) {
@@ -424,15 +427,15 @@ c::LogicalPlan::Ptr hash_upper(d::Connection &connection,const c::LogicalPlan::P
     const auto project=[](const c::LogicalPlan::Ptr &child,const std::vector<size_t> &slots,
             const std::vector<std::string> &names)->c::LogicalPlan::Ptr {
         c::Project::ProjectList output;const auto input=child->output();
-        for(size_t i=0;i<slots.size();++i)output.push_back(std::make_shared<c::Alias>(input.at(slots[i]),names.at(i)));
-        return std::make_shared<c::Project>(std::move(output),child);
+        for(size_t i=0;i<slots.size();++i)output.push_back(make<c::Alias>(input.at(slots[i]),names.at(i)));
+        return make<c::Project>(std::move(output),child);
     };
     const auto predicate=[&](const c::LogicalPlan::Ptr &child,size_t slot,bool empty)->c::LogicalPlan::Ptr {
         const auto input=child->output();
-        c::Expression::Ptr condition=std::make_shared<c::IsNotNull>(input.at(slot));
+        c::Expression::Ptr condition=make<c::IsNotNull>(input.at(slot));
         if(empty)condition=CatalystExpressionCompiler(connection,c::AttributeSeq(input)).bind_comparison(
-            std::make_shared<c::EqualTo>(input.at(slot),std::make_shared<c::Literal>(d::Value::BIGINT(0))));
-        return std::make_shared<c::Filter>(condition,child);
+            make<c::EqualTo>(input.at(slot),make<c::Literal>(d::Value::BIGINT(0))));
+        return make<c::Filter>(condition,child);
     };
     if(upper==HashUpper::Keep)return project(window,{0,1,2,3},{"kept_grp","kept_key","kept_value","kept_ranking"});
     if(upper==HashUpper::Drop)return project(window,{3,3},{"duplicate","duplicate"});
@@ -481,12 +484,21 @@ void hash_native_shape(d::Connection &connection,const NativeTaskFragment &fragm
     check(windows==1 && before==1 && after==1,
         "Hash Window native body must retain actual inner Sort, Window, and full outer restore Order");
 }
-HashBuilt compile_hash(const TableDefinition &fixed,const HashCase &scenario) {
-    auto runtime=std::make_shared<NativePlanningRuntime>();auto connection=std::make_shared<d::Connection>(runtime->database());
-    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+HashBuilt compile_hash(const TableDefinition &fixed,const HashCase & scenario,bool owner_call=false) {
+    if (!owner_call) {
+        e::PlanningHeapHost host;std::optional<HashBuilt> result;
+        host.invoke([&](e::PlanningOwnerAccess &) {
+            auto binding=util::ThreadContext::bind_root();result.emplace(compile_hash(fixed,scenario,true));
+        });
+        host.collect();host.close();result->owner_closed=true;return std::move(*result);
+    }
+    auto access=e::CurrentAccess::get();
+    auto runtime=NativePlanningRuntime::create_native_safe();auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection=connection_owner.get();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(runtime,context);
-    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    auto services=Services::create(runtime,context);
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     conf->set_conf_string("spark.sql.shuffle.partitions",std::to_string(scenario.buckets));
     if(scenario.upper==HashUpper::Multi)configure_upper(conf,Upper::Multi);
     if(scenario.upper==HashUpper::Empty)configure_upper(conf,Upper::Empty);
@@ -494,63 +506,69 @@ HashBuilt compile_hash(const TableDefinition &fixed,const HashCase &scenario) {
     options.planner.join_selection.join_selection.num_shuffle_partitions=int32_t(scenario.buckets);
     options.preparations.requirements.num_shuffle_partitions=int32_t(scenario.buckets);
     options.preparations.requirements.default_num_shuffle_partitions=int32_t(scenario.buckets);
-    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
-        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+    auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+        make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration,options);
     auto query=test::scan_query_fixture("hash_orders",fixed);
-    auto splits=std::make_shared<std::atomic<int>>(0);
-    auto provider=make_native_fixed_read_builder({{"hash_orders",fixed}},[splits](p::SourcePartitionDomain domain) {
-        ++*splits;return p::fixed_source_domain_partitions(domain);
-    });
+    auto splits=make<SplitCounter>();
+    auto provider=make_native_fixed_read_builder(access,{{"hash_orders",fixed}},NativeFixedSplitProvider::make(access,std::tuple{splits},
+        [](e::PlanningOwnerAccess &,const std::tuple<Borrow<SplitCounter>> &capture,p::SourcePartitionDomain domain) {
+        auto splits=std::get<0>(capture);
+        ++splits->value;return p::fixed_source_domain_partitions(domain);
+    }));
     auto input=build_catalyst_query(*connection,query,provider);const auto attributes=input->output();
     CatalystExpressionCompiler compiler(*connection,c::AttributeSeq(attributes));
     c::Expression::Children partitions{attributes[0]};if(scenario.tuple)partitions.push_back(attributes[2]);
-    c::SortOrder::Ordering orders{compiler.bind_order(std::make_shared<c::SortOrder>(attributes[1],
+    c::SortOrder::Ordering orders{compiler.bind_order(make<c::SortOrder>(attributes[1],
         scenario.descending?c::SortDirection::descending():c::SortDirection::ascending(),
         scenario.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()))};
     if(scenario.kind==Kind::RowNumber || scenario.kind==Kind::All)
-        orders.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(attributes[2],c::SortDirection::ascending(),c::NullOrdering::nulls_last())));
+        orders.push_back(compiler.bind_order(make<c::SortOrder>(attributes[2],c::SortDirection::ascending(),c::NullOrdering::nulls_last())));
     if(scenario.stronger) {
         c::SortOrder::Ordering full;
-        for(const auto &key:partitions)full.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(key,c::SortDirection::ascending(),c::NullOrdering::nulls_first())));
+        for(const auto &key:partitions)full.push_back(compiler.bind_order(make<c::SortOrder>(key,c::SortDirection::ascending(),c::NullOrdering::nulls_first())));
         full.insert(full.end(),orders.begin(),orders.end());
-        full.push_back(compiler.bind_order(std::make_shared<c::SortOrder>(attributes[2],c::SortDirection::ascending(),c::NullOrdering::nulls_last())));
-        input=std::make_shared<c::Sort>(full,false,std::make_shared<c::RepartitionByExpression>(partitions,input,int32_t(scenario.buckets)));
+        full.push_back(compiler.bind_order(make<c::SortOrder>(attributes[2],c::SortDirection::ascending(),c::NullOrdering::nulls_last())));
+        input=make<c::Sort>(full,false,make<c::RepartitionByExpression>(partitions,input,int32_t(scenario.buckets)));
     }
-    auto frame=std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());
-    auto specification=std::make_shared<c::WindowSpecDefinition>(partitions,orders,frame);
+    auto frame=make<c::SpecifiedWindowFrame>(c::RowFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>());
+    auto specification=make<c::WindowSpecDefinition>(partitions,orders,frame);
     c::Expression::Children internal;for(const auto &order:orders)internal.push_back(order->child());
     c::Window::WindowExpressions windows;
     for(auto kind:scenario.kind==Kind::All?std::vector<Kind>{Kind::RowNumber,Kind::Rank,Kind::DenseRank}:std::vector<Kind>{scenario.kind}) {
         const auto name=kind==Kind::RowNumber?"rn":kind==Kind::Rank?"ranking":"dense";
-        windows.push_back(std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(function(*connection,kind,internal),specification),name));
+        windows.push_back(make<c::Alias>(make<c::WindowExpression>(function(*connection,kind,internal),specification),name));
     }
-    const auto logical_window=std::make_shared<c::Window>(windows,partitions,orders,input);
+    const auto logical_window=make<c::Window>(windows,partitions,orders,input);
     auto logical=hash_upper(*connection,logical_window,scenario.upper);
     const auto qe=session->execute_plan(logical);
-    const auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
-    const auto root=wrapper?std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd):nullptr;
+    const auto view=qe->to_rdd();
+    const auto before_export=services->compilations;
+    const auto wrapper=e::export_execution_rdd(view);
+    check(services->compilations==before_export,"Window export fabricated supported direct Task compilation");
+    const auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
+    const auto root=native;
     check(root && native_window_input(*root),"Hash Window did not use its actual Window/upper RDD chain");
-    const auto *window=native_window_input(*root);window->validate();
-    std::string upper_shape;bool refined=false;const NativeBatchRDD *cursor=root.get();
+    const auto window=native_window_input(*root);window->validate();
+    std::string upper_shape;bool refined=false;NativeBatchPlanningRDD::Ptr cursor=root;
     while(cursor!=window) {
-        const auto narrow=dynamic_cast<const NativeNarrowRDD *>(cursor);
+        const auto narrow=cast<NativeNarrowPlanningRDD>(cursor);
         check(bool(narrow),"Hash Window upper consumer is not an actual narrow P/F");
-        const auto project=std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region());
-        const auto filter=std::dynamic_pointer_cast<const e::FilterExec>(narrow->region());
+        const auto project=cast<e::ProjectExec>(narrow->region());
+        const auto filter=cast<e::FilterExec>(narrow->region());
         check(project || filter,"Hash Window upper contains another operator family");
         upper_shape+=project?'P':'F';
         if(filter) {const auto input=filter->child()->output(),output=filter->output();
             for(size_t i=0;i<input.size();++i)refined|=input[i]->nullable() && !output[i]->nullable();}
-        cursor=narrow->parent().get();
+        cursor=narrow->parent();
     }
     const std::string expected_shape=scenario.upper==HashUpper::None?"":scenario.upper==HashUpper::Multi?"PFPF":
         scenario.upper==HashUpper::Empty?"F":"P";
     check(upper_shape==expected_shape,"Hash Window actual upper P/F shape changed");
     if(scenario.upper==HashUpper::Multi)check(refined,"Hash Window actual upper Filters lost nullable refinement");
-    const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(window->parent());
-    const auto shuffle=sorted?std::dynamic_pointer_cast<NativeShuffledRDD>(sorted->parent()):nullptr;
-    const auto actual=std::dynamic_pointer_cast<const e::window::WindowExec>(window->region());
+    const auto sorted=cast<NativeNarrowPlanningRDD>(window->parent());
+    const auto shuffle=sorted?cast<NativeShuffledPlanningRDD>(sorted->parent()):Borrow<NativeShuffledPlanningRDD>{};
+    const auto actual=cast<e::window::WindowExec>(window->region());
     check(shuffle && shuffle->hash_binding() && window->window_binding()->hash_binding()==shuffle->hash_binding() &&
         actual && actual->partition_spec().size()==(scenario.tuple?2U:1U) &&
         e::exchange::ValidateRequirements::validate_node(*actual) && !window->partitioner() &&
@@ -565,10 +583,11 @@ HashBuilt compile_hash(const TableDefinition &fixed,const HashCase &scenario) {
         "Hash Window confused full Sort input layout with actual Shuffle Task cutoff");
     for(uint32_t i=0;i<scenario.buckets;++i)
         check(window->partitions()->at(i)==window->parent()->partitions()->at(i),"Hash Window changed bucket partition identity");
-    auto source=shuffle->parent();while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(source))source=narrow->parent();
-    const auto fixed_source=std::dynamic_pointer_cast<NativeDataSourceRDD>(source);
-    check(fixed_source && fixed_source->get_num_partitions()==3 && *splits==1,"Hash Window changed its fixed three-map source domain");
-    auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(420),0},p::SessionId(421));
+    auto source=shuffle->parent();while(const auto narrow=cast<NativeNarrowPlanningRDD>(source))source=narrow->parent();
+    const auto fixed_source=cast<NativeDataSourcePlanningRDD>(source);
+    check(fixed_source && fixed_source->get_num_partitions()==3 && splits->value==1,"Hash Window changed its fixed three-map source domain");
+    auto execution=lower_native_rdd_execution(view,{p::PlanId(420),0},p::SessionId(421));
+    check(services->compilation_thread==std::this_thread::get_id(),"Hash Window EP compilation escaped owner");
     const PlanStage *maps=nullptr,*final=nullptr;
     for(const auto &stage:execution.query.stages)if(stage.id==execution.query.result_stage)final=&stage;else maps=&stage;
     check(execution.query.validation && execution.query.stages.size()==2 && maps && final && maps->tasks.size()==3 &&
@@ -619,7 +638,7 @@ HashBuilt compile_hash(const TableDefinition &fixed,const HashCase &scenario) {
         execution.public_schema.fields[i].name==output[i]->name() &&
         execution.public_schema.fields[i].data_type.EqualsIncludingCollation(output[i]->data_type()) &&
         execution.public_schema.fields[i].nullable==output[i]->nullable(),"Hash Window final public metadata differs from actual root");
-    return {std::move(execution),session,runtime,fixed_source->input(),scenario};
+    return {std::move(execution),false,runtime,scenario};
 }
 void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &first,const Endpoint &second) {
     const auto a=directory.path/"hash-a.parquet",b=directory.path/"hash-b.parquet";
@@ -644,7 +663,7 @@ void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &
     std::vector<HashBuilt> plans;std::vector<std::string> artifacts;
     for(const auto &scenario:cases) {
         plans.push_back(compile_hash(fixed,scenario));const auto &built=plans.back();
-        check(built.session.expired() && built.runtime.expired() && built.source.expired(),"Hash Window artifact retained compilation owners");
+        check(built.owner_closed && built.runtime.expired(),"Hash Window artifact retained compilation owners");
         artifacts.push_back(encode_plan(built.execution.query,"hash-window-replay"));
     }
     d::DuckDB database(nullptr);d::Connection reference(database);size_t hash_selected=0;
@@ -731,7 +750,7 @@ void run(const Directory &directory) {
     std::vector<Built> plans;
     for(const auto &scenario:cases) {
         plans.push_back(compile(scenario.single?single:multiple,scenario));
-        check(plans.back().session.expired() && plans.back().runtime.expired() && plans.back().source.expired(),
+        check(plans.back().owner_closed && plans.back().runtime.expired(),
             "Window EP retained its compilation Session/runtime/fixed-input owners");
     }
     const std::vector<Case> upper_cases{
@@ -745,7 +764,7 @@ void run(const Directory &directory) {
     for(const auto &scenario:upper_cases) {
         upper_plans.push_back(compile(multiple,scenario));
         const auto &built=upper_plans.back();
-        check(built.maps==3 && built.session.expired() && built.runtime.expired() && built.source.expired(),
+        check(built.maps==3 && built.owner_closed && built.runtime.expired(),
             "upper Window EP retained compilation owners or changed the three-map source domain");
         upper_artifacts.push_back(encode_plan(built.execution.query,"window-upper-replay"));
     }

@@ -81,7 +81,7 @@ c::AnalyzerSettings analyzer_settings(NativeReadConnectionAttachment connection,
         [](e::PlanningOwnerAccess &, const std::tuple<bool> &state, const std::string &left, const std::string &right) {
             return std::get<0>(state) ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
         });
-    return make_native_read_analyzer_settings(std::move(connection), catalog, hints, std::move(conf), std::move(names));
+    return make_native_read_analyzer_settings(access, std::move(connection), catalog, hints, std::move(conf), std::move(names));
 }
 class NativeReadPlannerBackend final : public e::SparkPlannerBackend {
 public:
@@ -223,7 +223,7 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
         analyzer_settings(connection, catalog, hints, conf));
     auto optimizer = c::NodeFactory<e::SparkOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
-        make_native_read_optimizer_settings(connection, catalog, hints, conf));
+        make_native_read_optimizer_settings(access, connection, catalog, hints, conf));
     auto planner_backend = c::NodeFactory<NativeReadPlannerBackend>::make(access, connection, hints);
     auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
     auto stored_options = options.store(access);

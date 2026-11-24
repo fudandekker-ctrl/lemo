@@ -5,6 +5,8 @@
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
+#include "../execution/native_query_services_fixture.hpp"
+#include "cspark/spark_task/native_rdd_planning.hpp"
 #include "cspark/cli/native_read_planning.hpp"
 #include "cspark/cli/native_aqe_observer.hpp"
 #include "cspark/execution/planning_heap.hpp"
@@ -53,6 +55,11 @@ namespace e = execution;
 namespace p = physical;
 namespace d = duckdb;
 namespace fs = std::filesystem;
+using test::native_query::make;
+using test::native_query::cast;
+using test::native_query::SplitCounter;
+template<class T> using Borrow = e::PlanningBorrow<const T>;
+using Services = test::native_query::PlanningServices;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { return; }
@@ -71,35 +78,17 @@ struct Directory {
 };
 // Real query runtime, each helper owns a distinct binding connection. No Task
 // executor/lease provider is installed on this Master compilation path.
-class Compile final : public NativeRDDCompileSession {
-public:
-    explicit Compile(std::shared_ptr<NativePlanningRuntime> runtime)
-        : runtime_(std::move(runtime)), connection_(runtime_->database()) {}
-    d::Connection &connection() override { return connection_; }
-private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_;
-    d::Connection connection_;
-};
-class Services final : public NativeRDDPlanningServices {
-public:
-    Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
-        : runtime_(std::move(runtime)), context_(std::move(context)) {}
-    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
-    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
-        ++compilations;return std::make_unique<Compile>(runtime_);
-    }
-    mutable int compilations=0;
-private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_;
-    const std::shared_ptr<NativeSparkContext> context_;
-};
 class Hints final : public c::HintErrorHandler {
+    friend struct c::NodeFactory<Hints>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
-    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
-    void hint_overridden(const c::HintInfo &) override { fail(); }
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { fail(); }
+    void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("AQE fixture has no hints"); }
 };
@@ -236,28 +225,35 @@ private:
 };
 struct Built {
     NativeRDDExecution execution;
-    std::weak_ptr<NativeReadSession> session;
     std::weak_ptr<NativePlanningRuntime> runtime;
-    std::weak_ptr<const NativeFixedInput> source;
     Case scenario;
     std::shared_ptr<Observation> observed;
 };
 Built compile(const TableDefinition &fixed,Case scenario,
         e::PlanningDispatcher planning_owner = {}, bool owner_call = false) {
-    if (planning_owner && !owner_call) {
+    if (!owner_call) {
+        std::unique_ptr<e::PlanningHeapHost> local_host;
+        if (!planning_owner) { local_host=std::make_unique<e::PlanningHeapHost>();planning_owner=local_host->dispatcher(); }
         std::optional<Built> result;
         planning_owner.invoke([&](e::PlanningOwnerAccess &) {
-            auto context = util::ThreadContext::bind_root();
-            result.emplace(compile(fixed, scenario, planning_owner, true));
+            auto context=util::ThreadContext::bind_root();result.emplace(compile(fixed,scenario,planning_owner,true));
         });
+        if (local_host) {
+            local_host->collect();planning_owner={};
+            if (result->execution.query.adaptive->materialization_observer) rejects([&]{local_host->close();});
+            else local_host->close();
+            // A real factory Root/native lease retains Control after this facade.
+        }
         return std::move(*result);
     }
-    auto runtime=std::make_shared<NativePlanningRuntime>();
-    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+    auto access=e::CurrentAccess::get();
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(runtime,context);
-    auto connection=std::make_shared<d::Connection>(runtime->database());
-    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    auto services=Services::create(runtime,context);
+    auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection=connection_owner.get();
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
     conf->set_conf_string("spark.sql.adaptive.enabled",scenario.sql_enabled?"true":"false");
     conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",scenario.sql_coalesce?"true":"false");
@@ -267,31 +263,35 @@ Built compile(const TableDefinition &fixed,Case scenario,
     options.planner.join_selection.join_selection.num_shuffle_partitions=4;
     options.preparations.requirements.num_shuffle_partitions=4;
     options.preparations.requirements.default_num_shuffle_partitions=4;
-    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
-        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+    auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+        make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration,options);
     auto query=test::scan_query_fixture("orders",fixed);
     test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
-    auto splits=std::make_shared<std::atomic<int>>(0);
-    const auto provider=make_native_fixed_read_builder({{"orders",fixed}},[splits](p::SourcePartitionDomain domain) {
-        ++*splits;return p::fixed_source_domain_partitions(domain);
-    });
+    auto splits=make<SplitCounter>();
+    const auto provider=make_native_fixed_read_builder(access,{{"orders",fixed}},NativeFixedSplitProvider::make(access,std::tuple{splits},
+        [](e::PlanningOwnerAccess &,const std::tuple<Borrow<SplitCounter>> &capture,p::SourcePartitionDomain domain) {
+        auto splits=std::get<0>(capture);
+        ++splits->value;return p::fixed_source_domain_partitions(domain);
+    }));
     auto logical=build_catalyst_query(*connection,query,provider);
     const auto attributes=logical->output();
     if(scenario.explicit_number)
-        logical=std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attributes[0]},logical,4);
+        logical=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attributes[0]},logical,4);
     else {
         const auto count=bind_native_count(*connection,attributes[1])->to_aggregate_expression();
         const auto star=bind_native_count_star(*connection)->to_aggregate_expression();
-        logical=std::make_shared<c::Aggregate>(c::LogicalPlan::Expressions{attributes[0]},c::Aggregate::AggregateList{
-            attributes[0],std::make_shared<c::Alias>(count,"nonnull_count"),std::make_shared<c::Alias>(star,"row_count")},logical);
+        logical=make<c::Aggregate>(c::LogicalPlan::Expressions{attributes[0]},c::Aggregate::AggregateList{
+            attributes[0],make<c::Alias>(count,"nonnull_count"),make<c::Alias>(star,"row_count")},logical);
     }
     const auto qe=session->execute_plan(logical);
-    const auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    const auto view=qe->to_rdd();
+    const auto wrapper=e::export_execution_rdd(view);
+    const auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"native AQE omitted actual QueryExecution/SQLExecutionRDD");
-    const auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
-    check(root && root->get_num_partitions()==4 && *splits==1,"native AQE changed the original static RDD domain");
-    auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(150),0},p::SessionId(151),{},planning_owner);
+    const auto root=native;
+    check(root && root->get_num_partitions()==4 && splits->value==1,"native AQE changed the original static RDD domain");
+    auto execution=lower_native_rdd_execution(view,{p::PlanId(150),0},p::SessionId(151),{},planning_owner);
     check(execution.query.adaptive && execution.query.adaptive->shuffle_read_policy && execution.query.validation &&
         execution.query.stages.size()==2,"native AQE lacks immutable policy or real two-stage graph");
     const auto &policy=*execution.query.adaptive->shuffle_read_policy;
@@ -321,12 +321,12 @@ Built compile(const TableDefinition &fixed,Case scenario,
     check(execution.query.adaptive->shuffle_read_policy->enabled==scenario.sql_enabled,"AQE policy retained mutable SQLConf");
     auto source_owner=root;
     for(;;) {
-        if(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(source_owner))source_owner=narrow->parent();
-        else if(const auto aggregate=std::dynamic_pointer_cast<NativeAggregateRDD>(source_owner))source_owner=aggregate->parent();
-        else if(const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(source_owner))source_owner=shuffle->parent();
+        if(const auto narrow=cast<NativeNarrowPlanningRDD>(source_owner))source_owner=narrow->parent();
+        else if(const auto aggregate=cast<NativeAggregatePlanningRDD>(source_owner))source_owner=aggregate->parent();
+        else if(const auto shuffle=cast<NativeShuffledPlanningRDD>(source_owner))source_owner=shuffle->parent();
         else break;
     }
-    const auto source_rdd=std::dynamic_pointer_cast<NativeDataSourceRDD>(source_owner);
+    const auto source_rdd=cast<NativeDataSourcePlanningRDD>(source_owner);
     check(source_rdd && source_rdd->get_num_partitions()==3,"native AQE lost its actual fixed source owner");
     auto observed=std::make_shared<Observation>();
     check(bool(execution.query.native_job),"native AQE artifact omitted source Job compilation");
@@ -350,7 +350,7 @@ Built compile(const TableDefinition &fixed,Case scenario,
         };
         execution.query.adaptive=std::move(adaptive);
     }
-    return {std::move(execution),session,runtime,source_rdd->input(),scenario,std::move(observed)};
+    return {std::move(execution),runtime,scenario,std::move(observed)};
 }
 // Reuse the production file-backed output mode only during construction of
 // this fault fixture's Workers. All query execution uses restored environment.
@@ -499,10 +499,12 @@ void run(const Directory &directory) {
     for(const auto &scenario:cases) {
         plans.push_back(compile(fixed,scenario,planning_owner));
         const bool retained=bool(plans.back().execution.query.adaptive->materialization_observer);
-        check(plans.back().session.expired(),"native AQE retained a planning Session");
-        check(plans.back().runtime.expired() && plans.back().source.expired()==!retained,
-            "native AQE detached PP must release compile runtime and retain qualified input metadata");
+        planning_heap->collect();
+        check(!retained || !plans.back().runtime.expired(),
+            "actual Exchange factory root lost its real backend/Runtime graph across collection");
     }
+    planning_owner = {};
+    rejects([&] { planning_heap->close(); }); // Actual factory roots, without the caller's dispatcher lease.
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     size_t selected_total=0;
@@ -574,16 +576,18 @@ void run(const Directory &directory) {
     rejects([&]{pending->shuffle_statistics(selected_source,port);});
     pending.reset();
     auto survivor = factory(observed->definitions.front());
-    // Factory local deliberately retains its legacy PP until scope exit.
-    std::vector<std::weak_ptr<const NativeFixedInput>> inputs;
+    // Factory and each observer retain the same actual managed Exchange independently.
     std::vector<std::weak_ptr<NativePlanningRuntime>> runtimes;
-    for(const auto &plan:plans){inputs.push_back(plan.source);runtimes.push_back(plan.runtime);}
+    for(const auto &plan:plans)runtimes.push_back(plan.runtime);
     plans.clear();
+    observed->definitions.clear(); // Release independent native snapshots before checking final graph ownership.
     // The first artifact's copied factory still retains its actual PP here;
     // all other artifacts must release their retained metadata/runtime roots.
-    for(size_t i=1;i<inputs.size();++i)check(inputs[i].expired() && runtimes[i].expired(),"released native artifact leaked PP/runtime/input");
+    planning_heap->collect();
+    for(size_t i=1;i<runtimes.size();++i)check(runtimes[i].expired(),"released native artifact leaked PP/runtime/input");
     factory={};
-    check(!inputs.front().expired(),"factory destruction released an independent observer's PP");
+    planning_heap->collect();
+    check(!runtimes.front().expired(),"factory destruction released an independent observer's actual Exchange/backend graph");
     survivor->completed(selected_source->statistics.stage_id,selected_source);
     const auto survived=survivor->shuffle_statistics(selected_source,port);
     check(survived && *survived->bucket_bytes==*observed->consumed.front().bucket_bytes,
@@ -599,7 +603,7 @@ void run(const Directory &directory) {
     planning_heap.reset();
     survivor->close({});
     survivor.reset();
-    check(inputs.front().expired() && runtimes.front().expired(),
+    check(runtimes.front().expired(),
         "last native observer release destroys PP/runtime/input before heap stop");
 }
 // Two independent lifecycle executions. Neither contributes to the original
