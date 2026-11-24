@@ -21,21 +21,24 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 #include <limits>
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class E, class F> void rejects(F action) { try { action(); } catch (const E &) { return; } throw std::runtime_error("expected rejection"); }
 auto attribute(const std::string &name, duckdb::LogicalType type = duckdb::LogicalType::INTEGER) {
-    return std::make_shared<AttributeReference>(name, type, false);
+    return make<AttributeReference>(name, type, false);
 }
-auto literal(const Expression::Ptr &e) { const auto l = std::dynamic_pointer_cast<const Literal>(e); check(bool(l), "expected Literal"); return l; }
+auto literal(const Expression::Ptr &e) { const auto l = cast<const Literal>(e); check(bool(l), "expected Literal"); return l; }
 void symbols_and_rejection() {
     auto a=attribute("a"), b=attribute("b");
-    auto grouping=std::make_shared<Grouping>(a);
-    auto gid=std::make_shared<GroupingID>(Expression::Children{a});
-    auto integer_gid=std::make_shared<GroupingID>(Expression::Children{a}, true);
+    auto grouping=make<Grouping>(a);
+    auto gid=make<GroupingID>(Expression::Children{a});
+    auto integer_gid=make<GroupingID>(Expression::Children{a}, true);
     const auto symbol=VirtualColumn::grouping_id_attribute();
     check(std::string(VirtualColumn::grouping_id_name)=="spark_grouping_id" && std::string(VirtualColumn::hive_grouping_id_name)=="grouping__id" &&
         !symbol->resolved() && symbol==VirtualColumn::grouping_id_attribute(), "shared unresolved virtual symbol has fixed source names");
@@ -46,19 +49,19 @@ void symbols_and_rejection() {
     }
     check(grouping->data_type()==duckdb::LogicalType::TINYINT && gid->data_type()==duckdb::LogicalType::BIGINT &&
         integer_gid->data_type()==duckdb::LogicalType::INTEGER && gid->pretty_name()=="grouping_id", "native grouping result type snapshots");
-    const auto changed=std::dynamic_pointer_cast<const GroupingID>(integer_gid->with_new_children({b}));
+    const auto changed=cast<const GroupingID>(integer_gid->with_new_children({b}));
     check(changed->legacy_integer_grouping_id() && changed->children()[0]==b && !gid->fast_equals(*integer_gid) &&
         gid->clone()->fast_equals(*gid) && gid->clone()->hash_code()==gid->hash_code(), "grouping_id type config and arguments survive copy/hash");
     duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
     cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{a}));
-    for (const Expression::Ptr &e : Expression::Children{grouping,gid,std::make_shared<Cube>(BaseGroupingSets::Groups{{a}})})
+    for (const Expression::Ptr &e : Expression::Children{grouping,gid,make<Cube>(BaseGroupingSets::Groups{{a}})})
         rejects<std::invalid_argument>([&] { compiler.compile(e); });
-    check(!std::make_shared<Cube>(BaseGroupingSets::Groups{{a}})->resolved(), "collection placeholder remains unresolved while function markers await replacement");
+    check(!make<Cube>(BaseGroupingSets::Groups{{a}})->resolved(), "collection placeholder remains unresolved while function markers await replacement");
 }
 struct Fixture {
-    std::shared_ptr<AttributeReference> a=attribute("a"), b=attribute("b");
-    std::shared_ptr<LocalRelation> data=std::make_shared<LocalRelation>(LogicalPlan::Attributes{a,b});
-    std::shared_ptr<Alias> aa=std::make_shared<Alias>(a,"a"), bb=std::make_shared<Alias>(b,"b");
+    PlanningBorrow<const AttributeReference> a=attribute("a"), b=attribute("b");
+    PlanningBorrow<const LocalRelation> data=make<LocalRelation>(LogicalPlan::Attributes{a,b});
+    PlanningBorrow<const Alias> aa=make<Alias>(a,"a"), bb=make<Alias>(b,"b");
     LogicalPlan::Attributes attrs{aa->to_attribute()->with_nullability(true),bb->to_attribute()->with_nullability(true)};
     AttributePtr gid=attribute(VirtualColumn::grouping_id_name, GroupingID::grouping_id_type());
     auto build(const std::vector<LogicalPlan::Attributes> &sets) {
@@ -78,7 +81,7 @@ void masks_and_identity() {
     check(projections[0][2]==f.attrs[0] && projections[0][3]==f.attrs[1] &&
         projections[1][2]==f.attrs[0] && literal(projections[1][3])->value().IsNull() &&
         literal(projections[1][3])->data_type()==duckdb::LogicalType::INTEGER, "absent keys become native typed NULL expressions");
-    auto project=std::dynamic_pointer_cast<const Project>(expand->child());
+    auto project=cast<const Project>(expand->child());
     check(project && project->child()==f.data && project->project_list().size()==4 && project->project_list()[2]==f.aa && project->project_list()[3]==f.bb,
         "factory appends original grouping Alias expressions under Expand");
     auto output=expand->output();
@@ -104,12 +107,12 @@ void duplicates() {
 }
 void widths() {
     for(size_t width : {size_t(32),size_t(64)}) {
-        LogicalPlan::Attributes input,attrs; std::vector<std::shared_ptr<const Alias>> aliases;
+        LogicalPlan::Attributes input,attrs; std::vector<PlanningBorrow<const Alias>> aliases;
         for(size_t i=0;i<width;++i) {
             auto a=attribute("a"+std::to_string(i)); input.push_back(a);
-            auto alias=std::make_shared<Alias>(a,a->name()); aliases.push_back(alias); attrs.push_back(alias->to_attribute()->with_nullability(true));
+            auto alias=make<Alias>(a,a->name()); aliases.push_back(alias); attrs.push_back(alias->to_attribute()->with_nullability(true));
         }
-        auto child=std::make_shared<LocalRelation>(input);
+        auto child=make<LocalRelation>(input);
         auto gid=attribute(VirtualColumn::grouping_id_name,GroupingID::grouping_id_type(width==32));
         auto expand=Expand::from_grouping_sets({LogicalPlan::Attributes{}},aliases,attrs,gid,child);
         auto mask=literal(expand->projections()[0].back());
@@ -122,15 +125,15 @@ void widths() {
             literal(last->projections()[0].back())->value().GetValue<int64_t>()==-2,
             "first and last grouping keys clear highest and lowest bits at both native widths");
     }
-    LogicalPlan::Attributes input,attrs; std::vector<std::shared_ptr<const Alias>> aliases;
-    for(size_t i=0;i<33;++i) { auto a=attribute("k"+std::to_string(i)); input.push_back(a); auto alias=std::make_shared<Alias>(a,a->name()); aliases.push_back(alias); attrs.push_back(alias->to_attribute()); }
-    auto child=std::make_shared<LocalRelation>(input); auto gid=attribute(VirtualColumn::grouping_id_name,duckdb::LogicalType::INTEGER);
+    LogicalPlan::Attributes input,attrs; std::vector<PlanningBorrow<const Alias>> aliases;
+    for(size_t i=0;i<33;++i) { auto a=attribute("k"+std::to_string(i)); input.push_back(a); auto alias=make<Alias>(a,a->name()); aliases.push_back(alias); attrs.push_back(alias->to_attribute()); }
+    auto child=make<LocalRelation>(input); auto gid=attribute(VirtualColumn::grouping_id_name,duckdb::LogicalType::INTEGER);
     rejects<std::logic_error>([&] { Expand::from_grouping_sets({{}},aliases,attrs,gid,child); });
     check(Expand::from_grouping_sets({},aliases,attrs,gid,child)->projections().empty(), "source width assertion occurs only when constructing a mask");
 }
 } // namespace
 int main() {
-    try { symbols_and_rejection(); masks_and_identity(); duplicates(); widths(); }
+    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ symbols_and_rejection(); masks_and_identity(); duplicates(); widths(); }); }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
     return 0;
 }
