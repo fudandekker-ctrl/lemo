@@ -40,6 +40,7 @@ public:
         try { return converter(trim(raw)); }
         catch (const NumberFormatError &) { throw std::invalid_argument(key + " should be " + type + ", but was " + raw); }
     }
+    static std::string double_to_string(double);
     static int32_t to_int(const std::string &, const std::string &key);
     static int64_t to_long(const std::string &, const std::string &key);
     static bool to_boolean(const std::string &, const std::string &key);
@@ -48,6 +49,7 @@ public:
         if constexpr (std::is_same_v<T, std::string>) return value;
         else if constexpr (std::is_same_v<T, bool>) return value ? "true" : "false";
         else if constexpr (std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t>) return std::to_string(value);
+        else if constexpr (std::is_same_v<T, double>) return double_to_string(value);
         else throw std::logic_error("Native configuration display for this type is not connected");
     }
     template<class T> static std::string seq_to_string(const std::vector<T> &values,

@@ -769,6 +769,106 @@ void real_local_relation(Fixture &f) {
         result->data()->equals(*native_data(f.connection, "SELECT 2::BIGINT, 2::BIGINT")),
         "original LocalRelation groups consume native buffers and preserve duplicate projection values");
 }
+void cbo_configuration_profile(Fixture &f) {
+    const auto make_scan=[&](uint64_t rows,bool known=true) {
+        TableDefinition fixed({"cbo-must-not-open.parquet"},{{7,"key",{TypeKind::BigInt},false}});
+        TableStatistics facts; facts.rows=rows; facts.rows_known=known; fixed.statistics=facts;
+        BoundRelation bound{9,"cbo_table","c",fixed};
+        bound.definition.files.clear();
+        auto provider=make_native_fixed_read_builder({{"cbo_table",fixed}},[&](physical::SourcePartitionDomain) {
+            ++f.splits;throw std::runtime_error("CBO must not split sources");
+            return std::vector<physical::PhysicalSourcePartition>{};
+        });
+        auto table=std::make_shared<NativeQueryTable>(bound,provider);
+        auto relation=c::DataSourceV2Relation::create(table);
+        auto scan=table->new_scan_builder(c::CaseInsensitiveStringMap())->build();
+        return std::make_shared<c::DataSourceV2ScanRelation>(relation,scan,relation->output());
+    };
+    const auto make_plan=[&](bool known=true) {
+        auto large=make_scan(10000),medium=make_scan(100),small=make_scan(1,known);
+        auto fields=large->output();fields.push_back(medium->output()[0]);fields.push_back(small->output()[0]);
+        CatalystExpressionCompiler compiler(*f.connection,c::AttributeSeq(fields));
+        auto ab=compiler.bind_equality(std::make_shared<c::EqualTo>(fields[0],fields[1]));
+        auto bc=compiler.bind_equality(std::make_shared<c::EqualTo>(fields[1],fields[2]));
+        LP inner=std::make_shared<c::Join>(large,medium,std::make_shared<c::Inner>(),ab);
+        return std::make_shared<c::Join>(inner,small,std::make_shared<c::Inner>(),bc);
+    };
+    auto defaults=f.settings();
+    check(!defaults.services->statistics.cbo_enabled && !defaults.services->join_reorder.join_reorder_enabled,
+        "CBO factory defaults must remain disabled");
+    const std::string cbo="spark.sql.cbo.enabled",reorder="spark.sql.cbo.joinReorder.enabled";
+    for(const auto enabled:std::vector<std::pair<bool,bool>>{{false,false},{true,false},{false,true},{true,true}}) {
+        f.conf->set_conf_string(cbo,enabled.first?"true":"false");
+        f.conf->set_conf_string(reorder,enabled.second?"true":"false");
+        auto settings=f.settings();
+        unsigned searches=0;
+        auto observed=std::make_shared<c::OptimizerServices>(*settings.services);
+        observed->join_reorder.debug_log=[&](const std::string &){++searches;};settings.services=observed;
+        check(settings.services->statistics.cbo_enabled==enabled.first &&
+            settings.services->join_reorder.star_schema.statistics.cbo_enabled==enabled.first &&
+            settings.services->reorder_join.star_schema.statistics.cbo_enabled==enabled.first,
+            "all first statistics consumers must share the query CBO snapshot");
+        auto plan=make_plan();e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,settings);
+        const auto result=optimizer.execute(plan);
+        validate_native_optimizer_read_plan(*f.connection,result,c::OptimizerReadPhase::After);
+        check(same_output(result,plan),"CBO changed ordered public output identity");
+        check(searches==(enabled.first && enabled.second?1U:0U),"default DP must require both independent switches");
+        if(enabled.first && enabled.second) {
+            const auto medium=plan->left()->children()[1]->output()[0],small=plan->right()->output()[0];
+            check(result->exists([&](const LP &node) {
+                const auto join=std::dynamic_pointer_cast<const c::Join>(node);
+                return join && join->output().size()==2 && join->output_set().contains(*medium) && join->output_set().contains(*small);
+            }),"default DP must select the lower-cardinality medium/small intermediate join");
+        }
+    }
+    f.conf->set_conf_string("spark.sql.cbo.joinReorder.dp.threshold","2");
+    f.conf->set_conf_string("spark.sql.cbo.joinReorder.dp.star.filter","true");
+    auto threshold=f.settings();
+    unsigned bounded_searches=0;
+    auto bounded_services=std::make_shared<c::OptimizerServices>(*threshold.services);
+    bounded_services->join_reorder.debug_log=[&](const std::string &){++bounded_searches;};
+    threshold.services=bounded_services;
+    check(threshold.services->join_reorder.dp_threshold==2 && threshold.services->join_reorder.dp_star_filter,
+        "factory must propagate threshold and star filter without synthesizing column statistics");
+    e::SparkOptimizer bounded(f.manager,f.session,f.extensions,threshold);
+    validate_native_optimizer_read_plan(*f.connection,bounded.execute(make_plan()),c::OptimizerReadPhase::After);
+    validate_native_optimizer_read_plan(*f.connection,bounded.execute(make_plan(false)),c::OptimizerReadPhase::After);
+    check(bounded_searches==0,"three fixed sources must not enter DP above the configured threshold");
+    f.conf->set_conf_string("spark.sql.cbo.joinReorder.dp.threshold","12");
+    auto star_settings=f.settings();
+    unsigned star_searches=0;
+    auto star_services=std::make_shared<c::OptimizerServices>(*star_settings.services);
+    star_services->join_reorder.debug_log=[&](const std::string &){++star_searches;};star_settings.services=star_services;
+    e::SparkOptimizer star_optimizer(f.manager,f.session,f.extensions,star_settings);
+    validate_native_optimizer_read_plan(*f.connection,star_optimizer.execute(make_plan()),c::OptimizerReadPhase::After);
+    check(star_searches==1,"star filter with unknown column statistics must keep ordinary DP enumeration");
+    star_searches=0;
+    validate_native_optimizer_read_plan(*f.connection,star_optimizer.execute(make_plan(false)),c::OptimizerReadPhase::After);
+    check(star_searches==0,"unknown fixed source rows must retain conservative no-search behavior");
+    const auto frozen=f.settings();
+    e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,frozen);
+    for(const auto &change:std::vector<std::pair<std::string,std::string>>{
+            {cbo,"false"},{reorder,"false"},{"spark.sql.cbo.joinReorder.dp.threshold","3"},
+            {"spark.sql.cbo.joinReorder.card.weight","0.4"},{"spark.sql.cbo.joinReorder.dp.star.filter","false"},
+            {"spark.sql.cbo.starJoinFTRatio","-2"}}) {
+        const auto prior=f.conf->get_conf_string(change.first);
+        f.conf->set_conf_string(change.first,change.second);
+        rejects<c::UnsupportedOptimizerPath>([&]{optimizer.execute(make_plan());});
+        const auto next=f.settings();
+        e::SparkOptimizer fresh(f.manager,f.session,f.extensions,next);
+        validate_native_optimizer_read_plan(*f.connection,fresh.execute(make_plan()),c::OptimizerReadPhase::After);
+        if(prior)f.conf->set_conf_string(change.first,*prior);else f.conf->unset_conf(change.first);
+    }
+    f.conf->set_conf_string("spark.sql.cbo.starJoinFTRatio","NaN");
+    e::SparkOptimizer nan_ratio(f.manager,f.session,f.extensions,f.settings());
+    validate_native_optimizer_read_plan(*f.connection,nan_ratio.execute(make_plan()),c::OptimizerReadPhase::After);
+    f.conf->set_conf_string("spark.sql.cbo.starJoinFTRatio","0.9");
+    rejects<c::UnsupportedOptimizerPath>([&]{nan_ratio.execute(make_plan());});
+    for(const auto *key:{"spark.sql.cbo.enabled","spark.sql.cbo.joinReorder.enabled",
+            "spark.sql.cbo.joinReorder.dp.threshold","spark.sql.cbo.joinReorder.card.weight",
+            "spark.sql.cbo.joinReorder.dp.star.filter","spark.sql.cbo.starJoinFTRatio"})f.conf->unset_conf(key);
+    check(f.splits==0,"CBO configuration/DP must not split or read fixed sources");
+}
 void factory_contract(Fixture &f) {
     rejects<std::invalid_argument>([&] { make_native_read_optimizer_settings({}, f.manager, f.hints, f.conf); });
     const auto configured = f.conf->get_all_confs();
@@ -808,7 +908,7 @@ int main() {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
             original_default_chain(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
-            real_local_relation(fixture); factory_contract(fixture);
+            real_local_relation(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

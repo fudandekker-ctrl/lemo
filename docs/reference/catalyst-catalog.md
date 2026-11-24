@@ -360,6 +360,8 @@ Analyzer/Optimizer迭代配置的前置声明已按固定SQLConf.scala:243–248
 
 Optimizer排除配置已按固定SQLConf.scala:330–337/5760增加public optional string声明与直接getter；原CSV解释仍由Optimizer拥有，每次batches读取当前作用域配置，不在SQLConf中解析或缓存。真实消费者与本批验证见[规则owner](catalyst-rules.md#optimizer-framework)，不代表正式会话安装完成。
 
+SQLConfModule 已增加[原 CBO 六项 typed 声明及默认工厂消费者](catalyst-rules.md#cost-based-join-reorder)。默认 off 与原配置校验保持，数值转换沿[ConfigBuilder double 合同](rdd-core.md#config-builder)的唯一入口；查询工厂冻结统计/DP 选项并拒绝漂移，不新增 SQLConf 权威或全局动态 provider。本增量尚未构建或运行；其余声明、完整目录统计及正式会话配置范围继续保留。
+
 ### 可拥有的 SQLConf scope 与真实 native host
 
 `SQLConf::ExistingScope`公开原同一TLS机制为不可复制/移动的RAII类型，保存/异常恢复原配置，null临时清除语义保持；构造/析构必须同线程，跨线程销毁fail-fast。没有新配置栈或Session getter。生产`install_native_planning_sql_conf_runtime`由entry组合required SystemProvider、现有SparkEnvUtils的实际testing观察及TaskSchedulerImpl唯一控制线程只读TLS观察；main在路由前显式以EnvProvider exact key提供真实进程属性。缺source/读取异常透传，不用恒false runtime。嵌入消费者也须在SQLConf首次加载前显式安装。

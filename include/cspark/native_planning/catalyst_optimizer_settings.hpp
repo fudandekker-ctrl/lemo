@@ -24,6 +24,9 @@ namespace cspark {
 // configure the seven qualified native exclusions; this factory never edits
 // SQLConf. The actual host activates query_conf and native TimeZone remains a
 // real FinishAnalysis runtime dependency, with its original capture timing.
+// CBO statistics and DP options are frozen together at factory creation. Both
+// validation phases reject changes to those six SQLConf values, as for ANSI
+// and case sensitivity; a later query creates a new factory snapshot.
 // Native callbacks retain this connection. The caller must exclusively own an
 // idle connection for synchronous planning, outside active queries and native
 // transaction callbacks: empty aggregate evaluation executes and completes an

@@ -19,6 +19,9 @@
 #include "cspark/configuration/config_builder.hpp"
 #include "cspark/configuration/java_utils.hpp"
 #include "cspark/configuration/java_number_parsing.hpp"
+#include <charconv>
+#include <cmath>
+#include <limits>
 namespace cspark::internal::config {
 std::string ConfigHelpers::trim(const std::string &value) {
     size_t start = 0, end = value.size();
@@ -99,8 +102,22 @@ TypedConfigBuilder<bool> ConfigBuilder::boolean_conf() {
 TypedConfigBuilder<std::string> ConfigBuilder::string_conf() {
     return TypedConfigBuilder<std::string>(shared_from_this(), [](const std::string &s) { return s; });
 }
+std::string ConfigHelpers::double_to_string(double value) {
+    if (std::isnan(value)) return "NaN";
+    if (std::isinf(value)) return std::signbit(value) ? "-Infinity" : "Infinity";
+    // Locale-independent shortest binary64 round trip. Exponent spelling is
+    // native, rather than a claim to reproduce JVM diagnostic formatting.
+    char buffer[64];
+    const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    if (converted.ec != std::errc{}) throw std::logic_error("Native configuration double formatting failed");
+    std::string result(buffer, converted.ptr);
+    if (result.find_first_of(".eE") == std::string::npos) result += ".0";
+    return result;
+}
 TypedConfigBuilder<double> ConfigBuilder::double_conf() {
     check_prepend_config();
-    throw std::logic_error("ConfigBuilder.double_conf native conversion is not connected");
+    return TypedConfigBuilder<double>(shared_from_this(), [owner = shared_from_this()](const std::string &value) {
+        return ConfigHelpers::to_number<double>(value, JavaNumberParsing::double_value, owner->key, "double");
+    });
 }
 }

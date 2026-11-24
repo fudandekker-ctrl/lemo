@@ -74,6 +74,12 @@ public:
         ExistingScope scope(std::move(conf));
         return std::forward<F>(action)();
     }
+    bool cbo_enabled() const;
+    bool join_reorder_enabled() const;
+    int32_t join_reorder_dp_threshold() const;
+    double join_reorder_card_weight() const;
+    bool join_reorder_dp_star_filter() const;
+    double star_schema_ft_ratio() const;
     bool adaptive_execution_enabled() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
     bool coalesce_shuffle_partitions_enabled() const;

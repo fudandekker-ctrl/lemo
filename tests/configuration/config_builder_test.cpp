@@ -3,6 +3,8 @@
 #include "cspark/configuration/java_utils.hpp"
 #include <iostream>
 #include <limits>
+#include <cmath>
+#include <locale>
 namespace {
 namespace c = cspark::internal::config;
 void check(bool value, const char *text) { if (!value) throw std::runtime_error(text); }
@@ -32,7 +34,45 @@ void primitives() {
     conf.set(flag->key, "falſe");rejects([&] { conf.get(*flag); }, "Unicode boolean case folding");
     check(c::ConfigHelpers::to_int(std::string(1, char(0)) + "42" + std::string(1, char(0x1f)), "trim") == 42,
         "Java trim removes all boundary characters <= U+0020, not locale isspace");
-    rejects([] { c::ConfigBuilder::create("spark.builder.double")->double_conf(); }, "native conversion");
+
+}
+void doubles() {
+    cspark::SparkConf conf(false);
+    const auto exact=std::nextafter(0.7,1.0);
+    auto entry=c::ConfigBuilder::create("spark.builder.double")->double_conf().create_with_default(exact);
+    check(conf.get(*entry)==exact,"double default does not lose binary64 precision");
+    for(const auto &value:{"  +1.25D ","0x1.4p0","1.25f"}) {
+        conf.set(entry->key,value);
+        check(conf.get(*entry)==1.25,"Java decimal/hex/suffix double syntax");
+    }
+    for(const auto &value:{"NaN","+NaN","-NaN"}) {
+        conf.set(entry->key,value);check(std::isnan(conf.get(*entry)),"Java signed NaN is accepted");
+    }
+    for(const auto &value:{"Infinity","+Infinity","1e9999"}) {
+        conf.set(entry->key,value);check(std::isinf(conf.get(*entry)) && conf.get(*entry)>0,"Java positive infinity/overflow");
+    }
+    conf.set(entry->key,"  invalid  ");
+    rejects([&]{(void)conf.get(*entry);},"but was   invalid  ");
+    conf.set(entry->key,"-Infinity");check(conf.get(*entry)<0 && std::isinf(conf.get(*entry)),"negative Infinity");
+    conf.set(entry->key,"-1e-9999");check(conf.get(*entry)==0 && std::signbit(conf.get(*entry)),"Java underflow retains signed zero");
+    conf.set(entry->key,"0x0.0000000000001p-1022");
+    check(conf.get(*entry)==std::numeric_limits<double>::denorm_min(),"Java subnormal conversion");
+    for(const auto &value:{"", "1.2tail","1,25","0x1.0","nan","inf","NaNf","1_0","1e+","1 2"}) {
+        conf.set(entry->key,value);
+        rejects([&]{(void)conf.get(*entry);},entry->key+" should be double, but was "+value);
+    }
+    struct Comma final : std::numpunct<char> { char do_decimal_point() const override { return ','; } };
+    const auto previous=std::locale();
+    struct RestoreLocale { std::locale previous; ~RestoreLocale(){std::locale::global(previous);} } restore{previous};
+    std::locale::global(std::locale(previous,new Comma));
+    for(double value:{exact,-0.0,std::numeric_limits<double>::max(),std::numeric_limits<double>::denorm_min()}) {
+        const auto encoded=entry->string_converter(value);
+        check(encoded && encoded->find(',')==std::string::npos,"double encoding ignores process C++ locale");
+        const auto decoded=entry->value_converter(*encoded);
+        check(decoded==value && (value!=0 || std::signbit(decoded)==std::signbit(value)),"double string round trip preserves value/sign");
+    }
+    check(entry->string_converter(std::numeric_limits<double>::infinity())=="Infinity" &&
+        entry->string_converter(std::numeric_limits<double>::quiet_NaN())=="NaN","special double display remains parseable Java syntax");
 }
 void bytes() {
     using cspark::network::util::ByteUnit;
@@ -201,6 +241,6 @@ void reentrant_on_create() {
 }
 }
 int main() {
-    try { primitives();bytes();times(); parents_and_transforms(); validations_and_publication(); sequences_prepend_and_fallback(); reentrant_on_create(); std::cout << "ConfigBuilder contracts passed\n";return 0; }
+    try { primitives();doubles();bytes();times(); parents_and_transforms(); validations_and_publication(); sequences_prepend_and_fallback(); reentrant_on_create(); std::cout << "ConfigBuilder contracts passed\n";return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << "\n";return 1; }
 }

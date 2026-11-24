@@ -1,5 +1,6 @@
 #include "cspark/sql/internal/sql_conf.hpp"
 #include <atomic>
+#include <cmath>
 #include <iostream>
 #include <thread>
 namespace {
@@ -45,6 +46,55 @@ void adaptive_query_policy() {
     auto copy = conf.clone();
     conf.set_conf_string("spark.sql.adaptive.enabled", "true");
     check(!copy->adaptive_execution_enabled(), "query configuration copy preserves frozen flags");
+}
+void cbo_query_policy() {
+    SQLConf conf;
+    check(!conf.cbo_enabled() && !conf.join_reorder_enabled() && !conf.join_reorder_dp_star_filter() &&
+        conf.join_reorder_dp_threshold()==12 && conf.join_reorder_card_weight()==0.7 &&
+        conf.star_schema_ft_ratio()==0.9,"fixed Spark six CBO defaults");
+    conf.set_conf_string("spark.sql.cbo.enabled","true");
+    conf.set_conf_string("spark.sql.cbo.joinReorder.enabled","true");
+    conf.set_conf_string("spark.sql.cbo.joinReorder.dp.star.filter","true");
+    conf.set_conf_string("spark.sql.cbo.joinReorder.dp.threshold","5");
+    conf.set_conf_string("spark.sql.cbo.joinReorder.card.weight","0.25");
+    conf.set_conf_string("spark.sql.cbo.starJoinFTRatio","0.6");
+    check(conf.cbo_enabled() && conf.join_reorder_enabled() && conf.join_reorder_dp_star_filter() &&
+        conf.join_reorder_dp_threshold()==5 && conf.join_reorder_card_weight()==0.25 &&
+        conf.star_schema_ft_ratio()==0.6,"six CBO explicit overrides");
+    for(const auto *key:{"spark.sql.cbo.enabled","spark.sql.cbo.joinReorder.enabled","spark.sql.cbo.joinReorder.dp.star.filter"})
+        rejects([&]{conf.set_conf_string(key,"unknown");},"should be boolean");
+    for(const auto *value:{"0","-1"})
+        rejects([&]{conf.set_conf_string("spark.sql.cbo.joinReorder.dp.threshold",value);},"The maximum number must be a positive integer.");
+    for(const auto *value:{"-0.1","1.1","NaN"})
+        rejects([&]{conf.set_conf_string("spark.sql.cbo.joinReorder.card.weight",value);},"The weight value must be in [0, 1].");
+    for(const auto *value:{"0","1"}) {
+        conf.set_conf_string("spark.sql.cbo.joinReorder.card.weight",value);
+        check(conf.join_reorder_card_weight()==std::stod(value),"CBO card weight includes both endpoints");
+    }
+    // The source fact-table-ratio declaration has no range predicate.
+    for(const auto *value:{"-0.2","1.2"}) {
+        conf.set_conf_string("spark.sql.cbo.starJoinFTRatio",value);
+        check(conf.star_schema_ft_ratio()==std::stod(value),"fact table ratio has no invented range constraint");
+    }
+    conf.set_conf_string("spark.sql.cbo.starJoinFTRatio","NaN");
+    check(std::isnan(conf.star_schema_ft_ratio()),"source unconstrained ratio accepts NaN");
+    conf.set_conf_string("spark.sql.cbo.starJoinFTRatio","Infinity");
+    check(std::isinf(conf.star_schema_ft_ratio()),"source unconstrained ratio accepts Infinity");
+    conf.set_conf_string("spark.sql.cbo.starJoinFTRatio","1.2");
+    auto copy=conf.clone();
+    conf.set_conf_string("spark.sql.cbo.enabled","false");
+    conf.set_conf_string("spark.sql.cbo.joinReorder.enabled","false");
+    conf.set_conf_string("spark.sql.cbo.joinReorder.dp.star.filter","false");
+    conf.set_conf_string("spark.sql.cbo.joinReorder.dp.threshold","9");
+    conf.set_conf_string("spark.sql.cbo.joinReorder.card.weight","0.3");
+    conf.set_conf_string("spark.sql.cbo.starJoinFTRatio","0.4");
+    auto next_conf=conf.clone();
+    check(copy->cbo_enabled() && copy->join_reorder_enabled() && copy->join_reorder_dp_star_filter() &&
+        copy->join_reorder_dp_threshold()==5 && copy->join_reorder_card_weight()==1 &&
+        copy->star_schema_ft_ratio()==1.2,"CBO query clone retains its independent snapshot");
+    check(!next_conf->cbo_enabled() && !next_conf->join_reorder_enabled() && !next_conf->join_reorder_dp_star_filter() &&
+        next_conf->join_reorder_dp_threshold()==9 && next_conf->join_reorder_card_weight()==0.3 &&
+        next_conf->star_schema_ft_ratio()==0.4,"next CBO query clone captures later settings");
 }
 void registry_and_reads() {
     auto base = SQLConf::build_conf("spark.sql.fixture.base")->int_conf().create_with_default(7);
@@ -171,7 +221,7 @@ void deprecated_removed_and_concurrency() {
 }
 }
 int main() {
-    try { adaptive_query_policy(); registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
+    try { adaptive_query_policy(); cbo_query_policy(); registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }
