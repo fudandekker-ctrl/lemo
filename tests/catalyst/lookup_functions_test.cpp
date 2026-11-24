@@ -24,9 +24,19 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iostream>
+#include <utility>
 namespace lookup_functions_fixture {struct NameLess{bool operator()(const std::vector<std::string> &a,const std::vector<std::string> &b)const{return a<b;}};}
 namespace cspark::catalyst {template<>struct PlanningNativePolicy<lookup_functions_fixture::NameLess>:std::true_type {};}
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
+template<class Closure,class... Args> auto make_closure(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return Closure::make(access,std::forward<Args>(args)...);
+}
+
 using namespace cspark::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
@@ -49,7 +59,7 @@ public:
     PlanningBorrow<const BoundFunction> bind(const PlanSchema &schema)const override{
         ++fields_.get<0>();
         if(schema.fields.size()!=1 || schema.fields[0].data_type.id()!=duckdb::LogicalTypeId::INTEGER)throw UnsupportedAnalysisPath("fixture input type");
-        return NodeFactory<Bound>::make(CurrentAccess::get());
+        return make_node<Bound>();
     }
 private:mutable PlanningFields<int> fields_;
 };
@@ -114,31 +124,31 @@ public:
     void set_current_database_with_name_check(const std::string &name,const std::function<void(const std::string &)> &check_name)const override{check_name(name);fields_.get<0>()=name;}
 private:mutable PlanningFields<std::string> fields_;
 };
-RelationResolution::NameComparator exact_names(){return RelationResolution::NameComparator::make(CurrentAccess::get(),std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;});}
-template<class T>CatalogRegistration registration(PlanningBorrow<const T> value){return {CatalogFactory::make(CurrentAccess::get(),std::tuple{value},[](PlanningOwnerAccess &,const std::tuple<PlanningBorrow<const T>> &captures)->PlanningBorrow<const CatalogPlugin>{return std::get<0>(captures);}),CaseInsensitiveStringMap{}};}
+RelationResolution::NameComparator exact_names(){return make_closure<RelationResolution::NameComparator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;});}
+template<class T>CatalogRegistration registration(PlanningBorrow<const T> value){return {make_closure<CatalogFactory>(std::tuple{value},[](PlanningOwnerAccess &,const std::tuple<PlanningBorrow<const T>> &captures)->PlanningBorrow<const CatalogPlugin>{return std::get<0>(captures);}),CaseInsensitiveStringMap{}};}
 struct Fixture {
-    PlanningBorrow<const Catalog> catalog = NodeFactory<Catalog>::make(CurrentAccess::get());
-    PlanningBorrow<const Registry> registered = NodeFactory<Registry>::make(CurrentAccess::get()), builtins = NodeFactory<Registry>::make(CurrentAccess::get()), internal = NodeFactory<Registry>::make(CurrentAccess::get());
-    PlanningBorrow<const Session> session = NodeFactory<Session>::make(CurrentAccess::get(), registered, builtins);
-    PlanningBorrow<const CatalogManagerSettings> settings = NodeFactory<CatalogManagerSettings>::make(CurrentAccess::get());
-    PlanningBorrow<const CatalogManager> manager = NodeFactory<CatalogManager>::make(CurrentAccess::get(), catalog, session, settings);
-    PlanningBorrow<const RelationResolution> relations = NodeFactory<RelationResolution>::make(CurrentAccess::get(), manager, exact_names());
-    PlanningBorrow<const FunctionResolution> functions = NodeFactory<FunctionResolution>::make(CurrentAccess::get(), manager, relations, internal);
-    PlanningBorrow<const Unbound> function = NodeFactory<Unbound>::make(CurrentAccess::get());
-    PlanningBorrow<const LookupFunctions> rule(bool sensitive = false) { return NodeFactory<LookupFunctions>::make(CurrentAccess::get(),manager,relations,functions,sensitive); }
+    PlanningBorrow<const Catalog> catalog = make_node<Catalog>();
+    PlanningBorrow<const Registry> registered = make_node<Registry>(), builtins = make_node<Registry>(), internal = make_node<Registry>();
+    PlanningBorrow<const Session> session = make_node<Session>(registered, builtins);
+    PlanningBorrow<const CatalogManagerSettings> settings = make_node<CatalogManagerSettings>();
+    PlanningBorrow<const CatalogManager> manager = make_node<CatalogManager>(catalog, session, settings);
+    PlanningBorrow<const RelationResolution> relations = make_node<RelationResolution>(manager, exact_names());
+    PlanningBorrow<const FunctionResolution> functions = make_node<FunctionResolution>(manager, relations, internal);
+    PlanningBorrow<const Unbound> function = make_node<Unbound>();
+    PlanningBorrow<const LookupFunctions> rule(bool sensitive = false) { return make_node<LookupFunctions>(manager,relations,functions,sensitive); }
     void add(std::vector<std::string> key) { catalog->add(std::move(key),function); }
     void registered_function(const std::string &name) {
-        auto builder = NodeFactory<FunctionRegistry::Builder>::make(CurrentAccess::get(), "NeverBuild", PlanningClosure<Expression::Ptr(const Expression::Children &)>::make(CurrentAccess::get(),std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expression::Children &)->Expression::Ptr{throw std::runtime_error("precheck bound arguments");}));
-        registered->register_function(FunctionIdentifier(name), NodeFactory<ExpressionInfo>::make(CurrentAccess::get(), "Fixture", name), builder);
+        auto builder = make_node<FunctionRegistry::Builder>("NeverBuild", make_closure<PlanningClosure<Expression::Ptr(const Expression::Children &)>>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expression::Children &)->Expression::Ptr{throw std::runtime_error("precheck bound arguments");}));
+        registered->register_function(FunctionIdentifier(name), make_node<ExpressionInfo>("Fixture", name), builder);
     }
 };
 auto function(std::vector<std::string> name) {
-    return NodeFactory<UnresolvedFunction>::make(CurrentAccess::get(), std::move(name), Expression::Children{UnresolvedAttribute::quoted("unbound_parameter")}, false);
+    return make_node<UnresolvedFunction>(std::move(name), Expression::Children{UnresolvedAttribute::quoted("unbound_parameter")}, false);
 }
-auto project(const std::vector<std::vector<std::string>> &names, Plan child = NodeFactory<OneRowRelation>::make(CurrentAccess::get())) {
+auto project(const std::vector<std::vector<std::string>> &names, Plan child = make_node<OneRowRelation>()) {
     Project::ProjectList list;
-    for (size_t i = 0; i < names.size(); ++i) list.push_back(NodeFactory<Alias>::make(CurrentAccess::get(), function(names[i]), "call" + std::to_string(i)));
-    return NodeFactory<Project>::make(CurrentAccess::get(), std::move(list), std::move(child));
+    for (size_t i = 0; i < names.size(); ++i) list.push_back(make_node<Alias>(function(names[i]), "call" + std::to_string(i)));
+    return make_node<Project>(std::move(list), std::move(child));
 }
 void catalog_contract() {
     Fixture f; f.add({"db1", "f"}); const auto id = Identifier::of({"db1"}, "f");
@@ -149,7 +159,7 @@ void catalog_contract() {
         try { f.catalog->function_exists(*id); } catch (const std::exception &) { propagated = true; }
         check(propagated, "namespace/ordinary analysis/runtime/unsupported failures cannot become false");
     }
-    try { as_function_catalog(NodeFactory<NonFunctionCatalog>::make(CurrentAccess::get())); throw std::runtime_error("missing capability accepted"); }
+    try { as_function_catalog(make_node<NonFunctionCatalog>()); throw std::runtime_error("missing capability accepted"); }
     catch (const AnalysisException &e) { check(e.condition == "_LEGACY_ERROR_TEMP_1184" && e.sql_state.empty() && e.parameters.at("ability") == "functions", "source capability error"); }
     PlanSchema schema; schema.fields.push_back({"arg", duckdb::LogicalType::INTEGER, false, {}, {}});
     const auto bound = f.function->bind(schema);
@@ -200,7 +210,7 @@ protected:
     std::vector<Batch> batches() const override { return early_batches(); }
     bool is_view(const std::vector<std::string> &) const override { throw UnsupportedAnalysisPath("early fixture has no views"); }
 private:
-    static AnalyzerSettings config(Fixture &f) { AnalyzerSettings s; s.hint_error_handler = NodeFactory<HintHandler>::make(CurrentAccess::get()); s.internal_function_registry = f.internal; s.rule_executor.testing = true; return s; }
+    static AnalyzerSettings config(Fixture &f) { AnalyzerSettings s; s.hint_error_handler = make_node<HintHandler>(); s.internal_function_registry = f.internal; s.rule_executor.testing = true; return s; }
 };
 void errors_and_batch() {
     const auto diagnostic = QueryCompilationErrors::unresolved_routine_error(std::vector<std::string>{"__auto_generated_subquery_name", "with.dot"},
@@ -208,23 +218,23 @@ void errors_and_batch() {
     check(diagnostic.parameters.at("routineName") == "`with.dot`" && diagnostic.parameters.at("searchPath") == "[`system`.`builtin`, `a.b`.`c`]",
           "source SQL id string parser, literal sequence parts and automatic alias cleanup are distinct");
     Fixture f; f.registered_function("reg");
-    auto other = NodeFactory<Catalog>::make(CurrentAccess::get());
+    auto other = make_node<Catalog>();
     f.settings->register_catalog("prod",registration(other));
     Origin origin; origin.line = 9; origin.start_index = 12; origin.stop_index = 18;
-    auto missing = CurrentOrigin::with_origin(origin, [&] { return project({{"prod", "other_ns", "absent"}}, NodeFactory<UnresolvedRelation>::make(CurrentAccess::get(), std::vector<std::string>{"missing_table"})); });
+    auto missing = CurrentOrigin::with_origin(origin, [&] { return project({{"prod", "other_ns", "absent"}}, make_node<UnresolvedRelation>(std::vector<std::string>{"missing_table"})); });
     try { f.rule()->apply(missing); throw std::runtime_error("undefined function accepted"); }
     catch (const AnalysisException &e) {
         check(e.condition == "UNRESOLVED_ROUTINE" && e.sql_state == "42883" && e.origin.line == 9 && e.origin.start_index == 12 &&
             e.parameters.at("routineName") == "`prod`.`other_ns`.`absent`" &&
             e.parameters.at("searchPath") == "[`system`.`builtin`, `system`.`session`, `prod`.`db1`]", "function error precedes unresolved relation and retains origin/original name/current namespace search path");
     }
-    auto no_functions = NodeFactory<NonFunctionCatalog>::make(CurrentAccess::get());
+    auto no_functions = make_node<NonFunctionCatalog>();
     f.settings->register_catalog("no_functions",registration(no_functions));
     try { f.rule()->apply(project({{"no_functions", "f"}})); throw std::runtime_error("catalog capability silently ignored"); }
     catch (const AnalysisException &e) { check(e.condition == "_LEGACY_ERROR_TEMP_1184", "capability failure not remapped to unresolved routine"); }
     auto marked = project({{"absent"}}); marked->set_analyzed(); const int loads = f.catalog->loads();
     check(f.rule()->apply(marked) == marked && f.catalog->loads() == loads, "analyzed subtree bypasses precheck");
-    auto host=NodeFactory<EarlyHost>::make(CurrentAccess::get(),f); auto batches = host->actual_early_batches();
+    auto host=make_node<EarlyHost>(f); auto batches = host->actual_early_batches();
     std::vector<std::string> names; for (const auto &batch : batches) names.push_back(batch.name);
     check(names == std::vector<std::string>({"Substitution", "Disable Hints", "Hints", "Simple Sanity Check", "Keep Legacy Outputs"}) &&
         batches[3].strategy.kind == EarlyHost::Strategy::Kind::Once && batches[3].rules[0]->rule_name() == "org.apache.spark.sql.catalyst.analysis.Analyzer$LookupFunctions", "all five source early batches in original order");

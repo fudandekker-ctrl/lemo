@@ -27,10 +27,16 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
+
 using namespace cspark::catalyst; namespace d=duckdb;
 void check(bool v,const char *s) { if(!v) throw std::runtime_error(s); }
-auto lit(d::Value v) { return NodeFactory<Literal>::make(CurrentAccess::get(), std::move(v)); }
+auto lit(d::Value v) { return make_node<Literal>(std::move(v)); }
 auto integer(int n) { return lit(d::Value::INTEGER(n)); }
 class CurrentLikeFixture final : public LeafExpression {
     struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<CurrentLikeFixture>;
@@ -44,7 +50,7 @@ public:
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Ptr copy_with_children(Children) const override { return NodeFactory<CurrentLikeFixture>::make(CurrentAccess::get()); }
+    Ptr copy_with_children(Children) const override { return make_node<CurrentLikeFixture>(); }
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::CURRENT_LIKE}; }
@@ -63,54 +69,54 @@ void values(cspark::NativePlanningConnection owner,const PlanningBorrow<const Lo
 }
 void contracts(cspark::NativePlanningConnection owner) {
     auto connection=owner.get();
-    auto backend=NodeFactory<cspark::NativeInlineTableEvaluator>::make(CurrentAccess::get(),owner);
-    auto rule=NodeFactory<ResolveInlineTables>::make(CurrentAccess::get(),backend,backend); auto helper=NodeFactory<EvaluateUnresolvedInlineTable>::make(CurrentAccess::get(),backend,backend);
+    auto backend=make_node<cspark::NativeInlineTableEvaluator>(owner);
+    auto rule=make_node<ResolveInlineTables>(backend,backend); auto helper=make_node<EvaluateUnresolvedInlineTable>(backend,backend);
     cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
-    auto typed_long=compiler.bind_cast(NodeFactory<Cast>::make(CurrentAccess::get(), integer(2),d::LogicalType::BIGINT));
-    auto table=NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(), std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{integer(1)},{typed_long}});
+    auto typed_long=compiler.bind_cast(make_node<Cast>(integer(2),d::LogicalType::BIGINT));
+    auto table=make_node<UnresolvedInlineTable>(std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{integer(1)},{typed_long}});
     check(!table->resolved() && table->expressions_resolved(),"unresolved table identity separate from resolved expressions");
     auto result=CurrentAccess::get().cast<const LocalRelation>(rule->apply(table));
     values(owner,result,d::LogicalType::BIGINT,{d::Value::BIGINT(1),d::Value::BIGINT(2)});
     check(result->output()[0]->name()=="c" && result->output()[0]->nullable(),"source column naming preserves conservative native Cast nullable");
     check(rule->apply(result)==result,"early native table result stable");
-    auto small_constants=NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(), std::vector<std::string>{"c"},
+    auto small_constants=make_node<UnresolvedInlineTable>(std::vector<std::string>{"c"},
         UnresolvedInlineTable::Rows{{integer(1)},{lit(d::Value::BIGINT(2))}});
     auto small=CurrentAccess::get().cast<const LocalRelation>(rule->apply(small_constants));
     values(owner,small,d::LogicalType::INTEGER,{d::Value::INTEGER(1),d::Value::INTEGER(2)});
     check(!small->output()[0]->nullable(),"all non-null source literals retain non-nullable output despite width normalization");
-    auto aliases=NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(), std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{NodeFactory<Alias>::make(CurrentAccess::get(), integer(4),"a")},{lit(d::Value(d::LogicalType::SQLNULL))}});
+    auto aliases=make_node<UnresolvedInlineTable>(std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{make_node<Alias>(integer(4),"a")},{lit(d::Value(d::LogicalType::SQLNULL))}});
     auto nullable=CurrentAccess::get().cast<const LocalRelation>(rule->apply(aliases));
     values(owner,nullable,d::LogicalType::INTEGER,{d::Value::INTEGER(4),d::Value(d::LogicalType::INTEGER)});
     check(nullable->output()[0]->nullable(),"source nullability from all original cells; Alias evaluable");
-    auto pending=NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(), std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{UnresolvedAttribute::quoted("missing")}});
+    auto pending=make_node<UnresolvedInlineTable>(std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{UnresolvedAttribute::quoted("missing")}});
     check(rule->apply(pending)==pending && helper->evaluate(pending)==pending,"unresolved cell leaves node untouched");
     bool dimensions=false;
-    try { helper->validate_input_dimension(*NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(),std::vector<std::string>{"a"},UnresolvedInlineTable::Rows{{integer(1)},{integer(1),integer(2)}})); }
+    try { helper->validate_input_dimension(*make_node<UnresolvedInlineTable>(std::vector<std::string>{"a"},UnresolvedInlineTable::Rows{{integer(1)},{integer(1),integer(2)}})); }
     catch(const AnalysisException &e) { dimensions=e.condition=="INVALID_INLINE_TABLE.NUM_COLUMNS_MISMATCH" &&
         e.parameters.at("rowIndex")=="1" && e.parameters.at("expectedNumCols")=="1" && e.parameters.at("actualNumCols")=="2"; }
     check(dimensions,"source dimensions include exact zero-based failing row");
     bool invalid=false;
-    auto column=NodeFactory<AttributeReference>::make(CurrentAccess::get(), "a",d::LogicalType::INTEGER);
-    try { helper->validate_input_evaluable(*NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(),std::vector<std::string>{"a"},UnresolvedInlineTable::Rows{{column}})); }
+    auto column=make_node<AttributeReference>("a",d::LogicalType::INTEGER);
+    try { helper->validate_input_evaluable(*make_node<UnresolvedInlineTable>(std::vector<std::string>{"a"},UnresolvedInlineTable::Rows{{column}})); }
     catch(const AnalysisException &e) { invalid=e.condition=="INVALID_INLINE_TABLE.CANNOT_EVALUATE_EXPRESSION_IN_INLINE_TABLE"; }
     check(invalid,"resolved nonfoldable column rejected before native evaluation");
-    auto clock=NodeFactory<CurrentLikeFixture>::make(CurrentAccess::get());
-    auto deferred=NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(), std::vector<std::string>{"time"},UnresolvedInlineTable::Rows{{clock},{clock}});
+    auto clock=make_node<CurrentLikeFixture>();
+    auto deferred=make_node<UnresolvedInlineTable>(std::vector<std::string>{"time"},UnresolvedInlineTable::Rows{{clock},{clock}});
     auto resolved=CurrentAccess::get().cast<const ResolvedInlineTable>(rule->apply(deferred));
     check(resolved && resolved->rows()[0][0]==clock,"CURRENT_LIKE source pattern defers evaluation without invoking missing clock backend");
     // Fixture only verifies deferred-stage handoff; this is not ComputeCurrentTime.
     auto fixed=resolved->transform_all_expressions([](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
         if(dynamic_cast<const CurrentLikeFixture *>(&*e)) return integer(10); return {};
     });
-    values(owner,CurrentAccess::get().cast<const LocalRelation>(NodeFactory<EvalInlineTables>::make(CurrentAccess::get(),backend)->apply(fixed)),d::LogicalType::INTEGER,
+    values(owner,CurrentAccess::get().cast<const LocalRelation>(make_node<EvalInlineTables>(backend)->apply(fixed)),d::LogicalType::INTEGER,
         {d::Value::INTEGER(10),d::Value::INTEGER(10)});
-    auto literal_types=NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(), std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{integer(1)},{lit(d::Value("2"))}});
+    auto literal_types=make_node<UnresolvedInlineTable>(std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{integer(1)},{lit(d::Value("2"))}});
     auto native_values=connection->Query("SELECT * FROM (VALUES (1), ('2')) v(c)");
     check(!native_values->HasError(),"native VALUES literal type oracle");
     auto native_chunk=native_values->Fetch();
     auto normalized=CurrentAccess::get().cast<const LocalRelation>(rule->apply(literal_types));
     values(owner,normalized,native_chunk->data[0].GetType(),{native_chunk->GetValue(0,0),native_chunk->GetValue(0,1)});
-    auto incompatible=NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(), std::vector<std::string>{"bad`name"},
+    auto incompatible=make_node<UnresolvedInlineTable>(std::vector<std::string>{"bad`name"},
         UnresolvedInlineTable::Rows{{integer(1)},{lit(d::Value::DATE(d::date_t(0)))}});
     check(connection->Query("SELECT * FROM (VALUES (1), (DATE '1970-01-01')) v(c)")->HasError(), "native incompatible-type oracle");
     bool rejected_type=false;
@@ -118,7 +124,7 @@ void contracts(cspark::NativePlanningConnection owner) {
         rejected_type=e.condition=="INVALID_INLINE_TABLE.INCOMPATIBLE_TYPES_IN_INLINE_TABLE" && e.parameters.at("colName")=="`bad``name`";
     }
     check(rejected_type,"native incompatible types preserve source error category and quoted column name");
-    auto analyzed=NodeFactory<UnresolvedInlineTable>::make(CurrentAccess::get(), std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{integer(8)}}); analyzed->set_analyzed();
+    auto analyzed=make_node<UnresolvedInlineTable>(std::vector<std::string>{"c"},UnresolvedInlineTable::Rows{{integer(8)}}); analyzed->set_analyzed();
     check(rule->apply(analyzed)==analyzed,"resolution traversal preserves analyzed barrier");
 }
 }

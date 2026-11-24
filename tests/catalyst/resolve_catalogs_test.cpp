@@ -23,9 +23,19 @@
 #include "cspark/catalyst/catalog/supports_namespaces.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include <iostream>
+#include <utility>
 namespace resolve_catalogs_fixture { struct NameLess {bool operator()(const std::vector<std::string> &a,const std::vector<std::string> &b) const {return a<b;}}; }
 namespace cspark::catalyst {template<> struct PlanningNativePolicy<resolve_catalogs_fixture::NameLess>:std::true_type {};}
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
+template<class Closure,class... Args> auto make_closure(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return Closure::make(access,std::forward<Args>(args)...);
+}
+
 using namespace cspark::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
@@ -80,13 +90,13 @@ public:
 private:mutable PlanningFields<std::string,Views,int> fields_;
 };
 struct Fixture {
-    PlanningBorrow<const Namespaces> catalog = NodeFactory<Namespaces>::make(CurrentAccess::get());
-    PlanningBorrow<const Session> session = NodeFactory<Session>::make(CurrentAccess::get());
-    PlanningBorrow<const CatalogManagerSettings> settings = NodeFactory<CatalogManagerSettings>::make(CurrentAccess::get());
-    PlanningBorrow<const CatalogManager> manager = NodeFactory<CatalogManager>::make(CurrentAccess::get(), catalog, session, settings);
-    PlanningBorrow<const ResolveCatalogs> rule=NodeFactory<ResolveCatalogs>::make(CurrentAccess::get(),manager);
+    PlanningBorrow<const Namespaces> catalog = make_node<Namespaces>();
+    PlanningBorrow<const Session> session = make_node<Session>();
+    PlanningBorrow<const CatalogManagerSettings> settings = make_node<CatalogManagerSettings>();
+    PlanningBorrow<const CatalogManager> manager = make_node<CatalogManager>(catalog, session, settings);
+    PlanningBorrow<const ResolveCatalogs> rule=make_node<ResolveCatalogs>(manager);
     template<class T> void add(const std::string &name, PlanningBorrow<const T> plugin) {
-        settings->register_catalog(name,CatalogRegistration{CatalogFactory::make(CurrentAccess::get(),std::tuple{plugin},[](PlanningOwnerAccess &,const std::tuple<PlanningBorrow<const T>> &captures)->PlanningBorrow<const CatalogPlugin>{return std::get<0>(captures);}),CaseInsensitiveStringMap{}});
+        settings->register_catalog(name,CatalogRegistration{make_closure<CatalogFactory>(std::tuple{plugin},[](PlanningOwnerAccess &,const std::tuple<PlanningBorrow<const T>> &captures)->PlanningBorrow<const CatalogPlugin>{return std::get<0>(captures);}),CaseInsensitiveStringMap{}});
     }
 };
 template<class T> auto expect(const Plan &plan) {
@@ -98,62 +108,62 @@ template<class F> void unsupported(F action) {
 }
 void namespace_contract() {
     Fixture f;
-    auto root = expect<ResolvedNamespace>(f.rule->apply(NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{})));
+    auto root = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{})));
     auto current = expect<ResolvedNamespace>(f.rule->apply(CurrentNamespace::instance()));
     check(root->name_space().empty() && current->name_space() == std::vector<std::string>{"db1"} && root->catalog() == f.catalog && !root->fast_equals(*current),
           "root namespace and CurrentNamespace are different source nodes");
-    auto prod = NodeFactory<Namespaces>::make(CurrentAccess::get()); f.add("prod", prod);
-    auto explicit_ns = expect<ResolvedNamespace>(f.rule->apply(NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{"prod", "ns"}, false)));
+    auto prod = make_node<Namespaces>(); f.add("prod", prod);
+    auto explicit_ns = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"prod", "ns"}, false)));
     check(explicit_ns->catalog() == prod && explicit_ns->name_space() == std::vector<std::string>{"ns"} && prod->loads() == 0, "fetch false performs no metadata existence validation");
-    auto fetched = expect<ResolvedNamespace>(f.rule->apply(NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{"prod", "ns"}, true)));
+    auto fetched = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"prod", "ns"}, true)));
     check(fetched->metadata().at("comment") == "owned metadata" && prod->loaded().back() == std::vector<std::string>{"ns"}, "load metadata only through capability and explicit fetch flag");
     prod->comment("changed"); check(fetched->metadata().at("comment") == "owned metadata", "resolved metadata is an owned snapshot");
-    auto explicit_root = expect<ResolvedNamespace>(f.rule->apply(NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{"prod"}, true)));
+    auto explicit_root = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"prod"}, true)));
     check(explicit_root->catalog() == prod && explicit_root->name_space().empty(), "one-part namespace selects registered catalog root");
-    auto fallback = expect<ResolvedNamespace>(f.rule->apply(NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{"unknown", "nested"})));
+    auto fallback = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"unknown", "nested"})));
     check(fallback->catalog() == f.catalog && fallback->name_space() == std::vector<std::string>({"unknown", "nested"}), "only catalog-not-found falls back with all namespace parts");
-    auto loaded = CurrentAccess::get().cast<const ResolvedNamespace>(f.rule->apply(NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{"owned"}, true)));
+    auto loaded = CurrentAccess::get().cast<const ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"owned"}, true)));
     f.catalog->comment("later mutation");
     check(loaded->metadata().at("comment") == "owned metadata" && loaded->clone()->fast_equals(*loaded), "namespace metadata is an owned snapshot and clones preserve it");
     StatisticsOptions stats; stats.cbo_enabled = true;
     check(loaded->resolved() && !loaded->analyzed() && loaded->output().empty() && loaded->stats(stats) == Statistics::dummy(), "resolved namespace uses direct dummy stats without accepting plan");
-    auto plain = NodeFactory<Plugin>::make(CurrentAccess::get()); f.add("plain", plain);
-    auto no_capability = expect<ResolvedNamespace>(f.rule->apply(NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{"plain", "ns"}, true)));
+    auto plain = make_node<Plugin>(); f.add("plain", plain);
+    auto no_capability = expect<ResolvedNamespace>(f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"plain", "ns"}, true)));
     check(no_capability->catalog() == plain && no_capability->metadata().empty(), "source metadata gate does not invent a missing-capability error");
     prod->fail(true);
-    try { f.rule->apply(NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{"prod", "ns"}, true)); throw std::logic_error("loader error swallowed"); }
+    try { f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"prod", "ns"}, true)); throw std::logic_error("loader error swallowed"); }
     catch (const std::runtime_error &e) { check(std::string(e.what()) == "metadata loader failed", "loader failure propagated exactly"); }
     prod->fail(false);
-    try { f.rule->apply(NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{"prod", "missing"}, true)); throw std::runtime_error("missing namespace swallowed"); }
+    try { f.rule->apply(make_node<UnresolvedNamespace>(std::vector<std::string>{"prod", "missing"}, true)); throw std::runtime_error("missing namespace swallowed"); }
     catch (const NoSuchNamespaceException &) {}
-    auto show_ns = f.rule->apply(NodeFactory<ShowNamespaces>::make(CurrentAccess::get(), NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{}), std::nullopt));
-    auto show_tables = f.rule->apply(NodeFactory<ShowTables>::make(CurrentAccess::get(), CurrentNamespace::instance(), std::nullopt));
+    auto show_ns = f.rule->apply(make_node<ShowNamespaces>(make_node<UnresolvedNamespace>(std::vector<std::string>{}), std::nullopt));
+    auto show_tables = f.rule->apply(make_node<ShowTables>(CurrentNamespace::instance(), std::nullopt));
     check(expect<ResolvedNamespace>(show_ns->children()[0])->name_space().empty() && expect<ResolvedNamespace>(show_tables->children()[0])->name_space() == std::vector<std::string>{"db1"}, "real command children retain root/current parser distinction");
-    check(NodeFactory<KeepLegacyOutputs>::make(CurrentAccess::get(),true)->apply(show_tables)->output()[0]->name() == "database", "catalog targets and output compatibility compose without execution");
+    check(make_node<KeepLegacyOutputs>(true)->apply(show_tables)->output()[0]->name() == "database", "catalog targets and output compatibility compose without execution");
 }
 void identifier_contract() {
-    Fixture f; auto prod = NodeFactory<Plugin>::make(CurrentAccess::get()); f.add("prod", prod);
-    auto single = expect<ResolvedIdentifier>(f.rule->apply(NodeFactory<UnresolvedIdentifier>::make(CurrentAccess::get(), std::vector<std::string>{"prod"})));
+    Fixture f; auto prod = make_node<Plugin>(); f.add("prod", prod);
+    auto single = expect<ResolvedIdentifier>(f.rule->apply(make_node<UnresolvedIdentifier>(std::vector<std::string>{"prod"})));
     check(single->catalog() == f.catalog && single->identifier()->name() == "prod" && single->identifier()->name_space() == std::vector<std::string>{"db1"} && prod->initializations() == 0 && f.session->temp_probes() == 0,
           "single identifier is object, not catalog; allowTemp false does not consult temp views");
-    auto qualified = expect<ResolvedIdentifier>(f.rule->apply(NodeFactory<UnresolvedIdentifier>::make(CurrentAccess::get(), std::vector<std::string>{"prod", "ns", "t"})));
+    auto qualified = expect<ResolvedIdentifier>(f.rule->apply(make_node<UnresolvedIdentifier>(std::vector<std::string>{"prod", "ns", "t"})));
     check(qualified->catalog() == prod && qualified->identifier()->name_space() == std::vector<std::string>{"ns"} && qualified->identifier()->name() == "t", "qualified identifier uses shared catalog locator");
     f.session->add_view({"global_temp", "t"});
-    auto reserved = NodeFactory<Plugin>::make(CurrentAccess::get()); f.add("global_temp", reserved);
-    auto ordinary = expect<ResolvedIdentifier>(f.rule->apply(NodeFactory<UnresolvedIdentifier>::make(CurrentAccess::get(), std::vector<std::string>{"global_temp", "t"}, false)));
+    auto reserved = make_node<Plugin>(); f.add("global_temp", reserved);
+    auto ordinary = expect<ResolvedIdentifier>(f.rule->apply(make_node<UnresolvedIdentifier>(std::vector<std::string>{"global_temp", "t"}, false)));
     check(ordinary->catalog() == f.catalog && reserved->initializations() == 0 && f.session->temp_probes() == 0, "global-temp prefix reservation differs from actual temporary-view match");
-    auto temp = expect<ResolvedIdentifier>(f.rule->apply(NodeFactory<UnresolvedIdentifier>::make(CurrentAccess::get(), std::vector<std::string>{"global_temp", "t"}, true)));
+    auto temp = expect<ResolvedIdentifier>(f.rule->apply(make_node<UnresolvedIdentifier>(std::vector<std::string>{"global_temp", "t"}, true)));
     check(temp->catalog() == FakeSystemCatalog::instance() && temp->identifier()->name_space() == std::vector<std::string>{"global_temp"}, "allowTemp hit uses exact placeholder identity and original parts");
-    auto miss = expect<ResolvedIdentifier>(f.rule->apply(NodeFactory<UnresolvedIdentifier>::make(CurrentAccess::get(), std::vector<std::string>{"no_temp"}, true)));
+    auto miss = expect<ResolvedIdentifier>(f.rule->apply(make_node<UnresolvedIdentifier>(std::vector<std::string>{"no_temp"}, true)));
     check(miss->catalog() == f.catalog && f.session->temp_probes() == 2, "temp miss proceeds to ordinary catalog lookup");
     try { f.session->SessionCatalog::is_temp_view({"v"}); throw std::runtime_error("unbound temp metadata silently treated as absent"); }
     catch (const UnsupportedAnalysisPath &) {}
     check(!CurrentAccess::get().cast<const SupportsNamespaces>(FakeSystemCatalog::instance()), "placeholder has no namespace capability");
-    try { f.rule->apply(NodeFactory<UnresolvedIdentifier>::make(CurrentAccess::get(), std::vector<std::string>{})); throw std::runtime_error("empty identifier became CurrentNamespace"); }
+    try { f.rule->apply(make_node<UnresolvedIdentifier>(std::vector<std::string>{})); throw std::runtime_error("empty identifier became CurrentNamespace"); }
     catch (const std::invalid_argument &) {}
-    auto marked = NodeFactory<UnresolvedNamespace>::make(CurrentAccess::get(), std::vector<std::string>{"prod"}, true); marked->set_analyzed();
+    auto marked = make_node<UnresolvedNamespace>(std::vector<std::string>{"prod"}, true); marked->set_analyzed();
     check(f.rule->apply(marked) == marked, "analyzed leaf bypasses resolution");
-    auto parent = NodeFactory<ShowTables>::make(CurrentAccess::get(), NodeFactory<UnresolvedIdentifier>::make(CurrentAccess::get(), std::vector<std::string>{"missing"}, true), std::nullopt); parent->set_analyzed();
+    auto parent = make_node<ShowTables>(make_node<UnresolvedIdentifier>(std::vector<std::string>{"missing"}, true), std::nullopt); parent->set_analyzed();
     const int probes = f.session->temp_probes(); check(f.rule->apply(parent) == parent && f.session->temp_probes() == probes, "analyzed parent skips whole subtree");
     for (const Plan &node : {Plan(single), Plan(temp)}) {
         check(node->resolved() && node->output().empty() && node->expressions().empty(), "resolved metadata leaves have no row output");
@@ -162,17 +172,17 @@ void identifier_contract() {
     }
 }
 void variable_guard_and_descriptors() {
-    Fixture f; auto prod = NodeFactory<Plugin>::make(CurrentAccess::get()); f.add("prod", prod);
-    auto name = NodeFactory<UnresolvedIdentifier>::make(CurrentAccess::get(), std::vector<std::string>{"prod", "v"}, true);
-    auto literal = NodeFactory<Literal>::make(CurrentAccess::get(), duckdb::Value::INTEGER(1));
-    auto value = NodeFactory<DefaultValueExpression>::make(CurrentAccess::get(), literal, "1");
-    auto create = NodeFactory<CreateVariable>::make(CurrentAccess::get(), name, value, true); auto drop = NodeFactory<DropVariable>::make(CurrentAccess::get(), name, true);
+    Fixture f; auto prod = make_node<Plugin>(); f.add("prod", prod);
+    auto name = make_node<UnresolvedIdentifier>(std::vector<std::string>{"prod", "v"}, true);
+    auto literal = make_node<Literal>(duckdb::Value::INTEGER(1));
+    auto value = make_node<DefaultValueExpression>(literal, "1");
+    auto create = make_node<CreateVariable>(name, value, true); auto drop = make_node<DropVariable>(name, true);
     unsupported([&] { f.rule->apply(create); }); unsupported([&] { f.rule->apply(drop); });
     check(prod->initializations() == 0 && f.session->temp_probes() == 0 && !name->resolved(), "unsupported variable parent is rejected before generic child resolution");
     check(dynamic_cast<const SupportsSubquery *>(&*create) && create->expressions()[0] == value && !value->foldable() && value->data_type() == literal->data_type(), "permanent source default/subquery descriptors carry metadata, no evaluation");
     try { value->to_v2("DECLARE", "v"); throw std::runtime_error("unported V2 default conversion accepted"); }
     catch (const std::logic_error &) {}
-    auto copied = expect<CreateVariable>(create->with_new_children({NodeFactory<UnresolvedIdentifier>::make(CurrentAccess::get(), std::vector<std::string>{"other"})}));
+    auto copied = expect<CreateVariable>(create->with_new_children({make_node<UnresolvedIdentifier>(std::vector<std::string>{"other"})}));
     check(copied->replace() && copied->default_expr() == value && value->original_sql() == "1", "variable child copy retains source flags and default identity");
     auto drop_copy = expect<DropVariable>(drop->clone()); check(drop_copy->if_exists(), "drop source payload retained");
     try { value->to_v2("statement", "column"); throw std::runtime_error("unported V2 default accepted"); } catch (const std::logic_error &) {}

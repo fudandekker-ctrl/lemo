@@ -29,7 +29,17 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/rules/rule_executor.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
+template<class Closure,class... Args> auto make_closure(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return Closure::make(access,std::forward<Args>(args)...);
+}
+
 using namespace cspark::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -83,43 +93,43 @@ protected:
     std::vector<Batch> batches()const override{auto access=CurrentAccess::get();return {{"fixture relations only",fixed_point(5,true),{access.local(fields_.get<0>())}}};}
 private:PlanningFields<cppgc::Member<const Rule<LogicalPlan>>> fields_;
 };
-RelationResolution::NameComparator exact_names(){return RelationResolution::NameComparator::make(CurrentAccess::get(),std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;});}
+RelationResolution::NameComparator exact_names(){return make_closure<RelationResolution::NameComparator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;});}
 auto input(std::string name) {
-    return NodeFactory<UnresolvedRelation>::make(CurrentAccess::get(), std::vector<std::string>{"prod", "ns", std::move(name)});
+    return make_node<UnresolvedRelation>(std::vector<std::string>{"prod", "ns", std::move(name)});
 }
 }
 int main() {
     try {
         using namespace cspark::catalyst;
         cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){AnalysisContext::with_new_analysis_context([&] {
-            auto tables = NodeFactory<Tables>::make(CurrentAccess::get());
-            auto builtin = NodeFactory<Tables>::make(CurrentAccess::get()); builtin->initialize("spark_catalog", CaseInsensitiveStringMap{});
-            auto settings = NodeFactory<CatalogManagerSettings>::make(CurrentAccess::get());
-            settings->register_catalog("prod",CatalogRegistration{CatalogFactory::make(CurrentAccess::get(),std::tuple{tables},[](PlanningOwnerAccess &,const std::tuple<PlanningBorrow<const Tables>> &captures)->PlanningBorrow<const CatalogPlugin>{return std::get<0>(captures);}),CaseInsensitiveStringMap{}});
-            auto manager = NodeFactory<CatalogManager>::make(CurrentAccess::get(), builtin, NodeFactory<Session>::make(CurrentAccess::get()), settings);
-            auto relations = NodeFactory<RelationResolution>::make(CurrentAccess::get(), manager, exact_names());
-            auto rule = NodeFactory<ResolveRelations>::make(CurrentAccess::get(), relations);
+            auto tables = make_node<Tables>();
+            auto builtin = make_node<Tables>(); builtin->initialize("spark_catalog", CaseInsensitiveStringMap{});
+            auto settings = make_node<CatalogManagerSettings>();
+            settings->register_catalog("prod",CatalogRegistration{make_closure<CatalogFactory>(std::tuple{tables},[](PlanningOwnerAccess &,const std::tuple<PlanningBorrow<const Tables>> &captures)->PlanningBorrow<const CatalogPlugin>{return std::get<0>(captures);}),CaseInsensitiveStringMap{}});
+            auto manager = make_node<CatalogManager>(builtin, make_node<Session>(), settings);
+            auto relations = make_node<RelationResolution>(manager, exact_names());
+            auto rule = make_node<ResolveRelations>(relations);
             check(rule->rule_name() == "org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveRelations", "canonical rule identity");
-            auto bridge = NodeFactory<AnalyzerBridgeState>::make(CurrentAccess::get());
+            auto bridge = make_node<AnalyzerBridgeState>();
             AnalysisContext::get()->set_single_pass_resolver_bridge_state(bridge);
             const auto unresolved = input("t");
             unresolved->set_tag_value(LogicalPlan::plan_id_tag, int64_t(0));
-            auto project = NodeFactory<Project>::make(CurrentAccess::get(), std::vector<LogicalPlan::Named>{
-                NodeFactory<UnresolvedAttribute>::make(CurrentAccess::get(), std::vector<std::string>{"id"})}, unresolved);
-            const auto result = CurrentAccess::get().cast<const Project>(NodeFactory<BatchFixture>::make(CurrentAccess::get(),rule)->execute(project));
+            auto project = make_node<Project>(std::vector<LogicalPlan::Named>{
+                make_node<UnresolvedAttribute>(std::vector<std::string>{"id"})}, unresolved);
+            const auto result = CurrentAccess::get().cast<const Project>(make_node<BatchFixture>(rule)->execute(project));
             check(result && result->child()->resolved() && !result->resolved(), "relations rule resolves table while attribute resolution remains separate");
             check(CurrentAccess::get().cast<const SubqueryAlias>(result->child()) && tables->loads() == 1, "real metadata loading through rule executor");
             check(bridge->relations_with_resolved_metadata().size() == 1 &&
                 bridge->relations_with_resolved_metadata().at(unresolved)->fast_equals(*result->child()), "successful resolution published to query bridge");
             check(result->child()->get_tag_value(LogicalPlan::plan_id_tag) == std::optional<int64_t>(0), "zero plan ID through rule transformation");
-            auto validator=NodeFactory<ResolutionValidator>::make(CurrentAccess::get());
+            auto validator=make_node<ResolutionValidator>();
             validator->validate_plan(result->child());
             check(!result->analyzed(), "relation lookup must not certify analyzed status");
             const auto hit = *rule->resolve_relation(input("t"));
             check(tables->loads() == 1 && !(hit->output()[0]->expr_id() == result->child()->output()[0]->expr_id()), "rule helper retains source cache fresh IDs");
             check(rule->apply(result) == result, "rule fixed point identity");
             // Spark 4.0.1 DataSourceResolver handles LogicalRelation, not DSv2.
-            auto single_pass=NodeFactory<Resolver>::make(CurrentAccess::get(),manager);
+            auto single_pass=make_node<Resolver>(manager);
             bool rejected = false;
             try { single_pass->lookup_metadata_and_resolve(unresolved, bridge); }
             catch (const AnalysisException &error) {
@@ -139,11 +149,11 @@ int main() {
             AnalysisContext::get()->set_single_pass_resolver_bridge_state({});
             check(bool(rule->resolve_relation(input("without_bridge"))), "bridge is optional");
             const ColumnResolutionSettings columns{exact_names(), true};
-            auto references=NodeFactory<ResolveReferences>::make(CurrentAccess::get(),manager,columns,PlanningBorrow<const CollationRulesRunner>{},false);
+            auto references=make_node<ResolveReferences>(manager,columns,PlanningBorrow<const CollationRulesRunner>{},false);
             const auto resolved_project = references->apply(result);
             check(resolved_project->resolved() && resolved_project->output()[0]->data_type() == duckdb::LogicalType::INTEGER &&
                   !resolved_project->output()[0]->nullable() && !resolved_project->analyzed(), "real table relation output binds Project in fixed-point rule components");
-            auto project_validator=NodeFactory<ResolutionValidator>::make(CurrentAccess::get());
+            auto project_validator=make_node<ResolutionValidator>();
             project_validator->validate_plan(resolved_project);
         });});
         std::cout << "ResolveRelations contracts passed\n";
