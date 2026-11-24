@@ -1,5 +1,6 @@
 #include "cspark/native_planning/catalyst_inline_table.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_conversion_failure.hpp"
 #include "cspark/native_planning/catalyst_local_relation.hpp"
 #include "cspark/catalyst/expressions/eval_helper.hpp"
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
@@ -74,10 +75,10 @@ execution::PlanningBorrow<const c::LocalRelationData> NativeInlineTableEvaluator
         for (size_t row = start; row < start + count; ++row) {
             for (size_t col = 0; col < types.size(); ++col) {
                 const auto &expression = rows[row][col];
-                auto fail = [&](const std::exception &error) -> void {
+                auto fail = [&](const std::exception &error, c::PlanningFailureHandle cause) -> void {
                     throw c::AnalysisException("INVALID_INLINE_TABLE.FAILED_SQL_EXPRESSION_EVALUATION", "42000",
                         {{"sqlExpr", c::AnyTreeNode::quote_json(expression->sql())}}, table.origin(),
-                        error.what(), std::current_exception());
+                        error.what(), std::move(cause));
                 };
                 try {
                     auto value = compiler.evaluate_constant(c::EvalHelper::prepare_for_eval(expression));
@@ -88,8 +89,16 @@ execution::PlanningBorrow<const c::LocalRelationData> NativeInlineTableEvaluator
                     const auto type = duckdb::ErrorData(error).Type();
                     if (type == duckdb::ExceptionType::INTERRUPT || type == duckdb::ExceptionType::OUT_OF_MEMORY ||
                         type == duckdb::ExceptionType::FATAL) throw;
-                    fail(error);
-                } catch (const std::exception &error) { fail(error); }
+                    auto access = execution::CurrentAccess::get();
+                    auto cause = type == duckdb::ExceptionType::CONVERSION
+                        ? capture_native_conversion_cause(access, std::current_exception())
+                        : c::PlanningFailure::export_handle(access, c::PlanningFailure::capture(access, std::current_exception()));
+                    fail(error, std::move(cause));
+                } catch (const std::exception &error) {
+                    auto access = execution::CurrentAccess::get();
+                    fail(error, c::PlanningFailure::export_handle(access,
+                        c::PlanningFailure::capture(access, std::current_exception())));
+                }
             }
         }
         chunk->SetChildCardinality(count);
