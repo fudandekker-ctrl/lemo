@@ -32,11 +32,12 @@ public:
         return NodeFactory<LocalRelation>::make(access, table.output(), std::move(data));
     }
 };
-class InlineTableTypeCoercion : public execution::PlanningHeapObject {
+class InlineTableTypeCoercion : public cppgc::GarbageCollectedMixin {
 protected:
-    explicit InlineTableTypeCoercion(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+    InlineTableTypeCoercion() noexcept = default;
 public:
     virtual ~InlineTableTypeCoercion() = default;
+    void Trace(cppgc::Visitor *) const override {}
     virtual bool evaluable(const Expression::Ptr &) const = 0;
     virtual std::optional<AnnotatedType> common_type(const Expression::Children &) const = 0;
     virtual Expression::Ptr cast(const Expression::Ptr &, const AnnotatedType &) const = 0;

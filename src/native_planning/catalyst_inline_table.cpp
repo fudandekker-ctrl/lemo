@@ -12,18 +12,18 @@
 #include "cspark/catalyst/expressions/cast.hpp"
 namespace cspark {
 namespace c = catalyst;
-NativeInlineTableEvaluator::NativeInlineTableEvaluator(std::shared_ptr<duckdb::Connection> connection)
-    : connection_(std::move(connection)) {
-    if (!connection_ || !connection_->context) throw std::invalid_argument("inline table requires live native owner");
+NativeInlineTableEvaluator::GCArgs NativeInlineTableEvaluator::prepare(c::PlanningOwnerAccess &, NativePlanningConnection owner) {
+    if (!owner || !owner.get()->context) throw std::invalid_argument("inline table requires live native owner");
+    return {Fields({c::qualify_native(std::move(owner))})};
 }
 bool NativeInlineTableEvaluator::evaluable(const c::Expression::Ptr &expression) const {
-    CatalystExpressionCompiler compiler(*connection_,c::AttributeSeq({}));
+    CatalystExpressionCompiler compiler(*connection(),c::AttributeSeq({}));
     auto native=compiler.compile(expression);
     const auto facts=native_expression_properties(*native);
     return facts.foldable && facts.consistent && !facts.volatile_expression;
 }
 std::optional<c::AnnotatedType> NativeInlineTableEvaluator::common_type(const c::Expression::Children &column) const {
-    CatalystExpressionCompiler compiler(*connection_,c::AttributeSeq({}));
+    CatalystExpressionCompiler compiler(*connection(),c::AttributeSeq({}));
     std::vector<c::AnnotatedType> inputs;
     std::vector<duckdb::LogicalType> types;
     for (const auto &e:column) {
@@ -35,11 +35,11 @@ std::optional<c::AnnotatedType> NativeInlineTableEvaluator::common_type(const c:
         }
     }
     std::optional<duckdb::LogicalType> target;
-    connection_->context->RunFunctionInTransaction([&] {
+    connection()->context->RunFunctionInTransaction([&] {
         duckdb::LogicalType common(duckdb::LogicalType::SQLNULL);
         for (const auto &type:types) {
             duckdb::LogicalType next;
-            if (!duckdb::LogicalType::TryGetMaxLogicalType(*connection_->context,common,type,next)) return;
+            if (!duckdb::LogicalType::TryGetMaxLogicalType(*connection()->context,common,type,next)) return;
             common=std::move(next);
         }
         target=duckdb::LogicalType::NormalizeType(common);
@@ -48,12 +48,12 @@ std::optional<c::AnnotatedType> NativeInlineTableEvaluator::common_type(const c:
     return c::AnnotatedType(*target,c::merge_common_type_annotations(*target,inputs));
 }
 c::Expression::Ptr NativeInlineTableEvaluator::cast(const c::Expression::Ptr &e,const c::AnnotatedType &target) const {
+    CatalystExpressionCompiler compiler(*connection(),c::AttributeSeq({}));
     auto access = execution::CurrentAccess::get();
-    CatalystExpressionCompiler compiler(*connection_,c::AttributeSeq({}));
-    return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access, e,target.native_type,c::CastMode::Native,
+    return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,e,target.native_type,c::CastMode::Native,
         std::optional<c::NativeCastBinding>{},target.annotations));
 }
-std::shared_ptr<const c::LocalRelationData> NativeInlineTableEvaluator::evaluate(const c::ResolvedInlineTable &table) const {
+execution::PlanningBorrow<const c::LocalRelationData> NativeInlineTableEvaluator::evaluate(const c::ResolvedInlineTable &table) const {
     const auto output = table.output();
     const auto rows = table.rows();
     duckdb::vector<duckdb::LogicalType> types;
@@ -65,11 +65,11 @@ std::shared_ptr<const c::LocalRelationData> NativeInlineTableEvaluator::evaluate
                 throw c::CatalystInternalError("ResolvedInlineTable expression/output type mismatch", table.origin());
         }
     }
-    CatalystExpressionCompiler compiler(*connection_, c::AttributeSeq({}));
+    CatalystExpressionCompiler compiler(*connection(), c::AttributeSeq({}));
     std::vector<duckdb::unique_ptr<duckdb::DataChunk>> chunks;
     for (size_t start = 0; start < rows.size(); start += STANDARD_VECTOR_SIZE) {
         auto chunk = duckdb::make_uniq<duckdb::DataChunk>();
-        chunk->Initialize(*connection_->context, types);
+        chunk->Initialize(*connection()->context, types);
         const auto count = std::min<size_t>(STANDARD_VECTOR_SIZE, rows.size() - start);
         for (size_t row = start; row < start + count; ++row) {
             for (size_t col = 0; col < types.size(); ++col) {
@@ -97,6 +97,6 @@ std::shared_ptr<const c::LocalRelationData> NativeInlineTableEvaluator::evaluate
     }
     std::vector<std::reference_wrapper<duckdb::DataChunk>> references;
     for (const auto &chunk : chunks) references.push_back(*chunk);
-    return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(connection_, std::move(types), references));
+    return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(connection_lease(), std::move(types), references));
 }
 } // namespace cspark
