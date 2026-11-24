@@ -243,24 +243,28 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             }
         }
         if (const auto aggregation=plan_cast<const aggregate::HashAggregateExec>(node)) {
-            if (!aggregation->is_streaming() && !aggregation->aggregate_expressions().empty() && aggregation->aggregate_expressions().front() && node->children().size()==1) {
-                const auto mode=aggregation->aggregate_expressions().front()->mode();
-                if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final) &&
-                    std::all_of(aggregation->aggregate_expressions().begin(),aggregation->aggregate_expressions().end(),[&](const auto &call) {
-                        return call && call->mode()==mode && !call->is_distinct();
-                    })) {visit(node->children()[0]);return;}
+            if (!aggregation->is_streaming()) {
+                const auto calls = aggregation->aggregate_expressions();
+                if (!calls.empty() && calls.front() && node->children().size()==1) {
+                    const auto mode=calls.front()->mode();
+                    if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final) &&
+                        std::all_of(calls.begin(),calls.end(),[&](const auto &call) {
+                            return call && call->mode()==mode && !call->is_distinct();
+                        })) {visit(node->children()[0]);return;}
+                }
             }
         }
         if (const auto aggregation=plan_cast<const aggregate::SortAggregateExec>(node)) {
-            if (!aggregation->is_streaming() && !aggregation->grouping_expressions().empty() &&
-                    !aggregation->aggregate_expressions().empty() && aggregation->aggregate_expressions().front() &&
-                    node->children().size()==1) {
-                const auto mode=aggregation->aggregate_expressions().front()->mode();
-                if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final || mode==c::AggregateMode::Complete) &&
-                        std::all_of(aggregation->aggregate_expressions().begin(),aggregation->aggregate_expressions().end(),[&](const auto &call) {
-                            return call && call->mode()==mode && !call->is_distinct();
-                        }) && exchange::ValidateRequirements::validate_node(*aggregation)) {
-                    visit(node->children()[0]);return;
+            if (!aggregation->is_streaming() && !aggregation->grouping_expressions().empty()) {
+                const auto calls = aggregation->aggregate_expressions();
+                if (!calls.empty() && calls.front() && node->children().size()==1) {
+                    const auto mode=calls.front()->mode();
+                    if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final || mode==c::AggregateMode::Complete) &&
+                            std::all_of(calls.begin(),calls.end(),[&](const auto &call) {
+                                return call && call->mode()==mode && !call->is_distinct();
+                            }) && exchange::ValidateRequirements::validate_node(*aggregation)) {
+                        visit(node->children()[0]);return;
+                    }
                 }
             }
             throw UnsupportedQueryExecutionPath("native SortAggregate phase or ordered input is not qualified");
@@ -291,10 +295,13 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(node);
         const bool single = shuffle && plan_cast<const c::SinglePartition>(shuffle->output_partitioning());
         const auto hash = shuffle ? plan_cast<const c::HashPartitioning>(shuffle->output_partitioning()) : PlanningBorrow<const c::HashPartitioning>();
-        const bool native_hash = hash && hash->num_partitions() >= 2 && hash->num_partitions() <= 4096 &&
-            !hash->expressions().empty() && std::all_of(hash->expressions().begin(), hash->expressions().end(), [](const auto &key) {
+        const bool native_hash = [&] {
+            if (!hash || hash->num_partitions() < 2 || hash->num_partitions() > 4096) return false;
+            const auto keys = hash->expressions();
+            return !keys.empty() && std::all_of(keys.begin(), keys.end(), [](const auto &key) {
                 return bool(plan_cast<const c::AttributeReference>(key)) && key->deterministic();
             });
+        }();
         if ((plan_cast<const ProjectExec>(node) || plan_cast<const FilterExec>(node) || single || native_hash || native_sort || native_limit) &&
                 node->children().size() == 1) {
             visit(node->children()[0]); return;
