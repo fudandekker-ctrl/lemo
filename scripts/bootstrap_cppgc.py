@@ -377,6 +377,7 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
             'is_component_build': False, 'is_debug': build_type == 'Debug',
             'target_cpu': arch, 'clang_base_path': str(Path(ident['toolchain']['cxx']['path']).parent.parent),
             'clang_use_chrome_plugins': False, 'use_custom_libcxx': False,
+            'use_rtti': True,
             'v8_enable_i18n_support': False, 'v8_enable_webassembly': False,
             'use_lld': False, 'treat_warnings_as_errors': False,
             'symbol_level': 2 if build_type != 'Release' else 0}
@@ -420,7 +421,7 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
         frameworks.update(item.get('frameworks', []))
     run([ident['toolchain']['ninja']['path'], '-C', out, '-j', jobs, 'cppgc'], cwd=source, env=environment)
     commands = json.loads(run([ident['toolchain']['ninja']['path'], '-C', out, '-t', 'compdb'], capture=True))
-    objects = []
+    objects, cxx_abi = [], {}
     for entry in commands:
         directory = Path(entry.get('directory', out))
         if not directory.is_absolute():
@@ -434,8 +435,17 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
         obj = (directory / words[words.index('-o') + 1]).resolve()
         if obj.suffix not in ('.o', '.obj'):
             continue
-        if filename.endswith(('.cc', '.cpp', '.cxx')) and '-std=c++17' not in words:
-            raise RuntimeError('cppgc object does not use verified C++17: ' + filename)
+        if filename.endswith(('.cc', '.cpp', '.cxx', '.mm')):
+            if '-std=c++17' not in words:
+                raise RuntimeError('cppgc object does not use verified C++17: ' + filename)
+            if '-fno-rtti' in words:
+                raise RuntimeError('cppgc object disables required RTTI: ' + filename)
+            exception_flags = [word for word in words if word in ('-fexceptions', '-fno-exceptions')]
+            if not exception_flags or exception_flags[-1] != '-fno-exceptions':
+                raise RuntimeError('cppgc object differs from the retained upstream no-exceptions policy: ' + filename)
+            cxx_abi[str(obj.relative_to(out))] = {
+                'rtti': 'explicit-enabled' if '-frtti' in words else 'clang-driver-default-enabled',
+                'exceptions': 'explicit-disabled'}
         if '-fPIC' not in words:
             raise RuntimeError('cppgc object is not PIC: ' + filename)
         objects.append(obj)
@@ -492,6 +502,8 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
                     shutil.copy2(license_file, stage / 'licenses' / (label + '-' + license_file.name))
         manifest = {'identity': ident, 'gn_args': args, 'gn_root_patterns': ['//:cppgc'],
                     'targets': sorted(closure),
+                    'cxx_abi': {'requested_rtti': True, 'objects': cxx_abi,
+                                'exception_boundary': 'GC construction, Trace and finalization must not throw; collector retains upstream -fno-exceptions'},
                     'objects': {str(obj.relative_to(out)): digest(obj) for obj in objects},
                     'defines': public_defines, 'libraries': sorted(libraries), 'frameworks': sorted(frameworks),
                     'gn_binary_sha256': digest(gn), 'gn_commit_description': gn_description,
