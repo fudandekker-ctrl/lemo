@@ -18,25 +18,41 @@
 #include "cspark/catalyst/expressions/support_query_context.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include <iostream>
+#include "../planning_fixture.hpp"
 
 namespace {
 using namespace cspark::catalyst;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 class ContextExpr final : public SupportQueryContextExpression<UnaryExpression> {
+    using Fields = PlanningFields<bool>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; PreparedQueryContext context; Fields fields; };
+    friend struct cspark::catalyst::NodeFactory<ContextExpr>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, bool enabled) {
+        auto origin = capture_origin();
+        auto children = prepare_children(access, Children{std::move(child)});
+        auto context = prepare_query_context(enabled);
+        return {std::move(origin), std::move(children), std::move(context), Fields(std::make_tuple(enabled))};
+    }
 public:
-    ContextExpr(Ptr child, bool enabled) : SupportQueryContextExpression(std::move(child)), enabled_(enabled) { initialize_query_context(); }
-    std::shared_ptr<const QueryContext> init_query_context() const override { return enabled_ ? origin().context() : nullptr; }
+    ContextExpr(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SupportQueryContextExpression(access, std::move(args.origin), std::move(args.children), std::move(args.context)),
+          fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { SupportQueryContextExpression::Trace(visitor); fields_.Trace(visitor); }
+    std::shared_ptr<const QueryContext> init_query_context() const override { return enabled() ? origin().context() : nullptr; }
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     std::string node_name() const override { return "ContextExpr"; }
     std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
-    bool same_parameters(const Expression &other) const override { return enabled_ == static_cast<const ContextExpr &>(other).enabled_; }
-    size_t parameter_hash() const override { return static_cast<size_t>(enabled_); }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<ContextExpr>(children.at(0), enabled_); }
+    bool same_parameters(const Expression &other) const override { return enabled() == static_cast<const ContextExpr &>(other).enabled(); }
+    size_t parameter_hash() const override { return static_cast<size_t>(enabled()); }
+    Ptr copy_with_children(Children children) const override { return planning_node<ContextExpr>(children.at(0), enabled()); }
 private:
-    const bool enabled_;
+    bool enabled() const { return fields_.get<0>(); }
+    const Fields fields_;
 };
 Origin sql_origin(std::u16string text) {
     Origin origin;
@@ -45,12 +61,12 @@ Origin sql_origin(std::u16string text) {
     return origin;
 }
 void context_contracts() {
-    auto source = CurrentOrigin::with_origin(sql_origin(u"original[index]"), [&] { return std::make_shared<ContextExpr>(Literal::true_literal(), true); });
+    auto source = CurrentOrigin::with_origin(sql_origin(u"original[index]"), [&] { return planning_node<ContextExpr>(Literal::true_literal(), true); });
     auto saved = source->get_context_or_null();
-    check(saved && saved->fragment() == u"original[index]", "source SQL context captured after concrete constructor flags are initialized");
-    auto disabled = std::make_shared<ContextExpr>(Literal::false_literal(), false);
+    check(saved && saved->fragment() == u"original[index]", "source SQL context captures the concrete enabled flag during preparation");
+    auto disabled = planning_node<ContextExpr>(Literal::false_literal(), false);
     check(!disabled->get_context_or_null(), "disabled expression returns null context");
-    auto destination = CurrentOrigin::with_origin(sql_origin(u"other[index]"), [&] { return std::make_shared<ContextExpr>(Literal::false_literal(), true); });
+    auto destination = CurrentOrigin::with_origin(sql_origin(u"other[index]"), [&] { return planning_node<ContextExpr>(Literal::false_literal(), true); });
     source->set_tag_value(TreeNodeTag<int>{"source"}, 1);
     destination->set_tag_value(TreeNodeTag<int>{"own"}, 2);
     const AnyTreeNode &base = *destination;
@@ -62,15 +78,15 @@ void context_contracts() {
     base.copy_tags_from(*source);
     base.copy_tags_from(*Literal::false_literal());
     check(destination->get_context_or_null() == saved, "ordinary expression does not clear supported context");
-    auto replacement = std::dynamic_pointer_cast<const ContextExpr>(source->with_new_children({Literal::false_literal()}));
+    auto replacement = planning_cast<const ContextExpr>(source->with_new_children({Literal::false_literal()}));
     check(replacement && replacement->get_context_or_null() == saved, "withNewChildren copies saved context rather than regenerated Origin object");
-    auto cloned = std::dynamic_pointer_cast<const ContextExpr>(source->clone());
+    auto cloned = planning_cast<const ContextExpr>(source->clone());
     check(cloned && cloned != source && cloned->get_context_or_null() == saved, "deep clone preserves source context snapshot");
-    auto rebuilt_without_origin = CurrentOrigin::with_origin(Origin{}, [&] { return std::make_shared<ContextExpr>(Literal::false_literal(), true); });
+    auto rebuilt_without_origin = CurrentOrigin::with_origin(Origin{}, [&] { return planning_node<ContextExpr>(Literal::false_literal(), true); });
     rebuilt_without_origin->copy_tags_from(*source);
     check(rebuilt_without_origin->get_context_or_null() == saved && rebuilt_without_origin->origin().sql_text == nullptr,
         "context survives reconstruction with no Origin without rewriting node Origin");
-    auto transformed = std::dynamic_pointer_cast<const ContextExpr>(source->transform_up([](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
+    auto transformed = planning_cast<const ContextExpr>(source->transform_up([](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
         if (node->fast_equals(*Literal::true_literal())) return Literal::false_literal();
         return {};
     }));
@@ -81,6 +97,6 @@ void context_contracts() {
 }
 }
 int main() {
-    try { context_contracts(); std::cout << "Expression query context contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { context_contracts(); }); host.close(); std::cout << "Expression query context contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
