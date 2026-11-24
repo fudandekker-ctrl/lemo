@@ -612,3 +612,5 @@ collector 05f5e801c 的[Context/cache关联四项报告](../../../../spark-lp-ep
 原Stage夹具新增实际Broadcast stage LP包装和四分支输入，检查左右/双侧广播、actual PlanLater孩子、NULL-safe双键、null-aware on/off、residual条件、原PP对象返回、普通/间接包裹Stage不误认及不提交工作。source factory仅为INTEGER夹具供应固定默认Literal，不声明其他类型已对齐。此包与Broadcast Stage实现尚未构建/运行、未新增独立审查；不自动装入默认Planner或解除set_logical_link保护，实际AdaptiveSparkPlanExec重规划/控制器环仍是后继主干。
 
 Broadcast Stage/完整策略集中首轮 `20261125-aqe-broadcast-stage-strategy-r1` 产品库编译成功，新增null-aware夹具未直接包含null_expressions.hpp导致IsNull不可见，零测试执行；现补直接头，不改产品、断言或验证选择。runner的environment-failure标签不作为依赖环境归因，首轮报告保留，待同组六项重验。
+
+collector 5a7ba59ad 的六项r2全部构建，QE/JoinSelection/Planner/reuse/module边界五项通过；Stage停新增null-aware断言。BinaryComparison::deterministic在无原生绑定时按合同为false，ExtractSingleColumnNullAwareAntiJoin的semantic_equals因而保守拒绝，不是生产extractor缺陷。夹具现按原join_selection_test的已绑定INTEGER域补consistent/nonvolatile/no-throw等比较事实，并独立核deterministic前置；NULL-safe与ordering绑定各保正确角色，不改原null-aware断言/产品/类型覆盖声明。后续只补验Stage，复用同产品制品的其余五项，不以重复回归填表。

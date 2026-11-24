@@ -428,8 +428,15 @@ void logical_stage_strategy() {
     BroadcastSource source_left(exchange_left), source_right(exchange_right);
     auto planned_left = make<aq::LogicalQueryStage>(left, source_left.stage);
     auto planned_right = make<aq::LogicalQueryStage>(right, source_right.stage);
-    auto equal = make<c::EqualTo>(a, b);
-    auto residual = make<c::GreaterThan>(a, make<c::Literal>(duckdb::Value::INTEGER(0)));
+    // Match the existing JoinSelection metadata fixture's resolved INTEGER
+    // domain. An unbound comparison is intentionally not deterministic.
+    c::NativeComparisonBinding binding; binding.input_type = duckdb::LogicalType::INTEGER;
+    binding.consistent = true; binding.volatile_expression = false; binding.can_throw = false;
+    binding.null_intolerant = true; binding.substitution_safe = true;
+    auto equal = make<c::EqualTo>(a, b, binding);
+    check(equal->deterministic(), "strategy fixture requires a resolved deterministic equality");
+    auto ordering_binding = binding; ordering_binding.ordering = true;
+    auto residual = make<c::GreaterThan>(a, make<c::Literal>(duckdb::Value::INTEGER(0)), ordering_binding);
     auto joined = [&](LP l, LP r, c::Expression::Ptr condition, c::JoinType::Ptr type = {}) {
         if (!type) type = make<c::Inner>();
         return make<c::Join>(l, r, type, condition, c::JoinHint::NONE);
@@ -444,7 +451,7 @@ void logical_stage_strategy() {
     auto both_hash = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(planned_left, planned_right, equal)).at(0));
     check(left_hash && both_hash && left_hash->build_side() == c::BuildLeft && both_hash->build_side() == c::BuildLeft,
         "stage strategy must prefer the existing left broadcast when both are available");
-    auto null_safe = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(left, planned_right, make<c::EqualNullSafe>(a, b))).at(0));
+    auto null_safe = cast<e::joins::BroadcastHashJoinExec>(strategy->apply(joined(left, planned_right, make<c::EqualNullSafe>(a, b, binding))).at(0));
     check(null_safe && null_safe->left_keys().size() == 2 && null_safe->right_keys().size() == 2,
         "stage strategy must preserve the complete null-safe key expansion");
     auto anti = joined(left, planned_right, make<c::Or>(equal, make<c::IsNull>(equal)), make<c::LeftAnti>());
