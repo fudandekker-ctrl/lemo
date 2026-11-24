@@ -58,8 +58,10 @@ private:
     const std::unique_ptr<AdaptiveMaterializationObserver> next_;
     const std::shared_ptr<FinalResultLoss> loss_;
 };
-void final_result_recovery(const Directory &directory) {
-    DuckDBExecutor oracle((directory.path/"final-result-oracle").string());
+void final_result_recovery(const Directory &directory,QueryResultDelivery delivery=QueryResultDelivery::LocalFile) {
+    const bool remote=delivery==QueryResultDelivery::RemotePartitions;
+    const auto suffix=std::string(remote?"remote":"local");
+    DuckDBExecutor oracle((directory.path/("final-result-oracle-"+suffix)).string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
@@ -67,7 +69,8 @@ void final_result_recovery(const Directory &directory) {
     check(built.session.expired() && built.runtime.expired() && !built.source.expired(),
         "final-result fixture changed qualified observer metadata or planning owner lifetime");
     FileBackedShuffleFixture file_outputs;
-    const auto first_root=directory.path/"final-result-worker-a",second_root=directory.path/"final-result-worker-b";
+    const auto first_root=directory.path/("final-result-worker-a-"+suffix),
+        second_root=directory.path/("final-result-worker-b-"+suffix);
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",first_root);
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",second_root);
     file_outputs.restore();first.start();second.start();
@@ -81,10 +84,10 @@ void final_result_recovery(const Directory &directory) {
         return std::make_unique<FinalResultLossObserver>(original(std::move(definition)),loss);
     };
     built.execution.query.adaptive=std::move(adaptive);
-    const auto job_path=directory.path/"final-result-recovery";
+    const auto job_path=directory.path/("final-result-recovery-"+suffix);
     {
         test::RegisteredCoordinator coordinator(job_path,{first.endpoint(),second.endpoint()});
-        const auto result=coordinator.execute(built.execution.query); // LocalFile, never RemotePartitions.
+        const auto result=coordinator.execute_result(built.execution.query,delivery);
         const auto attempts=coordinator.attempts();
         source_job_completed(*built.observed,attempts,1);
         check(loss->removed && loss->completed.size()==2 &&
@@ -117,7 +120,51 @@ void final_result_recovery(const Directory &directory) {
             }
         }
         check(maps==3 && finals==1 && invalidated==1,"final-result recovery changed source reuse or exact result retry domain");
-        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        std::string actual;
+        std::set<std::pair<std::string,std::string>> retained_owners;
+        if(remote) {
+            check(result.remote_files.size()==receipts.size(),
+                "retained final recovery omitted or duplicated a current nonempty result receipt");
+            std::set<uint32_t> outputs;
+            std::string paths;
+            for(size_t i=0;i<result.remote_files.size();++i) {
+                const auto &file=result.remote_files[i];
+                check(file.identity==receipts.at(i).selected->identity && file.output<receipts.at(i).selected->outputs.size() &&
+                    outputs.insert(receipts.at(i).output_id).second && file.bytes && !file.key.empty(),
+                    "retained final recovery selected a stale, foreign or empty output receipt");
+                const auto &selected=receipts.at(i).selected->outputs.at(file.output);
+                check(selected.port==loss->port && selected.rows && selected.bytes==file.bytes,
+                    "retained final recovery receipt changed the actual selected result payload");
+                const auto path=directory.path/("final-result-download-"+suffix+"-"+std::to_string(i)+".parquet");
+                NetworkClient(file.owner,30000).download(file.key,file.bytes,path);
+                const auto fingerprint=fingerprint_local_file(path);
+                check(fingerprint.bytes==file.bytes && fingerprint.sha256==file.sha256,
+                    "retained final recovery download differs from its real immutable bytes/SHA receipt");
+                const auto &snapshot=*receipts.at(i).definition;
+                const auto &stages=snapshot.plan().stages;
+                const auto stage=std::find_if(stages.begin(),stages.end(),[&](const auto &value) {
+                    return value.id==file.identity.stage_id;
+                });
+                check(stage!=stages.end(),"retained final recovery receipt has no actual current Stage");
+                const auto task=std::find_if(stage->tasks.begin(),stage->tasks.end(),[&](const auto &value) {
+                    return value.id==file.identity.task_id;
+                });
+                check(task!=stage->tasks.end(),"retained final recovery receipt has no actual current Task");
+                const auto frozen=native_output_fragment(plan_native_fragment(*stage,*task),loss->port).output_schema;
+                const auto schema=discover_parquet_table({path}).schema;
+                check(schema.size()==frozen.size(),"retained final recovery downloaded schema width changed");
+                for(size_t column=0;column<schema.size();++column)
+                    check(schema[column].name==frozen[column].name && schema[column].type==frozen[column].type,
+                        "retained final recovery downloaded schema differs from the current selected Task definition");
+                if(!paths.empty())paths+=',';
+                paths+=sql_string(path.string());
+                retained_owners.emplace(file.owner.str(),file.incarnation);
+            }
+            actual="SELECT * FROM read_parquet(["+paths+"])";
+        } else {
+            check(result.remote_files.empty(),"LocalFile final recovery acquired unrequested retained output");
+            actual="SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")";
+        }
         const auto expected="SELECT key,count(value),count(*) FROM "+source+" GROUP BY key";
         check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
             "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows==0,
@@ -125,10 +172,16 @@ void final_result_recovery(const Directory &directory) {
         std::ifstream log(job_path/"events.log");
         check(bool(log),"final-result recovery event log missing");
         const std::string events((std::istreambuf_iterator<char>(log)),{});
-        check(events.find("final Worker output unavailable; DAGScheduler resubmission")!=std::string::npos,
-            "final-result recovery did not cross the original terminal fetch resubmission path");
+        const auto reason=remote?"final result retention unavailable; DAGScheduler resubmission":
+            "final Worker output unavailable; DAGScheduler resubmission";
+        check(events.find(reason)!=std::string::npos,
+            "final-result recovery did not cross its original terminal delivery resubmission path");
+        for(const auto &owner:retained_owners)
+            check(NetworkClient(Endpoint::parse(owner.first),30000).release_results(owner.second,loss->removed->query_id),
+                "retained final recovery did not release its actual Worker result lease");
         check(observed.created==1 && observed.closed==1,"final-result retry leaked or replaced its original observer");
-        std::cout<<"NATIVE_JOB_FINAL_RESULT_RECOVERY maps=3 final_selected=2 publication_receipts=1 generations="
+        std::cout<<"NATIVE_JOB_FINAL_RESULT_RECOVERY delivery="<<suffix
+            <<" maps=3 final_current_selected=1 final_invalidated=1 publication_receipts=1 generations="
             <<loss->completed.front()->generation<<"->"<<loss->completed.back()->generation<<'\n';
     }
     std::weak_ptr<const scheduler::ActiveJob> released=built.observed->jobs.front();

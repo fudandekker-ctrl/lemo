@@ -428,3 +428,5 @@ Native Result Job恢复验证：[集中报告](../../runs/test-runner/20261124-n
 Native Job新增独立网络3执行已在[最终补验](../../runs/test-runner/20261124-native-job-lifecycle-final-attempts/report.json)通过：publication后重入取消被拒且listener原异常独立交action failure，注册后派发前真实取消/排空/解绑，以及真实final文件单次丢失后原DAG补算同Job/新round/当前Attempt完整袋且源map复用。原AQE8+重放54及generation恢复保持，不将新3次混入原计数。先前lifecycle异常强等、eligible observer输入寿命、history状态累计三处fixture预期错误已按实际owner合同修，产品未改；各失败报告保留。RemotePartitions retain故障、Worker运行中取消与完整application/mapJob仍未验；新增测试delta待独立复审，不升级模块。
 
 Native Job B后续正式[PG spark-read](../../runs/test-runner/20261124-native-job-pg/report.json)32正例/23拒绝通过，实际query-history确认native_job注册/成功事件，补QueryService::bind_execution及RemotePartitions成功交付实证。03ed21eb完整4文件独立复审无新增测试缺陷，残留旧待验文档P3已原位修正，复审未重跑。Remote retain故障、Worker运行中取消及完整application/mapJob仍缺证，不升级整模块。
+
+Native Job结果交付恢复的Remote retain分支已通过[实际网络](../../runs/test-runner/20261124-native-job-remote-recovery/report.json)：共享原Local逻辑、另加独立Remote故障执行，核真实retention失效原DAG补算/Job身份/当前receipt/源复用及实际下载bytes/SHA/schema/完整袋与lease释放。产品未改；新delta待独立审查，运行中取消及完整application/mapJob仍缺，不升级整模块。

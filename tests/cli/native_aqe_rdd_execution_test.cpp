@@ -1,3 +1,4 @@
+#include "cspark/common/fingerprint.hpp"
 #include <fstream>
 #include <cstdlib>
 #include <unistd.h>
@@ -709,7 +710,7 @@ int main() {
             return internal::config::EnvProvider{}.get(key);
         }));
         auto root=util::ThreadContext::bind_root();Directory directory;run(directory);
-        generation_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);directory.success=true;
+        generation_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);directory.success=true;
         std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

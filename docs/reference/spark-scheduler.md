@@ -1,6 +1,6 @@
 # Spark Stage：结构对应与元数据合同
 
-本页维护固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的Stage结构、StageInfo/RDDInfo/TaskLocation及对应接缝。上游逐文件定位归[固定索引](spark-porting.md#runtime-scheduler)，运行输出权威归[现有Shuffle交接](rdd-core.md#shuffle-dependency-port-map)，规划引用图寿命归[既有门槛](spark-aqe.md#planning-graph-lifetime)，运行Stage/Job退出边界见[本页核查](#runtime-job-lifetime)。[永久Stage节点/工厂/attempt](#stage-core)已迁入；Job回链写入口仅为未来DAGScheduler私有入口，尚未接入生产登记/调度及终态清理。
+本页维护固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的Stage结构、StageInfo/RDDInfo/TaskLocation及对应接缝。上游逐文件定位归[固定索引](spark-porting.md#runtime-scheduler)，运行输出权威归[现有Shuffle交接](rdd-core.md#shuffle-dependency-port-map)，规划引用图寿命归[既有门槛](spark-aqe.md#planning-graph-lifetime)，运行Stage/Job退出边界见[本页核查](#runtime-job-lifetime)。[永久Stage节点/工厂/attempt](#stage-core)已迁入；native Result Job已沿[明确输入适配](#native-result-job-handoff)接入现唯一DAG的生产登记与围栏后清理；完整源DAGScheduler/application宿主及mapJob仍未接入。
 
 ## Stage主干逐项对应
 
@@ -44,7 +44,7 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 <a id="runtime-job-lifetime"></a>
 ## 运行Stage/Job：正常退出与停服的不同合同
 
-**状态：用户已确认终态显式清理方向；EventLoop退出基础已移植，Stage/Job终态清理尚未实现，节点与私有回链接口见[Stage core](#stage-core)。** 本节固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读Stage.scala、ResultStage.scala、ShuffleMapStage.scala、ActiveJob.scala、JobWaiter.scala、DAGScheduler有关登记/cleanup/cancel/stop/error出口、DAGSchedulerEvent及util/EventLoop.scala；测试核读DAGSchedulerSuite的相关分支和EventLoopSuite全文。主线程复核了下表关键原文；未运行JVM或C++调度实验。路径均相对core/src/main/scala/org/apache/spark。
+**状态：用户已确认终态显式清理方向；EventLoop退出基础已移植，native Result Job的正常及派发前取消终态清理已有限定运行证据，完整application停服/mapJob等仍未闭合；适配见[当前接缝](#native-result-job-handoff)，源节点见[Stage core](#stage-core)。** 本节固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读Stage.scala、ResultStage.scala、ShuffleMapStage.scala、ActiveJob.scala、JobWaiter.scala、DAGScheduler有关登记/cleanup/cancel/stop/error出口、DAGSchedulerEvent及util/EventLoop.scala；测试核读DAGSchedulerSuite的相关分支和EventLoopSuite全文。主线程复核了下表关键原文；本节原取证未运行JVM调度实验；后继native运行范围见当前接缝。路径均相对core/src/main/scala/org/apache/spark。
 
 | 实际源码 | 原行为 / 对C++适配的约束 |
 |---|---|
@@ -460,3 +460,5 @@ Native Job B恢复运行记录：[17main集中](../../runs/test-runner/20261124-
 [独立生命周期/末端恢复网络](../../runs/test-runner/20261124-native-job-lifecycle-final-attempts/report.json)及documentation通过：新增3执行核publication后listener重入cancel=false及原异常action交付、Job注册后非阻塞拒绝result reserve配合异步真实cancel/排空、final completed后精确删一个非空真实Worker结果文件→原final fetch resubmission→同Job/新round/新selected Attempt，源3map复用、完整袋/回链/最后根释放。测试不改产品、RPC或执行权威。取消异常observer.close与failure listener核同原exception_ptr，外部run规范化新Cancelled仅核类型；原selected history被失效后状态是invalidated，不按累计selected计数。只证明派发前取消及LocalFile下载恢复，Remote retain失败/Worker运行中取消/完整application宿主仍未证。新增delta尚待独立复审。
 
 本增量[正式PG spark-read](../../runs/test-runner/20261124-native-job-pg/report.json)通过；[acceptance](../../runs/pg-resident-kgd81qe3/spark-read-acceptance.json)32正例/23拒绝，实际Master query-history含native Job注册/成功事件，认证QueryService::bind_execution私有附件到RemotePartitions交付，并不证明retain故障恢复。03ed21eb完整4文件测试/docs独立复审未发现新增测试缺陷，指出80行及首轮恢复记录残留旧待验状态，现已原位修正；review只读核实际报告未自行运行。
+
+RemotePartitions retain失效后继实证：[共享Local/Remote网络及documentation](../../runs/test-runner/20261124-native-job-remote-recovery/report.json)通过。两delivery各独立一次在final completed后删除唯一已选非空文件，Local走原download失效、Remote走原retention失效，均核同Job新round/新generation、精确旧Attempt invalidated/当前Attempt selected、源3map复用与完整袋。Remote还从真实Worker下载最终文件核bytes/SHA/当前schema并释放lease，不以诊断清单代替payload。原矩阵与前述两lifecycle保持，不混合计数。该增量仅测试，Worker运行中取消/完整application宿主仍未验；新增delta待独立复审。
