@@ -63,13 +63,13 @@ NormalizePlan::Ptr NormalizePlan::normalize_expr_ids(const Ptr &plan) {
     if (!plan) throw std::invalid_argument("null NormalizePlan plan");
     return plan->transform_all_expressions([](const Expr &e) -> std::optional<Expr> {
         if (const auto s = CurrentAccess::get().cast<const ScalarSubquery>(e))
-            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ScalarSubquery>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->join_cond(),s->hint(),s->may_have_count_bug(),s->need_single_join()); }();
+            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ScalarSubquery>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->join_cond(),s->owned_hint(),s->may_have_count_bug(),s->need_single_join()); }();
         if (const auto s = CurrentAccess::get().cast<const LateralSubquery>(e))
-            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<LateralSubquery>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->join_cond(),s->hint()); }();
+            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<LateralSubquery>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->join_cond(),s->owned_hint()); }();
         if (const auto s = CurrentAccess::get().cast<const Exists>(e))
-            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Exists>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->join_cond(),s->hint()); }();
+            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Exists>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->join_cond(),s->owned_hint()); }();
         if (const auto s = CurrentAccess::get().cast<const ListQuery>(e))
-            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ListQuery>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->num_cols(),s->join_cond(),s->hint(),s->legacy_in_subquery_nullability()); }();
+            return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ListQuery>::make(planning_access,normalize_expr_ids(s->plan()),s->outer_attrs(),ExprId(0),s->num_cols(),s->join_cond(),s->owned_hint(),s->legacy_in_subquery_nullability()); }();
         if (const auto a = CurrentAccess::get().cast<const AttributeReference>(e)) return normalized_attribute(*a);
         if (const auto a = CurrentAccess::get().cast<const Alias>(e)) return normalized_alias(*a);
         if (const auto outer = CurrentAccess::get().cast<const OuterReference>(e)) {
