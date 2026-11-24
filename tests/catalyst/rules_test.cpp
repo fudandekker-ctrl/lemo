@@ -15,17 +15,22 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "cspark/catalyst/rules/planning_rules_settings.hpp"
 #include "cspark/catalyst/rules/rule_id_error.hpp"
 #include "cspark/sql/internal/sql_conf.hpp"
 #include "cspark/sql/internal/sql_conf_module.hpp"
 #include <iostream>
+#include <atomic>
+#include <limits>
 #include <thread>
 #include <type_traits>
 
 namespace {
 using namespace cspark::catalyst;
-class Node : public TreeNode<Node> {};
+class Node : public TreeNode<Node> {
+protected:
+    Node(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : TreeNode(access,std::move(origin)) {}
+};
 using Ptr = Node::Ptr;
 static_assert(std::is_base_of_v<SQLConfHelper, Rule<Node>>,
     "Spark Rule inherits SQLConfHelper");
@@ -36,45 +41,150 @@ template<class F> void rejects(F action, const std::string &message) {
     throw std::runtime_error("expected error: " + message);
 }
 // Test metadata only; no SQL expression evaluation in the planning framework.
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
 class Number final : public LeafLike<Node> {
+    friend struct cspark::catalyst::NodeFactory<Number>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<int> fields; };
+    struct Prepared { GCArgs args; };
+    static Prepared prepare(PlanningOwnerAccess &access, int value) {
+        auto origin = capture_origin();
+        auto children = prepare_children(access, {});
+        return {{std::move(origin), std::move(children), std::make_tuple(value)}};
+    }
 public:
-    explicit Number(int value) : LeafLike(Children{}), value(value) {}
-    const int value;
+    Number(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    ~Number() noexcept override = default;
+    int value() const { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafLike::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Number"; }
-    std::string arg_string(size_t) const override { return std::to_string(value); }
-    std::string code_arguments() const override { return std::to_string(value); }
-    JsonFields json_fields() const override { return {{"value", std::to_string(value)}}; }
+    std::string arg_string(size_t) const override { return std::to_string(value()); }
+    std::string code_arguments() const override { return std::to_string(value()); }
+    JsonFields json_fields() const override { return {{"value", std::to_string(value())}}; }
 protected:
-    bool same_parameters(const Node &other) const override { return value == dynamic_cast<const Number &>(other).value; }
-    size_t parameter_hash() const override { return std::hash<int>{}(value); }
-    Ptr copy_with_children(Children) const override { return std::make_shared<Number>(value); }
+    bool same_parameters(const Node &other) const override { return value() == dynamic_cast<const Number &>(other).value(); }
+    size_t parameter_hash() const override { return std::hash<int>{}(value()); }
+    Ptr copy_with_children(Children children) const override {
+        check(children.empty(), "Number cannot have children"); return make_node<Number>(value());
+    }
+    std::vector<TreePattern> node_patterns() const override { return {TreePattern::LITERAL}; }
+private:
+    PlanningFields<int> fields_;
 };
-Ptr number(int value) { return std::make_shared<Number>(value); }
-int value(const Ptr &node) { return dynamic_cast<const Number &>(*node).value; }
+Ptr number(int value) { return make_node<Number>(value); }
+int value(const Ptr &node) { return dynamic_cast<const Number &>(*node).value(); }
+// These callbacks are synchronous test observations, owned by the current
+// native call stack, never by managed objects or a permanent callback registry.
+struct NativeObservations {
+    inline static thread_local NativeObservations *current=nullptr;
+    NativeObservations *previous=current;
+    std::map<uint64_t,std::function<Ptr(const Ptr &)>> actions;
+    uint64_t next=0;
+    const uint64_t scope_id=allocate_scope_id();
+    static uint64_t allocate_scope_id() {
+        static std::atomic<uint64_t> next_scope{1};
+        auto id=next_scope.load();
+        do {
+            if(id==std::numeric_limits<uint64_t>::max())throw std::overflow_error("rule observer scope exhausted");
+        } while(!next_scope.compare_exchange_weak(id,id+1));
+        return id;
+    }
+    NativeObservations() {current=this;}
+    ~NativeObservations() {current=previous;}
+};
 class Change final : public Rule<Node> {
 public:
+    using Action=PlanningClosure<Ptr(const Ptr &)>;
+    using Fields=PlanningFields<typename FieldCodec<Action>::Stored>;
     using SQLConfHelper::with_sql_conf;
-    Change(std::string name, std::function<Ptr(const Ptr &)> action) : Rule(std::move(name)), action_(std::move(action)) {}
-    Ptr apply(const Ptr &node) const override { return action_(node); }
+    Change(PlanningOwnerAccess &access,std::string &&name,Fields &&fields) noexcept
+        : Rule(access,std::move(name)),fields_(std::move(fields)) {}
+    Ptr apply(const Ptr &node) const override {
+        auto access=CurrentAccess::get();
+        return FieldRead<typename FieldCodec<Action>::Stored>::read(access,fields_.get<0>())(node);
+    }
+    void Trace(cppgc::Visitor *v) const override {Rule::Trace(v);fields_.Trace(v);}
 private:
-    std::function<Ptr(const Ptr &)> action_;
+    Fields fields_;
 };
+auto make_change(std::string name,std::function<Ptr(const Ptr &)> action) {
+    auto *observations=NativeObservations::current;
+    if(!observations)throw std::logic_error("missing synchronous rule test scope");
+    const auto id=++observations->next;observations->actions.emplace(id,std::move(action));
+    auto access=CurrentAccess::get();
+    using Captures=std::tuple<uint64_t,uint64_t>;
+    auto closed=Change::Action::make(access,Captures{observations->scope_id,id},
+        +[](PlanningOwnerAccess &,const Captures &captures,const Ptr &input) -> Ptr {
+            const auto *scope=NativeObservations::current;
+            if(!scope || scope->scope_id!=std::get<0>(captures))
+                throw std::logic_error("rule test observer escaped its invocation");
+            return scope->actions.at(std::get<1>(captures))(input);
+        });
+    Change::Fields fields(std::make_tuple(FieldCodec<Change::Action>::store(access,closed)));
+    return access.make_local<Change>(std::move(name),std::move(fields));
+}
 using Executor = RuleExecutor<Node>;
-auto decrement() { return std::make_shared<Change>("Decrement", [](const Ptr &node) { return number(std::max(0, value(node) - 1)); }); }
-auto zero() { return std::make_shared<Change>("SetToZero", [](const Ptr &) { return number(0); }); }
-class TestExecutor final : public Executor {
+auto decrement() { return make_change("Decrement", [](const Ptr &node) { return number(std::max(0, value(node) - 1)); }); }
+auto zero() { return make_change("SetToZero", [](const Ptr &) { return number(0); }); }
+struct NativeExecutorInvocation {
+    inline static thread_local const NativeExecutorInvocation *current=nullptr;
+    const NativeExecutorInvocation *previous=current;
+    RuleExecutorSettings configuration;
+    std::set<std::string> exclusions;
+    std::function<std::optional<std::string>(const Ptr &,const Ptr &)> full,light;
+    explicit NativeExecutorInvocation(RuleExecutorSettings settings) : configuration(std::move(settings)) {current=this;}
+    ~NativeExecutorInvocation() {current=previous;}
+    static const NativeExecutorInvocation &get() {
+        if(!current)throw std::logic_error("test executor observation outside invocation");return *current;
+    }
+};
+class ObservedExecutor final : public Executor {
 public:
+    using Fields=PlanningFields<StoredBatches,std::string>;
+    ObservedExecutor(PlanningOwnerAccess &access,Fields &&fields) noexcept : Executor(access),fields_(std::move(fields)) {}
+    void Trace(cppgc::Visitor *v) const override {Executor::Trace(v);fields_.Trace(v);}
+protected:
+    std::string name() const override {return fields_.get<1>();}
+    std::vector<Batch> batches() const override {
+        auto access=CurrentAccess::get();std::vector<Batch> result;
+        for(const auto &stored:fields_.get<0>())result.push_back(Batch::load(access,stored));return result;
+    }
+    RuleExecutorSettings settings() const override {return NativeExecutorInvocation::get().configuration;}
+    std::set<std::string> excluded_once_batches() const override {return NativeExecutorInvocation::get().exclusions;}
+    std::optional<std::string> validate_plan_changes(const Ptr &a,const Ptr &b) const override {
+        const auto &f=NativeExecutorInvocation::get().full;return f?f(a,b):std::nullopt;
+    }
+    std::optional<std::string> validate_plan_changes_lightweight(const Ptr &a,const Ptr &b) const override {
+        const auto &f=NativeExecutorInvocation::get().light;return f?f(a,b):std::nullopt;
+    }
+private:
+    Fields fields_;
+};
+class TestExecutor {
+public:
+    using Batch=Executor::Batch;
     std::vector<Batch> sequence;
     RuleExecutorSettings configuration;
     std::set<std::string> exclusions;
-    std::function<std::optional<std::string>(const Ptr &, const Ptr &)> full, light;
+    std::function<std::optional<std::string>(const Ptr &,const Ptr &)> full,light;
+    virtual ~TestExecutor()=default;
+    Ptr execute(const Ptr &plan) const {return invoke(plan,nullptr);}
+    Ptr execute_and_track(const Ptr &plan,QueryPlanningTracker &tracker) const {return invoke(plan,&tracker);}
+private:
+    Ptr invoke(const Ptr &plan,QueryPlanningTracker *tracker) const {
+        NativeExecutorInvocation invocation(settings());
+        invocation.exclusions=exclusions;invocation.full=full;invocation.light=light;
+        auto access=CurrentAccess::get();Executor::StoredBatches batches;
+        for(const auto &batch:sequence)batches.push_back(batch.store(access));
+        ObservedExecutor::Fields fields(std::make_tuple(std::move(batches),executor_name()));
+        auto executor=access.make_local<ObservedExecutor>(std::move(fields));
+        return tracker?executor->execute_and_track(plan,*tracker):executor->execute(plan);
+    }
 protected:
-    std::string name() const override { return "TestExecutor"; }
-    std::vector<Batch> batches() const override { return sequence; }
-    RuleExecutorSettings settings() const override { return configuration; }
-    std::set<std::string> excluded_once_batches() const override { return exclusions; }
-    std::optional<std::string> validate_plan_changes(const Ptr &a, const Ptr &b) const override { return full ? full(a, b) : std::nullopt; }
-    std::optional<std::string> validate_plan_changes_lightweight(const Ptr &a, const Ptr &b) const override { return light ? light(a, b) : std::nullopt; }
+    virtual RuleExecutorSettings settings() const {return configuration;}
+    virtual std::string executor_name() const {return "TestExecutor";}
 };
 // Native host facts remain separate from the companion's captured default.
 namespace sql = cspark::sql::internal;
@@ -102,17 +212,12 @@ private:
     const cspark::internal::config::ConfigReader observed_;
 };
 // Exercise the real adapter on each execute, with the actual scoped SQLConf.
-class SQLConfExecutor final : public Executor {
+class SQLConfExecutor final : public TestExecutor {
 public:
-    std::vector<Batch> sequence;
-    std::function<void(PlanChangeLogLevel, const std::string &)> sink;
-    std::function<std::optional<std::string>(const Ptr &, const Ptr &)> full, light;
+    std::function<void(PlanChangeLogLevel,const std::string &)> sink;
 protected:
-    std::string name() const override { return "SQLConfExecutor"; }
-    std::vector<Batch> batches() const override { return sequence; }
-    RuleExecutorSettings settings() const override { return rule_executor_settings_from_sql_conf(sql::SQLConf::get(), sink); }
-    std::optional<std::string> validate_plan_changes(const Ptr &a, const Ptr &b) const override { return full ? full(a, b) : std::nullopt; }
-    std::optional<std::string> validate_plan_changes_lightweight(const Ptr &a, const Ptr &b) const override { return light ? light(a, b) : std::nullopt; }
+    std::string executor_name() const override {return "SQLConfExecutor";}
+    RuleExecutorSettings settings() const override {return rule_executor_settings_from_sql_conf(sql::SQLConf::get(),sink);}
 };
 void sql_conf_settings_contracts() {
     rejects([] { rule_executor_settings_from_sql_conf(nullptr); }, "actual SQLConf");
@@ -237,15 +342,15 @@ void sql_conf_settings_contracts() {
     executor.light = [&](const Ptr &, const Ptr &) -> std::optional<std::string> { ++light_calls; return {}; };
     bool change_to_true = true;
     int expected_reads = 0;
-    auto no_op = std::make_shared<Change>("before-change", [&](const Ptr &plan) {
+    auto no_op = make_change("before-change", [&](const Ptr &plan) {
         check(conf->light_reads == expected_reads, "lightweight remains unread before first effective rewrite"); return plan;
     });
-    auto first = std::make_shared<Change>("first-change", [&](const Ptr &plan) {
+    auto first = make_change("first-change", [&](const Ptr &plan) {
         check(conf->light_reads == expected_reads, "settings creation does not read lightweight");
         if (change_to_true) conf->set_conf(*fields.lightweight_plan_change_validation, true);
         return number(value(plan) - 1);
     });
-    auto second = std::make_shared<Change>("second-change", [&](const Ptr &plan) {
+    auto second = make_change("second-change", [&](const Ptr &plan) {
         check(conf->light_reads == expected_reads + 1, "first effective rewrite reads exactly once");
         conf->set_conf(*fields.lightweight_plan_change_validation, false);
         return number(value(plan) - 1);
@@ -297,39 +402,40 @@ void rule_sql_conf_inheritance_contracts() {
     outer->set_conf(field, false);
     inner->set_conf(field, true);
     // Construct once before entering either scope; apply uses the inherited accessor.
-    Change rule("ScopedSQLConf", [&](const Ptr &plan) {
-        return number(value(plan) + (rule.conf()->case_sensitive_analysis() ? 1 : 0));
+    PlanningBorrow<Change> rule;
+    rule=make_change("ScopedSQLConf", [&](const Ptr &plan) {
+        return number(value(plan) + (rule->conf()->case_sensitive_analysis() ? 1 : 0));
     });
-    check(rule.conf() == previous, "Rule initially resolves the current SQLConf");
+    check(rule->conf() == previous, "Rule initially resolves the current SQLConf");
     sql::SQLConf::with_existing_conf(outer, [&] {
-        check(rule.conf() == outer && value(rule.apply(number(4))) == 4,
+        check(rule->conf() == outer && value(rule->apply(number(4))) == 4,
             "existing Rule uses outer conf rather than construction-time conf");
         sql::SQLConf::with_existing_conf(inner, [&] {
-            check(rule.conf() == inner && value(rule.apply(number(4))) == 5,
+            check(rule->conf() == inner && value(rule->apply(number(4))) == 5,
                 "same Rule follows nested SQLConf identity and typed setting");
-            const auto result = rule.with_sql_conf({{field.key, "false"}}, [&] {
-                check(rule.conf() == inner && !inner->case_sensitive_analysis() &&
+            const auto result = rule->with_sql_conf({{field.key, "false"}}, [&] {
+                check(rule->conf() == inner && !inner->case_sensitive_analysis() &&
                     !outer->case_sensitive_analysis(), "inherited with_sql_conf changes the active inner scope");
-                return rule.apply(number(4));
+                return rule->apply(number(4));
             });
             check(value(result) == 4 && inner->case_sensitive_analysis() &&
-                value(rule.apply(number(4))) == 5, "Rule helper restores its scoped setting after return");
+                value(rule->apply(number(4))) == 5, "Rule helper restores its scoped setting after return");
             rejects([&] {
-                rule.with_sql_conf({{field.key, "false"}}, [&] {
-                    check(value(rule.apply(number(4))) == 4, "Rule reads temporary conf before failure");
+                rule->with_sql_conf({{field.key, "false"}}, [&] {
+                    check(value(rule->apply(number(4))) == 4, "Rule reads temporary conf before failure");
                     throw std::runtime_error("rule scoped failure");
                 });
             }, "rule scoped failure");
-            check(rule.conf() == inner && inner->case_sensitive_analysis(),
+            check(rule->conf() == inner && inner->case_sensitive_analysis(),
                 "inherited Rule helper restores the actual conf after failure");
         });
-        check(rule.conf() == outer && value(rule.apply(number(4))) == 4,
+        check(rule->conf() == outer && value(rule->apply(number(4))) == 4,
             "nested SQLConf exit restores the Rule outer conf");
         outer->set_conf(field, true);
-        check(rule.conf() == outer && value(rule.apply(number(4))) == 5,
+        check(rule->conf() == outer && value(rule->apply(number(4))) == 5,
             "same Rule observes later mutations without caching configuration");
     });
-    check(rule.conf() == previous, "Rule restores the preexisting SQLConf after all scopes");
+    check(rule->conf() == previous, "Rule restores the preexisting SQLConf after all scopes");
 }
 void strategy_contracts() {
     TestExecutor executor;
@@ -362,7 +468,7 @@ void strategy_contracts() {
     check(std::any_of(logs.begin(), logs.end(), [](const auto &entry) { return entry.first == PlanChangeLogLevel::Warn; }), "iteration warning missing");
     std::vector<std::string> order;
     auto record = [&](std::string name) {
-        return std::make_shared<Change>(name, [&, name](const Ptr &node) { order.push_back(name); return node; });
+        return make_change(name, [&, name](const Ptr &node) { order.push_back(name); return node; });
     };
     executor.sequence = {{"a", Executor::once, {record("r1"), record("r2")}}, {"b", Executor::once, {record("r3")}}};
     executor.execute(number(1));
@@ -400,9 +506,9 @@ void validation_contracts() {
     }
     executor.configuration.full_validation = false;
     executor.configuration.lightweight_validation = false;
-    executor.sequence = {{"null", Executor::once, {std::make_shared<Change>("Null", [](const Ptr &) -> Ptr { return {}; })}}};
+    executor.sequence = {{"null", Executor::once, {make_change("Null", [](const Ptr &) -> Ptr { return {}; })}}};
     rejects([&] { executor.execute(number(1)); }, "null Catalyst rule plan");
-    executor.sequence = {{"failure", Executor::once, {std::make_shared<Change>("Fail", [](const Ptr &) -> Ptr { throw std::runtime_error("rule failed"); })}}};
+    executor.sequence = {{"failure", Executor::once, {make_change("Fail", [](const Ptr &) -> Ptr { throw std::runtime_error("rule failed"); })}}};
     Executor::reset_metrics();
     QueryPlanningTracker tracker;
     rejects([&] { executor.execute_and_track(number(1), tracker); }, "rule failed");
@@ -429,8 +535,8 @@ void ordered_failure_and_success_contracts() {
             "failed validation sees effective-only counters");
         return "invalid replacement";
     };
-    auto change = std::make_shared<Change>("ordered", [&](const Ptr &) { events.push_back("apply"); return number(0); });
-    auto later = std::make_shared<Change>("later", [&](const Ptr &node) { ran_later = true; return node; });
+    auto change = make_change("ordered", [&](const Ptr &) { events.push_back("apply"); return number(0); });
+    auto later = make_change("later", [&](const Ptr &node) { ran_later = true; return node; });
     executor.sequence = {{"validation-failure", Executor::fixed_point(1), {change, later}}};
     meter.reset_metrics();
     QueryPlanningTracker::with_tracker(outer, [&] {
@@ -446,7 +552,7 @@ void ordered_failure_and_success_contracts() {
         "failed validation retains effective counters and aborts batch before success/next rule");
     meter.reset_metrics(); events.clear(); executor.configuration.full_validation = false;
     executor.light = [&](const Ptr &, const Ptr &) -> std::optional<std::string> { events.push_back("light"); return {}; };
-    later = std::make_shared<Change>("later", [&](const Ptr &node) {
+    later = make_change("later", [&](const Ptr &node) {
         events.push_back("later");
         check(meter.get_metrics().num_runs == 1 && tracker.rules().at("ordered").num_invocations == 1 &&
             tracker.rules().at("ordered").num_effective_invocations == 1, "successful meter and tracker publish before next rule");
@@ -460,7 +566,7 @@ void once_recheck_accounting() {
     TestExecutor executor; executor.configuration.testing = true;
     QueryPlanningTracker tracker;
     int calls = 0;
-    auto rule = std::make_shared<Change>("once-accounting", [&](const Ptr &) {
+    auto rule = make_change("once-accounting", [&](const Ptr &) {
         ++calls;
         check(Executor::get_current_metrics().num_runs == (calls == 1 ? 0 : 1), "idempotence probe does not enter successful counters");
         check((calls == 1 && tracker.rules().empty()) || (calls == 2 && tracker.rules().at("once-accounting").num_invocations == 1),
@@ -471,8 +577,8 @@ void once_recheck_accounting() {
     check(value(executor.execute_and_track(number(1), tracker)) == 0 && calls == 2 &&
         Executor::get_current_metrics().num_runs == 1 && tracker.rules().at("once-accounting").num_invocations == 1, "successful Once replay is not an official invocation");
     int skipped = 0, checked = 0;
-    auto excluded = std::make_shared<Change>("excluded", [&](const Ptr &node) { ++skipped; return node; });
-    auto changing = std::make_shared<Change>("non-idempotent", [&](const Ptr &node) { ++checked; return number(value(node) - 1); });
+    auto excluded = make_change("excluded", [&](const Ptr &node) { ++skipped; return node; });
+    auto changing = make_change("non-idempotent", [&](const Ptr &node) { ++checked; return number(value(node) - 1); });
     executor.exclusions = {"excluded"};
     executor.sequence = {{"excluded", Executor::once, {excluded}}, {"still-checked", Executor::once, {changing}}};
     Executor::reset_metrics(); QueryPlanningTracker failure_tracker;
@@ -487,27 +593,28 @@ void once_recheck_accounting() {
 }
 class RuleIdProbe final : public Rule<Node> {
 public:
-    explicit RuleIdProbe(std::string name, bool testing = false) : Rule(std::move(name), testing) {}
+    RuleIdProbe(PlanningOwnerAccess &access,std::string &&name, bool testing = false) noexcept : Rule(access,std::move(name), testing) {}
     Ptr apply(const Ptr &plan) const override { return plan; }
     RuleId id() const { return rule_id(); }
 };
 void rule_id_errors_and_laziness() {
-    RuleIdProbe missing("unregistered-rule"); auto input = number(1);
-    check(missing.apply(input) == input, "constructing and applying a rule need not read its ID");
+    auto access=CurrentAccess::get();
+    auto missing=access.make_local<RuleIdProbe>(std::string("unregistered-rule")); auto input = number(1);
+    check(missing->apply(input) == input, "constructing and applying a rule need not read its ID");
     for (int attempt = 0; attempt < 2; ++attempt) {
-        try { missing.id(); throw std::logic_error("missing RuleId error"); }
+        try { missing->id(); throw std::logic_error("missing RuleId error"); }
         catch (const RuleIdNotFoundError &error) {
             check(error.error_class() == "RULE_ID_NOT_FOUND" && error.parameters().at("ruleName") == "unregistered-rule" &&
                 std::string(error.what()).find("RuleId not registered") != std::string::npos, "lazy missing rule identity and repeat failure");
         }
     }
-    RuleIdProbe known("org.apache.spark.sql.catalyst.analysis.Analyzer$AddMetadataColumns");
-    check(known.id().value() == 0 && known.id().value() == 0, "known rule uses stable pinned ID on repeat access");
-    RuleIdProbe test_only("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$StringLiteralCoercion");
-    try { test_only.id(); throw std::logic_error("production accepted test-only ID"); }
-    catch (const RuleIdNotFoundError &error) { check(error.parameters().at("ruleName") == test_only.rule_name(), "production registry retains test-only rejection"); }
-    RuleIdProbe enabled(test_only.rule_name(), true);
-    check(enabled.id().known(), "explicit source testing registry admits test-only rule");
+    auto known=access.make_local<RuleIdProbe>(std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$AddMetadataColumns"));
+    check(known->id().value() == 0 && known->id().value() == 0, "known rule uses stable pinned ID on repeat access");
+    auto test_only=access.make_local<RuleIdProbe>(std::string("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$StringLiteralCoercion"));
+    try { test_only->id(); throw std::logic_error("production accepted test-only ID"); }
+    catch (const RuleIdNotFoundError &error) { check(error.parameters().at("ruleName") == test_only->rule_name(), "production registry retains test-only rejection"); }
+    auto enabled=access.make_local<RuleIdProbe>(std::string(test_only->rule_name()),true);
+    check(enabled->id().known(), "explicit source testing registry admits test-only rule");
 }
 class Callback final : public QueryPlanningTrackerCallback {
 public:
@@ -573,6 +680,16 @@ void tracking_and_logging_contracts() {
 }
 } // namespace
 int main() {
-    try { sql_conf_settings_contracts(); rule_sql_conf_inheritance_contracts(); strategy_contracts(); validation_contracts(); ordered_failure_and_success_contracts(); once_recheck_accounting(); rule_id_errors_and_laziness(); tracking_and_logging_contracts(); std::cout << "Catalyst rules contracts passed\n"; return 0; }
+    try {
+        cspark::execution::PlanningHeapHost host;
+        const auto run=[&](auto function) {
+            host.invoke([&](PlanningOwnerAccess &) {NativeObservations observations;function();});
+            host.collect();
+        };
+        run(sql_conf_settings_contracts);run(rule_sql_conf_inheritance_contracts);run(strategy_contracts);
+        run(validation_contracts);run(ordered_failure_and_success_contracts);run(once_recheck_accounting);
+        run(rule_id_errors_and_laziness);run(tracking_and_logging_contracts);
+        host.close();std::cout<<"Catalyst rules contracts passed\n";return 0;
+    }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

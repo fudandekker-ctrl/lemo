@@ -60,8 +60,9 @@ private:
 class SettingsObserver final : public cspark::execution::PlanningHeapObject {
 public:
     explicit SettingsObserver(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
-    ~SettingsObserver() noexcept override {++destroyed;}
+    ~SettingsObserver() noexcept override {++destroyed;last_provider_calls=provider_calls;last_log_calls=log_calls;}
     inline static unsigned destroyed=0;
+    inline static unsigned last_provider_calls=0,last_log_calls=0;
     unsigned provider_calls=0, log_calls=0;
 };
 class ManagedExecutor final : public Executor {
@@ -124,6 +125,8 @@ int main() {
         root.reset();host.collect();
         check(Decrement::destroyed==1 && ManagedExecutor::destroyed==1 && SettingsObserver::destroyed==1,
             "unrooted executor-rule/settings closure graph was retained");
+        check(SettingsObserver::last_provider_calls==1 && SettingsObserver::last_log_calls==5,
+            "closed settings changed lazy provider or rule/batch/metrics logging order");
         host.close();std::cout<<"Managed rule batches and real cycles passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }
