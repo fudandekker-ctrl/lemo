@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Build pinned V8 standalone cppgc using its complete GN collector targets.
+
+Called by the managed dependency entry, never a replacement for prepare_dev.
+Git commits are content-addressed source checksums; fetched objects are fsck'd.
+No gclient hooks, compiler downloads, private libc++ or JS engine are installed.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from bootstrap_provenance import verify_receipt, write_receipt
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCES = ['scripts/bootstrap_cppgc.py', 'scripts/cppgc-sources.json',
+           'scripts/bootstrap_provenance.py']
+OUTPUTS = ['include', 'lib', 'cmake', 'licenses', 'cppgc-manifest.json']
+
+
+def run(command, cwd=None, capture=False, env=None):
+    result = subprocess.run(list(map(str, command)), cwd=cwd, env=env, check=True,
+                            text=True, stdout=subprocess.PIPE if capture else None)
+    return result.stdout.strip() if capture else None
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with Path(path).open('rb') as source:
+        for block in iter(lambda: source.read(1024 * 1024), b''):
+            value.update(block)
+    return value.hexdigest()
+
+
+def tool(name):
+    found = shutil.which(name)
+    if not found:
+        raise RuntimeError('cppgc system toolchain missing: ' + name)
+    return str(Path(found).absolute())
+
+
+def identity(root=ROOT, build_type='Release'):
+    root = Path(root)
+    environment = {name: os.environ.get(name, '') for name in
+                   ('SDKROOT', 'MACOSX_DEPLOYMENT_TARGET', 'CC', 'CXX',
+                    'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS')}
+    for name in ('CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS'):
+        if environment[name]:
+            raise RuntimeError('cppgc GN recipe does not consume ambient ' + name +
+                               '; use an explicitly recorded toolchain configuration')
+    if environment['MACOSX_DEPLOYMENT_TARGET']:
+        raise RuntimeError('cppgc ambient MACOSX_DEPLOYMENT_TARGET needs an explicit GN deployment-target recipe')
+    compiler = tool(os.environ.get('CXX', 'clang++'))
+    if 'clang' not in run([compiler, '--version'], capture=True).lower():
+        raise RuntimeError('Standalone cppgc requires a Clang system toolchain')
+    cc = str(Path(compiler).parent / 'clang')
+    if environment['CC'] and Path(tool(environment['CC'])).resolve() != Path(cc).resolve():
+        raise RuntimeError('cppgc CC must belong to the selected Clang CXX toolchain')
+    ar = (str(Path(compiler).parent / 'llvm-ar') if (Path(compiler).parent / 'llvm-ar').is_file()
+          else tool('llvm-ar') if shutil.which('llvm-ar') else tool('ar'))
+    sdk, platform_tools, runtime = {}, {}, {}
+    if sys.platform == 'darwin':
+        for name, option in [('path', '--show-sdk-path'), ('version', '--show-sdk-version')]:
+            sdk[name] = run(['xcrun', option], capture=True)
+        sdk['settings_sha256'] = digest(Path(sdk['path']) / 'SDKSettings.json')
+        if environment['SDKROOT'] and Path(environment['SDKROOT']).resolve() != Path(sdk['path']).resolve():
+            raise RuntimeError('cppgc SDKROOT differs from the selected xcrun SDK')
+        for name in ('libtool', 'nm', 'otool', 'clang', 'clang++'):
+            path = run(['xcrun', '--find', name], capture=True)
+            platform_tools[name] = {'path': path, 'sha256': digest(path)}
+        # Apple tools have no common --version protocol: identify their exact
+        # executable bytes and the Xcode build which supplied them.
+        platform_tools['developer_directory'] = run(['xcode-select', '-p'], capture=True)
+        xcode = subprocess.run(['xcodebuild', '-version'], text=True, capture_output=True)
+        platform_tools['xcode_version'] = (xcode.stdout.strip() if xcode.returncode == 0
+            else run(['pkgutil', '--pkg-info=com.apple.pkg.CLTools_Executables'], capture=True))
+        runtime['files'] = {}
+        for relative in ('usr/lib/libc++.tbd', 'usr/lib/libc++.1.tbd', 'usr/include/c++/v1/__config',
+                         'usr/include/c++/v1/__config_site', 'usr/include/c++/v1/memory'):
+            path = Path(sdk['path']) / relative
+            if path.is_file():
+                runtime['files'][str(path)] = digest(path)
+        for relative in ('../include/c++/v1/__config', '../include/c++/v1/memory'):
+            path = (Path(compiler).parent / relative).resolve()
+            if path.is_file():
+                runtime['files'][str(path)] = digest(path)
+    if sys.platform.startswith('linux'):
+        for required in ('llvm-ar', 'llvm-nm', 'llvm-readelf'):
+            if not (Path(compiler).parent / required).is_file():
+                raise RuntimeError('cppgc Linux Clang toolchain lacks sibling ' + required)
+        library = run([compiler, '-print-file-name=libstdc++.so'], capture=True)
+        if not Path(library).is_file():
+            raise RuntimeError('cppgc system libstdc++ cannot be identified: ' + library)
+        runtime['libstdc++'] = {'path': str(Path(library).resolve()), 'sha256': digest(library)}
+        runtime['glibc'] = run(['getconf', 'GNU_LIBC_VERSION'], capture=True)
+    return {'version': 1, 'pins': json.loads((root / SOURCES[1]).read_text()),
+            'recipe': {name: digest(root / name) for name in SOURCES},
+            'build_type': build_type, 'system': platform.system(),
+            'machine': platform.machine(), 'sdk': sdk, 'environment': environment,
+            'platform_tools': platform_tools, 'runtime': runtime,
+            'toolchain': {name: {'path': path, 'sha256': digest(path),
+                                'version': (run([path, '--version'], capture=True) if name != 'ar' or sys.platform != 'darwin'
+                                            else run(['xcrun', '--show-sdk-version'], capture=True))}
+                          for name, path in [('cxx', compiler), ('cc', cc), ('ar', ar),
+                                             ('ninja', tool('ninja'))]}}
+
+
+def verified(root, destination):
+    destination = Path(destination)
+    try:
+        data = json.loads((destination / 'cppgc-manifest.json').read_text())
+        return (not destination.is_symlink() and
+                not any(path.is_symlink() for path in destination.rglob('*')) and
+                data['identity'] == identity(root, data['identity']['build_type']) and
+                verify_receipt(root, destination, SOURCES, OUTPUTS))
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
+def checkout(pin, destination, offline):
+    """Private source material only. Never modify another checkout's repository."""
+    destination = Path(destination)
+    if not (destination / '.git').exists():
+        if offline:
+            raise RuntimeError('Offline cppgc material missing: ' + str(destination))
+        destination.mkdir(parents=True, exist_ok=True)
+        run(['git', 'init', '--quiet', destination])
+        run(['git', '-C', destination, 'remote', 'add', 'origin', pin['url']])
+    present = subprocess.run(['git', '-C', str(destination), 'cat-file', '-e', pin['commit'] + '^{commit}'],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if not present:
+        if offline:
+            raise RuntimeError('Offline cppgc commit missing: ' + pin['commit'])
+        run(['git', '-C', destination, 'fetch', '--no-tags', '--depth=1', 'origin', pin['commit']])
+    run(['git', '-C', destination, 'fsck', '--no-reflogs', '--no-dangling'])
+    # The material directory is exclusively owned by this bootstrap recipe.
+    run(['git', '-C', destination, 'checkout', '--quiet', '--detach', pin['commit']])
+    run(['git', '-C', destination, 'reset', '--hard', '--quiet', pin['commit']])
+    if run(['git', '-C', destination, 'rev-parse', 'HEAD'], capture=True) != pin['commit']:
+        raise RuntimeError('cppgc source identity mismatch')
+
+
+def cmake_quote(value):
+    return '"' + str(value).replace('\\', '/').replace('"', '\\"') + '"'
+
+
+def install(root, destination, jobs=4, build_type='Release', offline=False, **unused):
+    destination = Path(destination).resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # ABI cache keys have separate preparation locks, but all keys use this
+    # one source material tree. Serialize checkout, overlays, GN and export.
+    with (destination.parent / '.cppgc-material.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _install_locked(root, destination, jobs, build_type, offline, **unused)
+
+
+def _install_locked(root, destination, jobs=4, build_type='Release', offline=False, **unused):
+    if unused:
+        raise TypeError('Unknown cppgc preparation options: ' + ', '.join(unused))
+    root, destination = Path(root).resolve(), Path(destination).resolve()
+    if jobs < 1 or build_type not in ('Release', 'Debug', 'RelWithDebInfo'):
+        raise ValueError('Invalid cppgc build jobs/type')
+    if verified(root, destination):
+        return destination
+    ident = identity(root, build_type)
+    pins = ident['pins']
+    material = destination.parent / 'cppgc-material'
+    source = material / 'v8'
+    for pin in pins['sources']:
+        checkout(pin, source if pin['path'] == '.' else source / pin['path'], offline)
+    gn_source = material / 'gn'
+    checkout(pins['gn'], gn_source, offline)
+    gn = gn_source / 'out/gn'
+    environment = dict(os.environ, CXX=ident['toolchain']['cxx']['path'],
+                       CC=ident['toolchain']['cc']['path'], AR=ident['toolchain']['ar']['path'])
+    if not gn.is_file():
+        run([sys.executable, 'build/gen.py', '--no-last-commit-position'], cwd=gn_source, env=environment)
+        run([ident['toolchain']['ninja']['path'], '-C', 'out', '-j', jobs, 'gn'], cwd=gn_source, env=environment)
+    overlay = pins['overlay']
+    overlay_path = source / overlay['path']
+    original = subprocess.check_output(['git', '-C', str(source / 'build'), 'show',
+                                        'HEAD:config/compiler/BUILD.gn']).decode()
+    if hashlib.sha256(original.encode()).hexdigest() != overlay['sha256']:
+        raise RuntimeError('cppgc C++17 overlay input checksum mismatch')
+    overlay_path.write_text(overlay['prefix'] + original)
+    arch = {'arm64': 'arm64', 'aarch64': 'arm64', 'x86_64': 'x64', 'amd64': 'x64'}.get(platform.machine().lower())
+    if not arch:
+        raise RuntimeError('Unregistered cppgc target architecture')
+    args = {'cppgc_is_standalone': True, 'v8_use_perfetto': False,
+            'is_component_build': False, 'is_debug': build_type == 'Debug',
+            'target_cpu': arch, 'clang_base_path': str(Path(ident['toolchain']['cxx']['path']).parent.parent),
+            'clang_use_chrome_plugins': False, 'use_custom_libcxx': False,
+            'v8_enable_i18n_support': False, 'v8_enable_webassembly': False,
+            'use_lld': False, 'treat_warnings_as_errors': False,
+            'symbol_level': 2 if build_type != 'Release' else 0}
+    if sys.platform.startswith('linux'):
+        args['use_sysroot'] = False
+    out = source / 'out/cspark-cppgc'
+    out.mkdir(parents=True, exist_ok=True)
+    gn_args = '\n'.join(key + ' = ' + json.dumps(value) for key, value in args.items()) + '\n'
+    (out / 'args.gn').write_text(gn_args)
+    run([gn, 'gen', out, '--fail-on-unused-args'], cwd=source, env=environment)
+    run([ident['toolchain']['ninja']['path'], '-C', out, '-j', jobs, 'cppgc'], cwd=source, env=environment)
+    graph = json.loads(run([gn, 'desc', out, '*', '--format=json'], cwd=source, capture=True))
+    top = next((name for name in graph if name.split('(')[0] == '//:cppgc'), None)
+    if not top:
+        raise RuntimeError('GN did not describe the standalone collector target')
+    closure, pending = set(), [top]
+    while pending:
+        name = pending.pop()
+        if name in closure:
+            continue
+        if name not in graph:
+            raise RuntimeError('Incomplete GN dependency description: ' + name)
+        closure.add(name)
+        pending.extend(graph[name].get('deps', []))
+        pending.extend(graph[name].get('public_deps', []))
+    files, definitions, libraries, frameworks = set(), set(), set(), set()
+    for name in closure:
+        item = graph[name]
+        if item.get('type') in ('shared_library', 'loadable_module'):
+            raise RuntimeError('Unexpected shared dependency in cppgc static closure: ' + name)
+        files.update(str((source / path[2:]).resolve()) for path in item.get('sources', []) if path.startswith('//'))
+        definitions.update(item.get('defines', []))
+        libraries.update(item.get('libs', []))
+        frameworks.update(item.get('frameworks', []))
+    commands = json.loads(run([ident['toolchain']['ninja']['path'], '-C', out, '-t', 'compdb', '-a'], capture=True))
+    objects = []
+    for entry in commands:
+        directory = Path(entry.get('directory', out))
+        if not directory.is_absolute():
+            directory = out / directory
+        filename = str((directory / entry['file']).resolve())
+        if filename not in files:
+            continue
+        words = shlex.split(entry['command'])
+        if '-o' not in words:
+            continue
+        obj = (directory / words[words.index('-o') + 1]).resolve()
+        if obj.suffix not in ('.o', '.obj'):
+            continue
+        if filename.endswith(('.cc', '.cpp', '.cxx')) and '-std=c++17' not in words:
+            raise RuntimeError('cppgc object does not use verified C++17: ' + filename)
+        if '-fPIC' not in words:
+            raise RuntimeError('cppgc object is not PIC: ' + filename)
+        objects.append(obj)
+    objects = sorted(set(objects))
+    if not objects or any(not path.is_file() for path in objects):
+        raise RuntimeError('Incomplete cppgc object closure')
+    with tempfile.TemporaryDirectory(prefix='cppgc-install-', dir=destination.parent) as temporary:
+        stage = Path(temporary)
+        shutil.copytree(source / 'include', stage / 'include')
+        for generated in out.rglob('v8-gn.h'):
+            shutil.copy2(generated, stage / 'include/v8-gn.h')
+        (stage / 'lib').mkdir()
+        # Flatten object names: llvm-ar otherwise silently replaces duplicate
+        # basenames when adding the same source from different target configs.
+        object_dir = stage / 'objects'
+        object_dir.mkdir()
+        staged_objects = []
+        for index, obj in enumerate(objects):
+            target = object_dir / ('%06d.o' % index)
+            shutil.copy2(obj, target)
+            staged_objects.append(target)
+        run([ident['toolchain']['ar']['path'], 'rcs', stage / 'lib/libcspark_cppgc.a', *staged_objects])
+        shutil.rmtree(object_dir)
+        # Only external feature definitions belong in consuming translation units.
+        abi_features = {'CPPGC_SUPPORTS_OBJECT_NAMES', 'CPPGC_CAGED_HEAP',
+                        'CPPGC_YOUNG_GENERATION', 'CPPGC_POINTER_COMPRESSION',
+                        'CPPGC_2GB_CAGE', 'CPPGC_ENABLE_LARGER_CAGE',
+                        'CPPGC_SLIM_WRITE_BARRIER', 'V8_GN_HEADER'}
+        public_defines = sorted(value for value in definitions if value in abi_features)
+        if any('/' in value or value.startswith('-') for value in libraries):
+            raise RuntimeError('Non-system cppgc link item requires explicit packaging: ' + repr(libraries))
+        (stage / 'cmake').mkdir()
+        config = ['# Generated from the pinned GN standalone collector closure.',
+                  'if(NOT TARGET cspark_cppgc)',
+                  '  add_library(cspark_cppgc STATIC IMPORTED GLOBAL)',
+                  '  get_filename_component(_cspark_cppgc_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)',
+                  '  set_target_properties(cspark_cppgc PROPERTIES',
+                  '    IMPORTED_LOCATION "${_cspark_cppgc_root}/lib/libcspark_cppgc.a"',
+                  '    INTERFACE_INCLUDE_DIRECTORIES "${_cspark_cppgc_root}/include"',
+                  '    INTERFACE_COMPILE_DEFINITIONS ' + cmake_quote(';'.join(public_defines)),
+                  '    INTERFACE_LINK_LIBRARIES ' + cmake_quote(';'.join(sorted(libraries))) + ')']
+        for framework in sorted(frameworks):
+            if not framework.removesuffix('.framework').isalnum():
+                raise RuntimeError('Unexpected framework name: ' + framework)
+            config.append('  target_link_options(cspark_cppgc INTERFACE ' + cmake_quote('SHELL:-framework ' + framework.removesuffix('.framework')) + ')')
+        config.extend(['endif()', ''])
+        (stage / 'cmake/cspark-cppgc-config.cmake').write_text('\n'.join(config))
+        (stage / 'licenses').mkdir()
+        for base, label in ([(source if pin['path'] == '.' else source / pin['path'],
+                             'v8' if pin['path'] == '.' else pin['path'].replace('/', '-'))
+                            for pin in pins['sources']] + [(gn_source, 'gn')]):
+            for license_file in base.glob('LICENSE*'):
+                if license_file.is_file():
+                    shutil.copy2(license_file, stage / 'licenses' / (label + '-' + license_file.name))
+        manifest = {'identity': ident, 'gn_args': args, 'targets': sorted(closure),
+                    'objects': {str(obj.relative_to(out)): digest(obj) for obj in objects},
+                    'defines': public_defines, 'libraries': sorted(libraries), 'frameworks': sorted(frameworks),
+                    'gn_binary_sha256': digest(gn)}
+        (stage / 'cppgc-manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+        write_receipt(root, stage, SOURCES, OUTPUTS)
+        if destination.exists():
+            raise RuntimeError('Refusing to overwrite unverified cppgc installation: ' + str(destination))
+        shutil.copytree(stage, destination)
+    if not verified(root, destination):
+        raise RuntimeError('Installed cppgc provenance mismatch')
+    return destination
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--destination', type=Path, required=True)
+    parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--build-type', default='Release', choices=['Release', 'Debug', 'RelWithDebInfo'])
+    parser.add_argument('--offline', action='store_true')
+    parser.add_argument('--check-only', action='store_true')
+    args = parser.parse_args()
+    if args.check_only:
+        if not verified(ROOT, args.destination):
+            raise SystemExit('cppgc provenance/toolchain mismatch')
+    else:
+        install(ROOT, args.destination, args.jobs, args.build_type, args.offline)
+
+
+if __name__ == '__main__':
+    main()

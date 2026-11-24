@@ -227,6 +227,27 @@ class Environment:
                     if not target.exists():
                         target.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(source, target)
+        # Boost's downloader also caches individual Git blobs. Import only
+        # manifest-listed download objects, checking their content identities;
+        # an installed include tree or another checkout's build is not input.
+        if (cache / 'boost-downloads').is_dir():
+            boost_pin = load_module(self.root, 'bootstrap_boost')
+            for module in boost_pin.manifest(self.root)['modules']:
+                name = module['repository'].split('/')[-1] + '-' + module['commit']
+                for entry in module['files']:
+                    source = cache / 'boost-downloads' / name / entry['path']
+                    if not source.is_file():
+                        continue
+                    data = source.read_bytes()
+                    boost_pin.validate_bytes(entry, data)
+                    target = local_path(self.root, self.deps / 'boost-downloads' / name / entry['path'])
+                    if target.exists():
+                        boost_pin.validate_bytes(entry, target.read_bytes())
+                    else:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        temporary = target.with_name(target.name + '.' + uuid.uuid4().hex[:8] + '.partial')
+                        temporary.write_bytes(data)
+                        temporary.replace(target)
         # Bootstrap checks the explicit pins before supplying file URLs. Copy
         # archives only, never generated CMake, sources, libraries or objects.
         cached_names = {'v4.7.1.tar.gz': 'croaring-v4.7.1.tar.gz',
@@ -313,6 +334,9 @@ class Environment:
                     lambda: self.provision('pg_deps', 'bootstrap_pg.py', ['--deps', self.pg, '--jobs', str(self.args.build_jobs)]))
             require(lambda: verify_boost(self.root, self.boost), 'Boost header archive/provenance mismatch',
                     lambda: self.bootstrap('bootstrap_boost.py', ['--destination', self.boost]))
+        if 'cppgc' in features:
+            from cppgc_package import acquire
+            self.cppgc = acquire(self, prepare)
         if 'hdfs_writer' in features:
             sdk = load_module(self.root, 'bootstrap_hdfs_extension')
             writer_arguments = ['--destination', self.hdfs_writer, '--jobs', str(self.args.build_jobs)]
@@ -445,6 +469,7 @@ class Environment:
     def cmake_arguments(self, features):
         return ['-DCSPARK_HDFS_WRITER_ROOT=' + (str(self.hdfs_writer) if 'hdfs_writer' in features else ''), '-DCSPARK_HDFSPP_ROOT=' + (str(self.hdfspp) if 'hdfspp' in features else ''), '-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
                 '-DCSPARK_BOOST_ROOT=' + str(self.boost),
+                '-DCSPARK_CPPGC_ROOT=' + (str(self.cppgc) if 'cppgc' in features else ''),
                 '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
                 '-DCSPARK_DUCKDB_EXTENSIONS=' + str(self.extensions),
                 '-DCSPARK_HUDI_BRIDGE=' + str(self.hudi / 'run'),
@@ -462,6 +487,9 @@ class Environment:
             paths['grpc_prefix'] = getattr(self, 'grpc_prefix', '')
             paths['boost'] = str(self.boost)
             paths['boost_receipt'] = digest(self.boost / 'bootstrap-provenance.json')
+        if 'cppgc' in features:
+            paths['cppgc'] = str(self.cppgc)
+            paths['cppgc_receipt'] = digest(self.cppgc / 'bootstrap-provenance.json')
         if 'hdfs_writer' in features:
             paths['hdfs_writer'] = str(self.hdfs_writer)
             paths['hdfs_writer_receipt'] = digest(self.hdfs_writer / 'receipt.json')

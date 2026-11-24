@@ -8,6 +8,7 @@ function(cspark_label_tests label)
   endforeach()
 endfunction()
 cspark_label_tests(ut
+  planning_collector
   catalyst_remove_redundant_aliases
   catalyst_constant_propagation
   catalyst_eliminate_limits
@@ -586,6 +587,7 @@ cspark_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 cspark_label_tests(plan
+  planning_collector
   planning_failure_value
   catalyst_limit_push_down_window
   catalyst_push_foldable_into_branches

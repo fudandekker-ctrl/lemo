@@ -41,6 +41,7 @@ AUXILIARY = {
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
     'boost_headers': ('tooling', 'test_bootstrap_boost.py'),
+    'cppgc_package': ('tooling', 'test_cppgc_package.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
     'compiler_cache_remote': ('tooling', 'test_compiler_cache_remote.py'),
     'nightly_report': ('tooling', 'test_nightly_report.py'),
@@ -116,6 +117,8 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
 
 def features_for(selection, commands, prepare_targets=()):
     features = {'native'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set()
+    if 'planning_collector' in selection['main']:
+        features.add('cppgc')
     for name in selection['main']:
         body = commands[name]
         for marker, feature in [('CSPARK_S3_TEST_PYTHON', 'python'),
@@ -290,6 +293,9 @@ def parser():
     result.add_argument('--compiler-cache', choices=['auto', 'off', 'ccache'], default='auto', help='Use installed ccache without unsafe cache options')
     result.add_argument('--grpc-build', choices=['cached', 'embedded'], default='cached', help='Reuse verified checkout-owned dependency install across build directories')
     result.add_argument('--dependency-reuse', choices=['auto', 'off'], default='auto', help='Use independent native package cache; off keeps checkout-local preparation')
+    result.add_argument('--with-cppgc', action='store_true', help='Prepare standalone cppgc for planning heap consumers')
+    result.add_argument('--cppgc-root', type=Path, help='Read-only verified standalone cppgc package')
+    result.add_argument('--cppgc-dependency-cache', type=Path, help='Immutable standalone cppgc cache outside worktrees')
     result.add_argument('--duckdb-dependency-cache', type=Path, help='Shared immutable DuckDB install cache')
     result.add_argument('--dependency-cache', type=Path, help='Independent native package cache (default ~/.cache/cspark/native-v1)')
     result.add_argument('--dependency-archive', type=Path, help='Import a matching relocatable dependency archive on a cache miss')
@@ -548,6 +554,8 @@ class Runner:
                                        complete=set(selection['main']) == set(commands), expected_tiers=self.report['layers'])
         self.report['main_registration'] = chosen
         self.report['dependencies'] = environment.identity(features)
+        if hasattr(environment, 'cppgc_package_info'):
+            self.report['cppgc_package'] = environment.cppgc_package_info
         artifacts = {str(Path(arg).resolve()): digest(arg) for test in chosen for arg in test['command']
                      if Path(arg).is_file() and any(Path(arg).resolve().is_relative_to(directory.resolve())
                                                    for directory in (self.build, environment.metadata))}
@@ -650,6 +658,8 @@ class Runner:
             raise EnvironmentError('--prepare-target requires a main-build test selection')
         self.report['prepare_targets'] = self.args.prepare_target
         features = features_for(selection, commands, self.args.prepare_target)
+        if self.args.with_cppgc or self.args.cppgc_root:
+            features.add('cppgc')
         if self.args.with_hdfs_writer:
             features.update({'native', 'hdfs_writer'})
         if self.args.with_hdfspp:
@@ -723,6 +733,8 @@ class Runner:
                         self.report['metadata_package'] = environment.metadata_package_info
                     if hasattr(environment, 'duckdb_package_info'):
                         self.report['duckdb_package'] = environment.duckdb_package_info
+                    if hasattr(environment, 'cppgc_package_info'):
+                        self.report['cppgc_package'] = environment.cppgc_package_info
                     if hasattr(environment, 'package_info'):
                         self.report['native_package'] = environment.package_info
                 self.report['timings']['environment_seconds'] = round(time.monotonic() - phase_started, 3)

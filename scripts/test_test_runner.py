@@ -127,6 +127,36 @@ class Contracts(unittest.TestCase):
             self.assertEqual((second/'duckdb/a.tar.gz').read_bytes(),b'different')
 
 
+    def test_boost_download_import_checks_git_blob_and_keeps_source_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            shutil.copyfile(runner.ROOT / 'scripts/bootstrap_boost.py', scripts / 'bootstrap_boost.py')
+            (scripts / 'grpc-sources.json').write_text('[]')
+            data = b'fixed downloaded object'
+            entry = {'path': 'include/boost/config.hpp', 'size': len(data),
+                     'git_blob': hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()}
+            (scripts / 'boost-headers.json').write_text(json.dumps({'version': '1.84.0', 'modules': [
+                {'repository': 'boostorg/config', 'commit': 'fixed', 'files': [entry]}]}))
+            cache = root / 'cache'
+            source = cache / 'boost-downloads/config-fixed/include/boost/config.hpp'
+            source.parent.mkdir(parents=True)
+            source.write_bytes(data)
+            env = environment.Environment.__new__(environment.Environment)
+            env.root = root
+            env.deps = root / '.deps'
+            env.duckdb, env.pg, env.extensions = [env.deps / name for name in ('duckdb', 'pg', 'extensions')]
+            env.args = SimpleNamespace(duckdb_root=None, pg_deps=None, extensions_dir=None)
+            env.cache_archives(cache)
+            imported = env.deps / 'boost-downloads/config-fixed/include/boost/config.hpp'
+            self.assertEqual(imported.read_bytes(), data)
+            self.assertEqual(source.read_bytes(), data)
+            source.write_bytes(b'corrupt')
+            with self.assertRaisesRegex(RuntimeError, 'checksum mismatch'):
+                env.cache_archives(cache)
+            self.assertEqual(imported.read_bytes(), data)
+
     def test_prepare_entry_forwards_both_archive_caches(self):
         import prepare_dev
         calls = []
@@ -300,6 +330,7 @@ class Contracts(unittest.TestCase):
                 del env.package_info
                 del env.metadata_package_info
                 del env.duckdb_package_info
+                env.cppgc_package_info = {'status': 'hit', 'path': '/verified/cppgc'}
                 selection = {'main': ['module_boundaries'], 'metadata': [], 'auxiliary': []}
                 with patch.object(instance, 'selection', return_value=({}, selection)), \
                      patch.object(runner, 'features_for', return_value={'native'}), \
@@ -310,6 +341,7 @@ class Contracts(unittest.TestCase):
                      patch.object(runner, 'source_fingerprint', return_value='fixture'):
                     self.assertEqual(instance.run(), 0)
                 env.ensure.assert_called_once_with({'native'}, prepare=prepare_environment)
+                self.assertEqual(instance.report['cppgc_package'], env.cppgc_package_info)
                 if build is None:
                     prepare.assert_not_called()
                 else:
