@@ -61,6 +61,7 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
     estimates << "case\tnode\tkind\trows\trow_upper\tbytes\tstored_bytes\torigin\n";
     std::ofstream decisions(evidence / "decisions.tsv");
     decisions << "case\tnode\tleft_bytes\tright_bytes\tbuild_port\treason\n";
+    std::ofstream logical_plans(evidence / "logical-plans.txt");
     std::ofstream layouts(evidence / "layouts.tsv");
     layouts << "case\tnode\tkind\tinputs\tport\tpartitioning\tbuckets\tkeys\n";
     const auto optional = [](const std::optional<uint64_t> &value) {
@@ -70,6 +71,9 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
     const auto inspect = [&](const std::string &name, const NativeQuery &query,
                              const TableCatalog &fixed, JoinStrategy strategy) {
         auto built = build_native_physical_query(query,fixed,build_options(strategy));
+        auto logical = built.session->copy_logical_plan();
+        logical_plans << "CASE " << name << '\n' << logical.root->ToString() << '\n';
+        logical_plans.flush();
         for (const auto &node : built.plan.plan().nodes()) for (const auto &output : node.second->outputs()) {
             const p::OutputRef ref{node.first,output.port};
             const auto found = built.plan.plan().estimates().find(ref);

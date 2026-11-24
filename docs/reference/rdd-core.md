@@ -904,3 +904,5 @@ collector 82adc6e8c 的[三组physical contract集中报告](../../../../spark-l
 剩余 Join choice audit 原复用断言未满足：固定三层explicit Shuffle决定已保留，但 estimates/decisions不能定位布局丢失边。原audit新增 layouts.tsv，逐case记录prepared节点/输入producer/输出port、实际partitioning/buckets/ValueId+ordinal键，并在原断言前flush；不改选择、分区或原reused_inputs>=2/网络结果断言。此为原owner问题的聚焦证据补强，未运行、未证明产品根因，不建立第二台账。
 
 Join布局取证首轮 `20261125-planning-join-layout-evidence-r1` 在新增TSV输出编译失败、零测试执行：partitioning.partitions为optional，现显式输出值或unknown，不改变实际计划。属于本次取证夹具源码错误，非依赖环境故障；原失败报告保留，待同场景重验。
+
+collector 5bdd3bcde 的Join布局取证r2构建成功、原复用断言仍失败。`runs/join-choice-audit/23252-2262665740642166/layouts.tsv` 实证三桶Hash Join6→Project7、Join9→Project10丢失Hash，后继Exchange分别使用新ValueId7/10；因此先核Project是否为键表示变换，不能改Exchange准入或放宽复用断言。原audit补同一session copy_logical_plan的完整原生树到logical-plans.txt（不执行新计划），以补所缺表达式证据；新证据输出尚未运行。原native错误/布局资格与state authority不变。
