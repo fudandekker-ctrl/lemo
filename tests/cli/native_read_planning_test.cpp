@@ -18,6 +18,7 @@
 #include "cspark/cli/native_read_planning.hpp"
 #include "cspark/execution/experimental_methods.hpp"
 #include "cspark/master/query_service.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/native_planning/compilation_identity.hpp"
 #include "cspark/catalyst/catalog/catalog_manager.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
