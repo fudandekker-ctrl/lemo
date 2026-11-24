@@ -1,3 +1,4 @@
+#include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/expressions/cast.hpp"

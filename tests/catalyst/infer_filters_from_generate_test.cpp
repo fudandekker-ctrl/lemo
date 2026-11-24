@@ -1,3 +1,4 @@
+#include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/infer_filters_from_generate.hpp"
 #include "cspark/catalyst/optimizer/infer_filters_from_constraints.hpp"

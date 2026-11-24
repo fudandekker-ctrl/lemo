@@ -1,7 +1,7 @@
 #include "cspark/catalyst/expressions/equivalent_expressions.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/coalesce->hpp"
+#include "cspark/catalyst/expressions/coalesce.hpp"
 #include "cspark/catalyst/expressions/complex_type_creator.hpp"
 #include "cspark/catalyst/expressions/lambda_function.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"

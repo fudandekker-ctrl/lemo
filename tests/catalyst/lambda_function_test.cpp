@@ -49,7 +49,7 @@ void run() {
     auto captured = planning_node<AttributeReference>("outer", d::LogicalType::INTEGER);
     auto body = planning_node<Coalesce>(Expression::Children{local, captured});
     auto lambda = planning_node<LambdaFunction>(body, LambdaFunction::Arguments{local});
-    check(lambda->bound() && lambda->resolved() && lambda->children() == Expression::Children({body, local}), "function precedes named arguments in product traversal");
+    check(lambda->bound() && lambda->resolved() && lambda->children().to_vector() == Expression::Children({body, local}), "function precedes named arguments in product traversal");
     check(lambda->references().size() == 1 && lambda->references().contains(*captured) && !lambda->references().contains(*local_attribute), "resolved lambda subtracts local bindings while preserving captures");
     check(lambda->data_type() == body->data_type() && lambda->nullable() == body->nullable() && lambda->tree_pattern_bits().contains_pattern(TreePattern::LAMBDA_FUNCTION), "function supplies type/nullability and exact Lambda pattern");
     auto nested = planning_node<LambdaFunction>(lambda, LambdaFunction::Arguments{captured});

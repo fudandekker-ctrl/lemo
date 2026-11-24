@@ -86,7 +86,7 @@ void project_and_union() {
         auto result = as<Project>(rule->apply(original)); auto join = as<Join>(result->child());
         check(join->left() == f.input && join->right() == f.right && join->hint() == f.hint &&
             (*join->condition())->fast_equals(*equal(f.a,f.d)),"Project alias expands into pushed semi/anti condition");
-        check(result->project_list() == project->project_list(),"original Project expressions retained");
+        check(result->project_list().to_vector() == project->project_list().to_vector(),"original Project expressions retained");
         same_output(original,result);
         auto complex = make<Alias>(make<IsNotNull>(f.b),"unused_complex");
         auto complex_project = make<Project>(Project::ProjectList{f.a,complex},f.input);

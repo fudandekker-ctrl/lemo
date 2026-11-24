@@ -1,3 +1,4 @@
+#include "cspark/catalyst/optimizer/optimizer.hpp"
 // Real fixed Spark 4.0.1 LikeSimplification Rule tests. Core source:
 // expressions.scala:751-837 and complete LikeSimplificationSuite at commit
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Additional refusal expectations
@@ -65,7 +66,7 @@ protected:
  Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
  bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
  size_t parameter_hash()const override{return fields_.get<0>().size();}
- BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+ e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
 private:c::PlanningFields<StoredOutput>fields_;
 };
 class Inputs final:public e::SparkStrategy{

@@ -1,3 +1,4 @@
+#include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
 #include "cspark/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
 #include "cspark/catalyst/optimizer/pull_out_nested_data_outer_ref_expressions.hpp"

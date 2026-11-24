@@ -1,3 +1,4 @@
+#include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
 #include "cspark/native_planning/catalyst_value_window.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"

@@ -4052,3 +4052,6 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 ### ResolveTimeZone 的配置读取时机
 
 固定`analysis/timeZoneAnalysis.scala`实际只在TimeZoneAwareExpression未带zone时取`conf.sessionLocalTimeZone`。C++保留字符串构造入口并增加typed惰性ZoneProvider；Analyzer传当前SQLConf读取函数，不在组装Resolution时读取。普通Scan/Project、显式zone、无相关pattern或analyzed屏障均不触发未使用的timezone策略。provider缺失明确拒绝，命中时的真实配置错误继续传播。SQLConf完整timezone资格/默认来源仍属[配置owner](catalyst-catalog.md#sqlconf-core-port-map)待办，不能强塞UTC来宣称已支持。
+
+
+全图迁移集中构建的优化器夹具配套（隔离分支，尚未重验）：真实Optimizer派生夹具显式包含optimizer.hpp，不依赖optimizer_services.hpp曾经的传递包含；Like物理Input的拒绝执行出口使用现有PlanningRDD返回合同，未提供替代计算。Lambda孩子与Semi/Anti Project原表达式保留断言通过成员视图快照比较；EquivalentExpressions修正误写的coalesce头路径。原规则顺序、关闭开关、场景/断言字符串均不改。固定collector 4e8556c99仍在424项原快照构建收集阶段，未执行测试，本包尚未编译/运行；其他未收敛错误仍须沿原消费者完成，不能据include修正宣称整个Optimizer迁移通过。
