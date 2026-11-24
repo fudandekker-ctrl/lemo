@@ -22,16 +22,19 @@ namespace cspark::catalyst {
 class Resolver;
 class ExpressionResolver;
 class NameScopeStack;
-class ProjectResolver : public TreeNodeResolver<Project, LogicalPlan> {
+class ProjectResolver : public execution::PlanningHeapObject,public TreeNodeResolver<Project,LogicalPlan,Resolver> {
+    struct GCArgs{std::tuple<cppgc::Member<const NameScopeStack>,cppgc::Member<const ExpressionResolver>,bool> fields;};friend struct NodeFactory<ProjectResolver>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const NameScopeStack>,PlanningBorrow<const ExpressionResolver>,bool);
 public:
-    ProjectResolver(Resolver &, ExpressionResolver &);
-    LogicalPlan::Ptr resolve(const std::shared_ptr<const Project> &) override;
+    ProjectResolver(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *)const override;
+    LogicalPlan::Ptr resolve(PlanningBorrow<const Resolver>,const PlanningBorrow<const Project> &)const override;
 private:
-    LogicalPlan::Ptr build_project_with_resolved_lcas(const LogicalPlan::Ptr &,
-                                                    const std::vector<LogicalPlan::Named> &);
-    Resolver &operator_resolver_;
-    ExpressionResolver &expression_resolver_;
-    const bool is_lca_enabled_;
-    NameScopeStack &scopes_;
+    void check_owner(PlanningBorrow<const Resolver>)const;
+    LogicalPlan::Ptr build_project_with_resolved_lcas(const LogicalPlan::Ptr &,const std::vector<LogicalPlan::Named> &)const;
+    PlanningBorrow<const NameScopeStack> scopes()const;
+    PlanningBorrow<const ExpressionResolver> expression_resolver()const;
+    bool is_lca_enabled()const{return fields_.get<2>();}
+    PlanningFields<cppgc::Member<const NameScopeStack>,cppgc::Member<const ExpressionResolver>,bool> fields_;
 };
 } // namespace cspark::catalyst

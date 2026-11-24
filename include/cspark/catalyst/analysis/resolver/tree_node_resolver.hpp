@@ -22,14 +22,22 @@
 namespace cspark::catalyst {
 // SQLConf and diagnostics remain query-owned adapters; this trait owns only
 // the source's typed resolution entry point, never a fallback execution path.
-template<class UnresolvedNode, class ResolvedNode>
+template<class UnresolvedNode,class ResolvedNode,class Owner=void>
 class TreeNodeResolver : public cppgc::GarbageCollectedMixin {
-    static_assert(std::is_base_of_v<AnyTreeNode, UnresolvedNode>);
-    static_assert(std::is_base_of_v<AnyTreeNode, ResolvedNode>);
+    static_assert(std::is_base_of_v<AnyTreeNode,UnresolvedNode>);
+    static_assert(std::is_base_of_v<AnyTreeNode,ResolvedNode>);
 public:
-    virtual ~TreeNodeResolver() = default;
-    virtual PlanningBorrow<const ResolvedNode> resolve(
-        const PlanningBorrow<const UnresolvedNode> &unresolved_node) const = 0;
-    void Trace(cppgc::Visitor *) const override {}
+    virtual ~TreeNodeResolver()=default;
+    virtual PlanningBorrow<const ResolvedNode> resolve(PlanningBorrow<const Owner>,const PlanningBorrow<const UnresolvedNode> &)const=0;
+    void Trace(cppgc::Visitor *)const override{}
+};
+template<class UnresolvedNode,class ResolvedNode>
+class TreeNodeResolver<UnresolvedNode,ResolvedNode,void> : public cppgc::GarbageCollectedMixin {
+    static_assert(std::is_base_of_v<AnyTreeNode,UnresolvedNode>);
+    static_assert(std::is_base_of_v<AnyTreeNode,ResolvedNode>);
+public:
+    virtual ~TreeNodeResolver()=default;
+    virtual PlanningBorrow<const ResolvedNode> resolve(const PlanningBorrow<const UnresolvedNode> &)const=0;
+    void Trace(cppgc::Visitor *)const override{}
 };
 } // namespace cspark::catalyst

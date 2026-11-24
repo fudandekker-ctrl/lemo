@@ -20,30 +20,38 @@
 #include "cspark/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
 #include "cspark/catalyst/analysis/alias_resolution.hpp"
 namespace cspark::catalyst {
-// No independent scope or expression-ID authority lives in this resolver.
-AliasResolver::AliasResolver(ExpressionResolver &owner)
-    : expression_resolver_(owner), scopes_(owner.get_name_scopes()) {}
-Expression::Ptr AliasResolver::resolve(const std::shared_ptr<const UnresolvedAlias> &unresolved) {
-    return scopes_.top()->lca_registry().with_new_lca_scope([&] {
+AliasResolver::GCArgs AliasResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const NameScopeStack> scopes,PlanningBorrow<const ExpressionIdAssigner> assigner){
+    if(!scopes || !assigner)throw std::invalid_argument("null AliasResolver dependency");return {{access.member(scopes),access.member(assigner)}};
+}
+void AliasResolver::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);TreeNodeResolver<UnresolvedAlias,Expression,ExpressionResolver>::Trace(v);fields_.Trace(v);}
+PlanningBorrow<const NameScopeStack> AliasResolver::scopes()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+void AliasResolver::check_owner(PlanningBorrow<const ExpressionResolver> owner)const{
+    auto access=CurrentAccess::get();(void)access.member(owner);
+    if(!owner || !access.same_identity(owner->get_name_scopes(),access.local(fields_.get<0>())) || !access.same_identity(owner->get_expression_id_assigner(),access.local(fields_.get<1>())))throw std::invalid_argument("AliasResolver owner mismatch");
+}
+Expression::Ptr AliasResolver::resolve(PlanningBorrow<const ExpressionResolver> owner,const PlanningBorrow<const UnresolvedAlias> &unresolved) const {
+    check_owner(owner);
+    return scopes()->top()->lca_registry()->with_new_lca_scope([&] {
         auto with_children = with_resolved_children(unresolved, [&](const Expression::Ptr &child) {
-            return expression_resolver_.resolve(child);
+            return owner->resolve(child);
         });
         auto named = AliasResolution::resolve(with_children);
-        if (dynamic_cast<const MultiAlias *>(named.get()))
+        if (CurrentAccess::get().cast<const MultiAlias>(named))
             throw ExplicitlyUnsupportedResolverFeature("unsupported expression: MultiAlias");
-        auto alias = std::dynamic_pointer_cast<const Alias>(named);
+        auto alias = CurrentAccess::get().cast<const Alias>(named);
         if (!alias) throw std::logic_error("AliasResolution result did not match Alias/MultiAlias");
-        return std::dynamic_pointer_cast<const Alias>(
-            expression_resolver_.get_expression_id_assigner().map_expression(alias));
+        return CurrentAccess::get().cast<const Alias>(
+            owner->get_expression_id_assigner()->map_expression(alias));
     });
 }
-std::shared_ptr<const Alias> AliasResolver::handle_resolved_alias(const std::shared_ptr<const Alias> &alias) {
-    return scopes_.top()->lca_registry().with_new_lca_scope([&] {
+PlanningBorrow<const Alias> AliasResolver::handle_resolved_alias(PlanningBorrow<const ExpressionResolver> owner,const PlanningBorrow<const Alias> &alias) const {
+    check_owner(owner);
+    return scopes()->top()->lca_registry()->with_new_lca_scope([&] {
         auto with_children = with_resolved_children(alias, [&](const Expression::Ptr &child) {
-            return expression_resolver_.resolve(child);
+            return owner->resolve(child);
         });
-        return std::dynamic_pointer_cast<const Alias>(
-            expression_resolver_.get_expression_id_assigner().map_expression(with_children));
+        return CurrentAccess::get().cast<const Alias>(
+            owner->get_expression_id_assigner()->map_expression(with_children));
     });
 }
 } // namespace cspark::catalyst

@@ -27,47 +27,39 @@ class Resolver;
 class FunctionResolution;
 class PlanLogger;
 class AliasResolver;
-class ExpressionResolver : public TreeNodeResolver<Expression, Expression>,
-                           public ProducesUnresolvedSubtree {
+class ExpressionResolver : public execution::PlanningHeapObject,public TreeNodeResolver<Expression,Expression>,public ProducesUnresolvedSubtree {
+    using Parents=std::vector<cppgc::Member<const LogicalPlan>>;
+    using Contexts=std::vector<cppgc::Member<const ExpressionResolutionContext>>;
+    struct GCArgs{std::tuple<bool,bool,Parents,cppgc::Member<const ExpressionIdAssigner>,Contexts,cppgc::Member<const NameScopeStack>,cppgc::Member<const FunctionResolution>,cppgc::Member<const PlanLogger>,cppgc::Member<const AliasResolver>> fields;};friend struct NodeFactory<ExpressionResolver>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const NameScopeStack>,PlanningBorrow<const FunctionResolution>,PlanningBorrow<const PlanLogger>,bool);
 public:
-    ExpressionResolver(Resolver &, std::shared_ptr<FunctionResolution>, PlanLogger &);
-    ~ExpressionResolver();
-    ExpressionResolver(const ExpressionResolver &) = delete;
-    ExpressionResolver &operator=(const ExpressionResolver &) = delete;
-    Expression::Ptr resolve(const Expression::Ptr &) override;
-    Expression::Ptr resolve_expression_tree_in_operator(const Expression::Ptr &, const LogicalPlan::Ptr &);
-    ResolvedProjectList resolve_project_list(const std::vector<LogicalPlan::Named> &, const LogicalPlan::Ptr &);
-    NameScopeStack &get_name_scopes() { return scopes_; }
-    ExpressionIdAssigner &get_expression_id_assigner() { return expression_id_assigner_; }
-    auto &get_expression_resolution_context_stack() { return context_stack_; }
-    std::optional<LogicalPlan::Ptr> get_parent_operator() const {
-        if (parent_operators_.empty()) return {};
-        return parent_operators_.back();
-    }
-    Expression::Ptr resolve_expression_generically_with_type_coercion(const Expression::Ptr &);
-    std::vector<std::shared_ptr<const NamedExpression>> resolve_star(const UnresolvedStar &);
-    Expression::Ptr resolve_limit_expression(const Expression::Ptr &, const LogicalPlan::Ptr &);
-    inline static const auto &SINGLE_PASS_SUBTREE_BOUNDARY = expression_resolver_tags::SINGLE_PASS_SUBTREE_BOUNDARY;
-    inline static const auto &SINGLE_PASS_IS_LCA = expression_resolver_tags::SINGLE_PASS_IS_LCA;
+    ExpressionResolver(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *)const override;
+    Expression::Ptr resolve(const Expression::Ptr &)const override;
+    Expression::Ptr resolve_expression_tree_in_operator(const Expression::Ptr &,const LogicalPlan::Ptr &)const;
+    ResolvedProjectList resolve_project_list(const std::vector<LogicalPlan::Named> &,const LogicalPlan::Ptr &)const;
+    PlanningBorrow<const NameScopeStack> get_name_scopes()const{auto access=CurrentAccess::get();return access.local(fields_.get<5>());}
+    PlanningBorrow<const ExpressionIdAssigner> get_expression_id_assigner()const{auto access=CurrentAccess::get();return access.local(fields_.get<3>());}
+    auto get_expression_resolution_context_stack()const{auto access=CurrentAccess::get();return FieldRead<Contexts>::read(access,fields_.get<4>());}
+    std::optional<LogicalPlan::Ptr> get_parent_operator()const{auto access=CurrentAccess::get();if(fields_.get<2>().empty())return {};return access.local(fields_.get<2>().back());}
+    Expression::Ptr resolve_expression_generically_with_type_coercion(const Expression::Ptr &)const;
+    std::vector<PlanningBorrow<const NamedExpression>> resolve_star(const UnresolvedStar &)const;
+    Expression::Ptr resolve_limit_expression(const Expression::Ptr &,const LogicalPlan::Ptr &)const;
+    inline static const auto &SINGLE_PASS_SUBTREE_BOUNDARY=expression_resolver_tags::SINGLE_PASS_SUBTREE_BOUNDARY;
+    inline static const auto &SINGLE_PASS_IS_LCA=expression_resolver_tags::SINGLE_PASS_IS_LCA;
 private:
-    using Context = std::shared_ptr<ExpressionResolutionContext>;
-    std::pair<Expression::Ptr, Context> resolve_expression_tree_in_operator_impl(
-        const Expression::Ptr &, const LogicalPlan::Ptr &);
-    Expression::Ptr resolve_named_expression(const Expression::Ptr &);
-    Expression::Ptr resolve_attribute(const std::shared_ptr<const UnresolvedAttribute> &);
-    Expression::Ptr handle_resolved_attribute_reference(const std::shared_ptr<const AttributeReference> &);
-    void push_resolution_context();
-    void pop_resolution_context();
-    bool try_pop_single_pass_subtree_boundary(const Expression::Ptr &);
-    void preserve_tags(const Expression::Ptr &, const Expression::Ptr &);
-    const bool is_lca_enabled_;
-    bool is_top_of_project_list_ = false;
-    std::vector<LogicalPlan::Ptr> parent_operators_;
-    ExpressionIdAssigner expression_id_assigner_;
-    std::vector<Context> context_stack_;
-    NameScopeStack &scopes_;
-    const std::shared_ptr<FunctionResolution> function_resolution_;
-    PlanLogger &plan_logger_;
-    std::unique_ptr<AliasResolver> alias_resolver_;
+    using Context=PlanningBorrow<const ExpressionResolutionContext>;
+    std::pair<Expression::Ptr,Context> resolve_expression_tree_in_operator_impl(const Expression::Ptr &,const LogicalPlan::Ptr &)const;
+    Expression::Ptr resolve_named_expression(const Expression::Ptr &)const;
+    Expression::Ptr resolve_attribute(const PlanningBorrow<const UnresolvedAttribute> &)const;
+    Expression::Ptr handle_resolved_attribute_reference(const PlanningBorrow<const AttributeReference> &)const;
+    void push_resolution_context()const;void pop_resolution_context()const;
+    bool try_pop_single_pass_subtree_boundary(const Expression::Ptr &)const;
+    void preserve_tags(const Expression::Ptr &,const Expression::Ptr &)const;
+    bool is_lca_enabled()const{return fields_.get<0>();}bool is_top_of_project_list()const{return fields_.get<1>();}
+    PlanningBorrow<const PlanLogger> plan_logger()const;
+    PlanningBorrow<const AliasResolver> alias_resolver()const;
+    Context current_context()const{auto access=CurrentAccess::get();return access.local(fields_.get<4>().back());}
+    mutable PlanningFields<bool,bool,Parents,cppgc::Member<const ExpressionIdAssigner>,Contexts,cppgc::Member<const NameScopeStack>,cppgc::Member<const FunctionResolution>,cppgc::Member<const PlanLogger>,cppgc::Member<const AliasResolver>> fields_;
 };
 } // namespace cspark::catalyst

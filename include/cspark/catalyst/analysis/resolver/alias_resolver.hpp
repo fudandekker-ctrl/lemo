@@ -22,14 +22,18 @@
 namespace cspark::catalyst {
 class ExpressionResolver;
 class NameScopeStack;
-class AliasResolver : public TreeNodeResolver<UnresolvedAlias, Expression>,
-                      public ResolvesExpressionChildren {
+class ExpressionIdAssigner;
+class AliasResolver : public execution::PlanningHeapObject,public TreeNodeResolver<UnresolvedAlias,Expression,ExpressionResolver>,public ResolvesExpressionChildren {
+    struct GCArgs{std::tuple<cppgc::Member<const NameScopeStack>,cppgc::Member<const ExpressionIdAssigner>> fields;};friend struct NodeFactory<AliasResolver>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const NameScopeStack>,PlanningBorrow<const ExpressionIdAssigner>);
 public:
-    explicit AliasResolver(ExpressionResolver &);
-    Expression::Ptr resolve(const std::shared_ptr<const UnresolvedAlias> &) override;
-    std::shared_ptr<const Alias> handle_resolved_alias(const std::shared_ptr<const Alias> &);
+    AliasResolver(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *)const override;
+    Expression::Ptr resolve(PlanningBorrow<const ExpressionResolver>,const PlanningBorrow<const UnresolvedAlias> &)const override;
+    PlanningBorrow<const Alias> handle_resolved_alias(PlanningBorrow<const ExpressionResolver>,const PlanningBorrow<const Alias> &)const;
 private:
-    ExpressionResolver &expression_resolver_;
-    NameScopeStack &scopes_;
+    void check_owner(PlanningBorrow<const ExpressionResolver>)const;
+    PlanningBorrow<const NameScopeStack> scopes()const;
+    PlanningFields<cppgc::Member<const NameScopeStack>,cppgc::Member<const ExpressionIdAssigner>> fields_;
 };
 } // namespace cspark::catalyst

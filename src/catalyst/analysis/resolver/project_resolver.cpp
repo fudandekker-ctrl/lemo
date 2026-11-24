@@ -21,57 +21,64 @@
 #include "cspark/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
 namespace cspark::catalyst {
-ProjectResolver::ProjectResolver(Resolver &operators, ExpressionResolver &expressions)
-    : operator_resolver_(operators), expression_resolver_(expressions),
-      is_lca_enabled_(operators.settings().name_scope.lateral_column_alias_implicit_enabled),
-      scopes_(operators.get_name_scopes()) {}
-LogicalPlan::Ptr ProjectResolver::resolve(const std::shared_ptr<const Project> &project) {
-    auto result = scopes_.with_new_scope([&] {
-        auto child = operator_resolver_.resolve(project->child());
-        auto list = expression_resolver_.resolve_project_list(project->project_list(), project);
+ProjectResolver::GCArgs ProjectResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const NameScopeStack> scopes,PlanningBorrow<const ExpressionResolver> expressions,bool lca){
+    if(!scopes || !expressions)throw std::invalid_argument("null ProjectResolver dependency");return {{access.member(scopes),access.member(expressions),lca}};
+}
+void ProjectResolver::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);TreeNodeResolver<Project,LogicalPlan,Resolver>::Trace(v);fields_.Trace(v);}
+PlanningBorrow<const NameScopeStack> ProjectResolver::scopes()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+PlanningBorrow<const ExpressionResolver> ProjectResolver::expression_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
+void ProjectResolver::check_owner(PlanningBorrow<const Resolver> owner)const{
+    auto access=CurrentAccess::get();(void)access.member(owner);
+    if(!owner || !access.same_identity(owner->get_name_scopes(),scopes()) || !access.same_identity(owner->get_expression_resolver(),expression_resolver()) || is_lca_enabled()!=owner->settings().name_scope.lateral_column_alias_implicit_enabled)throw std::invalid_argument("ProjectResolver owner mismatch");
+}
+LogicalPlan::Ptr ProjectResolver::resolve(PlanningBorrow<const Resolver> owner,const PlanningBorrow<const Project> &project) const {
+    check_owner(owner);
+    auto result = scopes()->with_new_scope([&] {
+        auto child = owner->resolve(project->child());
+        auto list = expression_resolver()->resolve_project_list(std::vector<LogicalPlan::Named>(project->project_list().begin(),project->project_list().end()), project);
         LogicalPlan::Ptr resolved;
         if (list.has_aggregate_expressions) {
             if (list.has_lateral_column_alias)
                 throw ExplicitlyUnsupportedResolverFeature("LateralColumnAlias in Aggregate");
-            resolved = std::make_shared<Aggregate>(LogicalPlan::Expressions{}, list.expressions, child);
+            resolved = NodeFactory<Aggregate>::make(CurrentAccess::get(),LogicalPlan::Expressions{}, list.expressions, child);
             if (list.has_attributes)
                 throw AnalysisException("MISSING_GROUP_BY", "42803", {}, CurrentOrigin::get(), "Missing GROUP BY");
         } else {
-            resolved = is_lca_enabled_ ? build_project_with_resolved_lcas(child, list.expressions) :
-                std::make_shared<Project>(list.expressions, child);
+            resolved = is_lca_enabled() ? build_project_with_resolved_lcas(child, list.expressions) :
+                NodeFactory<Project>::make(CurrentAccess::get(),list.expressions, child);
         }
         return std::make_pair(resolved, list);
     });
     LogicalPlan::Attributes output;
     for (const auto &expression : result.second.expressions) output.push_back(expression->to_attribute());
-    scopes_.overwrite_top(std::move(output));
+    scopes()->overwrite_top(std::move(output));
     return result.first;
 }
 LogicalPlan::Ptr ProjectResolver::build_project_with_resolved_lcas(
-    const LogicalPlan::Ptr &resolved_child, const std::vector<LogicalPlan::Named> &original_list) {
-    const auto &levels = scopes_.top()->lca_registry().get_alias_dependency_levels();
+    const LogicalPlan::Ptr &resolved_child, const std::vector<LogicalPlan::Named> &original_list) const {
+    const auto &levels = scopes()->top()->lca_registry()->get_alias_dependency_levels();
     auto plan = resolved_child;
     std::vector<LogicalPlan::Named> current;
-    for (const auto &attribute : scopes_.top()->output()) current.push_back(attribute);
+    for (const auto &attribute : scopes()->top()->output()) current.push_back(attribute);
     for (const auto &available : levels) {
         std::vector<LogicalPlan::Named> referenced;
         for (const auto &alias : available) {
-            if (scopes_.top()->lca_registry().is_attribute_laterally_referenced(alias->to_attribute()))
+            if (scopes()->top()->lca_registry()->is_attribute_laterally_referenced(alias->to_attribute()))
                 referenced.push_back(alias);
         }
         if (!referenced.empty()) {
             std::vector<LogicalPlan::Named> next;
             for (const auto &expression : current) next.push_back(expression->to_attribute());
             next.insert(next.end(), referenced.begin(), referenced.end());
-            plan = std::make_shared<Project>(next, plan);
+            plan = NodeFactory<Project>::make(CurrentAccess::get(),next, plan);
             current = std::move(next);
         }
     }
     auto final_list = original_list;
     for (auto &expression : final_list) {
-        if (scopes_.top()->lca_registry().is_attribute_laterally_referenced(expression->to_attribute()))
+        if (scopes()->top()->lca_registry()->is_attribute_laterally_referenced(expression->to_attribute()))
             expression = expression->to_attribute();
     }
-    return std::make_shared<Project>(std::move(final_list), plan);
+    return NodeFactory<Project>::make(CurrentAccess::get(),std::move(final_list), plan);
 }
 } // namespace cspark::catalyst

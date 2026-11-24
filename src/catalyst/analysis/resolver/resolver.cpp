@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "cspark/catalyst/analysis/function_resolution.hpp"
 #include "cspark/catalyst/analysis/resolver/resolver.hpp"
 #include "cspark/catalyst/analysis/resolver/expression_resolver.hpp"
 #include "cspark/catalyst/analysis/resolver/project_resolver.hpp"
@@ -41,62 +42,71 @@ std::string expression_list(const std::vector<AttributePtr> &expressions) {
     return result;
 }
 }
-Resolver::Resolver(std::shared_ptr<CatalogManager> catalog, Extensions extensions,
-                   Extensions metadata_extensions, ResolverSettings settings)
-    : catalog_manager_(std::move(catalog)), extensions_(std::move(extensions)),
-      metadata_resolver_extensions_(std::move(metadata_extensions)), settings_(std::move(settings)),
-      scopes_(settings_.name_scope), plan_logger_(settings_.plan_logger),
-      relation_resolution_(catalog_manager_ ? std::make_unique<RelationResolution>(catalog_manager_,
-          settings_.name_scope.name_comparator, settings_.lookup_catalog) : nullptr),
-      expression_resolver_(std::make_unique<ExpressionResolver>(*this, function_resolution_, plan_logger_)),
-      expression_id_assigner_(expression_resolver_->get_expression_id_assigner()),
-      project_resolver_(std::make_unique<ProjectResolver>(*this, *expression_resolver_)),
-      relation_metadata_provider_(relation_resolution_ ? std::make_unique<MetadataResolver>(catalog_manager_,
-          *relation_resolution_, metadata_resolver_extensions_, settings_.lookup_catalog) : nullptr) {
-    for (const auto &extension : extensions_) if (!extension) throw std::invalid_argument("null ResolverExtension");
-    for (const auto &extension : metadata_resolver_extensions_) if (!extension) throw std::invalid_argument("null metadata ResolverExtension");
+Resolver::GCArgs Resolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,Extensions extensions,Extensions metadata_extensions,ResolverSettings settings){
+    auto scopes=NodeFactory<NameScopeStack>::make(access,settings.name_scope);
+    auto ctes=NodeFactory<CteRegistry>::make(access);
+    auto logger=NodeFactory<PlanLogger>::make(access,settings.plan_logger);
+    PlanningBorrow<const RelationResolution> relations;
+    if(catalog)relations=NodeFactory<RelationResolution>::make(access,catalog,settings.name_scope.name_comparator,settings.lookup_catalog);
+    PlanningBorrow<const FunctionResolution> functions;
+    auto expressions=NodeFactory<ExpressionResolver>::make(access,scopes,functions,logger,settings.name_scope.lateral_column_alias_implicit_enabled);
+    auto projects=NodeFactory<ProjectResolver>::make(access,scopes,expressions,settings.name_scope.lateral_column_alias_implicit_enabled);
+    PlanningBorrow<const RelationMetadataProvider> metadata;
+    if(relations)metadata=NodeFactory<MetadataResolver>::make(access,catalog,relations,metadata_extensions,settings.lookup_catalog);
+    for(const auto &extension:extensions)if(!extension)throw std::invalid_argument("null ResolverExtension");
+    for(const auto &extension:metadata_extensions)if(!extension)throw std::invalid_argument("null metadata ResolverExtension");
+    StoredExtensions stored_extensions,stored_metadata;
+    for(const auto &extension:extensions)stored_extensions.push_back(access.member(extension));
+    for(const auto &extension:metadata_extensions)stored_metadata.push_back(access.member(extension));
+    return {{access.member(catalog),std::move(stored_extensions),std::move(stored_metadata),FieldCodec<ResolverSettings>::store(access,std::move(settings)),access.member(scopes),access.member(ctes),access.member(logger),access.member(relations),access.member(functions),access.member(expressions),access.member(projects),access.member(metadata)}};
 }
-Resolver::~Resolver() = default;
+void Resolver::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);LogicalPlanResolver::Trace(v);fields_.Trace(v);}
+PlanningBorrow<const CatalogManager> Resolver::catalog_manager()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+PlanningBorrow<const PlanLogger> Resolver::plan_logger()const{auto access=CurrentAccess::get();return access.local(fields_.get<6>());}
+PlanningBorrow<const RelationResolution> Resolver::relation_resolution()const{auto access=CurrentAccess::get();return access.local(fields_.get<7>());}
+PlanningBorrow<const ExpressionResolver> Resolver::get_expression_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<9>());}
+PlanningBorrow<const ProjectResolver> Resolver::project_resolver()const{auto access=CurrentAccess::get();return access.local(fields_.get<10>());}
+PlanningBorrow<const RelationMetadataProvider> Resolver::relation_metadata_provider()const{auto access=CurrentAccess::get();return access.local(fields_.get<11>());}
+PlanningBorrow<const ExpressionIdAssigner> Resolver::expression_id_assigner()const{return get_expression_resolver()->get_expression_id_assigner();}
 LogicalPlan::Ptr Resolver::lookup_metadata_and_resolve(const LogicalPlan::Ptr &plan,
-    std::shared_ptr<AnalyzerBridgeState> bridge) {
+    PlanningBorrow<const AnalyzerBridgeState> bridge) const {
     if (!plan) throw std::invalid_argument("null metadata analysis input");
-    plan_logger_.log_plan_resolution_event(plan, "Lookup metadata and resolve");
-    if (!relation_resolution_ || !relation_metadata_provider_)
+    plan_logger()->log_plan_resolution_event(plan, "Lookup metadata and resolve");
+    if (!relation_resolution() || !relation_metadata_provider())
         throw UnsupportedAnalysisPath("Resolver metadata requires CatalogManager");
-    if (bridge) relation_metadata_provider_ = std::make_unique<BridgedRelationMetadataProvider>(
-        catalog_manager_, *relation_resolution_, std::move(bridge), settings_.lookup_catalog);
-    relation_metadata_provider_->resolve(plan);
+    if(bridge){auto access=CurrentAccess::get();auto provider=NodeFactory<BridgedRelationMetadataProvider>::make(access,catalog_manager(),relation_resolution(),std::move(bridge),settings().lookup_catalog);fields_.get<11>()=access.member(PlanningBorrow<const RelationMetadataProvider>(provider));}
+    relation_metadata_provider()->resolve(plan);
     return resolve(plan);
 }
-LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) {
+LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null logical analysis input");
     return CurrentOrigin::with_origin(plan->origin(), [&]() -> LogicalPlan::Ptr {
-        plan_logger_.log_plan_resolution_event(plan, "Unresolved plan");
+        plan_logger()->log_plan_resolution_event(plan, "Unresolved plan");
         LogicalPlan::Ptr result;
-        if (auto with = std::dynamic_pointer_cast<const UnresolvedWith>(plan)) result = resolve_with(with);
-        else if (auto relation = std::dynamic_pointer_cast<const UnresolvedRelation>(plan)) result = resolve_relation(relation);
-        else if (auto project = std::dynamic_pointer_cast<const Project>(plan)) result = project_resolver_->resolve(project);
-        else if (auto filter = std::dynamic_pointer_cast<const Filter>(plan)) {
+        if (auto with = CurrentAccess::get().cast<const UnresolvedWith>(plan)) result = resolve_with(with);
+        else if (auto relation = CurrentAccess::get().cast<const UnresolvedRelation>(plan)) result = resolve_relation(relation);
+        else if (auto project = CurrentAccess::get().cast<const Project>(plan)) result = project_resolver()->resolve(local_self<Resolver>(),project);
+        else if (auto filter = CurrentAccess::get().cast<const Filter>(plan)) {
             auto child = resolve(filter->child());
-            auto condition = expression_resolver_->resolve_expression_tree_in_operator(filter->condition(), plan);
+            auto condition = get_expression_resolver()->resolve_expression_tree_in_operator(filter->condition(), plan);
             if (condition->data_type() != duckdb::LogicalType::BOOLEAN)
                 throw AnalysisException("DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN", "42K09",
                     {{"sqlExpr", sql_expression(condition)}, {"filter", sql_expression(condition)},
                      {"type", "\"" + condition->data_type().ToString() + "\""}}, plan->origin(), "Filter is not BOOLEAN");
-            result = std::make_shared<Filter>(condition, child);
-        } else if (auto alias = std::dynamic_pointer_cast<const SubqueryAlias>(plan)) {
+            result = NodeFactory<Filter>::make(CurrentAccess::get(),condition, child);
+        } else if (auto alias = CurrentAccess::get().cast<const SubqueryAlias>(plan)) {
             result = alias->make_copy({resolve(alias->child())});
             auto qualifier = alias->identifier().qualifier;
             qualifier.push_back(alias->alias());
             LogicalPlan::Attributes output;
-            for (const auto &attribute : scopes_.top()->output()) output.push_back(attribute->with_qualifier(qualifier));
-            scopes_.overwrite_top(std::move(output));
-        } else if (auto distinct = std::dynamic_pointer_cast<const Distinct>(plan)) {
+            for (const auto &attribute : get_name_scopes()->top()->output()) output.push_back(attribute->with_qualifier(qualifier));
+            get_name_scopes()->overwrite_top(std::move(output));
+        } else if (auto distinct = CurrentAccess::get().cast<const Distinct>(plan)) {
             result = with_resolved_children(distinct, [&](const LogicalPlan::Ptr &child) { return resolve(child); });
-        } else if (auto definition = std::dynamic_pointer_cast<const CTERelationDef>(plan)) {
-            result = handle_leaf_operator(std::make_shared<CTERelationRef>(definition->id(), true,
+        } else if (auto definition = CurrentAccess::get().cast<const CTERelationDef>(plan)) {
+            result = handle_leaf_operator(NodeFactory<CTERelationRef>::make(CurrentAccess::get(),definition->id(), true,
                 definition->output(), definition->is_streaming(), std::nullopt, false));
-        } else if (dynamic_cast<const LocalRelation *>(plan.get()) || dynamic_cast<const OneRowRelation *>(plan.get())) {
+        } else if (CurrentAccess::get().cast<const LocalRelation>(plan) || CurrentAccess::get().cast<const OneRowRelation>(plan)) {
             result = handle_leaf_operator(plan);
         } else {
             auto delegated = try_delegate_resolution_to_extension(plan);
@@ -108,64 +118,64 @@ LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) {
         if (!result->children().empty() && !result->missing_input().empty()) throw_missing_attributes_error(result);
         if (!result->resolved())
             throw CatalystInternalError("Failed to resolve operator in single-pass: " + result->simple_string(), result->origin());
-        plan_logger_.log_plan_resolution(plan, result);
+        plan_logger()->log_plan_resolution(plan, result);
         if (auto tag = plan->get_tag_value(LogicalPlan::plan_id_tag)) result->set_tag_value(LogicalPlan::plan_id_tag, *tag);
         return result;
     });
 }
-LogicalPlan::Ptr Resolver::resolve_with(const std::shared_ptr<const UnresolvedWith> &with) {
+LogicalPlan::Ptr Resolver::resolve_with(const PlanningBorrow<const UnresolvedWith> &with) const {
     std::vector<LogicalPlan::Attributes> child_outputs;
     for (const auto &relation : with->cte_relations()) {
-        auto resolved = scopes_.with_new_scope([&] {
-            return expression_id_assigner_.with_new_mapping([&] {
-                return cte_registry_.with_new_scope([&] {
+        auto resolved = get_name_scopes()->with_new_scope([&] {
+            return expression_id_assigner()->with_new_mapping([&] {
+                return get_cte_registry()->with_new_scope([&] {
                     auto plan = resolve(relation.second);
-                    child_outputs.push_back(scopes_.top()->output());
+                    child_outputs.push_back(get_name_scopes()->top()->output());
                     return plan;
                 });
             });
         });
-        cte_registry_.current_scope()->register_cte(relation.first, std::make_shared<CTERelationDef>(resolved));
+        get_cte_registry()->current_scope()->register_cte(relation.first, NodeFactory<CTERelationDef>::make(CurrentAccess::get(),resolved));
     }
-    auto child = cte_registry_.with_new_scope([&] { return resolve(with->child()); });
-    child_outputs.push_back(scopes_.top()->output());
+    auto child = get_cte_registry()->with_new_scope([&] { return resolve(with->child()); });
+    child_outputs.push_back(get_name_scopes()->top()->output());
     ExpressionIdAssigner::assert_outputs_have_no_conflicting_expression_ids(child_outputs);
-    if (cte_registry_.current_scope()->is_root())
-        return std::make_shared<WithCTE>(child, cte_registry_.current_scope()->get_known_ctes());
+    if (get_cte_registry()->current_scope()->is_root())
+        return NodeFactory<WithCTE>::make(CurrentAccess::get(),child, get_cte_registry()->current_scope()->get_known_ctes());
     return child;
 }
-LogicalPlan::Ptr Resolver::resolve_relation(const std::shared_ptr<const UnresolvedRelation> &relation) {
+LogicalPlan::Ptr Resolver::resolve_relation(const PlanningBorrow<const UnresolvedRelation> &relation) const {
     try {
-        auto definition = cte_registry_.resolve_cte_name(relation->name());
+        auto definition = get_cte_registry()->resolve_cte_name(relation->name());
         if (definition) {
-            plan_logger_.log_plan_resolution_event(*definition, "CTE definition resolved");
-            return resolve(std::make_shared<SubqueryAlias>(relation->name(), *definition));
+            plan_logger()->log_plan_resolution_event(*definition, "CTE definition resolved");
+            return resolve(NodeFactory<SubqueryAlias>::make(CurrentAccess::get(),relation->name(), *definition));
         }
-        if (!relation_metadata_provider_) throw UnsupportedAnalysisPath(
+        if (!relation_metadata_provider()) throw UnsupportedAnalysisPath(
             "RelationMetadataProvider for non-CTE relation: " + relation->name());
-        auto metadata = relation_metadata_provider_->get_relation_with_resolved_metadata(relation);
+        auto metadata = relation_metadata_provider()->get_relation_with_resolved_metadata(relation);
         if (!metadata) throw AnalysisException("TABLE_OR_VIEW_NOT_FOUND", "42P01",
             {{"relationName", quote_resolution_name(relation->multipart_identifier())}}, relation->origin(), "Table or view not found");
-        plan_logger_.log_plan_resolution_event(*metadata, "Relation metadata retrieved");
+        plan_logger()->log_plan_resolution_event(*metadata, "Relation metadata retrieved");
         return resolve(*metadata);
     } catch (const AnalysisException &error) {
         throw AnalysisException(error.condition, error.sql_state, error.parameters, relation->origin(), error.what());
     }
 }
-LogicalPlan::Ptr Resolver::handle_leaf_operator(const LogicalPlan::Ptr &leaf) {
+LogicalPlan::Ptr Resolver::handle_leaf_operator(const LogicalPlan::Ptr &leaf) const {
     LogicalPlan::Ptr result;
-    if (expression_id_assigner_.is_leftmost_branch() && !dynamic_cast<const CTERelationRef *>(leaf.get())) {
-        expression_id_assigner_.create_mapping(leaf->output());
+    if (expression_id_assigner()->is_leftmost_branch() && !CurrentAccess::get().cast<const CTERelationRef>(leaf)) {
+        expression_id_assigner()->create_mapping(leaf->output());
         result = leaf;
-    } else if (const auto *relation = dynamic_cast<const MultiInstanceRelation *>(leaf.get())) {
+    } else if (const auto relation = CurrentAccess::get().cast<const MultiInstanceRelation>(leaf)) {
         result = relation->new_instance();
-        expression_id_assigner_.create_mapping(result->output(), leaf->output());
+        expression_id_assigner()->create_mapping(result->output(), leaf->output());
     } else {
-        expression_id_assigner_.create_mapping();
+        expression_id_assigner()->create_mapping();
         result = AnalysisHelperContext::allow_invoking_transforms_in_analyzer([&] {
             return leaf->transform_expressions_up([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-                if (auto named = std::dynamic_pointer_cast<const NamedExpression>(expression)) {
-                    auto mapped = expression_id_assigner_.map_expression(named);
+                if (auto named = CurrentAccess::get().cast<const NamedExpression>(expression)) {
+                    auto mapped = expression_id_assigner()->map_expression(named);
                     if (mapped == named) throw CatalystInternalError("Leaf operator expression ID was not reassigned", expression->origin());
                     return mapped;
                 }
@@ -173,15 +183,15 @@ LogicalPlan::Ptr Resolver::handle_leaf_operator(const LogicalPlan::Ptr &leaf) {
             });
         });
     }
-    scopes_.overwrite_top(result->output());
+    get_name_scopes()->overwrite_top(result->output());
     return result;
 }
-std::optional<LogicalPlan::Ptr> Resolver::try_delegate_resolution_to_extension(const LogicalPlan::Ptr &plan) {
+std::optional<LogicalPlan::Ptr> Resolver::try_delegate_resolution_to_extension(const LogicalPlan::Ptr &plan) const {
     auto result = DelegatesResolutionToExtensions::try_delegate_resolution_to_extension(plan, *this);
-    if (result && dynamic_cast<const LeafNode *>(result->get())) *result = handle_leaf_operator(*result);
+    if (result && CurrentAccess::get().cast<const LeafNode>(*result)) *result = handle_leaf_operator(*result);
     return result;
 }
-void Resolver::throw_missing_attributes_error(const LogicalPlan::Ptr &plan) {
+void Resolver::throw_missing_attributes_error(const LogicalPlan::Ptr &plan) const {
     const auto input = plan->input_set().to_seq();
     const auto missing = plan->missing_input().to_seq();
     IdentifierMap<AttributePtr> by_name;
