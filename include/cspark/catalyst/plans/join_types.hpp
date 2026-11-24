@@ -16,12 +16,19 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include "cspark/catalyst/expressions/named_expression.hpp"
 
 namespace cspark::catalyst {
+class JoinTypeAnalysisError;
+template<> struct NativeQualification<JoinTypeAnalysisError> {
+    static JoinTypeAnalysisError prepare(JoinTypeAnalysisError);
+    static void validate(const JoinTypeAnalysisError &);
+};
+
 // C++ exception transport for the two join-type AnalysisException conditions.
 // Keep source condition, SQLSTATE and named parameters for the query adapter.
-class JoinTypeAnalysisError : public std::invalid_argument {
+class JoinTypeAnalysisError : public std::invalid_argument, public PlanningNativeError<JoinTypeAnalysisError> {
 public:
     JoinTypeAnalysisError(std::string condition, std::string sql_state, std::map<std::string, std::string> parameters);
     const auto &error_class() const { return condition_; }
@@ -31,6 +38,10 @@ private:
     std::string condition_, sql_state_;
     std::map<std::string, std::string> parameters_;
 };
+inline JoinTypeAnalysisError NativeQualification<JoinTypeAnalysisError>::prepare(JoinTypeAnalysisError value) { return value; }
+// The exact error owns only standard native diagnostic text and containers.
+inline void NativeQualification<JoinTypeAnalysisError>::validate(const JoinTypeAnalysisError &) {}
+
 class JoinType : public execution::PlanningHeapObject {
 public:
     using Ptr = PlanningBorrow<const JoinType>;

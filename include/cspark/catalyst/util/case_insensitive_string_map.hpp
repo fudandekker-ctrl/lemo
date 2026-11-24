@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -23,10 +24,20 @@
 #include <vector>
 #include <cstdint>
 namespace cspark::catalyst {
-class UnsupportedMetadataOperation final : public std::runtime_error {
+class UnsupportedMetadataOperation;
+template<> struct NativeQualification<UnsupportedMetadataOperation> {
+    static UnsupportedMetadataOperation prepare(UnsupportedMetadataOperation);
+    static void validate(const UnsupportedMetadataOperation &);
+};
+
+class UnsupportedMetadataOperation final : public std::runtime_error, public PlanningNativeError<UnsupportedMetadataOperation> {
 public:
     explicit UnsupportedMetadataOperation(const std::string &feature) : std::runtime_error("Unsupported metadata operation: " + feature) {}
 };
+inline UnsupportedMetadataOperation NativeQualification<UnsupportedMetadataOperation>::prepare(UnsupportedMetadataOperation value) { return value; }
+// The exact error owns only standard native diagnostic text and containers.
+inline void NativeQualification<UnsupportedMetadataOperation>::validate(const UnsupportedMetadataOperation &) {}
+
 // Read-only source options container. Values are opaque strings, not SQL values.
 class CaseInsensitiveStringMap final {
 public:

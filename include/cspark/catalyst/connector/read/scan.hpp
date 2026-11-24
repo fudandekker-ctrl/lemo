@@ -16,14 +16,25 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include "cspark/catalyst/plans/query_plan.hpp"
 #include "cspark/catalyst/connector/read/batch.hpp"
 namespace cspark::catalyst {
-class UnsupportedScanPath : public std::logic_error {
+class UnsupportedScanPath;
+template<> struct NativeQualification<UnsupportedScanPath> {
+    static UnsupportedScanPath prepare(UnsupportedScanPath);
+    static void validate(const UnsupportedScanPath &);
+};
+
+class UnsupportedScanPath : public std::logic_error, public PlanningNativeError<UnsupportedScanPath> {
 public:
     explicit UnsupportedScanPath(const std::string &path)
         : std::logic_error("Unsupported Scan path: " + path) {}
 };
+inline UnsupportedScanPath NativeQualification<UnsupportedScanPath>::prepare(UnsupportedScanPath value) { return value; }
+// The exact error owns only standard native diagnostic text and containers.
+inline void NativeQualification<UnsupportedScanPath>::validate(const UnsupportedScanPath &) {}
+
 // Fixed Scan.java:45-82. build() publishes a fixed query-owned description;
 // read_schema does not execute or select files. Concrete providers must preserve
 // its field layout throughout native Task binding and retry.

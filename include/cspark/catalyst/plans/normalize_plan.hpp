@@ -16,14 +16,25 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include "cspark/catalyst/plans/logical/cte_operators.hpp"
 #include <map>
 namespace cspark::catalyst {
-class UnsupportedPlanNormalization final : public std::runtime_error {
+class UnsupportedPlanNormalization;
+template<> struct NativeQualification<UnsupportedPlanNormalization> {
+    static UnsupportedPlanNormalization prepare(UnsupportedPlanNormalization);
+    static void validate(const UnsupportedPlanNormalization &);
+};
+
+class UnsupportedPlanNormalization final : public std::runtime_error, public PlanningNativeError<UnsupportedPlanNormalization> {
 public:
     explicit UnsupportedPlanNormalization(const std::string &feature)
         : std::runtime_error("Unsupported plan normalization: " + feature) {}
 };
+inline UnsupportedPlanNormalization NativeQualification<UnsupportedPlanNormalization>::prepare(UnsupportedPlanNormalization value) { return value; }
+// The exact error owns only standard native diagnostic text and containers.
+inline void NativeQualification<UnsupportedPlanNormalization>::validate(const UnsupportedPlanNormalization &) {}
+
 class CteIdNormalizer {
 public:
     PlanningBorrow<const CTERelationDef> normalize_def(const PlanningBorrow<const CTERelationDef> &);
