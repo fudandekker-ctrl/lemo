@@ -37,11 +37,11 @@ LogicalPlan::Ptr GenerateOptimization::apply(const Ptr &plan) const {
     return plan->transform_down_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_all_patterns({TreePattern::PROJECT, TreePattern::GENERATE});
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        const auto *project = dynamic_cast<const Project *>(node.get());
+        const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!project || !project->references().empty()) return {};
-        const auto *generate = dynamic_cast<const Generate *>(project->child().get());
-        if (!generate || !dynamic_cast<const ExplodeBase *>(generate->generator().get())) return {};
-        const auto input = generate->generator()->children().at(0);
+        const auto *generate = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+        if (!generate || !dynamic_cast<const ExplodeBase *>([&] { const auto planning_checked_borrow = generate->generator(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return {};
+        const auto input = generate->generator()->children()[0];
         const auto type = input->data_type();
         if (type.id() != duckdb::LogicalTypeId::LIST && type.id() != duckdb::LogicalTypeId::ARRAY) return {};
         const auto element = type.id() == duckdb::LogicalTypeId::LIST
@@ -57,12 +57,12 @@ LogicalPlan::Ptr GenerateOptimization::apply(const Ptr &plan) const {
             const auto size = native_default_size(fields[i].data_type);
             if (size < smallest) { ordinal = i; smallest = size; }
         }
-        auto extractor = std::make_shared<GetArrayStructFields>(input, fields[ordinal],
+        auto extractor = [&] { auto access = CurrentAccess::get(); return NodeFactory<GetArrayStructFields>::make(access, input, fields[ordinal],
             static_cast<int32_t>(ordinal), static_cast<int32_t>(fields.size()),
-            annotations->contains_null().value_or(true) || fields[ordinal].nullable);
-        auto rewritten = std::dynamic_pointer_cast<const Generate>(generate->transform_expressions(
+            annotations->contains_null().value_or(true) || fields[ordinal].nullable); }();
+        auto rewritten = CurrentAccess::get().cast<const Generate>(generate->transform_expressions(
             [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-                if (dynamic_cast<const ExplodeBase *>(expression.get())) return expression->with_new_children({extractor});
+                if (dynamic_cast<const ExplodeBase *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return expression->with_new_children({extractor});
                 return {};
             }));
         const auto schema = rewritten->generator()->element_schema_annotations();
@@ -74,8 +74,8 @@ LogicalPlan::Ptr GenerateOptimization::apply(const Ptr &plan) const {
         LogicalPlan::Attributes updated;
         for (size_t i = 0; i < output.size(); ++i) {
             const auto &field = schema->fields()[i];
-            updated.push_back(std::make_shared<AttributeReference>(output[i]->name(), field.data_type,
-                field.nullable, field.metadata, output[i]->expr_id(), std::vector<std::string>{}, field.type_annotations));
+            updated.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(access, output[i]->name(), field.data_type,
+                field.nullable, field.metadata, output[i]->expr_id(), std::vector<std::string>{}, field.type_annotations); }());
         }
         size_t expression_index = 0;
         const auto updated_generate = rewritten->map_expressions([&](const Expression::Ptr &expression) -> Expression::Ptr {

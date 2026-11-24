@@ -23,24 +23,24 @@
 
 namespace cspark::catalyst {
 bool EliminateSorts::can_eliminate_sort(const Ptr &plan) {
-    if (const auto project = std::dynamic_pointer_cast<const Project>(plan))
-        return std::all_of(project->project_list().begin(), project->project_list().end(),
-            [](const auto &e) { return e->deterministic(); });
-    if (const auto filter = std::dynamic_pointer_cast<const Filter>(plan)) return filter->condition()->deterministic();
-    return dynamic_cast<const LocalLimit *>(plan.get()) != nullptr;
+    if (const auto project = CurrentAccess::get().cast<const Project>(plan))
+        return [&] { const auto planning_range_0 = project->project_list(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+            [](const auto &e) { return e->deterministic(); }); }();
+    if (const auto filter = CurrentAccess::get().cast<const Filter>(plan)) return filter->condition()->deterministic();
+    return dynamic_cast<const LocalLimit *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr;
 }
 bool EliminateSorts::can_eliminate_global_sort(const Ptr &plan) {
-    if (const auto repartition = std::dynamic_pointer_cast<const RepartitionByExpression>(plan))
-        return std::all_of(repartition->partition_expressions().begin(), repartition->partition_expressions().end(),
-            [](const auto &e) { return e->deterministic(); });
-    if (const auto rebalance = std::dynamic_pointer_cast<const RebalancePartitions>(plan))
-        return std::all_of(rebalance->partition_expressions().begin(), rebalance->partition_expressions().end(),
-            [](const auto &e) { return e->deterministic(); });
-    return dynamic_cast<const Repartition *>(plan.get()) != nullptr;
+    if (const auto repartition = CurrentAccess::get().cast<const RepartitionByExpression>(plan))
+        return [&] { const auto planning_range_0 = repartition->partition_expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+            [](const auto &e) { return e->deterministic(); }); }();
+    if (const auto rebalance = CurrentAccess::get().cast<const RebalancePartitions>(plan))
+        return [&] { const auto planning_range_0 = rebalance->partition_expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+            [](const auto &e) { return e->deterministic(); }); }();
+    return dynamic_cast<const Repartition *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr;
 }
 LogicalPlan::Ptr EliminateSorts::recursive_remove_sort(const Ptr &plan, bool can_remove_global_sort) {
     if (!plan->tree_pattern_bits().contains_pattern(TreePattern::SORT)) return plan;
-    if (const auto sort = std::dynamic_pointer_cast<const Sort>(plan)) {
+    if (const auto sort = CurrentAccess::get().cast<const Sort>(plan)) {
         if (can_remove_global_sort || !sort->global()) return recursive_remove_sort(sort->child(), can_remove_global_sort);
     }
     if (can_eliminate_sort(plan)) return plan->map_children([&](const auto &child) {
@@ -52,15 +52,15 @@ LogicalPlan::Ptr EliminateSorts::recursive_remove_sort(const Ptr &plan, bool can
     return plan;
 }
 bool EliminateSorts::order_irrelevant_expression(const Expression::Ptr &expression) {
-    if (dynamic_cast<const AttributeReference *>(expression.get())) return true;
-    if (const auto aggregate = std::dynamic_pointer_cast<const AggregateExpression>(expression))
+    if (dynamic_cast<const AttributeReference *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return true;
+    if (const auto aggregate = CurrentAccess::get().cast<const AggregateExpression>(expression))
         return aggregate->aggregate_function()->sort_order_irrelevant();
-    if (dynamic_cast<const UserDefinedExpression *>(expression.get())) return false;
+    if (dynamic_cast<const UserDefinedExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
     // Native generic calls do not yet distinguish all source UDF/builtin
     // expression families. Unknown calls retain sorting, never gain a proof by name.
-    if (dynamic_cast<const ApplyFunctionExpression *>(expression.get())) return false;
-    return std::all_of(expression->children().begin(), expression->children().end(),
-        [](const auto &child) { return order_irrelevant_expression(child); });
+    if (dynamic_cast<const ApplyFunctionExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
+    return [&] { const auto planning_range_0 = expression->children().to_vector(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+        [](const auto &child) { return order_irrelevant_expression(child); }); }();
 }
 LogicalPlan::Ptr EliminateSorts::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null EliminateSorts plan");
@@ -68,24 +68,24 @@ LogicalPlan::Ptr EliminateSorts::apply(const Ptr &plan) const {
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::SORT);
     }, unknown_rule_id, [](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto sort = std::dynamic_pointer_cast<const Sort>(node)) {
-            const bool foldable = std::any_of(sort->order().begin(), sort->order().end(),
-                [](const auto &order) { return order->child()->foldable(); });
+        if (const auto sort = CurrentAccess::get().cast<const Sort>(node)) {
+            const bool foldable = [&] { const auto planning_range_0 = sort->order(); return std::any_of(planning_range_0.begin(), planning_range_0.end(),
+                [](const auto &order) { return order->child()->foldable(); }); }();
             if (sort->order().empty() || foldable) {
                 SortOrder::Ordering remaining;
                 for (const auto &order : sort->order()) if (!order->child()->foldable()) remaining.push_back(order);
                 if (remaining.empty()) return sort->child();
-                return std::make_shared<Sort>(std::move(remaining), sort->global(), sort->child(), sort->hint());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<Sort>::make(access, std::move(remaining), sort->global(), sort->child(), sort->hint()); }();
             }
             return sort->with_new_children({recursive_remove_sort(sort->child(), sort->global())});
         }
-        if (const auto join = std::dynamic_pointer_cast<const Join>(node)) {
+        if (const auto join = CurrentAccess::get().cast<const Join>(node)) {
             if (!join->condition() || (*join->condition())->deterministic())
                 return join->with_new_children({recursive_remove_sort(join->left(), true), recursive_remove_sort(join->right(), true)});
         }
-        if (const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(node)) {
-            if (std::all_of(aggregate->aggregate_expressions().begin(), aggregate->aggregate_expressions().end(),
-                    [](const auto &e) { return order_irrelevant_expression(e); }))
+        if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(node)) {
+            if ([&] { const auto planning_range_0 = aggregate->aggregate_expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+                    [](const auto &e) { return order_irrelevant_expression(e); }); }())
                 return aggregate->with_new_children({recursive_remove_sort(aggregate->child(), true)});
         }
         return {};

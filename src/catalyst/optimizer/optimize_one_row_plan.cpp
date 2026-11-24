@@ -30,21 +30,21 @@ LogicalPlan::Ptr OptimizeOneRowPlan::apply(const Ptr &plan) const {
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_any_pattern({TreePattern::SORT, TreePattern::AGGREGATE});
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto sort = std::dynamic_pointer_cast<const Sort>(node)) {
+        if (const auto sort = CurrentAccess::get().cast<const Sort>(node)) {
             if (at_most_one(sort->child()->max_rows()) && eligible(sort->child())) return sort->child();
             if (!sort->global() && at_most_one(sort->child()->max_rows_per_partition()) && eligible(sort->child()))
                 return sort->child();
         }
-        if (const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(node)) {
+        if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(node)) {
             const auto &child = aggregate->child();
             if (aggregate->group_only() && at_most_one(child->max_rows()) && eligible(child))
-                return std::make_shared<Project>(aggregate->aggregate_expressions(), child);
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, aggregate->aggregate_expressions(), child); }();
             if (at_most_one(child->max_rows()) && eligible(child)) {
                 return aggregate->transform_expressions([](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-                    const auto call = std::dynamic_pointer_cast<const AggregateExpression>(expression);
+                    const auto call = CurrentAccess::get().cast<const AggregateExpression>(expression);
                     if (!call || !call->is_distinct()) return {};
-                    return std::make_shared<AggregateExpression>(call->aggregate_function(), call->mode(),
-                        false, call->filter(), call->result_id());
+                    return [&] { auto access = CurrentAccess::get(); return NodeFactory<AggregateExpression>::make(access, call->aggregate_function(), call->mode(),
+                        false, call->filter(), call->result_id()); }();
                 });
             }
         }
