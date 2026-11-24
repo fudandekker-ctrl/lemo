@@ -29,16 +29,16 @@ Expression::Children appended(Expression::Children first, const Expression::Chil
 Expression::Ptr PushPredicateThroughNonJoin::conjunction(const Expression::Children &conditions) const {
     if (conditions.empty()) throw std::logic_error("empty pushed predicate conjunction");
     auto result = conditions.front();
-    for (size_t i = 1; i < conditions.size(); ++i) result = std::make_shared<And>(result, conditions[i], options_value());
+    for (size_t i = 1; i < conditions.size(); ++i) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, result, conditions[i], options_value()); }();
     return result;
 }
 LogicalPlan::Ptr PushPredicateThroughNonJoin::residual(const Expression::Children &conditions, const Ptr &plan) const {
-    return conditions.empty() ? plan : std::make_shared<Filter>(conjunction(conditions), plan);
+    return conditions.empty() ? plan : [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, conjunction(conditions), plan); }();
 }
 bool PushPredicateThroughNonJoin::can_push_through_condition(const LogicalPlan &plan, const Expression::Ptr &condition) {
     const auto attributes = plan.output_set();
     return !condition->exists([&](const Expression::Ptr &expression) {
-        const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>(expression.get());
+        const auto subquery = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(expression);
         return subquery && !subquery->plan()->output_set().intersect(attributes).empty();
     });
 }
@@ -53,18 +53,18 @@ bool PushPredicateThroughNonJoin::can_push_through(const UnaryNode &plan) {
 }
 std::optional<LogicalPlan::Ptr> PushPredicateThroughNonJoin::apply_locally(const Ptr &node) const {
     if (!node) throw std::invalid_argument("null local PushPredicateThroughNonJoin plan");
-    const auto *filter = dynamic_cast<const Filter *>(node.get());
+    const auto filter = CurrentAccess::get().cast<const Filter>(node);
     if (!filter) return {};
     const auto &condition = filter->condition(); const auto &child = filter->child();
-    if (const auto *project = dynamic_cast<const Project *>(child.get())) {
-        const auto &fields = project->project_list();
+    if (const auto project = CurrentAccess::get().cast<const Project>(child)) {
+        const auto &fields = project->project_list().to_vector();
         if (std::all_of(fields.begin(), fields.end(), [](const auto &field) { return field->deterministic(); }) &&
             can_push_through_condition(*project->child(), condition)) {
             const auto aliases = get_alias_map(*project);
-            return project->with_new_children({std::make_shared<Filter>(replace_alias(condition, aliases), project->child())});
+            return project->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, replace_alias(condition, aliases), project->child()); }()});
         }
     }
-    if (const auto *aggregate = dynamic_cast<const Aggregate *>(child.get())) {
+    if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(child)) {
         const auto &fields = aggregate->aggregate_expressions();
         if (std::all_of(fields.begin(), fields.end(), [](const auto &field) { return field->deterministic(); }) &&
             !aggregate->grouping_expressions().empty()) {
@@ -79,13 +79,13 @@ std::optional<LogicalPlan::Ptr> PushPredicateThroughNonJoin::apply_locally(const
             }
             if (push_down.empty()) return node;
             const auto replaced = replace_alias(conjunction(push_down), aliases);
-            const auto next = aggregate->with_new_children({std::make_shared<Filter>(replaced, aggregate->child())});
+            const auto next = aggregate->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, replaced, aggregate->child()); }()});
             return residual(stay_up, next);
         }
     }
-    if (const auto *window = dynamic_cast<const Window *>(child.get())) {
+    if (const auto window = CurrentAccess::get().cast<const Window>(child)) {
         const auto &partition = window->partition_spec();
-        if (std::all_of(partition.begin(), partition.end(), [](const auto &e) { return dynamic_cast<const AttributeReference *>(e.get()); })) {
+        if (std::all_of(partition.begin(), partition.end(), [](const auto &e) { return CurrentAccess::get().cast<const AttributeReference>(e); })) {
             std::vector<AttributeSet> references;
             for (const auto &part : partition) references.push_back(part->references());
             const auto partition_attributes = AttributeSet::from_attribute_sets(references);
@@ -95,11 +95,11 @@ std::optional<LogicalPlan::Ptr> PushPredicateThroughNonJoin::apply_locally(const
             for (const auto &part : candidates)
                 (part->references().subset_of(partition_attributes) ? push_down : rest).push_back(part);
             if (push_down.empty()) return node;
-            const auto next = window->with_new_children({std::make_shared<Filter>(conjunction(push_down), window->child())});
+            const auto next = window->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, conjunction(push_down), window->child()); }()});
             return residual(appended(std::move(rest), nondeterministic), next);
         }
     }
-    if (const auto *union_plan = dynamic_cast<const Union *>(child.get())) {
+    if (const auto union_plan = CurrentAccess::get().cast<const Union>(child)) {
         Expression::Children push_down, stay_up;
         for (const auto &part : split_conjunctive_predicates(condition))
             (part->deterministic() ? push_down : stay_up).push_back(part);
@@ -109,26 +109,26 @@ std::optional<LogicalPlan::Ptr> PushPredicateThroughNonJoin::apply_locally(const
         LogicalPlan::Children children;
         for (const auto &grandchild : union_plan->children()) {
             const auto replaced = push_condition->transform([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-                const auto *attribute = dynamic_cast<const Attribute *>(expression.get());
+                const auto attribute = CurrentAccess::get().cast<const Attribute>(expression);
                 if (!attribute) return {};
                 for (size_t i = 0; i < output.size(); ++i)
                     if (output[i]->expr_id() == attribute->expr_id()) return grandchild->output().at(i);
                 return {};
             });
             if (!replaced->references().subset_of(grandchild->output_set())) throw std::logic_error("Union pushed predicate references escaped child");
-            children.push_back(std::make_shared<Filter>(replaced, grandchild));
+            children.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, replaced, grandchild); }());
         }
         return residual(stay_up, union_plan->with_new_children(std::move(children)));
     }
-    if (const auto *unary = dynamic_cast<const UnaryNode *>(child.get())) {
-        if (can_push_through(*unary) && std::all_of(unary->expressions().begin(), unary->expressions().end(), [](const auto &e) { return e->deterministic(); })) {
+    if (const auto unary = CurrentAccess::get().cast<const UnaryNode>(child)) {
+        if (can_push_through(*unary) && [&] { const auto planning_range_0 = unary->expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &e) { return e->deterministic(); }); }()) {
             Expression::Children candidates, nondeterministic, push_down, rest;
             for (const auto &part : split_conjunctive_predicates(condition))
                 (part->deterministic() ? candidates : nondeterministic).push_back(part);
             for (const auto &part : candidates)
                 (part->references().subset_of(unary->child()->output_set()) ? push_down : rest).push_back(part);
             if (push_down.empty()) return node;
-            const auto next = unary->with_new_children({std::make_shared<Filter>(conjunction(push_down), unary->child())});
+            const auto next = unary->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, conjunction(push_down), unary->child()); }()});
             return residual(appended(std::move(rest), nondeterministic), next);
         }
     }

@@ -35,29 +35,29 @@ PushPredicateThroughJoin::Conditions PushPredicateThroughJoin::split(const Expre
     return {std::move(left_conditions), std::move(right_conditions), appended(std::move(common), stay_up)};
 }
 bool PushPredicateThroughJoin::can_push_through(const JoinType::Ptr &type) {
-    return dynamic_cast<const InnerLike *>(type.get()) || dynamic_cast<const LeftSemi *>(type.get()) ||
-        dynamic_cast<const RightOuter *>(type.get()) || dynamic_cast<const LeftOuter *>(type.get()) ||
-        dynamic_cast<const LeftSingle *>(type.get()) || dynamic_cast<const LeftAnti *>(type.get()) ||
-        dynamic_cast<const ExistenceJoin *>(type.get());
+    return CurrentAccess::get().cast<const InnerLike>(type) || CurrentAccess::get().cast<const LeftSemi>(type) ||
+        CurrentAccess::get().cast<const RightOuter>(type) || CurrentAccess::get().cast<const LeftOuter>(type) ||
+        CurrentAccess::get().cast<const LeftSingle>(type) || CurrentAccess::get().cast<const LeftAnti>(type) ||
+        CurrentAccess::get().cast<const ExistenceJoin>(type);
 }
 std::optional<Expression::Ptr> PushPredicateThroughJoin::conjunction(const Expression::Children &conditions) const {
     if (conditions.empty()) return {};
     auto result = conditions.front();
-    for (size_t i = 1; i < conditions.size(); ++i) result = std::make_shared<And>(result, conditions[i], options_value());
+    for (size_t i = 1; i < conditions.size(); ++i) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, result, conditions[i], options_value()); }();
     return result;
 }
 LogicalPlan::Ptr PushPredicateThroughJoin::filtered(const Expression::Children &conditions, const Ptr &plan) const {
-    if (const auto condition = conjunction(conditions)) return std::make_shared<Filter>(*condition, plan);
+    if (const auto condition = conjunction(conditions)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, *condition, plan); }();
     return plan;
 }
 std::optional<LogicalPlan::Ptr> PushPredicateThroughJoin::apply_locally(const Ptr &node) const {
     if (!node) throw std::invalid_argument("null local PushPredicateThroughJoin plan");
-    if (const auto *filter = dynamic_cast<const Filter *>(node.get())) {
-        const auto *join = dynamic_cast<const Join *>(filter->child().get());
+    if (const auto filter = CurrentAccess::get().cast<const Filter>(node)) {
+        const auto join = CurrentAccess::get().cast<const Join>(filter->child());
         if (join && can_push_through(join->join_type())) {
             const auto parts = split(split_conjunctive_predicates(filter->condition()), *join->left(), *join->right());
             const auto &type = join->join_type();
-            if (dynamic_cast<const InnerLike *>(type.get())) {
+            if (CurrentAccess::get().cast<const InnerLike>(type)) {
                 const auto left = filtered(parts.left, join->left());
                 const auto right = filtered(parts.right, join->right());
                 Expression::Children new_join_conditions, others;
@@ -65,45 +65,45 @@ std::optional<LogicalPlan::Ptr> PushPredicateThroughJoin::apply_locally(const Pt
                     (can_evaluate_within_join(condition) && !condition->throwable() ? new_join_conditions : others).push_back(condition);
                 // The existing ON is appended as one expression, not flattened.
                 if (join->condition()) new_join_conditions.push_back(*join->condition());
-                const auto joined = std::make_shared<Join>(left, right, type, conjunction(new_join_conditions), join->hint());
+                const auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, right, type, conjunction(new_join_conditions), join->hint()); }();
                 return filtered(others, joined);
             }
-            if (dynamic_cast<const RightOuter *>(type.get())) {
+            if (CurrentAccess::get().cast<const RightOuter>(type)) {
                 const auto right = filtered(parts.right, join->right());
-                const auto joined = std::make_shared<Join>(join->left(), right, std::make_shared<RightOuter>(), join->condition(), join->hint());
+                const auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, join->left(), right, [&] { auto access = CurrentAccess::get(); return NodeFactory<RightOuter>::make(access); }(), join->condition(), join->hint()); }();
                 return filtered(appended(parts.left, parts.common), joined);
             }
-            if (dynamic_cast<const LeftOuter *>(type.get()) || dynamic_cast<const LeftSingle *>(type.get()) || LeftExistence::unapply(type)) {
+            if (CurrentAccess::get().cast<const LeftOuter>(type) || CurrentAccess::get().cast<const LeftSingle>(type) || LeftExistence::unapply(type)) {
                 const auto left = filtered(parts.left, join->left());
-                const auto joined = std::make_shared<Join>(left, join->right(), type, join->condition(), join->hint());
+                const auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, join->right(), type, join->condition(), join->hint()); }();
                 return filtered(appended(parts.right, parts.common), joined);
             }
             throw std::logic_error("Unexpected join type: " + type->to_string());
         }
     }
-    if (const auto *join = dynamic_cast<const Join *>(node.get())) {
+    if (const auto join = CurrentAccess::get().cast<const Join>(node)) {
         if (!can_push_through(join->join_type())) return {};
         const auto parts = split(join->condition() ? split_conjunctive_predicates(*join->condition()) : Expression::Children{},
             *join->left(), *join->right());
         const auto &type = join->join_type();
-        if (dynamic_cast<const InnerLike *>(type.get()) || dynamic_cast<const LeftSemi *>(type.get())) {
+        if (CurrentAccess::get().cast<const InnerLike>(type) || CurrentAccess::get().cast<const LeftSemi>(type)) {
             const auto left = filtered(parts.left, join->left());
             const auto right = filtered(parts.right, join->right());
-            return std::make_shared<Join>(left, right, type, conjunction(parts.common), join->hint());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, right, type, conjunction(parts.common), join->hint()); }();
         }
-        if (dynamic_cast<const RightOuter *>(type.get())) {
+        if (CurrentAccess::get().cast<const RightOuter>(type)) {
             const auto left = filtered(parts.left, join->left());
             const auto condition = conjunction(appended(parts.right, parts.common));
-            return std::make_shared<Join>(left, join->right(), std::make_shared<RightOuter>(), condition, join->hint());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, join->right(), [&] { auto access = CurrentAccess::get(); return NodeFactory<RightOuter>::make(access); }(), condition, join->hint()); }();
         }
-        if (dynamic_cast<const LeftOuter *>(type.get()) || dynamic_cast<const LeftAnti *>(type.get()) ||
-            dynamic_cast<const ExistenceJoin *>(type.get())) {
+        if (CurrentAccess::get().cast<const LeftOuter>(type) || CurrentAccess::get().cast<const LeftAnti>(type) ||
+            CurrentAccess::get().cast<const ExistenceJoin>(type)) {
             const auto right = filtered(parts.right, join->right());
             const auto condition = conjunction(appended(parts.left, parts.common));
-            return std::make_shared<Join>(join->left(), right, type, condition, join->hint());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, join->left(), right, type, condition, join->hint()); }();
         }
         // The source runs split before this case, even though the ON is kept.
-        if (dynamic_cast<const LeftSingle *>(type.get())) return node;
+        if (CurrentAccess::get().cast<const LeftSingle>(type)) return node;
         throw std::logic_error("Unexpected join type: " + type->to_string());
     }
     return {};

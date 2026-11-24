@@ -21,24 +21,24 @@ namespace {
 const TreeNodeTag<Expression::Ptr> processed_join_condition{"processedJoinCondition"};
 }
 bool PushExtraPredicateThroughJoin::can_push_through(const JoinType::Ptr &type) {
-    return dynamic_cast<const InnerLike *>(type.get()) || dynamic_cast<const LeftSemi *>(type.get()) ||
-        dynamic_cast<const RightOuter *>(type.get()) || dynamic_cast<const LeftOuter *>(type.get()) ||
-        dynamic_cast<const LeftAnti *>(type.get()) || dynamic_cast<const ExistenceJoin *>(type.get());
+    return CurrentAccess::get().cast<const InnerLike>(type) || CurrentAccess::get().cast<const LeftSemi>(type) ||
+        CurrentAccess::get().cast<const RightOuter>(type) || CurrentAccess::get().cast<const LeftOuter>(type) ||
+        CurrentAccess::get().cast<const LeftAnti>(type) || CurrentAccess::get().cast<const ExistenceJoin>(type);
 }
 LogicalPlan::Ptr PushExtraPredicateThroughJoin::filtered(const Expression::Children &conditions, const Ptr &child) const {
     if (conditions.empty()) return child;
     auto condition = conditions.front();
-    for (size_t i = 1; i < conditions.size(); ++i) condition = std::make_shared<And>(condition, conditions[i], options_value());
-    return std::make_shared<Filter>(condition, child);
+    for (size_t i = 1; i < conditions.size(); ++i) condition = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, condition, conditions[i], options_value()); }();
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, condition, child); }();
 }
 LogicalPlan::Ptr PushExtraPredicateThroughJoin::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null PushExtraPredicateThroughJoin plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::JOIN);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto *join = dynamic_cast<const Join *>(node.get());
+        const auto join = CurrentAccess::get().cast<const Join>(node);
         if (!join || !join->condition() || !can_push_through(join->join_type())) return {};
-        const auto &condition = *join->condition();
+        const auto condition = *join->condition();
         const auto processed = join->get_tag_value(processed_join_condition);
         if (processed && (*processed)->semantic_equals(*condition)) return node;
         std::optional<Expression::Children> left_conditions, right_conditions;
@@ -70,18 +70,18 @@ LogicalPlan::Ptr PushExtraPredicateThroughJoin::apply(const Ptr &plan) const {
         if (left_extra().empty() && right_extra().empty()) return node;
         const auto &type = join->join_type();
         Ptr left = join->left(), right = join->right();
-        if (dynamic_cast<const InnerLike *>(type.get()) || dynamic_cast<const LeftSemi *>(type.get())) {
+        if (CurrentAccess::get().cast<const InnerLike>(type) || CurrentAccess::get().cast<const LeftSemi>(type)) {
             left = filtered(left_extra(), left);
             right = filtered(right_extra(), right);
-        } else if (dynamic_cast<const RightOuter *>(type.get())) {
+        } else if (CurrentAccess::get().cast<const RightOuter>(type)) {
             left = filtered(left_extra(), left);
-        } else if (dynamic_cast<const LeftOuter *>(type.get()) || dynamic_cast<const LeftAnti *>(type.get()) ||
-                   dynamic_cast<const ExistenceJoin *>(type.get())) {
+        } else if (CurrentAccess::get().cast<const LeftOuter>(type) || CurrentAccess::get().cast<const LeftAnti>(type) ||
+                   CurrentAccess::get().cast<const ExistenceJoin>(type)) {
             right = filtered(right_extra(), right);
         } else {
             throw std::logic_error("Unexpected join type: " + type->to_string());
         }
-        auto replacement = std::make_shared<Join>(left, right, type, join->condition(), join->hint());
+        auto replacement = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, right, type, join->condition(), join->hint()); }();
         replacement->set_tag_value(processed_join_condition, condition);
         return replacement;
     });
