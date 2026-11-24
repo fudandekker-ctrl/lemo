@@ -136,13 +136,13 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-24 全图迁移滚动集成更新：主分支保留4c097c3c已验证legacy图版本；全家族切换仅在独立`codex/planning-graph-migration`工作区推进，当前全图生产源码与测试家族仍未完成集中构建、测试和独立审查，不作为可运行交付；heap独立关键门禁已取得下述有限证据。已接实际Tree/Expression/LP/PP/QE家族、受控native服务、typed失败记录与持久闭包；每个完整包已独立本地commit。源码依据仍为固定Spark4.0.1、DuckDB2.0.0与固定cppgc来源，具体机制及差异由原reference owner持有。
+2026-11-24 全图迁移滚动集成更新：主分支保留4c097c3c已验证legacy图版本；全家族切换仅在独立`codex/planning-graph-migration`工作区推进，当前全图生产源码与测试家族仍未完成集中构建、测试和独立审查，不作为可运行交付；heap独立布局门禁已取得下述有限证据；后增identity-key源码不在该已验证制品内。已接实际Tree/Expression/LP/PP/QE家族、受控native服务、typed失败记录与持久闭包；每个完整包已独立本地commit。源码依据仍为固定Spark4.0.1、DuckDB2.0.0与固定cppgc来源，具体机制及差异由原reference owner持有。
 
 | 模块组 / 持续负责人 | 当前实际推进及下一就绪 | 具体阻塞 / 主线程责任 |
 |---|---|---|
-| Tree/heap / planning_heap_contract | Member/Borrow/Root、heap所属通用view、native字段资格与实际布局拒绝已集成；共享基础暂无已确认待修点，保留模块响应 | 固定cppgc默认GCInfo折叠不能安全终结偏移基类对象，已采用官方object-names编译选项；新配方SDK ac62已通过正式环境准备，planning_heap单项实际通过、固定7c3d37a4隔离独立审查无可操作finding，旧SDK保留；root协调其余全图集成和资源 |
-| Expression/native定义 / planning_compile_context | 实际compiler/ingress、native值精确保表示重建、身份容器及原Literal/InSet/Lambda/聚合/函数消费者测试已提交集成；继续剩余真实fixture | DuckDB现有WithType无cast实现解除先前深拷贝API疑问；TYPE bytes与嵌套元信息不以序列化重编码替代，尚待测试。跨组LocalRelation消费者由LP接续 |
-| QueryPlan/LP/Analyzer/Optimizer / owner_milestone_review | LP家族、source角色、registry/session与原registry测试已集成；Resolver、Analyzer/Optimizer持久settings、fixedScan及真实调用方滚动实现；第三worker独占原QueryPlan/LogicalPlan/Project测试 | 持久recipe编解码依赖已解除并集成；Resolver构造回链采用显式当前owner参数及依赖实对象同源核验，接口已统一、实现中。余下真实消费者/原测试未全闭合 |
+| Tree/heap / planning_heap_contract | Member/Borrow/Root、heap所属通用view、native字段资格与布局门禁已集成；新增897ee396非保活精确对象身份key供AQE Submission鉴权，测试已准备未运行 | 固定cppgc默认GCInfo折叠不能安全终结偏移基类对象，已采用官方object-names编译选项；新配方SDK ac62已通过正式环境准备，planning_heap单项实际通过、固定7c3d37a4隔离独立审查无可操作finding，旧SDK保留；root协调其余全图集成和资源 |
+| Expression/native定义 / planning_compile_context | 实际compiler/ingress、native值精确保表示重建、身份容器及原Literal/InSet/Lambda/聚合/函数消费者已提交；最后12份直接Expr夹具已迁，全部仍待集中构建验证 | DuckDB现有WithType无cast实现解除先前深拷贝API疑问；TYPE bytes与嵌套元信息不以序列化重编码替代，尚待测试。跨组LocalRelation消费者由LP接续 |
+| QueryPlan/LP/Analyzer/Optimizer / owner_milestone_review | LP家族/source角色、registry/session、Catalog服务、固定Scan/inline实际producer及显式owner Resolver包已集成；QueryPlan/LogicalPlan/Project原三夹具已交，Analyzer/Optimizer剩余服务及规则继续滚动收敛 | 持久recipe编解码依赖已解除并集成；Resolver构造回链采用显式当前owner参数及依赖实对象同源核验，接口已统一、实现中。余下真实消费者/原测试未全闭合 |
 | PP/QE/RDD生产交接 / planning_owner_executor_impl | PP家族、QE/失败测试、受控同Runtime/Context/Connection、聚合证书已集成；正在完整native core/view切换及App/lower/observer消费 | eb8b3c93源码包已完整替换旧graphful core，原RDD身份/依赖保留，新owner编译与view源码已登记；lower/nativeJob/observer/App/cluster及真实入口尚未全切换，不能构建或宣称生产桥闭合，原Job/Attempt权威不变 |
 | Rule/Planner/deferred/config / aqe_graph_lifetime_evidence | 持久closure/iterator/sequence/lazy与原消费者、SQLConf来源资格及settings精确往返codec均完整提交集成 | 本组未运行验证；其余模块按实际consumer闭合，不为并发增添新状态权威 |
 
