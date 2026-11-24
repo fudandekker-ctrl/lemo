@@ -358,14 +358,14 @@ void contracts() {
     const auto private_value=[](const std::string &name,int64_t slot,DataType type=DataType{}){BoundExpression value{ExpressionKind::Scalar,type,true};value.name=name;value.integer=slot;return std::make_shared<const BoundExpression>(std::move(value));};
     const auto comparison=[](const std::string &name,Expression left,Expression right){BoundExpression value{ExpressionKind::Compare,{TypeKind::Boolean},true};value.name=name;value.children={std::move(left),std::move(right)};return std::make_shared<const BoundExpression>(std::move(value));};
     const auto boolean=[](ExpressionKind kind,std::vector<Expression> children){BoundExpression value{kind,{TypeKind::Boolean},true};value.children=std::move(children);return std::make_shared<const BoundExpression>(std::move(value));};
-    const auto execute_owned=[&](NativeQuery request){
+    const auto execute_owned=[&](const char *scenario, NativeQuery request){
         request.native_analysis_only=false;
         const auto compiled = [&] {
             try {
                 return compile_native_query(request, {}, 2);
             } catch (const std::exception &error) {
                 std::throw_with_nested(std::runtime_error(
-                    std::string("owner carrier compilation: ") + error.what()));
+                    std::string("owner carrier ") + scenario + ": " + error.what()));
             }
         }();
         require(compiled.stages.size()==1 && compiled.stages[0].native_fragment,"owner carrier escaped complete native domain");
@@ -386,15 +386,15 @@ void contracts() {
         const auto inferred_sum=analyze_native_query(sum_request,{});
         require(inferred_sum.fields[0].type.public_type==std::optional<DataType>(DataType{TypeKind::Decimal,38,0}),
                 "public BIGINT SUM must bind directly to the checked Decimal38 result");
-        require(execute_owned(sum_query)==std::vector<std::string>{"18446744073709551614"},
+        require(execute_owned("exact SUM first binding", sum_query)==std::vector<std::string>{"18446744073709551614"},
                 "bare BIGINT SUM changed the native accumulator range");
         BoundExpression boundary{ExpressionKind::Cast,{TypeKind::Decimal,38,0},true};boundary.children={value};auto checked=std::make_shared<const BoundExpression>(boundary);sum_block.projections[0].expression=checked;
         const auto described=analyze_native_query(sum_request,{});require(described.fields[0].type.public_type && *described.fields[0].type.public_type==DataType{TypeKind::Decimal,38,0},"checked SUM boundary did not describe Decimal38");
-        require(execute_owned(sum_query)==std::vector<std::string>{"18446744073709551614"},"bounded SUM narrowed to BIGINT");
-        sum_block.filter=boolean(ExpressionKind::BooleanLiteral,{});require(execute_owned(sum_query)==std::vector<std::string>{"NULL"},"empty SUM public boundary changed NULL");sum_block.filter={};
-        sum_block.inputs[0].rows={{null_expression({})}};require(execute_owned(sum_query)==std::vector<std::string>{"NULL"},"NULL SUM public boundary changed NULL");
+        require(execute_owned("bounded SUM public type", sum_query)==std::vector<std::string>{"18446744073709551614"},"bounded SUM narrowed to BIGINT");
+        sum_block.filter=boolean(ExpressionKind::BooleanLiteral,{});require(execute_owned("empty SUM", sum_query)==std::vector<std::string>{"NULL"},"empty SUM public boundary changed NULL");sum_block.filter={};
+        sum_block.inputs[0].rows={{null_expression({})}};require(execute_owned("NULL SUM", sum_query)==std::vector<std::string>{"NULL"},"NULL SUM public boundary changed NULL");
         sum_block.inputs[0].rows=input.rows;BoundExpression product{ExpressionKind::Multiply,{},true};product.children={value,integer_expression(9000000000000000000LL)};boundary.children={std::make_shared<const BoundExpression>(product)};sum_block.projections[0].expression=std::make_shared<const BoundExpression>(boundary);
-        fails([&]{(void)execute_owned(sum_query);},"DECIMAL(38,0)");
+        fails([&]{(void)execute_owned("overflow SUM", sum_query);},"DECIMAL(38,0)");
     }
     auto complex_owner=direct_aggregate.query;auto &complex_rhs=complex_owner.native_blocks[0];auto &complex_scope=complex_owner.native_blocks[1];
     Schema pair_schema{{1,"x",{},true},{2,"y",{},true}};NativeQueryInput pair_input;pair_input.kind=NativeQueryInputKind::Values;pair_input.alias="r";pair_input.schema=pair_schema;
@@ -408,11 +408,11 @@ void contracts() {
     auto observed_complex=complex_owner;
     observed_complex.native_blocks[1].subqueries[0].test=observe(6,boolean(ExpressionKind::And,{comparison("=",observe(7,private_value("__cspark_native_aggregate",1)),observe(8,private_value("__cspark_native_subquery_column",1))),comparison("=",private_value("__cspark_native_aggregate",2),observe(9,private_value("__cspark_native_subquery_column",2)))}));
     require(analyze_native_query({observed_complex},{}).expressions.size()==4,"complex owner carrier lost analysis observer identities");
-    require(execute_owned(complex_owner)==std::vector<std::string>{"NULL"},"complex COUNT/MAX ANY changed NULL refinement");
+    require(execute_owned("complex COUNT/MAX ANY", complex_owner)==std::vector<std::string>{"NULL"},"complex COUNT/MAX ANY changed NULL refinement");
     complex_scope.subqueries[0].kind=NativeQuerySubqueryKind::All;
-    require(execute_owned(complex_owner)==std::vector<std::string>{"false"},"complex COUNT/MAX ALL changed false/NULL precedence");
+    require(execute_owned("complex COUNT/MAX ALL", complex_owner)==std::vector<std::string>{"false"},"complex COUNT/MAX ALL changed false/NULL precedence");
     complex_rhs.filter=boolean(ExpressionKind::BooleanLiteral,{}); // FALSE literal: preserve the native empty RHS path.
-    require(execute_owned(complex_owner)==std::vector<std::string>{"true"},"complex aggregate ALL lost empty-domain identity");complex_rhs.filter={};
+    require(execute_owned("empty aggregate ALL", complex_owner)==std::vector<std::string>{"true"},"complex aggregate ALL lost empty-domain identity");complex_rhs.filter={};
     auto grouped_owner=complex_owner;auto &grouped=grouped_owner.native_blocks[1];grouped.inputs[0].rows={{integer_expression(1)},{integer_expression(1)},{integer_expression(2)}};
     const auto group_key=bind_column(1,"s1",outer_schema,"k");grouped.groups={group_key};
     grouped_owner.native_blocks[0].inputs[0].rows={{integer_expression(2),integer_expression(1)},{integer_expression(1),null_expression()}};
@@ -420,31 +420,31 @@ void contracts() {
     // COUNT OVER () covers the full partition. The owned default is explicit
     // ROWS through CURRENT ROW, which would instead produce cumulative counts.
     NativeQueryWindow group_count;group_count.function="count_star";group_count.type={};group_count.end=NativeWindowBoundary::UnboundedFollowing;grouped.windows={group_count};grouped.projections={{"value",private_value("__cspark_native_window",1)}};grouped.output_schema={{1,"value",{},true}};
-    require(execute_owned(grouped_owner)==std::vector<std::string>{"1"},"HAVING carrier ran after window evaluation");
+    require(execute_owned("HAVING before window", grouped_owner)==std::vector<std::string>{"1"},"HAVING carrier ran after window evaluation");
     auto grouping_owner=grouped_owner;auto &grouping_scope=grouping_owner.native_blocks[1];grouping_scope.windows.clear();grouping_scope.grouping_sets={{0},{}};
     BoundExpression grouping_value{ExpressionKind::Scalar,{TypeKind::Integer},true};grouping_value.name="__cspark_native_grouping";grouping_value.children={group_key};
     grouping_scope.subqueries[0].test=boolean(ExpressionKind::And,{comparison("=",std::make_shared<const BoundExpression>(grouping_value),private_value("__cspark_native_subquery_column",1)),comparison("=",private_value("__cspark_native_aggregate",1),private_value("__cspark_native_subquery_column",2))});
     grouping_owner.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(3)}};grouping_scope.projections[0].expression=private_value("__cspark_native_aggregate",1);
-    require(execute_owned(grouping_owner)==std::vector<std::string>{"3"},"GROUPING carrier lost grouping-set identity");
+    require(execute_owned("GROUPING sets", grouping_owner)==std::vector<std::string>{"3"},"GROUPING carrier lost grouping-set identity");
     auto window_pair=complex_owner;auto &window_pair_scope=window_pair.native_blocks[1];window_pair_scope.aggregation=false;window_pair_scope.aggregates.clear();
     NativeQueryWindow row_number;row_number.function="row_number";row_number.type={};window_pair_scope.windows={row_number,group_count};
     window_pair.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(2)},{null_expression(),integer_expression(3)}};
     window_pair_scope.subqueries[0]={NativeQuerySubqueryKind::Any,1,boolean(ExpressionKind::And,{comparison("=",private_value("__cspark_native_window",1),private_value("__cspark_native_subquery_column",1)),comparison("=",private_value("__cspark_native_window",2),private_value("__cspark_native_subquery_column",2))})};
-    const auto window_pair_rows=execute_owned(window_pair);std::string actual_window_pair;for(const auto &row:window_pair_rows)actual_window_pair+='['+row+']';
+    const auto window_pair_rows=execute_owned("multiple window owners", window_pair);std::string actual_window_pair;for(const auto &row:window_pair_rows)actual_window_pair+='['+row+']';
     require(window_pair_rows==std::vector<std::string>({"false","true"}),"window pair carrier changed row domains or NULL refinement: actual="+actual_window_pair);
     auto having_domain=window_pair;auto &global_having=having_domain.native_blocks[1];global_having.aggregation=true;
     BoundExpression truth{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false};truth.integer=1;global_having.having=std::make_shared<const BoundExpression>(truth);
     having_domain.native_blocks[0].inputs[0].rows={{integer_expression(1),integer_expression(1)}};
-    require(execute_owned(having_domain)==std::vector<std::string>{"true"},"window-only HAVING lost global aggregate cardinality");
+    require(execute_owned("window-only HAVING", having_domain)==std::vector<std::string>{"true"},"window-only HAVING lost global aggregate cardinality");
     global_having.filter=boolean(ExpressionKind::BooleanLiteral,{});
-    require(execute_owned(having_domain)==std::vector<std::string>{"true"},"empty-input HAVING lost global aggregate row");
+    require(execute_owned("empty-input HAVING", having_domain)==std::vector<std::string>{"true"},"empty-input HAVING lost global aggregate row");
     auto short_circuit=complex_owner;auto &short_owner=short_circuit.native_blocks[1];short_owner.inputs[0].rows={{integer_expression(0)},{integer_expression(0)}};short_owner.aggregates[1].function="min";
     short_circuit.native_blocks[0].inputs[0].rows={{integer_expression(2),integer_expression(0)}};short_owner.subqueries[0].kind=NativeQuerySubqueryKind::Any;
     BoundExpression add_min{ExpressionKind::Add,{},true};add_min.children={integer_expression(INT64_MIN),private_value("__cspark_native_aggregate",2)};
     BoundExpression absolute_min{ExpressionKind::Scalar,{},true};absolute_min.name="abs";absolute_min.children={std::make_shared<const BoundExpression>(add_min)};
     BoundExpression conditional{ExpressionKind::Case,{},true};conditional.children={std::make_shared<const BoundExpression>(truth),integer_expression(0),std::make_shared<const BoundExpression>(absolute_min)};
     short_owner.projections.insert(short_owner.projections.begin(),{"safe",std::make_shared<const BoundExpression>(conditional)});short_owner.output_schema={{1,"safe",{},true},{2,"value",{TypeKind::Boolean},true}};
-    require(execute_owned(short_circuit)==std::vector<std::string>{"0|true"},"owner carrier evaluated an unselected CASE scalar branch");
+    require(execute_owned("CASE short circuit", short_circuit)==std::vector<std::string>{"0|true"},"owner carrier evaluated an unselected CASE scalar branch");
     auto native_owner_aggregate=oracle.Query("SELECT count(*)=ANY(SELECT n FROM (VALUES (2),(NULL::BIGINT)) r(n)) FROM (VALUES (1),(2)) l(n)");
     require(!native_owner_aggregate->HasError(),native_owner_aggregate->GetError());auto aggregate_truth=native_owner_aggregate->Fetch();
     require(aggregate_truth && aggregate_truth->size()==1 && aggregate_truth->GetValue(0,0).GetValue<bool>(),"native direct ANY did not bind aggregate in its owner");
