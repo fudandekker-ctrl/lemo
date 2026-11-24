@@ -195,7 +195,7 @@ void shuffle_busy_contracts(const fs::path &root,bool transient_io) {
     }
     {
         ShuffleReadBudget budget(100,1,1);
-        auto lease=ShuffleReader{}.fetch(51,{busy,"once-single",5},root/"single",[]{},&budget,digest);
+        auto lease=ShuffleReader{}.fetch(51,{busy,"once-single",5},root/"single",[]{},budget,digest);
         check(bool(lease) && budget.execution_stats().busy_retries==(transient_io?0u:1u) && service.count("once-single")==2,
             "single window read did not preserve its successful read lease after busy retry");
         lease.reset();

@@ -555,3 +555,5 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 生产调用链已核对：`borrow_local_shuffle_input` 仅对来源 endpoint 等于当前 transport endpoint 的 ExchangeOutput 借用本地 artifact；Worker 调用方传入自己的 transport，远端来源走网络读取。ShuffleInputStore 只登记 weak_ptr，Task 执行退出释放输入；BroadcastInputCache 析构取消并 join loader，再释放驻留条目。因此在 transport、资源与 Task 执行线程全部 join 后，显式销毁 Broadcast 缓存，使租约释放回调仍可访问存活的 ResultStore、receipts、ArtifactLifecycle 与 mutex，再执行最终产物清理。`reap_attempts` 在缓存已销毁的最终清理阶段跳过缓存自身的失败项回收，产物 reader 围栏与清理路径保持。没有清空回调或绕过读者计数，也没有新增状态权威。实现待正式动态尾部与相关本地输入场景验证；不能据此关闭全图迁移父项。
 
 上游依据为固定 Spark 4.0.1 `BlockManager.scala` 的 `stop`、`releaseLockAndDispose` 与 `BlockManagerSuite.scala` 的 `afterEach`：保留停止活动及在所有者存活期间释放块资源的约束；C++ 本地租约回调与 receipts 析构顺序属于本项目适配，未执行 JVM suite。通用外部调用方跨 NetworkServer 寿命持有 LocalArtifact 不在本次已证实的 Worker 生产路径范围内。
+
+本次三项验证首轮在测试编译阶段停止、零测试执行：`multi_fetch_contracts.cpp` 单次 fetch 仍传旧 `&budget`，现按已有 `ShuffleReadBudget &` 合同传入原 budget，不改重试、配额或断言。首轮报告保留在 collector 的 `runs/test-runner/20261125-worker-resident-lease-shutdown-r1/report.json`；待同组三项重验。
