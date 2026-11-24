@@ -20,9 +20,10 @@ namespace cspark::catalyst {
 namespace {
 using Attributes = LogicalPlan::Attributes;
 Attributes checked_attributes(const Expression::Children &expressions) {
+    auto access = CurrentAccess::get();
     Attributes result;
     for (const auto &expression : expressions) {
-        auto attribute = std::dynamic_pointer_cast<const Attribute>(expression);
+        auto attribute = access.cast<const Attribute>(expression);
         if (!attribute) throw std::invalid_argument("command output must contain Attributes");
         result.push_back(std::move(attribute));
     }
@@ -49,82 +50,126 @@ std::string option_text(const std::optional<std::string> &value) { return value 
 size_t option_hash(const std::optional<std::string> &value) { return value ? std::hash<std::string>{}(*value) + 1 : 0; }
 } // namespace
 LogicalPlan::Attributes DescribeNamespace::get_output_attrs() {
-    return {std::make_shared<AttributeReference>("info_name", duckdb::LogicalType::VARCHAR, false,
+    auto access = CurrentAccess::get();
+    return {NodeFactory<AttributeReference>::make(access, "info_name", duckdb::LogicalType::VARCHAR, false,
                 MetadataBuilder().put("comment", std::string("name of the namespace info")).build()),
-            std::make_shared<AttributeReference>("info_value", duckdb::LogicalType::VARCHAR, true,
+            NodeFactory<AttributeReference>::make(access, "info_value", duckdb::LogicalType::VARCHAR, true,
                 MetadataBuilder().put("comment", std::string("value of the namespace info")).build())};
 }
 LogicalPlan::Attributes ShowNamespaces::get_output_attrs() {
-    return {std::make_shared<AttributeReference>("namespace", duckdb::LogicalType::VARCHAR, false)};
+    auto access = CurrentAccess::get();
+    return {NodeFactory<AttributeReference>::make(access, "namespace", duckdb::LogicalType::VARCHAR, false)};
 }
 LogicalPlan::Attributes ShowTables::get_output_attrs() {
-    return {std::make_shared<AttributeReference>("namespace", duckdb::LogicalType::VARCHAR, false),
-            std::make_shared<AttributeReference>("tableName", duckdb::LogicalType::VARCHAR, false),
-            std::make_shared<AttributeReference>("isTemporary", duckdb::LogicalType::BOOLEAN, false)};
+    auto access = CurrentAccess::get();
+    return {NodeFactory<AttributeReference>::make(access, "namespace", duckdb::LogicalType::VARCHAR, false),
+            NodeFactory<AttributeReference>::make(access, "tableName", duckdb::LogicalType::VARCHAR, false),
+            NodeFactory<AttributeReference>::make(access, "isTemporary", duckdb::LogicalType::BOOLEAN, false)};
 }
 LogicalPlan::Attributes ShowTableProperties::get_output_attrs() {
-    return {std::make_shared<AttributeReference>("key", duckdb::LogicalType::VARCHAR, false),
-            std::make_shared<AttributeReference>("value", duckdb::LogicalType::VARCHAR, false)};
+    auto access = CurrentAccess::get();
+    return {NodeFactory<AttributeReference>::make(access, "key", duckdb::LogicalType::VARCHAR, false),
+            NodeFactory<AttributeReference>::make(access, "value", duckdb::LogicalType::VARCHAR, false)};
 }
-DescribeNamespace::DescribeNamespace(Ptr plan, bool extended, Attributes output)
-    : UnaryCommand(std::move(plan)), extended_(std::move(extended)), output_(std::move(output)) { check_output(output_); }
+DescribeNamespace::GCArgs DescribeNamespace::prepare(PlanningOwnerAccess &access, Ptr plan, bool extended, Attributes output) {
+    Children raw_children{std::move(plan)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
+    check_output(output);
+    StoredOutput stored;
+    stored.reserve(output.size());
+    for (const auto &attribute : output) stored.push_back(access.member(attribute));
+    return {std::move(origin), std::move(children), {std::move(extended), std::move(stored)}};
+}
+DescribeNamespace::DescribeNamespace(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 LogicalPlan::Ptr DescribeNamespace::copy_with_expressions(Expressions expressions) const {
     return with_output(checked_attributes(expressions));
 }
 bool DescribeNamespace::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const DescribeNamespace &>(plan);
-    return extended_ == other.extended_ && same_command_output(output_, other.output_);
+    return extended() == other.extended() && same_command_output(output(), other.output());
 }
-size_t DescribeNamespace::parameter_hash() const { return output_hash(output_, std::hash<bool>{}(extended_)); }
-std::string DescribeNamespace::arg_string(size_t) const { return (extended_ ? "true" : "false"); }
-std::string DescribeNamespace::code_arguments() const { return child()->as_code() + ',' + (extended_ ? "true" : "false") + ',' + output_json(output_); }
+size_t DescribeNamespace::parameter_hash() const { return output_hash(output(), std::hash<bool>{}(extended())); }
+std::string DescribeNamespace::arg_string(size_t) const { return (extended() ? "true" : "false"); }
+std::string DescribeNamespace::code_arguments() const { return child()->as_code() + ',' + (extended() ? "true" : "false") + ',' + output_json(output()); }
 DescribeNamespace::JsonFields DescribeNamespace::json_fields() const {
-    return {{"namespace_plan", child()->to_json()}, {"extended", (extended_ ? "true" : "false")}, {"output", output_json(output_)}};
+    return {{"namespace_plan", child()->to_json()}, {"extended", (extended() ? "true" : "false")}, {"output", output_json(output())}};
 }
-ShowNamespaces::ShowNamespaces(Ptr plan, std::optional<std::string> pattern, Attributes output)
-    : UnaryCommand(std::move(plan)), pattern_(std::move(pattern)), output_(std::move(output)) { check_output(output_); }
+ShowNamespaces::GCArgs ShowNamespaces::prepare(PlanningOwnerAccess &access, Ptr plan, std::optional<std::string> pattern, Attributes output) {
+    Children raw_children{std::move(plan)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
+    check_output(output);
+    StoredOutput stored;
+    stored.reserve(output.size());
+    for (const auto &attribute : output) stored.push_back(access.member(attribute));
+    return {std::move(origin), std::move(children), {std::move(pattern), std::move(stored)}};
+}
+ShowNamespaces::ShowNamespaces(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 LogicalPlan::Ptr ShowNamespaces::copy_with_expressions(Expressions expressions) const {
     return with_output(checked_attributes(expressions));
 }
 bool ShowNamespaces::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const ShowNamespaces &>(plan);
-    return pattern_ == other.pattern_ && same_command_output(output_, other.output_);
+    return pattern() == other.pattern() && same_command_output(output(), other.output());
 }
-size_t ShowNamespaces::parameter_hash() const { return output_hash(output_, option_hash(pattern_)); }
-std::string ShowNamespaces::arg_string(size_t) const { return option_text(pattern_); }
-std::string ShowNamespaces::code_arguments() const { return child()->as_code() + ',' + option_text(pattern_) + ',' + output_json(output_); }
+size_t ShowNamespaces::parameter_hash() const { return output_hash(output(), option_hash(pattern())); }
+std::string ShowNamespaces::arg_string(size_t) const { return option_text(pattern()); }
+std::string ShowNamespaces::code_arguments() const { return child()->as_code() + ',' + option_text(pattern()) + ',' + output_json(output()); }
 ShowNamespaces::JsonFields ShowNamespaces::json_fields() const {
-    return {{"namespace_plan", child()->to_json()}, {"pattern", option_text(pattern_)}, {"output", output_json(output_)}};
+    return {{"namespace_plan", child()->to_json()}, {"pattern", option_text(pattern())}, {"output", output_json(output())}};
 }
-ShowTables::ShowTables(Ptr plan, std::optional<std::string> pattern, Attributes output)
-    : UnaryCommand(std::move(plan)), pattern_(std::move(pattern)), output_(std::move(output)) { check_output(output_); }
+ShowTables::GCArgs ShowTables::prepare(PlanningOwnerAccess &access, Ptr plan, std::optional<std::string> pattern, Attributes output) {
+    Children raw_children{std::move(plan)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
+    check_output(output);
+    StoredOutput stored;
+    stored.reserve(output.size());
+    for (const auto &attribute : output) stored.push_back(access.member(attribute));
+    return {std::move(origin), std::move(children), {std::move(pattern), std::move(stored)}};
+}
+ShowTables::ShowTables(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 LogicalPlan::Ptr ShowTables::copy_with_expressions(Expressions expressions) const {
     return with_output(checked_attributes(expressions));
 }
 bool ShowTables::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const ShowTables &>(plan);
-    return pattern_ == other.pattern_ && same_command_output(output_, other.output_);
+    return pattern() == other.pattern() && same_command_output(output(), other.output());
 }
-size_t ShowTables::parameter_hash() const { return output_hash(output_, option_hash(pattern_)); }
-std::string ShowTables::arg_string(size_t) const { return option_text(pattern_); }
-std::string ShowTables::code_arguments() const { return child()->as_code() + ',' + option_text(pattern_) + ',' + output_json(output_); }
+size_t ShowTables::parameter_hash() const { return output_hash(output(), option_hash(pattern())); }
+std::string ShowTables::arg_string(size_t) const { return option_text(pattern()); }
+std::string ShowTables::code_arguments() const { return child()->as_code() + ',' + option_text(pattern()) + ',' + output_json(output()); }
 ShowTables::JsonFields ShowTables::json_fields() const {
-    return {{"namespace_plan", child()->to_json()}, {"pattern", option_text(pattern_)}, {"output", output_json(output_)}};
+    return {{"namespace_plan", child()->to_json()}, {"pattern", option_text(pattern())}, {"output", output_json(output())}};
 }
-ShowTableProperties::ShowTableProperties(Ptr plan, std::optional<std::string> property_key, Attributes output)
-    : UnaryCommand(std::move(plan)), property_key_(std::move(property_key)), output_(std::move(output)) { check_output(output_); }
+ShowTableProperties::GCArgs ShowTableProperties::prepare(PlanningOwnerAccess &access, Ptr plan, std::optional<std::string> property_key, Attributes output) {
+    Children raw_children{std::move(plan)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
+    check_output(output);
+    StoredOutput stored;
+    stored.reserve(output.size());
+    for (const auto &attribute : output) stored.push_back(access.member(attribute));
+    return {std::move(origin), std::move(children), {std::move(property_key), std::move(stored)}};
+}
+ShowTableProperties::ShowTableProperties(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 LogicalPlan::Ptr ShowTableProperties::copy_with_expressions(Expressions expressions) const {
     return with_output(checked_attributes(expressions));
 }
 bool ShowTableProperties::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const ShowTableProperties &>(plan);
-    return property_key_ == other.property_key_ && same_command_output(output_, other.output_);
+    return property_key() == other.property_key() && same_command_output(output(), other.output());
 }
-size_t ShowTableProperties::parameter_hash() const { return output_hash(output_, option_hash(property_key_)); }
-std::string ShowTableProperties::arg_string(size_t) const { return option_text(property_key_); }
-std::string ShowTableProperties::code_arguments() const { return child()->as_code() + ',' + option_text(property_key_) + ',' + output_json(output_); }
+size_t ShowTableProperties::parameter_hash() const { return output_hash(output(), option_hash(property_key())); }
+std::string ShowTableProperties::arg_string(size_t) const { return option_text(property_key()); }
+std::string ShowTableProperties::code_arguments() const { return child()->as_code() + ',' + option_text(property_key()) + ',' + output_json(output()); }
 ShowTableProperties::JsonFields ShowTableProperties::json_fields() const {
-    return {{"table", child()->to_json()}, {"property_key", option_text(property_key_)}, {"output", output_json(output_)}};
+    return {{"table", child()->to_json()}, {"property_key", option_text(property_key())}, {"output", output_json(output())}};
 }
 namespace {
 std::string identifier_json(const std::vector<std::string> &names) {
@@ -132,26 +177,25 @@ std::string identifier_json(const std::vector<std::string> &names) {
 }
 void no_command_expressions(bool empty) { if(!empty)throw std::invalid_argument("command has no expression arguments"); }
 }
-std::string NoopCommand::arg_string(size_t) const { return quote_json(command_)+", "+identifier_json(identifier_); }
-LogicalPlan::JsonFields NoopCommand::json_fields() const { return {{"commandName",quote_json(command_)},{"multipartIdentifier",identifier_json(identifier_)}}; }
-LogicalPlan::Ptr NoopCommand::copy_with_expressions(Expressions e) const { no_command_expressions(e.empty());return std::make_shared<NoopCommand>(command_,identifier_); }
-LogicalPlan::Ptr NoopCommand::copy_with_children(Children c) const { no_command_expressions(c.empty());return std::make_shared<NoopCommand>(command_,identifier_); }
-bool NoopCommand::same_parameters(const LogicalPlan &p) const { const auto &other=static_cast<const NoopCommand &>(p);return command_==other.command_&&identifier_==other.identifier_; }
-size_t NoopCommand::parameter_hash() const { size_t hash=std::hash<std::string>{}(command_);for(const auto &part:identifier_)hash^=std::hash<std::string>{}(part)+(hash<<6)+(hash>>2);return hash; }
-LogicalPlan::Ptr UncacheTable::mark_as_analyzed(const AnalysisContext &) const { return std::make_shared<UncacheTable>(table(),if_exists_,true); }
-std::string UncacheTable::arg_string(size_t) const { return std::string(if_exists_?"true":"false")+", "+(is_analyzed_?"true":"false"); }
-LogicalPlan::JsonFields UncacheTable::json_fields() const { return {{"table",table()->to_json()},{"ifExists",if_exists_?"true":"false"},{"isAnalyzed",is_analyzed_?"true":"false"}}; }
-LogicalPlan::Ptr UncacheTable::copy_with_expressions(Expressions e) const { no_command_expressions(e.empty());return std::make_shared<UncacheTable>(table(),if_exists_,is_analyzed_); }
+std::string NoopCommand::arg_string(size_t) const { return quote_json(command_name())+", "+identifier_json(multipart_identifier()); }
+LogicalPlan::JsonFields NoopCommand::json_fields() const { return {{"commandName",quote_json(command_name())},{"multipartIdentifier",identifier_json(multipart_identifier())}}; }
+LogicalPlan::Ptr NoopCommand::copy_with_expressions(Expressions e) const { no_command_expressions(e.empty());auto access = CurrentAccess::get();return NodeFactory<NoopCommand>::make(access, command_name(),multipart_identifier()); }
+LogicalPlan::Ptr NoopCommand::copy_with_children(Children c) const { no_command_expressions(c.empty());auto access = CurrentAccess::get();return NodeFactory<NoopCommand>::make(access, command_name(),multipart_identifier()); }
+bool NoopCommand::same_parameters(const LogicalPlan &p) const { const auto &other=static_cast<const NoopCommand &>(p);return command_name()==other.command_name()&&multipart_identifier()==other.multipart_identifier(); }
+size_t NoopCommand::parameter_hash() const { size_t hash=std::hash<std::string>{}(command_name());for(const auto &part:multipart_identifier())hash^=std::hash<std::string>{}(part)+(hash<<6)+(hash>>2);return hash; }
+LogicalPlan::Ptr UncacheTable::mark_as_analyzed(const AnalysisContext &) const { auto access = CurrentAccess::get();return NodeFactory<UncacheTable>::make(access, table(),if_exists(),true); }
+std::string UncacheTable::arg_string(size_t) const { return std::string(if_exists()?"true":"false")+", "+(is_analyzed()?"true":"false"); }
+LogicalPlan::JsonFields UncacheTable::json_fields() const { return {{"table",table()->to_json()},{"ifExists",if_exists()?"true":"false"},{"isAnalyzed",is_analyzed()?"true":"false"}}; }
+LogicalPlan::Ptr UncacheTable::copy_with_expressions(Expressions e) const { no_command_expressions(e.empty());auto access = CurrentAccess::get();return NodeFactory<UncacheTable>::make(access, table(),if_exists(),is_analyzed()); }
 LogicalPlan::Ptr UncacheTable::copy_with_children(Children children) const {
-    if(is_analyzed_) {
+    if(is_analyzed()) {
         if(!children.empty())throw std::invalid_argument("analyzed UncacheTable has no ordinary children");
         // C++ TreeNode::clone dispatches through this copy operation even for
         // zero ordinary children. Keep the hidden source field intact.
-        return std::make_shared<UncacheTable>(table(),if_exists_,true);
+        auto access = CurrentAccess::get();return NodeFactory<UncacheTable>::make(access, table(),if_exists(),true);
     }
-    return std::make_shared<UncacheTable>(children.at(0),if_exists_,false);
+    auto access = CurrentAccess::get();return NodeFactory<UncacheTable>::make(access, children.at(0),if_exists(),false);
 }
-bool UncacheTable::same_parameters(const LogicalPlan &p) const { const auto &other=static_cast<const UncacheTable &>(p);return if_exists_==other.if_exists_&&is_analyzed_==other.is_analyzed_&&(!is_analyzed_||table()->fast_equals(*other.table())); }
-size_t UncacheTable::parameter_hash() const { return size_t(if_exists_)^(size_t(is_analyzed_)<<1)^(is_analyzed_?table()->hash_code():0); }
-LogicalPlan::Ptr DropFunction::copy_with_expressions(Expressions e) const { no_command_expressions(e.empty());return std::make_shared<DropFunction>(child(),if_exists_); }
+bool UncacheTable::same_parameters(const LogicalPlan &p) const { const auto &other=static_cast<const UncacheTable &>(p);return if_exists()==other.if_exists()&&is_analyzed()==other.is_analyzed()&&(!is_analyzed()||table()->fast_equals(*other.table())); }
+size_t UncacheTable::parameter_hash() const { return size_t(if_exists())^(size_t(is_analyzed())<<1)^(is_analyzed()?table()->hash_code():0); }
 } // namespace cspark::catalyst

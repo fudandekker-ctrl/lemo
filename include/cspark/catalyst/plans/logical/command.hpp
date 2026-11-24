@@ -26,6 +26,7 @@ public:
     AttributeSet produced_attributes() const override { return output_set(); }
     Statistics stats(const StatisticsOptions &) const override { return Statistics::dummy(); }
 protected:
+    Command(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : LogicalPlan(access, std::move(origin)) {}
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::COMMAND}; }
 };
 class AnalysisContext;
@@ -35,32 +36,43 @@ class AnalysisContext;
 class AnalysisOnlyCommand : public Command {
 public:
     virtual bool is_analyzed() const = 0;
-    virtual const Children &children_to_analyze() const = 0;
-    const Children &children() const final {
-        static const Children empty;
-        return is_analyzed() ? empty : children_to_analyze();
+    virtual PlanningChildrenView<const LogicalPlan> children_to_analyze() const = 0;
+    PlanningChildrenView<const LogicalPlan> children() const final {
+        return is_analyzed() ? this->member_view(empty_children_.get<0>()) : children_to_analyze();
     }
     std::vector<AnyPtr> inner_children() const override {
         if (!is_analyzed()) return {};
-        return {children_to_analyze().begin(),children_to_analyze().end()};
+        const auto saved = children_to_analyze();
+        return {saved.begin(), saved.end()};
     }
+    void Trace(cppgc::Visitor *visitor) const override { Command::Trace(visitor); empty_children_.Trace(visitor); }
     virtual Ptr mark_as_analyzed(const AnalysisContext &) const = 0;
+protected:
+    AnalysisOnlyCommand(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
+        : Command(access, std::move(origin)), empty_children_(std::tuple<std::vector<cppgc::Member<const LogicalPlan>>>{}) {}
+private:
+    PlanningFields<std::vector<cppgc::Member<const LogicalPlan>>> empty_children_;
 };
 class LeafCommand : public LeafLike<Command> {
 protected:
-    LeafCommand() : LeafLike(Children{}) {}
+    LeafCommand(PlanningOwnerAccess &access, PreparedOrigin &&origin, LeafLike<Command>::PreparedChildren &&children) noexcept
+        : LeafLike(access, std::move(origin), std::move(children)) {}
 };
 // Source LeafCommand role. The transformer is synchronous and is not retained.
 class SupervisingCommand : public LeafCommand {
+protected:
+    using LeafCommand::LeafCommand;
 public:
     virtual Ptr with_transformed_supervised_plan(const std::function<Ptr(const Ptr &)> &transformer) const = 0;
 };
 class UnaryCommand : public UnaryLike<Command> {
 protected:
-    explicit UnaryCommand(Ptr child) : UnaryLike(Children{std::move(child)}) {}
+    UnaryCommand(PlanningOwnerAccess &access, PreparedOrigin &&origin, UnaryLike<Command>::PreparedChildren &&children) noexcept
+        : UnaryLike(access, std::move(origin), std::move(children)) {}
 };
 class BinaryCommand : public BinaryLike<Command> {
 protected:
-    BinaryCommand(Ptr left, Ptr right) : BinaryLike(Children{std::move(left), std::move(right)}) {}
+    BinaryCommand(PlanningOwnerAccess &access, PreparedOrigin &&origin, BinaryLike<Command>::PreparedChildren &&children) noexcept
+        : BinaryLike(access, std::move(origin), std::move(children)) {}
 };
 } // namespace cspark::catalyst

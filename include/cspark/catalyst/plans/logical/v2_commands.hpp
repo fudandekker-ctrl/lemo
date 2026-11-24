@@ -1,40 +1,32 @@
-/*
- * Licensed to the Apache Software Foundation (ASF) under one or more
- * contributor license agreements.  See the NOTICE file distributed with
- * this work for additional information regarding copyright ownership.
- * The ASF licenses this file to You under the Apache License, Version 2.0
- * (the "License"); you may not use this file except in compliance with
- * the License.  You may obtain a copy of the License at
- *
- *    http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-// C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/plans/logical/command.hpp"
 #include "cspark/catalyst/plans/logical/column_definition.hpp"
 #include "cspark/catalyst/plans/logical/supports_subquery.hpp"
 namespace cspark::catalyst {
-// Source KeepAnalyzedQuery is a command role. A C++ mixin avoids a duplicate
-// Command/TreeNode base for source UnaryCommand combinations.
 class KeepAnalyzedQuery {
 public:
     virtual ~KeepAnalyzedQuery() = default;
-    virtual std::shared_ptr<const Command> store_analyzed_query() const = 0;
+    virtual PlanningBorrow<const Command> store_analyzed_query() const = 0;
 };
-
-// Spark v2Commands.scala: logical descriptor only; execution is separate.
 class NoopCommand final : public LeafCommand {
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<Command>::PreparedChildren children;
+        std::tuple<std::string, std::vector<std::string>> fields;
+    };
+    friend struct NodeFactory<NoopCommand>;
+    static GCArgs prepare(PlanningOwnerAccess &access, std::string command, std::vector<std::string> identifier) {
+        auto origin = capture_origin();
+        auto children = LeafLike<Command>::prepare_children(access, {});
+        return {std::move(origin), std::move(children), {std::move(command), std::move(identifier)}};
+    }
 public:
-    NoopCommand(std::string command_name,std::vector<std::string> identifier)
-        : command_(std::move(command_name)),identifier_(std::move(identifier)) {}
-    const auto &command_name() const { return command_; }
-    const auto &multipart_identifier() const { return identifier_; }
+    NoopCommand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    const std::string &command_name() const { return fields_.get<0>(); }
+    const std::vector<std::string> &multipart_identifier() const { return fields_.get<1>(); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "NoopCommand"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
@@ -46,19 +38,28 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::string command_;
-    const std::vector<std::string> identifier_;
+    PlanningFields<std::string, std::vector<std::string>> fields_;
 };
 class UncacheTable final : public AnalysisOnlyCommand {
-public:
-    UncacheTable(Ptr table,bool if_exists,bool is_analyzed=false)
-        : table_plan_{std::move(table)},if_exists_(if_exists),is_analyzed_(is_analyzed) {
-        if(!table_plan_[0])throw std::invalid_argument("null UncacheTable target");
+private:
+    using StoredTable = std::vector<cppgc::Member<const LogicalPlan>>;
+    struct GCArgs { PreparedOrigin origin; std::tuple<StoredTable, bool, bool> fields; };
+    friend struct NodeFactory<UncacheTable>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr table, bool if_exists, bool analyzed = false) {
+        auto origin = capture_origin();
+        Children saved{std::move(table)};
+        if (!saved[0]) throw std::invalid_argument("null UncacheTable target");
+        StoredTable stored{access.member(saved[0])};
+        return {std::move(origin), {std::move(stored), if_exists, analyzed}};
     }
-    const Ptr &table() const { return table_plan_[0]; }
-    bool if_exists() const { return if_exists_; }
-    bool is_analyzed() const override { return is_analyzed_; }
-    const Children &children_to_analyze() const override { return table_plan_; }
+public:
+    UncacheTable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : AnalysisOnlyCommand(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    Ptr table() const { return children_to_analyze()[0]; }
+    bool if_exists() const { return fields_.get<1>(); }
+    bool is_analyzed() const override { return fields_.get<2>(); }
+    PlanningChildrenView<const LogicalPlan> children_to_analyze() const override { return this->member_view(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { AnalysisOnlyCommand::Trace(visitor); fields_.Trace(visitor); }
     Ptr mark_as_analyzed(const AnalysisContext &) const override;
     std::string node_name() const override { return "UncacheTable"; }
     std::string arg_string(size_t) const override;
@@ -71,159 +72,238 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const Children table_plan_;
-    const bool if_exists_,is_analyzed_;
+    PlanningFields<StoredTable, bool, bool> fields_;
 };
 class DropFunction final : public UnaryCommand {
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Command>::PreparedChildren children; std::tuple<bool> fields; };
+    friend struct NodeFactory<DropFunction>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, bool if_exists) {
+        Children raw_children{std::move(child)};
+        auto origin = capture_origin();
+        auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
+        return {std::move(origin), std::move(children), {if_exists}};
+    }
 public:
-    DropFunction(Ptr child,bool if_exists) : UnaryCommand(std::move(child)),if_exists_(if_exists) {}
-    bool if_exists() const { return if_exists_; }
+    DropFunction(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    bool if_exists() const { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "DropFunction"; }
-    std::string arg_string(size_t) const override { return if_exists_?"true":"false"; }
+    std::string arg_string(size_t) const override { return if_exists() ? "true" : "false"; }
     std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {{"ifExists",if_exists_?"true":"false"}}; }
+    JsonFields json_fields() const override { return {{"ifExists",if_exists()?"true":"false"}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children children) const override { return std::make_shared<DropFunction>(children.at(0),if_exists_); }
-    bool same_parameters(const LogicalPlan &p) const override { return if_exists_==static_cast<const DropFunction &>(p).if_exists_; }
-    size_t parameter_hash() const override { return size_t(if_exists_); }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (!expressions.empty()) throw std::invalid_argument("command has no expression arguments");
+        auto access = CurrentAccess::get(); return NodeFactory<DropFunction>::make(access, child(), if_exists());
+    }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<DropFunction>::make(access, children.at(0), if_exists()); }
+    bool same_parameters(const LogicalPlan &p) const override { return if_exists()==static_cast<const DropFunction &>(p).if_exists(); }
+    size_t parameter_hash() const override { return size_t(if_exists()); }
 private:
-    const bool if_exists_;
+    PlanningFields<bool> fields_;
+};
+class DropVariable final : public UnaryCommand {
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Command>::PreparedChildren children; std::tuple<bool> fields; };
+    friend struct NodeFactory<DropVariable>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, bool if_exists) {
+        Children raw_children{std::move(child)};
+        auto origin = capture_origin();
+        auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
+        return {std::move(origin), std::move(children), {if_exists}};
+    }
+public:
+    DropVariable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Ptr name() const { return child(); }
+    bool if_exists() const { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
+    std::string node_name() const override { return "DropVariable"; }
+    std::string arg_string(size_t) const override { return if_exists() ? "true" : "false"; }
+    std::string code_arguments() const override { return child()->as_code()+','+arg_string(25); }
+    JsonFields json_fields() const override { return {{"name",child()->to_json()},{"ifExists",if_exists()?"true":"false"}}; }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (!expressions.empty()) throw std::invalid_argument("DropVariable has no expressions");
+        auto access = CurrentAccess::get(); return NodeFactory<DropVariable>::make(access, child(), if_exists());
+    }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<DropVariable>::make(access, children.at(0), if_exists()); }
+    bool same_parameters(const LogicalPlan &p) const override { return if_exists()==static_cast<const DropVariable &>(p).if_exists(); }
+    size_t parameter_hash() const override { return size_t(if_exists()); }
+private:
+    PlanningFields<bool> fields_;
 };
 class DescribeNamespace final : public UnaryCommand {
 public:
-    DescribeNamespace(Ptr namespace_plan, bool extended, Attributes output = get_output_attrs());
     static Attributes get_output_attrs();
-    const Ptr &namespace_plan() const { return child(); }
-    bool extended() const { return extended_; }
-    Attributes output() const override { return output_; }
-    std::shared_ptr<const DescribeNamespace> with_output(Attributes output) const { return std::make_shared<DescribeNamespace>(child(), extended_, std::move(output)); }
+private:
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<Command>::PreparedChildren children;
+        std::tuple<bool, StoredOutput> fields;
+    };
+    friend struct NodeFactory<DescribeNamespace>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, bool, Attributes = get_output_attrs());
+public:
+    DescribeNamespace(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Ptr namespace_plan() const { return child(); }
+    bool extended() const { return fields_.get<0>(); }
+    Attributes output() const override { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<1>()); }
+    PlanningBorrow<const DescribeNamespace> with_output(Attributes output) const { auto access = CurrentAccess::get(); return NodeFactory<DescribeNamespace>::make(access, child(), extended(), std::move(output)); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "DescribeNamespace"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return Expressions(output_.begin(), output_.end()); }
+    Expressions expression_arguments() const override { const auto attrs = output(); return {attrs.begin(), attrs.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children children) const override { return std::make_shared<DescribeNamespace>(children.at(0), extended_, output_); }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<DescribeNamespace>::make(access, children.at(0), extended(), output()); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const bool extended_;
-    const Attributes output_;
+    PlanningFields<bool, StoredOutput> fields_;
 };
-// Spark v2Commands.scala: logical descriptor only; execution is separate.
 class ShowNamespaces final : public UnaryCommand {
 public:
-    ShowNamespaces(Ptr namespace_plan, std::optional<std::string> pattern, Attributes output = get_output_attrs());
     static Attributes get_output_attrs();
-    const Ptr &namespace_plan() const { return child(); }
-    std::optional<std::string> pattern() const { return pattern_; }
-    Attributes output() const override { return output_; }
-    std::shared_ptr<const ShowNamespaces> with_output(Attributes output) const { return std::make_shared<ShowNamespaces>(child(), pattern_, std::move(output)); }
+private:
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<Command>::PreparedChildren children;
+        std::tuple<std::optional<std::string>, StoredOutput> fields;
+    };
+    friend struct NodeFactory<ShowNamespaces>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, std::optional<std::string>, Attributes = get_output_attrs());
+public:
+    ShowNamespaces(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Ptr namespace_plan() const { return child(); }
+    std::optional<std::string> pattern() const { return fields_.get<0>(); }
+    Attributes output() const override { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<1>()); }
+    PlanningBorrow<const ShowNamespaces> with_output(Attributes output) const { auto access = CurrentAccess::get(); return NodeFactory<ShowNamespaces>::make(access, child(), pattern(), std::move(output)); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "ShowNamespaces"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return Expressions(output_.begin(), output_.end()); }
+    Expressions expression_arguments() const override { const auto attrs = output(); return {attrs.begin(), attrs.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children children) const override { return std::make_shared<ShowNamespaces>(children.at(0), pattern_, output_); }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<ShowNamespaces>::make(access, children.at(0), pattern(), output()); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::optional<std::string> pattern_;
-    const Attributes output_;
+    PlanningFields<std::optional<std::string>, StoredOutput> fields_;
 };
-// Spark v2Commands.scala: logical descriptor only; execution is separate.
 class ShowTables final : public UnaryCommand {
 public:
-    ShowTables(Ptr namespace_plan, std::optional<std::string> pattern, Attributes output = get_output_attrs());
     static Attributes get_output_attrs();
-    const Ptr &namespace_plan() const { return child(); }
-    std::optional<std::string> pattern() const { return pattern_; }
-    Attributes output() const override { return output_; }
-    std::shared_ptr<const ShowTables> with_output(Attributes output) const { return std::make_shared<ShowTables>(child(), pattern_, std::move(output)); }
+private:
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<Command>::PreparedChildren children;
+        std::tuple<std::optional<std::string>, StoredOutput> fields;
+    };
+    friend struct NodeFactory<ShowTables>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, std::optional<std::string>, Attributes = get_output_attrs());
+public:
+    ShowTables(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Ptr namespace_plan() const { return child(); }
+    std::optional<std::string> pattern() const { return fields_.get<0>(); }
+    Attributes output() const override { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<1>()); }
+    PlanningBorrow<const ShowTables> with_output(Attributes output) const { auto access = CurrentAccess::get(); return NodeFactory<ShowTables>::make(access, child(), pattern(), std::move(output)); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "ShowTables"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return Expressions(output_.begin(), output_.end()); }
+    Expressions expression_arguments() const override { const auto attrs = output(); return {attrs.begin(), attrs.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children children) const override { return std::make_shared<ShowTables>(children.at(0), pattern_, output_); }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<ShowTables>::make(access, children.at(0), pattern(), output()); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::optional<std::string> pattern_;
-    const Attributes output_;
+    PlanningFields<std::optional<std::string>, StoredOutput> fields_;
 };
-// Spark v2Commands.scala: logical descriptor only; execution is separate.
 class ShowTableProperties final : public UnaryCommand {
 public:
-    ShowTableProperties(Ptr table, std::optional<std::string> property_key, Attributes output = get_output_attrs());
     static Attributes get_output_attrs();
-    const Ptr &table() const { return child(); }
-    std::optional<std::string> property_key() const { return property_key_; }
-    Attributes output() const override { return output_; }
-    std::shared_ptr<const ShowTableProperties> with_output(Attributes output) const { return std::make_shared<ShowTableProperties>(child(), property_key_, std::move(output)); }
+private:
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<Command>::PreparedChildren children;
+        std::tuple<std::optional<std::string>, StoredOutput> fields;
+    };
+    friend struct NodeFactory<ShowTableProperties>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, std::optional<std::string>, Attributes = get_output_attrs());
+public:
+    ShowTableProperties(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Ptr table() const { return child(); }
+    std::optional<std::string> property_key() const { return fields_.get<0>(); }
+    Attributes output() const override { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<1>()); }
+    PlanningBorrow<const ShowTableProperties> with_output(Attributes output) const { auto access = CurrentAccess::get(); return NodeFactory<ShowTableProperties>::make(access, child(), property_key(), std::move(output)); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "ShowTableProperties"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return Expressions(output_.begin(), output_.end()); }
+    Expressions expression_arguments() const override { const auto attrs = output(); return {attrs.begin(), attrs.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children children) const override { return std::make_shared<ShowTableProperties>(children.at(0), property_key_, output_); }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<ShowTableProperties>::make(access, children.at(0), property_key(), output()); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::optional<std::string> property_key_;
-    const Attributes output_;
+    PlanningFields<std::optional<std::string>, StoredOutput> fields_;
 };
 class CreateVariable final : public UnaryCommand, public SupportsSubquery {
-public:
-    CreateVariable(Ptr name, std::shared_ptr<const DefaultValueExpression> expression, bool replace)
-        : UnaryCommand(std::move(name)), expression_(std::move(expression)), replace_(replace) { if (!expression_) throw std::invalid_argument("null variable default expression"); }
-    const Ptr &name() const { return child(); }
-    const auto &default_expr() const { return expression_; }
-    bool replace() const { return replace_; }
-    std::string node_name() const override { return "CreateVariable"; }
-    std::string arg_string(size_t) const override { return replace_ ? "true" : "false"; }
-    std::string code_arguments() const override { return child()->as_code() + ',' + expression_->as_code() + ',' + arg_string(25); }
-    JsonFields json_fields() const override { return {{"name", child()->to_json()}, {"defaultExpr", expression_->to_json()}, {"replace", replace_ ? "true" : "false"}}; }
-protected:
-    Expressions expression_arguments() const override { return {expression_}; }
-    Ptr copy_with_expressions(Expressions e) const override {
-        if (e.size() != 1) throw std::invalid_argument("CreateVariable expression arity");
-        auto value = std::dynamic_pointer_cast<const DefaultValueExpression>(e[0]);
-        if (!value) throw std::invalid_argument("CreateVariable requires DefaultValueExpression");
-        return std::make_shared<CreateVariable>(child(), std::move(value), replace_);
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<Command>::PreparedChildren children;
+        std::tuple<cppgc::Member<const DefaultValueExpression>, bool> fields;
+    };
+    friend struct NodeFactory<CreateVariable>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr name, PlanningBorrow<const DefaultValueExpression> expression, bool replace) {
+        Children raw_children{std::move(name)};
+        auto origin = capture_origin();
+        auto children = UnaryLike<Command>::prepare_children(access, std::move(raw_children));
+        if (!expression) throw std::invalid_argument("null variable default expression");
+        return {std::move(origin), std::move(children), {access.member(expression), replace}};
     }
-    Ptr copy_with_children(Children c) const override { return std::make_shared<CreateVariable>(c.at(0), expression_, replace_); }
-    bool same_parameters(const LogicalPlan &p) const override { const auto &o = static_cast<const CreateVariable &>(p); return replace_ == o.replace_ && expression_->fast_equals(*o.expression_); }
-    size_t parameter_hash() const override { return expression_->hash_code() ^ size_t(replace_); }
-private:
-    const std::shared_ptr<const DefaultValueExpression> expression_;
-    const bool replace_;
-};
-class DropVariable final : public UnaryCommand {
 public:
-    DropVariable(Ptr name, bool if_exists) : UnaryCommand(std::move(name)), if_exists_(if_exists) {}
-    const Ptr &name() const { return child(); }
-    bool if_exists() const { return if_exists_; }
-    std::string node_name() const override { return "DropVariable"; }
-    std::string arg_string(size_t) const override { return if_exists_ ? "true" : "false"; }
-    std::string code_arguments() const override { return child()->as_code() + ',' + arg_string(25); }
-    JsonFields json_fields() const override { return {{"name", child()->to_json()}, {"ifExists", if_exists_ ? "true" : "false"}}; }
+    CreateVariable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryCommand(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Ptr name() const { return child(); }
+    PlanningBorrow<const DefaultValueExpression> default_expr() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    bool replace() const { return fields_.get<1>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryCommand::Trace(visitor); fields_.Trace(visitor); }
+    std::string node_name() const override { return "CreateVariable"; }
+    std::string arg_string(size_t) const override { return replace() ? "true" : "false"; }
+    std::string code_arguments() const override { return child()->as_code()+','+default_expr()->as_code()+','+arg_string(25); }
+    JsonFields json_fields() const override { return {{"name",child()->to_json()},{"defaultExpr",default_expr()->to_json()},{"replace",replace()?"true":"false"}}; }
 protected:
-    Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_expressions(Expressions e) const override { if (!e.empty()) throw std::invalid_argument("DropVariable has no expressions"); return std::make_shared<DropVariable>(child(), if_exists_); }
-    Ptr copy_with_children(Children c) const override { return std::make_shared<DropVariable>(c.at(0), if_exists_); }
-    bool same_parameters(const LogicalPlan &p) const override { return if_exists_ == static_cast<const DropVariable &>(p).if_exists_; }
-    size_t parameter_hash() const override { return size_t(if_exists_); }
+    Expressions expression_arguments() const override { return {default_expr()}; }
+    Ptr copy_with_expressions(Expressions expressions) const override {
+        if (expressions.size()!=1) throw std::invalid_argument("CreateVariable expression arity");
+        auto access = CurrentAccess::get();
+        auto value = access.cast<const DefaultValueExpression>(expressions[0]);
+        if (!value) throw std::invalid_argument("CreateVariable requires DefaultValueExpression");
+        return NodeFactory<CreateVariable>::make(access, child(), std::move(value), replace());
+    }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get(); return NodeFactory<CreateVariable>::make(access, children.at(0), default_expr(), replace()); }
+    bool same_parameters(const LogicalPlan &p) const override { const auto &other=static_cast<const CreateVariable &>(p); return replace()==other.replace() && default_expr()->fast_equals(*other.default_expr()); }
+    size_t parameter_hash() const override { return default_expr()->hash_code()^size_t(replace()); }
 private:
-    const bool if_exists_;
+    PlanningFields<cppgc::Member<const DefaultValueExpression>, bool> fields_;
 };
 } // namespace cspark::catalyst
