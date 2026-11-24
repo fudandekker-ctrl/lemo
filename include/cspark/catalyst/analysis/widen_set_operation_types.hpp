@@ -23,16 +23,28 @@
 namespace cspark::catalyst {
 class WidenSetOperationTypes final : public Rule<LogicalPlan>, public CastSupport {
 public:
-    using FindWiderType = std::function<std::optional<AnnotatedType>(const std::vector<AnnotatedType> &)>;
-    WidenSetOperationTypes(FindWiderType finder = {}, CastFactory factory = {})
-        : Rule("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$WidenSetOperationTypes"),
-          CastSupport(std::move(factory)), finder_(std::move(finder)) {}
+    using FindWiderType = PlanningClosure<std::optional<AnnotatedType>(const std::vector<AnnotatedType> &)>;
+private:
+    using FinderStored = typename FieldCodec<FindWiderType>::Stored;
+    struct GCArgs { std::string name; PreparedCast cast; std::tuple<FinderStored> fields; };
+    friend struct NodeFactory<WidenSetOperationTypes>;
+    static GCArgs prepare(PlanningOwnerAccess &access, FindWiderType finder = {}, CastFactory factory = {}) {
+        return {"org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$WidenSetOperationTypes",
+            prepare_cast(access, factory), {FieldCodec<FindWiderType>::store(access, std::move(finder))}};
+    }
+public:
+    WidenSetOperationTypes(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), CastSupport(access, std::move(args.cast)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        Rule<LogicalPlan>::Trace(visitor); CastSupport::Trace(visitor); fields_.Trace(visitor);
+    }
     Ptr apply(const Ptr &) const override;
 private:
     using Rewrite = std::pair<Ptr, LogicalPlan::AttrMapping>;
     std::optional<Rewrite> apply_locally(const Ptr &) const;
     LogicalPlan::Children build_new_children(const LogicalPlan::Children &) const;
     Ptr widen_types(const Ptr &, const std::vector<std::optional<AnnotatedType>> &) const;
-    const FindWiderType finder_;
+    FindWiderType finder() const { auto access = CurrentAccess::get(); return FieldRead<FinderStored>::read(access, fields_.get<0>()); }
+    PlanningFields<FinderStored> fields_;
 };
 } // namespace cspark::catalyst

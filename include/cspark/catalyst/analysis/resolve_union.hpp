@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/rules/rule.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/expressions/complex_type_creator.hpp"
@@ -24,14 +25,26 @@ namespace cspark::catalyst {
 struct SetOperationOptions;
 class ResolveUnion final : public Rule<LogicalPlan> {
 public:
-    using BindNamedStruct = std::function<std::shared_ptr<const CreateNamedStruct>(const std::shared_ptr<const CreateNamedStruct> &)>;
+    using BindNamedStruct = PlanningClosure<PlanningBorrow<const CreateNamedStruct>(const PlanningBorrow<const CreateNamedStruct> &)>;
     struct Options { bool case_sensitive = false; };
-    explicit ResolveUnion(BindNamedStruct binder = {}) : ResolveUnion(Options{}, std::move(binder)) {}
-    ResolveUnion(Options options, BindNamedStruct binder = {})
-        : Rule("org.apache.spark.sql.catalyst.analysis.ResolveUnion"), options_(options), binder_(std::move(binder)) {}
+private:
+    using BinderStored = typename FieldCodec<BindNamedStruct>::Stored;
+    struct GCArgs { std::string name; std::tuple<bool, BinderStored> fields; };
+    friend struct NodeFactory<ResolveUnion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, BindNamedStruct binder = {}) {
+        return prepare(access, Options{}, std::move(binder));
+    }
+    static GCArgs prepare(PlanningOwnerAccess &access, Options options, BindNamedStruct binder = {}) {
+        return {"org.apache.spark.sql.catalyst.analysis.ResolveUnion", {options.case_sensitive,
+            FieldCodec<BindNamedStruct>::store(access, std::move(binder))}};
+    }
+public:
+    ResolveUnion(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    using NamedList = std::vector<std::shared_ptr<const NamedExpression>>;
+    using NamedList = std::vector<PlanningBorrow<const NamedExpression>>;
     bool name_equal(const std::string &, const std::string &) const;
     Expression::Ptr merge_fields(const Expression::Ptr &, const AnnotatedType &, bool allow_missing) const;
     Expression::Ptr add_fields(const Expression::Ptr &, const AnnotatedType &, bool allow_missing) const;
@@ -39,7 +52,8 @@ private:
     std::pair<NamedList, NamedList> compare_and_add_fields(const Ptr &, const Ptr &, bool allow_missing) const;
     Ptr union_two_sides(const Ptr &, const Ptr &, bool allow_missing, SetOperationOptions options) const;
     void check_column_names(const Ptr &, const Ptr &) const;
-    const Options options_;
-    const BindNamedStruct binder_;
+    Options options() const { return {fields_.get<0>()}; }
+    BindNamedStruct binder() const { auto access = CurrentAccess::get(); return FieldRead<BinderStored>::read(access, fields_.get<1>()); }
+    PlanningFields<bool, BinderStored> fields_;
 };
 } // namespace cspark::catalyst

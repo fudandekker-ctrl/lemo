@@ -19,17 +19,22 @@
 #include "cspark/catalyst/analysis/resolved_inline_table.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 namespace cspark::catalyst {
-class InlineTableEvaluator {
+class InlineTableEvaluator : public execution::PlanningHeapObject {
+protected:
+    explicit InlineTableEvaluator(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~InlineTableEvaluator() = default;
-    virtual std::shared_ptr<const LocalRelationData> evaluate(const ResolvedInlineTable &) const = 0;
-    std::shared_ptr<const LocalRelation> eval(const ResolvedInlineTable &table) const {
+    virtual PlanningBorrow<const LocalRelationData> evaluate(const ResolvedInlineTable &) const = 0;
+    PlanningBorrow<const LocalRelation> eval(const ResolvedInlineTable &table) const {
         auto data = evaluate(table);
         if (!data) throw std::logic_error("inline table evaluator returned no native data");
-        return std::make_shared<LocalRelation>(table.output(), std::move(data));
+        auto access = CurrentAccess::get();
+        return NodeFactory<LocalRelation>::make(access, table.output(), std::move(data));
     }
 };
-class InlineTableTypeCoercion {
+class InlineTableTypeCoercion : public execution::PlanningHeapObject {
+protected:
+    explicit InlineTableTypeCoercion(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~InlineTableTypeCoercion() = default;
     virtual bool evaluable(const Expression::Ptr &) const = 0;

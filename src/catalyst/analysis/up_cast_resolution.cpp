@@ -19,12 +19,13 @@
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/errors/query_compilation_errors.hpp"
 namespace cspark::catalyst {
-UpCastResolution::UpCastResolution(NativeBindings bindings, bool loose)
-    : bindings_(std::move(bindings)), legacy_loose_upcast_(loose) {
-    if (!bindings_.can_up_cast || !bindings_.bind_cast)
+UpCastResolution::GCArgs UpCastResolution::prepare(PlanningOwnerAccess &access, NativeBindings bindings, bool loose) {
+    if (!bindings.can_up_cast || !bindings.bind_cast)
         throw std::invalid_argument("UpCastResolution requires same-query native qualification and binding");
+    return {{FieldCodec<Can>::store(access, std::move(bindings.can_up_cast)),
+        FieldCodec<Bind>::store(access, std::move(bindings.bind_cast)), loose}};
 }
-Expression::Ptr UpCastResolution::resolve(const std::shared_ptr<const UpCast> &upcast) const {
+Expression::Ptr UpCastResolution::resolve(const PlanningBorrow<const UpCast> &upcast) const {
     if (!upcast || !upcast->child()->resolved()) throw std::invalid_argument("UpCastResolution requires resolved child");
     const auto &child = upcast->child();
     if (upcast->general_decimal_target()) {
@@ -34,13 +35,13 @@ Expression::Ptr UpCastResolution::resolve(const std::shared_ptr<const UpCast> &u
         }
         throw UnsupportedAnalysisPath("UpCastResolution general decimal default native target unavailable");
     }
-    if (legacy_loose_upcast_ && child->data_type().id() == duckdb::LogicalTypeId::VARCHAR)
+    if (legacy_loose_upcast() && child->data_type().id() == duckdb::LogicalTypeId::VARCHAR)
         throw UnsupportedAnalysisPath("UpCastResolution legacy loose string/atomic qualification unavailable");
     const auto target = upcast->data_type();
-    const auto qualification = bindings_.can_up_cast(child->data_type(), target);
+    const auto qualification = bindings().can_up_cast(child->data_type(), target);
     if (!qualification) throw UnsupportedAnalysisPath("UpCastResolution native type domain not qualified");
     if (!*qualification) throw QueryCompilationErrors::up_cast_failure_error(child->sql(), *child, target, upcast->walked_type_path());
-    auto bound = bindings_.bind_cast(std::make_shared<Cast>(child, target));
+    auto bound = bindings().bind_cast([&] { auto access = CurrentAccess::get(); return NodeFactory<Cast>::make(access, child, target); }());
     if (!bound || bound->child() != child || !bound->data_type().EqualsIncludingCollation(target) ||
         bound->mode() != CastMode::Native || !bound->binding_matches_input())
         throw std::logic_error("UpCastResolution native binder changed the qualified cast contract");

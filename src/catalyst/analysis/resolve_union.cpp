@@ -42,19 +42,19 @@ AnnotatedType field_type(const AnnotatedType &type, size_t ordinal) {
     return AnnotatedType(d::StructType::GetChildType(type.native_type, ordinal),
         type.annotations ? type.annotations->fields().at(ordinal).type_annotations : TypeAnnotationsPtr{});
 }
-Expression::Ptr null_literal(const AnnotatedType &type) { return std::make_shared<Literal>(d::Value(type.native_type), type.annotations); }
+Expression::Ptr null_literal(const AnnotatedType &type) { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, d::Value(type.native_type), type.annotations); }(); }
 }
 bool ResolveUnion::name_equal(const std::string &left, const std::string &right) const {
-    return options_.case_sensitive ? left == right : d::StringUtil::Lower(left) == d::StringUtil::Lower(right);
+    return options().case_sensitive ? left == right : d::StringUtil::Lower(left) == d::StringUtil::Lower(right);
 }
 Expression::Ptr ResolveUnion::transform_array(const Expression::Ptr &column, const AnnotatedType &target, bool allow_missing) const {
     const AnnotatedType input(column->data_type(), column->type_annotations());
     if (!array_type(input.native_type) || !array_type(target.native_type)) throw std::invalid_argument("ResolveUnion array type contract");
     const auto element = element_type(input);
-    auto variable = std::make_shared<NamedLambdaVariable>(UnresolvedNamedLambdaVariable::fresh_var_name("x"), element.native_type,
-        !input.annotations || *input.annotations->contains_null(), ExprId::new_expr_id(), std::make_shared<LambdaVariableIdentity>(), element.annotations);
+    auto variable = [&] { auto access = CurrentAccess::get(); return NodeFactory<NamedLambdaVariable>::make(access, UnresolvedNamedLambdaVariable::fresh_var_name("x"), element.native_type,
+        !input.annotations || *input.annotations->contains_null(), ExprId::new_expr_id(), [&] { auto access = CurrentAccess::get(); return NodeFactory<LambdaVariableIdentity>::make(access); }(), element.annotations); }();
     auto body = merge_fields(variable, element_type(target), allow_missing);
-    return std::make_shared<ArrayTransform>(column, std::make_shared<LambdaFunction>(std::move(body), LambdaFunction::Arguments{variable}));
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<ArrayTransform>::make(access, column, [&] { auto access = CurrentAccess::get(); return NodeFactory<LambdaFunction>::make(access, std::move(body), LambdaFunction::Arguments{variable}); }()); }();
 }
 Expression::Ptr ResolveUnion::add_fields(const Expression::Ptr &column, const AnnotatedType &target, bool allow_missing) const {
     const AnnotatedType input(column->data_type(), column->type_annotations());
@@ -69,7 +69,7 @@ Expression::Ptr ResolveUnion::add_fields(const Expression::Ptr &column, const An
         for (size_t j = 0; j < count; ++j) if (name_equal(field_name(input, j), name)) { current = j; break; }
         Expression::Ptr value;
         if (current) {
-            auto extracted = ExtractValue::apply(column, std::make_shared<Literal>(d::Value(field_name(input, *current))), resolver);
+            auto extracted = ExtractValue::apply(column, [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, d::Value(field_name(input, *current))); }(), resolver);
             value = merge_fields(extracted, field_type(target, i), allow_missing);
         } else if (allow_missing) value = null_literal(field_type(target, i));
         else {
@@ -77,25 +77,25 @@ Expression::Ptr ResolveUnion::add_fields(const Expression::Ptr &column, const An
             for (size_t j = 0; j < count; ++j) { if (j) names += ", "; names += quote_resolution_name({field_name(input, j)}); }
             throw AnalysisException("FIELD_NOT_FOUND", "42704", {{"fieldName", quote_resolution_name({name})}, {"fields", names}}, CurrentOrigin::get(), "No such struct field");
         }
-        fields.push_back(std::make_shared<Literal>(d::Value(name))); fields.push_back(std::move(value));
+        fields.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, d::Value(name)); }()); fields.push_back(std::move(value));
     }
     for (size_t j = 0; j < count; ++j) {
         const auto name = field_name(input, j);
         bool found = false;
         for (size_t i = 0; i < target_count; ++i) if (name_equal(name, field_name(target, i))) { found = true; break; }
         if (!found) {
-            fields.push_back(std::make_shared<Literal>(d::Value(name)));
-            fields.push_back(ExtractValue::apply(column, std::make_shared<Literal>(d::Value(name)), resolver));
+            fields.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, d::Value(name)); }());
+            fields.push_back(ExtractValue::apply(column, [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, d::Value(name)); }(), resolver));
         }
     }
-    if (!binder_) throw std::logic_error("ResolveUnion native named struct binding is not configured");
-    auto pending = std::make_shared<CreateNamedStruct>(std::move(fields));
-    auto bound = binder_(pending);
+    if (!binder()) throw std::logic_error("ResolveUnion native named struct binding is not configured");
+    auto pending = [&] { auto access = CurrentAccess::get(); return NodeFactory<CreateNamedStruct>::make(access, std::move(fields)); }();
+    auto bound = binder()(pending);
     if (!bound || bound->children().size() != pending->children().size()) throw std::logic_error("ResolveUnion native named struct binding changed children");
     for (size_t i = 0; i < bound->children().size(); ++i)
         if (!bound->children()[i]->fast_equals(*pending->children()[i])) throw std::logic_error("ResolveUnion native named struct binding changed children");
     if (!bound->resolved()) throw std::logic_error("ResolveUnion native named struct binding is unresolved");
-    if (column->nullable()) return std::make_shared<If>(std::make_shared<IsNull>(column), null_literal(AnnotatedType(bound->data_type(), bound->type_annotations())), bound);
+    if (column->nullable()) return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, column); }(), null_literal(AnnotatedType(bound->data_type(), bound->type_annotations())), bound); }();
     return bound;
 }
 Expression::Ptr ResolveUnion::merge_fields(const Expression::Ptr &column, const AnnotatedType &target, bool allow_missing) const {
@@ -117,9 +117,9 @@ std::pair<ResolveUnion::NamedList, ResolveUnion::NamedList> ResolveUnion::compar
             const AnnotatedType actual(found->data_type(), found->type_annotations()), target(attribute->data_type(), attribute->type_annotations());
             if (!same_type_structure_by_name(actual, target, [&](const auto &l, const auto &r) { return name_equal(l, r); })) {
                 aliased.push_back(found);
-                projected.push_back(std::make_shared<Alias>(merge_fields(found, target, allow_missing), found->name()));
+                projected.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, merge_fields(found, target, allow_missing), found->name()); }());
             } else projected.push_back(found);
-        } else if (allow_missing) projected.push_back(std::make_shared<Alias>(null_literal(AnnotatedType(attribute->data_type(), attribute->type_annotations())), attribute->name()));
+        } else if (allow_missing) projected.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, null_literal(AnnotatedType(attribute->data_type(), attribute->type_annotations())), attribute->name()); }());
         else {
             std::string names;
             for (const auto &candidate : output) { if (!names.empty()) names += ", "; names += candidate->name(); }
@@ -138,20 +138,20 @@ LogicalPlan::Ptr ResolveUnion::union_two_sides(const Ptr &left, const Ptr &right
         if (found == excluded.end()) projected.push_back(attribute);
         else excluded.erase(found);
     }
-    auto right_child = std::make_shared<Project>(std::move(projected), right);
+    auto right_child = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projected), right); }();
     Ptr left_child = left;
     if (allow_missing) {
         auto left_list = compare_and_add_fields(right_child, left, allow_missing).first;
         const auto old = left->output(); bool changed = old.size() != left_list.size();
         for (size_t i = 0; !changed && i < old.size(); ++i) changed = !old[i]->fast_equals(*left_list[i]->to_attribute());
-        if (changed) left_child = std::make_shared<Project>(std::move(left_list), left);
+        if (changed) left_child = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(left_list), left); }();
     }
-    return std::make_shared<Union>(left_child, right_child, options);
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Union>::make(access, left_child, right_child, options); }();
 }
 void ResolveUnion::check_column_names(const Ptr &left, const Ptr &right) const {
     for (const auto &plan : {left, right}) {
         std::map<std::string, size_t> names;
-        for (const auto &attribute : plan->output()) ++names[options_.case_sensitive ? attribute->name() : d::StringUtil::Lower(attribute->name())];
+        for (const auto &attribute : plan->output()) ++names[options().case_sensitive ? attribute->name() : d::StringUtil::Lower(attribute->name())];
         for (const auto &entry : names) if (entry.second > 1)
             throw AnalysisException("COLUMN_ALREADY_EXISTS", "42711", {{"columnName", quote_resolution_name({entry.first})}}, CurrentOrigin::get(), "Column already exists");
     }
@@ -161,9 +161,9 @@ LogicalPlan::Ptr ResolveUnion::apply(const Ptr &plan) const {
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::UNION); }, rule_id(),
         [&](const Ptr &p) -> std::optional<Ptr> {
             if (!p->children_resolved()) return {};
-            const auto *union_plan = dynamic_cast<const Union *>(p.get());
+            const auto *union_plan = dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             if (!union_plan || !union_plan->by_name()) return {};
-            auto result = p->children().at(0);
+            auto result = p->children()[0];
             for (size_t i = 1; i < p->children().size(); ++i) {
                 check_column_names(result, p->children()[i]);
                 result = union_two_sides(result, p->children()[i], union_plan->allow_missing_col(), union_plan->options());

@@ -169,8 +169,8 @@ LogicalPlan::Ptr Analyzer::execute_same_context(const Ptr &plan) const {
 std::vector<std::shared_ptr<const Rule<LogicalPlan>>> Analyzer::type_coercion_rules() const {
     const auto &s = resolution_services();
     std::vector<std::shared_ptr<const Rule<LogicalPlan>>> result;
-    if (s.unpivot_type) result.push_back(std::make_shared<UnpivotCoercion>(s.unpivot_type, s.cast));
-    if (s.set_operation_type) result.push_back(std::make_shared<WidenSetOperationTypes>(s.set_operation_type, s.cast));
+    if (s.unpivot_type) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<UnpivotCoercion>::make(access, s.unpivot_type, s.cast); }());
+    if (s.set_operation_type) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<WidenSetOperationTypes>::make(access, s.set_operation_type, s.cast); }());
     // ProcedureArgumentCoercion has no producer in the verified read domain.
     CombinedTypeCoercionRule::Rules combined{s.collation_type_casts};
     if (s.in) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<InConversion>::make(access, s.in); }());
@@ -233,8 +233,8 @@ Analyzer::Batch Analyzer::resolution_batch() const {
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveTimeZone>::make(access, [] { return sql::internal::SQLConf::get()->session_local_time_zone(); }); }());
     rules.push_back(resolve_random_seed_rule_);
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveBinaryArithmetic>::make(access); }());
-    rules.push_back(std::make_shared<ResolveUnion>(ResolveUnion::Options{
-        configuration_.resolver_guard.case_sensitive_analysis}, s.named_struct));
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUnion>::make(access, ResolveUnion::Options{
+        configuration_.resolver_guard.case_sensitive_analysis}, s.named_struct); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<MoveParameterizedQueriesDown>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<BindParameters>::make(access); }());
     auto types = type_coercion_rules();
