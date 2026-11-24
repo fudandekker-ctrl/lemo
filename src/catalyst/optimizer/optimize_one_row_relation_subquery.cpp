@@ -69,7 +69,7 @@ LogicalPlan::Ptr OptimizeOneRowRelationSubquery::rewrite(const Ptr &plan) const 
             if (const auto candidate = OneRowSubquery::unapply(right->plan(), options_value());
                 candidate && !has_correlated_subquery(right->plan()) && right->join_cond().empty()) {
                 if (const auto project = CurrentAccess::get().cast<const Project>(candidate)) {
-                    auto list = strip(project->project_list());
+                    auto list = strip(project->project_list().to_vector());
                     const auto left_output = lateral->left()->output();
                     list.insert(list.begin(), left_output.begin(), left_output.end());
                     if (const auto generator = CurrentAccess::get().cast<const Generate>(project->child()))

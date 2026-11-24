@@ -63,6 +63,7 @@ template<> struct FieldRead<ReorderJoinOptionsStored> {
 class ReorderJoin final : public Rule<LogicalPlan>, public PredicateHelper {
 public:
     using Input = ExtractFiltersAndInnerJoins::Input;
+    static Ptr create_ordered_join(std::vector<Input>, Expression::Children);
 private:
     struct GCArgs { std::string name; std::tuple<ReorderJoinOptionsStored> fields; };
     friend struct NodeFactory<ReorderJoin>;

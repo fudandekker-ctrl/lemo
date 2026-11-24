@@ -71,7 +71,7 @@ LogicalPlan::Ptr RewriteWithExpression::apply_internal(const Ptr &plan) const {
     });
     IdSet repeated;
     for (const auto &count : counts) if (count.second > 1) repeated.insert(count.first);
-    const auto inputs = plan->children();
+    const auto inputs = plan->children().to_vector();
     CommonExpressions common(inputs.size());
     auto rewritten = plan->map_expressions([&](const Expression::Ptr &e) { return rewrite(e, inputs, common, repeated); });
     LogicalPlan::Children children;
