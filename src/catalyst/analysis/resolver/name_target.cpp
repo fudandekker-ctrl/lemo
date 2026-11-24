@@ -46,7 +46,7 @@ Expression::Ptr NameTarget::pick_candidate(const UnresolvedAttribute &unresolved
     }
     if (candidates.size()>1) {
         std::vector<std::string> names;
-        for (const auto &e:candidates) if (const auto *a=dynamic_cast<const AttributeReference *>(e.get())) { auto parts=a->qualifier();parts.push_back(a->name());names.push_back(sql_id(std::move(parts))); }
+        for (const auto &e:candidates) if (const auto a=CurrentAccess::get().cast<const AttributeReference>(e)) { auto parts=a->qualifier();parts.push_back(a->name());names.push_back(sql_id(std::move(parts))); }
         std::sort(names.begin(),names.end(),[](const auto &a,const auto &b) { return utf16(a)<utf16(b); });
         std::string joined="[";for (size_t i=0;i<names.size();++i) { if (i) joined+=", ";joined+=names[i]; }joined+=']';
         throw AnalysisException("AMBIGUOUS_REFERENCE","42704",{{"name",sql_id(unresolved.name_parts())},{"referenceNames",joined}},Origin{},"Ambiguous reference: "+unresolved.name());
