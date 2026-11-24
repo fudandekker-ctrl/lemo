@@ -10,11 +10,15 @@
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include <iostream>
+#include "../planning_fixture.hpp"
 #include <type_traits>
 
 namespace {
 using namespace cspark::catalyst;
 namespace d = duckdb;
+using Access=cspark::execution::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -26,7 +30,7 @@ template<class Action> void rejects(Action action, const std::string &message = 
     }
     throw std::runtime_error("expected rejection: " + message);
 }
-Expression::Ptr text(const std::string &value) { return std::make_shared<Literal>(d::Value(value)); }
+Expression::Ptr text(const std::string &value) { return planning_node<Literal>(d::Value(value)); }
 static_assert(std::is_convertible_v<Like *, Expression *>);
 static_assert(std::is_base_of_v<BinaryExpression, StringRegexExpression>);
 static_assert(std::is_base_of_v<StringRegexExpression, Like>);
@@ -40,10 +44,10 @@ static_assert(std::is_base_of_v<LikeAnyBase, NotLikeAny>);
 static_assert(std::is_convertible_v<NotLikeAny *, Expression *>);
 
 void binary_contracts() {
-    auto input = std::make_shared<AttributeReference>("same", d::LogicalType::VARCHAR, false);
-    auto pattern = std::make_shared<AttributeReference>("same", d::LogicalType::VARCHAR, false);
-    auto like = std::make_shared<Like>(input, pattern);
-    check(dynamic_cast<const PredicateMarker *>(like.get()) && like->children().size() == 2,
+    auto input = planning_node<AttributeReference>("same", d::LogicalType::VARCHAR, false);
+    auto pattern = planning_node<AttributeReference>("same", d::LogicalType::VARCHAR, false);
+    auto like = planning_node<Like>(input, pattern);
+    check(dynamic_cast<const PredicateMarker *>(like.operator->()) && like->children().size() == 2,
           "Like has binary Predicate identity");
     check(like->left() == input && like->right() == pattern && like->escape_char() == u'\\',
           "binary child order and default escape");
@@ -53,21 +57,21 @@ void binary_contracts() {
           like->null_intolerant() && like->throwable() && !like->foldable(), "binary planning facts");
     check(like->input_types().size() == 2 && like->check_input_data_types().is_success() && like->resolved(),
           "two VARCHAR inputs resolve");
-    auto integer = std::make_shared<Literal>(d::Value::INTEGER(1));
-    check(std::make_shared<Like>(integer, pattern)->check_input_data_types().is_failure() &&
-          std::make_shared<Like>(input, integer)->check_input_data_types().is_failure(),
+    auto integer = planning_node<Literal>(d::Value::INTEGER(1));
+    check(planning_node<Like>(integer, pattern)->check_input_data_types().is_failure() &&
+          planning_node<Like>(input, integer)->check_input_data_types().is_failure(),
           "each input requires native string type before implicit casting");
-    auto nil = std::make_shared<Literal>(d::Value(d::LogicalType::VARCHAR));
-    check(std::make_shared<Like>(nil, text(""))->nullable() &&
-          std::make_shared<Like>(text(""), nil)->nullable(), "typed NULL is retained on either side");
+    auto nil = planning_node<Literal>(d::Value(d::LogicalType::VARCHAR));
+    check(planning_node<Like>(nil, text(""))->nullable() &&
+          planning_node<Like>(text(""), nil)->nullable(), "typed NULL is retained on either side");
     check(like->tree_pattern_bits().contains_pattern(TreePattern::LIKE_FAMLIY), "source LIKE_FAMLIY tag");
     rejects([&] { like->with_new_children({input}); });
     rejects([&] { like->with_new_children({input, pattern, input}); });
     Origin origin; origin.line = 19;
-    auto custom = CurrentOrigin::with_origin(origin, [&] { return std::make_shared<Like>(input, pattern, u'#'); });
+    auto custom = CurrentOrigin::with_origin(origin, [&] { return planning_node<Like>(input, pattern, u'#'); });
     const TreeNodeTag<std::string> tag{"like-contract"};
     custom->set_tag_value(tag, std::string("kept"));
-    auto rewritten = std::dynamic_pointer_cast<const Like>(custom->transform_up(
+    auto rewritten = planning_cast<const Like>(custom->transform_up(
         [&](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
             if (node == pattern) return text("abc#%");
             return {};
@@ -83,8 +87,8 @@ void binary_contracts() {
     check(custom->simple_string().find("ESCAPE '#'") != std::string::npos &&
           custom->to_json() != like->to_json() && custom->as_code() != like->as_code(), "display forms retain escape");
     for (char16_t escape : {char16_t(0), char16_t(0x20ac), char16_t(0xd800), char16_t(0xffff)}) {
-        auto unicode = std::make_shared<Like>(input, pattern, escape);
-        auto copy = std::dynamic_pointer_cast<const Like>(unicode->with_new_children({pattern, input}));
+        auto unicode = planning_node<Like>(input, pattern, escape);
+        auto copy = planning_cast<const Like>(unicode->with_new_children({pattern, input}));
         check(copy && copy->escape_char() == escape && unicode->clone()->fast_equals(*unicode) &&
               unicode->clone()->hash_code() == unicode->hash_code(), "complete UTF16 escape domain survives copying");
         check(unicode->as_code() != like->as_code() && unicode->to_json() != like->to_json(),
@@ -98,10 +102,10 @@ void binary_contracts() {
 }
 
 template<class Node> void multi_contracts(bool negated) {
-    auto input = std::make_shared<AttributeReference>("s", d::LogicalType::VARCHAR, false);
+    auto input = planning_node<AttributeReference>("s", d::LogicalType::VARCHAR, false);
     const MultiLikeBase::Patterns patterns{std::string("abc%"), std::nullopt, std::string(""), std::string("abc%")};
-    auto expression = std::make_shared<Node>(input, patterns);
-    check(dynamic_cast<const PredicateMarker *>(expression.get()) && expression->children().size() == 1 &&
+    auto expression = planning_node<Node>(input, patterns);
+    check(dynamic_cast<const PredicateMarker *>(expression.operator->()) && expression->children().size() == 1 &&
           expression->child() == input && expression->patterns() == patterns &&
           expression->is_not_specified() == negated, "multi unary shape and literal pattern metadata");
     check(expression->data_type() == d::LogicalType::BOOLEAN && expression->nullable() &&
@@ -110,23 +114,23 @@ template<class Node> void multi_contracts(bool negated) {
           expression->resolved() && expression->references().size() == 1 &&
           expression->references().contains(*input), "patterns are metadata, not expression children/references");
     check(expression->tree_pattern_bits().contains_pattern(TreePattern::LIKE_FAMLIY), "multi source pattern tag");
-    auto integer = std::make_shared<Literal>(d::Value::INTEGER(1));
-    check(std::make_shared<Node>(integer, patterns)->check_input_data_types().is_failure(), "multi requires string child");
+    auto integer = planning_node<Literal>(d::Value::INTEGER(1));
+    check(planning_node<Node>(integer, patterns)->check_input_data_types().is_failure(), "multi requires string child");
     Origin origin; origin.line = 27;
-    auto tagged = CurrentOrigin::with_origin(origin, [&] { return std::make_shared<Node>(input, patterns); });
+    auto tagged = CurrentOrigin::with_origin(origin, [&] { return planning_node<Node>(input, patterns); });
     const TreeNodeTag<std::string> tag{"multi-like-contract"};
     tagged->set_tag_value(tag, std::string("kept"));
     auto retained = tagged->with_new_patterns({});
     check(retained->origin().line == 27 && retained->get_tag_value(tag) == "kept",
           "pattern replacement preserves origin/tags");
-    auto equal = std::make_shared<Node>(input, patterns);
+    auto equal = planning_node<Node>(input, patterns);
     check(equal->fast_equals(*expression) && equal->hash_code() == expression->hash_code() &&
           equal->semantic_hash() == expression->semantic_hash(), "independent equal pattern parameters hash identically");
     auto changed_patterns = expression->with_new_patterns({std::nullopt, std::string("new%")});
-    check(std::dynamic_pointer_cast<const Node>(changed_patterns) && changed_patterns->child() == input &&
+    check(planning_cast<const Node>(changed_patterns) && changed_patterns->child() == input &&
           changed_patterns->patterns() == MultiLikeBase::Patterns{std::nullopt, std::string("new%")},
           "pattern replacement retains concrete quantifier/negation and child");
-    auto copy = std::dynamic_pointer_cast<const Node>(expression->with_new_children({text("literal")}));
+    auto copy = planning_cast<const Node>(expression->with_new_children({text("literal")}));
     check(copy && copy->patterns() == patterns && copy->is_not_specified() == negated &&
           copy->references().empty() && copy->foldable(), "child replacement retains ordered NULL/empty/duplicate metadata");
     rejects([&] { expression->with_new_children({}); });
@@ -137,7 +141,7 @@ template<class Node> void multi_contracts(bool negated) {
              {}, {std::string("")}, {std::nullopt},
              {std::nullopt, std::string("abc%"), std::string(""), std::string("abc%")},
              {std::string("abc%"), std::nullopt, std::string("")}}) {
-        auto other = std::make_shared<Node>(input, different);
+        auto other = planning_node<Node>(input, different);
         check(!expression->fast_equals(*other) && !expression->semantic_equals(*other) &&
               other->patterns() == different && other->nullable(), "empty/NULL/order/multiplicity are distinct planning identities");
     }
@@ -148,28 +152,28 @@ template<class Node> void multi_contracts(bool negated) {
 }
 
 void plan_consumers_and_rejection() {
-    auto input = std::make_shared<AttributeReference>("text", d::LogicalType::VARCHAR, false);
-    auto replacement = std::make_shared<AttributeReference>("text", d::LogicalType::VARCHAR, false);
-    auto relation = std::make_shared<LocalRelation>(LogicalPlan::Attributes{input});
+    auto input = planning_node<AttributeReference>("text", d::LogicalType::VARCHAR, false);
+    auto replacement = planning_node<AttributeReference>("text", d::LogicalType::VARCHAR, false);
+    auto relation = planning_node<LocalRelation>(LogicalPlan::Attributes{input});
     d::DuckDB database(nullptr);
     d::Connection connection(database);
     cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({input}));
     const MultiLikeBase::Patterns patterns{std::string("a%"), std::nullopt};
     Expression::Children family{
-        std::make_shared<Like>(input, text("a%")), std::make_shared<LikeAll>(input, patterns),
-        std::make_shared<NotLikeAll>(input, patterns), std::make_shared<LikeAny>(input, patterns),
-        std::make_shared<NotLikeAny>(input, patterns)};
+        planning_node<Like>(input, text("a%")), planning_node<LikeAll>(input, patterns),
+        planning_node<NotLikeAll>(input, patterns), planning_node<LikeAny>(input, patterns),
+        planning_node<NotLikeAny>(input, patterns)};
     for (const auto &expression : family) {
-        auto filter = std::make_shared<Filter>(expression, relation);
-        auto alias = std::make_shared<Alias>(expression, "matched");
-        auto project = std::make_shared<Project>(Project::ProjectList{alias}, relation);
+        auto filter = planning_node<Filter>(expression, relation);
+        auto alias = planning_node<Alias>(expression, "matched");
+        auto project = planning_node<Project>(Project::ProjectList{alias}, relation);
         check(filter->resolved() && project->resolved() && project->output()[0]->data_type() == d::LogicalType::BOOLEAN,
               "real Filter/Project consume planning predicates");
         auto rewrite = [&](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
             if (node == input) return replacement;
             return {};
         };
-        auto changed = std::dynamic_pointer_cast<const Filter>(filter->transform_expressions_up(rewrite));
+        auto changed = planning_cast<const Filter>(filter->transform_expressions_up(rewrite));
         check(changed && changed->condition()->references().contains(*replacement) &&
               !changed->condition()->references().contains(*input), "plan expression traversal updates ExprId references");
         rejects([&] { compiler.compile(filter->condition()); }, "Unsupported Catalyst expression in native compiler");
@@ -181,10 +185,12 @@ void plan_consumers_and_rejection() {
 }
 int main() {
     try {
+        cspark::execution::PlanningHeapHost host;host.invoke([](Access &) {
         binary_contracts();
         multi_contracts<LikeAll>(false); multi_contracts<NotLikeAll>(true);
         multi_contracts<LikeAny>(false); multi_contracts<NotLikeAny>(true);
         plan_consumers_and_rejection();
+        });host.close();
         std::cout << "Like family planning contracts passed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
