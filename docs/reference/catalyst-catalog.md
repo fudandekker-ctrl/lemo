@@ -57,6 +57,9 @@ TempVariableManager每次操作在同一规划owner内完成，实际map的定�
 
 [catalyst_variable_manager](../../tests/catalyst/variable_manager_test.cpp)验证创建/重复失败无副作用/覆盖/已有set/缺失set/大小写独立、qualified-last-part、返回快照、remove/clear、结构化错误、8个并发create仅一个成功、CatalogManager实例隔离及reset不清变量、词法handle嵌套/复用/null/异常恢复与线程隔离。测试只验证元信息状态，不运行PG SQL、变量表达式求值、脚本或Hybrid/Guard；实际运行证据以runner报告为准。
 
+r5变量管理器夹具跨owner拒绝来自原测试在一个owner帧同步进入独立host；现由native协调者分别进入两host，并以promise保持原owner词法作用域在独立host运行期间仍活跃。原Root/dispatcher、8并发create、词法隔离/恢复及37处check调用和原字符串全部保留，不增加跨owner桥或修改产品owner检查。独立执行异常也唤醒原owner再回收future，不留下测试死等。此夹具修正尚未重验，原失败报告保持。
+
+
 <a id="metadata-provider"></a>
 ## RelationId、metadata 遍历与 bridge 复用
 

@@ -163,11 +163,23 @@ void lexical_dispatch_and_host_isolation(cspark::execution::PlanningHeapHost &ho
         });});check(worker.get(),"cross-frame rooted handle is reusable");
     }
     cspark::execution::PlanningHeapHost independent;
-    host.invoke([&](PlanningOwnerAccess &access){access.borrow(handle_root)->run_with([&]{
-        const auto outer=Context::get();
+    std::promise<void> outer_active, independent_done;
+    auto outer_ready=outer_active.get_future();auto other_finished=independent_done.get_future();
+    auto original=std::async(std::launch::async,[&]{
+        bool announced=false;
+        try { host.invoke([&](PlanningOwnerAccess &access){access.borrow(handle_root)->run_with([&]{
+            const auto outer=Context::get();outer_active.set_value();announced=true;
+            other_finished.wait();
+            check(Context::get()==outer,"another host cannot alter the active original manager");
+        });check(!Context::get(),"original host also restores absence");}); }
+        catch (...) {if(!announced)outer_active.set_exception(std::current_exception());throw;}
+    });
+    try {
+        outer_ready.get();
         independent.invoke([](PlanningOwnerAccess &other){check(!Context::get(),"another host does not inherit current lexical context");auto local=NodeFactory<TempVariableManager>::make(other);Context::create(local)->run_with([&]{check(Context::get()==local,"another host owns its independent current manager");});check(!Context::get(),"another host restores its absent context");});
-        check(Context::get()==outer,"another host cannot alter the active original manager");
-    });check(!Context::get(),"original host also restores absence");});
+        independent_done.set_value();
+    } catch (...) {independent_done.set_value();original.wait();throw;}
+    original.get();
 }
 
 } // namespace
