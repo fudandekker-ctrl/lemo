@@ -940,7 +940,7 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 | `cli/native_rdd_execution.cpp` / 实际 RDD region selector 与 encoder | 为同一个真实 SortAggregate 产生聚合 core 及必要的输出 local Sort 两个 typed computation；内部 core 使用同一冻结 layout 的值描述，最终 RDD output 映射到 Sort endpoint，不伪造第二个 RDD owner，不以 alias/相同 carrier 推定 state 等价 |
 | `spark_task/aggregate.cpp`、`spark_task/region.cpp` / 本地计算边界 | 复用现有 `compile_native_aggregate_phase` 直接生成已认证 core，输出 Sort 单独编码；不全局关闭现 region compiler 的排序恢复。两个专用编译入口绑定准确实际 aggregate/request 与 layout，没有一般性的“跳过 ordering 校验”开关 |
 
-Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Partial→Final 在关闭替换后没有中间 Shuffle；仅给 Complete 增加 backend 会令同一合法输入在开关关闭时拒绝。现以 `local_partial_producer()` 单独认证原 Single 窄域：真实 prepared Partial/Final 输入均为 Single、各自实际分区向量仅一个且指向同一 partition 对象/index 0，并逐一核相同 state、buffer occurrence、ExprId、offset 及 phase；不能仅以 partition_count==1 推定 Single，不制造 Shuffle/partitioner。该路径与原分布式 Final 分开，仍由同 Task region 融合，取消/恢复权威不变。
+Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Partial→Final 在关闭替换后没有中间 Shuffle；仅给 Complete 增加 backend 会令同一合法输入在开关关闭时拒绝。现以 `local_partial_producer()` 单独认证原 Single 窄域：真实 prepared Partial/Final 输入均为 Single、各自实际分区向量仅一个且指向同一 partition 对象/index 0，并逐一核相同 state、buffer occurrence、ExprId、offset 及 phase；不能仅以 partition_count==1 推定 Single，不制造 Shuffle/partitioner。该路径与原分布式 Final 分开，仍由同 Task region 融合，取消/恢复权威不变。此外，相同输入在关闭替换后仍可能是 HashFinal→实际 local Sort→Shuffle；Hash/Sort 两个 typed 分支均按 exact SortExec、相同列/布局/分布和同一 OneToOne partition 序列认证该 ordering-only 链，保留 Sort 的实际计算及原 producer/state/domain 校验，不泛化为任意 Narrow 节点。
 
 #### 聚合 core → PartitionLocal Sort 的既有 codec 路径
 
@@ -953,7 +953,7 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 
 #### 验证与关闭条件
 
-已补[独立 RDD 测试](../../tests/duckdb/native_sort_aggregate_rdd_test.cpp)与[独立网络测试](../../tests/cli/native_sort_aggregate_rdd_execution_test.cpp)，保持原 Hash 矩阵独立；两者仅为测试源码，尚未执行。须以实际准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；最终范围匹配的验证与独立审查完成前，本项不登记为已验收生产能力。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。
+已补[独立 RDD 测试](../../tests/duckdb/native_sort_aggregate_rdd_test.cpp)与[独立网络测试](../../tests/cli/native_sort_aggregate_rdd_execution_test.cpp)，保持原 Hash 矩阵独立；后者保原八场景及两次重放，另准备独立四场景关闭 RemoveRedundantSorts/Projects，必要 EnsureRequirements 与输出校验仍保留，并结合实际 final publication receipt 与原 RemotePartitions reader 验证每个 reducer 的输出顺序及空分区合同。新补场景与修订制品尚未执行，不把测试源码作为通过证据。须以实际准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；最终范围匹配的验证与独立审查完成前，本项不登记为已验收生产能力。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。
 
 <a id="ordered-hash-join-codec-decision"></a>
 ### 待确认：SMJ 的显式 ordered Hash Join codec

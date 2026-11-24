@@ -85,7 +85,7 @@ struct Fixture {
     e::SparkPlan::Ptr prepared;
     std::shared_ptr<e::SQLExecutionRDD> wrapper;
     std::vector<std::shared_ptr<NativeAggregateRDD>> aggregates;
-    Fixture(const TableDefinition &fixed,bool enabled,bool complete,bool empty=false,bool single_final=false) {
+    Fixture(const TableDefinition &fixed,bool enabled,bool complete,bool empty=false,bool single_final=false,bool cleanup_enabled=true) {
         BoundRelation relation{9,"orders","o",fixed};
         relation.definition.files.clear();relation.definition.object_uris.clear();
         relation.definition.file_statistics.clear();relation.definition.file_row_groups.clear();
@@ -141,9 +141,11 @@ struct Fixture {
         // ordering guarantee is established; Worker output must still be sorted.
         plan=std::make_shared<e::SortExec>(c::SortOrder::Ordering{std::make_shared<c::SortOrder>(plan->output()[0],c::SortDirection::ascending())},false,plan);
         options.replace_hash_with_sort_aggregate=enabled;
+        options.remove_redundant_sorts=cleanup_enabled;
+        options.remove_redundant_projects=cleanup_enabled;
         prepared=e::prepare_native_batch_plan(plan,options);
         const auto root_sort=std::dynamic_pointer_cast<const e::SortExec>(prepared);
-        check(bool(root_sort)==!enabled,"RemoveRedundantSorts did not consume exactly the real SortAggregate ordering");
+        check(bool(root_sort)==(!enabled || !cleanup_enabled),"optional Sort cleanup did not preserve its actual switch and ordering proof");
         prepared->foreach([&](const e::SparkPlan::Ptr &node){node->bind_rdd_backend(backend);});
         auto rdd=prepared->execute();
         auto native=std::dynamic_pointer_cast<NativeBatchRDD>(rdd);
