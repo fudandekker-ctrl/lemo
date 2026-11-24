@@ -20,10 +20,11 @@
 #include "cspark/catalyst/expressions/sort_order.hpp"
 namespace cspark::catalyst {
 // Spark aggregate/SupportsOrderingWithinGroup.scala. Only aggregate functions implement this contract.
-class SupportsOrderingWithinGroup {
+class SupportsOrderingWithinGroup : public cppgc::GarbageCollectedMixin {
 public:
     virtual ~SupportsOrderingWithinGroup() = default;
-    virtual std::shared_ptr<const AggregateFunction> with_ordering_within_group(const SortOrder::Ordering &) const = 0;
+    virtual execution::PlanningBorrow<const AggregateFunction> with_ordering_within_group(const SortOrder::Ordering &) const = 0;
+    virtual void Trace(cppgc::Visitor *) const {}
     virtual bool ordering_filled() const = 0;
     virtual bool is_ordering_mandatory() const = 0;
     virtual bool is_distinct_supported() const = 0;
