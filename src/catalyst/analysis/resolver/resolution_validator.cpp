@@ -41,7 +41,7 @@ bool same_structure(const duckdb::LogicalType &a,const duckdb::LogicalType &b) {
 }
 
 }
-void ResolutionValidator::validate_plan(const LogicalPlan::Ptr &plan) {
+void ResolutionValidator::validate_plan(const LogicalPlan::Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null resolution validation plan");
     try { validate(plan); }
     catch (...) {
@@ -51,48 +51,48 @@ void ResolutionValidator::validate_plan(const LogicalPlan::Ptr &plan) {
         std::throw_with_nested(ExtendedAnalysisException(AnalysisException("INTERNAL_ERROR","XX000",{{"message",message}},plan->origin(),message),plan));
     }
 }
-void ResolutionValidator::validate(const LogicalPlan::Ptr &p) {
-    if (const auto *n=dynamic_cast<const WithCTE *>(p.get())) validate_with(*n);
-    else if (const auto *n=dynamic_cast<const CTERelationDef *>(p.get())) validate_cte_relation_def(*n);
-    else if (const auto *n=dynamic_cast<const CTERelationRef *>(p.get())) validate_cte_relation_ref(*n);
-    else if (const auto *n=dynamic_cast<const Aggregate *>(p.get())) validate_aggregate(*n);
-    else if (const auto *n=dynamic_cast<const Project *>(p.get())) validate_project(*n);
-    else if (const auto *n=dynamic_cast<const Filter *>(p.get())) validate_filter(*n);
-    else if (const auto *n=dynamic_cast<const SubqueryAlias *>(p.get())) validate_subquery_alias(*n);
-    else if (const auto *n=dynamic_cast<const GlobalLimit *>(p.get())) validate_global_limit(*n);
-    else if (const auto *n=dynamic_cast<const LocalLimit *>(p.get())) validate_local_limit(*n);
-    else if (const auto *n=dynamic_cast<const Distinct *>(p.get())) validate_distinct(*n);
-    else if (const auto *n=dynamic_cast<const LocalRelation *>(p.get())) validate_relation(*n);
-    else if (const auto *n=dynamic_cast<const OneRowRelation *>(p.get())) validate_relation(*n);
-    else if (const auto *n=dynamic_cast<const Union *>(p.get())) validate_union(*n);
-    else if (dynamic_cast<const MultiInstanceRelation *>(p.get())) validate_relation(*p);
+void ResolutionValidator::validate(const LogicalPlan::Ptr &p) const {
+    if (const auto n=CurrentAccess::get().cast<const WithCTE>(p)) validate_with(*n);
+    else if (const auto n=CurrentAccess::get().cast<const CTERelationDef>(p)) validate_cte_relation_def(*n);
+    else if (const auto n=CurrentAccess::get().cast<const CTERelationRef>(p)) validate_cte_relation_ref(*n);
+    else if (const auto n=CurrentAccess::get().cast<const Aggregate>(p)) validate_aggregate(*n);
+    else if (const auto n=CurrentAccess::get().cast<const Project>(p)) validate_project(*n);
+    else if (const auto n=CurrentAccess::get().cast<const Filter>(p)) validate_filter(*n);
+    else if (const auto n=CurrentAccess::get().cast<const SubqueryAlias>(p)) validate_subquery_alias(*n);
+    else if (const auto n=CurrentAccess::get().cast<const GlobalLimit>(p)) validate_global_limit(*n);
+    else if (const auto n=CurrentAccess::get().cast<const LocalLimit>(p)) validate_local_limit(*n);
+    else if (const auto n=CurrentAccess::get().cast<const Distinct>(p)) validate_distinct(*n);
+    else if (const auto n=CurrentAccess::get().cast<const LocalRelation>(p)) validate_relation(*n);
+    else if (const auto n=CurrentAccess::get().cast<const OneRowRelation>(p)) validate_relation(*n);
+    else if (const auto n=CurrentAccess::get().cast<const Union>(p)) validate_union(*n);
+    else if (CurrentAccess::get().cast<const MultiInstanceRelation>(p)) validate_relation(*p);
     else throw std::logic_error("Unsupported operator in ResolutionValidator: "+p->node_name());
     std::vector<LogicalPlan::Attributes> outputs;
     for (const auto &child:p->children()) outputs.push_back(child->output());
     ExpressionIdAssigner::assert_outputs_have_no_conflicting_expression_ids(outputs);
 }
-void ResolutionValidator::validate_with(const WithCTE &p) { for (const auto &d:p.cte_defs()) validate(d);validate(p.plan()); }
-void ResolutionValidator::validate_cte_relation_def(const CTERelationDef &p) {
-    validate(p.child());require(cte_relation_def_ids_.insert(p.id()).second,"Duplicate CTE relation def ID");
+void ResolutionValidator::validate_with(const WithCTE &p) const { for (const auto &d:p.cte_defs()) validate(d);validate(p.plan()); }
+void ResolutionValidator::validate_cte_relation_def(const CTERelationDef &p) const {
+    validate(p.child());require(fields_.get<2>().insert(p.id()).second,"Duplicate CTE relation def ID");
 }
-void ResolutionValidator::validate_cte_relation_ref(const CTERelationRef &p) {
-    require(cte_relation_def_ids_.count(p.cte_id()),"CTE relation ref ID is not known");handle_operator_output(p);
+void ResolutionValidator::validate_cte_relation_ref(const CTERelationRef &p) const {
+    require(fields_.get<2>().count(p.cte_id()),"CTE relation ref ID is not known");handle_operator_output(p);
 }
-void ResolutionValidator::validate_aggregate(const Aggregate &p) {
-    attribute_scope_stack_.with_new_scope([&] { validate(p.child());expression_validator_.validate_project_list(p.aggregate_expressions()); });handle_operator_output(p);
+void ResolutionValidator::validate_aggregate(const Aggregate &p) const {
+    attribute_scope_stack()->with_new_scope([&] { validate(p.child());expression_validator()->validate_project_list(p.aggregate_expressions()); });handle_operator_output(p);
 }
-void ResolutionValidator::validate_project(const Project &p) {
-    attribute_scope_stack_.with_new_scope([&] { validate(p.child());expression_validator_.validate_project_list(p.project_list()); });handle_operator_output(p);
+void ResolutionValidator::validate_project(const Project &p) const {
+    attribute_scope_stack()->with_new_scope([&] { validate(p.child());expression_validator()->validate_project_list(std::vector<LogicalPlan::Named>(p.project_list().begin(),p.project_list().end())); });handle_operator_output(p);
 }
-void ResolutionValidator::validate_filter(const Filter &p) {
-    validate(p.child());require(p.condition()->data_type()==duckdb::LogicalType::BOOLEAN,"Output type of a filter must be boolean");expression_validator_.validate(p.condition());
+void ResolutionValidator::validate_filter(const Filter &p) const {
+    validate(p.child());require(p.condition()->data_type()==duckdb::LogicalType::BOOLEAN,"Output type of a filter must be boolean");expression_validator()->validate(p.condition());
 }
-void ResolutionValidator::validate_subquery_alias(const SubqueryAlias &p) { validate(p.child());handle_operator_output(p); }
-void ResolutionValidator::validate_global_limit(const GlobalLimit &p) { validate(p.child());expression_validator_.validate(p.limit_expr()); }
-void ResolutionValidator::validate_local_limit(const LocalLimit &p) { validate(p.child());expression_validator_.validate(p.limit_expr()); }
-void ResolutionValidator::validate_distinct(const Distinct &p) { validate(p.child()); }
-void ResolutionValidator::validate_relation(const LogicalPlan &p) { handle_operator_output(p); }
-void ResolutionValidator::validate_union(const Union &p) {
+void ResolutionValidator::validate_subquery_alias(const SubqueryAlias &p) const { validate(p.child());handle_operator_output(p); }
+void ResolutionValidator::validate_global_limit(const GlobalLimit &p) const { validate(p.child());expression_validator()->validate(p.limit_expr()); }
+void ResolutionValidator::validate_local_limit(const LocalLimit &p) const { validate(p.child());expression_validator()->validate(p.limit_expr()); }
+void ResolutionValidator::validate_distinct(const Distinct &p) const { validate(p.child()); }
+void ResolutionValidator::validate_relation(const LogicalPlan &p) const { handle_operator_output(p); }
+void ResolutionValidator::validate_union(const Union &p) const {
     for (const auto &child:p.children()) validate(child);
     require(p.children().size()>1,"Union operator has to have at least 2 children");
     const auto first=p.children().front()->output();
@@ -102,10 +102,10 @@ void ResolutionValidator::validate_union(const Union &p) {
     }
     handle_operator_output(p);
 }
-void ResolutionValidator::handle_operator_output(const LogicalPlan &p) {
-    const auto output=p.output();attribute_scope_stack_.overwrite_top(output);
+void ResolutionValidator::handle_operator_output(const LogicalPlan &p) const {
+    const auto output=p.output();attribute_scope_stack()->overwrite_top(output);
     for (const auto &attribute:output) {
-        require(dynamic_cast<const AttributeReference *>(attribute.get())!=nullptr,"Output of an operator must be AttributeReference");expression_validator_.validate(attribute);
+        require(CurrentAccess::get().cast<const AttributeReference>(attribute)!=nullptr,"Output of an operator must be AttributeReference");expression_validator()->validate(attribute);
     }
 }
 } // namespace cspark::catalyst

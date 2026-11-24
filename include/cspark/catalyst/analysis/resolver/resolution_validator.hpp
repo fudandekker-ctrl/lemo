@@ -21,30 +21,31 @@
 #include "cspark/catalyst/plans/logical/cte_operators.hpp"
 #include <unordered_set>
 namespace cspark::catalyst {
-class ResolutionValidator {
+class ResolutionValidator final : public execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<cppgc::Member<const ExpressionResolutionValidator>,cppgc::Member<const AttributeScopeStack>,std::unordered_set<int64_t>> fields;};friend struct NodeFactory<ResolutionValidator>;
+    static GCArgs prepare(PlanningOwnerAccess &access){auto scope=NodeFactory<AttributeScopeStack>::make(access);auto expressions=NodeFactory<ExpressionResolutionValidator>::make(access,scope);return {{access.member(expressions),access.member(scope),std::unordered_set<int64_t>{}}};}
 public:
-    ResolutionValidator() : expression_validator_(*this) {}
-    ResolutionValidator(const ResolutionValidator &)=delete;
-    ResolutionValidator &operator=(const ResolutionValidator &)=delete;
-    void validate_plan(const LogicalPlan::Ptr &);
+    ResolutionValidator(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}
+    void validate_plan(const LogicalPlan::Ptr &)const;
 private:
     friend class ExpressionResolutionValidator;
-    void validate(const LogicalPlan::Ptr &);
-    void validate_with(const WithCTE &);
-    void validate_cte_relation_def(const CTERelationDef &);
-    void validate_cte_relation_ref(const CTERelationRef &);
-    void validate_aggregate(const Aggregate &);
-    void validate_project(const Project &);
-    void validate_filter(const Filter &);
-    void validate_subquery_alias(const SubqueryAlias &);
-    void validate_global_limit(const GlobalLimit &);
-    void validate_local_limit(const LocalLimit &);
-    void validate_distinct(const Distinct &);
-    void validate_relation(const LogicalPlan &);
-    void validate_union(const Union &);
-    void handle_operator_output(const LogicalPlan &);
-    ExpressionResolutionValidator expression_validator_;
-    AttributeScopeStack attribute_scope_stack_;
-    std::unordered_set<int64_t> cte_relation_def_ids_;
+    void validate(const LogicalPlan::Ptr &) const;
+    void validate_with(const WithCTE &) const;
+    void validate_cte_relation_def(const CTERelationDef &) const;
+    void validate_cte_relation_ref(const CTERelationRef &) const;
+    void validate_aggregate(const Aggregate &) const;
+    void validate_project(const Project &) const;
+    void validate_filter(const Filter &) const;
+    void validate_subquery_alias(const SubqueryAlias &) const;
+    void validate_global_limit(const GlobalLimit &) const;
+    void validate_local_limit(const LocalLimit &) const;
+    void validate_distinct(const Distinct &) const;
+    void validate_relation(const LogicalPlan &) const;
+    void validate_union(const Union &) const;
+    void handle_operator_output(const LogicalPlan &) const;
+    PlanningBorrow<const ExpressionResolutionValidator> expression_validator()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+    PlanningBorrow<const AttributeScopeStack> attribute_scope_stack()const{auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
+    mutable PlanningFields<cppgc::Member<const ExpressionResolutionValidator>,cppgc::Member<const AttributeScopeStack>,std::unordered_set<int64_t>> fields_;
 };
 } // namespace cspark::catalyst

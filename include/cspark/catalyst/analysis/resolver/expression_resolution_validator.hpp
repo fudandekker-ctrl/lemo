@@ -18,15 +18,19 @@
 #pragma once
 #include "cspark/catalyst/expressions/named_expression.hpp"
 namespace cspark::catalyst {
-class ResolutionValidator;
-class ExpressionResolutionValidator {
+class AttributeScopeStack;
+class ExpressionResolutionValidator final : public execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<cppgc::Member<const AttributeScopeStack>> fields;};friend struct NodeFactory<ExpressionResolutionValidator>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const AttributeScopeStack> scope){return {{access.member(scope)}};}
 public:
-    explicit ExpressionResolutionValidator(ResolutionValidator &validator) : validator_(validator) {}
+    ExpressionResolutionValidator(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *)const override;
     void validate(const Expression::Ptr &) const;
-    void validate_project_list(const std::vector<std::shared_ptr<const NamedExpression>> &) const;
+    void validate_project_list(const std::vector<PlanningBorrow<const NamedExpression>> &) const;
 private:
     void validate_attribute_reference(const AttributeReference &) const;
     static void validate_input_data_types(const Expression &);
-    ResolutionValidator &validator_;
+    PlanningBorrow<const AttributeScopeStack> scope()const;
+    PlanningFields<cppgc::Member<const AttributeScopeStack>> fields_;
 };
 } // namespace cspark::catalyst

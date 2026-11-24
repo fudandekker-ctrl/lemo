@@ -18,18 +18,22 @@
 #pragma once
 #include "cspark/catalyst/expressions/attribute_set.hpp"
 namespace cspark::catalyst {
-class AttributeScopeStack {
+class AttributeScopeStack final : public execution::PlanningHeapObject {
+    using Scopes=std::vector<AttributeSetStored>;
+    struct GCArgs{std::tuple<Scopes> fields;};friend struct NodeFactory<AttributeScopeStack>;
+    static GCArgs prepare(PlanningOwnerAccess &access){Scopes scopes;scopes.push_back(FieldCodec<AttributeSet>::store(access,AttributeSet{}));return {{std::move(scopes)}};}
 public:
-    const AttributeSet &top() const { return scopes_.back(); }
-    void overwrite_top(const std::vector<AttributePtr> &attributes) {
-        scopes_.back()=AttributeSet::from_expressions(std::vector<Expression::Ptr>(attributes.begin(),attributes.end()));
+    AttributeScopeStack(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}
+    AttributeSet top()const{auto access=CurrentAccess::get();return FieldRead<AttributeSetStored>::read(access,fields_.get<0>().back());}
+    void overwrite_top(const std::vector<AttributePtr> &attributes)const{
+        auto access=CurrentAccess::get();auto value=AttributeSet::from_expressions(std::vector<Expression::Ptr>(attributes.begin(),attributes.end()));
+        fields_.get<0>().back()=FieldCodec<AttributeSet>::store(access,std::move(value));
     }
-    template<class F> void with_new_scope(F &&body) {
-        scopes_.emplace_back();
-        struct Pop { std::vector<AttributeSet> &scopes; ~Pop() { scopes.pop_back(); } } pop{scopes_};
-        std::forward<F>(body)();
+    template<class F>void with_new_scope(F &&body)const{
+        auto access=CurrentAccess::get();auto &scopes=fields_.get<0>();scopes.push_back(FieldCodec<AttributeSet>::store(access,AttributeSet{}));
+        struct Pop{Scopes &scopes;~Pop(){scopes.pop_back();}}pop{scopes};std::forward<F>(body)();
     }
-private:
-    std::vector<AttributeSet> scopes_{AttributeSet{}};
+private:mutable PlanningFields<Scopes> fields_;
 };
 } // namespace cspark::catalyst
