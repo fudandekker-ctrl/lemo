@@ -218,7 +218,7 @@ void source_shapes(Fixture &f){
     check(expand_result->output()==expand->output()&&expand_result->projections()[0][0]->fast_equals(*number(1)),"Expand rewrites projections while preserving explicit output attributes");
     auto expand_top=named_project({x,y},expand);auto expanded=planning_cast<const c::Project>(planning_node<Executor>()->execute(expand_top));check(expanded->project_list()[0]==x,"fresh Expand output is not replaced by source Alias");
     check(planning_node<Executor>()->execute(result)->fast_equals(*result),"source FixedPoint20 converges");
-    rejects([&]{c::FoldablePropagation().apply(nullptr);},"null FoldablePropagation");
+    rejects([&]{planning_node<c::FoldablePropagation>()->apply(nullptr);},"null FoldablePropagation");
 }
 void join_and_streaming(Fixture &f){
     for(const auto &type:std::vector<c::JoinType::Ptr>{planning_node<c::Inner>(),planning_node<c::Cross>(),planning_node<c::LeftOuter>(),planning_node<c::RightOuter>(),planning_node<c::FullOuter>(),planning_node<c::LeftSemi>(),planning_node<c::LeftAnti>(),planning_node<c::LeftSingle>(),planning_node<c::ExistenceJoin>(attr("exists",false,d::LogicalType::BOOLEAN))}){
@@ -236,12 +236,12 @@ void join_and_streaming(Fixture &f){
     auto id=c::ExprId::new_expr_id();auto lc=planning_node<c::Alias>(number(1),"lc",id),rc=planning_node<c::Alias>(number(2),"rc",id);
     auto duplicate=planning_node<c::Join>(named_project({f.a,lc},f.leaf),named_project({f.b,rc},f.leaf),planning_node<c::Inner>(),equal(f,lc->to_attribute(),rc->to_attribute()));
     check(!duplicate->duplicate_resolved(),"last-wins mapping probe is intentionally not executable analyzed SQL");
-    auto merged=planning_cast<const c::Join>(c::FoldablePropagation().apply(duplicate));auto merged_condition=planning_cast<const c::EqualTo>(*merged->condition());
+    auto merged=planning_cast<const c::Join>(planning_node<c::FoldablePropagation>()->apply(duplicate));auto merged_condition=planning_cast<const c::EqualTo>(*merged->condition());
     check(merged_condition->left()->fast_equals(*number(2))&&merged_condition->right()->fast_equals(*number(2)),"source left-then-right AttributeMap merge uses last representative for equal ExprId");
     // SPARK32635: only aliases exported by each immediate child's output map participate.
     auto a=f.a;auto hidden=planning_node<c::Alias>(number(2),"a",a->expr_id());auto right=named_project({f.b},named_project({f.b,hidden},f.leaf));auto left=named_project({a},f.leaf);
     auto original=planning_node<c::Join>(left,right,planning_node<c::LeftOuter>(),equal(f,f.b,a));
-    auto result=planning_cast<const c::Join>(planning_node<Executor>()->execute(original));check(result->condition()->get()->fast_equals(**original->condition()),"SPARK32635 hidden Alias with overlapping ExprId cannot replace opposite child reference");
+    auto result=planning_cast<const c::Join>(planning_node<Executor>()->execute(original));check((*result->condition())->fast_equals(**original->condition()),"SPARK32635 hidden Alias with overlapping ExprId cannot replace opposite child reference");
     for(bool ls:{false,true})for(bool rs:{false,true}){
         auto la=attr("la"),ra=attr("ra");auto ll=planning_node<c::LocalRelation>(Attrs{la},nullptr,ls),rr=planning_node<c::LocalRelation>(Attrs{ra},nullptr,rs);
         auto lc=planning_node<c::Alias>(number(1),"lc"),rc=planning_node<c::Alias>(number(1),"rc");

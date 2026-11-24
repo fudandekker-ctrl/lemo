@@ -160,7 +160,11 @@ void run() {
             if (gid == 0 && col == 5) check(output.GetValue(0).GetValue<int>() == 2 && output.GetValue(1).IsNull(),"regular input remains available despite distinct branch nullification");
         }
     }
-    struct MarkerHint final : c::AggregateHint {};
+    struct MarkerHint final : c::AggregateHint {
+        struct GCArgs{};
+        static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
+        MarkerHint(e::PlanningOwnerAccess &access,GCArgs &&)noexcept:AggregateHint(access){}
+    };
     auto hinted_source = planning_node<c::Aggregate>(source->grouping_expressions(),source->aggregate_expressions(),relation,planning_node<MarkerHint>());
     auto no_hints = planning_cast<const c::Aggregate>(rule->apply(hinted_source));
     check(!no_hints->hint() && !planning_cast<const c::Aggregate>(no_hints->child())->hint(),"source rebuilds both aggregate hints with default None");
