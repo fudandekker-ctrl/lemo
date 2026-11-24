@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/function_identifier.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <map>
 #include <memory>
 #include <cstdint>
@@ -33,7 +34,7 @@ public:
     virtual int64_t create_time_ms() const = 0;
     virtual RoutineLanguage language() const = 0;
     virtual std::shared_ptr<const CatalogFunction> to_catalog_function() const = 0;
-    virtual std::shared_ptr<const ExpressionInfo> to_expression_info() const = 0;
+    virtual execution::PlanningBorrow<const ExpressionInfo> to_expression_info() const = 0;
     std::map<std::string,std::string> get_sql_configs() const {
         std::map<std::string,std::string> result;
         for (const auto &entry:properties()) if (entry.first.compare(0,10,"sqlConfig.")==0)

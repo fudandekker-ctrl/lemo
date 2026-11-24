@@ -37,10 +37,10 @@ const PlanSchema &SQLFunction::get_table_func_return_cols() const {
     if (const auto type=std::get_if<PlanSchema>(&return_type_)) return *type;
     throw CatalystInternalError("This function is a scalar function, not a table function.",CurrentOrigin::get());
 }
-std::pair<std::optional<Expression::Ptr>,std::optional<std::shared_ptr<const LogicalPlan>>>
+std::pair<std::optional<Expression::Ptr>,std::optional<execution::PlanningBorrow<const LogicalPlan>>>
 SQLFunction::get_expression_and_query(ParserInterface &,bool) const { throw std::logic_error("SQLFunction parsing requires the PG adapter"); }
 std::shared_ptr<const CatalogFunction> SQLFunction::to_catalog_function() const { throw std::logic_error("SQLFunction catalog persistence is not supported"); }
-std::shared_ptr<const ExpressionInfo> SQLFunction::to_expression_info() const { throw std::logic_error("SQLFunction catalog property encoding is not supported"); }
+execution::PlanningBorrow<const ExpressionInfo> SQLFunction::to_expression_info() const { throw std::logic_error("SQLFunction catalog property encoding is not supported"); }
 bool SQLFunction::operator==(const SQLFunction &o) const {
     if (!(name_==o.name_) || input_param_.has_value()!=o.input_param_.has_value() || return_type_.index()!=o.return_type_.index()) return false;
     if (input_param_ && input_param_->fields!=o.input_param_->fields) return false;

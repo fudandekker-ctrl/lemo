@@ -44,10 +44,10 @@ public:
     RoutineLanguage language() const override { return RoutineLanguage::SQL; }
     const AnnotatedType &get_scalar_func_return_type() const;
     const PlanSchema &get_table_func_return_cols() const;
-    std::pair<std::optional<Expression::Ptr>,std::optional<std::shared_ptr<const LogicalPlan>>>
+    std::pair<std::optional<Expression::Ptr>,std::optional<execution::PlanningBorrow<const LogicalPlan>>>
         get_expression_and_query(ParserInterface &,bool is_table_func) const;
     std::shared_ptr<const CatalogFunction> to_catalog_function() const override;
-    std::shared_ptr<const ExpressionInfo> to_expression_info() const override;
+    execution::PlanningBorrow<const ExpressionInfo> to_expression_info() const override;
     bool operator==(const SQLFunction &) const;
     size_t hash_code() const;
 private:
