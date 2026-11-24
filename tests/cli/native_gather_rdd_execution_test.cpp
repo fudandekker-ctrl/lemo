@@ -8,6 +8,9 @@
 #include "cspark/execution/experimental_methods.hpp"
 #include "cspark/execution/sql_execution_rdd.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
+#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "cspark/catalyst/rules/rule.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
@@ -20,6 +23,7 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/table/parquet.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/duckdb/types.hpp"
 #include <algorithm>
 #include <atomic>
 #include <iostream>
@@ -94,6 +98,7 @@ struct Built {
     std::weak_ptr<NativeReadSession> session;
     std::weak_ptr<NativePlanningRuntime> runtime;
     std::weak_ptr<const NativeFixedInput> source;
+    std::vector<std::weak_ptr<const c::Scan>> cbo_scans;
 };
 Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false) {
     const uint32_t buckets=hash?16:1;
@@ -350,6 +355,187 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         check(field.name=="duplicate","Join public result labels were replaced by private Task names");
     return {std::move(compiled),session,runtime,{}};
 }
+// This extension runs in the original user batch after the default DP batch.
+// It records the unhinted topology before supplying an ordinary planning hint.
+class PostCBOHashHint final : public c::Rule<c::LogicalPlan> {
+public:
+    explicit PostCBOHashHint(std::set<std::string> bottom)
+        : Rule("test.PostCBOHashHint"), expected_(std::move(bottom)) {}
+    static std::set<std::string> sources(const c::LogicalPlan::Ptr &plan) {
+        std::set<std::string> names;
+        plan->foreach([&](const c::LogicalPlan::Ptr &node) {
+            if(const auto scan=std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(node))
+                names.insert(scan->relation()->table()->name());
+        });
+        return names;
+    }
+    Ptr apply(const Ptr &plan) const override {
+        if(calls++==0) {
+            size_t joins=0,bottoms=0;
+            plan->foreach([&](const Ptr &node) {
+                if(const auto join=std::dynamic_pointer_cast<const c::Join>(node)) {
+                    ++joins;check(join->hint().is_empty(),"CBO input was hinted before the default DP batch");
+                    if(sources(join).size()==2) {
+                        ++bottoms;check(sources(join)==expected_,"default DP selected unexpected bottom Join");
+                    }
+                }
+            });
+            check(joins==2 && bottoms==1,"CBO extension did not observe actual three-source Join tree");
+        }
+        return plan->transform_up([](const Ptr &node)->Ptr {
+            if(const auto join=std::dynamic_pointer_cast<const c::Join>(node))
+                return std::make_shared<c::Join>(join->left(),join->right(),join->join_type(),join->condition(),
+                    c::JoinHint{{},c::HintInfo{c::SHUFFLE_HASH}});
+            return node;
+        });
+    }
+    mutable size_t calls=0;
+private:
+    const std::set<std::string> expected_;
+};
+Built compile_cbo_join(TableDefinition a,TableDefinition b,TableDefinition third,bool enabled,bool unknown) {
+    if(unknown) { check(bool(b.statistics),"unknown CBO fixture lacks actual footer statistics");b.statistics->rows_known=false; }
+    auto runtime=std::make_shared<NativePlanningRuntime>();
+    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=std::make_shared<Services>(runtime,context);
+    auto connection=std::make_shared<d::Connection>(runtime->database());
+    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    conf->set_conf_string("spark.sql.cbo.enabled",enabled?"true":"false");
+    conf->set_conf_string("spark.sql.cbo.joinReorder.enabled",enabled?"true":"false");
+    conf->set_conf_string("spark.sql.adaptive.enabled","false");
+    conf->set_conf_string("spark.sql.shuffle.partitions","4");
+    auto extension=std::make_shared<PostCBOHashHint>(enabled && !unknown?
+        std::set<std::string>{"cbo_b","cbo_c"}:std::set<std::string>{"cbo_a","cbo_b"});
+    auto experimental=std::make_shared<sql::ExperimentalMethods>();
+    experimental->set_extra_optimizations({extension});
+    NativeReadSessionOptions options;
+    options.planner.join_selection.join_selection.num_shuffle_partitions=4;
+    options.preparations.requirements.num_shuffle_partitions=4;
+    options.preparations.requirements.default_num_shuffle_partitions=4;
+    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
+        experimental,services,make_native_read_log_diagnostics(),NativeReadCachePolicy::DisabledRegistration,options);
+    auto query=test::scan_query_fixture("cbo_a",a);
+    for(const auto &item:std::vector<std::pair<std::string,TableDefinition>>{{"cbo_b",b},{"cbo_c",third}}) {
+        const auto id=uint32_t(query.relational->relations.size()+1);
+        TableDefinition bound({},item.second.schema);bound.snapshot=item.second.snapshot;
+        query.relational->relations.push_back({id,item.first,item.first,bound});
+        query.native_blocks[0].inputs.push_back({id,0,item.first,item.second.schema});
+    }
+    auto &block=query.native_blocks[0];
+    block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
+    block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",
+        test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
+    block.joins.push_back({3,0,0,NativeJoinKind::Inner,{}});
+    block.joins.push_back({0,3,4,NativeJoinKind::Inner,comparison_expression("=",
+        test::query_column(query,2,"value"),test::query_column(query,3,"key"))});
+    block.join_root=5;
+    test::query_outputs(query,{{"payload_a",test::query_column(query,1,"value")},
+        {"payload_b",test::query_column(query,2,"value")},{"payload_c",test::query_column(query,3,"value")}});
+    auto logical=build_catalyst_query(*connection,query,make_native_fixed_read_builder({{"cbo_a",a},{"cbo_b",b},{"cbo_c",third}}));
+    const auto public_output=logical->output();
+    auto qe=session->execute_plan(logical);
+    const auto optimized=qe->optimized_plan();
+    check(extension->calls>0,"post-DP hint extension did not execute in default optimizer");
+    std::vector<std::weak_ptr<const c::Scan>> scans;
+    optimized->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if(const auto scan=std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(node))scans.push_back(scan->scan());
+    });
+    check(scans.size()==3,"CBO must consume three actual fixed Scan statistics producers");
+    const auto output=optimized->output();
+    check(output.size()==public_output.size(),"CBO lost public projection width");
+    for(size_t i=0;i<output.size();++i)
+        check(output[i]->expr_id()==public_output[i]->expr_id() && output[i]->data_type()==public_output[i]->data_type(),
+            "CBO changed public output ExprId/type");
+    auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    check(bool(wrapper),"CBO did not execute actual QueryExecution SQLExecutionRDD");
+    size_t actual_joins=0;
+    qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+        if(std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node))++actual_joins;
+    });
+    check(actual_joins==2,"post-DP original hints did not select two actual shuffled hash Joins");
+    const auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    check(root && root->get_num_partitions()==4,"CBO changed top Join reducer domain");
+    auto compiled=lower_native_rdd_execution(wrapper,{p::PlanId(190),0},p::SessionId(191));
+    check(compiled.query.validation && validate_plan(compiled.query).size()==5 && compiled.query.stages.size()==5,
+        "CBO chain did not retain three sources and two necessary Join Stages");
+    size_t two_input_stages=0,hash_exchanges=0;
+    for(const auto &stage:compiled.query.stages) {
+        if(stage.tasks.front().inputs.size()==2) {
+            ++two_input_stages;check(stage.tasks.size()==4,"CBO Join lost four reducer Tasks");
+            for(const auto &task:stage.tasks) {
+                check(task.inputs.size()==2 && task.input_ports.size()==2 && task.partition_id,
+                    "CBO Join Task lost two actual input ports or reducer identity");
+                for(size_t port=0;port<task.inputs.size();++port) {
+                    const auto &input=task.inputs[port];
+                    const auto &read=task.input_ports[port];
+                    check(input.shuffle && input.producer && input.shuffle->map_begin==0,
+                        "CBO Join input lost actual Hash map domain");
+                    const auto producer=std::find_if(compiled.query.stages.begin(),compiled.query.stages.end(),
+                        [&](const PlanStage &candidate){return candidate.id==input.producer->stage_id;});
+                    check(producer!=compiled.query.stages.end() && input.shuffle->map_end==producer->tasks.size() &&
+                        producer->exchanges.size()==1 && read.kind==PartitionReadKind::Shuffle &&
+                        read.exchange==producer->exchanges[0].id && read.inputs==std::vector<uint32_t>{uint32_t(port)} &&
+                        input.producer->partition==*task.partition_id && input.shuffle->bucket_end==*task.partition_id+1,
+                        "CBO Join input omitted a producer map, read port or reducer bucket");
+                }
+            }
+        }
+        for(const auto &exchange:stage.exchanges) {
+            ++hash_exchanges;
+            check(exchange.kind==ExchangeKind::Hash && exchange.buckets==4,"CBO chain inserted an unnecessary non-Hash boundary");
+        }
+    }
+    check(two_input_stages==2 && hash_exchanges==4,"CBO chain did not retain two joins and four necessary Hash exchanges");
+    return {std::move(compiled),session,runtime,{},std::move(scans)};
+}
+void run_cbo_join(const Directory &directory,DuckDBExecutor &oracle,const TableDefinition &a,const TableDefinition &b,
+        const std::string &left,const std::string &right,const Endpoint &first,const Endpoint &second) {
+    const auto file=directory.path/"cbo-c.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (200::BIGINT,7::BIGINT),(200,NULL),(NULL,NULL))t(key,value)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+    const auto third=discover_parquet_table({file});
+    check(a.statistics && b.statistics && third.statistics && a.statistics->rows_known && b.statistics->rows_known &&
+        third.statistics->rows_known && a.statistics->rows>b.statistics->rows && b.statistics->rows>third.statistics->rows,
+        "CBO inputs must retain actual distinct footer row counts");
+    std::vector<Built> plans;
+    plans.push_back(compile_cbo_join(a,b,third,false,false));
+    plans.push_back(compile_cbo_join(a,b,third,true,false));
+    plans.push_back(compile_cbo_join(a,b,third,true,true));
+    for(const auto &built:plans) {
+        check(built.session.expired() && built.runtime.expired(),"CBO EP retained planning roots");
+        for(const auto &scan:built.cbo_scans)check(scan.expired(),"CBO EP retained a planning Scan/provider root");
+    }
+    const auto expected="SELECT a.value,b.value,c.value FROM "+left+" a JOIN "+right+
+        " b ON a.key=b.key JOIN read_parquet("+sql_string(file.string())+") c ON b.value=c.key";
+    size_t total_selected=0;
+    for(size_t iteration=0;iteration<4;++iteration) {
+        const auto &built=plans[iteration==3?1:iteration];
+        test::RegisteredCoordinator coordinator(directory.path/("cbo-join-"+std::to_string(iteration)),{first,second});
+        const auto result=coordinator.execute(built.execution.query);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "CBO reordered network Join/replay changed NULL/duplicate full row bag");
+        const auto schema=discover_parquet_table({result}).schema;
+        check(schema.size()==built.execution.public_schema.fields.size(),"CBO public schema width changed");
+        for(size_t i=0;i<schema.size();++i)
+            check(decode_duckdb_type(schema[i].type).EqualsIncludingCollation(built.execution.public_schema.fields[i].data_type),"CBO network schema changed output type");
+        std::map<uint32_t,std::set<uint32_t>> selected;size_t attempts=0;
+        for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
+            ++attempts;selected[attempt.identity.stage_id].insert(attempt.identity.task_id);
+        }
+        size_t planned=0;
+        for(const auto &stage:built.execution.query.stages) {
+            planned+=stage.tasks.size();
+            check(selected[stage.id].size()==stage.tasks.size(),"CBO lost complete selected Stage Task domain");
+            for(const auto &task:stage.tasks)check(selected[stage.id].count(task.id)==1,"CBO changed selected Task IDs");
+        }
+        check(planned==14 && selected.size()==built.execution.query.stages.size() && attempts==planned,"CBO duplicated selected Task attempts or changed three source bags");
+        total_selected+=attempts;
+    }
+    std::cout<<"CBO three-source off/on/unknown plus on replay: 4 executions, "<<total_selected<<" selected Tasks\n";
+}
+
 void run_join(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"left-a.parquet",b=directory.path/"left-b.parquet";
@@ -379,6 +565,7 @@ void run_join(const Directory &directory) {
         unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
         check(selected==9,"Join did not dispatch exactly five maps and four two-input reducer Tasks");
     }
+    run_cbo_join(directory,oracle,left,right,l,r,first.endpoint(),second.endpoint());
 }
 Built compile_sort(const TableDefinition &fixed,bool global,bool projected) {
     auto runtime=std::make_shared<NativePlanningRuntime>();
