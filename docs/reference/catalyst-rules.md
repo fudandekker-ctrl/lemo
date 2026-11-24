@@ -725,7 +725,7 @@ RuleExecutor 组合夹具验证 OptimizeIn→ConstantFolding 的后续效果，�
 
 
 <a id="star-schema-detection"></a>
-原OptimizeIn注册夹具已迁移NodeFactory/Member：原Connection与输入属性作为显式闭包捕获，FixedPoint executor通过FieldCodec保存实际绑定及ConstantEvaluator，遍历记录由受管Visits保存。原37处check、11处rejects文本计数和全部字符串预期保持，包括有符号阈值、空列表legacy矩阵、原生NULL等价、错误绑定与LP向下遍历；不改产品规则。尚未构建/运行，待与Cast/Concat集中验证；新独立审查未执行。
+原OptimizeIn注册夹具已迁移NodeFactory/Member：原Connection与输入属性作为显式闭包捕获，FixedPoint executor通过FieldCodec保存实际绑定及ConstantEvaluator，遍历记录由受管Visits保存。原37处check、11处rejects文本计数和全部字符串预期保持，包括有符号阈值、空列表legacy矩阵、原生NULL等价、错误绑定与LP向下遍历；不改产品规则。collector aa4d86be5 的[Cast/Concat/IN集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-cast-concat-in-r2/report.json)三项构建与原场景均通过；新独立审查未执行，不代表全部注册族闭合。
 
 ## StarSchemaDetection
 
@@ -1068,7 +1068,7 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 
 两原边证明通过后，查询级 Bindings 先以**不执行用户 bind callback**的 is_safe_numeric_widening 检查直接源→目标边；资格拒绝保留原链，只有资格通过才 bind_cast，并复核新 child、target、mode、annotations、有效绑定及直接边证明。缺服务/错误描述及真正绑定错误向上传播，不泛 catch。直接边可能单独注册且在 bind 阶段抛错；已有失败复现及修复后 zero-callback 断言，避免可选优化让原本合法的两段转换新增规划失败。
 
-原SimplifyCasts注册夹具已迁移NodeFactory/Member：安全扩宽及重绑显式捕获原受控Connection，FixedPoint executor保存实际受管服务，输入策略/Planner保真实LP/PP身份。原Fixture三个从未调用的NullPropagation便捷方法移除，不将其计为该族证据；原36处check、4处rejects文本计数、全部字符串预期和注册cast/错误/unused-bind边界保持。未改产品规则，尚未构建/运行，待Cast/Concat/IN组齐后集中验证。
+原SimplifyCasts注册夹具已迁移NodeFactory/Member：安全扩宽及重绑显式捕获原受控Connection，FixedPoint executor保存实际受管服务，输入策略/Planner保真实LP/PP身份。原Fixture三个从未调用的NullPropagation便捷方法移除，不将其计为该族证据；原36处check、4处rejects文本计数、全部字符串预期和注册cast/错误/unused-bind边界保持。未改产品规则；collector aa4d86be5 的[Cast/Concat/IN集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-cast-concat-in-r2/report.json)三项构建与原场景执行均通过，未进行新独立审查，不替代完整表达式族或默认生产验收。
 
 [catalyst_simplify_casts](../../tests/duckdb/simplify_casts_test.cpp)使用源 FixedPoint(50) 单规则批次，覆盖同类型/未绑定、LIST/MAP 放宽与收紧、外层模式/tags、错误服务及证明身份；Int→Decimal、Int→Long→Decimal、Decimal 扩大和 IsNotNull 三类源控制例经完整 SparkPlanner/EnsureRequirements/NativeTaskRegion 对照。另覆盖缩窄、unsigned/signed、HUGEINT/Decimal 范围、NULL/重复/空输入、CAST/TRY_CAST、浮点精度反例、原生 LIST/MAP 值，以及三条边分别被真实注册计算回调覆盖时保留原链。IsNotNull 下普通溢出保留原生 conversion/range 错误，TRY_CAST 溢出保留 NULL/false；unused direct bind 的错误回调完全不被调用。Date/Timestamp 非 numeric 链只作源匹配形状检查，不冒称 unsupported 转换已成功执行。
 
@@ -1100,7 +1100,7 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 
 [原生绑定](../../src/native_planning/catalyst_concat.cpp)先仅调用引擎 resolve_types 回调确定共同类型，再通过永久 LP Cast 显示必要转换，最后绑定原生模板；不先绑定最终计划不需要的中间转换，不复制类型转换或数据计算。ARRAY→LIST、混合 VARCHAR/BLOB 及 LIST 元素类型统一均由 DuckDB 决定；未准备的数值/裸 NULL 参数仍须前置分析转换，完整 Analyzer 与 Spark 配置的生产接线尚未完成。递归规划注释在原生类型不变时合并，默认 ARRAY→LIST 同元素转换保留附件；未知或被覆盖转换不猜测附件。重写重新绑定并复核参数顺序/身份、种类、返回类型及递归附件，资格拒绝保留原子树，不增加 Gather 或物化。
 
-原CombineConcats注册夹具已迁移：native资格/重绑服务和FixedPoint executor显式保原受控Connection，Lookalike仅以Member保真实定义、仍保持不同对象/实现身份，原拒绝资格不放宽；输入策略/Planner沿原native Task消费者。三个未调用NullPropagation便捷方法移除，原38处check、6处rejects文本计数、全部字符串预期和跨实例/方言/注册cast反例保持。未改产品规则；三项首轮集中构建暴露Concat children视图与vector比较的夹具适配遗漏，已改为同一Borrow序列比较，原断言保持，待复验。首轮零测试执行，非依赖环境故障。
+原CombineConcats注册夹具已迁移：native资格/重绑服务和FixedPoint executor显式保原受控Connection，Lookalike仅以Member保真实定义、仍保持不同对象/实现身份，原拒绝资格不放宽；输入策略/Planner沿原native Task消费者。三个未调用NullPropagation便捷方法移除，原38处check、6处rejects文本计数、全部字符串预期和跨实例/方言/注册cast反例保持。未改产品规则；三项首轮集中构建暴露Concat children视图与vector比较的夹具适配遗漏，已改为同一Borrow序列比较，原断言保持；collector aa4d86be5 的[Cast/Concat/IN集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-cast-concat-in-r2/report.json)三项均通过。首轮零测试执行，非依赖环境故障；新独立审查未执行。
 
 [catalyst_combine_concats](../../tests/duckdb/combine_concats_test.cpp)覆盖左/中/右/深层嵌套、空/单参数、混合种类屏障、陈旧签名及服务错误；VARCHAR/BLOB/LIST 的两种 native 模式经 SparkPlanner/EnsureRequirements/NativeTaskRegion 对照类型和值，包含 NULL、重复和空输入，并断言真正展平。另验证 BLOB Cast 分发、LIST Cast 保留、ARRAY→LIST 显式转换和混合输入、实际注册的 BLOB 转换反例，以及未使用的 LIST 中间转换 bind callback 零调用。公开事实 lookalike 无法获得资格且编译拒绝，同环境实例销毁后新实例恢复保持结构身份，方言变化拒绝旧快照。
 
