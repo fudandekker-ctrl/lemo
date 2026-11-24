@@ -265,7 +265,7 @@ Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
 }
 static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema) {
-    if(fragment.local_sort_lineage) require(fragment.local_pipeline && fragment.partitioning &&
+    if(fragment.local_sort_lineage && !(fragment.local_pipeline && fragment.partitioning &&
         fragment.partitioning->scope==NativePartitionScope::RowLocal && fragment.partitioning->keys.empty() &&
         !fragment.output_lineage.empty() && !fragment.topn && !fragment.range && !fragment.offset && !fragment.rank &&
         !fragment.composition && !fragment.window && !fragment.state_window && !fragment.any_join &&
@@ -275,10 +275,10 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         !fragment.ordered_distinct && !fragment.extended_nested_loop && !fragment.topn_codec_candidate &&
         !fragment.seeded_generator && !fragment.window_frames && !fragment.window_values && !fragment.window_ranges &&
         !fragment.composite_join_keys && !fragment.composite_join_reuse && !fragment.composite_window_keys &&
-        !fragment.composite_distinct_keys && !fragment.composite_set_keys && !fragment.composite_aggregate_lineage,
-        "native local Sort lineage mixed capability or missing exact proof");
-    else if(fragment.local_pipeline) require(fragment.output_lineage.empty(),
-        "legacy local pipeline cannot declare output lineage");
+        !fragment.composite_distinct_keys && !fragment.composite_set_keys && !fragment.composite_aggregate_lineage))
+        throw std::invalid_argument("native local Sort lineage mixed capability or missing exact proof");
+    if(!fragment.local_sort_lineage && fragment.local_pipeline && !fragment.output_lineage.empty())
+        throw std::invalid_argument("legacy local pipeline cannot declare output lineage");
     NativeTaskFragment result{fragment.format_version, fragment.engine_version, native_fragment_build_id,
         fragment.payload, std::move(sources), std::move(output_schema), {}};
     if (fragment.partitioning) {
