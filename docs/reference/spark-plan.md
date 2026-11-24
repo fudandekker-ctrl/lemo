@@ -914,9 +914,9 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 首EP域为global/单group普通Partial/Final；复合Final当前codec资格尚未证明，保vector接口且明确拒绝；公开HUGEINT等需要private carrier恢复的结果在最终输出资格处拒绝，不能把UUID交用户或偷偷cast SUM。[最终聚合两项](../../runs/test-runner/20261123-native-aggregate-lineage-r5/report.json)通过：global/单group、空/非空及projection/bare共8种组合另加同EP重放，COUNT(v)/COUNTSTAR独立DuckDB行袋相符；global固定2Stage/3map+1reducer，grouped固定2Stage/3map+4reducers（含空桶），共48 selected Tasks，编译session/runtime已释放；HUGEINT SUM必须命中实际public-result资格拒绝，不用泛化Unsupported吞掉其它失败。原container format26的flag不是输出state能力，验证须按native_output_fragment的权威output port取真实输出；legacy format3隐含state能力，后继codec用explicit flag。复用[首轮十项中的八项](../../runs/test-runner/20261123-native-aggregate-lineage/report.json)及[QueryExecution补验](../../runs/test-runner/20261123-native-aggregate-lineage-r2/report.json)；[Source输出角色的三项](../../runs/test-runner/20261123-native-aggregate-lineage-r4/report.json)通过，最终聚合两项覆盖后续Partial编码修订，未把所有历史通过项称最终全量重跑。旧source-free错误文字及container/format3 flag夹具按原协议修正；[flag诊断](../../runs/test-runner/20261123-native-aggregate-binding-diagnostic/report.json)、真实Source输出schema交接及Hash lineage错误保留报告。普通本地Partial并未继承桶布局，已移除误用的aggregate_lineage/format56承诺，保持原PartialAggregate capability；真实后续Hash writer按所选键重新分桶，不放松typed validation。b7babb54固定快照独立静态审查未发现可操作问题（未自行运行测试）。PG Aggregate、复合Final、其它phase、SortAggregate、source-free与取消/恢复未验，不升级整个Aggregate/Session模块。
 
 <a id="sort-aggregate-native-handoff-proposal"></a>
-### SortAggregate 的原生生产交接（实现待验证）
+### SortAggregate 的原生生产交接（分布式 lineage 阻塞）
 
-**状态：用户已批准公共backend/phase合同；已按确认范围接入源码与测试，尚未构建、运行验证或独立审查。** 本节承接上述聚合交接及[真实 RDD phase 合同](rdd-core.md#native-aggregate-rdd)。`ReplaceHashWithSortAgg` 的准备输出经实际 SortAggregate typed backend、native-ready、phase binding 和 RDD→EP 双 computation 消费；源码接线不等于生产验收通过。
+**状态：原公共backend/phase范围已获批准；既有实现已接源码与测试，两项 RDD 单测在限定复验通过，网络交接仍失败；下述新增 codec 合同尚未确认、未实现。** 本节承接上述聚合交接及[真实 RDD phase 合同](rdd-core.md#native-aggregate-rdd)。`ReplaceHashWithSortAgg` 的准备输出经实际 SortAggregate typed backend、native-ready、phase binding 和 RDD→EP 双 computation 消费；源码接线不等于生产验收通过。
 
 #### 已核读的固定机制
 
@@ -946,10 +946,38 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 
 使用原 PartialAggregate/FinalAggregate/CompleteAggregate 的完整域及 state 证明编码 core，随后用实际 `SortAggregateExec::output_ordering()` 和输出列对应生成 PartitionLocal Sort。只有实际声明非空输出 ordering 时生成该节点；resultExpressions/alias 丢失 key 时按原 alias-aware 合同处理，不能发明输出 key。原 child 的 required ordering 仍在准备及 RDD phase 资格处验证，输入 Sort 不因原生 core 可能使用 Hash 就被绕过；当前完整 Task compiler 的输出 Order 也不能直接交给普通 aggregate codec 冒充 core。
 
-此拆分沿两项既有机制接线，运行行为尚待验证：
+现拆分的局部计算可表达性不等于分布式 lineage 可证明性。[r2 报告](../../runs/test-runner/20261124-sort-aggregate-producer-r2/report.json)中 `native_aggregate_rdd` 与 `native_sort_aggregate_rdd` 通过，网络测试被 driver 的 `plan/typed_execution.cpp:1062` 拒绝：`native keyed operator requires Shuffle reads`。这不是 Worker 专有检查。测试先构造八个制品再执行网络查询，首个构造顺序为 replace=false、complete=false、empty=false；原日志没有逐 case 标识，静态顺序与日志归因分开，不能声称其余网络矩阵已执行。实际反例是保留输入 Sort 的 Final core 读内部 Narrow 边：
 
-- `native_planning/fragment.cpp::local_pipeline_contract` 只允许 P/F/Order/Limit 到唯一 GET，`serialize_native_local_pipeline_fragment` 不排除 state codec；`native_planning/task.cpp` 及 `master/planning/physical_fragment.cpp` 已对应 **39/40** 的 PartitionLocal Sort，其中 40 可携 native state。state 只能作为非排序 payload，`plan/physical_nodes.cpp::check_order` 仍禁止 AggregateState 当 key；Sort 输入输出须保相同 ValueId/ordinal、类型及完整 state signature，继续由原生适配搬运，不新增状态解释/serde。
-- `master/planning/physical_fragment.cpp` 已有 synthetic SortSpec，`native_planning/physical.cpp` 核真实 selected Spec 并生成 local Sort；`master/planning/physical_regions.cpp:103–150,347–409` 按真实 narrow 一对一分区映射融合为 NativeTaskRegion，`plan/physical_properties.cpp:396–453` 保留聚合完整输入域、Sort 的原分布及输出 ordering。core→Sort 交现 region selector 在同一原 Stage/Task 融合，真实 Exchange 仍是原物化边界；不新增 Task/Stage、IO 物化、输出权威或 Task 协议/格式版本，不放宽现 serializer/validator。若不能证明该双 computation 满足现融合条件，应停在具体反例，不把新增物化当作隐式实现选择。
+- `typed_execution.cpp:1041–1062` 对单 Task 的真实完整域可以提前接受；多 reducer 的普通 HashAggregate core 则要求直接 Shuffle。只有 HashJoin 或既有 format54/56/62 的限定路径可用 `native_tuple_layout` 沿 Narrow 继续认证。因此不能把本次报错先归因于 local Single Partial→Final，更不能把 Final 改成 RowLocal 消掉拒绝。
+- `native_tuple_layout:889–913` 每跳都需要父 computation 的 output_lineage，逐 key 回溯 source port/field、真实 HashShuffle 与 bucket 集合，并核未发布内部节点/最终 Task 的 bucket 身份。`protocol/task.cpp` 的 native_lineage 编解码只在21/28/50/54/56/60/61/62/63等明确格式登记，**39/40没有此字段**。只给 Final core 附54仍不能跨过输入 Sort。现39/40只证明合法 P/F/Order/Limit→唯一 GET，不证明任意输出列与输入 key 相同；同 schema/同列数不能替代直接 Slot 引用。
+- `NativeTaskRegion` 只保存 computation identity、NativeTaskFragment、内部 node/外部 port 绑定及 shared；selected PhysicalNode、ValueId 与 OrderSpec 不随 wire 传递。不能把 driver 编译期 typed 属性当作重放/Worker 可重新验证的事实。默认 Hash-lineage serializer也不接受含 Order 的普通 RowLocal 图，不能借旧21格式重解释本地 Sort。
+
+因此原“独立39/40 Sort 与聚合 core 拆分即可免新增 codec”的推断不足，现应停止于该真实边界，保完整 SortAggregate 目标及真实输入/输出 Sort，不缩减为无序结果，也不增加 Task/Stage 物化绕过。
+
+<a id="local-sort-lineage-codec-decision"></a>
+#### 待确认：local Sort lineage 的明确版本化资格
+
+拟新增 **fragment format66 / required Task protocol82**，一个格式以显式 state_codec flag 区分原生 state 与普通值；核查当前 `current_task_protocol=81`、已实现format上限64，未找到Task82实际实现。该分配**待确认，尚非已实现能力**。旧39/40的编码、解码、required protocol49/50及严格拒绝行为保持。SMJ 的format65身份保留，其原稿未实施/发布的required82占位同步改为后续83或更高、必须超过本localSort交付的82；这只调整未实现提案，不改写旧实际wire。Worker沿单调最大task_protocol准入，因此本次使用81之后紧接的82，不跳83留下能力空洞；Worker81在dispatch前拒绝新66/82，Worker82只接已实现准确格式、拒绝未实现SMJ65，不因上限提升就声称支持SMJ。
+
+最小资格、证明与消费如下：
+
+| 边界 | 拟增加的严格合同 |
+|---|---|
+| 新 local Sort codec 域 | 单来源、至少一个实际 PartitionLocal Order、原合法 Project/Filter；本次 producer 仅真实 ordering-only Sort，同一 native计算域，不接 Limit/Offset/TopN/Window/Join/Aggregate/Set/Generator/Range或来源重组。它仍是完整分区内的实际排序，不宣称建立 Hash 分布 |
+| source/key/输出映射 | 从实际 bound native 树按 ColumnBinding/Slot 逐层求直接引用；Order 只透传 child binding，Project 仅直接同类型 slot 能提供 lineage，Filter 不改值身份。声明输出ordinal→source port/field必须与重新计算结果完全相符；计算/变型/换source/缺key不得按shape或显示名保留证明。每个原分布键必须有准确映射，tuple要保全体键及原顺序，不能挑一个可证明字段代替整tuple |
+| 原生 state | state 只能作为非 key payload，保实际签发的 state identity、完整native类型、carrier/slot与buffer occurrence；复制/排序适配沿原DuckDB职责。AggregateState不作order/hash key，不用相同BLOB carrier推定state等价；新state flag、native payload及输出schema不一致须拒绝 |
+| 编码/恢复 | compiler 从真实 local Sort 树生成 native_lineage；native owner 的 restore 路径用同一受限matcher重算并核精确port/field/type/映射及state资格。wire metadata不能自证；不得扩大普通 row_local、旧39/40或旧21的允许域 |
+| Final core 与现54 | 只对实际完整group域的 Final（Hash或Sort）在保直接可见 grouping key 时复用现54；54/56的选择仍取实际HashAggregate/PartialAggregate scope及已认证Hash域，不能按phase名字指定codec。key被result projection丢弃则本扩展拒绝该 narrow消费，不伪造key。不能给普通map Partial附56冒称继承Hash桶；Partial在实际Shuffle前仍原本地Partial capability。Complete及localSingle P/F仍走真实完整域证明，不从64以后的新格式外推其它聚合phase |
+| 递归桶证明 | typed_execution 通过既有54入口沿新Sort的已认证lineage回溯，每跳核完整key tuple、source port/field、真实producer及partition归属，最终仍命中真实HashShuffle的相同hash family/字段/桶集合，或原本已可证明的Single完整域；没有合法来源就拒绝。普通HashAggregate的直接Shuffle要求不放宽，Final不伪RowLocal，不伪Shuffle port |
+| 调度与旧Worker | 新fragment必须声明82，native region required protocol取所有child最大值；沿原Worker inventory与dispatch前兼容检查拒绝不支持的Worker，不以engine build字符串代替资格版本。旧39/40、54及原Task载荷没有重解释，无新增Stage/Task/Attempt/输出权威 |
+
+拟修改唯一 owner：`native_planning/fragment.hpp/.cpp` 的新matcher/lineage生成与restore重证，`native_planning/task.cpp` 的native/wire能力映射，`protocol/native_fragment.hpp`及`protocol/task.cpp`的格式/flags/native_lineage编解码和强拒绝、`protocol/task.hpp`的required能力上限；`spark_task/native_rdd.cpp`的选中Final core54/Sort66编译与`cli/native_rdd_execution.cpp`的准确消费资格；必要时在`plan/typed_execution.cpp`为新父格式增加准确角色拒绝及诊断，但不增加任意HashAggregate的Narrow豁免。模块依赖仍沿原native owner→协议值交接，不把DuckDB decoder反向引入纯plan/protocol验证器。
+
+新回归至少覆盖：纯值/state Sort的encode/restore与region重放、实际直接/重复Alias key映射、换port/字段/类型/tuple顺序/伪lineage/非法节点拒绝；Final54经真实Sort66 Narrow递归到原HashShuffle且bucket不变、key未显式保留时拒绝、普通Partial不获得56；旧39/40及旧Worker81准入不变，新Worker82对未实现SMJ65明确拒绝。网络继续原enabled/disabled P/F/Complete与cleanup-off矩阵，同Stage/Task/物化计数不变；最终reducer顺序与Complete顺序由原RemotePartitions reader核实，不宣称已直接测得Partial中间输出顺序。
+
+仍需比较的替代是把实际输入 Sort 吸收到一个受认证的 aggregate computation，让该 computation 直接读取原 Shuffle，再在 native 子树内执行该 Sort 与聚合。这样可避开“keyed core 的输入边为 Narrow”，减少一个内部 computation，不能据当前失败断言所有不增加wire字段的方案都不可能。但现普通 aggregate matcher 的 source/row_local 证明不穿 Order，且 SortAggregate 自身输出Order仍须恢复；该替代必须给出输入Sort实际参与执行、原完整group域/Hash family/桶、state、native encode/restore及旧Worker准入的共同证明，不能仅把whole Order+Aggregate交旧codec或去掉Sort。它也会改变原RDD→typed core/Sort分解的编译接缝，尚未实现或证明可在旧能力版本下兼容。
+
+当前推荐显式lineage，是因为它保留真实RegionIR的独立Sort/aggregate组合，把分布键的值身份及逐桶来源作为可持久化、可重放的局部证明扩展；成本是明确的新format/Task能力、严格decoder重证和旧Worker隔离，并非更快的性能结论。另一更小替代仅保Single完整域、继续拒绝多bucket输入Sort→Final，不能关闭已批准完整目标；不携wire证明的driver缓存/反向DuckDB decoder回调也未解决原重放/旧Worker准入，且扩大模块职责。新资格范围与协议影响需集中讨论确认后再实施；未确认前保现错误为可解释的明确拒绝，不改expected或删实际Sort来掩盖。
 
 #### 验证与关闭条件
 
@@ -960,7 +988,7 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 
 本节是来源核查与待确认方案，不是已实现能力。Sort/SMJ本地native compiler已有真实排序：`spark_task/join.cpp:140–154`在Join后恢复所声明LogicalOrder；但现Task codec不能证明该分布式域。`native_planning/fragment.cpp:1023–1118`的partition_contract只穿Project/Filter，外Order及两侧Order使普通codec退为Single；复合Join codec在1778附近直接拒绝。`local_pipeline_contract:1327`仅单输入，Hash lineage/MapPipeline/TopN也不是二输入ordered Join的合法替代；不能让普通Sort codec或native LogicalPlan直接执行测试冒充多Worker合同。
 
-建议最小方案是在现HashJoin码域下增加**显式且单独版本化的ordered-HashJoin资格**，默认serialize的保守行为保持。建议当前空闲fragment format 65、required Task protocol 82（当前current_task_protocol=81），由原Worker能力发现/调度前兼容检查隔离旧Worker，不复用固定native_engine_build_id的`cspark-native-20`来假称资格代码已随构建自动变更。新资格只允许一个普通Inner comparison Join、两隔离来源、已验证的完整同序native Hash键；两侧与输出的Order仅作分区内保行变换，允许既有合法Project/Filter，禁止混入Limit/TopN/Window/Aggregate/Set/其它Join、全局Range或域重组。encoder与Worker decoder共用重证逻辑，字段/port/类型/键/family/来源发生变化必须拒绝；不扩大普通row_local，不新增调度/Attempt/输出权威，不搬Spark逐行merge/hash计算到C++。
+建议最小方案是在现HashJoin码域下增加**显式且单独版本化的ordered-HashJoin资格**，默认serialize的保守行为保持。format65身份继续保留；其尚未实施/发布的required Task protocol82占位，按[local Sort lineage提案](#local-sort-lineage-codec-decision)改为后续83或更高（必须超过拟先交付的Sort82）。这不改变旧实际wire，也不表示SMJ已经支持；最终实施时由原Worker能力发现/调度前兼容检查隔离旧Worker，不复用固定native_engine_build_id的`cspark-native-20`来假称资格代码已随构建自动变更。新资格只允许一个普通Inner comparison Join、两隔离来源、已验证的完整同序native Hash键；两侧与输出的Order仅作分区内保行变换，允许既有合法Project/Filter，禁止混入Limit/TopN/Window/Aggregate/Set/其它Join、全局Range或域重组。encoder与Worker decoder共用重证逻辑，字段/port/类型/键/family/来源发生变化必须拒绝；不扩大普通row_local，不新增调度/Attempt/输出权威，不搬Spark逐行merge/hash计算到C++。
 
 涉及原owner：`native_planning/fragment.hpp/.cpp`资格与序列化、`native_planning/task.cpp`与`protocol/task.cpp`受管codec/所需协议、`protocol/task.hpp`能力上限、spark_task真实SMJ入口和原Worker能力报告/准入消费者；具体调用方须沿原入口成批修改。必要验证含普通/重复复合键、NULL/重复/空桶、两侧局部排序及输出排序、改变/伪造port或键/非法算子拒绝、encode/restore/重放、旧Worker在dispatch前拒绝、旧Hash/SHJ/Sort codec不变，以及原三Stage双Worker无hint/显式SMJ路径。范围和验证成本高于只接do_execute，但无需新Stage或wire数据载荷通道。
 
