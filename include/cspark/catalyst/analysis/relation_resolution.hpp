@@ -20,6 +20,7 @@
 #include "cspark/catalyst/analysis/unresolved_relation.hpp"
 #include "cspark/catalyst/analysis/time_travel_spec.hpp"
 #include "cspark/catalyst/expressions/bound_attribute.hpp"
+#include "cspark/catalyst/trees/planning_callable.hpp"
 namespace cspark::catalyst {
 class TemporaryViewRelation;
 struct RelationResolutionSettings {
@@ -27,23 +28,49 @@ struct RelationResolutionSettings {
     std::string version_key = "versionAsOf";
     std::string session_time_zone = "UTC";
 };
-class RelationResolution : public LookupCatalog {
-private:
-    const std::shared_ptr<CatalogManager> catalog_manager_;
-    const AttributeSeq::Resolver name_comparator_;
-    const RelationResolutionSettings settings_;
+class RelationResolutionSettingsStored {
+    friend struct FieldCodec<RelationResolutionSettings>;friend struct FieldRead<RelationResolutionSettingsStored>;
+    explicit RelationResolutionSettingsStored(std::tuple<std::string,std::string,std::string> &&v) noexcept:fields_(std::move(v)) {}
 public:
-    RelationResolution(std::shared_ptr<CatalogManager>, AttributeSeq::Resolver,
-                       LookupCatalogSettings = {}, RelationResolutionSettings = {});
-    virtual std::vector<std::string> expand_identifier(const std::vector<std::string> &) const;
-    virtual std::optional<LogicalPlan::Ptr> resolve_relation(
-        const std::shared_ptr<const UnresolvedRelation> &, std::optional<TimeTravelSpec> = {});
-    virtual std::optional<std::shared_ptr<const TemporaryViewRelation>> lookup_temp_view(
-        const std::vector<std::string> &) const;
-    const std::shared_ptr<SessionCatalog> v1_session_catalog;
-protected:
-    CatalogManager &catalog_manager() const override { return *catalog_manager_; }
+    RelationResolutionSettingsStored(RelationResolutionSettingsStored &&) noexcept=default;
+    RelationResolutionSettingsStored(const RelationResolutionSettingsStored &)=default;
+    void Trace(cppgc::Visitor *v) const { fields_.Trace(v); }
+private:PlanningFields<std::string,std::string,std::string> fields_;
+};
+template<> struct PlanningFieldTraits<RelationResolutionSettingsStored> {
+    static constexpr bool allowed=true;
+    static void trace(cppgc::Visitor *v,const RelationResolutionSettingsStored &x){x.Trace(v);}
+    static void pin_into(PlanningOwnerAccess &access,const RelationResolutionSettingsStored &){(void)access.frame_stamp();}
+};
+template<> struct FieldCodec<RelationResolutionSettings> {
+    using Stored=RelationResolutionSettingsStored;
+    static Stored store(PlanningOwnerAccess &,RelationResolutionSettings x){return Stored({std::move(x.timestamp_key),std::move(x.version_key),std::move(x.session_time_zone)});}
+};
+template<> struct FieldRead<RelationResolutionSettingsStored> {
+    using Local=RelationResolutionSettings;
+    static Local read(PlanningOwnerAccess &access,const RelationResolutionSettingsStored &x){(void)access.frame_stamp();return {x.fields_.get<0>(),x.fields_.get<1>(),x.fields_.get<2>()};}
+};
+class RelationResolution : public execution::PlanningHeapObject,public LookupCatalog {
+public:
+    using NameComparator=PlanningClosure<bool(const std::string &,const std::string &)>;
 private:
+    using StoredComparator=FieldCodec<NameComparator>::Stored;
+    struct GCArgs { LookupBaseGCArgs lookup;std::tuple<cppgc::Member<const CatalogManager>,StoredComparator,RelationResolutionSettingsStored,cppgc::Member<const SessionCatalog>> fields; };
+    friend struct NodeFactory<RelationResolution>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,NameComparator,LookupCatalogSettings = {},RelationResolutionSettings = {});
+public:
+    RelationResolution(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),LookupCatalog(access,std::move(args.lookup)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);LookupCatalog::Trace(visitor);fields_.Trace(visitor); }
+    virtual std::vector<std::string> expand_identifier(const std::vector<std::string> &) const;
+    virtual std::optional<LogicalPlan::Ptr> resolve_relation(const PlanningBorrow<const UnresolvedRelation> &,std::optional<TimeTravelSpec> = {}) const;
+    virtual std::optional<PlanningBorrow<const TemporaryViewRelation>> lookup_temp_view(const std::vector<std::string> &) const;
+    PlanningBorrow<const SessionCatalog> v1_session_catalog() const {auto access=CurrentAccess::get();return access.local(fields_.get<3>());}
+protected:
+    PlanningBorrow<const CatalogManager> catalog_manager() const override {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+private:
+    NameComparator name_comparator() const {auto access=CurrentAccess::get();return FieldRead<StoredComparator>::read(access,fields_.get<1>());}
+    RelationResolutionSettings settings() const {auto access=CurrentAccess::get();return FieldRead<RelationResolutionSettingsStored>::read(access,fields_.get<2>());}
     bool is_referred_temp_view_name(const std::vector<std::string> &) const;
+    PlanningFields<cppgc::Member<const CatalogManager>,StoredComparator,RelationResolutionSettingsStored,cppgc::Member<const SessionCatalog>> fields_;
 };
 } // namespace cspark::catalyst

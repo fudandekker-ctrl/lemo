@@ -21,28 +21,32 @@
 #include "cspark/catalyst/analysis/function_registry.hpp"
 namespace cspark::catalyst {
 // Source name routing and expression validation; builders own native binding.
-class FunctionResolution : public LookupCatalog {
+class FunctionResolution : public execution::PlanningHeapObject,public LookupCatalog {
+private:
+    struct GCArgs { LookupBaseGCArgs lookup;std::tuple<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,cppgc::Member<const SessionCatalog>,cppgc::Member<const FunctionRegistry>> fields; };
+    friend struct NodeFactory<FunctionResolution>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,PlanningBorrow<const RelationResolution>,PlanningBorrow<const FunctionRegistry> = {},LookupCatalogSettings = {});
 public:
-    FunctionResolution(std::shared_ptr<CatalogManager>, std::shared_ptr<RelationResolution>,
-        std::shared_ptr<const FunctionRegistry> internal_registry = {}, LookupCatalogSettings settings = {});
-    virtual Expression::Ptr resolve_function(const std::shared_ptr<const UnresolvedFunction> &) const;
+    FunctionResolution(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),LookupCatalog(access,std::move(args.lookup)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override {PlanningHeapObject::Trace(visitor);LookupCatalog::Trace(visitor);fields_.Trace(visitor);}
+    virtual Expression::Ptr resolve_function(const PlanningBorrow<const UnresolvedFunction> &) const;
     virtual Expression::Ptr resolve_builtin_or_temp_function(const std::vector<std::string> &, const Expression::Children &,
-        const std::shared_ptr<const UnresolvedFunction> &) const;
+        const PlanningBorrow<const UnresolvedFunction> &) const;
     virtual LogicalPlan::Ptr resolve_builtin_or_temp_table_function(const std::vector<std::string> &, const Expression::Children &) const;
     static bool has_lambda_and_resolved_arguments(const Expression::Children &);
     virtual FunctionRegistry::Info lookup_builtin_or_temp_function(const std::vector<std::string> &,
-        std::shared_ptr<const UnresolvedFunction> unresolved = {}) const;
+        PlanningBorrow<const UnresolvedFunction> unresolved = {}) const;
     virtual FunctionRegistry::Info lookup_builtin_or_temp_table_function(const std::vector<std::string> &) const;
 protected:
-    CatalogManager &catalog_manager() const override { return *catalog_manager_; }
+    PlanningBorrow<const CatalogManager> catalog_manager() const override {auto access=CurrentAccess::get();return access.local(fields_.get<0>()); }
 private:
     Expression::Ptr validate_function(Expression::Ptr, size_t num_args, const UnresolvedFunction &) const;
     Expression::Ptr resolve_v1_function(const Identifier &, const Expression::Children &, const UnresolvedFunction &) const;
-    Expression::Ptr resolve_v2_function(const std::shared_ptr<CatalogPlugin> &, const Identifier &,
+    Expression::Ptr resolve_v2_function(const PlanningBorrow<const CatalogPlugin> &, const Identifier &,
         const Expression::Children &, const UnresolvedFunction &) const;
-    const std::shared_ptr<CatalogManager> catalog_manager_;
-    const std::shared_ptr<RelationResolution> relation_resolution_;
-    const std::shared_ptr<SessionCatalog> v1_session_catalog_;
-    const std::shared_ptr<const FunctionRegistry> internal_registry_;
+    PlanningBorrow<const RelationResolution> relation_resolution() const {auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
+    PlanningBorrow<const SessionCatalog> v1_session_catalog() const {auto access=CurrentAccess::get();return access.local(fields_.get<2>());}
+    PlanningBorrow<const FunctionRegistry> internal_registry() const {auto access=CurrentAccess::get();return access.local(fields_.get<3>());}
+    PlanningFields<cppgc::Member<const CatalogManager>,cppgc::Member<const RelationResolution>,cppgc::Member<const SessionCatalog>,cppgc::Member<const FunctionRegistry>> fields_;
 };
 } // namespace cspark::catalyst
