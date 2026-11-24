@@ -71,7 +71,7 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 
 **验收与未决项：** 实施前明确停止状态发布、异步访问围栏、event thread自停及异常交付接口；源对象身份和共享/终态变更是本项验收，不以容器size为零代替。共享路径先以固定源已覆盖的map Job与下游result Job共享祖先、不同dependency的map Jobs共享祖先为依据，验证一方结束另一方继续；直接重复提交同一final map Stage须先补齐上段入口证据。还须覆盖no-kill后正常完成、map listener抛异常、stop/onError、外部保留job或stage、迟到事件与最后有效根释放，检查回链与weak/析构两个oracle。任意listener/resultHandler闭包、source等未穷尽引用不能声称已回收；引入时进入该owner的持有合同。DAGSchedulerSuite:5194–5203只检查集合，不是回链/析构证据；其测试event loop:78–90重写onError，不能当生产onError覆盖。
 
-**Task主链路的另一个适配边界：** Task.scala全文已核读。run:95–169包含blockManager.registerTask、TaskContext建立、InputFileBlockHolder、plugin及memoryStore解卷内存清理；这些不能通过复制Spark单机内存管理器来实现。Task-local资源仍归DuckDB，serializedTaskMetrics/native codec、MetricsSystem来源和引擎完成/取消清理须给出实际适配后再启用run。TaskContext.scala:164–191的runTaskWithListeners要求原错误身份及suppressed listener错误同时交付；现有C++exception_ptr不能附加任意JVM Throwable字段，本次沿原ListenerError实现[拥有型本地附件](#task-error-attachment-adaptation)，未验证；不新增Task空实现或metrics provider，也不据此启用完整source Task.run。
+**Task主链路的另一个适配边界：** Task.scala全文已核读。run:95–169包含blockManager.registerTask、TaskContext建立、InputFileBlockHolder、plugin及memoryStore解卷内存清理；这些不能通过复制Spark单机内存管理器来实现。Task-local资源仍归DuckDB，serializedTaskMetrics/native codec、MetricsSystem来源和引擎完成/取消清理须给出实际适配后再启用run。TaskContext.scala:164–191的runTaskWithListeners要求原错误身份及suppressed listener错误同时交付；现有C++exception_ptr不能附加任意JVM Throwable字段，本次沿原ListenerError实现[拥有型本地附件](#task-error-attachment-adaptation)，首包按具名报告有限验证；不新增Task空实现或metrics provider，也不据此启用完整source Task.run。
 
 
 <a id="native-result-job-handoff"></a>
@@ -376,8 +376,8 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 | 原合同与范围 | 当前实际接缝 | 必要补齐与验收边界 |
 |---|---|---|
 | Task.scala:68-117，metrics恢复、CPUs>0、捕获本次环境、registerTask与构造Context | TaskMetrics对象/注册已有；TaskContextImpl已消费[真实MetricsSystem来源查询](#metrics-system-sources)，现可构造；应用生命周期/Task宿主仍未安装，TaskMemoryManager只有forward | 先补实际指标来源/环境角色与Task持有同一attempt/context，不能用空provider宣称可运行；JVM closure serializer/native metrics附件映射尚须核准 |
-| :119-147与TaskContext.scala:164-191，TLS/运行线程、预kill、body、failure/completion监听器与finally | NativeExecution Worker已接TLS、原listener helper及本地错误附件，未验证；完整source Task owner未接 | 预取消必须阻止body；body原异常仍为主异常，监听器失败不得跳过其它收尾；C++本地拥有附件已按[错误接缝](#task-error-attachment-adaptation)实现，远程结构化交接仍未批准，不能吞错或换成仅成功回调 |
-| :148-168，释放本次环境资源、finally清TLS且保留Task.context供FetchFailed观察 | NativeTaskIterator直接路径使用Context completion；生产Worker已沿既有TaskSpec安装native Context，DuckDB资源/退出仍归原owner，未验证 | DuckDB继续拥有本地内存/spill；源unroll heap/offheap释放不能照搬成第二内存管理器。实际native清理与资源唤醒替代须保留错误/寿命约束后接入，不把completion当候选发布或槽位释放 |
+| :119-147与TaskContext.scala:164-191，TLS/运行线程、预kill、body、failure/completion监听器与finally | NativeExecution Worker已接TLS、原listener helper及本地错误附件，按本节首包报告有限验证；完整source Task owner未接 | 预取消必须阻止body；body原异常仍为主异常，监听器失败不得跳过其它收尾；C++本地拥有附件已按[错误接缝](#task-error-attachment-adaptation)实现，远程结构化交接仍未批准，不能吞错或换成仅成功回调 |
+| :148-168，释放本次环境资源、finally清TLS且保留Task.context供FetchFailed观察 | NativeTaskIterator直接路径使用Context completion；生产Worker已沿既有TaskSpec安装native Context，DuckDB资源/退出仍归原owner，限定范围已验证 | DuckDB继续拥有本地内存/spill；源unroll heap/offheap释放不能照搬成第二内存管理器。实际native清理与资源唤醒替代须保留错误/寿命约束后接入，不把completion当候选发布或槽位释放 |
 | :200-219，非零内部metrics加外部accums，失败过滤countFailedValues | [真实Task收集](#task-core)已消费TaskMetrics/Accumulator标记 | resultSize=0例外/原对象身份已验；独立实例恢复/回传与driver接纳未闭合 |
 | :231-248，保存提前kill原因，同monitor检查interruptible后立即signal或pending | [Task.kill](#task-core)已消费原monitor/pending与signal引用；Worker同Attempt取消仍为唯一生产owner | native signal尚未装入实际run线程/Worker连接；完整预取消、线程唤醒和IO停止仍须组合验证 |
 
@@ -389,9 +389,9 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 
 
 <a id="worker-task-context-proposal"></a>
-### Worker NativeExecution TaskContext（首包已实现，未验证）
+### Worker NativeExecution TaskContext（首包有限闭合）
 
-**首包身份域、零 wire 生命周期与完整本地错误附件已获批准并实现，尚未构建、运行测试或完成独立审查。** 取证基线为 `aa8f6502`；`Task.run` 完整 source 宿主及 metrics 恢复仍按[Task 基类状态](#task-core)明确拒绝。远程结构化附件和额外运行元数据的协议扩展尚未批准。 目标是给现有 Worker 的一次真实 EP Task 安装上下文与原 body/listener 生命周期，不增加 Task 类壳、第二 Attempt/指标权威或逐条 RDD 解释执行。生产当前不调用 `scheduler::Task::run`：`WorkerServer::Impl::grow_threads → execute → WorkerNode::execute → execute_task` 已完成 DuckDB 计算，Unsupported 不能解释成生产执行中断。唯一状态/发布/资源退出 owner 仍见[Worker 合同](../design/worker.md#task-execution-contract)。
+**首包身份域、零 wire 生命周期与完整本地错误附件已实现，完成产品构建、限定范围测试与固定源码独立复审。** 证据按本节末尾区分首轮九项通过和修正后两项复验，不把首轮失败报告写成整体通过。 取证基线为 `aa8f6502`；`Task.run` 完整 source 宿主及 metrics 恢复仍按[Task 基类状态](#task-core)明确拒绝。远程结构化附件和额外运行元数据的协议扩展尚未批准。 目标是给现有 Worker 的一次真实 EP Task 安装上下文与原 body/listener 生命周期，不增加 Task 类壳、第二 Attempt/指标权威或逐条 RDD 解释执行。生产当前不调用 `scheduler::Task::run`：`WorkerServer::Impl::grow_threads → execute → WorkerNode::execute → execute_task` 已完成 DuckDB 计算，Unsupported 不能解释成生产执行中断。唯一状态/发布/资源退出 owner 仍见[Worker 合同](../design/worker.md#task-execution-contract)。
 
 **固定上游依据。** Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，本次复核 `Task.scala:95–169`、`TaskContext.scala:164–191`、`TaskContextImpl.scala:141–146,203–265`、`Executor.scala:640–695,772–815,868–875` 及 `TaskContextSuite.scala:153–272`。`runTaskWithListeners` 只包含预中断检查、body、failure/completion；body 原 Throwable 保持身份，监听器错误附属到它，finally 再次 markCompleted 但不重跑已完成监听器。body 成功而 completion 失败时，failure listeners 也必须运行，整体失败。CPU/环境登记、metrics 恢复、TLS、plugin、外层内存清理、结果前再查取消及宿主运行登记不属于该 helper。现有原生代码只能适配这些实际宿主，不能据 helper 完成宣称整个 Task.run/Executor 已迁入；JVM closure、unroll 内存和 GC 指标不照搬。
 
@@ -415,7 +415,7 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 
 **现消费者的安全限制（不能据 NativeExecution 类型存在放行所有回调）。** 当前 `NativeBatchRDD::compute`（`src/spark_task/native_rdd.cpp`）读取 partition_id 校验真实分区；`ShuffleWriteProcessor::create_metrics_reporter` 读取 task_metrics；`Task::collect_accumulator_updates` 读取 task_metrics，`Task::kill` 的不可中断日志读取 task_attempt_id；`SQLExecutionRDD::compute` 查询 local properties。上述 source 路径不能改用不完整 native Context。`NativeTaskIterator` 自身只依赖 create_resource_uninterruptibly/中断检查/完成监听器，但其现 NativeBatchRDD 调用方仍需 source partition，不能仅因 iterator 可用就声称整条 RDD 路径兼容。
 
-另外有**自动 TLS 消费者**：`src/sql/internal/sql_conf_scope.cpp::SQLConf::get` 发现 TaskContext 后构造 ReadOnlySQLConf，后者立即读取 get_local_properties；`src/rdd/accumulator.cpp::read_object` 会向当前 Context 注册真实 accumulator。没有 properties/metrics 的 native Context 会使这些路径明确失败，不能静默跳过或造 empty metrics 修补。当前核对 Worker→task_execution→fragment/Executor、storage/transport 路径未发现上述 source 调用；这只支持现固定 native body 的候选安装域，不保证未来 plugin/监听器任意调用安全。已准备实际 SQLConf/accumulator 自动 TLS 拒绝及 source 恢复的跨模块断言，仍待运行；触发上述路径则必须先接真实来源或缩小安装域，不能以 Unsupported 作为生产兼容证明。已安装的 source Context/已有 listener 不能原地降级为 native 域；并行/嵌套 scope 退出恢复原同一 Context。
+另外有**自动 TLS 消费者**：`src/sql/internal/sql_conf_scope.cpp::SQLConf::get` 发现 TaskContext 后构造 ReadOnlySQLConf，后者立即读取 get_local_properties；`src/rdd/accumulator.cpp::read_object` 会向当前 Context 注册真实 accumulator。没有 properties/metrics 的 native Context 会使这些路径明确失败，不能静默跳过或造 empty metrics 修补。当前核对 Worker→task_execution→fragment/Executor、storage/transport 路径未发现上述 source 调用；这只支持现固定 native body 的候选安装域，不保证未来 plugin/监听器任意调用安全。实际 SQLConf/accumulator 自动 TLS 拒绝及 source 恢复的跨模块断言已在首轮报告通过；触发上述路径则必须先接真实来源或缩小安装域，不能以 Unsupported 作为生产兼容证明。已安装的 source Context/已有 listener 不能原地降级为 native 域；并行/嵌套 scope 退出恢复原同一 Context。
 
 **仍未闭合的 source 主干。** `scheduler::Task::run` 仍需真实 source→EP Task 映射、attempt/资源与 metrics 宿主；NativeBatchRDD/NativeTaskIterator 的直接 Context 路径不能作为 Worker source Task.run 完成证据。首包没有新增 Task 派生包装，也没有启用缺少真实字段的 source consumer。
 
@@ -458,16 +458,16 @@ sidecar 在本轮 scope/结束诊断期间拥有异常；execute 的 Context/TLS
 
 本次实现涉及 `include/cspark/rdd/task_context.hpp` / `src/rdd/task_context.cpp` 的身份域、只读 EP identity/原 helper 与错误附件；`src/worker/server.cpp` 的实际 scope/body/发布边界；原 TaskRuntime/token 与 task_execution 直接复用，未修改这两处实现。原 TaskRuntime 状态转换和 Task execution RAII 不因接 Context 重写。若选择 source-only 或启用额外元数据，再涉及 `src/master/query/native_job.cpp`、`src/master/scheduling/task_set_manager.cpp`、`src/plan/typed_execution.cpp`、`include/cspark/protocol/remote_task.hpp` / `src/protocol/remote_task.cpp`、`src/protocol/task_replay.hpp`、`src/protocol/worker_wire.cpp`、`proto/values.proto`、`src/worker/client.cpp` 及既有 snapshot/协商入口。只有 source Task 真有生产 host 时才改 `src/scheduler/task.cpp`；TaskMetrics 恢复/driver 接纳另需原 metrics owner 的真实消费者，首个 native scope 不宣称完成。
 
-以下列出新增断言及须复用的原回归边界，统一验证时先 list 选择；本次未运行：
+以下列出首包断言与复用边界；具体通过项见本节报告，未包含的扩展仍是后续验证计划：
 
 - `tests/rdd/task_context_test.cpp`：source 兼容、native 身份原值且缺 getter 明确拒绝；SQLConf 自动 TLS、accumulator.read_object、NativeBatchRDD/ShuffleWriteProcessor 必需字段消费者的安全安装/拒绝边界；固定上游的 body 原异常身份/类型、全部 LIFO 回调、成功 completion 失败触发 failure、嵌套 listener 再失败、重复 completion；附件活过 Context 且最终释放，无强引用环。
 - `tests/worker/task_runtime_contracts.cpp` 及现 fault worker/CLI Native Job 真实用例：并行 Worker Task TLS 独立；预取消不入 body、输入准备失败、计算中取消、输入排空 FetchFailed、候选准备及最后发布窗口取消；原分类/恢复身份、候选发布、执行计数和槽位直到真实退出才释放。保持现 fault 强度/超时/资源要求，不为了测试新增核心 RPC 或阻塞 Worker 状态锁。
 - 实际 DuckDB 计算成功/失败、native stream/Writer 关闭边界；监听器失败不能发布候选，也不能跳过原停止/排空/退出。沿用现真实流测试，不把直接 NativeTaskIterator UT 当 Worker 接通证据。
 - 若扩展 wire：`tests/protocol/task_test.cpp` 等原封套/重放用例覆盖同 Attempt 改 Context 元数据拒绝、快照保真、能力不足调度前拒绝、Stage computation cache 复用及直接/远程入口一致；不改 Task82 Sort 原断言。模块边界、文档与完整改动的独立审查按原 owner 执行。
 
-**首轮里程碑与修正状态：** `5dd301a0` 的[本次报告](../../runs/test-runner/20261124-native-worker-context-milestone/report.json)记录11项主检查9通过2失败，文档检查通过；通过项包括 source Task/Context、自动 SQLConf/accumulator 反例、native iterator 与并发恢复。新增 Context 用例在进入 Worker 前因误传两个输入 occurrence 违反原三 map fixture 不变量，已恢复原 `{a,b,a}` 输入域，未改三 map oracle。另一条原 publication cleanup 的 baseline 通过、unwind 失败：新 lambda 使 InputCleanup 在 publish/succeed 之前析构，原 fault 在 remove_staged_files 暂停时正确要求已成功而仍占执行槽位。修正仅将同一 InputCleanup guard 保留到 execute 外层原退出点；原 gate、发布/删除/配额和退出状态机不变。固定 Spark `Task.scala:146–168` 的 Task finally 与 `Executor.scala:640–675,772–775` 的外层资源/成功报告用于区分 body 与宿主退出职责，不宣称 JVM artifact 生命周期与本项目完全相同。两项修正尚未重建或补验，不把9项通过外推为整包验收。
+**首轮里程碑与修正状态：** `5dd301a0` 的[本次报告](../../runs/test-runner/20261124-native-worker-context-milestone/report.json)记录11项主检查9通过2失败，文档检查通过；通过项包括 source Task/Context、自动 SQLConf/accumulator 反例、native iterator 与并发恢复。新增 Context 用例在进入 Worker 前因误传两个输入 occurrence 违反原三 map fixture 不变量，已恢复原 `{a,b,a}` 输入域，未改三 map oracle。另一条原 publication cleanup 的 baseline 通过、unwind 失败：新 lambda 使 InputCleanup 在 publish/succeed 之前析构，原 fault 在 remove_staged_files 暂停时正确要求已成功而仍占执行槽位。修正仅将同一 InputCleanup guard 保留到 execute 外层原退出点；原 gate、发布/删除/配额和退出状态机不变。固定 Spark `Task.scala:146–168` 的 Task finally 与 `Executor.scala:640–675,772–775` 的外层资源/成功报告用于区分 body 与宿主退出职责，不宣称 JVM artifact 生命周期与本项目完全相同。两项修正随后随产品重新准备；`03c471fc` 的[受影响范围 r2 复验](../../runs/test-runner/20261124-source-projection-worker-context-r2/report.json)中 native_aqe_rdd_execution（15.58s）与 worker_publication_cleanup（2.28s）均通过，包含新增 Context 成功/completion 失败、取消附件及原 publication cleanup 故障组。该 r2 报告整体仍为 test-failure，因为另一项 catalyst_query_ingress 的 prepared fixture 失败；其独立修正见[r3](../../runs/test-runner/20261124-source-projection-ingress-r3/report.json)，不能称 r2 整体通过。原 InputCleanup P2 经固定源码快照独立复审已关闭，复审不替代运行证据。
 
-**验证与后续边界：** 首包已采用 native 身份域与完整本地诊断，不启用额外 wire。已准备 Context/helper、SQLConf/accumulator 自动 TLS 反例及真实 Worker 成功/completion 失败/运行取消下双监听器错误、实际日志附件与最终 Context 释放测试；新增两个独立执行，原 gate/数据/资源要求与 native_aqe_rdd_execution 的180秒超时未降低。源码实现和断言准备不等于验证通过，仍需统一构建、聚焦测试、原取消/排空/发布/退出回归及独立审查；仅 helper UT、字段结构或接口存在均不能关闭生产贯穿。Task.run 完整 source host、driver metrics 闭环和未启用 source-only 功能继续保持各自明确缺口，不笼统归因于规划图工作。
+**验证与后续边界：** 首轮九项通过保留其原源码/制品身份（source_sha256 `4f120e1adda8da616dd0b09fd8362f5847d855ffc6479a06cd26a486fba85340`）：accumulator、module_boundaries、native_task_iterator、network_concurrent_recovery、spark_native_rdd、sql_conf_scope、sql_execution_rdd、task_context、task_core；文档检查亦通过。后续修改涉及 Worker 输入 artifact 守卫和新增夹具输入，受影响的两个失败项由 r2 新制品验证（source_sha256 `e45b565fbf330493df138f4edd04523515ea2b9376af0d0998c54d49c2d1b282`），不重复声称九个未重新运行的二进制在新快照都重测通过。首包继续为 native 身份域与完整本地诊断，原 gate、数据、资源和180秒超时未降低；新增两个独立执行及 Context 逃逸 Worker 析构后的 token 观察已随 native_aqe 复验覆盖。该闭合范围不包含完整 source Task.run/driver metrics、额外运行元数据或远程结构化附件，也不代表完整 application 生命周期、任意插件/source consumer 或 nightly 已通过。
 
 <a id="metrics-system-sources"></a>
 ## MetricsSystem来源注册、命名与TaskContext查询
@@ -490,13 +490,13 @@ sidecar 在本轮 scope/结束诊断期间拥有异常；execute 的 Context/TLS
 
 
 <a id="task-error-attachment-adaptation"></a>
-## Task异常附属信息接缝（本地已实现，未验证）
+## Task异常附属信息接缝（本地首包有限闭合）
 
 固定TaskContext.scala:164-191在body抛错后继续调用failure/completion，将监听器异常addSuppressed到**同一个原Throwable**再抛出；finally仍调用completion。当前C++ ListenerError/TaskCompletionListenerException只覆盖监听器内部聚合，std::exception_ptr不能给任意原异常追加字段。不能直接包一层通用异常替换原对象：那会改变TaskKilledException/引擎错误的catch分类；也不采用进程级exception_ptr→附属信息全局表。
 
 本地适配已获批准并实现：TaskExecutionErrors 保持 body 原 exception_ptr 和每次真实 listener 聚合异常；嵌套 ListenerError、suppressed 与 previous_error 仍由原拥有结构保留，不做全局去重。Worker 外层执行线程持本轮 sidecar，Context/TLS 退出、原 catch 分类之后才完整格式化到实际本地日志；本轮结束释放，原异常类型/取消与 FetchFailed 裁决不变。正常 body 的 completion 失败仍使 Task 失败；原监听器状态机未复制。具体宿主和寿命归[生产贯穿](#worker-task-context-proposal)。
 
-测试代码已覆盖原异常身份、取消、failure/completion 混合错误及嵌套失败、附件跨 Context 释放后寿命、实际 Worker 日志与退出，但尚未构建运行/独立审查。完整 source TaskEndReason 附件回传、额外 Context 运行元数据及其 wire 仍未批准；本地日志不作为它们已完成的证据。
+原异常身份、取消、failure/completion 混合错误及嵌套失败、附件跨 Context 释放后寿命、实际 Worker 日志与退出已有本节[首包具名证据](#worker-task-context-proposal)，固定源码复审关闭已确认 P2；首轮失败和后续补验分别保留。完整 source TaskEndReason 附件回传、额外 Context 运行元数据及其 wire 仍未批准；本地日志不作为它们已完成的证据。
 
 
 <a id="metrics-system-lifecycle"></a>
@@ -542,7 +542,7 @@ sidecar 在本轮 scope/结束诊断期间拥有异常；execute 的 Context/TLS
 | kill先发布reason，context存在时在同一monitor内判interruptible；直接mark后才读取thread并interrupt，或日志后捕获thread放pending | native reason/context/signal通过原子shared引用发布，TaskContext原递归monitor不变；空文本仍表示被取消，重复调用保留源覆盖/再次signal行为，不按“幂等”注释自行去重 | Context在每次运行应稳定绑定同一对象；此处强持原Context，未安装生产run时点。native callback只承接同一执行线程/取消handle角色，不强杀线程，尚未接Worker同Attempt取消owner |
 | Option[Thread]捕获与生命周期 | 每个signal为shared-owned同一callable，pending复制只持该引用，不复制mutable closure；读取时点保留原先mark/日志后顺序。shared-owned Task方法帧保活receiver，避免callback释放最后外部引用导致悬空 | 实际Task.run安装Thread/Context、预kill再传播和body前取消检查仍缺；信号夹具不证明实际跨线程唤醒/IO取消或任意闭包GC |
 | collectAccumulatorUpdates：Context null返回空；内部nonZero（含resultSize例外）后拼外部；失败仅过滤外部countFailedValues | 真实TaskContextImpl→真实TaskMetrics，内部与外部getter按源各读一次，外部筛选在withExternalAccums锁范围内完成；保持元素身份/重复和零值外部。缺metrics或失败时null外部元素明确报错，不返回假空结果 | collect不调用本Task.metrics来替代Context指标，不注册/重置/合并driver值；heartbeat/跨实例恢复/实际回传和Attempt接纳仍未接 |
-| 原run入口与metrics lazy getter | run保留最先CPUs>0 guard，随后整个native运行接缝明确Unsupported；metrics同样拒绝未装的serializer恢复，失败允许下次重试，不造empty TaskMetrics | 完整source run正文、环境注册/插件/Barrier/内存清理仍未接；Worker native Context/helper及[本地错误附件](#task-error-attachment-adaptation)已实现待验证，没有错误包装或全局异常表，远程结构化附件未批准 |
+| 原run入口与metrics lazy getter | run保留最先CPUs>0 guard，随后整个native运行接缝明确Unsupported；metrics同样拒绝未装的serializer恢复，失败允许下次重试，不造empty TaskMetrics | 完整source run正文、环境注册/插件/Barrier/内存清理仍未接；Worker native Context/helper及[本地错误附件](#task-error-attachment-adaptation)已按首包报告有限验证，没有错误包装或全局异常表，远程结构化附件未批准 |
 | TaskSet/DAGSchedulerEvent typed peer | TaskSet现包含真实Task基类，Begin/Completion/Speculative等字段保留同一原Task引用；非空Task数组可以保持原对象和顺序 | 只是提交描述与事件引用，不是TaskScheduler真实提交、DAG handler或DuckDB计算执行 |
 
 **待补及完成条件：** 源构造的默认properties与默认TaskMetrics序列化便捷形态未提供；当前必须显式交接这些引用，不默认填fake bytes或新指标。完成须接原注册/原生恢复provider后验证正确来源、独立实例恢复及真实Task下游。完整run、native线程signal安装、Task函数/序列化/TaskEndReason与已批准终态清理是主干；计时/日志格式、额外参数重载与非阻塞类型分支归本节后补，不缩减最终目标。生产C++/DuckDB内存与spill职责不改变。
