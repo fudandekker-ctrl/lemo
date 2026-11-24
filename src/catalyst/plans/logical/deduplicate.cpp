@@ -19,38 +19,49 @@
 #include <limits>
 
 namespace cspark::catalyst {
-Deduplicate::Deduplicate(Attributes keys,Ptr child) : UnaryNode(std::move(child)),keys_(std::move(keys)) {
-    for (const auto &key:keys_) if (!key) throw std::invalid_argument("Deduplicate key is missing");
+Deduplicate::GCArgs Deduplicate::prepare(PlanningOwnerAccess &access, Attributes keys, Ptr child) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    for (const auto &key : keys) if (!key) throw std::invalid_argument("Deduplicate key is missing");
+    StoredKeys stored; stored.reserve(keys.size());
+    for (const auto &key : keys) stored.push_back(access.member(key));
+    return {std::move(origin), std::move(children), {std::move(stored)}};
 }
+Deduplicate::Deduplicate(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 LogicalPlan::Ptr Deduplicate::copy_with_expressions(Expressions expressions) const {
+    auto access = CurrentAccess::get();
     Attributes keys;
     for (const auto &expression:expressions) {
-        auto attribute=std::dynamic_pointer_cast<const Attribute>(expression);
+        auto attribute=access.cast<const Attribute>(expression);
         if (!attribute) throw std::invalid_argument("Deduplicate keys require Attribute");
         keys.push_back(std::move(attribute));
     }
-    return std::make_shared<Deduplicate>(std::move(keys),child());
+    return NodeFactory<Deduplicate>::make(access, std::move(keys),child());
 }
 bool Deduplicate::same_parameters(const LogicalPlan &other) const {
     const auto &d=static_cast<const Deduplicate &>(other);
-    if (keys_.size()!=d.keys_.size()) return false;
-    for (size_t i=0;i<keys_.size();++i) if (!keys_[i]->fast_equals(*d.keys_[i])) return false;
+    if (fields_.get<0>().size()!=d.fields_.get<0>().size()) return false;
+    const auto values=keys(), other_values=d.keys();
+    for (size_t i=0;i<values.size();++i) if (!values[i]->fast_equals(*other_values[i])) return false;
     return true;
 }
 size_t Deduplicate::parameter_hash() const {
-    size_t hash=keys_.size();
-    for (const auto &key:keys_) hash^=key->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);
+    size_t hash=fields_.get<0>().size();
+    for (const auto &key:keys()) hash^=key->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);
     return hash;
 }
 std::string Deduplicate::arg_string(size_t fields) const {
+    const auto values=keys();
     std::string result="[";
-    for (size_t i=0;i<std::min(fields,keys_.size());++i) {if (i) result+=", ";result+=keys_[i]->simple_string(fields);}
+    for (size_t i=0;i<std::min(fields,values.size());++i) {if (i) result+=", ";result+=values[i]->simple_string(fields);}
     return result+']';
 }
 std::string Deduplicate::code_arguments() const {return arg_string(std::numeric_limits<size_t>::max())+','+child()->as_code();}
 AnyTreeNode::JsonFields Deduplicate::json_fields() const {
     std::string keys="[";
-    for (const auto &key:keys_) {if (keys.size()>1) keys+=',';keys+=key->to_json();}
+    for (const auto &key:this->keys()) {if (keys.size()>1) keys+=',';keys+=key->to_json();}
     return {{"keys",keys+']'},{"child",child()->to_json()}};
 }
 } // namespace cspark::catalyst

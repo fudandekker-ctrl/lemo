@@ -19,44 +19,63 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 
 namespace cspark::catalyst {
-GlobalLimit::GlobalLimit(Expression::Ptr expression,Ptr child)
-    : UnaryNode(std::move(child)),limit_expr_(std::move(expression)) {
-    if (!limit_expr_) throw std::invalid_argument("null GlobalLimit expression");
+GlobalLimit::GCArgs GlobalLimit::prepare(PlanningOwnerAccess &access, Expression::Ptr expression, Ptr child) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (!expression) throw std::invalid_argument("null GlobalLimit expression");
+    return {std::move(origin), std::move(children), {access.member(expression)}};
 }
+GlobalLimit::GlobalLimit(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 std::optional<int64_t> GlobalLimit::max_rows() const {
-    const auto value=IntegerLiteral::unapply(*limit_expr_);
+    const auto value=IntegerLiteral::unapply(*limit_expr());
     return value ? std::optional<int64_t>(*value) : std::nullopt;
 }
 LogicalPlan::Ptr GlobalLimit::copy_with_children(Children children) const {
-    return std::make_shared<GlobalLimit>(limit_expr_,children.at(0));
+    auto access = CurrentAccess::get();
+    return NodeFactory<GlobalLimit>::make(access, limit_expr(),children.at(0));
 }
 LogicalPlan::Ptr GlobalLimit::copy_with_expressions(Expressions expressions) const {
+    auto access = CurrentAccess::get();
     if (expressions.size()!=1) throw std::invalid_argument("GlobalLimit requires one expression");
-    return std::make_shared<GlobalLimit>(expressions.at(0),child());
+    return NodeFactory<GlobalLimit>::make(access, expressions.at(0),child());
 }
-LocalLimit::LocalLimit(Expression::Ptr expression,Ptr child,AliasProjectionOptions options)
-    : OrderPreservingUnaryNode(std::move(child),options),limit_expr_(std::move(expression)) {
-    if (!limit_expr_) throw std::invalid_argument("null LocalLimit expression");
+LocalLimit::GCArgs LocalLimit::prepare(PlanningOwnerAccess &access, Expression::Ptr expression, Ptr child, AliasProjectionOptions options) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (!expression) throw std::invalid_argument("null LocalLimit expression");
+    return {std::move(origin), std::move(children), options, {access.member(expression)}};
 }
+LocalLimit::LocalLimit(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : OrderPreservingUnaryNode(access, std::move(args.origin), std::move(args.children), args.options), fields_(std::move(args.fields)) {}
 std::optional<int64_t> LocalLimit::max_rows_per_partition() const {
-    const auto value=IntegerLiteral::unapply(*limit_expr_);
+    const auto value=IntegerLiteral::unapply(*limit_expr());
     return value ? std::optional<int64_t>(*value) : std::nullopt;
 }
 LogicalPlan::Ptr LocalLimit::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
     auto options=alias_projection_options();
-    if (children.at(0)!=child()) options.empty_to_null_ordering_compatible=false;
-    return std::make_shared<LocalLimit>(limit_expr_,children.at(0),options);
+    if (!access.same_identity(children.at(0),child())) options.empty_to_null_ordering_compatible=false;
+    return NodeFactory<LocalLimit>::make(access, limit_expr(),children.at(0),options);
 }
 LogicalPlan::Ptr LocalLimit::copy_with_expressions(Expressions expressions) const {
+    auto access = CurrentAccess::get();
     if (expressions.size()!=1) throw std::invalid_argument("LocalLimit requires one expression");
-    return std::make_shared<LocalLimit>(expressions.at(0),child(),alias_projection_options());
+    return NodeFactory<LocalLimit>::make(access, expressions.at(0),child(),alias_projection_options());
 }
-Offset::Offset(Expression::Ptr expression,Ptr child,AliasProjectionOptions options)
-    : OrderPreservingUnaryNode(std::move(child),options),offset_expr_(std::move(expression)) {
-    if (!offset_expr_) throw std::invalid_argument("null Offset expression");
+Offset::GCArgs Offset::prepare(PlanningOwnerAccess &access, Expression::Ptr expression, Ptr child, AliasProjectionOptions options) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (!expression) throw std::invalid_argument("null Offset expression");
+    return {std::move(origin), std::move(children), options, {access.member(expression)}};
 }
+Offset::Offset(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : OrderPreservingUnaryNode(access, std::move(args.origin), std::move(args.children), args.options), fields_(std::move(args.fields)) {}
 std::optional<int64_t> Offset::max_rows() const {
-    const auto value=IntegerLiteral::unapply(*offset_expr_);
+    const auto value=IntegerLiteral::unapply(*offset_expr());
     if (!value) return {};
     const auto bound=child()->max_rows();
     if (!bound) return {};
@@ -68,42 +87,54 @@ std::optional<int64_t> Offset::max_rows() const {
     return std::max<int64_t>(difference,0);
 }
 LogicalPlan::Ptr Offset::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
     auto options=alias_projection_options();
-    if (children.at(0)!=child()) options.empty_to_null_ordering_compatible=false;
-    return std::make_shared<Offset>(offset_expr_,children.at(0),options);
+    if (!access.same_identity(children.at(0),child())) options.empty_to_null_ordering_compatible=false;
+    return NodeFactory<Offset>::make(access, offset_expr(),children.at(0),options);
 }
 LogicalPlan::Ptr Offset::copy_with_expressions(Expressions expressions) const {
+    auto access = CurrentAccess::get();
     if (expressions.size()!=1) throw std::invalid_argument("Offset requires one expression");
-    return std::make_shared<Offset>(expressions.at(0),child(),alias_projection_options());
+    return NodeFactory<Offset>::make(access, expressions.at(0),child(),alias_projection_options());
 }
-Tail::Tail(Expression::Ptr expression,Ptr child,AliasProjectionOptions options)
-    : OrderPreservingUnaryNode(std::move(child),options),limit_expr_(std::move(expression)) {
-    if (!limit_expr_) throw std::invalid_argument("null Tail expression");
+Tail::GCArgs Tail::prepare(PlanningOwnerAccess &access, Expression::Ptr expression, Ptr child, AliasProjectionOptions options) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (!expression) throw std::invalid_argument("null Tail expression");
+    return {std::move(origin), std::move(children), options, {access.member(expression)}};
 }
+Tail::Tail(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : OrderPreservingUnaryNode(access, std::move(args.origin), std::move(args.children), args.options), fields_(std::move(args.fields)) {}
 std::optional<int64_t> Tail::max_rows() const {
-    const auto value=IntegerLiteral::unapply(*limit_expr_);
+    const auto value=IntegerLiteral::unapply(*limit_expr());
     return value ? std::optional<int64_t>(*value) : std::nullopt;
 }
 LogicalPlan::Ptr Tail::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
     auto options=alias_projection_options();
-    if (children.at(0)!=child()) options.empty_to_null_ordering_compatible=false;
-    return std::make_shared<Tail>(limit_expr_,children.at(0),options);
+    if (!access.same_identity(children.at(0),child())) options.empty_to_null_ordering_compatible=false;
+    return NodeFactory<Tail>::make(access, limit_expr(),children.at(0),options);
 }
 LogicalPlan::Ptr Tail::copy_with_expressions(Expressions expressions) const {
+    auto access = CurrentAccess::get();
     if (expressions.size()!=1) throw std::invalid_argument("Tail requires one expression");
-    return std::make_shared<Tail>(expressions.at(0),child(),alias_projection_options());
+    return NodeFactory<Tail>::make(access, expressions.at(0),child(),alias_projection_options());
 }
-std::shared_ptr<const UnaryNode> Limit::apply(Expression::Ptr expression,LogicalPlan::Ptr child) {
-    return std::make_shared<GlobalLimit>(expression,std::make_shared<LocalLimit>(expression,std::move(child)));
+PlanningBorrow<const UnaryNode> Limit::apply(Expression::Ptr expression,LogicalPlan::Ptr child) {
+    auto access = CurrentAccess::get();
+    return NodeFactory<GlobalLimit>::make(access, expression,NodeFactory<LocalLimit>::make(access, expression,std::move(child)));
 }
 std::optional<std::pair<Expression::Ptr,LogicalPlan::Ptr>> Limit::unapply(const GlobalLimit &plan) {
-    const auto *local=dynamic_cast<const LocalLimit *>(plan.child().get());
+    auto access = CurrentAccess::get();
+    const auto local=access.cast<const LocalLimit>(plan.child());
     if (!local || !plan.limit_expr()->fast_equals(*local->limit_expr())) return {};
     return std::make_pair(plan.limit_expr(),local->child());
 }
 std::optional<std::tuple<int32_t,int32_t,LogicalPlan::Ptr>> OffsetAndLimit::unapply(const GlobalLimit &plan) {
-    const auto *offset=dynamic_cast<const Offset *>(plan.child().get());
-    const auto *local=offset ? dynamic_cast<const LocalLimit *>(offset->child().get()) : nullptr;
+    auto access = CurrentAccess::get();
+    const auto offset=access.cast<const Offset>(plan.child());
+    const auto local=offset ? access.cast<const LocalLimit>(offset->child()) : PlanningBorrow<const LocalLimit>{};
     if (!local) return {};
     auto g=IntegerLiteral::unapply(*plan.limit_expr()),o=IntegerLiteral::unapply(*offset->offset_expr()),l=IntegerLiteral::unapply(*local->limit_expr());
     if (!g || !o || !l) return {};
@@ -114,7 +145,8 @@ std::optional<std::tuple<int32_t,int32_t,LogicalPlan::Ptr>> OffsetAndLimit::unap
     return std::make_tuple(*o,*g,local->child());
 }
 std::optional<std::tuple<int32_t,int32_t,LogicalPlan::Ptr>> LimitAndOffset::unapply(const Offset &plan) {
-    const auto *global=dynamic_cast<const GlobalLimit *>(plan.child().get());
+    auto access = CurrentAccess::get();
+    const auto global=access.cast<const GlobalLimit>(plan.child());
     if (!global) return {};
     auto matched=Limit::unapply(*global);
     if (!matched) return {};

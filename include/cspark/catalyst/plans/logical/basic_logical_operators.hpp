@@ -149,8 +149,16 @@ private:
     PlanningFields<std::string, std::vector<std::string>> fields_;
 };
 class Distinct final:public UnaryNode {
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children; };
+    friend struct NodeFactory<Distinct>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
+        Children raw_children{std::move(child)};
+        auto origin = capture_origin();
+        return {std::move(origin), UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children))};
+    }
 public:
-    explicit Distinct(Ptr child):UnaryNode(std::move(child)){}
+    Distinct(PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnaryNode(access, std::move(args.origin), std::move(args.children)) {}
     Attributes output()const override{return child()->output();}
     std::optional<int64_t>max_rows()const override{return child()->max_rows();}
     void dispatch(LogicalPlanVisitorDispatch&v)const override{v.visit_distinct(*this);}
@@ -160,16 +168,22 @@ public:
     JsonFields json_fields()const override{return {{"child",child()->to_json()}};}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_expressions(Expressions e)const override{if(!e.empty())throw std::invalid_argument("Distinct has no expressions");return std::make_shared<Distinct>(child());}
-    Ptr copy_with_children(Children c)const override{return std::make_shared<Distinct>(c.at(0));}
+    Ptr copy_with_expressions(Expressions e)const override{if(!e.empty())throw std::invalid_argument("Distinct has no expressions");auto access = CurrentAccess::get();return NodeFactory<Distinct>::make(access, child());}
+    Ptr copy_with_children(Children c)const override{auto access = CurrentAccess::get();return NodeFactory<Distinct>::make(access, c.at(0));}
     bool same_parameters(const LogicalPlan&)const override{return true;}
     size_t parameter_hash()const override{return 0;}
     std::vector<TreePattern>node_patterns()const final{return {TreePattern::DISTINCT_LIKE};}
 };
 class Deduplicate final : public UnaryNode {
+private:
+    using StoredKeys = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children; std::tuple<StoredKeys> fields; };
+    friend struct NodeFactory<Deduplicate>;
+    static GCArgs prepare(PlanningOwnerAccess &, Attributes, Ptr);
 public:
-    Deduplicate(Attributes keys,Ptr child);
-    const Attributes &keys() const { return keys_; }
+    Deduplicate(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Attributes keys() const { auto access = CurrentAccess::get(); return FieldRead<StoredKeys>::read(access, fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
     std::string node_name() const override { return "Deduplicate"; }
@@ -177,14 +191,14 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return {keys_.begin(),keys_.end()}; }
+    Expressions expression_arguments() const override { const auto values=keys();return {values.begin(),values.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Deduplicate>(keys_,children.at(0)); }
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get();return NodeFactory<Deduplicate>::make(access, keys(),children.at(0)); }
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::DISTINCT_LIKE}; }
 private:
-    const Attributes keys_;
+    PlanningFields<StoredKeys> fields_;
 };
 struct SetOperationOptions { bool lazy_output=true; };
 // Shared source abstraction for UNION ALL and recursive UnionLoop metadata.
@@ -438,86 +452,106 @@ private:
     mutable bool resolved_except_natural_ = false;
 };
 class GlobalLimit final : public UnaryNode {
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children; std::tuple<cppgc::Member<const Expression>> fields; };
+    friend struct NodeFactory<GlobalLimit>;
+    static GCArgs prepare(PlanningOwnerAccess &, Expression::Ptr, Ptr);
 public:
-    GlobalLimit(Expression::Ptr limit_expr,Ptr child);
-    const Expression::Ptr &limit_expr() const { return limit_expr_; }
+    GlobalLimit(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Expression::Ptr limit_expr() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_global_limit(*this); }
     std::string node_name() const override { return "GlobalLimit"; }
-    std::string arg_string(size_t fields) const override { return limit_expr_->simple_string(fields); }
-    std::string code_arguments() const override { return limit_expr_->as_code()+','+child()->as_code(); }
-    JsonFields json_fields() const override { return {{"limitExpr",limit_expr_->to_json()},{"child",child()->to_json()}}; }
+    std::string arg_string(size_t fields) const override { return limit_expr()->simple_string(fields); }
+    std::string code_arguments() const override { return limit_expr()->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"limitExpr",limit_expr()->to_json()},{"child",child()->to_json()}}; }
 protected:
-    Expressions expression_arguments() const override { return {limit_expr_}; }
+    Expressions expression_arguments() const override { return {limit_expr()}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
-    bool same_parameters(const LogicalPlan &other) const override { return limit_expr_->fast_equals(*static_cast<const GlobalLimit &>(other).limit_expr_); }
-    size_t parameter_hash() const override { return limit_expr_->hash_code(); }
+    bool same_parameters(const LogicalPlan &other) const override { return limit_expr()->fast_equals(*static_cast<const GlobalLimit &>(other).limit_expr()); }
+    size_t parameter_hash() const override { return limit_expr()->hash_code(); }
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::LIMIT}; }
 private:
-    const Expression::Ptr limit_expr_;
+    PlanningFields<cppgc::Member<const Expression>> fields_;
 };
 class LocalLimit final : public OrderPreservingUnaryNode {
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children; AliasProjectionOptions options; std::tuple<cppgc::Member<const Expression>> fields; };
+    friend struct NodeFactory<LocalLimit>;
+    static GCArgs prepare(PlanningOwnerAccess &, Expression::Ptr, Ptr, AliasProjectionOptions = {});
 public:
-    LocalLimit(Expression::Ptr limit_expr,Ptr child,AliasProjectionOptions options = {});
-    const Expression::Ptr &limit_expr() const { return limit_expr_; }
+    LocalLimit(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Expression::Ptr limit_expr() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { OrderPreservingUnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows_per_partition() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_local_limit(*this); }
     std::string node_name() const override { return "LocalLimit"; }
-    std::string arg_string(size_t fields) const override { return limit_expr_->simple_string(fields); }
-    std::string code_arguments() const override { return limit_expr_->as_code()+','+child()->as_code(); }
-    JsonFields json_fields() const override { return {{"limitExpr",limit_expr_->to_json()},{"child",child()->to_json()}}; }
+    std::string arg_string(size_t fields) const override { return limit_expr()->simple_string(fields); }
+    std::string code_arguments() const override { return limit_expr()->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"limitExpr",limit_expr()->to_json()},{"child",child()->to_json()}}; }
 protected:
-    Expressions expression_arguments() const override { return {limit_expr_}; }
+    Expressions expression_arguments() const override { return {limit_expr()}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
-    bool same_parameters(const LogicalPlan &other) const override { return limit_expr_->fast_equals(*static_cast<const LocalLimit &>(other).limit_expr_); }
-    size_t parameter_hash() const override { return limit_expr_->hash_code(); }
+    bool same_parameters(const LogicalPlan &other) const override { return limit_expr()->fast_equals(*static_cast<const LocalLimit &>(other).limit_expr()); }
+    size_t parameter_hash() const override { return limit_expr()->hash_code(); }
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::LIMIT}; }
 private:
-    const Expression::Ptr limit_expr_;
+    PlanningFields<cppgc::Member<const Expression>> fields_;
 };
 class Offset final : public OrderPreservingUnaryNode {
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children; AliasProjectionOptions options; std::tuple<cppgc::Member<const Expression>> fields; };
+    friend struct NodeFactory<Offset>;
+    static GCArgs prepare(PlanningOwnerAccess &, Expression::Ptr, Ptr, AliasProjectionOptions = {});
 public:
-    Offset(Expression::Ptr offset_expr,Ptr child,AliasProjectionOptions options = {});
-    const Expression::Ptr &offset_expr() const { return offset_expr_; }
+    Offset(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Expression::Ptr offset_expr() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { OrderPreservingUnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_offset(*this); }
     std::string node_name() const override { return "Offset"; }
-    std::string arg_string(size_t fields) const override { return offset_expr_->simple_string(fields); }
-    std::string code_arguments() const override { return offset_expr_->as_code()+','+child()->as_code(); }
-    JsonFields json_fields() const override { return {{"offsetExpr",offset_expr_->to_json()},{"child",child()->to_json()}}; }
+    std::string arg_string(size_t fields) const override { return offset_expr()->simple_string(fields); }
+    std::string code_arguments() const override { return offset_expr()->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"offsetExpr",offset_expr()->to_json()},{"child",child()->to_json()}}; }
 protected:
-    Expressions expression_arguments() const override { return {offset_expr_}; }
+    Expressions expression_arguments() const override { return {offset_expr()}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
-    bool same_parameters(const LogicalPlan &other) const override { return offset_expr_->fast_equals(*static_cast<const Offset &>(other).offset_expr_); }
-    size_t parameter_hash() const override { return offset_expr_->hash_code(); }
+    bool same_parameters(const LogicalPlan &other) const override { return offset_expr()->fast_equals(*static_cast<const Offset &>(other).offset_expr()); }
+    size_t parameter_hash() const override { return offset_expr()->hash_code(); }
 private:
-    const Expression::Ptr offset_expr_;
+    PlanningFields<cppgc::Member<const Expression>> fields_;
 };
 class Tail final : public OrderPreservingUnaryNode {
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children; AliasProjectionOptions options; std::tuple<cppgc::Member<const Expression>> fields; };
+    friend struct NodeFactory<Tail>;
+    static GCArgs prepare(PlanningOwnerAccess &, Expression::Ptr, Ptr, AliasProjectionOptions = {});
 public:
-    Tail(Expression::Ptr limit_expr,Ptr child,AliasProjectionOptions options = {});
-    const Expression::Ptr &limit_expr() const { return limit_expr_; }
+    Tail(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Expression::Ptr limit_expr() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { OrderPreservingUnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_tail(*this); }
     std::string node_name() const override { return "Tail"; }
-    std::string arg_string(size_t fields) const override { return limit_expr_->simple_string(fields); }
-    std::string code_arguments() const override { return limit_expr_->as_code()+','+child()->as_code(); }
-    JsonFields json_fields() const override { return {{"limitExpr",limit_expr_->to_json()},{"child",child()->to_json()}}; }
+    std::string arg_string(size_t fields) const override { return limit_expr()->simple_string(fields); }
+    std::string code_arguments() const override { return limit_expr()->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"limitExpr",limit_expr()->to_json()},{"child",child()->to_json()}}; }
 protected:
-    Expressions expression_arguments() const override { return {limit_expr_}; }
+    Expressions expression_arguments() const override { return {limit_expr()}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
-    bool same_parameters(const LogicalPlan &other) const override { return limit_expr_->fast_equals(*static_cast<const Tail &>(other).limit_expr_); }
-    size_t parameter_hash() const override { return limit_expr_->hash_code(); }
+    bool same_parameters(const LogicalPlan &other) const override { return limit_expr()->fast_equals(*static_cast<const Tail &>(other).limit_expr()); }
+    size_t parameter_hash() const override { return limit_expr()->hash_code(); }
 private:
-    const Expression::Ptr limit_expr_;
+    PlanningFields<cppgc::Member<const Expression>> fields_;
 };
 class Aggregate final : public UnaryNode {
 public:
@@ -579,7 +613,7 @@ private:
     const std::shared_ptr<const SortHint> hint_;
 };
 struct Limit {
-    static std::shared_ptr<const UnaryNode> apply(Expression::Ptr,LogicalPlan::Ptr);
+    static PlanningBorrow<const UnaryNode> apply(Expression::Ptr,LogicalPlan::Ptr);
     static std::optional<std::pair<Expression::Ptr,LogicalPlan::Ptr>> unapply(const GlobalLimit &);
 };
 struct OffsetAndLimit {
