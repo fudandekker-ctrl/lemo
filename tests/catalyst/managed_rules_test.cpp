@@ -102,11 +102,31 @@ int main() {
                 +[](PlanningOwnerAccess &,const Captures &captures,PlanChangeLogLevel,const std::string &) {
                     ++std::get<0>(captures)->log_calls;
                 });
-            auto settings_stored=settings.store(access);
+            using SettingsCodec=FieldCodec<PlanningRuleExecutorSettings>;
+            using SettingsStored=typename SettingsCodec::Stored;
+            static_assert(std::is_same_v<typename FieldRead<SettingsStored>::Local,PlanningRuleExecutorSettings>,
+                "stored settings must decode to the closed recipe, not a tuple or native callbacks");
+            auto recipe=settings;
+            recipe.testing=true;recipe.full_validation=false;recipe.lightweight_validation=false;
+            const auto recipe_stored=SettingsCodec::store(access,recipe);
+            const auto loaded=FieldRead<SettingsStored>::read(access,recipe_stored);
+            check(loaded.testing && loaded.full_validation==std::optional<bool>(false) && !loaded.lightweight_validation,
+                "closed recipe lost scalar settings");
+            check(loaded.lightweight_validation_provider && loaded.plan_change_log.sink &&
+                access.same_identity(loaded.lightweight_validation_provider->state(),settings.lightweight_validation_provider->state()) &&
+                access.same_identity(loaded.plan_change_log.sink->state(),settings.plan_change_log.sink->state()),
+                "closed recipe reconstructed different callback states");
+            auto settings_stored=SettingsCodec::store(access,FieldRead<SettingsStored>::read(access,SettingsCodec::store(access,settings)));
+            check(observer->provider_calls==0 && observer->log_calls==0,"closed settings reconstruction invoked callbacks");
             // None and Some(empty) must not merge while moving native filters.
             PlanningPlanChangeLogSettings filtered;
             filtered.rules=std::set<std::string>{};
-            const auto restored=PlanningPlanChangeLogSettings::read(access,filtered.store(access));
+            using Recipes=std::tuple<PlanningRuleExecutorSettings,PlanningPlanChangeLogSettings>;
+            using RecipesStored=typename FieldCodec<Recipes>::Stored;
+            static_assert(std::is_same_v<typename FieldRead<RecipesStored>::Local,Recipes>,
+                "nested fields must reconstruct closed local configuration recipes");
+            const auto recipes=FieldRead<RecipesStored>::read(access,FieldCodec<Recipes>::store(access,Recipes{settings,filtered}));
+            const auto restored=PlanningPlanChangeLogSettings::read(access,std::get<1>(recipes).store(access));
             check(restored.rules && restored.rules->empty() && !restored.batches,"settings lost optional filter identity");
             ManagedExecutor::Fields fields(std::make_tuple(std::move(stored),std::move(settings_stored)));
             auto executor=access.make_local<ManagedExecutor>(std::move(fields));

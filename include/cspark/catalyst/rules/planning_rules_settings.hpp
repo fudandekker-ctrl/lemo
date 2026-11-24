@@ -8,8 +8,9 @@ namespace cspark::catalyst {
 struct PlanningPlanChangeLogSettings {
     using Sink = PlanningClosure<void(PlanChangeLogLevel, const std::string &)>;
     using Filter = std::optional<std::vector<std::string>>;
-    using Stored = std::tuple<PlanChangeLogLevel, Filter, Filter,
+    using StoredValues = std::tuple<PlanChangeLogLevel, Filter, Filter,
         std::optional<typename FieldCodec<Sink>::Stored>>;
+    struct Stored { StoredValues values; };
     PlanChangeLogLevel level = PlanChangeLogLevel::Trace;
     std::optional<std::set<std::string>> rules, batches;
     std::optional<Sink> sink;
@@ -18,53 +19,123 @@ struct PlanningPlanChangeLogSettings {
             if (!value) return {};
             return std::vector<std::string>(value->begin(), value->end());
         };
-        return {level, filter(rules), filter(batches),
-            FieldCodec<std::optional<Sink>>::store(access, sink)};
+        return {StoredValues{level, filter(rules), filter(batches),
+            FieldCodec<std::optional<Sink>>::store(access, sink)}};
     }
     static Stored store(PlanningOwnerAccess &access, const PlanningPlanChangeLogSettings &value) {
         return value.store(access);
     }
-    static PlanChangeLogSettings read(PlanningOwnerAccess &access, const Stored &stored) {
-        PlanChangeLogSettings result;
-        result.level = std::get<0>(stored);
+    // Load the closed local recipe, without creating an opaque adapter. The
+    // distinct Stored wrapper makes FieldRead return this exact local type.
+    static PlanningPlanChangeLogSettings load(PlanningOwnerAccess &access, const Stored &stored) {
+        PlanningFieldTraits<StoredValues>::pin_into(access, stored.values);
+        PlanningPlanChangeLogSettings result;
+        const auto &values = stored.values;
+        result.level = std::get<0>(values);
         const auto filter = [](const Filter &value) -> std::optional<std::set<std::string>> {
             if (!value) return {};
             return std::set<std::string>(value->begin(), value->end());
         };
-        result.rules = filter(std::get<1>(stored));
-        result.batches = filter(std::get<2>(stored));
-        const auto sink = FieldRead<std::decay_t<decltype(std::get<3>(stored))>>::read(access, std::get<3>(stored));
-        if (sink) result.sink = [callback=*sink](PlanChangeLogLevel level, const std::string &message) {
+        result.rules = filter(std::get<1>(values));
+        result.batches = filter(std::get<2>(values));
+        result.sink = FieldRead<std::decay_t<decltype(std::get<3>(values))>>::read(access, std::get<3>(values));
+        return result;
+    }
+    static PlanChangeLogSettings read(PlanningOwnerAccess &access, const Stored &stored) {
+        auto local = load(access, stored);
+        PlanChangeLogSettings result;
+        result.level = local.level;
+        result.rules = std::move(local.rules);
+        result.batches = std::move(local.batches);
+        if (local.sink) result.sink = [callback=*local.sink](PlanChangeLogLevel level, const std::string &message) {
             callback(level, message);
         };
         return result;
     }
 };
+template<> struct PlanningFieldTraits<PlanningPlanChangeLogSettings::Stored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const PlanningPlanChangeLogSettings::Stored &stored) {
+        PlanningFieldTraits<PlanningPlanChangeLogSettings::StoredValues>::trace(visitor, stored.values);
+    }
+    static void pin_into(PlanningOwnerAccess &access, const PlanningPlanChangeLogSettings::Stored &stored) {
+        PlanningFieldTraits<PlanningPlanChangeLogSettings::StoredValues>::pin_into(access, stored.values);
+    }
+};
+template<> struct FieldCodec<PlanningPlanChangeLogSettings> {
+    using Stored = PlanningPlanChangeLogSettings::Stored;
+    static Stored store(PlanningOwnerAccess &access, const PlanningPlanChangeLogSettings &local) {
+        return local.store(access);
+    }
+};
+template<> struct FieldRead<PlanningPlanChangeLogSettings::Stored> {
+    using Local = PlanningPlanChangeLogSettings;
+    static Local read(PlanningOwnerAccess &access, const Local::Stored &stored) {
+        return Local::load(access, stored);
+    }
+};
 struct PlanningRuleExecutorSettings {
     using Provider = PlanningClosure<bool()>;
-    using Stored = std::tuple<bool, std::optional<bool>, bool, PlanningPlanChangeLogSettings::Stored,
+    using StoredValues = std::tuple<bool, std::optional<bool>, bool, PlanningPlanChangeLogSettings::Stored,
         std::optional<typename FieldCodec<Provider>::Stored>>;
+    struct Stored { StoredValues values; };
     bool testing = false;
     std::optional<bool> full_validation;
     bool lightweight_validation = true;
     PlanningPlanChangeLogSettings plan_change_log;
     std::optional<Provider> lightweight_validation_provider;
     Stored store(PlanningOwnerAccess &access) const {
-        return {testing, full_validation, lightweight_validation, plan_change_log.store(access),
-            FieldCodec<std::optional<Provider>>::store(access, lightweight_validation_provider)};
+        return {StoredValues{testing, full_validation, lightweight_validation, plan_change_log.store(access),
+            FieldCodec<std::optional<Provider>>::store(access, lightweight_validation_provider)}};
     }
     static Stored store(PlanningOwnerAccess &access, const PlanningRuleExecutorSettings &value) {
         return value.store(access);
     }
+    static PlanningRuleExecutorSettings load(PlanningOwnerAccess &access, const Stored &stored) {
+        PlanningFieldTraits<StoredValues>::pin_into(access, stored.values);
+        PlanningRuleExecutorSettings result;
+        const auto &values = stored.values;
+        result.testing = std::get<0>(values);
+        result.full_validation = std::get<1>(values);
+        result.lightweight_validation = std::get<2>(values);
+        result.plan_change_log = PlanningPlanChangeLogSettings::load(access, std::get<3>(values));
+        result.lightweight_validation_provider =
+            FieldRead<std::decay_t<decltype(std::get<4>(values))>>::read(access, std::get<4>(values));
+        return result;
+    }
     static RuleExecutorSettings read(PlanningOwnerAccess &access, const Stored &stored) {
+        PlanningFieldTraits<StoredValues>::pin_into(access, stored.values);
+        const auto &values = stored.values;
         RuleExecutorSettings result;
-        result.testing = std::get<0>(stored);
-        result.full_validation = std::get<1>(stored);
-        result.lightweight_validation = std::get<2>(stored);
-        result.plan_change_log = PlanningPlanChangeLogSettings::read(access, std::get<3>(stored));
-        const auto provider = FieldRead<std::decay_t<decltype(std::get<4>(stored))>>::read(access, std::get<4>(stored));
+        result.testing = std::get<0>(values);
+        result.full_validation = std::get<1>(values);
+        result.lightweight_validation = std::get<2>(values);
+        result.plan_change_log = PlanningPlanChangeLogSettings::read(access, std::get<3>(values));
+        const auto provider =
+            FieldRead<std::decay_t<decltype(std::get<4>(values))>>::read(access, std::get<4>(values));
         if (provider) result.lightweight_validation_provider = [callback=*provider] { return callback(); };
         return result;
+    }
+};
+template<> struct PlanningFieldTraits<PlanningRuleExecutorSettings::Stored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const PlanningRuleExecutorSettings::Stored &stored) {
+        PlanningFieldTraits<PlanningRuleExecutorSettings::StoredValues>::trace(visitor, stored.values);
+    }
+    static void pin_into(PlanningOwnerAccess &access, const PlanningRuleExecutorSettings::Stored &stored) {
+        PlanningFieldTraits<PlanningRuleExecutorSettings::StoredValues>::pin_into(access, stored.values);
+    }
+};
+template<> struct FieldCodec<PlanningRuleExecutorSettings> {
+    using Stored = PlanningRuleExecutorSettings::Stored;
+    static Stored store(PlanningOwnerAccess &access, const PlanningRuleExecutorSettings &local) {
+        return local.store(access);
+    }
+};
+template<> struct FieldRead<PlanningRuleExecutorSettings::Stored> {
+    using Local = PlanningRuleExecutorSettings;
+    static Local read(PlanningOwnerAccess &access, const Local::Stored &stored) {
+        return Local::load(access, stored);
     }
 };
 } // namespace cspark::catalyst
