@@ -73,10 +73,9 @@ Analyzer::BaseGCArgs Analyzer::prepare_base(PlanningOwnerAccess &access,
 }
 
 Analyzer::Batch Analyzer::substitution_batch() const {
-    CTESubstitutionSettings cte;
-    cte.precedence_policy = configuration().resolver_guard.legacy_cte_precedence_policy;
-    cte.legacy_inline_cte_in_commands = configuration().resolver_guard.legacy_inline_cte_in_commands;
-    cte.resolver = configuration().single_pass_resolver.name_scope.name_comparator;
+    CTESubstitutionSettings cte{configuration().resolver_guard.legacy_cte_precedence_policy,
+        configuration().resolver_guard.legacy_inline_cte_in_commands,
+        configuration().single_pass_resolver.name_scope.name_comparator};
     return {"Substitution", analyzer_fixed_point(), {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, configuration().update_fields_binder); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<CTESubstitution>::make(access, std::move(cte)); }(),

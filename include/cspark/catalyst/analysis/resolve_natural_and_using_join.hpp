@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/rules/rule.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/plans/logical/hints.hpp"
@@ -23,14 +24,25 @@
 namespace cspark::catalyst {
 class ResolveNaturalAndUsingJoin final : public Rule<LogicalPlan> {
 public:
-    explicit ResolveNaturalAndUsingJoin(LogicalPlan::Resolver resolver)
-        : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveNaturalAndUsingJoin"), resolver_(std::move(resolver)) {
-        if (!resolver_) throw std::invalid_argument("natural/using join requires a name resolver");
+    using Resolver = PlanningClosure<bool(const std::string &, const std::string &)>;
+private:
+    using ResolverStored = typename FieldCodec<Resolver>::Stored;
+    struct GCArgs { std::string name; std::tuple<ResolverStored> fields; };
+    friend struct NodeFactory<ResolveNaturalAndUsingJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Resolver resolver) {
+        auto name = std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveNaturalAndUsingJoin");
+        if (!resolver) throw std::invalid_argument("natural/using join requires a name resolver");
+        return {std::move(name), {FieldCodec<Resolver>::store(access, std::move(resolver))}};
     }
+public:
+    ResolveNaturalAndUsingJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     Ptr common_natural_join_processing(const Ptr &, const Ptr &, const JoinType::Ptr &, const std::vector<std::string> &,
                                        std::optional<Expression::Ptr>, const JoinHint &) const;
-    const LogicalPlan::Resolver resolver_;
+    Resolver resolver_value() const { auto access = CurrentAccess::get(); return FieldRead<ResolverStored>::read(access, fields_.get<0>()); }
+    PlanningFields<ResolverStored> fields_;
 };
 } // namespace cspark::catalyst

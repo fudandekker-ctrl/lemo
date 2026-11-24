@@ -12,6 +12,8 @@
 
 具体规则已按同一构造合同闭合的源码还包括 distinct/冗余聚合、resolved hint、当前目录/用户上下文、NULL predicate、lateral/单行子查询，以及 LookupFunctions、ResolveCatalogs、ResolveRelations、ResolveAggregateFunctions、ResolveInlineTables 和 RewriteCollationJoin。目录、collation 和 inline evaluator 的实际协作者以 Member 保存，长期 warning/cast/类型服务以精确 closed Stored 保存；同步 BuildOperator 等局部回调仍限于当前调用帧。EvaluateUnresolvedInlineTable 是被实际规则引用的同一个 managed helper，没有第二套 native helper 图。NULL predicate 的原 native volatility/error 资格、未支持的分支及既有错误顺序保持；这里的已实现状态不代表默认装配已可构建或测试通过。
 
+`CTESubstitution`、`ResolveAliases` 与 `ResolveNaturalAndUsingJoin` 现也采用 private prepare / `noexcept` 消费构造；名称比较器为 traced closure，collation 协作者为 Member。固定 Spark `CTESubstitution.scala` 与 `Analyzer.scala` 对应规则的 CTE 优先级/递归门禁、alias 分支顺序、左右完整 key 解析顺序、自然连接精确名称交集和 hidden-output 标签保持；Unpivot 的可选局部列表先绑定 snapshot，避免解引用临时 optional 后悬垂。这些源码尚未构建或执行。
+
 `ResolveRandomSeed` 将可调用的 SeedGenerator 单独存为 traced closure；其私有 native RNG payload 只有 mutex 与延迟初始化的引擎。调用仍在锁内，默认随机熵仍到首次需要种子时才取得。[FinishAnalysisServices](../../include/cspark/catalyst/optimizer/finish_analysis_services.hpp) 是原有协作者描述的独立头，避免基座与内嵌 FinishAnalysis 声明的 include 回环；规则仍在 prepare 阶段按原顺序建好后发布为 Member 序列。
 
 失败域仍须单独核实：开放异常派生不因继承受支持的 base 自动获得 native 资格。[原生字符串转换 cause 适配](../../include/cspark/native_planning/catalyst_conversion_failure.hpp)只认证固定 DuckDB 2.0.0 的精确 `ConversionException`，以及 `ErrorData::Throw` 实际重抛的精确 `Exception`；两者另须具有 CONVERSION 类别。高层资格检查原始异常对象，基础 Failure 的 external witness 绑定同一 `exception_ptr`、完整对象地址及动态类型，记录与重抛均不把派生异常复制成 base。未认证的派生类（包括 `throw_with_nested` 产生的类型）和其他类别原样透传，不进入该 native cause 记录；没有给 DuckDB 异常基类或任意 shared control block 通用资格。

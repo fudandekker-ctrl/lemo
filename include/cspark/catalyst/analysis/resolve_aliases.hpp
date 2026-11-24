@@ -21,16 +21,23 @@
 namespace cspark::catalyst {
 class ResolveAliases final : public Rule<LogicalPlan> {
 public:
-    explicit ResolveAliases(std::shared_ptr<const CollationRulesRunner> collation,
-        bool run_collation_before_alias_assignment = true)
-        : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveAliases"),
-          collation_(std::move(collation)), run_collation_(run_collation_before_alias_assignment) {
-        if (run_collation_ && !collation_) throw std::invalid_argument("ResolveAliases requires native collation rules when enabled");
+private:
+    struct GCArgs { std::string name; std::tuple<cppgc::Member<const CollationRulesRunner>, bool> fields; };
+    friend struct NodeFactory<ResolveAliases>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const CollationRulesRunner> collation, bool run_collation = true) {
+        auto name = std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveAliases");
+        if (run_collation && !collation) throw std::invalid_argument("ResolveAliases requires native collation rules when enabled");
+        return {std::move(name), {access.member(collation), run_collation}};
     }
+public:
+    ResolveAliases(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     std::optional<Ptr> apply_locally(const Ptr &) const;
-    const std::shared_ptr<const CollationRulesRunner> collation_;
-    const bool run_collation_;
+    PlanningBorrow<const CollationRulesRunner> collation() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    bool run_collation() const { return fields_.get<1>(); }
+    PlanningFields<cppgc::Member<const CollationRulesRunner>, bool> fields_;
 };
 } // namespace cspark::catalyst
