@@ -238,6 +238,8 @@ Sort 保存 sortOrder/global/child/testSpillFrequency。输出字段及分区不
 [spark_native_unary](../../tests/duckdb/spark_unary_test.cpp) 执行真实连续 Project→Filter→Sort，检查别名绑定、FALSE/NULL 谓词、四种 ASC/DESC×NULL FIRST/LAST、已有 SinglePartition 证明的 global Sort、未满足 OrderedDistribution 拒绝、强制 spill 钩子拒绝。元信息测试覆盖 Project 别名/丢键属性、Filter 非空正反例、原生 Cast 链与 OR 边界、复制字段；零列 Project 以真实下游原生 CountStar 验证保留 4 行。测试输入 SQL 仅创建夹具；没有真实多分区 global Sort、spill、非确定性表达式求值次数或生产 Worker 证据。全树 Task lowering、默认物理策略/EnsureRequirements 和运行入口仍待闭合。
 
 <a id="native-task-region"></a>
+规划图迁移分支已完整适配原spark_native_unary注册夹具：输入/策略/Planner保实际Member与属性，Sort/Hash后端均为同owner显式角色，Hash观察保存实际PP节点并从该节点读回原请求字段，不在native vector长期持Borrow；native资格仍取同一受控Connection。原55处check、15处rejects与全部字符串预期保留，包括IN/InSet、无额外Sort、NULL/重复/FILTER、Partial/Final→Complete、准备开关对照、原边界身份/索引/资格失败及collation代表值；未改产品Unary/聚合机制，尚未构建/运行，待Unary/Limit/Scan组齐集中验证，新独立审查未执行。
+
 ## 封闭 Task 区域编译
 
 [compile_native_task_region](../../include/cspark/spark_task/region.hpp)及[实现](../../src/spark_task/region.cpp)在 cspark_spark_task 中消费永久 SparkPlan 及显式 Task 输入绑定，递归组合已移植的 Project/Filter/Sort/SortAggregate、[HashAggregate](#hash-aggregate-exec)、Expand 及[普通原生 Join](#native-shuffled-join)。它只构造一棵 DuckDB 原生树，不选择任务数/Exchange/Attempt，不执行用户 SQL、不搬运行数据、不在普通算子间添加导出导入/物化。其作用是后端 lowering，不能用作另一套 LP/PP 或全局关系规划入口。
