@@ -93,7 +93,7 @@ LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) const {
                 throw AnalysisException("DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN", "42K09",
                     {{"sqlExpr", sql_expression(condition)}, {"filter", sql_expression(condition)},
                      {"type", "\"" + condition->data_type().ToString() + "\""}}, plan->origin(), "Filter is not BOOLEAN");
-            result = NodeFactory<Filter>::make(CurrentAccess::get(),condition, child);
+            result = [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Filter>::make(planning_access,condition, child); }();
         } else if (auto alias = CurrentAccess::get().cast<const SubqueryAlias>(plan)) {
             result = alias->make_copy({resolve(alias->child())});
             auto qualifier = alias->identifier().qualifier;
@@ -104,8 +104,8 @@ LogicalPlan::Ptr Resolver::resolve(const LogicalPlan::Ptr &plan) const {
         } else if (auto distinct = CurrentAccess::get().cast<const Distinct>(plan)) {
             result = with_resolved_children(distinct, [&](const LogicalPlan::Ptr &child) { return resolve(child); });
         } else if (auto definition = CurrentAccess::get().cast<const CTERelationDef>(plan)) {
-            result = handle_leaf_operator(NodeFactory<CTERelationRef>::make(CurrentAccess::get(),definition->id(), true,
-                definition->output(), definition->is_streaming(), std::nullopt, false));
+            result = handle_leaf_operator([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CTERelationRef>::make(planning_access,definition->id(), true,
+                definition->output(), definition->is_streaming(), std::nullopt, false); }());
         } else if (CurrentAccess::get().cast<const LocalRelation>(plan) || CurrentAccess::get().cast<const OneRowRelation>(plan)) {
             result = handle_leaf_operator(plan);
         } else {
@@ -135,13 +135,13 @@ LogicalPlan::Ptr Resolver::resolve_with(const PlanningBorrow<const UnresolvedWit
                 });
             });
         });
-        get_cte_registry()->current_scope()->register_cte(relation.first, NodeFactory<CTERelationDef>::make(CurrentAccess::get(),resolved));
+        get_cte_registry()->current_scope()->register_cte(relation.first, [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(planning_access,resolved); }());
     }
     auto child = get_cte_registry()->with_new_scope([&] { return resolve(with->child()); });
     child_outputs.push_back(get_name_scopes()->top()->output());
     ExpressionIdAssigner::assert_outputs_have_no_conflicting_expression_ids(child_outputs);
     if (get_cte_registry()->current_scope()->is_root())
-        return NodeFactory<WithCTE>::make(CurrentAccess::get(),child, get_cte_registry()->current_scope()->get_known_ctes());
+        return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<WithCTE>::make(planning_access,child, get_cte_registry()->current_scope()->get_known_ctes()); }();
     return child;
 }
 LogicalPlan::Ptr Resolver::resolve_relation(const PlanningBorrow<const UnresolvedRelation> &relation) const {
@@ -149,7 +149,7 @@ LogicalPlan::Ptr Resolver::resolve_relation(const PlanningBorrow<const Unresolve
         auto definition = get_cte_registry()->resolve_cte_name(relation->name());
         if (definition) {
             plan_logger()->log_plan_resolution_event(*definition, "CTE definition resolved");
-            return resolve(NodeFactory<SubqueryAlias>::make(CurrentAccess::get(),relation->name(), *definition));
+            return resolve([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<SubqueryAlias>::make(planning_access,relation->name(), *definition); }());
         }
         if (!relation_metadata_provider()) throw UnsupportedAnalysisPath(
             "RelationMetadataProvider for non-CTE relation: " + relation->name());

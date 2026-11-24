@@ -40,12 +40,12 @@ LogicalPlan::Ptr ProjectResolver::resolve(PlanningBorrow<const Resolver> owner,c
         if (list.has_aggregate_expressions) {
             if (list.has_lateral_column_alias)
                 throw ExplicitlyUnsupportedResolverFeature("LateralColumnAlias in Aggregate");
-            resolved = NodeFactory<Aggregate>::make(CurrentAccess::get(),LogicalPlan::Expressions{}, list.expressions, child);
+            resolved = [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(planning_access,LogicalPlan::Expressions{}, list.expressions, child); }();
             if (list.has_attributes)
                 throw AnalysisException("MISSING_GROUP_BY", "42803", {}, CurrentOrigin::get(), "Missing GROUP BY");
         } else {
             resolved = is_lca_enabled() ? build_project_with_resolved_lcas(child, list.expressions) :
-                NodeFactory<Project>::make(CurrentAccess::get(),list.expressions, child);
+                [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Project>::make(planning_access,list.expressions, child); }();
         }
         return std::make_pair(resolved, list);
     });
@@ -70,7 +70,7 @@ LogicalPlan::Ptr ProjectResolver::build_project_with_resolved_lcas(
             std::vector<LogicalPlan::Named> next;
             for (const auto &expression : current) next.push_back(expression->to_attribute());
             next.insert(next.end(), referenced.begin(), referenced.end());
-            plan = NodeFactory<Project>::make(CurrentAccess::get(),next, plan);
+            plan = [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Project>::make(planning_access,next, plan); }();
             current = std::move(next);
         }
     }
@@ -79,6 +79,6 @@ LogicalPlan::Ptr ProjectResolver::build_project_with_resolved_lcas(
         if (scopes()->top()->lca_registry()->is_attribute_laterally_referenced(expression->to_attribute()))
             expression = expression->to_attribute();
     }
-    return NodeFactory<Project>::make(CurrentAccess::get(),std::move(final_list), plan);
+    return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Project>::make(planning_access,std::move(final_list), plan); }();
 }
 } // namespace cspark::catalyst

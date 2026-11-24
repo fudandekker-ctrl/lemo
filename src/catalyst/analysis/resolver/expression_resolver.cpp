@@ -43,7 +43,7 @@ ExpressionResolver::resolve_expression_tree_in_operator_impl(
     const Expression::Ptr &expression, const LogicalPlan::Ptr &parent) const {
     if (!expression || !parent) throw std::invalid_argument("null expression analysis input");
     auto access=CurrentAccess::get();fields_.get<2>().push_back(access.member(parent));
-    fields_.get<4>().push_back(CurrentAccess::get().member(NodeFactory<ExpressionResolutionContext>::make(CurrentAccess::get())));
+    fields_.get<4>().push_back(CurrentAccess::get().member([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ExpressionResolutionContext>::make(planning_access); }()));
     struct Pop {
         const ExpressionResolver &self;
         ~Pop() { self.fields_.get<4>().pop_back(); self.fields_.get<2>().pop_back(); }
@@ -55,7 +55,7 @@ void ExpressionResolver::push_resolution_context() const {
     if (fields_.get<4>().empty() || fields_.get<2>().empty())
         throw CatalystInternalError("Expression resolution requires an operator context", CurrentOrigin::get());
     fields_.get<1>()=fields_.get<4>().size()==1 && bool(CurrentAccess::get().cast<const Project>(*get_parent_operator()));
-    fields_.get<4>().push_back(CurrentAccess::get().member(NodeFactory<ExpressionResolutionContext>::make(CurrentAccess::get())));
+    fields_.get<4>().push_back(CurrentAccess::get().member([&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ExpressionResolutionContext>::make(planning_access); }()));
 }
 void ExpressionResolver::pop_resolution_context() const {
     auto current=current_context();fields_.get<4>().pop_back();current_context()->merge(*current);
@@ -114,7 +114,7 @@ Expression::Ptr ExpressionResolver::resolve_attribute(const PlanningBorrow<const
             current_context()->mark_lateral_column_alias();
         }
         if (is_top_of_project_list() && target.alias_name)
-            candidate = NodeFactory<Alias>::make(CurrentAccess::get(),candidate, *target.alias_name);
+            candidate = [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access,candidate, *target.alias_name); }();
         if (auto named = CurrentAccess::get().cast<const NamedExpression>(candidate))
             return get_expression_id_assigner()->map_expression(named);
         return candidate;
@@ -135,7 +135,7 @@ Expression::Ptr ExpressionResolver::handle_resolved_attribute_reference(
 }
 ResolvedProjectList ExpressionResolver::resolve_project_list(
     const std::vector<LogicalPlan::Named> &expressions, const LogicalPlan::Ptr &parent) const {
-    auto context=NodeFactory<ExpressionResolutionContext>::make(CurrentAccess::get());
+    auto context=[&] { auto planning_access = CurrentAccess::get(); return NodeFactory<ExpressionResolutionContext>::make(planning_access); }();
     std::vector<LogicalPlan::Named> resolved;
     for (const auto &expression : expressions) {
         auto result = resolve_expression_tree_in_operator_impl(expression, parent);

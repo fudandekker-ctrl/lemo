@@ -52,7 +52,7 @@ LogicalPlan::Ptr HybridAnalyzer::apply(const LogicalPlan::Ptr &plan, const Query
         (!check_supported_single_pass_features() || CurrentAccess::get().local(fields_.get<1>())->apply(plan));
     const auto previous = AnalysisContext::get()->get_single_pass_resolver_bridge_state();
     const bool bridge = dual_run && settings().relation_bridging_enabled.value_or(settings().resolver_runner.rule_executor.testing);
-    AnalysisContext::get()->set_single_pass_resolver_bridge_state(bridge ? NodeFactory<AnalyzerBridgeState>::make(CurrentAccess::get()) : PlanningBorrow<const AnalyzerBridgeState>{});
+    AnalysisContext::get()->set_single_pass_resolver_bridge_state(bridge ? [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<AnalyzerBridgeState>::make(planning_access); }() : PlanningBorrow<const AnalyzerBridgeState>{});
     bool restored=false;
     const auto restore=[&]{if(!restored){restored=true;AnalysisContext::get()->set_single_pass_resolver_bridge_state(previous);}};
     try{
