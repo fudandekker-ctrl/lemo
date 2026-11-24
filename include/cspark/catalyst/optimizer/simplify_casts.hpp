@@ -49,4 +49,40 @@ private:
     }
     PlanningFields<Stored_is_safe_numeric_widening, Stored_bind_cast> fields_;
 };
+
+class SimplifyCastsBindingsStored {
+    friend struct FieldCodec<SimplifyCasts::Bindings>;
+    friend struct FieldRead<SimplifyCastsBindingsStored>;
+    using S0 = typename FieldCodec<decltype(SimplifyCasts::Bindings::is_safe_numeric_widening)>::Stored;
+    using S1 = typename FieldCodec<decltype(SimplifyCasts::Bindings::bind_cast)>::Stored;
+    using Fields = PlanningFields<S0, S1>;
+    explicit SimplifyCastsBindingsStored(std::tuple<S0, S1> &&values) noexcept : fields_(std::move(values)) {}
+public:
+    SimplifyCastsBindingsStored(SimplifyCastsBindingsStored &&) noexcept = default;
+    SimplifyCastsBindingsStored(const SimplifyCastsBindingsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<SimplifyCastsBindingsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const SimplifyCastsBindingsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const SimplifyCastsBindingsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<SimplifyCasts::Bindings> {
+    using Stored = SimplifyCastsBindingsStored;
+    static Stored store(PlanningOwnerAccess &access, SimplifyCasts::Bindings value) {
+        return Stored({FieldCodec<decltype(SimplifyCasts::Bindings::is_safe_numeric_widening)>::store(access, std::move(value.is_safe_numeric_widening)),
+            FieldCodec<decltype(SimplifyCasts::Bindings::bind_cast)>::store(access, std::move(value.bind_cast))});
+    }
+};
+template<> struct FieldRead<SimplifyCastsBindingsStored> {
+    using Local = SimplifyCasts::Bindings;
+    static Local read(PlanningOwnerAccess &access, const SimplifyCastsBindingsStored &value) {
+        value.pin_into(access);
+        return {FieldRead<typename FieldCodec<decltype(SimplifyCasts::Bindings::is_safe_numeric_widening)>::Stored>::read(access, value.fields_.get<0>()),
+            FieldRead<typename FieldCodec<decltype(SimplifyCasts::Bindings::bind_cast)>::Stored>::read(access, value.fields_.get<1>())};
+    }
+};
 } // namespace cspark::catalyst

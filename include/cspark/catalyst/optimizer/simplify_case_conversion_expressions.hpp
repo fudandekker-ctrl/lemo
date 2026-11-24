@@ -16,15 +16,28 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/rules/rule.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/expressions/string_expressions.hpp"
 namespace cspark::catalyst {
 class SimplifyCaseConversionExpressions final:public Rule<LogicalPlan>{
 public:
-    using Qualification=std::function<bool(const CaseConversionExpression &,const CaseConversionExpression &)>;
-    explicit SimplifyCaseConversionExpressions(Qualification qualification={}):Rule("org.apache.spark.sql.catalyst.optimizer.SimplifyCaseConversionExpressions"),qualification_(std::move(qualification)){}
+    using Qualification=PlanningClosure<bool(const CaseConversionExpression &,const CaseConversionExpression &)>;
+private:
+    using Stored = typename FieldCodec<Qualification>::Stored;
+    struct GCArgs { std::string name; std::tuple<Stored> fields; };
+    friend struct NodeFactory<SimplifyCaseConversionExpressions>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Qualification qualification = {}) {
+        return {"org.apache.spark.sql.catalyst.optimizer.SimplifyCaseConversionExpressions", {FieldCodec<Qualification>::store(access, std::move(qualification))}};
+    }
+public:
+    SimplifyCaseConversionExpressions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &)const override;
-private:const Qualification qualification_;
+private:
+    Qualification qualification() const { auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, fields_.get<0>()); }
+    PlanningFields<Stored> fields_;
 };
 } // namespace cspark::catalyst

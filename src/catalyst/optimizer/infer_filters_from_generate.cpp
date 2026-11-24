@@ -31,28 +31,28 @@ LogicalPlan::Ptr InferFiltersFromGenerate::apply(const Ptr &plan) const {
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::GENERATE);
     }, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto *generate = dynamic_cast<const Generate *>(node.get());
+        const auto *generate = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!generate || generate->outer() || !can_infer_filters(*generate->generator())) return {};
         const auto &children = generate->generator()->children();
         if (children.size() != 1) throw std::logic_error("InferFiltersFromGenerate requires one generator input");
         const auto &input = children.front();
-        if (!dynamic_cast<const Attribute *>(input.get())) return {};
-        if (!options_.bind_comparison) throw UnsupportedOptimizerPath("InferFiltersFromGenerate native comparison binding unavailable");
-        auto size = std::make_shared<Size>(input, options_.legacy_size_of_null);
-        auto zero = std::make_shared<Literal>(duckdb::Value::INTEGER(0));
-        auto comparison = options_.bind_comparison(std::make_shared<GreaterThan>(size, zero));
-        if (!comparison || !dynamic_cast<const GreaterThan *>(comparison.get()) || !comparison->binding_matches_input() ||
+        if (!dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = input; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return {};
+        if (!options_value().bind_comparison) throw UnsupportedOptimizerPath("InferFiltersFromGenerate native comparison binding unavailable");
+        auto size = [&] { auto access = CurrentAccess::get(); return NodeFactory<Size>::make(access, input, options_value().legacy_size_of_null); }();
+        auto zero = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(0)); }();
+        auto comparison = options_value().bind_comparison([&] { auto access = CurrentAccess::get(); return NodeFactory<GreaterThan>::make(access, size, zero); }());
+        if (!comparison || !dynamic_cast<const GreaterThan *>([&] { const auto planning_checked_borrow = comparison; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || !comparison->binding_matches_input() ||
             !comparison->left()->fast_equals(*size) || !comparison->right()->fast_equals(*zero))
             throw std::invalid_argument("InferFiltersFromGenerate native comparison changed predicate contract");
-        const auto filters = ExpressionSet({std::make_shared<IsNotNull>(input), comparison})
-            .difference(generate->child()->constraints(options_.constraints).iterator());
+        const auto filters = ExpressionSet({[&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, input); }(), comparison})
+            .difference(generate->child()->constraints(options_value().constraints).iterator());
         if (filters.empty()) return {};
         auto condition = filters.iterator().front();
         for (size_t i = 1; i < filters.iterator().size(); ++i)
-            condition = std::make_shared<And>(condition, filters.iterator()[i], options_.conjunction);
-        auto projection = options_.projection;
+            condition = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, condition, filters.iterator()[i], options_value().conjunction); }();
+        auto projection = options_value().projection;
         projection.empty_to_null_ordering_compatible = false;
-        return node->with_new_children({std::make_shared<Filter>(condition, generate->child(), projection)});
+        return node->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, condition, generate->child(), projection); }()});
     });
 }
 } // namespace cspark::catalyst

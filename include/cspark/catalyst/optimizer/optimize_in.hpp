@@ -59,4 +59,43 @@ private:
     }
     PlanningFields<int32_t, Stored_equality, Stored_in, Stored_in_set> fields_;
 };
+
+class OptimizeInBindingsStored {
+    friend struct FieldCodec<OptimizeIn::Bindings>;
+    friend struct FieldRead<OptimizeInBindingsStored>;
+    using S0 = typename FieldCodec<decltype(OptimizeIn::Bindings::equality)>::Stored;
+    using S1 = typename FieldCodec<decltype(OptimizeIn::Bindings::in)>::Stored;
+    using S2 = typename FieldCodec<decltype(OptimizeIn::Bindings::in_set)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2>;
+    explicit OptimizeInBindingsStored(std::tuple<S0, S1, S2> &&values) noexcept : fields_(std::move(values)) {}
+public:
+    OptimizeInBindingsStored(OptimizeInBindingsStored &&) noexcept = default;
+    OptimizeInBindingsStored(const OptimizeInBindingsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<OptimizeInBindingsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const OptimizeInBindingsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const OptimizeInBindingsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<OptimizeIn::Bindings> {
+    using Stored = OptimizeInBindingsStored;
+    static Stored store(PlanningOwnerAccess &access, OptimizeIn::Bindings value) {
+        return Stored({FieldCodec<decltype(OptimizeIn::Bindings::equality)>::store(access, std::move(value.equality)),
+            FieldCodec<decltype(OptimizeIn::Bindings::in)>::store(access, std::move(value.in)),
+            FieldCodec<decltype(OptimizeIn::Bindings::in_set)>::store(access, std::move(value.in_set))});
+    }
+};
+template<> struct FieldRead<OptimizeInBindingsStored> {
+    using Local = OptimizeIn::Bindings;
+    static Local read(PlanningOwnerAccess &access, const OptimizeInBindingsStored &value) {
+        value.pin_into(access);
+        return {FieldRead<typename FieldCodec<decltype(OptimizeIn::Bindings::equality)>::Stored>::read(access, value.fields_.get<0>()),
+            FieldRead<typename FieldCodec<decltype(OptimizeIn::Bindings::in)>::Stored>::read(access, value.fields_.get<1>()),
+            FieldRead<typename FieldCodec<decltype(OptimizeIn::Bindings::in_set)>::Stored>::read(access, value.fields_.get<2>())};
+    }
+};
 } // namespace cspark::catalyst

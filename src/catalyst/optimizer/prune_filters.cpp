@@ -20,36 +20,36 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 namespace cspark::catalyst {
 bool PruneFilters::should_apply(const Ptr &child) const {
-    return options_.can_prune_streaming_subplan || !child->is_streaming();
+    return options_value().can_prune_streaming_subplan || !child->is_streaming();
 }
 LogicalPlan::Ptr PruneFilters::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null PruneFilters plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::FILTER);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto *filter = dynamic_cast<const Filter *>(node.get());
+        const auto *filter = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!filter) return {};
         const auto &child = filter->child();
-        if (const auto *literal = dynamic_cast<const Literal *>(filter->condition().get())) {
+        if (const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = filter->condition(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             const bool boolean = literal->data_type() == duckdb::LogicalType::BOOLEAN;
             if (boolean && !literal->value().IsNull() && literal->value().GetValue<bool>()) return child;
             if ((literal->value().IsNull() || (boolean && !literal->value().GetValue<bool>())) && should_apply(child))
-                return std::make_shared<LocalRelation>(child->output(), nullptr, child->is_streaming());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<LocalRelation>::make(access, child->output(), nullptr, child->is_streaming()); }();
         }
         Expression::Children remaining;
         bool pruned = false;
         // Keep source short-circuit order: nondeterministic conditions never read constraints.
         for (const auto &condition : split_conjunctive_predicates(filter->condition())) {
-            if (condition->deterministic() && child->constraints(options_.constraints).contains(condition)) pruned = true;
+            if (condition->deterministic() && child->constraints(options_value().constraints).contains(condition)) pruned = true;
             else remaining.push_back(condition);
         }
         if (!pruned) return node;
         if (remaining.empty()) return child;
         auto condition = remaining.front();
-        for (size_t i = 1; i < remaining.size(); ++i) condition = std::make_shared<And>(condition, remaining[i], options_.conjunction);
+        for (size_t i = 1; i < remaining.size(); ++i) condition = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, condition, remaining[i], options_value().conjunction); }();
         auto projection = filter->projection_options();
         projection.empty_to_null_ordering_compatible = false;
-        return std::make_shared<Filter>(condition, child, projection);
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, condition, child, projection); }();
     });
 }
 } // namespace cspark::catalyst

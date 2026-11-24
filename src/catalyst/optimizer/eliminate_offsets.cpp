@@ -21,9 +21,9 @@
 
 namespace cspark::catalyst {
 int32_t EliminateOffsets::evaluate_integer(const Expression::Ptr &expression) const {
-    if (!options_.evaluate)
+    if (!options_value().evaluate)
         throw UnsupportedOptimizerPath("EliminateOffsets requires native constant evaluation");
-    const auto result = options_.evaluate(expression);
+    const auto result = options_value().evaluate(expression);
     if (result.error()) std::rethrow_exception(result.error());
     const auto *value = result.value();
     if (!value)
@@ -37,24 +37,24 @@ LogicalPlan::Ptr EliminateOffsets::apply(const Ptr &plan) const {
     // Optimizer.scala:2157-2167 uses ordinary top-down transform, without a
     // pattern predicate or RuleId cache. Keep the original lazy case order.
     return plan->transform([&](const Ptr &node) -> std::optional<Ptr> {
-        const auto *offset = dynamic_cast<const Offset *>(node.get());
+        const auto *offset = dynamic_cast<const Offset *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!offset) return {};
         const auto &expression = offset->offset_expr();
         if (expression->foldable() && evaluate_integer(expression) == 0) return offset->child();
         if (expression->foldable()) {
             const auto bound = offset->child()->max_rows();
             if (bound && *bound <= evaluate_integer(expression))
-                return std::make_shared<LocalRelation>(offset->child()->output(), nullptr,
-                    offset->child()->is_streaming());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<LocalRelation>::make(access, offset->child()->output(), nullptr,
+                    offset->child()->is_streaming()); }();
         }
-        const auto *inner = dynamic_cast<const Offset *>(offset->child().get());
+        const auto *inner = dynamic_cast<const Offset *>([&] { const auto planning_checked_borrow = offset->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!inner) return {};
-        if (!options_.bind_add)
+        if (!options_value().bind_add)
             throw UnsupportedOptimizerPath("EliminateOffsets requires native Add binding");
-        const auto description = std::make_shared<Add>(expression, inner->offset_expr(), options_.arithmetic_mode);
-        const auto add = options_.bind_add(description);
+        const auto description = [&] { auto access = CurrentAccess::get(); return NodeFactory<Add>::make(access, expression, inner->offset_expr(), options_value().arithmetic_mode); }();
+        const auto add = options_value().bind_add(description);
         if (!add || !add->binding_matches_input() || add->left() != expression || add->right() != inner->offset_expr() ||
-                add->eval_mode() != options_.arithmetic_mode || add->data_type() != duckdb::LogicalType::INTEGER)
+                add->eval_mode() != options_value().arithmetic_mode || add->data_type() != duckdb::LogicalType::INTEGER)
             throw UnsupportedOptimizerPath("EliminateOffsets requires original INTEGER Add operands/mode and valid native binding");
         // Existing node copies preserve the query snapshot and tags. Changing
         // the child invalidates its old child-dependent ordering proof.

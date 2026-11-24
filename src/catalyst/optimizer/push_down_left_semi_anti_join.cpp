@@ -23,10 +23,10 @@
 namespace cspark::catalyst {
 namespace {
 bool left_semi_or_anti(const Join &join) {
-    return dynamic_cast<const LeftSemi *>(join.join_type().get()) || dynamic_cast<const LeftAnti *>(join.join_type().get());
+    return dynamic_cast<const LeftSemi *>([&] { const auto planning_checked_borrow = join.join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const LeftAnti *>([&] { const auto planning_checked_borrow = join.join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
 }
 auto join_with_left(const Join &join, LogicalPlan::Ptr left, std::optional<Expression::Ptr> condition) {
-    return std::make_shared<Join>(std::move(left), join.right(), join.join_type(), std::move(condition), join.hint());
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, std::move(left), join.right(), join.join_type(), std::move(condition), join.hint()); }();
 }
 bool deterministic_fields(const std::vector<LogicalPlan::Named> &fields) {
     return std::all_of(fields.begin(), fields.end(), [](const auto &e) { return e->deterministic(); });
@@ -46,10 +46,10 @@ bool PushDownLeftSemiAntiJoin::can_push_through_condition(const LogicalPlan::Chi
 Expression::Ptr PushDownLeftSemiAntiJoin::conjunction(const Expression::Children &predicates) const {
     if (predicates.empty()) throw std::logic_error("empty semi/anti predicate reduction");
     auto result = predicates.front();
-    for (size_t i = 1; i < predicates.size(); ++i) result = std::make_shared<And>(result, predicates[i], options_.conjunction);
+    for (size_t i = 1; i < predicates.size(); ++i) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, result, predicates[i], options_value().conjunction); }();
     return result;
 }
-LogicalPlan::Ptr PushDownLeftSemiAntiJoin::push_down_join(const std::shared_ptr<const Join> &join,
+LogicalPlan::Ptr PushDownLeftSemiAntiJoin::push_down_join(const PlanningBorrow<const Join> &join,
     const std::function<bool(const Expression::Ptr &)> &can_push,
     const std::function<Expression::Ptr(const Expression::Children &)> &make_condition) const {
     const auto &left = join->left();
@@ -62,7 +62,7 @@ LogicalPlan::Ptr PushDownLeftSemiAntiJoin::push_down_join(const std::shared_ptr<
     if (push_down.empty() || refers_right) return join;
     const auto new_plan = left->with_new_children({join_with_left(*join, left->children().front(), make_condition(push_down))});
     if (stay_up.empty()) return new_plan;
-    if (dynamic_cast<const LeftSemi *>(join->join_type().get())) return std::make_shared<Filter>(conjunction(stay_up), new_plan);
+    if (dynamic_cast<const LeftSemi *>([&] { const auto planning_checked_borrow = join->join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, conjunction(stay_up), new_plan); }();
     return join; // Partial anti-condition movement would change NOT EXISTS semantics.
 }
 LogicalPlan::Ptr PushDownLeftSemiAntiJoin::apply(const Ptr &plan) const {
@@ -70,11 +70,11 @@ LogicalPlan::Ptr PushDownLeftSemiAntiJoin::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::LEFT_SEMI_OR_ANTI_JOIN);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto join = std::dynamic_pointer_cast<const Join>(node);
+        const auto join = CurrentAccess::get().cast<const Join>(node);
         if (!join || !left_semi_or_anti(*join)) return {};
         const auto &right = join->right(); const auto &condition = join->condition();
-        if (const auto project = std::dynamic_pointer_cast<const Project>(join->left())) {
-            if (deterministic_fields(project->project_list()) && no_correlated_scalar(project->project_list()) &&
+        if (const auto project = CurrentAccess::get().cast<const Project>(join->left())) {
+            if (deterministic_fields(project->project_list().to_vector()) && no_correlated_scalar(project->project_list().to_vector()) &&
                     can_push_through_condition({project->child()}, condition, *right)) {
                 if (!condition) return project->with_new_children({join_with_left(*join, project->child(), {})});
                 const auto aliases = get_alias_map(*project);
@@ -83,12 +83,12 @@ LogicalPlan::Ptr PushDownLeftSemiAntiJoin::apply(const Ptr &plan) const {
                 return project->with_new_children({join_with_left(*join, project->child(), rewritten)});
             }
         }
-        if (const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(join->left())) {
+        if (const auto aggregate = CurrentAccess::get().cast<const Aggregate>(join->left())) {
             if (deterministic_fields(aggregate->aggregate_expressions()) && !aggregate->grouping_expressions().empty() &&
                     no_correlated_scalar(aggregate->aggregate_expressions()) &&
-                    can_push_through_condition(aggregate->children(), condition, *right) &&
-                    JoinSelectionHelper::can_plan_as_broadcast_hash_join(*join, options_.join_selection,
-                        options_.default_literal, options_.hash_key_support)) {
+                    can_push_through_condition(aggregate->children().to_vector(), condition, *right) &&
+                    JoinSelectionHelper::can_plan_as_broadcast_hash_join(*join, options_value().join_selection,
+                        options_value().default_literal, options_value().hash_key_support)) {
                 const auto aliases = get_alias_map(*aggregate);
                 const auto valid = aggregate->child()->output_set().united(right->output_set());
                 return push_down_join(join, [&](const auto &predicate) {
@@ -97,16 +97,16 @@ LogicalPlan::Ptr PushDownLeftSemiAntiJoin::apply(const Ptr &plan) const {
                 }, [&](const auto &predicates) { return replace_alias(conjunction(predicates), aliases); });
             }
         }
-        if (const auto window = std::dynamic_pointer_cast<const Window>(join->left())) {
-            if (std::all_of(window->partition_spec().begin(), window->partition_spec().end(),
-                    [](const auto &e) { return dynamic_cast<const AttributeReference *>(e.get()) != nullptr; })) {
+        if (const auto window = CurrentAccess::get().cast<const Window>(join->left())) {
+            if ([&] { const auto planning_range_0 = window->partition_spec(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+                    [](const auto &e) { return dynamic_cast<const AttributeReference *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr; }); }()) {
                 const auto valid = AttributeSet::from_expressions(window->partition_spec()).united(right->output_set());
                 return push_down_join(join, [&](const auto &predicate) { return predicate->references().subset_of(valid); },
                     [&](const auto &predicates) { return conjunction(predicates); });
             }
         }
-        if (const auto union_plan = std::dynamic_pointer_cast<const Union>(join->left())) {
-            if (can_push_through_condition(union_plan->children(), condition, *right)) {
+        if (const auto union_plan = CurrentAccess::get().cast<const Union>(join->left())) {
+            if (can_push_through_condition(union_plan->children().to_vector(), condition, *right)) {
                 LogicalPlan::Children children;
                 if (!condition) {
                     for (const auto &child : union_plan->children()) children.push_back(join_with_left(*join, child, {}));
@@ -127,9 +127,9 @@ LogicalPlan::Ptr PushDownLeftSemiAntiJoin::apply(const Ptr &plan) const {
                 return union_plan->with_new_children(std::move(children));
             }
         }
-        if (const auto unary = std::dynamic_pointer_cast<const UnaryNode>(join->left());
+        if (const auto unary = CurrentAccess::get().cast<const UnaryNode>(join->left());
                 unary && PushPredicateThroughNonJoin::can_push_through(*unary)) {
-            const auto expressions = unary->expressions();
+            const auto expressions = unary->expressions().to_vector();
             if (std::all_of(expressions.begin(), expressions.end(), [](const auto &e) { return e->deterministic(); })) {
                 const auto valid = unary->child()->output_set().united(right->output_set());
                 return push_down_join(join, [&](const auto &predicate) { return predicate->references().subset_of(valid); },
@@ -153,9 +153,9 @@ PushLeftSemiLeftAntiThroughJoin::PushdownDirection PushLeftSemiLeftAntiThroughJo
         if (left.empty() && !right.empty() && common.empty()) return PushdownDirection::ToRightBranch;
         return PushdownDirection::None;
     }
-    if (dynamic_cast<const InnerLike *>(left_child.join_type().get()) || dynamic_cast<const LeftOuter *>(left_child.join_type().get()))
+    if (dynamic_cast<const InnerLike *>([&] { const auto planning_checked_borrow = left_child.join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const LeftOuter *>([&] { const auto planning_checked_borrow = left_child.join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         return PushdownDirection::ToLeftBranch;
-    if (dynamic_cast<const RightOuter *>(left_child.join_type().get())) return PushdownDirection::ToRightBranch;
+    if (dynamic_cast<const RightOuter *>([&] { const auto planning_checked_borrow = left_child.join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return PushdownDirection::ToRightBranch;
     return PushdownDirection::None;
 }
 LogicalPlan::Ptr PushLeftSemiLeftAntiThroughJoin::apply(const Ptr &plan) const {
@@ -163,22 +163,22 @@ LogicalPlan::Ptr PushLeftSemiLeftAntiThroughJoin::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::LEFT_SEMI_OR_ANTI_JOIN);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto parent = std::dynamic_pointer_cast<const Join>(node);
+        const auto parent = CurrentAccess::get().cast<const Join>(node);
         if (!parent || !left_semi_or_anti(*parent)) return {};
-        const auto child = std::dynamic_pointer_cast<const Join>(parent->left());
+        const auto child = CurrentAccess::get().cast<const Join>(parent->left());
         if (!child) return {};
         const auto &type = child->join_type();
-        const bool inner = dynamic_cast<const Inner *>(type.get()) || dynamic_cast<const Cross *>(type.get());
-        const bool left_outer = dynamic_cast<const LeftOuter *>(type.get()) != nullptr;
-        const bool right_outer = dynamic_cast<const RightOuter *>(type.get()) != nullptr;
+        const bool inner = dynamic_cast<const Inner *>([&] { const auto planning_checked_borrow = type; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Cross *>([&] { const auto planning_checked_borrow = type; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+        const bool left_outer = dynamic_cast<const LeftOuter *>([&] { const auto planning_checked_borrow = type; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr;
+        const bool right_outer = dynamic_cast<const RightOuter *>([&] { const auto planning_checked_borrow = type; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr;
         if (!inner && !left_outer && !right_outer) return {};
         const auto action = push_to(*child, *parent->right(), parent->condition());
         if (action == PushdownDirection::ToLeftBranch && (left_outer || inner))
-            return std::make_shared<Join>(join_with_left(*parent, child->left(), parent->condition()), child->right(),
-                type, child->condition(), child->hint());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, join_with_left(*parent, child->left(), parent->condition()), child->right(),
+                type, child->condition(), child->hint()); }();
         if (action == PushdownDirection::ToRightBranch && (right_outer || inner))
-            return std::make_shared<Join>(child->left(), join_with_left(*parent, child->right(), parent->condition()),
-                type, child->condition(), child->hint());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, child->left(), join_with_left(*parent, child->right(), parent->condition()),
+                type, child->condition(), child->hint()); }();
         return node;
     });
 }

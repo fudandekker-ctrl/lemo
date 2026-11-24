@@ -22,14 +22,14 @@ LogicalPlan::Ptr SimplifyCaseConversionExpressions::apply(const Ptr &plan)const{
     const auto relevant=[](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::UPPER_OR_LOWER);};
     return plan->transform_with_pruning(relevant,rule_id(),[&](const Ptr &node)->std::optional<Ptr>{
         return node->transform_expressions_up_with_pruning(relevant,rule_id(),[&](const Expression::Ptr &expression)->std::optional<Expression::Ptr>{
-            if(!dynamic_cast<const Upper *>(expression.get())&&!dynamic_cast<const Lower *>(expression.get()))return {};
-            const auto *outer=static_cast<const CaseConversionExpression *>(expression.get());
-            if(!dynamic_cast<const Upper *>(outer->child().get())&&!dynamic_cast<const Lower *>(outer->child().get()))return {};
-            const auto *inner=static_cast<const CaseConversionExpression *>(outer->child().get());
+            if(!dynamic_cast<const Upper *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())&&!dynamic_cast<const Lower *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))return {};
+            const auto *outer=static_cast<const CaseConversionExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+            if(!dynamic_cast<const Upper *>([&] { const auto planning_checked_borrow = outer->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())&&!dynamic_cast<const Lower *>([&] { const auto planning_checked_borrow = outer->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))return {};
+            const auto *inner=static_cast<const CaseConversionExpression *>([&] { const auto planning_checked_borrow = outer->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             if(!outer->binding_matches_input()||!inner->binding_matches_input())return {};
-            if(!qualification_)throw std::logic_error("Case conversion native qualification service is not configured");
-            if(!qualification_(*outer,*inner))return {};
-            auto result=std::dynamic_pointer_cast<const CaseConversionExpression>(outer->with_new_children({inner->child()}));
+            if(!qualification())throw std::logic_error("Case conversion native qualification service is not configured");
+            if(!qualification()(*outer,*inner))return {};
+            auto result=CurrentAccess::get().cast<const CaseConversionExpression>(outer->with_new_children({inner->child()}));
             if(!result->binding_matches_input())throw std::logic_error("Case conversion qualification violated native input binding");
             return result;
         });

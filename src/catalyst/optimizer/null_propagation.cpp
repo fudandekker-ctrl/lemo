@@ -29,66 +29,66 @@
 namespace cspark::catalyst {
 namespace {
 using Expr = Expression::Ptr;
-bool null_literal(const Expr &expression) { const auto *literal = dynamic_cast<const Literal *>(expression.get()); return literal && literal->value().IsNull(); }
-Expr typed_null(const Expr &expression) { return std::make_shared<Literal>(duckdb::Value(expression->data_type()), expression->type_annotations()); }
+bool null_literal(const Expr &expression) { const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); return literal && literal->value().IsNull(); }
+Expr typed_null(const Expr &expression) { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(expression->data_type()), expression->type_annotations()); }(); }
 bool long_zero(const Expr &expression) {
-    const auto *literal = dynamic_cast<const Literal *>(expression.get());
+    const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     return literal && literal->data_type() == duckdb::LogicalType::BIGINT && !literal->value().IsNull() && literal->value().GetValue<int64_t>() == 0;
 }
 }
-Expression::Ptr NullPropagation::zero(const Expr &expression) const { return cast(std::make_shared<Literal>(duckdb::Value::BIGINT(0)), expression->data_type()); }
+Expression::Ptr NullPropagation::zero(const Expr &expression) const { return cast([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::BIGINT(0)); }(), expression->data_type()); }
 std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression) const {
-    if (const auto *window = dynamic_cast<const WindowExpression *>(expression.get()))
-        if (const auto *conversion = dynamic_cast<const Cast *>(window->window_function().get()))
+    if (const auto *window = dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
+        if (const auto *conversion = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = window->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
             if (long_zero(conversion->child()) && !window->window_spec()->throwable()) return zero(expression);
-    if (const auto *aggregate = dynamic_cast<const AggregateExpression *>(expression.get())) {
+    if (const auto *aggregate = dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         const auto &function = aggregate->aggregate_function();
-        if (!bindings_.is_count && function->tree_pattern_bits().contains_pattern(TreePattern::COUNT))
+        if (!bindings().is_count && function->tree_pattern_bits().contains_pattern(TreePattern::COUNT))
             throw std::logic_error("native Count identity adapter is not configured");
-        if (bindings_.is_count && bindings_.is_count(*function)) {
+        if (bindings().is_count && bindings().is_count(*function)) {
             const auto &args = function->children();
             if (std::all_of(args.begin(), args.end(), null_literal) && (!aggregate->filter() || !(*aggregate->filter())->throwable())) return zero(expression);
             if (!aggregate->is_distinct() && std::none_of(args.begin(), args.end(), [](const Expr &e) { return e->nullable() || e->throwable(); })) {
-                if (!bindings_.count) throw std::logic_error("native Count binding is not configured");
-                auto one = std::make_shared<Literal>(duckdb::Value::INTEGER(1)); auto count = bindings_.count(one);
-                if (!count || !count->resolved() || !bindings_.is_count(*count) || count->children().size() != 1 ||
+                if (!bindings().count) throw std::logic_error("native Count binding is not configured");
+                auto one = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(1)); }(); auto count = bindings().count(one);
+                if (!count || !count->resolved() || !bindings().is_count(*count) || count->children().size() != 1 ||
                     !count->children()[0]->fast_equals(*one) || !count->data_type().EqualsIncludingCollation(expression->data_type()))
                     throw std::logic_error("native Count factory returned an incompatible descriptor");
-                return std::make_shared<AggregateExpression>(count, aggregate->mode(), aggregate->is_distinct(), aggregate->filter(), aggregate->result_id());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<AggregateExpression>::make(access, count, aggregate->mode(), aggregate->is_distinct(), aggregate->filter(), aggregate->result_id()); }();
             }
         }
     }
-    if (const auto *check = dynamic_cast<const IsNull *>(expression.get())) if (!check->child()->nullable() && !check->child()->throwable()) return Literal::false_literal();
-    if (const auto *check = dynamic_cast<const IsNotNull *>(expression.get())) if (!check->child()->nullable() && !check->child()->throwable()) return Literal::true_literal();
-    if (const auto *equal = dynamic_cast<const EqualNullSafe *>(expression.get())) {
+    if (const auto *check = dynamic_cast<const IsNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && !check->child()->throwable()) return Literal::false_literal();
+    if (const auto *check = dynamic_cast<const IsNotNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && !check->child()->throwable()) return Literal::true_literal();
+    if (const auto *equal = dynamic_cast<const EqualNullSafe *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (equal->binding_matches_input()) {
-            if (null_literal(equal->left())) return std::make_shared<IsNull>(equal->right());
-            if (null_literal(equal->right())) return std::make_shared<IsNull>(equal->left());
+            if (null_literal(equal->left())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, equal->right()); }();
+            if (null_literal(equal->right())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, equal->left()); }();
         }
     }
-    if (const auto *assertion = dynamic_cast<const AssertNotNull *>(expression.get())) if (!assertion->child()->nullable()) return assertion->child();
-    if (const auto *coalesce = dynamic_cast<const Coalesce *>(expression.get())) {
+    if (const auto *assertion = dynamic_cast<const AssertNotNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!assertion->child()->nullable()) return assertion->child();
+    if (const auto *coalesce = dynamic_cast<const Coalesce *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         Expression::Children remaining;
         for (const auto &child : coalesce->children()) if (!null_literal(child)) remaining.push_back(child);
         if (remaining.empty()) return typed_null(expression);
         if (remaining.size() == 1) return remaining.front();
         for (size_t i = 0; i < remaining.size(); ++i) if (!remaining[i]->nullable()) { remaining.resize(i + 1); break; }
-        return std::make_shared<Coalesce>(std::move(remaining));
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Coalesce>::make(access, std::move(remaining)); }();
     }
-    if (const auto *in = dynamic_cast<const In *>(expression.get())) {
+    if (const auto *in = dynamic_cast<const In *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (!in->binding_matches_input()) return {};
-        if (in->legacy_null_in_empty_behavior() != options_.legacy()) throw std::invalid_argument("IN and NullPropagation query configuration differ");
-        if (in->list().empty() && !options_.legacy()) return Literal::false_literal();
-        if (null_literal(in->value()) && (!in->list().empty() || options_.legacy())) return typed_null(expression);
+        if (in->legacy_null_in_empty_behavior() != options_value().legacy()) throw std::invalid_argument("IN and NullPropagation query configuration differ");
+        if (in->list().empty() && !options_value().legacy()) return Literal::false_literal();
+        if (null_literal(in->value()) && (!in->list().empty() || options_value().legacy())) return typed_null(expression);
     }
-    if (const auto *in = dynamic_cast<const InSubquery *>(expression.get())) {
+    if (const auto *in = dynamic_cast<const InSubquery *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (in->binding_matches_input() && in->values().size() == 1 && null_literal(in->values()[0])) {
-            if (options_.legacy()) return typed_null(expression);
+            if (options_value().legacy()) return typed_null(expression);
             if (in->query()->join_cond().empty())
-                return std::make_shared<If>(std::make_shared<Exists>(in->query()->plan()), typed_null(expression), Literal::false_literal());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Exists>::make(access, in->query()->plan()); }(), typed_null(expression), Literal::false_literal()); }();
         }
     }
-    if (expression->null_intolerant() && std::any_of(expression->children().begin(), expression->children().end(), null_literal)) return typed_null(expression);
+    if (expression->null_intolerant() && [&] { const auto planning_range_0 = expression->children(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), null_literal); }()) return typed_null(expression);
     return {};
 }
 LogicalPlan::Ptr NullPropagation::apply(const Ptr &plan) const {

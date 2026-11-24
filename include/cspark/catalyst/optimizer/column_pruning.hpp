@@ -21,13 +21,22 @@
 namespace cspark::catalyst {
 class ColumnPruning final : public Rule<LogicalPlan> {
 public:
-    explicit ColumnPruning(NestedColumnAliasingOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.ColumnPruning"), options_(std::move(options)) {}
+private:
+    struct GCArgs { std::string name; std::tuple<NestedColumnAliasingOptionsStored> fields; };
+    friend struct NodeFactory<ColumnPruning>;
+    static GCArgs prepare(PlanningOwnerAccess &access, NestedColumnAliasingOptions options = {}) {
+        return {"org.apache.spark.sql.catalyst.optimizer.ColumnPruning", {FieldCodec<NestedColumnAliasingOptions>::store(access, std::move(options))}};
+    }
+public:
+    ColumnPruning(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     std::optional<Ptr> apply_locally(const Ptr &) const;
     Ptr pruned_child(const Ptr &, const AttributeSet &) const;
     static Ptr remove_project_before_filter(const Ptr &);
-    const NestedColumnAliasingOptions options_;
+    NestedColumnAliasingOptions options_value() const { auto access = CurrentAccess::get(); return FieldRead<NestedColumnAliasingOptionsStored>::read(access, fields_.get<0>()); }
+    PlanningFields<NestedColumnAliasingOptionsStored> fields_;
 };
 } // namespace cspark::catalyst

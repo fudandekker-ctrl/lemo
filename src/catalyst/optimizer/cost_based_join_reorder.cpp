@@ -49,18 +49,18 @@ bool same_output(const LogicalPlan::Ptr &plan, const LogicalPlan::Attributes &ou
     return true;
 }
 const Join *joinable(const LogicalPlan::Ptr &plan) {
-    const auto *join = dynamic_cast<const Join *>(plan.get());
-    return join && dynamic_cast<const InnerLike *>(join->join_type().get()) && join->condition() &&
+    const auto *join = dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+    return join && dynamic_cast<const InnerLike *>([&] { const auto planning_checked_borrow = join->join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && join->condition() &&
         join->hint() == JoinHint::NONE ? join : nullptr;
 }
 bool attributes_only(const Project &project) {
-    return std::all_of(project.project_list().begin(), project.project_list().end(),
-        [](const auto &field) { return dynamic_cast<const Attribute *>(field.get()); });
+    return [&] { const auto planning_range_0 = project.project_list(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+        [](const auto &field) { return dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = field; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); }); }();
 }
 std::optional<Expression::Ptr> conjunction(const ExpressionSet &conditions) {
     if (conditions.empty()) return {};
     auto result = conditions.iterator().front();
-    for (size_t i = 1; i < conditions.size(); ++i) result = std::make_shared<And>(result, conditions.iterator()[i]);
+    for (size_t i = 1; i < conditions.size(); ++i) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, result, conditions.iterator()[i]); }();
     return result;
 }
 struct ItemIdsHash {
@@ -112,11 +112,11 @@ LogicalPlan::Attributes OrderedJoin::output() const {
     result.insert(result.end(), right_output.begin(), right_output.end()); return result;
 }
 LogicalPlan::Ptr OrderedJoin::copy_with_children(Children children) const {
-    return std::make_shared<OrderedJoin>(children.at(0), children.at(1), join_type_, condition_);
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<OrderedJoin>::make(access, children.at(0), children.at(1), join_type_, condition_); }();
 }
 LogicalPlan::Ptr OrderedJoin::copy_with_expressions(Expressions expressions) const {
     if (expressions.size() != size_t(bool(condition_))) throw std::invalid_argument("OrderedJoin expression arity");
-    return std::make_shared<OrderedJoin>(left(), right(), join_type_, expressions.empty() ? std::optional<Expression::Ptr>{} : expressions.front());
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<OrderedJoin>::make(access, left(), right(), join_type_, expressions.empty() ? std::optional<Expression::Ptr>{} : expressions.front()); }();
 }
 bool OrderedJoin::same_parameters(const LogicalPlan &other) const {
     const auto &join = static_cast<const OrderedJoin &>(other);
@@ -142,7 +142,7 @@ bool JoinReorderDP::JoinPlan::better_than(const JoinPlan &other, const CostBased
 std::optional<JoinGraphInfo> JoinReorderDPFilters::build_join_graph_info(const CostBasedJoinReorderOptions &options,
     const std::vector<LogicalPlan::Ptr> &items, const ExpressionSet &conditions, const ItemIndex &item_index) {
     if (!options.dp_star_filter) return {};
-    const auto star = StarSchemaDetection(options.star_schema).find_star_joins(items, conditions.iterator());
+    const auto star = [&] { auto access = CurrentAccess::get(); return NodeFactory<StarSchemaDetection>::make(access, options.star_schema); }()->find_star_joins(items, conditions.iterator());
     std::vector<LogicalPlan::Ptr> non_star;
     for (const auto &item : items) {
         if (std::none_of(star.begin(), star.end(), [&](const auto &member) { return member->fast_equals(*item); })) non_star.push_back(item);
@@ -172,7 +172,7 @@ std::optional<JoinReorderDP::JoinPlan> JoinReorderDP::build_join(const JoinPlan 
     if (join_conditions.empty()) return {};
     const auto left = one.item_ids.size() >= other.item_ids.size() ? one_plan : other_plan;
     const auto right = one.item_ids.size() >= other.item_ids.size() ? other_plan : one_plan;
-    const auto joined = std::make_shared<Join>(left, right, std::make_shared<Inner>(), conjunction(join_conditions), JoinHint::NONE);
+    const auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, right, [&] { auto access = CurrentAccess::get(); return NodeFactory<Inner>::make(access); }(), conjunction(join_conditions), JoinHint::NONE); }();
     const auto collected = join_conditions.concat(one.join_conditions.iterator()).concat(other.join_conditions.iterator());
     const auto remaining = conditions.difference(collected.iterator());
     const auto needed_expressions = remaining.flat_map([](const auto &e) {
@@ -184,7 +184,7 @@ std::optional<JoinReorderDP::JoinPlan> JoinReorderDP::build_join(const JoinPlan 
     for (const auto &attribute : joined->output()) if (needed.contains(*attribute)) selected.push_back(attribute);
     LogicalPlan::Ptr plan = joined;
     if (!joined->output_set().difference(attribute_set(selected)).empty())
-        plan = std::make_shared<Project>(Project::ProjectList(selected.begin(), selected.end()), joined);
+        plan = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(selected.begin(), selected.end()), joined); }();
     auto cost = one.plan_cost + one.root_cost(options);
     cost = cost + other.plan_cost;
     cost = cost + other.root_cost(options);
@@ -230,12 +230,12 @@ LogicalPlan::Ptr JoinReorderDP::search(const CostBasedJoinReorderOptions &option
     }
     if (found.size() != items.size() || found.back().size() != 1) throw std::logic_error("JoinReorderDP final level must contain exactly one plan");
     const auto result = found.back().values().front().plan;
-    const auto *project = dynamic_cast<const Project *>(result.get());
-    if (project && dynamic_cast<const Join *>(project->child().get()) && !same_sequence(project->project_list(), output)) {
+    const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = result; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+    if (project && dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !same_sequence(project->project_list().to_vector(), output)) {
         if (!(top_output == project->output_set())) throw std::logic_error("JoinReorderDP final Project output set differs");
-        return std::make_shared<Project>(Project::ProjectList(output.begin(), output.end()), project->child(), project->projection_options());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(output.begin(), output.end()), project->child(), project->projection_options()); }();
     }
-    if (!same_output(result, output)) return std::make_shared<Project>(Project::ProjectList(output.begin(), output.end()), result);
+    if (!same_output(result, output)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(output.begin(), output.end()), result); }();
     return result;
 }
 std::pair<CostBasedJoinReorder::Items, ExpressionSet> CostBasedJoinReorder::extract_inner_joins(const Ptr &plan) {
@@ -246,7 +246,7 @@ std::pair<CostBasedJoinReorder::Items, ExpressionSet> CostBasedJoinReorder::extr
         left.second = left.second.concat(right.second.iterator()).concat(split_conjunctive_predicates(*join->condition()));
         return left;
     }
-    if (const auto *project = dynamic_cast<const Project *>(plan.get()))
+    if (const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         if (joinable(project->child()) && attributes_only(*project)) return extract_inner_joins(project->child());
     return {{plan}, {}};
 }
@@ -254,36 +254,36 @@ LogicalPlan::Ptr CostBasedJoinReorder::replace_with_ordered_join(const Ptr &plan
     if (const auto *join = joinable(plan)) {
         const auto left = replace_with_ordered_join(join->left());
         const auto right = replace_with_ordered_join(join->right());
-        return std::make_shared<OrderedJoin>(left, right, join->join_type(), join->condition());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<OrderedJoin>::make(access, left, right, join->join_type(), join->condition()); }();
     }
     // Source marker recursion through Project deliberately has no Attribute-only guard.
-    if (const auto *project = dynamic_cast<const Project *>(plan.get())) {
+    if (const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (joinable(project->child())) return project->with_new_children({replace_with_ordered_join(project->child())});
     }
     return plan;
 }
 LogicalPlan::Ptr CostBasedJoinReorder::reorder(const Ptr &plan, const LogicalPlan::Attributes &output) const {
     auto extracted = extract_inner_joins(plan);
-    bool eligible = extracted.first.size() > 2 && extracted.first.size() <= static_cast<size_t>(options_.dp_threshold) && !extracted.second.empty();
+    bool eligible = extracted.first.size() > 2 && extracted.first.size() <= static_cast<size_t>(options_value().dp_threshold) && !extracted.second.empty();
     if (eligible) {
-        for (const auto &item : extracted.first) if (!item->stats(options_.star_schema.statistics).row_count) { eligible = false; break; }
+        for (const auto &item : extracted.first) if (!item->stats(options_value().star_schema.statistics).row_count) { eligible = false; break; }
     }
-    return replace_with_ordered_join(eligible ? JoinReorderDP::search(options_, extracted.first, extracted.second, output) : plan);
+    return replace_with_ordered_join(eligible ? JoinReorderDP::search(options_value(), extracted.first, extracted.second, output) : plan);
 }
 LogicalPlan::Ptr CostBasedJoinReorder::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null CostBasedJoinReorder plan");
-    if (!options_.star_schema.statistics.cbo_enabled || !options_.join_reorder_enabled) return plan;
+    if (!options_value().star_schema.statistics.cbo_enabled || !options_value().join_reorder_enabled) return plan;
     const auto result = plan->transform_down_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::INNER_LIKE_JOIN);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
         if (joinable(node)) return reorder(node, node->output());
-        if (const auto *project = dynamic_cast<const Project *>(node.get()))
+        if (const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
             if (joinable(project->child()) && attributes_only(*project)) return reorder(node, node->output());
         return {};
     });
     return result->transform([](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto *join = dynamic_cast<const OrderedJoin *>(node.get()))
-            return std::make_shared<Join>(join->left(), join->right(), join->join_type(), join->condition(), JoinHint::NONE);
+        if (const auto *join = dynamic_cast<const OrderedJoin *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, join->left(), join->right(), join->join_type(), join->condition(), JoinHint::NONE); }();
         return {};
     });
 }

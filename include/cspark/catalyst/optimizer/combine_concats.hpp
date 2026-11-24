@@ -51,4 +51,43 @@ private:
     }
     PlanningFields<Stored_can_flatten, Stored_can_distribute_cast, Stored_bind_concat> fields_;
 };
+
+class CombineConcatsBindingsStored {
+    friend struct FieldCodec<CombineConcats::Bindings>;
+    friend struct FieldRead<CombineConcatsBindingsStored>;
+    using S0 = typename FieldCodec<decltype(CombineConcats::Bindings::can_flatten)>::Stored;
+    using S1 = typename FieldCodec<decltype(CombineConcats::Bindings::can_distribute_cast)>::Stored;
+    using S2 = typename FieldCodec<decltype(CombineConcats::Bindings::bind_concat)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2>;
+    explicit CombineConcatsBindingsStored(std::tuple<S0, S1, S2> &&values) noexcept : fields_(std::move(values)) {}
+public:
+    CombineConcatsBindingsStored(CombineConcatsBindingsStored &&) noexcept = default;
+    CombineConcatsBindingsStored(const CombineConcatsBindingsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<CombineConcatsBindingsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const CombineConcatsBindingsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const CombineConcatsBindingsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<CombineConcats::Bindings> {
+    using Stored = CombineConcatsBindingsStored;
+    static Stored store(PlanningOwnerAccess &access, CombineConcats::Bindings value) {
+        return Stored({FieldCodec<decltype(CombineConcats::Bindings::can_flatten)>::store(access, std::move(value.can_flatten)),
+            FieldCodec<decltype(CombineConcats::Bindings::can_distribute_cast)>::store(access, std::move(value.can_distribute_cast)),
+            FieldCodec<decltype(CombineConcats::Bindings::bind_concat)>::store(access, std::move(value.bind_concat))});
+    }
+};
+template<> struct FieldRead<CombineConcatsBindingsStored> {
+    using Local = CombineConcats::Bindings;
+    static Local read(PlanningOwnerAccess &access, const CombineConcatsBindingsStored &value) {
+        value.pin_into(access);
+        return {FieldRead<typename FieldCodec<decltype(CombineConcats::Bindings::can_flatten)>::Stored>::read(access, value.fields_.get<0>()),
+            FieldRead<typename FieldCodec<decltype(CombineConcats::Bindings::can_distribute_cast)>::Stored>::read(access, value.fields_.get<1>()),
+            FieldRead<typename FieldCodec<decltype(CombineConcats::Bindings::bind_concat)>::Stored>::read(access, value.fields_.get<2>())};
+    }
+};
 } // namespace cspark::catalyst

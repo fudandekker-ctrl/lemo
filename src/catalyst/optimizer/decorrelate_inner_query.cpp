@@ -24,11 +24,11 @@ namespace cspark::catalyst {
 bool DecorrelateInnerQuery::can_pull_up_over_agg(const Expression::Ptr &expression) {
     if (!expression) throw std::invalid_argument("null correlation predicate");
     const auto has_attribute = [](const Expression::Ptr &e) {
-        return e->exists([](const Expression::Ptr &node) { return bool(std::dynamic_pointer_cast<const Attribute>(node)); });
+        return e->exists([](const Expression::Ptr &node) { return bool(CurrentAccess::get().cast<const Attribute>(node)); });
     };
     const auto supported = [](const Expression::Ptr &e) {
-        if (std::dynamic_pointer_cast<const Attribute>(e)) return true;
-        if (const auto cast = std::dynamic_pointer_cast<const Cast>(e); cast && std::dynamic_pointer_cast<const Attribute>(cast->child())) {
+        if (CurrentAccess::get().cast<const Attribute>(e)) return true;
+        if (const auto cast = CurrentAccess::get().cast<const Cast>(e); cast && CurrentAccess::get().cast<const Attribute>(cast->child())) {
             if (!cast->binding_matches_input()) throw UnsupportedAnalysisPath("DecorrelateInnerQuery Cast requires current native invertibility binding");
             const auto &facts = *cast->native_binding();
             return facts.consistent && !facts.volatile_expression && (facts.identity || facts.safe_numeric_widening);

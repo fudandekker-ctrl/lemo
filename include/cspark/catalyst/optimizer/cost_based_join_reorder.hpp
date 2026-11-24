@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/rules/rule.hpp"
 #include "cspark/catalyst/optimizer/star_schema_detection.hpp"
 #include <set>
@@ -29,9 +30,57 @@ struct CostBasedJoinReorderOptions {
     bool dp_star_filter = false;
     StarSchemaDetectionOptions star_schema;
     // Language adapter for source Logging.logDebug, disabled unless supplied.
-    std::function<void(const std::string &)> debug_log;
+    PlanningClosure<void(const std::string &)> debug_log;
     void validate() const;
 };
+class CostBasedJoinReorderOptionsStored {
+    friend struct FieldCodec<CostBasedJoinReorderOptions>;
+    friend struct FieldRead<CostBasedJoinReorderOptionsStored>;
+    using S0 = typename FieldCodec<decltype(CostBasedJoinReorderOptions::join_reorder_enabled)>::Stored;
+    using S1 = typename FieldCodec<decltype(CostBasedJoinReorderOptions::dp_threshold)>::Stored;
+    using S2 = typename FieldCodec<decltype(CostBasedJoinReorderOptions::cardinality_weight)>::Stored;
+    using S3 = typename FieldCodec<decltype(CostBasedJoinReorderOptions::dp_star_filter)>::Stored;
+    using S4 = typename FieldCodec<decltype(CostBasedJoinReorderOptions::star_schema)>::Stored;
+    using S5 = typename FieldCodec<decltype(CostBasedJoinReorderOptions::debug_log)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2, S3, S4, S5>;
+    explicit CostBasedJoinReorderOptionsStored(std::tuple<S0, S1, S2, S3, S4, S5> &&values) noexcept : fields_(std::move(values)) {}
+public:
+    CostBasedJoinReorderOptionsStored(CostBasedJoinReorderOptionsStored &&) noexcept = default;
+    CostBasedJoinReorderOptionsStored(const CostBasedJoinReorderOptionsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<CostBasedJoinReorderOptionsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const CostBasedJoinReorderOptionsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const CostBasedJoinReorderOptionsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<CostBasedJoinReorderOptions> {
+    using Stored = CostBasedJoinReorderOptionsStored;
+    static Stored store(PlanningOwnerAccess &access, CostBasedJoinReorderOptions value) {
+        return Stored({FieldCodec<decltype(CostBasedJoinReorderOptions::join_reorder_enabled)>::store(access, std::move(value.join_reorder_enabled)),
+            FieldCodec<decltype(CostBasedJoinReorderOptions::dp_threshold)>::store(access, std::move(value.dp_threshold)),
+            FieldCodec<decltype(CostBasedJoinReorderOptions::cardinality_weight)>::store(access, std::move(value.cardinality_weight)),
+            FieldCodec<decltype(CostBasedJoinReorderOptions::dp_star_filter)>::store(access, std::move(value.dp_star_filter)),
+            FieldCodec<decltype(CostBasedJoinReorderOptions::star_schema)>::store(access, std::move(value.star_schema)),
+            FieldCodec<decltype(CostBasedJoinReorderOptions::debug_log)>::store(access, std::move(value.debug_log))});
+    }
+};
+template<> struct FieldRead<CostBasedJoinReorderOptionsStored> {
+    using Local = CostBasedJoinReorderOptions;
+    static Local read(PlanningOwnerAccess &access, const CostBasedJoinReorderOptionsStored &value) {
+        value.pin_into(access);
+        return {FieldRead<typename FieldCodec<decltype(CostBasedJoinReorderOptions::join_reorder_enabled)>::Stored>::read(access, value.fields_.get<0>()),
+            FieldRead<typename FieldCodec<decltype(CostBasedJoinReorderOptions::dp_threshold)>::Stored>::read(access, value.fields_.get<1>()),
+            FieldRead<typename FieldCodec<decltype(CostBasedJoinReorderOptions::cardinality_weight)>::Stored>::read(access, value.fields_.get<2>()),
+            FieldRead<typename FieldCodec<decltype(CostBasedJoinReorderOptions::dp_star_filter)>::Stored>::read(access, value.fields_.get<3>()),
+            FieldRead<typename FieldCodec<decltype(CostBasedJoinReorderOptions::star_schema)>::Stored>::read(access, value.fields_.get<4>()),
+            FieldRead<typename FieldCodec<decltype(CostBasedJoinReorderOptions::debug_log)>::Stored>::read(access, value.fields_.get<5>())};
+    }
+};
+
 struct Cost {
     BigInt card, size;
     Cost operator+(const Cost &other) const { return {card + other.card, size + other.size}; }
@@ -84,14 +133,25 @@ private:
 };
 class CostBasedJoinReorder final : public Rule<LogicalPlan>, public PredicateHelper {
 public:
-    explicit CostBasedJoinReorder(CostBasedJoinReorderOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.CostBasedJoinReorder"), options_(std::move(options)) { options_.validate(); }
+private:
+    struct GCArgs { std::string name; std::tuple<CostBasedJoinReorderOptionsStored> fields; };
+    friend struct NodeFactory<CostBasedJoinReorder>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CostBasedJoinReorderOptions options = {}) {
+        auto name = std::string("org.apache.spark.sql.catalyst.optimizer.CostBasedJoinReorder");
+        options.validate();
+        return {std::move(name), {FieldCodec<CostBasedJoinReorderOptions>::store(access, std::move(options))}};
+    }
+public:
+    CostBasedJoinReorder(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     using Items = std::vector<Ptr>;
     static std::pair<Items, ExpressionSet> extract_inner_joins(const Ptr &);
     static Ptr replace_with_ordered_join(const Ptr &);
     Ptr reorder(const Ptr &, const LogicalPlan::Attributes &) const;
-    const CostBasedJoinReorderOptions options_;
+    CostBasedJoinReorderOptions options_value() const { auto access = CurrentAccess::get(); return FieldRead<CostBasedJoinReorderOptionsStored>::read(access, fields_.get<0>()); }
+    PlanningFields<CostBasedJoinReorderOptionsStored> fields_;
 };
 } // namespace cspark::catalyst

@@ -21,7 +21,7 @@ namespace {
 std::optional<Expression::Ptr> and_conditions(const Expression::Children &conditions) {
     if (conditions.empty()) return {};
     auto result = conditions.front();
-    for (size_t i = 1; i < conditions.size(); ++i) result = std::make_shared<And>(result, conditions[i]);
+    for (size_t i = 1; i < conditions.size(); ++i) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, result, conditions[i]); }();
     return result;
 }
 }
@@ -34,12 +34,12 @@ LogicalPlan::Ptr ReorderJoin::create_ordered_join(std::vector<Input> input, Expr
             Expression::Children join_conditions, others;
             for (const auto &condition : conditions)
                 (can_evaluate_within_join(condition) ? join_conditions : others).push_back(condition);
-            JoinType::Ptr type = dynamic_cast<const Inner *>(input[0].second.get()) &&
-                dynamic_cast<const Inner *>(input[1].second.get()) ? JoinType::Ptr(std::make_shared<Inner>()) :
-                JoinType::Ptr(std::make_shared<Cross>());
-            auto joined = std::make_shared<Join>(input[0].first, input[1].first, type, and_conditions(join_conditions), JoinHint::NONE);
+            JoinType::Ptr type = dynamic_cast<const Inner *>([&] { const auto planning_checked_borrow = input[0].second; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) &&
+                dynamic_cast<const Inner *>([&] { const auto planning_checked_borrow = input[1].second; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ? JoinType::Ptr([&] { auto access = CurrentAccess::get(); return NodeFactory<Inner>::make(access); }()) :
+                JoinType::Ptr([&] { auto access = CurrentAccess::get(); return NodeFactory<Cross>::make(access); }());
+            auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, input[0].first, input[1].first, type, and_conditions(join_conditions), JoinHint::NONE); }();
             if (others.empty()) return joined;
-            return std::make_shared<Filter>(*and_conditions(others), joined);
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, *and_conditions(others), joined); }();
         }
         const auto left = input.front().first;
         size_t chosen = 1;
@@ -62,9 +62,9 @@ LogicalPlan::Ptr ReorderJoin::create_ordered_join(std::vector<Input> input, Expr
         Expression::Children join_conditions, others;
         for (const auto &condition : conditions)
             (condition->references().subset_of(refs) && can_evaluate_within_join(condition) ? join_conditions : others).push_back(condition);
-        auto joined = std::make_shared<Join>(left, right, input[chosen].second, and_conditions(join_conditions), JoinHint::NONE);
-        std::vector<Input> next{{joined, std::make_shared<Inner>()}};
-        for (size_t i = 1; i < input.size(); ++i) if (input[i].first.get() != right.get()) next.push_back(input[i]);
+        auto joined = [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, left, right, input[chosen].second, and_conditions(join_conditions), JoinHint::NONE); }();
+        std::vector<Input> next{{joined, [&] { auto access = CurrentAccess::get(); return NodeFactory<Inner>::make(access); }()}};
+        for (size_t i = 1; i < input.size(); ++i) if ([&] { const auto planning_checked_borrow = input[i].first; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }() != [&] { const auto planning_checked_borrow = right; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) next.push_back(input[i]);
         input = std::move(next);
         conditions = std::move(others);
     }
@@ -77,8 +77,8 @@ LogicalPlan::Ptr ReorderJoin::apply(const Ptr &plan) const {
         const auto extracted = ExtractFiltersAndInnerJoins::unapply(node);
         if (!extracted || extracted->inputs.size() <= 2 || extracted->conditions.empty()) return {};
         auto input = extracted->inputs;
-        if (options_.star_schema_detection && !options_.star_schema.statistics.cbo_enabled) {
-            const auto star = StarSchemaDetection(options_.star_schema).reorder_star_joins(input, extracted->conditions);
+        if (options_value().star_schema_detection && !options_value().star_schema.statistics.cbo_enabled) {
+            const auto star = [&] { auto access = CurrentAccess::get(); return NodeFactory<StarSchemaDetection>::make(access, options_value().star_schema); }()->reorder_star_joins(input, extracted->conditions);
             if (!star.empty()) {
                 std::vector<Input> remaining;
                 for (const auto &item : input) {
@@ -95,7 +95,7 @@ LogicalPlan::Ptr ReorderJoin::apply(const Ptr &plan) const {
         auto reordered = create_ordered_join(std::move(input), extracted->conditions);
         if (node->same_output(*reordered)) return reordered;
         const auto output = node->output();
-        return std::make_shared<Project>(Project::ProjectList(output.begin(), output.end()), reordered);
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(output.begin(), output.end()), reordered); }();
     });
 }
 } // namespace cspark::catalyst

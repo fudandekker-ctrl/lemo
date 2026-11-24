@@ -27,7 +27,7 @@ bool contains_with(const Expression::Ptr &e) {
     return e->tree_pattern_bits().contains_pattern(TreePattern::WITH_EXPRESSION);
 }
 bool expressions_contain_with(const LogicalPlan::Ptr &p) {
-    const auto expressions = p->expressions();
+    const auto expressions = p->expressions().to_vector();
     return std::any_of(expressions.begin(), expressions.end(), contains_with);
 }
 }
@@ -41,25 +41,25 @@ LogicalPlan::Ptr RewriteWithExpression::apply(const Ptr &plan) const {
             Aggregate::AggregateList aggregate_outputs(aggregation->grouping_expressions.begin(), aggregation->grouping_expressions.end());
             std::vector<ExprId> aggregate_ids;
             for (const auto &e : aggregation->aggregate_expressions) {
-                auto alias = std::make_shared<Alias>(e, "_aggregateexpression", e->result_id());
+                auto alias = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, e, "_aggregateexpression", e->result_id()); }();
                 aggregate_ids.push_back(alias->expr_id());
                 aggregate_outputs.push_back(std::move(alias));
             }
             Project::ProjectList results;
             for (const auto &e : aggregation->result_expressions) {
                 const auto rewritten = e->transform([&](const Expression::Ptr &part) -> std::optional<Expression::Ptr> {
-                    const auto attribute = std::dynamic_pointer_cast<const AttributeReference>(part);
+                    const auto attribute = CurrentAccess::get().cast<const AttributeReference>(part);
                     if (attribute && std::find(aggregate_ids.begin(), aggregate_ids.end(), attribute->expr_id()) != aggregate_ids.end())
                         return attribute->with_name("_aggregateexpression");
                     return {};
                 });
-                auto named = std::dynamic_pointer_cast<const NamedExpression>(rewritten);
+                auto named = CurrentAccess::get().cast<const NamedExpression>(rewritten);
                 if (!named) throw std::logic_error("With aggregate result lost output identity");
                 results.push_back(std::move(named));
             }
             Expression::Children groups(aggregation->grouping_expressions.begin(), aggregation->grouping_expressions.end());
-            auto aggregate = std::make_shared<Aggregate>(std::move(groups), std::move(aggregate_outputs), aggregation->child);
-            return apply_internal(std::make_shared<Project>(std::move(results), apply_internal(aggregate)));
+            auto aggregate = [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, std::move(groups), std::move(aggregate_outputs), aggregation->child); }();
+            return apply_internal([&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(results), apply_internal(aggregate)); }());
         }
         return apply_internal(p);
     });
@@ -67,7 +67,7 @@ LogicalPlan::Ptr RewriteWithExpression::apply(const Ptr &plan) const {
 LogicalPlan::Ptr RewriteWithExpression::apply_internal(const Ptr &plan) const {
     std::unordered_map<CommonExpressionId, size_t, IdHash> counts;
     for (const auto &e : plan->expressions()) e->foreach([&](const Expression::Ptr &part) {
-        if (const auto *ref = dynamic_cast<const CommonExpressionRef *>(part.get())) ++counts[ref->id()];
+        if (const auto *ref = dynamic_cast<const CommonExpressionRef *>([&] { const auto planning_checked_borrow = part; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) ++counts[ref->id()];
     });
     IdSet repeated;
     for (const auto &count : counts) if (count.second > 1) repeated.insert(count.first);
@@ -80,7 +80,7 @@ LogicalPlan::Ptr RewriteWithExpression::apply_internal(const Ptr &plan) const {
         else {
             const auto output = inputs[i]->output(); Project::ProjectList projection(output.begin(), output.end());
             for (const auto &entry : common[i]) projection.push_back(entry.first);
-            children.push_back(std::make_shared<Project>(std::move(projection), inputs[i]));
+            children.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projection), inputs[i]); }());
         }
     }
     rewritten = rewritten->with_new_children(std::move(children));
@@ -88,19 +88,19 @@ LogicalPlan::Ptr RewriteWithExpression::apply_internal(const Ptr &plan) const {
     if (old_output.size() > new_output.size()) throw std::logic_error("With rewrite removed operator output");
     if (old_output.size() < new_output.size()) {
         if (!plan->output_set().subset_of(rewritten->output_set())) throw std::logic_error("With rewrite changed operator output identities");
-        return std::make_shared<Project>(Project::ProjectList(old_output.begin(), old_output.end()), rewritten);
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(old_output.begin(), old_output.end()), rewritten); }();
     }
     return rewritten;
 }
 Expression::Ptr RewriteWithExpression::rewrite(const Expression::Ptr &e, const LogicalPlan::Children &inputs,
     CommonExpressions &common, const IdSet &repeated, bool nested) const {
     if (!contains_with(e)) return e;
-    if (const auto with = std::dynamic_pointer_cast<const With>(e); with && !nested) {
+    if (const auto with = CurrentAccess::get().cast<const With>(e); with && !nested) {
         const auto child = rewrite(with->child(), inputs, common, repeated, true);
         std::unordered_map<CommonExpressionId, Expression::Ptr, IdHash> replacements;
         size_t index = 0;
         for (const auto &definition : with->defs()) {
-            const auto rewritten = std::dynamic_pointer_cast<const CommonExpressionDef>(rewrite(definition, inputs, common, repeated, true));
+            const auto rewritten = CurrentAccess::get().cast<const CommonExpressionDef>(rewrite(definition, inputs, common, repeated, true));
             if (!rewritten) throw std::logic_error("With rewrite lost common definition");
             const auto &id = rewritten->id(); const auto value = rewritten->child();
             if (id.canonicalized) throw std::logic_error("Cannot rewrite canonicalized Common expression definitions");
@@ -118,13 +118,13 @@ Expression::Ptr RewriteWithExpression::rewrite(const Expression::Ptr &e, const L
                     auto &entries = common[side];
                     const auto existing = std::find_if(entries.begin(), entries.end(), [&](const auto &entry) { return entry.second == id.id; });
                     if (existing != entries.end()) {
-                        if (options_.testing && !existing->first->child()->semantic_equals(*value))
+                        if (options_value().testing && !existing->first->child()->semantic_equals(*value))
                             throw std::logic_error("reused common expression id has different definition");
                         replacements.insert_or_assign(id, existing->first->to_attribute());
                     } else {
-                        const auto name = "_common_expr_" + std::to_string(options_.use_common_expr_id_for_alias ? id.id : static_cast<int64_t>(index));
-                        auto alias = std::make_shared<Alias>(value, name);
-                        auto projection = std::make_shared<Project>(Project::ProjectList{alias}, inputs[side]);
+                        const auto name = "_common_expr_" + std::to_string(options_value().use_common_expr_id_for_alias ? id.id : static_cast<int64_t>(index));
+                        auto alias = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, value, name); }();
+                        auto projection = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList{alias}, inputs[side]); }();
                         if (!PlanHelper::special_expressions_in_unsupported_operator(*projection).empty()) {
                             if (!value->deterministic()) throw std::invalid_argument("repeated nondeterministic With cannot be inlined in unsupported Project");
                             replacements.insert_or_assign(id, value);
@@ -140,7 +140,7 @@ Expression::Ptr RewriteWithExpression::rewrite(const Expression::Ptr &e, const L
         return child->transform_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_pattern(TreePattern::COMMON_EXPR_REF);
         }, unknown_rule_id, [&](const Expression::Ptr &part) -> std::optional<Expression::Ptr> {
-            const auto *ref = dynamic_cast<const CommonExpressionRef *>(part.get());
+            const auto *ref = dynamic_cast<const CommonExpressionRef *>([&] { const auto planning_checked_borrow = part; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             if (!ref) return {};
             const auto found = replacements.find(ref->id());
             if (found == replacements.end()) return {};
@@ -148,14 +148,14 @@ Expression::Ptr RewriteWithExpression::rewrite(const Expression::Ptr &e, const L
             return found->second;
         });
     }
-    if (const auto conditional = std::dynamic_pointer_cast<const ConditionalExpression>(e)) {
+    if (const auto conditional = CurrentAccess::get().cast<const ConditionalExpression>(e)) {
         Expression::Children always;
         for (const auto &input : conditional->always_evaluated_inputs()) always.push_back(rewrite(input, inputs, common, repeated, nested));
         auto rewritten = conditional->with_new_always_evaluated_inputs(std::move(always));
         return rewritten->transform_up_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_pattern(TreePattern::WITH_EXPRESSION);
         }, unknown_rule_id, [&](const Expression::Ptr &part) -> std::optional<Expression::Ptr> {
-            const auto *with = dynamic_cast<const With *>(part.get());
+            const auto *with = dynamic_cast<const With *>([&] { const auto planning_checked_borrow = part; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             if (!with) return {};
             std::unordered_map<CommonExpressionId, Expression::Ptr, IdHash> replacements;
             for (const auto &definition : with->defs()) replacements.insert_or_assign(definition->id(), definition->child());
@@ -166,7 +166,7 @@ Expression::Ptr RewriteWithExpression::rewrite(const Expression::Ptr &e, const L
             IdSet expanding;
             std::function<void(const Expression::Ptr &)> count;
             count = [&](const Expression::Ptr &value) {
-                if (const auto *ref = dynamic_cast<const CommonExpressionRef *>(value.get())) {
+                if (const auto *ref = dynamic_cast<const CommonExpressionRef *>([&] { const auto planning_checked_borrow = value; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
                     const auto found = replacements.find(ref->id());
                     if (found != replacements.end()) {
                         if (expanding.count(ref->id())) throw std::invalid_argument("cyclic conditional common expression definitions");
@@ -188,7 +188,7 @@ Expression::Ptr RewriteWithExpression::rewrite(const Expression::Ptr &e, const L
             return with->child()->transform_with_pruning([](const TreePatternBits &bits) {
                 return bits.contains_pattern(TreePattern::COMMON_EXPR_REF);
             }, unknown_rule_id, [&](const Expression::Ptr &value) -> std::optional<Expression::Ptr> {
-                const auto *ref = dynamic_cast<const CommonExpressionRef *>(value.get());
+                const auto *ref = dynamic_cast<const CommonExpressionRef *>([&] { const auto planning_checked_borrow = value; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
                 if (ref) {
                     const auto found = replacements.find(ref->id());
                     if (found != replacements.end()) return found->second;

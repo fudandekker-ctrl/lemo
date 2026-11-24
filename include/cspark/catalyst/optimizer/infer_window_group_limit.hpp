@@ -24,6 +24,42 @@ struct InferWindowGroupLimitOptions {
     int32_t threshold = 1000;
     int32_t top_k_sort_fallback_threshold = std::numeric_limits<int32_t>::max() - 15;
 };
+class InferWindowGroupLimitOptionsStored {
+    friend struct FieldCodec<InferWindowGroupLimitOptions>;
+    friend struct FieldRead<InferWindowGroupLimitOptionsStored>;
+    using S0 = typename FieldCodec<decltype(InferWindowGroupLimitOptions::threshold)>::Stored;
+    using S1 = typename FieldCodec<decltype(InferWindowGroupLimitOptions::top_k_sort_fallback_threshold)>::Stored;
+    using Fields = PlanningFields<S0, S1>;
+    explicit InferWindowGroupLimitOptionsStored(std::tuple<S0, S1> &&values) noexcept : fields_(std::move(values)) {}
+public:
+    InferWindowGroupLimitOptionsStored(InferWindowGroupLimitOptionsStored &&) noexcept = default;
+    InferWindowGroupLimitOptionsStored(const InferWindowGroupLimitOptionsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<InferWindowGroupLimitOptionsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const InferWindowGroupLimitOptionsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const InferWindowGroupLimitOptionsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<InferWindowGroupLimitOptions> {
+    using Stored = InferWindowGroupLimitOptionsStored;
+    static Stored store(PlanningOwnerAccess &access, InferWindowGroupLimitOptions value) {
+        return Stored({FieldCodec<decltype(InferWindowGroupLimitOptions::threshold)>::store(access, std::move(value.threshold)),
+            FieldCodec<decltype(InferWindowGroupLimitOptions::top_k_sort_fallback_threshold)>::store(access, std::move(value.top_k_sort_fallback_threshold))});
+    }
+};
+template<> struct FieldRead<InferWindowGroupLimitOptionsStored> {
+    using Local = InferWindowGroupLimitOptions;
+    static Local read(PlanningOwnerAccess &access, const InferWindowGroupLimitOptionsStored &value) {
+        value.pin_into(access);
+        return {FieldRead<typename FieldCodec<decltype(InferWindowGroupLimitOptions::threshold)>::Stored>::read(access, value.fields_.get<0>()),
+            FieldRead<typename FieldCodec<decltype(InferWindowGroupLimitOptions::top_k_sort_fallback_threshold)>::Stored>::read(access, value.fields_.get<1>())};
+    }
+};
+
 class InferWindowGroupLimit final : public Rule<LogicalPlan>, public PredicateHelper {
 public:
 private:

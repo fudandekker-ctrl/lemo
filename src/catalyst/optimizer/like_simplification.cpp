@@ -84,16 +84,16 @@ void require_prefix_suffix(const Pattern &pattern) {
 
 class Rewriter : public PredicateHelper {
 public:
-    explicit Rewriter(const LikeSimplificationBindings &bindings) : bindings_(bindings) {}
+    explicit Rewriter(const LikeSimplificationBindings &bindings) : bindings()(bindings) {}
     std::optional<Expr> rewrite(const Expr &expression) const {
-        if (const auto like = std::dynamic_pointer_cast<const Like>(expression)) {
-            const auto literal = std::dynamic_pointer_cast<const Literal>(like->right());
+        if (const auto like = CurrentAccess::get().cast<const Like>(expression)) {
+            const auto literal = CurrentAccess::get().cast<const Literal>(like->right());
             if (!literal || literal->data_type().id() != duckdb::LogicalTypeId::VARCHAR) return {};
             if (literal->value().IsNull()) {
                 // Source checks NULL before checking the escape character.
                 require_safe_input(like->left());
                 validate_source(like);
-                return std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN));
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN)); }();
             }
             const auto pattern = classify(literal->value().GetValue<std::string>(), like->escape_char());
             if (pattern.kind == PatternKind::None) return {};
@@ -104,7 +104,7 @@ public:
             validate_source(like);
             return replacement(like->left(), pattern);
         }
-        const auto multi = std::dynamic_pointer_cast<const MultiLikeBase>(expression);
+        const auto multi = CurrentAccess::get().cast<const MultiLikeBase>(expression);
         if (!multi || !CollapseProject::is_cheap(multi->child())) return {};
         MultiLikeBase::Patterns remaining;
         std::vector<Pattern> matched;
@@ -124,18 +124,18 @@ public:
         replacements.reserve(matched.size());
         for (const auto &pattern : matched) {
             auto result = replacement(multi->child(), pattern);
-            if (multi->is_not_specified()) result = std::make_shared<Not>(std::move(result));
+            if (multi->is_not_specified()) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, std::move(result)); }();
             replacements.push_back(std::move(result));
         }
         const PredicateBuilder combine = [all](const Expr &left, const Expr &right) -> Expr {
-            return all ? Expr(std::make_shared<And>(left, right)) : Expr(std::make_shared<Or>(left, right));
+            return all ? Expr([&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, left, right); }()) : Expr([&] { auto access = CurrentAccess::get(); return NodeFactory<Or>::make(access, left, right); }());
         };
         auto result = build_balanced_predicate(std::move(replacements), combine);
         if (remaining.empty()) return result;
-        if (!bindings_.bind_multi)
+        if (!bindings().bind_multi)
             throw UnsupportedLikeSimplificationPath("LikeSimplification requires native residual MultiLike binding");
         const auto requested = multi->with_new_patterns(remaining);
-        const auto rebound = bindings_.bind_multi(requested);
+        const auto rebound = bindings().bind_multi(requested);
         if (!rebound || typeid(*rebound) != typeid(*multi) || rebound->patterns() != remaining ||
             !rebound->child()->fast_equals(*multi->child()) || !rebound->binding_matches_input() || !rebound->resolved())
             throw UnsupportedLikeSimplificationPath("LikeSimplification residual MultiLike binding changed source identity or lacks native qualification");
@@ -144,9 +144,9 @@ public:
     }
 private:
     void validate_source(const Expr &source) const {
-        if (!bindings_.validate_source)
+        if (!bindings().validate_source)
             throw UnsupportedLikeSimplificationPath("LikeSimplification requires native source validation");
-        bindings_.validate_source(source);
+        bindings().validate_source(source);
     }
     static bool matches_all(const MultiLikeBase &multi) {
         if (dynamic_cast<const LikeAll *>(&multi) || dynamic_cast<const NotLikeAll *>(&multi)) return true;
@@ -154,32 +154,32 @@ private:
         throw UnsupportedLikeSimplificationPath("LikeSimplification supports the four permanent MultiLike classes only");
     }
     static Expr string_literal(const Expr &input, const std::string &value) {
-        auto result = std::make_shared<Literal>(duckdb::Value(value), input->type_annotations());
+        auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(value), input->type_annotations()); }();
         if (!result->data_type().EqualsIncludingCollation(input->data_type()))
             throw UnsupportedLikeSimplificationPath("LikeSimplification generated string literal requires the qualified native input type");
         return result;
     }
     Expr predicate(const Expr &input, const std::string &value, StringPredicateKind kind) const {
-        if (!bindings_.bind_string_predicate)
+        if (!bindings().bind_string_predicate)
             throw UnsupportedLikeSimplificationPath("LikeSimplification requires native string predicate binding");
         const auto literal = string_literal(input, value);
-        std::shared_ptr<const StringPredicate> requested;
+        PlanningBorrow<const StringPredicate> requested;
         switch (kind) {
-        case StringPredicateKind::StartsWith: requested = std::make_shared<StartsWith>(input, literal); break;
-        case StringPredicateKind::EndsWith: requested = std::make_shared<EndsWith>(input, literal); break;
-        case StringPredicateKind::Contains: requested = std::make_shared<Contains>(input, literal); break;
+        case StringPredicateKind::StartsWith: requested = [&] { auto access = CurrentAccess::get(); return NodeFactory<StartsWith>::make(access, input, literal); }(); break;
+        case StringPredicateKind::EndsWith: requested = [&] { auto access = CurrentAccess::get(); return NodeFactory<EndsWith>::make(access, input, literal); }(); break;
+        case StringPredicateKind::Contains: requested = [&] { auto access = CurrentAccess::get(); return NodeFactory<Contains>::make(access, input, literal); }(); break;
         }
-        const auto result = bindings_.bind_string_predicate(requested);
+        const auto result = bindings().bind_string_predicate(requested);
         if (!result || typeid(*result) != typeid(*requested) || result->kind() != kind ||
             !result->left()->fast_equals(*input) || !result->right()->fast_equals(*literal) ||
             !result->binding_matches_input() || !result->resolved())
             throw UnsupportedLikeSimplificationPath("LikeSimplification native string predicate binding changed the source rewrite or lacks qualification");
         return result;
     }
-    Expr comparison(const std::shared_ptr<const BinaryComparison> &requested) const {
-        if (!bindings_.bind_comparison)
+    Expr comparison(const PlanningBorrow<const BinaryComparison> &requested) const {
+        if (!bindings().bind_comparison)
             throw UnsupportedLikeSimplificationPath("LikeSimplification requires native comparison binding");
-        const auto result = bindings_.bind_comparison(requested);
+        const auto result = bindings().bind_comparison(requested);
         if (!result || typeid(*result) != typeid(*requested) ||
             !result->left()->fast_equals(*requested->left()) || !result->right()->fast_equals(*requested->right()) ||
             !result->binding_matches_input() || !result->resolved())
@@ -191,33 +191,33 @@ private:
         case PatternKind::StartsWith: return predicate(input, pattern.first, StringPredicateKind::StartsWith);
         case PatternKind::EndsWith: return predicate(input, pattern.first, StringPredicateKind::EndsWith);
         case PatternKind::Contains: return predicate(input, pattern.first, StringPredicateKind::Contains);
-        case PatternKind::EqualTo: return comparison(std::make_shared<EqualTo>(input, string_literal(input, pattern.first)));
+        case PatternKind::EqualTo: return comparison([&] { auto access = CurrentAccess::get(); return NodeFactory<EqualTo>::make(access, input, string_literal(input, pattern.first)); }());
         case PatternKind::StartsAndEndsWith: {
-            if (!bindings_.bind_length)
+            if (!bindings().bind_length)
                 throw UnsupportedLikeSimplificationPath("LikeSimplification requires native Length binding");
-            const auto length = bindings_.bind_length(std::make_shared<Length>(input));
+            const auto length = bindings().bind_length([&] { auto access = CurrentAccess::get(); return NodeFactory<Length>::make(access, input); }());
             if (!length || !length->child()->fast_equals(*input) || !length->binding_matches_input() || !length->resolved() ||
                 !length->data_type().EqualsIncludingCollation(duckdb::LogicalType::BIGINT))
                 throw UnsupportedLikeSimplificationPath("LikeSimplification native Length requires its qualified BIGINT result and unchanged input");
             // The source Int value is represented in native Length's BIGINT
             // domain; its Java UTF-16 count itself is unchanged.
-            const auto threshold = std::make_shared<Literal>(duckdb::Value::BIGINT(static_cast<int64_t>(pattern.utf16_length)));
-            const auto enough = comparison(std::make_shared<GreaterThanOrEqual>(length, threshold));
+            const auto threshold = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::BIGINT(static_cast<int64_t>(pattern.utf16_length))); }();
+            const auto enough = comparison([&] { auto access = CurrentAccess::get(); return NodeFactory<GreaterThanOrEqual>::make(access, length, threshold); }());
             const auto prefix = predicate(input, pattern.first, StringPredicateKind::StartsWith);
             const auto suffix = predicate(input, pattern.second, StringPredicateKind::EndsWith);
-            return std::make_shared<And>(enough, std::make_shared<And>(prefix, suffix));
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, enough, [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, prefix, suffix); }()); }();
         }
         case PatternKind::None: break;
         }
         throw std::logic_error("LikeSimplification replacement requires a matched pattern");
     }
-    const LikeSimplificationBindings &bindings_;
+    const LikeSimplificationBindings &bindings();
 };
 } // namespace
 
 LogicalPlan::Ptr LikeSimplification::apply(const LogicalPlan::Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null LikeSimplification plan");
-    const Rewriter rewriter(bindings_);
+    const Rewriter rewriter(bindings());
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::LIKE_FAMLIY);
     }, rule_id(), [&](const Expression::Ptr &expression) { return rewriter.rewrite(expression); });
