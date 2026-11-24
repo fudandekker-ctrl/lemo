@@ -91,6 +91,8 @@ Filter 别名替换消费新增的 [AliasHelper.replace_alias](../../include/csp
 [operation_patterns_test.cpp](../../tests/duckdb/operation_patterns_test.cpp)覆盖 PhysicalOperationSuite 的七种组合、当前节点精确屏障、确定/非确定 Filter 链、Scan 留上完整 AND/下推拆分顺序、别名重建/输出身份、Hint、昂贵引用与 alwaysInline、非 Project/Filter 边界；确定性原生两段与提取后 Filter→Project 在 Boolean/NULL 输入上逐值对照。非确定性夹具只提供属性事实；没有运行 Spark rand 自连接回归、真实扫描下推或完整 Task，返回描述不代表数据源消费/列裁剪和生产 SparkStrategies 已接通。
 
 <a id="physicalaggregation"></a>
+原operation_patterns注册夹具已迁移NodeFactory及owner frame：PhysicalOperation/ScanOperation、非确定性表达式和逻辑节点均为真实受管对象；原24处check与全部字符串预期保持，包含精确barrier身份、内联配置及Boolean/NULL两段原生对照。未改产品抽取机制，尚未构建/运行，待相关完整包集中验证；新独立审查未执行。
+
 ## PhysicalAggregation
 
 [patterns.hpp](../../include/cspark/catalyst/planning/patterns.hpp) 中的 PhysicalAggregation 属于 cspark_catalyst_plans，实际核读固定 Spark 4.0.1 `planning/patterns.scala::PhysicalAggregation` 全文和 `util/PhysicalAggregationSuite.scala` 全文。它只匹配正式 Aggregate；沿 resultExpressions 收集 AggregateExpression，通过 [EquivalentExpressions](catalyst-expressions.md#equivalent-expressions) 归并确定性的语义重复项，保留首次代表；非确定聚合出现次数及各自结果身份保留。DISTINCT/FILTER/mode 等仍由 AggregateExpression 的规范化身份区分。
