@@ -25,6 +25,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include "cspark/catalyst/trees/planning_callable.hpp"
 
 namespace cspark::catalyst {
 // Spark core/util/LazyTry.scala. Unlike an ordinary lazy value, application
@@ -37,6 +38,8 @@ class LazyTry final {
     static_assert(std::is_void_v<T> || (std::is_object_v<T> && !std::is_const_v<T>),
                   "LazyTry requires a non-const object type or void");
     using Stored = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
+    static_assert(LegacyDeferredValueAllowed<Stored>::value,
+                  "planning graph values require PlanningLazyTry");
 public:
     explicit LazyTry(std::function<T()> initialize) : initialize_(std::move(initialize)) {
         if (!initialize_) throw std::invalid_argument("LazyTry requires an initializer");
@@ -71,5 +74,108 @@ private:
     mutable std::once_flag once_;
     mutable std::optional<Stored> value_;
     mutable std::exception_ptr failure_;
+};
+} // namespace cspark::catalyst
+
+
+// Planning-domain deferred values are a separate lifetime contract from the
+// native LazyTry above. A facade is a frame-local Borrow; its actual initializer,
+// successful value and shared failure record are managed fields.
+#include "cspark/catalyst/analysis/planning_failure.hpp"
+
+namespace cspark::catalyst {
+namespace planning_lazy_detail {
+template<class T> struct Result {
+    using Stored = typename FieldCodec<T>::Stored;
+    static Stored initialize(PlanningOwnerAccess &access, const PlanningClosure<T()> &initializer) {
+        return FieldCodec<T>::store(access, initializer());
+    }
+    static T read(PlanningOwnerAccess &access, const Stored &stored) {
+        return FieldRead<Stored>::read(access, stored);
+    }
+};
+template<> struct Result<void> {
+    using Stored = bool;
+    static Stored initialize(PlanningOwnerAccess &, const PlanningClosure<void()> &initializer) {
+        initializer();
+        return true;
+    }
+    static void read(PlanningOwnerAccess &, const Stored &) {}
+};
+}
+template<class T> class PlanningLazyTry {
+    using Result = planning_lazy_detail::Result<T>;
+    using StoredValue = typename Result::Stored;
+    using Initializer = PlanningClosure<T()>;
+    using StoredInitializer = typename FieldCodec<Initializer>::Stored;
+public:
+    class State final : public execution::PlanningHeapObject {
+        using Fields = PlanningFields<StoredInitializer, std::optional<StoredValue>,
+            cppgc::Member<const PlanningFailure>, bool>;
+    public:
+        State(PlanningOwnerAccess &access, StoredInitializer &&initializer) noexcept
+            : PlanningHeapObject(access), fields_(std::tuple<StoredInitializer,
+                std::optional<StoredValue>, cppgc::Member<const PlanningFailure>, bool>(
+                    std::move(initializer), {}, nullptr, false)) {}
+        T get(PlanningOwnerAccess &access) {
+            if (!fields_.template get<3>()) {
+                try {
+                    const auto initialize = FieldRead<StoredInitializer>::read(access, fields_.template get<0>());
+                    auto value = Result::initialize(access, initialize);
+                    fields_.template get<1>().emplace(std::move(value));
+                    fields_.template get<3>() = true;
+                } catch (...) {
+                    // capture_current rethrows fatal/cancel/unqualified errors.
+                    // Such an initialization remains eligible for another try.
+                    const auto failure = PlanningFailure::capture_current(access);
+                    fields_.template get<2>() = access.member(failure);
+                    fields_.template get<3>() = true;
+                }
+            }
+            if (fields_.template get<2>())
+                PlanningFailure::rethrow(access, access.local(fields_.template get<2>()));
+            return Result::read(access, *fields_.template get<1>());
+        }
+        void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+    private:
+        Fields fields_;
+    };
+    explicit PlanningLazyTry(PlanningBorrow<State> state) : state_(std::move(state)) {}
+    static PlanningLazyTry make(PlanningOwnerAccess &access, const Initializer &initializer) {
+        if (!initializer) throw std::invalid_argument("PlanningLazyTry requires an initializer");
+        auto stored = FieldCodec<Initializer>::store(access, initializer);
+        return PlanningLazyTry(access.template make_local<State>(std::move(stored)));
+    }
+    template<class Captures, class F> static PlanningLazyTry make(
+            PlanningOwnerAccess &access, const Captures &captures, F function) {
+        return make(access, Initializer::make(access, captures, function));
+    }
+    T get() const {
+        auto access = execution::CurrentAccess::get();
+        return state_->get(access);
+    }
+    PlanningBorrow<State> state() const { return state_; }
+private:
+    PlanningBorrow<State> state_;
+};
+template<class T> struct PlanningLazyTryField {
+    cppgc::Member<typename PlanningLazyTry<T>::State> state;
+};
+template<class T> struct PlanningFieldTraits<PlanningLazyTryField<T>> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const PlanningLazyTryField<T> &field) { visitor->Trace(field.state); }
+    static void pin_into(PlanningOwnerAccess &access, const PlanningLazyTryField<T> &field) { (void)access.local(field.state); }
+};
+template<class T> struct FieldCodec<PlanningLazyTry<T>> {
+    using Stored = PlanningLazyTryField<T>;
+    static Stored store(PlanningOwnerAccess &access, const PlanningLazyTry<T> &value) {
+        return {access.member(value.state())};
+    }
+};
+template<class T> struct FieldRead<PlanningLazyTryField<T>> {
+    using Local = PlanningLazyTry<T>;
+    static Local read(PlanningOwnerAccess &access, const PlanningLazyTryField<T> &field) {
+        return Local(access.local(field.state));
+    }
 };
 } // namespace cspark::catalyst

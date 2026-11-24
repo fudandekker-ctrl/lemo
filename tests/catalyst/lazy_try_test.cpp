@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/util/lazy_try.hpp"
+#include "cspark/catalyst/analysis/analysis_exception.hpp"
 #include <atomic>
 #include <future>
 #include <iostream>
@@ -151,6 +152,98 @@ void allocation_failure_and_handles() {
         throw std::runtime_error("accepted empty initializer");
     } catch (const std::invalid_argument &) {}
 }
+class ManagedLazyProbe final : public cspark::execution::PlanningHeapObject {
+public:
+    explicit ManagedLazyProbe(cspark::execution::PlanningOwnerAccess &access, int value) noexcept
+        : PlanningHeapObject(access), fields_(std::tuple<int, int,
+            cppgc::Member<cspark::execution::PlanningHeapObject>>(0, value, nullptr)) {}
+    ~ManagedLazyProbe() noexcept override { ++destroyed; }
+    int call() { return ++fields_.get<0>(); }
+    int calls() const { return fields_.get<0>(); }
+    int value() const { return fields_.get<1>(); }
+    void link(const cspark::execution::PlanningBorrow<cspark::execution::PlanningHeapObject> &node) {
+        auto access = cspark::execution::CurrentAccess::get();
+        fields_.get<2>() = access.member(node);
+    }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+    inline static std::atomic<int> destroyed{0};
+private:
+    cspark::catalyst::PlanningFields<int, int,
+        cppgc::Member<cspark::execution::PlanningHeapObject>> fields_;
+};
+void managed_lazy_contracts() {
+    using namespace cspark::catalyst;
+    using namespace cspark::execution;
+    using Item = PlanningBorrow<const ManagedLazyProbe>;
+    using Lazy = PlanningLazyTry<Item>;
+    using Captures = std::tuple<PlanningBorrow<ManagedLazyProbe>>;
+    PlanningHeapHost host;
+    PlanningRoot<typename Lazy::State> root;
+    std::optional<Lazy> expired;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        try {
+            Lazy::make(access, PlanningClosure<Item()>{});
+            throw std::runtime_error("managed lazy accepted an empty initializer");
+        } catch (const std::invalid_argument &) {}
+        auto probe = access.make_local<ManagedLazyProbe>(41);
+        auto lazy = Lazy::make(access, Captures(probe),
+            [](PlanningOwnerAccess &a, const Captures &captures) -> Item {
+                auto value = std::get<0>(captures);
+                value->call();
+                return a.cast<const ManagedLazyProbe>(value);
+            });
+        probe->link(lazy.state());
+        check(probe->calls() == 0, "managed initializer remains deferred");
+        check(lazy.get().get() == probe.get() && lazy.get().get() == probe.get() && probe->calls() == 1,
+            "managed success caches the same graph object once");
+        root = access.export_root(lazy.state());
+        expired.emplace(lazy);
+
+        auto failed_probe = access.make_local<ManagedLazyProbe>(0);
+        auto failed = PlanningLazyTry<int>::make(access, Captures(failed_probe),
+            [](PlanningOwnerAccess &, const Captures &captures) -> int {
+                std::get<0>(captures)->call();
+                throw AnalysisException("GRAPH_LAZY_FAILURE", "XX000", {}, Origin{}, "managed lazy body");
+            });
+        uint64_t failure_id = 0;
+        for (int n = 0; n < 2; ++n) {
+            try { failed.get(); throw std::runtime_error("managed failure was lost"); }
+            catch (const AnalysisException &error) {
+                check(bool(error.failure()), "failure rethrow exports the actual record facade");
+                if (!n) failure_id = error.failure().identity();
+                else check(error.failure().identity() == failure_id, "cached failure preserves record identity");
+            }
+        }
+        check(failed_probe->calls() == 1, "managed application failure does not rerun initializer");
+        auto retry_probe = access.make_local<ManagedLazyProbe>(42);
+        auto retry = PlanningLazyTry<int>::make(access, Captures(retry_probe),
+            [](PlanningOwnerAccess &, const Captures &captures) {
+                auto value = std::get<0>(captures);
+                if (value->call() == 1) throw std::bad_alloc();
+                return value->value();
+            });
+        try { retry.get(); throw std::runtime_error("managed allocation failure was cached"); }
+        catch (const std::bad_alloc &) {}
+        check(retry.get() == 42 && retry.get() == 42 && retry_probe->calls() == 2,
+            "managed allocation failure leaves initializer eligible for retry");
+        auto void_probe = access.make_local<ManagedLazyProbe>(0);
+        auto effect = PlanningLazyTry<void>::make(access, Captures(void_probe),
+            [](PlanningOwnerAccess &, const Captures &captures) { std::get<0>(captures)->call(); });
+        effect.get(); effect.get();
+        check(void_probe->calls() == 1, "managed void initializer completes once");
+    });
+    try { expired->get(); throw std::runtime_error("escaped planning lazy facade survived its frame"); }
+    catch (const std::logic_error &) {}
+    host.collect();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto lazy = Lazy(access.borrow(root));
+        check(lazy.get()->value() == 41 && lazy.get()->calls() == 1,
+            "rooted managed lazy traces initializer and successful value across frames and GC");
+    });
+    const int before = ManagedLazyProbe::destroyed;
+    root.reset(); host.collect();
+    check(ManagedLazyProbe::destroyed > before, "unrooted lazy initializer cycle is collected");
+}
 } // namespace
 int main() {
     try {
@@ -159,6 +252,7 @@ int main() {
         concurrent_access(true);
         independent_locks();
         allocation_failure_and_handles();
+        managed_lazy_contracts();
         std::cout << "LazyTry contracts passed\n";
         return 0;
     } catch (const std::exception &e) {
