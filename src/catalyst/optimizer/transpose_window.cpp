@@ -24,8 +24,8 @@ bool windows_compatible(const Window &outer, const Window &inner) {
     for (const auto &expression : inner.expressions()) if (!expression->deterministic()) return false;
     if (outer.partition_spec().size() >= inner.partition_spec().size()) return false;
     for (const auto &key : outer.partition_spec()) {
-        if (std::none_of(inner.partition_spec().begin(), inner.partition_spec().end(),
-                         [&](const Expression::Ptr &other) { return key->semantic_equals(*other); })) return false;
+        if ([&] { const auto planning_range_0 = inner.partition_spec(); return std::none_of(planning_range_0.begin(), planning_range_0.end(),
+                         [&](const Expression::Ptr &other) { return key->semantic_equals(*other); }); }()) return false;
     }
     return true;
 }
@@ -34,22 +34,22 @@ LogicalPlan::Ptr TransposeWindow::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null TransposeWindow plan");
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::WINDOW); },
         rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto outer = std::dynamic_pointer_cast<const Window>(node);
+        const auto outer = CurrentAccess::get().cast<const Window>(node);
         if (!outer) return {};
-        const auto project = std::dynamic_pointer_cast<const Project>(outer->child());
-        const auto inner = std::dynamic_pointer_cast<const Window>(project ? project->child() : outer->child());
+        const auto project = CurrentAccess::get().cast<const Project>(outer->child());
+        const auto inner = CurrentAccess::get().cast<const Window>(project ? project->child() : outer->child());
         if (!inner || !windows_compatible(*outer, *inner)) return {};
         if (project && !outer->references().subset_of(inner->child()->output_set())) return {};
         auto swapped = inner->with_new_children({outer->with_new_children({inner->child()})});
         Project::ProjectList projects;
         if (project) {
-            projects = project->project_list();
+            projects = project->project_list().to_vector();
             for (const auto &attribute : outer->window_output_set().to_seq()) projects.push_back(attribute);
         } else {
             const auto output = outer->output();
             projects.assign(output.begin(), output.end());
         }
-        return std::make_shared<Project>(projects, swapped, project ? project->projection_options() : options_value());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, projects, swapped, project ? project->projection_options() : options_value()); }();
     });
 }
 } // namespace cspark::catalyst

@@ -21,8 +21,8 @@ namespace cspark::catalyst {
 LogicalPlan::Ptr ReplaceTranspose::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ReplaceTranspose plan");
     return plan->transform([](const Ptr &p) -> std::optional<Ptr> {
-        if (const auto t = std::dynamic_pointer_cast<const Transpose>(p))
-            return std::make_shared<LocalRelation>(t->output(),t->data());
+        if (const auto t = CurrentAccess::get().cast<const Transpose>(p))
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<LocalRelation>::make(access, t->output(),t->data()); }();
         return {};
     });
 }

@@ -19,7 +19,7 @@
 #include "cspark/catalyst/expressions/runtime_replaceable.hpp"
 namespace cspark::catalyst {
 Expression::Ptr ReplaceExpressions::replace(const Expression::Ptr &expression) {
-    if (const auto *runtime = dynamic_cast<const RuntimeReplaceable *>(expression.get())) return replace(runtime->replacement());
+    if (const auto runtime = CurrentAccess::get().cast<const RuntimeReplaceable>(expression)) return replace(runtime->replacement());
     return expression->map_children(replace);
 }
 LogicalPlan::Ptr ReplaceExpressions::apply(const Ptr &plan) const {

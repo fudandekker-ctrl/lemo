@@ -23,12 +23,12 @@ namespace cspark::catalyst {
 LogicalPlan::Ptr EliminateSQLFunctionNode::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null SQL function cleanup plan");
     return plan->transform_with_subqueries([](const Ptr &p)->std::optional<Ptr> {
-        if(const auto f=std::dynamic_pointer_cast<const SQLFunctionNode>(p))return f->child();
-        if(dynamic_cast<const SQLTableFunction *>(p.get()))
+        if(const auto f=CurrentAccess::get().cast<const SQLFunctionNode>(p))return f->child();
+        if(CurrentAccess::get().cast<const SQLTableFunction>(p))
             throw CatalystInternalError("SQL table function plan should be rewritten during analysis: "+p->simple_string(),p->origin());
         return p->transform_expressions([](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
-            if(const auto f=std::dynamic_pointer_cast<const SQLScalarFunction>(e))return f->child();
-            if(dynamic_cast<const SQLFunctionExpression *>(e.get()))
+            if(const auto f=CurrentAccess::get().cast<const SQLScalarFunction>(e))return f->child();
+            if(CurrentAccess::get().cast<const SQLFunctionExpression>(e))
                 throw CatalystInternalError("SQL function expression should be rewritten during analysis: "+e->simple_string(),e->origin());
             return {};
         });

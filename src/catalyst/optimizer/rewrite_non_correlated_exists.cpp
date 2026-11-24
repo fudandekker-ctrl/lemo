@@ -27,15 +27,15 @@ LogicalPlan::Ptr RewriteNonCorrelatedExists::apply(const Ptr &plan) const {
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::EXISTS_SUBQUERY);
     }, unknown_rule_id, [](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-        const auto exists = std::dynamic_pointer_cast<const Exists>(e);
+        const auto exists = CurrentAccess::get().cast<const Exists>(e);
         if (!exists || !exists->children().empty()) return {};
-        const auto limit = std::make_shared<Literal>(duckdb::Value::INTEGER(1));
-        const auto value = std::make_shared<Literal>(duckdb::Value::INTEGER(1));
-        const auto output = std::make_shared<Alias>(value, "col");
-        const auto projected = std::make_shared<Project>(Project::ProjectList{output}, exists->plan());
-        const auto scalar = std::make_shared<ScalarSubquery>(Limit::apply(limit, projected), Expression::Children{},
-            exists->expr_id(), Expression::Children{}, exists->hint());
-        return std::make_shared<IsNotNull>(scalar);
+        const auto limit = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(1)); }();
+        const auto value = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(1)); }();
+        const auto output = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, value, "col"); }();
+        const auto projected = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList{output}, exists->plan()); }();
+        const auto scalar = [&] { auto access = CurrentAccess::get(); return NodeFactory<ScalarSubquery>::make(access, Limit::apply(limit, projected), Expression::Children{},
+            exists->expr_id(), Expression::Children{}, exists->hint()); }();
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, scalar); }();
     });
 }
 } // namespace cspark::catalyst

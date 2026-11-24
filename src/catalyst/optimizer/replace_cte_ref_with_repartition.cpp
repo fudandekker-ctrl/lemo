@@ -21,33 +21,33 @@
 namespace cspark::catalyst {
 LogicalPlan::Ptr ReplaceCTERefWithRepartition::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ReplaceCTERefWithRepartition plan");
-    if (dynamic_cast<const Subquery *>(plan.get())) return plan;
+    if (CurrentAccess::get().cast<const Subquery>(plan)) return plan;
     CTEMap map;
     return replace_with_repartition(plan, map);
 }
 bool ReplaceCTERefWithRepartition::can_skip_extra_repartition(const Ptr &plan) {
-    return dynamic_cast<const RepartitionOperation *>(plan.get()) || dynamic_cast<const RebalancePartitions *>(plan.get());
+    return CurrentAccess::get().cast<const RepartitionOperation>(plan) || CurrentAccess::get().cast<const RebalancePartitions>(plan);
 }
 LogicalPlan::Ptr ReplaceCTERefWithRepartition::replace_with_repartition(const Ptr &plan, CTEMap &map) const {
-    if (const auto *with = dynamic_cast<const WithCTE *>(plan.get())) {
+    if (const auto with = CurrentAccess::get().cast<const WithCTE>(plan)) {
         for (const auto &definition : with->cte_defs()) {
             const auto inlined = replace_with_repartition(definition->child(), map);
             const Ptr replacement = can_skip_extra_repartition(inlined) || definition->under_subquery()
-                ? inlined : std::make_shared<RepartitionByExpression>(LogicalPlan::Expressions{}, inlined,
-                    std::nullopt, std::nullopt, options_value());
+                ? inlined : [&] { auto access = CurrentAccess::get(); return NodeFactory<RepartitionByExpression>::make(access, LogicalPlan::Expressions{}, inlined,
+                    std::nullopt, std::nullopt, options_value()); }();
             map.insert_or_assign(definition->id(), replacement);
         }
         return replace_with_repartition(with->plan(), map);
     }
-    if (const auto *ref = dynamic_cast<const CTERelationRef *>(plan.get())) {
+    if (const auto ref = CurrentAccess::get().cast<const CTERelationRef>(plan)) {
         const auto &definition = map.at(ref->cte_id());
         if (ref->output_set() == definition->output_set()) return definition;
-        const auto renewed = [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }()->apply(std::make_shared<Join>(definition, definition, JoinType::parse("inner")))->children().at(1);
+        const auto renewed = [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }()->apply([&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, definition, definition, JoinType::parse("inner")); }())->children()[1];
         const auto targets = ref->output(), sources = renewed->output();
         Project::ProjectList projection;
         for (size_t i = 0; i < std::min(targets.size(), sources.size()); ++i)
-            projection.push_back(std::make_shared<Alias>(sources[i], targets[i]->name(), targets[i]->expr_id()));
-        return std::make_shared<Project>(std::move(projection), renewed);
+            projection.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, sources[i], targets[i]->name(), targets[i]->expr_id()); }());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projection), renewed); }();
     }
     if (!plan->tree_pattern_bits().contains_pattern(TreePattern::CTE)) return plan;
     LogicalPlan::Children children;
@@ -55,7 +55,7 @@ LogicalPlan::Ptr ReplaceCTERefWithRepartition::replace_with_repartition(const Pt
     return plan->with_new_children(std::move(children))->transform_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_all_patterns({TreePattern::PLAN_EXPRESSION, TreePattern::CTE});
     }, unknown_rule_id, [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>(expression.get()))
+        if (const auto subquery = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(expression))
             return subquery->with_new_plan(replace_with_repartition(subquery->plan(), map));
         return {};
     });

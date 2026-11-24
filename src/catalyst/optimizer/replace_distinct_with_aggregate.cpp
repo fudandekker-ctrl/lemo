@@ -21,7 +21,7 @@ namespace cspark::catalyst {
 LogicalPlan::Ptr ReplaceDistinctWithAggregate::apply(const Ptr&plan)const{
     if(!plan)throw std::invalid_argument("null distinct replacement plan");
     return plan->transform_with_pruning([](const TreePatternBits&bits){return bits.contains_pattern(TreePattern::DISTINCT_LIKE);},rule_id(),[](const Ptr&p)->std::optional<Ptr>{
-        if(const auto*d=dynamic_cast<const Distinct*>(p.get())){auto output=d->child()->output();return std::make_shared<Aggregate>(LogicalPlan::Expressions(output.begin(),output.end()),Aggregate::AggregateList(output.begin(),output.end()),d->child());}return {};
+        if(const auto d = CurrentAccess::get().cast<const Distinct>(p)){auto output=d->child()->output();return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, LogicalPlan::Expressions(output.begin(),output.end()),Aggregate::AggregateList(output.begin(),output.end()),d->child()); }();}return {};
     });
 }
 } // namespace cspark::catalyst
