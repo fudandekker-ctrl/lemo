@@ -1,3 +1,6 @@
+#include "../planning_fixture.hpp"
+#include "../execution/managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "cspark/catalyst/analysis/alias_resolution.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
 #include "cspark/catalyst/expressions/generators.hpp"
@@ -13,6 +16,7 @@
 namespace {
 using namespace cspark::catalyst;
 namespace d = duckdb;
+using cspark::test::planning_node;using cspark::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class Function> void rejects(Function function) {
     try { function(); } catch (const std::exception &) { return; }
@@ -20,9 +24,11 @@ template<class Function> void rejects(Function function) {
 }
 // Schema-only fixture. It cannot generate rows or execute a kernel.
 class GeneratorFixture final : public Generator {
+    struct GCArgs{PreparedOrigin origin;bool ready;};friend struct cspark::catalyst::NodeFactory<GeneratorFixture>;
+    static GCArgs prepare(PlanningOwnerAccess &,bool ready=true){return {capture_origin(),ready};}
 public:
-    explicit GeneratorFixture(bool ready = true) : ready_(ready) {}
-    const Children &children() const override { return children_; }
+    GeneratorFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Generator(access,std::move(args.origin)),ready_(args.ready){}
+    PlanningChildrenView<const Expression> children()const override{return member_view(children_);}
     bool resolved() const override { return ready_; }
     d::LogicalType element_schema() const override { return d::LogicalType::STRUCT({{"g", d::LogicalType::INTEGER}}); }
     std::string node_name() const override { return "GeneratorFixture"; }
@@ -34,57 +40,65 @@ protected:
     size_t parameter_hash() const override { return ready_; }
     Ptr copy_with_children(Children children) const override {
         if (!children.empty()) throw std::invalid_argument("fixture child arity");
-        return std::make_shared<GeneratorFixture>(ready_);
+        return planning_node<GeneratorFixture>(ready_);
     }
 private:
     const bool ready_;
-    const Children children_;
+    const std::vector<cppgc::Member<const Expression>> children_;
 };
 class RuntimeFixture final : public InheritAnalysisRules {
+    using StoredParameters=std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<StoredParameters,bool> fields;};
+    friend struct cspark::catalyst::NodeFactory<RuntimeFixture>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Children parameters,Ptr replacement,bool custom=false){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{std::move(replacement)}),{FieldCodec<Children>::store(access,parameters),custom}};}
 public:
-    RuntimeFixture(Children parameters, Ptr replacement, bool custom = false)
-        : InheritAnalysisRules(std::move(replacement)), parameters_(std::move(parameters)), custom_(custom) {}
-    Children parameters() const override { return parameters_; }
+    RuntimeFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:InheritAnalysisRules(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{InheritAnalysisRules::Trace(visitor);fields_.Trace(visitor);}
+    Children parameters()const override{auto access=CurrentAccess::get();return FieldRead<StoredParameters>::read(access,fields_.get<0>());}
+    bool custom()const{return fields_.get<1>();}
     std::string node_name() const override { return "RuntimeFixture"; }
     std::string pretty_name() const override { return "original"; }
     std::string make_sql_string(const std::vector<std::string> &sql) const override {
-        return custom_ ? "custom[" + sql.at(0) + "]" : InheritAnalysisRules::make_sql_string(sql);
+        return custom() ? "custom[" + sql.at(0) + "]" : InheritAnalysisRules::make_sql_string(sql);
     }
     std::string code_arguments() const override { return replacement()->as_code(); }
     JsonFields json_fields() const override { return {{"replacement", replacement()->to_json()}}; }
 protected:
     bool same_parameters(const Expression &expression) const override {
         const auto &other = static_cast<const RuntimeFixture &>(expression);
-        if (custom_ != other.custom_ || parameters_.size() != other.parameters_.size()) return false;
-        for (size_t i = 0; i < parameters_.size(); ++i)
-            if (!parameters_[i]->fast_equals(*other.parameters_[i])) return false;
+        if (custom() != other.custom() || parameters().size() != other.parameters().size()) return false;
+        for (size_t i = 0; i < parameters().size(); ++i)
+            if (!parameters()[i]->fast_equals(*other.parameters()[i])) return false;
         return true;
     }
     size_t parameter_hash() const override {
-        size_t result = custom_;
-        for (const auto &parameter : parameters_) result ^= parameter->hash_code() + (result << 6) + (result >> 2);
+        size_t result = custom();
+        for (const auto &parameter : parameters()) result ^= parameter->hash_code() + (result << 6) + (result >> 2);
         return result;
     }
     Ptr copy_with_children(Children children) const override {
         if (children.size() != 1) throw std::invalid_argument("runtime fixture arity");
-        return std::make_shared<RuntimeFixture>(parameters_, children[0], custom_);
+        return planning_node<RuntimeFixture>(parameters(), children[0], custom());
     }
 private:
-    const Children parameters_;
-    const bool custom_;
+    PlanningFields<StoredParameters,bool> fields_;
+};
+class AliasCount final:public cspark::execution::PlanningHeapObject{
+    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<AliasCount>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+public:AliasCount(PlanningOwnerAccess &access,GCArgs &&)noexcept:PlanningHeapObject(access){}mutable int value=0;
 };
 Expression::Ptr resolve(Expression::Ptr child, UnresolvedAlias::AliasFunctionPtr function = {}) {
-    return AliasResolution::resolve(std::make_shared<UnresolvedAlias>(std::move(child), std::move(function)));
+    return AliasResolution::resolve(planning_node<UnresolvedAlias>(std::move(child), std::move(function)));
 }
-std::shared_ptr<const Alias> alias(Expression::Ptr child, UnresolvedAlias::AliasFunctionPtr function = {}) {
-    auto result = std::dynamic_pointer_cast<const Alias>(resolve(std::move(child), std::move(function)));
+PlanningBorrow<const Alias> alias(Expression::Ptr child, UnresolvedAlias::AliasFunctionPtr function = {}) {
+    auto result = planning_cast<const Alias>(resolve(std::move(child), std::move(function)));
     check(bool(result), "expected Alias");
     return result;
 }
 void run() {
-    auto attribute = std::make_shared<AttributeReference>("a b", d::LogicalType::INTEGER, false,
+    auto attribute = planning_node<AttributeReference>("a b", d::LogicalType::INTEGER, false,
         MetadataBuilder().put("field", true).build(), ExprId::new_expr_id(), std::vector<std::string>{"q"});
-    auto pretty = std::make_shared<PrettyAttribute>(*attribute);
+    auto pretty = planning_node<PrettyAttribute>(*attribute);
     check(pretty->sql() == "a b" && pretty->simple_string() == "a b" && pretty->nullable() && !pretty->foldable(), "PrettyAttribute is unquoted, nullable, nonfoldable");
     check(pretty->data_type() == d::LogicalType::INTEGER && pretty->metadata().empty(), "printing placeholder preserves only source name/type");
     rejects([&] { pretty->expr_id(); });
@@ -98,62 +112,62 @@ void run() {
     rejects([&] { pretty->with_data_type(d::LogicalType::BIGINT); });
     check(pretty->clone()->fast_equals(*pretty) && pretty->clone()->hash_code() == pretty->hash_code(), "placeholder copy has structural identity without ExprId");
     auto unresolved = UnresolvedAttribute::quoted("unbound");
-    check(PrettyAttribute(*unresolved).data_type() == d::LogicalType::SQLNULL, "other Attribute type is not accessed during pretty printing");
-    auto one = std::make_shared<Literal>(d::Value(1));
-    auto text = std::make_shared<Literal>(d::Value("a'b"));
+    check(planning_node<PrettyAttribute>(*unresolved)->data_type() == d::LogicalType::SQLNULL, "other Attribute type is not accessed during pretty printing");
+    auto one = planning_node<Literal>(d::Value(1));
+    auto text = planning_node<Literal>(d::Value("a'b"));
     check(to_pretty_sql(attribute) == "a b" && to_pretty_sql(text) == "a'b", "pretty SQL omits identifier and string quoting");
-    check(to_pretty_sql(one) == "1" && to_pretty_sql(std::make_shared<Literal>(d::Value(d::LogicalType::INTEGER))) == "NULL", "numeric and typed NULL formatting");
-    auto boolean = std::make_shared<Literal>(d::Value(true));
+    check(to_pretty_sql(one) == "1" && to_pretty_sql(planning_node<Literal>(d::Value(d::LogicalType::INTEGER))) == "NULL", "numeric and typed NULL formatting");
+    auto boolean = planning_node<Literal>(d::Value(true));
     check(to_pretty_sql(boolean) == boolean->sql(), "non numeric native literal retains native SQL representation");
-    int generated = 0;
-    auto function = std::make_shared<const UnresolvedAlias::AliasFunction>([&](const Expression::Ptr &) { ++generated; return "custom"; });
+    auto observations=planning_node<AliasCount>();auto &generated=observations->value;
+    auto function=UnresolvedAlias::AliasFunction::make(CurrentAccess::get(),observations,[](PlanningOwnerAccess &,const PlanningBorrow<const AliasCount> &captured,const Expression::Ptr &)->std::string{++captured->value;return "custom";});
     check(resolve(attribute, function) == attribute && resolve(unresolved, function) == unresolved && generated == 0, "NamedExpression identity precedes resolved and callback checks");
-    auto named_alias = std::make_shared<Alias>(one, "existing");
+    auto named_alias = planning_node<Alias>(one, "existing");
     check(resolve(named_alias, function) == named_alias, "existing Alias identity preserved");
-    auto pending = std::make_shared<UnresolvedAlias>(std::make_shared<GeneratorFixture>(false), function);
+    auto pending = planning_node<UnresolvedAlias>(planning_node<GeneratorFixture>(false), function);
     check(AliasResolution::resolve(pending) == pending && generated == 0, "unresolved non-named child deferred before callback");
-    auto generator = std::make_shared<GeneratorFixture>();
-    auto outer = std::make_shared<GeneratorOuter>(generator);
+    auto generator = planning_node<GeneratorFixture>();
+    auto outer = planning_node<GeneratorOuter>(generator);
     check(!outer->resolved() && !outer->nullable() && !outer->foldable() && outer->generator() == generator, "GeneratorOuter stays unresolved despite a resolved child");
     check(outer->element_schema() == generator->element_schema() && outer->data_type() == generator->data_type(), "outer generator delegates native schema and LIST type");
     check(outer->tree_pattern_bits().contains_pattern(TreePattern::GENERATOR), "actual outer Generator identity and pattern");
     check(outer->clone()->fast_equals(*outer), "outer generator copy");
     rejects([&] { outer->with_new_children({one}); });
     for (const Expression::Ptr &g : Expression::Children{generator, outer}) {
-        auto multi = std::dynamic_pointer_cast<const MultiAlias>(resolve(g, function));
+        auto multi = planning_cast<const MultiAlias>(resolve(g, function));
         check(multi && multi->child() == g && multi->names().empty(), "both resolved generators and unresolved outer wrapper receive empty MultiAlias before callback");
     }
-    auto pending_outer = std::make_shared<UnresolvedAlias>(std::make_shared<GeneratorOuter>(std::make_shared<GeneratorFixture>(false)), function);
+    auto pending_outer = planning_node<UnresolvedAlias>(planning_node<GeneratorOuter>(planning_node<GeneratorFixture>(false)), function);
     check(AliasResolution::resolve(pending_outer) == pending_outer, "outer wrapper deferred until inner generator resolves");
     d::DuckDB database(nullptr);
     d::Connection connection(database);
     cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({attribute}));
-    auto cast = compiler.bind_cast(std::make_shared<Cast>(attribute, d::LogicalType::BIGINT));
+    auto cast = compiler.bind_cast(planning_node<Cast>(attribute, d::LogicalType::BIGINT));
     check(alias(cast, function)->name() == attribute->name() && generated == 0, "Cast NamedExpression name wins over custom callback");
     check(to_pretty_sql(cast) == "a b", "implicit casts omitted in naming");
     cast->set_tag_value(Cast::user_specified_cast, std::monostate{});
     check(to_pretty_sql(cast).find("CAST(") != std::string::npos && to_pretty_sql(cast).find("BIGINT") != std::string::npos, "user-specified cast retained");
     check(cast->clone()->get_tag_value(Cast::user_specified_cast).has_value(), "user cast tag survives tree copy");
     auto struct_type = d::LogicalType::STRUCT({{"f x", d::LogicalType::INTEGER}});
-    auto object = std::make_shared<AttributeReference>("s p", struct_type);
-    auto field = std::make_shared<GetStructField>(object, 0);
+    auto object = planning_node<AttributeReference>("s p", struct_type);
+    auto field = planning_node<GetStructField>(object, 0);
     auto field_alias = alias(field, function);
     check(field_alias->name() == "s p.f x" && field_alias->metadata().empty() && generated == 0, "extract-only naming wins over custom callback");
     auto list_type = d::LogicalType::LIST(struct_type);
-    auto list = std::make_shared<AttributeReference>("arr", list_type);
-    auto array_field = std::make_shared<GetArrayStructFields>(list, StructField{"f x", d::LogicalType::INTEGER, true, {}, {}}, 0, 1, true);
+    auto list = planning_node<AttributeReference>("arr", list_type);
+    auto array_field = planning_node<GetArrayStructFields>(list, StructField{"f x", d::LogicalType::INTEGER, true, {}, {}}, 0, 1, true);
     check(alias(array_field)->name() == "arr.f x", "array-of-struct field pretty form");
-    auto coalesce = std::make_shared<Coalesce>(Expression::Children{attribute, one});
+    auto coalesce = planning_node<Coalesce>(Expression::Children{attribute, one});
     auto automatic = alias(coalesce);
     check(automatic->metadata().get<std::string>(auto_generated_alias) == "true", "ordinary expressions receive string-valued autogenerated metadata");
     check(automatic->name() == "coalesce(a b, 1)" && automatic->expr_id() != alias(coalesce)->expr_id(), "ordinary names use recursively transformed inputs with fresh Alias identity");
-    auto calculated = std::make_shared<Coalesce>(Expression::Children{object, object});
-    auto calculated_field = std::make_shared<GetStructField>(calculated, 0);
+    auto calculated = planning_node<Coalesce>(Expression::Children{object, object});
+    auto calculated_field = planning_node<GetStructField>(calculated, 0);
     check(alias(calculated_field)->metadata().contains(auto_generated_alias), "non-extract subtree prevents extractOnly special branch");
     check(alias(calculated_field, function)->name() == "custom" && generated == 1, "callback precedes ordinary fallback");
     check(alias(text, function)->name() == "custom" && generated == 2, "callback also precedes Literal branch");
     check(alias(text)->name() == "a'b" && alias(text)->metadata().empty(), "Literal auto name has no autogenerated flag");
-    auto runtime = std::make_shared<RuntimeFixture>(Expression::Children{attribute, text}, one);
+    auto runtime = planning_node<RuntimeFixture>(Expression::Children{attribute, text}, one);
     check(runtime->replacement() == one && runtime->children().size() == 1 && runtime->children()[0] == one,
         "analysis traverses replacement, not printed parameters");
     check(runtime->data_type() == one->data_type() && runtime->nullable() == one->nullable() &&
@@ -162,24 +176,24 @@ void run() {
         runtime->canonicalized()->fast_equals(*one->canonicalized()), "runtime classification and canonicalization delegate to replacement");
     check(runtime->sql() == "original(q.`a b`, 'a''b')" && to_pretty_sql(runtime) == "original(a b, a'b)",
         "pretty form prints original parameters rather than replacement");
-    auto custom_runtime = std::make_shared<RuntimeFixture>(Expression::Children{text}, one, true);
+    auto custom_runtime = planning_node<RuntimeFixture>(Expression::Children{text}, one, true);
     check(to_pretty_sql(custom_runtime) == "custom[a'b]", "runtime custom SQL rendering receives pretty original inputs");
-    auto other_runtime = std::make_shared<RuntimeFixture>(Expression::Children{text}, one);
+    auto other_runtime = planning_node<RuntimeFixture>(Expression::Children{text}, one);
     check(!runtime->fast_equals(*other_runtime) && runtime->semantic_equals(*other_runtime),
         "different source parameters share replacement-based semantic identity");
-    auto changed_runtime = std::dynamic_pointer_cast<const RuntimeFixture>(runtime->with_new_children({attribute}));
+    auto changed_runtime = planning_cast<const RuntimeFixture>(runtime->with_new_children({attribute}));
     check(changed_runtime->parameters()[1] == text && changed_runtime->replacement() == attribute &&
         changed_runtime->data_type() == attribute->data_type(), "analysis replacement rewrite preserves original parameter layout");
     check(alias(runtime)->name() == "original(a b, a'b)", "alias generation consumes runtime-specific pretty representation");
-    auto inner = std::make_shared<UnresolvedAlias>(one);
-    auto nested = std::make_shared<UnresolvedAlias>(inner);
+    auto inner = planning_node<UnresolvedAlias>(one);
+    auto nested = planning_node<UnresolvedAlias>(inner);
     check(AliasResolution::has_unresolved_alias({nested}) && !AliasResolution::has_unresolved_alias({attribute}), "hasUnresolvedAlias inspects nested expression nodes");
     auto assigned = AliasResolution::assign_aliases({attribute, nested, pending});
-    check(assigned[0] == attribute && assigned[2] == pending && std::dynamic_pointer_cast<const Alias>(assigned[1])->child() == one, "bottom-up assignment resolves nested wrappers and defers unbound child");
+    check(assigned[0] == attribute && assigned[2] == pending && planning_cast<const Alias>(assigned[1])->child() == one, "bottom-up assignment resolves nested wrappers and defers unbound child");
     check(!AliasResolution::has_unresolved_alias({assigned[1]}), "nested unresolved aliases eliminated without extra pass");
 }
 }
 int main() {
-    try { run(); std::cout << "Alias resolution contracts passed\n"; return 0; }
+    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{run();}); std::cout << "Alias resolution contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
