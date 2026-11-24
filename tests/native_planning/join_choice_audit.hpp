@@ -61,6 +61,8 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
     estimates << "case\tnode\tkind\trows\trow_upper\tbytes\tstored_bytes\torigin\n";
     std::ofstream decisions(evidence / "decisions.tsv");
     decisions << "case\tnode\tleft_bytes\tright_bytes\tbuild_port\treason\n";
+    std::ofstream layouts(evidence / "layouts.tsv");
+    layouts << "case\tnode\tkind\tinputs\tport\tpartitioning\tbuckets\tkeys\n";
     const auto optional = [](const std::optional<uint64_t> &value) {
         return value ? std::to_string(*value) : "unknown";
     };
@@ -93,12 +95,22 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
         // real Hash Join, not an estimated size or an invented source property.
 
         for (const auto &entry : prepared.plan().nodes()) {
+            const auto &node = *entry.second;
+            for (const auto &output : node.outputs()) {
+                const auto &layout = prepared.properties().at({node.id(),output.port}).partitioning;
+                layouts << name << '\t' << node.id().value << '\t' << p::node_descriptor(node.kind()).name << '\t';
+                for (const auto &input : node.inputs()) layouts << input.port << ':' << input.producer.node.value << ':' << input.producer.port << ',';
+                layouts << '\t' << output.port << '\t' << static_cast<unsigned>(layout.kind) << '\t' << layout.partitions << '\t';
+                for (const auto &key : layout.keys) layouts << key.output.node.value << ':' << key.ordinal << ':' << key.value.value << ',';
+                layouts << '\n';
+            }
             if (entry.second->kind() != p::PhysicalNodeKind::HashPartitionedJoin) continue;
             for (const auto &input : entry.second->inputs()) {
                 const auto kind = prepared.plan().node(input.producer.node).kind();
                 result.reused_inputs += kind == p::PhysicalNodeKind::HashPartitionedJoin || kind == p::PhysicalNodeKind::PartitionLocal;
             }
         }
+        layouts.flush();
         return result;
     };
     // Same real source, only the availability of the file-size estimate changes.
