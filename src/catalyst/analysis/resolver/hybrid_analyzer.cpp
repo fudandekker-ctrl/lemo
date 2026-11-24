@@ -41,35 +41,36 @@ template<class F> LogicalPlan::Ptr record_resolution(F &&body, std::optional<int
     catch (const std::exception &) { auto access = CurrentAccess::get(); failure = PlanningFailure::capture_current(access); return {}; }
 }
 } // namespace
-HybridAnalyzer::HybridAnalyzer(const Analyzer &legacy, std::shared_ptr<ResolverGuard> guard,
-    std::shared_ptr<Resolver> resolver, std::vector<CheckAnalysis::ExtendedCheck> checks,
-    bool check_supported, HybridAnalyzerSettings settings)
-    : legacy_analyzer_(legacy), resolver_guard_(std::move(guard)),
-      check_supported_single_pass_features_(check_supported), settings_(std::move(settings)),
-      resolver_runner_(std::move(resolver), std::move(checks), settings_.resolver_runner) {
-    if (!resolver_guard_) throw std::invalid_argument("null HybridAnalyzer dependency");
+HybridAnalyzer::GCArgs HybridAnalyzer::prepare(PlanningOwnerAccess &access,PlanningBorrow<const Analyzer> legacy,PlanningBorrow<const ResolverGuard> guard,PlanningBorrow<const Resolver> resolver,std::vector<CheckAnalysis::ExtendedCheck> checks,bool check_supported,HybridAnalyzerSettings settings){
+    auto runner=NodeFactory<ResolverRunner>::make(access,resolver,std::move(checks),settings.resolver_runner);
+    if(!guard || !legacy)throw std::invalid_argument("null HybridAnalyzer dependency");
+    return {{access.member(legacy),access.member(guard),check_supported,FieldCodec<HybridAnalyzerSettings>::store(access,std::move(settings)),access.member(runner),std::nullopt,std::nullopt}};
 }
-LogicalPlan::Ptr HybridAnalyzer::apply(const LogicalPlan::Ptr &plan, const QueryPlanningTracker &tracker) {
-    const bool dual_run = settings_.dual_run_enabled &&
-        (!check_supported_single_pass_features_ || resolver_guard_->apply(plan));
+void HybridAnalyzer::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);fields_.Trace(v);}
+LogicalPlan::Ptr HybridAnalyzer::apply(const LogicalPlan::Ptr &plan, const QueryPlanningTracker &tracker) const {
+    const bool dual_run = settings().dual_run_enabled &&
+        (!check_supported_single_pass_features() || CurrentAccess::get().local(fields_.get<1>())->apply(plan));
     const auto previous = AnalysisContext::get()->get_single_pass_resolver_bridge_state();
-    struct RestoreBridge {
-        std::shared_ptr<AnalyzerBridgeState> previous;
-        ~RestoreBridge() { AnalysisContext::get()->set_single_pass_resolver_bridge_state(std::move(previous)); }
-    } restore{previous};
-    const bool bridge = dual_run && settings_.relation_bridging_enabled.value_or(settings_.resolver_runner.rule_executor.testing);
-    AnalysisContext::get()->set_single_pass_resolver_bridge_state(bridge ? std::make_shared<AnalyzerBridgeState>() : nullptr);
-    if (dual_run) return resolve_in_dual_run(plan, tracker);
-    if (settings_.single_pass_resolver_enabled) return resolve_in_single_pass(plan);
-    return resolve_in_fixed_point(plan, tracker);
+    const bool bridge = dual_run && settings().relation_bridging_enabled.value_or(settings().resolver_runner.rule_executor.testing);
+    AnalysisContext::get()->set_single_pass_resolver_bridge_state(bridge ? NodeFactory<AnalyzerBridgeState>::make(CurrentAccess::get()) : PlanningBorrow<const AnalyzerBridgeState>{});
+    bool restored=false;
+    const auto restore=[&]{if(!restored){restored=true;AnalysisContext::get()->set_single_pass_resolver_bridge_state(previous);}};
+    try{
+        LogicalPlan::Ptr result;
+        if(dual_run)result=resolve_in_dual_run(plan,tracker);
+        else if(settings().single_pass_resolver_enabled)result=resolve_in_single_pass(plan);
+        else result=resolve_in_fixed_point(plan,tracker);
+        restore();return result;
+    }catch(...){restore();throw;}
+
 }
-LogicalPlan::Ptr HybridAnalyzer::resolve_in_dual_run(const LogicalPlan::Ptr &plan, const QueryPlanningTracker &tracker) {
+LogicalPlan::Ptr HybridAnalyzer::resolve_in_dual_run(const LogicalPlan::Ptr &plan, const QueryPlanningTracker &tracker) const {
     auto access = CurrentAccess::get();
     PlanningFailure::Ptr fixed_error, single_error;
     const auto fixed = record_resolution([&] { return resolve_in_fixed_point(plan, tracker); },
-                                         fixed_point_resolution_duration_, fixed_error);
+                                         fields_.get<6>(), fixed_error);
     const auto single = record_resolution([&] { return resolve_in_single_pass(plan); },
-                                          single_pass_resolution_duration_, single_error);
+                                          fields_.get<5>(), single_error);
     if (fixed_error) {
         if (single_error) PlanningFailure::rethrow(access, fixed_error);
         PlanningFailure::rethrow(access, QueryCompilationErrors::fixed_point_failed_single_pass_succeeded(access, single, fixed_error));
@@ -77,19 +78,19 @@ LogicalPlan::Ptr HybridAnalyzer::resolve_in_dual_run(const LogicalPlan::Ptr &pla
     if (single_error) {
         try { PlanningFailure::rethrow(access, single_error); }
         catch (const ExplicitlyUnsupportedResolverFeature &) {
-            if (check_supported_single_pass_features_) return fixed;
+            if (check_supported_single_pass_features()) return fixed;
             throw;
         }
     }
     validate_logical_plans(fixed, single);
-    return settings_.return_single_pass_result.value_or(settings_.resolver_runner.rule_executor.testing) ? single : fixed;
+    return settings().return_single_pass_result.value_or(settings().resolver_runner.rule_executor.testing) ? single : fixed;
 }
-LogicalPlan::Ptr HybridAnalyzer::resolve_in_single_pass(const LogicalPlan::Ptr &plan) {
-    return resolver_runner_.resolve(plan, AnalysisContext::get()->get_single_pass_resolver_bridge_state());
+LogicalPlan::Ptr HybridAnalyzer::resolve_in_single_pass(const LogicalPlan::Ptr &plan) const {
+    return CurrentAccess::get().local(fields_.get<4>())->resolve(plan, AnalysisContext::get()->get_single_pass_resolver_bridge_state());
 }
-LogicalPlan::Ptr HybridAnalyzer::resolve_in_fixed_point(const LogicalPlan::Ptr &plan, const QueryPlanningTracker &tracker) {
-    const auto result = legacy_analyzer_.execute_and_track(plan, tracker);
-    QueryPlanningTracker::with_tracker(tracker, [&] { legacy_analyzer_.check_analysis(result); });
+LogicalPlan::Ptr HybridAnalyzer::resolve_in_fixed_point(const LogicalPlan::Ptr &plan, const QueryPlanningTracker &tracker) const {
+    const auto result = CurrentAccess::get().local(fields_.get<0>())->execute_and_track(plan, tracker);
+    QueryPlanningTracker::with_tracker(tracker, [&] { CurrentAccess::get().local(fields_.get<0>())->check_analysis(result); });
     return result;
 }
 void HybridAnalyzer::validate_logical_plans(const LogicalPlan::Ptr &fixed, const LogicalPlan::Ptr &single) {
