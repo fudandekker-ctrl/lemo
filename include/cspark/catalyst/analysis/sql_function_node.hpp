@@ -22,7 +22,7 @@
 namespace cspark::catalyst {
 class SQLFunctionNode final : public UnaryNode {
 private:
-    using NativeFunction = QualifiedNative<std::shared_ptr<const SQLFunction>>;
+    using NativeFunction = QualifiedNative<PlanningSQLFunctionValue>;
     struct GCArgs {
         PreparedOrigin origin;
         UnaryLike<LogicalPlan>::PreparedChildren children;
@@ -30,9 +30,10 @@ private:
     };
     friend struct NodeFactory<SQLFunctionNode>;
     static GCArgs prepare(PlanningOwnerAccess &, std::shared_ptr<const SQLFunction>, Ptr);
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningSQLFunctionValue, Ptr);
 public:
     SQLFunctionNode(PlanningOwnerAccess &, GCArgs &&) noexcept;
-    const std::shared_ptr<const SQLFunction> &function() const { return fields_.get<0>().get(); }
+    const std::shared_ptr<const SQLFunction> &function() const { return fields_.get<0>().get().function(); }
     void Trace(cppgc::Visitor *visitor) const { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "SQLFunctionNode"; }
@@ -50,7 +51,7 @@ private:
 };
 class SQLTableFunction final : public LeafNode {
 private:
-    using NativeFunction = QualifiedNative<std::shared_ptr<const SQLFunction>>;
+    using NativeFunction = QualifiedNative<PlanningSQLFunctionValue>;
     using StoredInputs = std::vector<cppgc::Member<const Expression>>;
     using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
     struct GCArgs {
@@ -60,10 +61,11 @@ private:
     };
     friend struct NodeFactory<SQLTableFunction>;
     static GCArgs prepare(PlanningOwnerAccess &, std::string, std::shared_ptr<const SQLFunction>, Expressions, Attributes);
+    static GCArgs prepare(PlanningOwnerAccess &, std::string, PlanningSQLFunctionValue, Expressions, Attributes);
 public:
     SQLTableFunction(PlanningOwnerAccess &, GCArgs &&) noexcept;
     const std::string &name() const { return fields_.get<0>(); }
-    const std::shared_ptr<const SQLFunction> &function() const { return fields_.get<1>().get(); }
+    const std::shared_ptr<const SQLFunction> &function() const { return fields_.get<1>().get().function(); }
     Expressions inputs() const;
     Attributes output() const override;
     void Trace(cppgc::Visitor *visitor) const { LeafNode::Trace(visitor); fields_.Trace(visitor); }

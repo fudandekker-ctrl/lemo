@@ -27,6 +27,18 @@ SQLFunctionNode::GCArgs SQLFunctionNode::prepare(PlanningOwnerAccess &access,
     if (child->tree_pattern_bits().contains_pattern(TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION))
         throw QueryCompilationErrors::table_valued_arguments_not_yet_implemented_for_sql_functions(
             "call", FunctionIdentifier(function->name().func_name).quoted_string());
+    auto stored_function = qualify_native(PlanningSQLFunctionValue(*function));
+    return {std::move(origin), std::move(children), {std::move(stored_function)}};
+}
+SQLFunctionNode::GCArgs SQLFunctionNode::prepare(PlanningOwnerAccess &access,
+        PlanningSQLFunctionValue function, Ptr child) {
+    Children raw_children{child};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (!function.function()) throw std::invalid_argument("SQL function descriptor is missing");
+    if (child->tree_pattern_bits().contains_pattern(TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION))
+        throw QueryCompilationErrors::table_valued_arguments_not_yet_implemented_for_sql_functions(
+            "call", FunctionIdentifier(function.function()->name().func_name).quoted_string());
     auto stored_function = qualify_native(std::move(function));
     return {std::move(origin), std::move(children), {std::move(stored_function)}};
 }
@@ -35,17 +47,39 @@ SQLFunctionNode::SQLFunctionNode(PlanningOwnerAccess &access, GCArgs &&args) noe
 LogicalPlan::Ptr SQLFunctionNode::copy_with_expressions(Expressions e) const {
     if (!e.empty()) throw std::invalid_argument("SQLFunctionNode has no expressions");
     auto access = CurrentAccess::get();
-    return NodeFactory<SQLFunctionNode>::make(access, function(), child());
+    return NodeFactory<SQLFunctionNode>::make(access, fields_.get<0>().get(), child());
 }
 LogicalPlan::Ptr SQLFunctionNode::copy_with_children(Children children) const {
     auto access = CurrentAccess::get();
-    return NodeFactory<SQLFunctionNode>::make(access, function(), children.at(0));
+    return NodeFactory<SQLFunctionNode>::make(access, fields_.get<0>().get(), children.at(0));
 }
 SQLTableFunction::GCArgs SQLTableFunction::prepare(PlanningOwnerAccess &access, std::string name,
         std::shared_ptr<const SQLFunction> function, Expressions inputs, Attributes output) {
     auto origin = capture_origin();
     auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
     if (!function) throw std::invalid_argument("SQL table function descriptor is missing");
+    for (const auto &e : inputs) {
+        if (!e) throw std::invalid_argument("null SQL table function input");
+        if (e->tree_pattern_bits().contains_pattern(TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION))
+            throw QueryCompilationErrors::table_valued_arguments_not_yet_implemented_for_sql_functions(
+                "call", FunctionIdentifier(name).quoted_string());
+    }
+    for (const auto &a : output) if (!a) throw std::invalid_argument("null SQL table function output");
+    auto stored_function = qualify_native(PlanningSQLFunctionValue(*function));
+    StoredInputs stored_inputs;
+    stored_inputs.reserve(inputs.size());
+    for (const auto &e : inputs) stored_inputs.push_back(access.member(e));
+    StoredOutput stored_output;
+    stored_output.reserve(output.size());
+    for (const auto &a : output) stored_output.push_back(access.member(a));
+    return {std::move(origin), std::move(children),
+        {std::move(name), std::move(stored_function), std::move(stored_inputs), std::move(stored_output)}};
+}
+SQLTableFunction::GCArgs SQLTableFunction::prepare(PlanningOwnerAccess &access, std::string name,
+        PlanningSQLFunctionValue function, Expressions inputs, Attributes output) {
+    auto origin = capture_origin();
+    auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+    if (!function.function()) throw std::invalid_argument("SQL table function descriptor is missing");
     for (const auto &e : inputs) {
         if (!e) throw std::invalid_argument("null SQL table function input");
         if (e->tree_pattern_bits().contains_pattern(TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION))
@@ -97,12 +131,12 @@ LogicalPlan::Ptr SQLTableFunction::copy_with_expressions(Expressions expressions
         if (!attribute) throw std::invalid_argument("SQL table function output requires Attribute");
         output.push_back(std::move(attribute));
     }
-    return NodeFactory<SQLTableFunction>::make(access, name(), function(), std::move(inputs), std::move(output));
+    return NodeFactory<SQLTableFunction>::make(access, name(), fields_.get<1>().get(), std::move(inputs), std::move(output));
 }
 LogicalPlan::Ptr SQLTableFunction::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("SQLTableFunction is a leaf");
     auto access = CurrentAccess::get();
-    return NodeFactory<SQLTableFunction>::make(access, name(), function(), inputs(), output());
+    return NodeFactory<SQLTableFunction>::make(access, name(), fields_.get<1>().get(), inputs(), output());
 }
 bool SQLTableFunction::same_parameters(const LogicalPlan &p) const {
     const auto &other = static_cast<const SQLTableFunction &>(p);
