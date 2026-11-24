@@ -91,7 +91,7 @@ Filter 别名替换消费新增的 [AliasHelper.replace_alias](../../include/csp
 [operation_patterns_test.cpp](../../tests/duckdb/operation_patterns_test.cpp)覆盖 PhysicalOperationSuite 的七种组合、当前节点精确屏障、确定/非确定 Filter 链、Scan 留上完整 AND/下推拆分顺序、别名重建/输出身份、Hint、昂贵引用与 alwaysInline、非 Project/Filter 边界；确定性原生两段与提取后 Filter→Project 在 Boolean/NULL 输入上逐值对照。非确定性夹具只提供属性事实；没有运行 Spark rand 自连接回归、真实扫描下推或完整 Task，返回描述不代表数据源消费/列裁剪和生产 SparkStrategies 已接通。
 
 <a id="physicalaggregation"></a>
-原operation_patterns注册夹具已迁移NodeFactory及owner frame：PhysicalOperation/ScanOperation、非确定性表达式和逻辑节点均为真实受管对象；原24处check与全部字符串预期保持，包含精确barrier身份、内联配置及Boolean/NULL两段原生对照。未改产品抽取机制，尚未构建/运行，待相关完整包集中验证；新独立审查未执行。
+原operation_patterns注册夹具已迁移NodeFactory及owner frame：PhysicalOperation/ScanOperation、非确定性表达式和逻辑节点均为真实受管对象；原24处check与全部字符串预期保持，包含精确barrier身份、内联配置及Boolean/NULL两段原生对照。未改产品抽取机制；collector91eb600f9的[约束/模式及错误合同六项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-constraints-patterns-r2/report.json)六项均通过，原barrier身份/内联/Boolean与NULL场景保留；新独立审查未执行，不证明完整扫描或默认策略族。
 
 ## PhysicalAggregation
 
