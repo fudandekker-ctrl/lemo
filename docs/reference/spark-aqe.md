@@ -266,7 +266,7 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 受限payload/closure前置草稿已交付，[manifest](../../runs/spark-porting-source/planning-payload-next/manifest.json)及[接线说明](../../runs/spark-porting-source/planning-payload-next/INTEGRATION.md)保留ignored源包状态。仅闭合集合标量/受审容器/最终内部Member角色可trace/copy，Root/shared_ptr/any/function及任意捕获默认拒绝；函数体隐藏全局根仍须审查。没有heap/假Member，也未替换当前Iterator/Lazy容器，不计生产实现。已知query_planner.hpp的Plans实际为共享单次Iterator，闭包接线须保child cursor只创建一次，不能用LazySequence替代。
 
 <a id="planning-owner-executor-decision"></a>
-#### 单owner规划访问边界的具体影响（已批准，实现中）
+#### 单owner规划访问边界的具体影响（已批准，生产切片已验证）
 
 固定cppgc线程限制要求真实owner归属，不可仅锁住当前shared_ptr。当前native_read_planning::compile可将完整Connection/LP/Session/QE/to_rdd/lower同步派发到owner，继续返回NativeRDDExecution并沿现SQL异常映射交付；但CompiledQuery返回的所有闭包仍须核无外线程规划图访问，尚不能宣称lower天然切断全部图。
 
@@ -283,8 +283,19 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 
 实现顺序建议先形成线程/句柄边界与不可变返回制品的完整生产编译切片，再接成熟collector/Root/Member、失败记录及受限payload/lazy/Iterator；旧图回链保护直到全部必要拥有边与原两类源环验收才解除。用户已明确接受该公共API/线程适配，主线程统一接口并滚动并行实现；不以纯值错误前置或隔离闭包草稿替代这一主干。
 
-owner执行切片已实现、未验证：NativeReadPlanningApplication在caller捕获请求上下文，将Connection/LP/Session/QE/to_rdd/lower同步交单owner；AnalysisException及既有支持域错误在owner内完成ClusterQueryError映射。lower在有owner时将实际Exchange bindings登记到native observer私有owner-thread registry；外部factory/observer只持host及opaque token，创建/完成/失效/统计/close与实际状态销毁均在owner，统计复制bucket counters。factory与各执行实例独立持有，关闭executor排空准入事务，退出时在owner清理剩余registry；关闭后代理调用拒绝。无owner的原lower入口保留原合同，不宣称所有QueryExecution/SparkPlan API已迁移。
+owner执行切片已实现并完成下述集中验证：NativeReadPlanningApplication在caller捕获请求上下文，将Connection/LP/Session/QE/to_rdd/lower同步交单owner；AnalysisException及既有支持域错误在owner内完成ClusterQueryError映射。lower在有owner时将实际Exchange bindings登记到native observer私有owner-thread registry；外部factory/observer只持host及opaque token，创建/完成/失效/统计/close与实际状态销毁均在owner，统计复制bucket counters。factory与各执行实例独立持有，关闭executor排空准入事务，退出时在owner清理剩余registry；关闭后代理调用拒绝。无owner的原lower入口保留原合同，不宣称所有QueryExecution/SparkPlan API已迁移。
 
-固定依据仍为Spark 4.0.1 EventLoop独占线程、SQLExecution上下文捕获及实际ShuffleQueryStage物化；同步future采用close-drain适配。此registry仅隔离当前真实observer拥有边，不是collector/Root-Member基础设施，不解除LogicalQueryStage回链保护；Task/Worker错误与并发执行合同未改。新增测试准备覆盖工厂先释放、实例独立、owner关闭、真实原AQE八场景及重放，尚未构建/执行或独立审查。
+固定依据仍为Spark 4.0.1 EventLoop独占线程、SQLExecution上下文捕获及实际ShuffleQueryStage物化；同步future采用close-drain适配。此registry仅隔离当前真实observer拥有边，不是collector/Root-Member基础设施，不解除LogicalQueryStage回链保护；Task/Worker错误与并发执行合同未改。测试覆盖工厂先释放、实例独立、owner关闭、真实原AQE八场景及重放，实际验证范围见下述报告。
 
 上述owner执行切片已在d0fe6b14完成一次集中验证与隔离独立审查：[合同/真实AQE报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)、[PG spark-read报告](../../runs/test-runner/20261124-planning-owner-pg-r2/report.json)。覆盖请求并发恢复、close排空/重入、observer独立实例/关闭及原恢复场景；不将其外推为成熟GC或完整AQE控制已完成。固定collector取证确认公开atomic marking/sweeping可用，但Heap析构不是全图终结；后续必须先撤所有根/消息捕获，在owner独立teardown安全栈边界回收并确认归零。完整依赖配方和heap宿主尚未实现。
+
+<a id="planning-collector-dependency-proposal"></a>
+#### 成熟collector依赖与owner heap宿主提案（待确认）
+
+必要性：已批准的规划失败记录和真实LP/PP/QE强回链需要可追踪拥有边及环回收；现shared_ptr与私有observer registry只完成线程隔离，不能承担整图寿命。建议引入固定V8 12.4.254.21 standalone cppgc（8ab91836885699b9ef686c3a30df4778501ef7d1），官方GN目标cppgc、cppgc_is_standalone=true、use_cxx17=true；固定Chromium build bca39698b291b392f0b4336857caf929c603ada3。不依赖JS isolate，但实际链接闭包仍含heap_base/libbase/libplatform、生成头和平台设施。当前只读源码证据支持，C++17完整构建/链接及ABI尚未实测，不能预先承诺产物闭包。
+
+拟实施范围：沿现prepare_dev/run_tests与native dependency provenance/cache配方准备固定源码及GN/buildtools；记录编译器/stdlib/架构/宏/头和库实际hash；先证明C++17真实Heap/Persistent/Member/Trace消费，再加入owner startup/teardown及opaque根注册合同。公共头与库必须匹配配置，不直接采用遗漏heap_base/libplatform且生成C++14的旧gen_cmake.py。依赖包、宿主合同、真实消费测试可分完整包提交；主工程接线由主线程统一，普通配套不再逐项确认。
+
+宿主采用官方atomic marking/sweeping与DefaultPlatform，保留完整collector；进程级协调InitializeProcess/ShutdownProcess，heap只在owner创建/访问/销毁。关闭先拒绝外部准入、排空已接纳调用及必要终态交接，撤registry roots并销毁action/future捕获；独立owner teardown无规划栈引用后才使用kNoHeapPointers，强制atomic GC并核计数归零，再reset heap，所有heap退出后关闭进程设施。第一版受管规划类型禁止finalizer/prefinalizer分配、发布Root、复活或回调重入；公共Heap析构不等价internal Terminate，不能依赖若干次ForceGC替代关闭证明。源heap-unittest Cloner覆盖了复活反例，第一包不导入内部Terminate。
+
+影响与替代：新增master规划域运行依赖及GN固定工具来源/缓存维护成本；可能有编译器/ABI不兼容，届时停止接入并保留证据，不另造collector。最小替代是保持现shared_ptr回链保护、推迟实际失败记录及AQE回链，该替代不能完成既定目标。验证需真实collector环回收、根/句柄释放、带活token关闭、迟到回调、重复host和多host进程初始化，并保留现Task并发/AQE恢复/PG入口。首包不迁TreeNode/不解除LogicalQueryStage保护；后续整图迁移仍按原owner验收。此提案等待用户对新增依赖及关闭类型合同确认，尚未安装或改runner。
