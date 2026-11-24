@@ -149,7 +149,13 @@ private:
     public:
         Values(PlanningOwnerAccess &a,std::vector<Stored> &&values) noexcept
             : State(a),fields_(std::tuple<std::vector<Stored>,size_t>(std::move(values),0)) {}
-        bool has_next(PlanningOwnerAccess &) override { return fields_.template get<1>()<fields_.template get<0>().size(); }
+        bool has_next(PlanningOwnerAccess &) override {
+            auto &values=fields_.template get<0>();
+            if(fields_.template get<1>()<values.size()) return true;
+            // EOF drops the actual retained elements, matching the old native
+            // iterator's callback release, even if this cursor remains rooted.
+            values.clear();fields_.template get<1>()=0;return false;
+        }
         T next(PlanningOwnerAccess &a) override {
             auto result=FieldRead<Stored>::read(a,fields_.template get<0>().at(fields_.template get<1>()));
             ++fields_.template get<1>(); return result;
@@ -164,7 +170,12 @@ private:
     public:
         Mapped(PlanningOwnerAccess &a,cppgc::Member<State> input,CF mapper) noexcept
             : Base(a),fields_(std::tuple<cppgc::Member<State>,CF>(input,std::move(mapper))) {}
-        bool has_next(PlanningOwnerAccess &a) override { return a.local(fields_.template get<0>())->has_next(a); }
+        bool has_next(PlanningOwnerAccess &a) override {
+            auto &input=fields_.template get<0>();
+            if(!input) return false;
+            if(a.local(input)->has_next(a)) return true;
+            input=nullptr;fields_.template get<1>().state=nullptr;return false;
+        }
         U next(PlanningOwnerAccess &a) override {
             auto input=a.local(fields_.template get<0>());auto value=input->next(a);
             return FieldRead<CF>::read(a,fields_.template get<1>())(value);
@@ -182,10 +193,17 @@ private:
             : Base(a),fields_(std::tuple<cppgc::Member<State>,CF,Inner,bool>(input,std::move(mapper),{},false)) {}
         bool has_next(PlanningOwnerAccess &a) override {
             if (fields_.template get<3>()) return true;
+            if (!fields_.template get<0>()) return false;
             auto &inner=fields_.template get<2>();
             while (!inner || !a.local(inner)->has_next(a)) {
                 auto input=a.local(fields_.template get<0>());
-                if (!input->has_next(a)) { inner=nullptr; return false; }
+                if (!input->has_next(a)) {
+                    inner=nullptr;
+                    fields_.template get<0>()=nullptr;
+                    fields_.template get<1>().state=nullptr;
+                    fields_.template get<3>()=false;
+                    return false;
+                }
                 auto value=input->next(a);
                 auto mapped=FieldRead<CF>::read(a,fields_.template get<1>())(value);
                 inner=a.member(mapped.state());

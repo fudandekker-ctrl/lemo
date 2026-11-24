@@ -114,6 +114,48 @@ void deferred_contracts() {
     });
     expired.reset();root.reset();host.collect();
 }
+class RetainedValue final : public PlanningHeapObject {
+public:
+    explicit RetainedValue(PlanningOwnerAccess &a) noexcept : PlanningHeapObject(a) {}
+    ~RetainedValue() noexcept override { ++destroyed; }
+    inline static int destroyed=0;
+};
+void exhausted_cursor_releases_graphs() {
+    PlanningHeapHost host;
+    using Item=PlanningBorrow<RetainedValue>;
+    using Iterator=PlanningIterator<Item>;
+    using Captures=std::tuple<Item>;
+    for(int kind=0;kind<3;++kind) {
+        PlanningRoot<typename Iterator::State> root;
+        const auto before=RetainedValue::destroyed;
+        host.invoke([&](PlanningOwnerAccess &a) {
+            auto value=a.make_local<RetainedValue>();
+            auto planner=a.make_local<RetainedValue>();
+            auto input=Iterator::singleton(a,value);
+            auto cursor=kind==0 ? input : kind==1 ? input.map<Item>(a,Captures(planner),
+                [](PlanningOwnerAccess &,const Captures &data,const Item &item) {
+                    check(bool(std::get<0>(data)),"mapper lost live planner");return item;
+                }) : input.flat_map<Item>(a,Captures(planner),
+                [](PlanningOwnerAccess &access,const Captures &data,const Item &item) {
+                    check(bool(std::get<0>(data)),"flat mapper lost live planner");
+                    return Iterator::singleton(access,item);
+                });
+            auto shared=cursor;
+            check(cursor.has_next() && cursor.next()==value,"cursor failed before EOF");
+            check(!shared.has_next() && !cursor.has_next() && !shared.has_next(),"EOF cursor revived");
+            bool rejected=false;try { shared.next(); }catch(const std::out_of_range &){rejected=true;}
+            check(rejected,"next accepted exhausted cursor");
+            root=a.export_root(cursor.state());
+        });
+        host.collect();
+        check(RetainedValue::destroyed==before+2,"rooted exhausted cursor retained planner or element");
+        host.invoke([&](PlanningOwnerAccess &a) {
+            auto cursor=Iterator(a.borrow(root));check(!cursor.has_next(),"collected EOF cursor was not terminal");
+        });
+        root.reset();host.collect();
+    }
+    host.close();
+}
 void failure_and_publication_contracts() {
     PlanningHeapHost host;
     using Sequence=PlanningSequence<int>;
@@ -171,8 +213,11 @@ static_assert(!LegacyDeferredValueAllowed<PlanningBorrow<Value>>::value);
 static_assert(!LegacyDeferredValueAllowed<std::vector<PlanningBorrow<Value>>>::value);
 static_assert(!LegacyDeferredValueAllowed<std::shared_ptr<Value>>::value);
 static_assert(LegacyDeferredValueAllowed<int>::value);
+static_assert(!LegacyDeferredValueAllowed<PlanningClosure<int()>>::value);
+static_assert(!LegacyDeferredValueAllowed<PlanningIterator<int>>::value);
+static_assert(!LegacyDeferredValueAllowed<PlanningSequence<int>>::value);
 }
 int main() {
-    try { deferred_contracts();failure_and_publication_contracts();std::cout<<"planning deferred contracts passed\n"; }
+    try { deferred_contracts();failure_and_publication_contracts();exhausted_cursor_releases_graphs();std::cout<<"planning deferred contracts passed\n"; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

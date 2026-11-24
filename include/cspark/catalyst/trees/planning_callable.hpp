@@ -20,6 +20,11 @@ template<class... T> struct LegacyDeferredValueAllowed<std::tuple<T...>>
 // Persistent code is a bare function pointer. The sole capture representation
 // is a closed, traced Stored field; Local captures exist only during invocation.
 template<class Signature> class PlanningClosure;
+template<class T> class PlanningIterator;
+template<class T> class PlanningSequence;
+template<class S> struct LegacyDeferredValueAllowed<PlanningClosure<S>> : std::false_type {};
+template<class T> struct LegacyDeferredValueAllowed<PlanningIterator<T>> : std::false_type {};
+template<class T> struct LegacyDeferredValueAllowed<PlanningSequence<T>> : std::false_type {};
 template<class R, class... Args> class PlanningClosure<R(Args...)> {
 public:
     class State : public execution::PlanningHeapObject {
