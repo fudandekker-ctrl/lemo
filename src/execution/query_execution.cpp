@@ -105,7 +105,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             while(plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
                 for(const auto &expression:leaf->expressions())if(!expression || !expression->deterministic())
                     throw UnsupportedQueryExecutionPath("native Window requires deterministic Project/Filter input");
-                leaf=leaf->children().at(0);
+                leaf=leaf->children()[0];
             }
             if(!plan_cast<const datasources::v2::BatchScanExec>(leaf))
                 throw UnsupportedQueryExecutionPath("native Window requires actual fixed-source Project/Filter input");

@@ -63,7 +63,8 @@ std::vector<SparkPlanner::StrategyPtr> SparkPlanner::strategies() const {
     auto access = catalyst::CurrentAccess::get();
     auto experimental = access.local(std::get<1>(fields_.get<0>()));
     if (!std::get<0>(fields_.get<0>()) || !experimental) throw std::logic_error("SparkPlanner default strategies unavailable");
-    auto result = experimental->extra_strategies();
+    const auto experimental_strategies = experimental->extra_strategies();
+    std::vector<StrategyPtr> result(experimental_strategies.begin(), experimental_strategies.end());
     auto extra = extra_planning_strategies(); result.insert(result.end(), extra.begin(), extra.end());
     for (const auto &strategy : std::get<2>(fields_.get<0>())) result.push_back(access.local(strategy));
     return result;

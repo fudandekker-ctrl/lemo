@@ -138,7 +138,7 @@ std::optional<SpecialLimits::PhysicalPtr> SpecialLimits::plan_take_ordered(const
         if (auto project = catalyst::CurrentAccess::get().cast<const c::Project>(child)) {
             auto sort = catalyst::CurrentAccess::get().cast<const c::Sort>(project->child());
             if (sort && sort->global()) return catalyst::NodeFactory<TakeOrderedAndProjectExec>::make(access, limit, sort->order(),
-                project->project_list(), plan_later(sort->child()), offset, project->projection_options());
+                project->project_list().to_vector(), plan_later(sort->child()), offset, project->projection_options());
         }
         return {};
     };
@@ -194,7 +194,7 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
     auto access = catalyst::CurrentAccess::get();
     namespace c=catalyst;
     if(const auto sort=catalyst::CurrentAccess::get().cast<const c::Sort>(plan))return {catalyst::NodeFactory<SortExec>::make(access, sort->order(),sort->global(),plan_later(sort->child()))};
-    if(const auto project=catalyst::CurrentAccess::get().cast<const c::Project>(plan))return {catalyst::NodeFactory<ProjectExec>::make(access, project->project_list(),plan_later(project->child()))};
+    if(const auto project=catalyst::CurrentAccess::get().cast<const c::Project>(plan))return {catalyst::NodeFactory<ProjectExec>::make(access, project->project_list().to_vector(),plan_later(project->child()))};
     if(const auto filter=catalyst::CurrentAccess::get().cast<const c::Filter>(plan))return {catalyst::NodeFactory<FilterExec>::make(access, filter->condition(),plan_later(filter->child()))};
     if (const auto repartition = catalyst::CurrentAccess::get().cast<const c::Repartition>(plan)) {
         if (repartition->shuffle()) return {catalyst::NodeFactory<exchange::ShuffleExchangeExec>::make(access,
