@@ -360,7 +360,7 @@ Analyzer/Optimizer迭代配置的前置声明已按固定SQLConf.scala:243–248
 
 Optimizer排除配置已按固定SQLConf.scala:330–337/5760增加public optional string声明与直接getter；原CSV解释仍由Optimizer拥有，每次batches读取当前作用域配置，不在SQLConf中解析或缓存。真实消费者与本批验证见[规则owner](catalyst-rules.md#optimizer-framework)，不代表正式会话安装完成。
 
-SQLConfModule 已增加[原 CBO 六项 typed 声明及默认工厂消费者](catalyst-rules.md#cost-based-join-reorder)。默认 off 与原配置校验保持，数值转换沿[ConfigBuilder double 合同](rdd-core.md#config-builder)的唯一入口；查询工厂冻结统计/DP 选项并拒绝漂移，不新增 SQLConf 权威或全局动态 provider。本增量尚未构建或运行；其余声明、完整目录统计及正式会话配置范围继续保留。
+SQLConfModule 已增加[原 CBO 六项 typed 声明及默认工厂消费者](catalyst-rules.md#cost-based-join-reorder)。默认 off 与原配置校验保持，数值转换沿[ConfigBuilder double 合同](rdd-core.md#config-builder)的唯一入口；查询工厂冻结统计/DP 选项并拒绝漂移，不新增 SQLConf 权威或全局动态 provider。本增量已由[CBO集中报告](../../runs/test-runner/20261124-cbo-query-configuration-r2/report.json)的SQLConf/默认Optimizer检查验证，隔离独立复审无剩余可操作问题；其余声明、完整目录统计及正式会话配置范围继续保留。
 
 ### 可拥有的 SQLConf scope 与真实 native host
 
