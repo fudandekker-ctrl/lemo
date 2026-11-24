@@ -3765,6 +3765,9 @@ IN-subquery 仅匹配未 resolved 且 LHS 宽度等于完整 plan.output 宽度�
 
 [直接测试](../../tests/duckdb/window_frame_type_coercion_test.cpp)在真实RuleExecutor FixedPoint(3)/Combined中覆盖原三个主题（未解析PARTITION BY下INT→BIGINT、DATE、special）、原排序就绪门禁、ROWS/多键/无键/unspecified不匹配、标签/Alias身份/原树、上下界调用与错误顺序。真实DuckDB执行新增Cast并准备frame比较/order/RANGE算术；检查改写前证明、改写后失效、重绑稳定及反向边界错误，另覆盖NTZ/INTERVAL已知无Cast但合法RANGE、narrowing未知拒绝、原子表达式错误不提前求值、用户Cast注册拒绝、描述跨实例恢复和helper闭包寿命。[本批五项最终报告](../../runs/test-runner/20261123-window-frame-type-coercion-final/report.json)通过，另四项为现有window_expression、window_resolution、TypeCoercionRule和module_boundaries；[日常准备](../../runs/dev-prepare/20261123-window-frame-type-coercion/report.json)prepared。源普通suite:1628–1661与ANSI:950–983各三项已核，未运行JVM。
 
+全图迁移隔离分支已适配WindowFrame原完整消费者：NodeFactory创建实际规则/Batch并由Member持有，CanCast/正常Cast及失败顺序观察通过确切PlanningClosure捕获实际服务与owner内计数对象。保原25处check调用（含辅助函数）、8处rejects调用、全部原字符串及真实native frame/RANGE准备场景；跨实例描述通过显式Root保留，新增独立构造frame退出及GC后的producer弱连接释放检查，再在新实例执行原边界Cast。未改DATE/TZ豁免、NTZ规则、Cast资格或产品窗口执行支持域。本包尚未编译/运行，待datetime/alias组集中验证，不替代最终注册范围核对或独立审查。
+
+
 待办及完成条件（原owner本节）：有损/可能缩窄的整数、浮点/Decimal/字符串等边界Cast、复杂/别名/附件和用户Cast环境、其它datetime精度映射须核完整native RANGE绑定语义/错误域后补资格；本批不把所有可绑定Cast均认作RANGE边界改写已安全。ROWS保持既有规则职责，不能用本规则补ROW offset类型。默认类型序列、Analyzer统一native准备、生产PG/WindowExec/Task仍缺。既有NthValue/ranking编译出口只支持限定ROWS；本批RANGE证据止于native帧/算术准备与边界Cast求值，**没有完整RANGE窗口执行结果或多机证明**。这些属于最终目标的未完成项，不以本限定合同缩小原范围。
 
 
