@@ -69,8 +69,9 @@ protected:
 private:
     mutable std::once_flag deterministic_once_, throwable_once_, resolved_once_, references_once_, canonical_once_;
     mutable bool deterministic_ = false, throwable_ = false, resolved_ = false;
-    mutable PlanningFields<std::unique_ptr<AttributeSetStored>, cppgc::Member<const Expression>> graph_cache_ {
-        std::tuple<std::unique_ptr<AttributeSetStored>, cppgc::Member<const Expression>>{}};
+    // Construct and destroy the cache out of line where AttributeSetStored is
+    // complete, including cleanup of the constructor's temporary tuple.
+    mutable PlanningFields<std::unique_ptr<AttributeSetStored>, cppgc::Member<const Expression>> graph_cache_;
 };
 // Scala LeafExpression trait identity, including named leaf expressions.
 // LeafLike alone (e.g. DropField) deliberately does not implement this marker.

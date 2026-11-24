@@ -20,7 +20,9 @@
 #include <cctype>
 
 namespace cspark::catalyst {
-Expression::Expression(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : TreeNode<Expression>(access, std::move(origin)) {
+Expression::Expression(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
+    : TreeNode<Expression>(access, std::move(origin)),
+      graph_cache_(std::tuple<std::unique_ptr<AttributeSetStored>, cppgc::Member<const Expression>>{}) {
     static_assert(std::is_nothrow_default_constructible_v<std::once_flag>);
     static_assert(std::is_nothrow_default_constructible_v<std::unique_ptr<AttributeSetStored>>);
     static_assert(std::is_nothrow_default_constructible_v<cppgc::Member<const Expression>>);

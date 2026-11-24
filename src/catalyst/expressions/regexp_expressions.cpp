@@ -31,7 +31,9 @@ std::string escape_utf8(char16_t value) {
         static_cast<char>(0x80 | (value & 0x3f))};
 }
 std::string pattern_sql(const MultiLikeBase::Patterns::value_type &pattern) {
-    return pattern ? Literal(duckdb::Value(*pattern)).sql() : "NULL";
+    if (!pattern) return "NULL";
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<Literal>::make(access, duckdb::Value(*pattern))->sql();
 }
 std::string patterns_sql(const MultiLikeBase::Patterns &patterns) {
     std::string result;
@@ -93,7 +95,10 @@ bool MultiLikeBase::throwable() const {
 
 std::string Like::simple_string(size_t fields) const {
     auto result = left()->simple_string(fields) + " LIKE " + right()->simple_string(fields);
-    if (this->escape_char() != u'\\') result += " ESCAPE " + Literal(duckdb::Value(escape_utf8(this->escape_char()))).sql();
+    if (this->escape_char() != u'\\') {
+        auto access = execution::CurrentAccess::get();
+        result += " ESCAPE " + NodeFactory<Literal>::make(access, duckdb::Value(escape_utf8(this->escape_char())))->sql();
+    }
     return result;
 }
 std::string Like::arg_string(size_t fields) const {
@@ -102,7 +107,10 @@ std::string Like::arg_string(size_t fields) const {
 }
 std::string Like::sql() const {
     auto result = left()->sql() + " LIKE " + right()->sql();
-    if (this->escape_char() != u'\\') result += " ESCAPE " + Literal(duckdb::Value(escape_utf8(this->escape_char()))).sql();
+    if (this->escape_char() != u'\\') {
+        auto access = execution::CurrentAccess::get();
+        result += " ESCAPE " + NodeFactory<Literal>::make(access, duckdb::Value(escape_utf8(this->escape_char())))->sql();
+    }
     return result;
 }
 std::string Like::code_arguments() const {

@@ -64,7 +64,7 @@ public:
         });
     }
     AttributePtr n() const { auto access = execution::CurrentAccess::get(); return access.local(size_.get<0>()); }
-    void Trace(cppgc::Visitor *v) const override { size_.Trace(v); }
+    void Trace(cppgc::Visitor *v) const override { AggregateWindowFunction::Trace(v); size_.Trace(v); }
 protected:
     using PreparedPartitionSize = PlanningFields<cppgc::Member<const Attribute>>;
     static PreparedPartitionSize prepare_partition_size(PlanningOwnerAccess &access, AttributePtr n = default_partition_size()) {

@@ -68,6 +68,13 @@ private:
     const PreparedDefinition definition_;
 };
 class RowNumberLike : public RankingWindowFunction, public virtual AggregateWindowFunction {
+public:
+    // Merge the managed aggregate path and the official window mixin before
+    // FixedArityLike delegates through this base.
+    void Trace(cppgc::Visitor *v) const override {
+        RankingWindowFunction::Trace(v);
+        AggregateWindowFunction::Trace(v);
+    }
 protected:
     using RankingWindowFunction::RankingWindowFunction;
 };
@@ -105,7 +112,7 @@ private:
 public:
     Rank(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : RankingWindowFunction(access, std::move(args.origin), std::move(args.definition)), fields_(std::move(args.fields)) {}
-    void Trace(cppgc::Visitor *v) const override { RankingWindowFunction::Trace(v); fields_.Trace(v); }
+    void Trace(cppgc::Visitor *v) const override { RankingWindowFunction::Trace(v); RankLike::Trace(v); fields_.Trace(v); }
     RankingWindowKind kind() const override { return RankingWindowKind::Rank; }
     PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
     PlanningBorrow<const RankLike> with_order(const Children &order) const override;
@@ -126,7 +133,7 @@ private:
 public:
     DenseRank(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : RankingWindowFunction(access, std::move(args.origin), std::move(args.definition)), fields_(std::move(args.fields)) {}
-    void Trace(cppgc::Visitor *v) const override { RankingWindowFunction::Trace(v); fields_.Trace(v); }
+    void Trace(cppgc::Visitor *v) const override { RankingWindowFunction::Trace(v); RankLike::Trace(v); fields_.Trace(v); }
     RankingWindowKind kind() const override { return RankingWindowKind::DenseRank; }
     PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
     PlanningBorrow<const RankLike> with_order(const Children &order) const override;

@@ -44,7 +44,12 @@ private:
 public:
     NthValue(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : BinaryLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
-    void Trace(cppgc::Visitor *v) const override { BinaryLike<AggregateFunction>::Trace(v); fields_.Trace(v); }
+    void Trace(cppgc::Visitor *v) const override {
+        BinaryLike<AggregateFunction>::Trace(v);
+        AggregateWindowFunction::Trace(v);
+        OffsetWindowFunction::Trace(v);
+        fields_.Trace(v);
+    }
     Ptr input() const override { return left(); }
     Ptr offset() const override { return right(); }
     Ptr default_value() const override;
