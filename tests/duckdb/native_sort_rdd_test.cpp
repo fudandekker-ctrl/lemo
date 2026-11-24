@@ -1,3 +1,4 @@
+#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
 #include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "cspark/catalyst/optimizer/join_selection_helper.hpp"
 #include "native_rdd_fixture.hpp"
@@ -189,7 +190,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         auto right=test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(right_plan,right_source));
         auto join_plan=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(e::SparkPlan::Expressions{left_plan->output()[0]},
             e::SparkPlan::Expressions{right_plan->output()[0]},test::native_rdd::make<c::Inner>(),c::BuildRight,std::nullopt,left_plan,right_plan);
-        auto join=std::dynamic_pointer_cast<NativeJoinRDD>(backend->shuffled_hash_join(join_plan,left,right));
+        auto join=test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(join_plan,left,right));
         auto join_sort_plan=test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{order(services,join_plan->output())},false,join_plan);
         auto join_sort=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->sort(join_sort_plan,join));
         NativeRDDRegionSelection selected{join_sort,{{join_sort->region()->children()[0],join,native_rdd_task_output_schema(*join)}}};

@@ -1,3 +1,4 @@
+#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
 #include "cspark/spark_task/native_window_rdd.hpp"
 #include "cspark/native_planning/catalyst_ranking_window.hpp"
@@ -113,7 +114,7 @@ e::PlanningBorrow<const e::datasources::v2::BatchScanExec> scan(const TableDefin
 class ForeignRankingDefinition final : public c::NativeRankingWindowDefinition {
     friend struct c::NodeFactory<ForeignRankingDefinition>;
     using GCArgs=c::QualifiedNative<d::LogicalType>;
-    static GCArgs prepare(e::PlanningOwnerAccess &){return c::qualify_native(d::LogicalType::BIGINT);}
+    static GCArgs prepare(e::PlanningOwnerAccess &){return c::qualify_native(d::LogicalType(d::LogicalType::BIGINT));}
 public:
     ForeignRankingDefinition(e::PlanningOwnerAccess &access,GCArgs &&type) noexcept:NativeRankingWindowDefinition(access),type_(std::move(type)){}
     c::RankingWindowKind kind() const override { return c::RankingWindowKind::RowNumber; }
@@ -452,7 +453,7 @@ void hash_windows(const fs::path &directory) {
             rejects([&]{foreign_backend->window(built.plan,window->parent());},"actual same-query child");
             check(foreign_services->compilations==0,"foreign Hash Window parent opened compiler");
             rejects([&]{window->window_binding()->validate(*other.plan,*window->parent());},"immutable actual plan/parent");
-            rejects([&]{NativeShuffledRDDPartition bad(0,test::native_rdd::make<e::CoalescedPartitionSpec>(0,2));},
+            rejects([&]{NativeShuffledRDDPartition bad(0,std::make_shared<e::CoalescedPartitionSpec>(0,2));},
                 "ordinary CoalescedPartitionSpec");
             if(composite) {
                 auto reversed_partition=built.plan->partition_spec();std::reverse(reversed_partition.begin(),reversed_partition.end());

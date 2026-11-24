@@ -1,3 +1,4 @@
+#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/execution/limit.hpp"
