@@ -205,7 +205,7 @@ void window_profile(Fixture &f) {
         rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,group_limit,phase);});
         // After proof consumes the actual FinishAnalysis child; the raw
         // fixture scan still contains its original SubqueryAlias qualifier.
-        const auto phase_input=phase==c::OptimizerReadPhase::Before?input:actual->children().at(0);
+        const auto phase_input=phase==c::OptimizerReadPhase::Before?input:actual->children()[0];
         validate_native_optimizer_read_plan(*f.connection,ranking_window(*f.connection,phase_input,true),phase);
         if(phase==c::OptimizerReadPhase::After)
             rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,
@@ -586,7 +586,7 @@ void original_default_chain(Fixture &f) {
     // for already prepared scans or invent a new logical stage.
     validate_native_optimizer_read_plan(*f.connection, optimizer->execute(optimized), c::OptimizerReadPhase::After);
     for (const auto &condition : {c::Literal::true_literal(), c::Literal::false_literal(),
-            node<const c::Literal>(d::Value(d::LogicalType::BOOLEAN))}) {
+            node<c::Literal>(d::Value(d::LogicalType::BOOLEAN))}) {
         auto value = optimizer->execute(node<c::Filter>(condition, f.scan()));
         if (condition == c::Literal::true_literal())
             check(cast_node<const c::DataSourceV2ScanRelation>(value) != nullptr, "true Filter removed by actual optimizer");
@@ -941,7 +941,7 @@ void factory_lifetime_contract(e::PlanningHeapHost &heap,bool ansi){
         auto owner=NativePlanningConnection::create(std::make_unique<d::Connection>(temporary));weak=owner.get();
         auto independent=native_settings(owner,f.manager,f.hints,f.conf);
         const auto retained=independent.services->values().constant_evaluator;
-        retained_root=access.root(retained.state());
+        retained_root=access.export_root(retained.state());
     });
     heap.collect();
     heap.invoke([&](PlanningOwnerAccess &access){
@@ -958,7 +958,7 @@ void factory_lifetime_contract(e::PlanningHeapHost &heap,bool ansi){
         Fixture f(temporary);f.conf->set_conf_string("spark.sql.ansi.enabled",ansi?"true":"false");
         auto owner=NativePlanningConnection::create(std::make_unique<d::Connection>(temporary));weak=owner.get();
         auto independent=native_settings(owner,f.manager,f.hints,f.conf);
-        proof_root=access.root(independent.validate_read_plan.state());
+        proof_root=access.export_root(independent.validate_read_plan.state());
     });
     heap.collect();
     heap.invoke([&](PlanningOwnerAccess &access){
