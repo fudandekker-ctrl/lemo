@@ -111,7 +111,9 @@ public:
 // Query-owned native type semantics and expression construction. The decision
 // covers the whole annotated type: native ordered MAP must not be normalized
 // using Spark's unordered-MAP equivalence. Unknown domains must throw.
-class MapSortBackend {
+class MapSortBackend : public execution::PlanningHeapObject {
+protected:
+    explicit MapSortBackend(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~MapSortBackend() = default;
     virtual bool requires_map_sort(const AnnotatedType &) const = 0;

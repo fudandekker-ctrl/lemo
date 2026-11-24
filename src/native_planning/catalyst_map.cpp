@@ -149,7 +149,7 @@ bool NativeMapSortBackend::requires_map_sort(const c::AnnotatedType &input) cons
             type.id() == d::LogicalTypeId::ARRAY || type.id() == d::LogicalTypeId::MAP);
     });
     if (unsupported) throw std::invalid_argument("native MAP comparison domain requires qualification before key normalization");
-    auto comparison = bind_native_comparison(*owner_, d::make_uniq<d::BoundReferenceExpression>(input.native_type, 0),
+    auto comparison = bind_native_comparison(*owner(), d::make_uniq<d::BoundReferenceExpression>(input.native_type, 0),
         d::make_uniq<d::BoundReferenceExpression>(input.native_type, 1), d::ExpressionType::COMPARE_NOT_DISTINCT_FROM);
     const auto *equal = dynamic_cast<const d::BoundFunctionExpression *>(comparison.get());
     if (!equal || !d::BoundComparisonExpression::IsComparison(*equal))
@@ -159,7 +159,7 @@ bool NativeMapSortBackend::requires_map_sort(const c::AnnotatedType &input) cons
     if (!left || !right || left->Index() != 0 || right->Index() != 1 ||
         !left->GetReturnType().EqualsIncludingCollation(input.native_type) || !right->GetReturnType().EqualsIncludingCollation(input.native_type))
         throw std::invalid_argument("native MAP equality transformed input slots");
-    auto grouping = prepare_native_grouping_key(*owner_, d::make_uniq<d::BoundReferenceExpression>(input.native_type, 0));
+    auto grouping = prepare_native_grouping_key(*owner(), d::make_uniq<d::BoundReferenceExpression>(input.native_type, 0));
     const auto *key = dynamic_cast<const d::BoundReferenceExpression *>(grouping.key.get());
     if (!key || key->Index() != 0 || grouping.requires_representative || !key->GetReturnType().EqualsIncludingCollation(input.native_type))
         throw std::invalid_argument("native MAP grouping key requires normalization adaptation");
@@ -167,14 +167,14 @@ bool NativeMapSortBackend::requires_map_sort(const c::AnnotatedType &input) cons
 }
 c::Expression::Ptr NativeMapSortBackend::map_sort(c::Expression::Ptr e) const {
     auto access = execution::CurrentAccess::get();
-    return bind_native_map_sort(*owner_, c::NodeFactory<c::MapSort>::make(access, std::move(e)));
+    return bind_native_map_sort(*owner(), c::NodeFactory<c::MapSort>::make(access, std::move(e)));
 }
 c::Expression::Ptr NativeMapSortBackend::map_from_arrays(c::Expression::Ptr keys, c::Expression::Ptr values) const {
     auto access = execution::CurrentAccess::get();
-    return bind_native_map_from_arrays(*owner_, c::NodeFactory<c::MapFromArrays>::make(access, std::move(keys), std::move(values)));
+    return bind_native_map_from_arrays(*owner(), c::NodeFactory<c::MapFromArrays>::make(access, std::move(keys), std::move(values)));
 }
 c::Expression::Ptr NativeMapSortBackend::create_struct(c::Expression::Children pairs) const {
     auto access = execution::CurrentAccess::get();
-    return CatalystExpressionCompiler(*owner_, c::AttributeSeq({})).bind_named_struct(c::NodeFactory<c::CreateNamedStruct>::make(access, std::move(pairs)));
+    return CatalystExpressionCompiler(*owner(), c::AttributeSeq({})).bind_named_struct(c::NodeFactory<c::CreateNamedStruct>::make(access, std::move(pairs)));
 }
 } // namespace cspark

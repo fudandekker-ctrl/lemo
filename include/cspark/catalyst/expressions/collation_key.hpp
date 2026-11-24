@@ -58,7 +58,9 @@ public:
     void Trace(cppgc::Visitor *v) const override { InputTypesExpression<UnaryExpression>::Trace(v); fields_.Trace(v); }
 };
 // Query-owned semantic construction boundary. No evaluator is stored in LP.
-class CollationJoinBackend {
+class CollationJoinBackend : public execution::PlanningHeapObject {
+protected:
+    explicit CollationJoinBackend(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~CollationJoinBackend() = default;
     virtual bool is_binary_stable(const AnnotatedType &) const = 0;

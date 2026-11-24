@@ -70,11 +70,33 @@ private:
     const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<3>().get(); }
 
 };
-class Backend final:public c::OptimizeWindowFunctionsBackend{
-public:explicit Backend(std::shared_ptr<d::Connection> connection):connection_(std::move(connection)){if(!connection_)throw std::invalid_argument("native window backend requires connection");}
-    std::optional<bool> first_ignore_nulls(const c::AggregateFunction&function)const override{return native_first_ignore_nulls(*connection_,function);}
-    execution::PlanningBorrow<const c::NthValue> bind_nth_value(const execution::PlanningBorrow<const c::NthValue>&nth)const override{return bind_native_nth_value(*connection_,nth);}
-private:const std::shared_ptr<d::Connection> connection_;
+class Backend final : public c::OptimizeWindowFunctionsBackend {
+    using Fields = c::PlanningFields<c::QualifiedNative<NativePlanningConnection>>;
+    struct GCArgs {
+        Fields fields;
+        explicit GCArgs(Fields &&value) noexcept : fields(std::move(value)) {}
+        GCArgs(GCArgs &&) noexcept = default;
+        GCArgs(const GCArgs &) = delete;
+    };
+    struct Prepared { GCArgs args; };
+    friend struct c::NodeFactory<Backend>;
+    static Prepared prepare(c::PlanningOwnerAccess &, NativePlanningConnection connection) {
+        if (!connection) throw std::invalid_argument("native window backend requires connection");
+        return {GCArgs(Fields(std::make_tuple(c::qualify_native(std::move(connection)))))};
+    }
+public:
+    Backend(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : c::OptimizeWindowFunctionsBackend(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { c::OptimizeWindowFunctionsBackend::Trace(visitor); fields_.Trace(visitor); }
+    std::optional<bool> first_ignore_nulls(const c::AggregateFunction &function) const override {
+        return native_first_ignore_nulls(*connection(), function);
+    }
+    execution::PlanningBorrow<const c::NthValue> bind_nth_value(const execution::PlanningBorrow<const c::NthValue> &nth) const override {
+        return bind_native_nth_value(*connection(), nth);
+    }
+private:
+    const Fields fields_;
+    std::shared_ptr<d::Connection> connection() const { return fields_.get<0>().get().get(); }
 };
 }
 execution::PlanningBorrow<const c::NthValue> bind_native_nth_value(d::Connection&connection,const execution::PlanningBorrow<const c::NthValue>&nth){
@@ -88,7 +110,10 @@ execution::PlanningBorrow<const c::NthValue> bind_native_nth_value(d::Connection
     auto result=c::CurrentOrigin::with_origin(nth->origin(),[&]{return c::NodeFactory<c::NthValue>::make(access, nth->input(),nth->offset(),nth->ignore_nulls(),std::move(definition));});
     result->copy_tags_from(*nth);return result;
 }
-std::shared_ptr<const c::OptimizeWindowFunctionsBackend> make_native_window_functions_backend(std::shared_ptr<d::Connection> connection){return std::make_shared<Backend>(std::move(connection));}
+execution::PlanningBorrow<const c::OptimizeWindowFunctionsBackend> make_native_window_functions_backend(
+    c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
+    return c::NodeFactory<Backend>::make(access, std::move(connection));
+}
 d::unique_ptr<d::BoundWindowExpression> compile_native_nth_value_window_expression(d::Connection&connection,const c::WindowExpression&expression,const c::AttributeSeq&input){
     const auto *nth=dynamic_cast<const c::NthValue*>(expression.window_function().operator->());if(!nth||!nth->binding_matches_input())throw std::invalid_argument("NthValue window requires native binding");
     const auto *definition=dynamic_cast<const Definition*>(nth->definition().operator->());if(!definition)throw std::invalid_argument("NthValue requires provider-owned native definition");

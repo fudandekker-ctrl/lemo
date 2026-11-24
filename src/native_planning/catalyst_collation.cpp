@@ -133,25 +133,30 @@ bool NativeCollationJoinBackend::is_binary_stable(const c::AnnotatedType &input)
     if(opaque_container)throw std::invalid_argument("aliased native container join key requires explicit collation callback adaptation");
     return !d::TypeVisitor::Contains(input.native_type,[&](const d::LogicalType &type) {
         if(type.id()!=d::LogicalTypeId::VARCHAR)return false;
-        auto key=raw_key(*owner_,type);
+        auto key=raw_key(*owner(),type);
         const auto *ref=dynamic_cast<const d::BoundReferenceExpression *>(key.get());
         return !ref || ref->Index()!=0 || !ref->GetReturnType().EqualsIncludingCollation(type);
     });
 }
 c::Expression::Ptr NativeCollationJoinBackend::collation_key(c::Expression::Ptr e) const {
     auto access = execution::CurrentAccess::get();
-    return bind_native_collation_key(*owner_,c::NodeFactory<c::CollationKey>::make(access, std::move(e)));
+    return bind_native_collation_key(*owner(),c::NodeFactory<c::CollationKey>::make(access, std::move(e)));
 }
 c::Expression::Ptr NativeCollationJoinBackend::create_struct(c::Expression::Children fields) const {
     auto access = execution::CurrentAccess::get();
-    return CatalystExpressionCompiler(*owner_,c::AttributeSeq({})).bind_named_struct(c::NodeFactory<c::CreateNamedStruct>::make(access, std::move(fields)));
+    return CatalystExpressionCompiler(*owner(),c::AttributeSeq({})).bind_named_struct(c::NodeFactory<c::CreateNamedStruct>::make(access, std::move(fields)));
 }
 execution::PlanningBorrow<const c::BinaryComparison> NativeCollationJoinBackend::bind_equality(const execution::PlanningBorrow<const c::BinaryComparison> &e) const {
-    return CatalystExpressionCompiler(*owner_,c::AttributeSeq({})).bind_comparison(e);
+    return CatalystExpressionCompiler(*owner(),c::AttributeSeq({})).bind_comparison(e);
 }
-c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Connection &connection) {
-    return [&connection](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
-        auto access = execution::CurrentAccess::get();
+c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(
+    c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
+    using Captures = std::tuple<c::QualifiedNative<NativePlanningConnection>>;
+    const Captures captures(c::qualify_native(std::move(connection)));
+    return c::CollationTypeCasts::NativeCoercion::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &captures, const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        const auto owner = std::get<0>(captures).get().get();
+        auto &connection = *owner;
         if (!expression) throw std::invalid_argument("null native collation coercion expression");
         // These are syntax roles that ResolveReferences/ResolveAliases consume
         // after their collation prepass. They carry no executable type yet;
@@ -161,7 +166,7 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
             dynamic_cast<const c::Star *>(expression.operator->())) return expression;
         if (!expression->children_resolved())
             throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires resolved children");
-        const auto check_ranking=[&](const execution::PlanningBorrow<const c::RankingWindowFunction> &function) {
+        const auto check_ranking=[](d::Connection &connection, const execution::PlanningBorrow<const c::RankingWindowFunction> &function) {
             if(!function || !function->binding_matches_input())
                 throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires a bound native ranking function");
             // Authentication stays with the original provider; use its current
@@ -171,11 +176,11 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
                 throw std::invalid_argument("native CollationTypeCasts ranking definition differs from its current environment");
         };
         if (const auto function=access.cast<const c::RankingWindowFunction>(expression)) {
-            check_ranking(function);
+            check_ranking(connection, function);
             return expression;
         }
         if (const auto window=access.cast<const c::WindowExpression>(expression)) {
-            check_ranking(access.cast<const c::RankingWindowFunction>(window->window_function()));
+            check_ranking(connection, access.cast<const c::RankingWindowFunction>(window->window_function()));
             return expression;
         }
         // CollationTypeCoercion.scala's `case other` keeps these precise
@@ -222,6 +227,6 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
             return expression;
         }
         throw c::UnsupportedAnalysisPath("native CollationTypeCasts expression " + expression->node_name());
-    };
+    });
 }
 } // namespace cspark
