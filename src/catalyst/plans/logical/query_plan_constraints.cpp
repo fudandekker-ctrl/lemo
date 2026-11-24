@@ -45,7 +45,7 @@ bool is_extract_only(Ptr expression) {
     }
 }
 std::vector<Ptr> scan_null_intolerant_attributes(const Ptr &expression) {
-    if ((CurrentAccess::get().cast<const ExtractValue>(expression) && is_extract_only(expression)) || attribute(expression)) return {expression};
+    if ((dynamic_cast<const ExtractValue *>(&*expression) && is_extract_only(expression)) || attribute(expression)) return {expression};
     std::vector<Ptr> result;
     if (expression->null_intolerant()) {
         for (const auto &child : expression->children()) {

@@ -262,7 +262,7 @@ duckdb::Value EstimationUtils::from_double(double value, const duckdb::LogicalTy
     default: throw std::invalid_argument("unsupported native type in statistics fromDouble");
     }
 }
-bool EstimationUtils::row_counts_exist(const std::vector<std::shared_ptr<const LogicalPlan>> &plans,
+bool EstimationUtils::row_counts_exist(const std::vector<PlanningBorrow<const LogicalPlan>> &plans,
         const StatisticsOptions &options) {
     for (const auto &plan : plans) {
         if (!plan) throw std::invalid_argument("rowCountsExist requires non-null plans");
