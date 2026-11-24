@@ -27,8 +27,9 @@ bool timestamp_type(const duckdb::LogicalType &type) {
     default: return false;
     }
 }
+template<class Cast>
 Expression::Ptr coerce_date_start(const Expression::Ptr &expression, bool allow_string,
-    const CastSupport::CastFactory &cast) {
+    const Cast &cast) {
     if (!expression) throw std::invalid_argument("null datetime coercion expression");
     const auto add = CurrentAccess::get().cast<const DateAdd>(expression);
     const auto sub = CurrentAccess::get().cast<const DateSub>(expression);
