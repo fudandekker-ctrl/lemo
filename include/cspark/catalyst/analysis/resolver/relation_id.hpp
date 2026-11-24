@@ -36,7 +36,11 @@ struct RelationId {
 };
 struct RelationIdHash { size_t operator()(const RelationId &id) const { return id.hash_code(); } };
 template<>struct NativeQualification<RelationId>{
-    static RelationId prepare(RelationId value){value.options=NativeQualification<CaseInsensitiveStringMap>::prepare(std::move(value.options));return value;}
+    static RelationId prepare(RelationId value) {
+        return {std::move(value.multipart_identifier),
+            NativeQualification<CaseInsensitiveStringMap>::prepare(std::move(value.options)),
+            value.is_streaming};
+    }
     static void validate(const RelationId &value){NativeQualification<CaseInsensitiveStringMap>::validate(value.options);}
 };
 struct StoredRelationIdHash{size_t operator()(const QualifiedNative<RelationId> &id)const{return id.get().hash_code();}};
