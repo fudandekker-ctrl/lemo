@@ -90,13 +90,13 @@ LogicalPlan::Attributes LateralJoin::output() const {
 }
 LogicalPlan::Named LateralJoin::resolve_children(const std::vector<std::string> &parts, const Resolver &resolver) const {
     auto access=CurrentAccess::get();auto &attrs=fields_.get<4>();
-    if (!attrs) attrs=FieldCodec<AttributeSeq>::store(access,AttributeSeq::from_normal_output(all_attributes()));
+    if (!attrs) attrs.emplace(FieldCodec<AttributeSeq>::store(access,AttributeSeq::from_normal_output(all_attributes())));
     if (auto found=FieldRead<AttributeSeqStored>::read(access,*attrs).resolve(parts,resolver)) return found;
     auto &metadata=fields_.get<5>();
     if (!metadata) {
         auto values=left()->metadata_output();const auto right_values=right()->plan()->metadata_output();
         values.insert(values.end(),right_values.begin(),right_values.end());
-        metadata=FieldCodec<AttributeSeq>::store(access,AttributeSeq(std::move(values)));
+        metadata.emplace(FieldCodec<AttributeSeq>::store(access,AttributeSeq(std::move(values))));
     }
     return FieldRead<AttributeSeqStored>::read(access,*metadata).resolve(parts,resolver);
 }
