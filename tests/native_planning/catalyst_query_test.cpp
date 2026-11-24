@@ -62,10 +62,13 @@ void prepared_fixed_projection_closure(d::Connection &connection) {
     check(project->canonicalized()==project->canonicalized() && project->canonicalized()->is_canonicalized_plan() &&
         !project->is_canonicalized_plan(),"actual fixed projection closure retains canonical publication semantics");
     auto malformed=query;malformed.native_blocks[0].output_schema[0].name="inconsistent";
-    rejects([&]{build_catalyst_query(connection,malformed,provider);},"output name mismatch");
+    // The production signature validator checks the name before Catalyst nodes
+    // are built; its diagnostic prints both equal types for this name mismatch.
+    rejects([&]{build_catalyst_query(connection,malformed,provider);},
+        "native query values: native projection signature column=1 expression=VARCHAR output=VARCHAR");
     auto recovered=std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(connection,query,provider));
     check(recovered && recovered->output().size()==3 && recovered->output()[0]->expr_id()!=output[0]->expr_id() && splits==0,
-        "native parser preparation failure leaves subsequent real source-to-Project construction usable");
+        "native ingress signature failure leaves subsequent real source-to-Project construction usable");
 }
 void scan_filter_project(d::Connection &connection) {
     Schema schema{{7,"k",{TypeKind::BigInt},false},{31,"v",{TypeKind::Varchar},true}};
