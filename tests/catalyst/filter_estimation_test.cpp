@@ -1,3 +1,4 @@
+#include <utility>
 #include "cspark/catalyst/plans/logical/stats_estimation/filter_estimation.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
@@ -8,50 +9,51 @@
 #include <cmath>
 #include <limits>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 namespace c=cspark::catalyst; namespace d=duckdb;
 using Expr=c::Expression::Ptr; using Entries=c::AttributeMap<c::ColumnStat>::Entries;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *text){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected statistics error");}
 class Source final:public c::LeafNode {
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const c::Attribute>>,c::StatisticsStored,int> fields;};friend struct cspark::catalyst::NodeFactory<Source>;
+    static GCArgs prepare(cspark::execution::PlanningOwnerAccess &access,Attributes output,c::Statistics statistics){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{c::FieldCodec<Attributes>::store(access,std::move(output)),c::FieldCodec<c::Statistics>::store(access,std::move(statistics)),0}};}
 public:
-    Source(Attributes output,c::Statistics stats):output_(std::move(output)),stats_(std::move(stats)){}
-    Attributes output()const override{return output_;}
-    c::Statistics stats(const c::StatisticsOptions &)const override{++reads;return stats_;}
+    Source(cspark::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:c::LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{c::LeafNode::Trace(v);fields_.Trace(v);}
+    Attributes output()const override{auto access=cspark::execution::CurrentAccess::get();return c::FieldRead<std::vector<cppgc::Member<const c::Attribute>>>::read(access,fields_.get<0>());}
+    c::Statistics stats(const c::StatisticsOptions &options)const override{++fields_.get<2>();auto access=cspark::execution::CurrentAccess::get();return c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>());}
     std::string node_name()const override{return "FilterStatsSource";}
-    std::string arg_string(size_t)const override{return {};}
-    std::string code_arguments()const override{return {};}
-    JsonFields json_fields()const override{return {};}
-    mutable int reads=0;
+    std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    int reads()const{return fields_.get<2>();}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children)const override{return std::make_shared<Source>(output_,stats_);}
-    Ptr copy_with_expressions(Expressions)const override{return copy_with_children({});}
-    bool same_parameters(const LogicalPlan &other)const override{return this==&other;}
-    size_t parameter_hash()const override{return 0;}
-private:Attributes output_;c::Statistics stats_;
+    Ptr copy_with_children(Children children)const override{auto access=cspark::execution::CurrentAccess::get();return make_node<Source>(output(),c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>()));}
+    Ptr copy_with_expressions(Expressions expressions)const override{return copy_with_children({});}
+    bool same_parameters(const c::LogicalPlan &other)const override{return this==&other;}size_t parameter_hash()const override{return 0;}
+private:mutable c::PlanningFields<std::vector<cppgc::Member<const c::Attribute>>,c::StatisticsStored,int> fields_;
 };
-auto attr(const char *name,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,std::move(type));}
-auto literal(d::Value value){return std::make_shared<c::Literal>(std::move(value));}
+auto attr(const char *name,d::LogicalType type=d::LogicalType::INTEGER){return make_node<c::AttributeReference>(name,std::move(type));}
+auto literal(d::Value value){return make_node<c::Literal>(std::move(value));}
 auto number(int value){return literal(d::Value::INTEGER(value));}
-auto both(Expr left,Expr right){return std::make_shared<c::And>(std::move(left),std::move(right));}
-auto either(Expr left,Expr right){return std::make_shared<c::Or>(std::move(left),std::move(right));}
-auto negate(Expr expr){return std::make_shared<c::Not>(std::move(expr));}
+auto both(Expr left,Expr right){return make_node<c::And>(std::move(left),std::move(right));}
+auto either(Expr left,Expr right){return make_node<c::Or>(std::move(left),std::move(right));}
+auto negate(Expr expr){return make_node<c::Not>(std::move(expr));}
 c::ColumnStat column(int ndv=10,int lo=1,int hi=10,int nulls=0){c::ColumnStat stat;stat.distinct_count=ndv;stat.min=d::Value::INTEGER(lo);stat.max=d::Value::INTEGER(hi);stat.null_count=nulls;stat.avg_len=4;stat.max_len=4;stat.version=7;return stat;}
 c::StatisticsOptions cbo(){c::StatisticsOptions options;options.cbo_enabled=true;return options;}
 struct Fixture {
     d::DuckDB database{nullptr};d::Connection connection{database};
     cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
     Expr cmp(int op,Expr left,Expr right){
-        std::shared_ptr<const c::BinaryComparison> expression;
-        switch(op){case 0:expression=std::make_shared<c::EqualTo>(left,right);break;case 1:expression=std::make_shared<c::LessThan>(left,right);break;
-        case 2:expression=std::make_shared<c::LessThanOrEqual>(left,right);break;case 3:expression=std::make_shared<c::GreaterThan>(left,right);break;
-        case 4:expression=std::make_shared<c::GreaterThanOrEqual>(left,right);break;default:expression=std::make_shared<c::EqualNullSafe>(left,right);break;}
+        cspark::execution::PlanningBorrow<const c::BinaryComparison> expression;
+        switch(op){case 0:expression=make_node<c::EqualTo>(left,right);break;case 1:expression=make_node<c::LessThan>(left,right);break;
+        case 2:expression=make_node<c::LessThanOrEqual>(left,right);break;case 3:expression=make_node<c::GreaterThan>(left,right);break;
+        case 4:expression=make_node<c::GreaterThanOrEqual>(left,right);break;default:expression=make_node<c::EqualNullSafe>(left,right);break;}
         return compiler.bind_comparison(expression);
     }
     c::Statistics estimate(Expr condition,Entries entries,c::BigInt rows=10){
         c::LogicalPlan::Attributes output;for(const auto &entry:entries)output.push_back(entry.first);
-        auto source=std::make_shared<Source>(output,c::Statistics(999,rows,c::AttributeMap<c::ColumnStat>(entries),true));
-        auto filter=std::make_shared<c::Filter>(condition,source);
+        auto source=make_node<Source>(output,c::Statistics(999,rows,c::AttributeMap<c::ColumnStat>(entries),true));
+        auto filter=make_node<c::Filter>(condition,source);
         auto direct=c::FilterEstimation::estimate(*filter,cbo());
         check(direct && filter->stats(cbo())==*direct,"direct estimator and BasicStats visitor agree");
         check(direct->is_runtime,"Filter copies child runtime marker");return *direct;
@@ -91,12 +93,12 @@ void source_single_and_boolean(Fixture &f){
 }
 void in_and_missing(Fixture &f){
     auto a=attr("a");auto base=column();
-    auto in=f.compiler.bind_in(std::make_shared<c::In>(a,c::Expression::Children{number(3),number(4),number(5),number(3)}));
-    auto set=f.compiler.bind_in_set(std::make_shared<c::InSet>(a,c::LiteralValueSet({d::Value::INTEGER(3),d::Value::INTEGER(4),d::Value::INTEGER(5)})));
+    auto in=f.compiler.bind_in(make_node<c::In>(a,c::Expression::Children{number(3),number(4),number(5),number(3)}));
+    auto set=f.compiler.bind_in_set(make_node<c::InSet>(a,c::LiteralValueSet({d::Value::INTEGER(3),d::Value::INTEGER(4),d::Value::INTEGER(5)})));
     expect(f.estimate(in,{{a,base}}),a,3,3,3,5,"source literal IN uses raw deduplicated values");
     expect(f.estimate(set,{{a,base}}),a,3,3,3,5,"source InSet result");
     expect(f.estimate(negate(set),{{a,base}}),a,7,7,1,10,"source NOT IN does not update range");
-    auto cap=f.compiler.bind_in_set(std::make_shared<c::InSet>(a,c::LiteralValueSet({d::Value::INTEGER(1),d::Value::INTEGER(2),d::Value::INTEGER(3),d::Value::INTEGER(4),d::Value::INTEGER(5)})));
+    auto cap=f.compiler.bind_in_set(make_node<c::InSet>(a,c::LiteralValueSet({d::Value::INTEGER(1),d::Value::INTEGER(2),d::Value::INTEGER(3),d::Value::INTEGER(4),d::Value::INTEGER(5)})));
     expect(f.estimate(cap,{{a,column(2,1,6)}},2),a,2,2,1,5,"source IN caps NDV while retaining qualifying min/max");
     auto missing_bounds=base;missing_bounds.min.reset();
     expect(f.estimate(set,{{a,missing_bounds}}),a,0,0,0,0,"source numeric IN missing a bound is zero, not unknown");
@@ -106,7 +108,7 @@ void in_and_missing(Fixture &f){
     check(updated.row_count==10 && updated_column.distinct_count==1 && updated_column.min==d::Value::INTEGER(2),"equality updates overlay even when original NDV makes selectivity unknown");
     auto str=attr("s",d::LogicalType::VARCHAR_COLLATION("nocase"));auto cs=base;cs.min.reset();cs.max.reset();cs.avg_len=2;cs.max_len=2;
     auto upper=d::Value("A").WithType(str->data_type()),lower=d::Value("a").WithType(str->data_type());
-    auto strings=f.compiler.bind_in_set(std::make_shared<c::InSet>(str,c::LiteralValueSet({upper,lower,d::Value(str->data_type())})));
+    auto strings=f.compiler.bind_in_set(make_node<c::InSet>(str,c::LiteralValueSet({upper,lower,d::Value(str->data_type())})));
     auto result=f.estimate(strings,{{str,cs}});
     check(result.row_count==3 && result.size_in_bytes==78 && result.attribute_stats.get(*str)->distinct_count==3 && !result.attribute_stats.get(*str)->min,
         "String IN uses raw size including NULL and collation-equivalent original values");
@@ -115,8 +117,8 @@ void in_and_missing(Fixture &f){
     check(unsupported.row_count==10 && unsupported.attribute_stats.get(*a)==base,"source NOT AND unsupported defaults conservatively without updating");
     auto supported_or=f.estimate(negate(either(f.cmp(0,a,number(3)),unknown_range)),{{a,base},{str,cs}});
     check(supported_or.row_count==9 && supported_or.attribute_stats.get(*str)->distinct_count==9,"source NOT OR unsupported retains known conjunct estimate");
-    auto empty_stats_source=std::make_shared<Source>(c::LogicalPlan::Attributes{a},c::Statistics(42,10,{},true));
-    auto unknown=std::make_shared<c::Filter>(f.cmp(0,a,number(2)),empty_stats_source)->stats(cbo());
+    auto empty_stats_source=make_node<Source>(c::LogicalPlan::Attributes{a},c::Statistics(42,10,{},true));
+    auto unknown=make_node<c::Filter>(f.cmp(0,a,number(2)),empty_stats_source)->stats(cbo());
     check(unknown.row_count==10 && unknown.size_in_bytes==120 && unknown.attribute_stats.size()==0 && unknown.is_runtime,"missing whole column uses 100 percent but native output width");
 }
 void nulls_and_two_columns(Fixture &f){
@@ -135,15 +137,15 @@ void nulls_and_two_columns(Fixture &f){
     check(partial.row_count==4 && partial.attribute_stats.get(*a)->null_count==2,"NULL blocks complete overlap; two-column overlay preserves nullCount before final scaling");
     auto null_safe=f.estimate(f.cmp(5,a,b),{{a,with_null},{b,column(10,30,39)}});
     check(null_safe.row_count==4,"NULL-safe disjoint ranges with NULL do not produce zero");
-    auto isnull=f.estimate(std::make_shared<c::IsNull>(a),{{a,column(5,1,10,5)}});
+    auto isnull=f.estimate(make_node<c::IsNull>(a),{{a,column(5,1,10,5)}});
     check(isnull.row_count==5 && isnull.attribute_stats.get(*a)->distinct_count==0 && !isnull.attribute_stats.get(*a)->min && isnull.attribute_stats.get(*a)->null_count==3,
         "source null check uses original null numerator in final count scaling");
-    check(f.estimate(std::make_shared<c::IsNotNull>(a),{{a,column(5,1,10,15)}}).row_count==0,"invalid high nullCount clamps source null fraction");
-    auto negative=f.estimate(std::make_shared<c::IsNotNull>(a),{{a,column(5,1,10,-1)}});
+    check(f.estimate(make_node<c::IsNotNull>(a),{{a,column(5,1,10,15)}}).row_count==0,"invalid high nullCount clamps source null fraction");
+    auto negative=f.estimate(make_node<c::IsNotNull>(a),{{a,column(5,1,10,-1)}});
     check(negative.row_count==10 && negative.attribute_stats.get(*a)->null_count==0,"negative nullCount probability bounded after source overlay update");
-    auto leaf=std::make_shared<Source>(c::LogicalPlan::Attributes{a},c::Statistics(999,10,c::AttributeMap<c::ColumnStat>({{a,column(5,1,10,5)}}),true));
-    auto project=std::make_shared<c::Project>(c::Project::ProjectList{a},leaf);
-    auto nonleaf=std::make_shared<c::Filter>(std::make_shared<c::IsNull>(a),project)->stats(cbo());
+    auto leaf=make_node<Source>(c::LogicalPlan::Attributes{a},c::Statistics(999,10,c::AttributeMap<c::ColumnStat>({{a,column(5,1,10,5)}}),true));
+    auto project=make_node<c::Project>(c::Project::ProjectList{a},leaf);
+    auto nonleaf=make_node<c::Filter>(make_node<c::IsNull>(a),project)->stats(cbo());
     check(nonleaf.row_count==10 && nonleaf.attribute_stats.get(*a)->null_count==5,"null checks are estimated only for a LeafNode child");
 }
 void histograms_and_counts(Fixture &f){
@@ -154,7 +156,7 @@ void histograms_and_counts(Fixture &f){
     auto skew=column(5);skew.histogram=c::Histogram{2,{{1,4,2},{4,5,2},{5,5,1},{5,6,2},{6,10,2}}};
     auto equal=f.estimate(f.cmp(0,a,number(5)),{{a,skew}});
     check(equal.row_count==4 && equal.attribute_stats.get(*a)->distinct_count==1 && equal.attribute_stats.get(*a)->histogram==skew.histogram,"source skew point bins and unchanged histogram metadata");
-    auto unknown=std::make_shared<Source>(c::LogicalPlan::Attributes{a},c::Statistics(71));auto filter=std::make_shared<c::Filter>(c::Literal::false_literal(),unknown);
+    auto unknown=make_node<Source>(c::LogicalPlan::Attributes{a},c::Statistics(71));auto filter=make_node<c::Filter>(c::Literal::false_literal(),unknown);
     check(!c::FilterEstimation::estimate(*filter,cbo()) && filter->stats(cbo())==c::Statistics(71),"unknown rows return None and source size-only fallback");
     auto huge=c::BigInt(1);for(int i=0;i<400;++i)huge*=10;
     check(c::EstimationUtils::decimal_ratio_to_double(huge,2*huge)==0.5 && c::EstimationUtils::decimal_ratio_to_double(-huge,2*huge)==-0.5,"decimal division does not convert huge operands to infinity");
@@ -167,20 +169,20 @@ void histograms_and_counts(Fixture &f){
     check(boundary.row_count==2 && boundary.attribute_stats.get(*precise)->distinct_count==1,
         "single-column NDV uses Double product before ceil, while output row count uses BigDecimal count product");
     auto many=column(1);many.null_count=huge;
-    auto counts=f.estimate(std::make_shared<c::IsNull>(a),{{a,many}},2*huge);
+    auto counts=f.estimate(make_node<c::IsNull>(a),{{a,many}},2*huge);
     check(counts.row_count==huge && counts.attribute_stats.get(*a)->null_count==huge/2,"large row count and null fraction remain arbitrary precision");
     rejects([&]{c::EstimationUtils::decimal_ratio_to_double(1,0);},"division by zero");
     auto floating=attr("floating",d::LogicalType::DOUBLE);auto floating_column=column();floating_column.min=d::Value::DOUBLE(0);floating_column.max=d::Value::DOUBLE(1);
     rejects([&]{f.estimate(f.cmp(1,floating,literal(d::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()))),{{floating,floating_column}});},"non-finite statistics ratio");
-    auto leaf=std::make_shared<Source>(c::LogicalPlan::Attributes{a},c::Statistics(999,10,c::AttributeMap<c::ColumnStat>({{a,column()}})));
-    auto selected=std::make_shared<c::Filter>(f.cmp(0,a,number(2)),leaf);
-    auto grouped=std::make_shared<c::Aggregate>(c::Expression::Children{a},c::Aggregate::AggregateList{a},selected)->stats(cbo());
+    auto leaf=make_node<Source>(c::LogicalPlan::Attributes{a},c::Statistics(999,10,c::AttributeMap<c::ColumnStat>({{a,column()}})));
+    auto selected=make_node<c::Filter>(f.cmp(0,a,number(2)),leaf);
+    auto grouped=make_node<c::Aggregate>(c::Expression::Children{a},c::Aggregate::AggregateList{a},selected)->stats(cbo());
     check(grouped.row_count==1 && grouped.size_in_bytes==12 && grouped.attribute_stats.get(*a)->distinct_count==1,
         "real AggregateEstimation consumes Filter row count and narrowed column statistics");
 }
 void native_typed_statistics(Fixture &f){
     auto boolean=attr("boolean",d::LogicalType::BOOLEAN);auto bool_column=column(2);bool_column.min=d::Value::BOOLEAN(false);bool_column.max=d::Value::BOOLEAN(true);bool_column.avg_len=1;bool_column.max_len=1;
-    auto bool_in=f.compiler.bind_in_set(std::make_shared<c::InSet>(boolean,c::LiteralValueSet({d::Value::BOOLEAN(true)})));
+    auto bool_in=f.compiler.bind_in_set(make_node<c::InSet>(boolean,c::LiteralValueSet({d::Value::BOOLEAN(true)})));
     auto selected=f.estimate(bool_in,{{boolean,bool_column}});
     check(selected.row_count==5 && selected.size_in_bytes==45 && selected.attribute_stats.get(*boolean)->distinct_count==1 && selected.attribute_stats.get(*boolean)->min==d::Value::BOOLEAN(true),"source Boolean IN bounds and native row width");
     auto date=attr("date",d::LogicalType::DATE);auto date_column=column();
@@ -200,4 +202,4 @@ void native_typed_statistics(Fixture &f){
     check(timestamp_result.row_count==4 && timestamp_result.attribute_stats.get(*timestamp)->max==millis,"native timestamp precision uses its own epoch units");
 }
 }
-int main(){try{Fixture fixture;source_single_and_boolean(fixture);in_and_missing(fixture);nulls_and_two_columns(fixture);histograms_and_counts(fixture);native_typed_statistics(fixture);std::cout<<"FilterEstimation source mechanisms and statistics integration passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](cspark::execution::PlanningOwnerAccess &){Fixture fixture;source_single_and_boolean(fixture);in_and_missing(fixture);nulls_and_two_columns(fixture);histograms_and_counts(fixture);native_typed_statistics(fixture);});std::cout<<"FilterEstimation source mechanisms and statistics integration passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
