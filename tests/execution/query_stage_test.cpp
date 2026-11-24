@@ -35,10 +35,11 @@
 
 namespace stage_fixture { class Error; struct TestValue; class CountingPayload; class ShuffleRuntime; }
 namespace cspark::catalyst {
-template<> struct NativeQualification<stage_fixture::Error> { static void validate(const stage_fixture::Error &) {} };
-template<> struct NativeQualification<stage_fixture::TestValue> { static void validate(const stage_fixture::TestValue &) {} };
-template<> struct NativeQualification<stage_fixture::CountingPayload> { static void validate(const stage_fixture::CountingPayload &) {} };
+template<> struct NativeQualification<stage_fixture::Error> { static stage_fixture::Error prepare(stage_fixture::Error); static void validate(const stage_fixture::Error &) {} };
+template<> struct NativeQualification<stage_fixture::TestValue> { static stage_fixture::TestValue prepare(stage_fixture::TestValue); static void validate(const stage_fixture::TestValue &) {} };
+template<> struct NativeQualification<stage_fixture::CountingPayload> { static stage_fixture::CountingPayload prepare(stage_fixture::CountingPayload); static void validate(const stage_fixture::CountingPayload &) {} };
 template<> struct NativeQualification<std::shared_ptr<stage_fixture::ShuffleRuntime>> {
+    static std::shared_ptr<stage_fixture::ShuffleRuntime> prepare(std::shared_ptr<stage_fixture::ShuffleRuntime> value) { return value; }
     static void validate(const std::shared_ptr<stage_fixture::ShuffleRuntime> &);
 };
 }
@@ -488,6 +489,9 @@ void producer_close_during_collection() {
 }
 
 namespace cspark::catalyst {
+stage_fixture::Error NativeQualification<stage_fixture::Error>::prepare(stage_fixture::Error value) { return value; }
+stage_fixture::TestValue NativeQualification<stage_fixture::TestValue>::prepare(stage_fixture::TestValue value) { return value; }
+stage_fixture::CountingPayload NativeQualification<stage_fixture::CountingPayload>::prepare(stage_fixture::CountingPayload value) { return value; }
 void NativeQualification<std::shared_ptr<stage_fixture::ShuffleRuntime>>::validate(const std::shared_ptr<stage_fixture::ShuffleRuntime> &value) {
     if(!value || !value->owns_control_block(value))throw std::invalid_argument("fixture runtime requires its source-issued native control block");
 }

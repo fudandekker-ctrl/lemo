@@ -2,6 +2,7 @@
 
 #include "../rdd/context_fixture.hpp"
 #include "cspark/spark_task/native_rdd_services.hpp"
+#include "cspark/rdd/task_context.hpp"
 #include "cspark/storage/storage.hpp"
 #include "cspark/executor/executor.hpp"
 #include <duckdb.hpp>

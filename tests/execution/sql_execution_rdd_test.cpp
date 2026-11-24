@@ -89,6 +89,7 @@ struct FixtureCoreAttachment {
 } // namespace
 namespace cspark::catalyst {
 template<> struct NativeQualification<::FixtureCoreAttachment> {
+    static ::FixtureCoreAttachment prepare(::FixtureCoreAttachment value) { return value; }
     static void validate(const ::FixtureCoreAttachment &value) {
         if (!value.core || !value.seals || value.core->failure)
             throw std::invalid_argument("invalid native fixture core");
