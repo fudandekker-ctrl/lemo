@@ -25,7 +25,7 @@ public:
         return expression->transform_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_pattern(TreePattern::RUNTIME_REPLACEABLE);
         }, unknown_rule_id, [](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-            if (const auto runtime = std::dynamic_pointer_cast<const RuntimeReplaceable>(e)) return runtime->replacement();
+            if (const auto runtime = execution::CurrentAccess::get().cast<const RuntimeReplaceable>(e)) return runtime->replacement();
             return {};
         });
     }

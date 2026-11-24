@@ -48,15 +48,17 @@ std::optional<c::AnnotatedType> NativeInlineTableEvaluator::common_type(const c:
     return c::AnnotatedType(*target,c::merge_common_type_annotations(*target,inputs));
 }
 c::Expression::Ptr NativeInlineTableEvaluator::cast(const c::Expression::Ptr &e,const c::AnnotatedType &target) const {
+    auto access = execution::CurrentAccess::get();
     CatalystExpressionCompiler compiler(*connection_,c::AttributeSeq({}));
-    return compiler.bind_cast(std::make_shared<c::Cast>(e,target.native_type,c::CastMode::Native,
+    return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access, e,target.native_type,c::CastMode::Native,
         std::optional<c::NativeCastBinding>{},target.annotations));
 }
 std::shared_ptr<const c::LocalRelationData> NativeInlineTableEvaluator::evaluate(const c::ResolvedInlineTable &table) const {
     const auto output = table.output();
+    const auto rows = table.rows();
     duckdb::vector<duckdb::LogicalType> types;
     for (const auto &a : output) types.push_back(a->data_type());
-    for (const auto &row : table.rows()) {
+    for (const auto &row : rows) {
         if (row.size() != output.size()) throw c::CatalystInternalError("ResolvedInlineTable row/output width mismatch", table.origin());
         for (size_t col = 0; col < row.size(); ++col) {
             if (!row[col]->resolved() || !row[col]->data_type().EqualsIncludingCollation(types[col]))
@@ -65,13 +67,13 @@ std::shared_ptr<const c::LocalRelationData> NativeInlineTableEvaluator::evaluate
     }
     CatalystExpressionCompiler compiler(*connection_, c::AttributeSeq({}));
     std::vector<duckdb::unique_ptr<duckdb::DataChunk>> chunks;
-    for (size_t start = 0; start < table.rows().size(); start += STANDARD_VECTOR_SIZE) {
+    for (size_t start = 0; start < rows.size(); start += STANDARD_VECTOR_SIZE) {
         auto chunk = duckdb::make_uniq<duckdb::DataChunk>();
         chunk->Initialize(*connection_->context, types);
-        const auto count = std::min<size_t>(STANDARD_VECTOR_SIZE, table.rows().size() - start);
+        const auto count = std::min<size_t>(STANDARD_VECTOR_SIZE, rows.size() - start);
         for (size_t row = start; row < start + count; ++row) {
             for (size_t col = 0; col < types.size(); ++col) {
-                const auto &expression = table.rows()[row][col];
+                const auto &expression = rows[row][col];
                 auto fail = [&](const std::exception &error) -> void {
                     throw c::AnalysisException("INVALID_INLINE_TABLE.FAILED_SQL_EXPRESSION_EVALUATION", "42000",
                         {{"sqlExpr", c::AnyTreeNode::quote_json(expression->sql())}}, table.origin(),

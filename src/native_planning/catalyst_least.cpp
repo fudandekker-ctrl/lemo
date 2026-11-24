@@ -50,7 +50,7 @@ std::pair<d::unique_ptr<d::Expression>, c::NativeLeastBinding> prepare(d::Connec
     return {std::move(result), std::move(binding)};
 }
 }
-std::shared_ptr<const c::Least> bind_native_least(d::Connection &connection, const std::shared_ptr<const c::Least> &expression) {
+execution::PlanningBorrow<const c::Least> bind_native_least(d::Connection &connection, const execution::PlanningBorrow<const c::Least> &expression) {
     if (!expression) throw std::invalid_argument("null Least expression");
     auto prepared = prepare(connection, *expression);
     return expression->with_native_binding(std::move(prepared.second));

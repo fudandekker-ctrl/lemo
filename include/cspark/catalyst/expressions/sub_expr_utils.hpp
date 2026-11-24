@@ -33,7 +33,7 @@ public:
     static ExpressionSet non_equivalent_groupby_cols(const LogicalPlan &, const Aggregate &, bool allow_constants = true);
     static bool contains_outer(const Expression &expression) {
         return expression.exists([](const Expression::Ptr &e) {
-            return dynamic_cast<const OuterReference *>(e.get()) != nullptr;
+            return dynamic_cast<const OuterReference *>(e.operator->()) != nullptr;
         });
     }
     static Expression::Ptr strip_outer_reference(const Expression &expression) {
@@ -64,22 +64,24 @@ public:
     }
     static Expression::Ptr wrap_outer_reference(const Expression &expression) {
         return expression.transform([](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-            if (auto attribute = std::dynamic_pointer_cast<const Attribute>(e)) {
-                return std::make_shared<OuterReference>(std::move(attribute));
+            auto access = execution::CurrentAccess::get();
+            if (auto attribute = access.cast<const Attribute>(e)) {
+                return NodeFactory<OuterReference>::make(access, std::move(attribute));
             }
             return {};
         });
     }
     template<class PlanType> static bool has_outer_references(const PlanType &plan) {
         return plan.exists([](const typename PlanType::Ptr &p) {
-            return std::any_of(p->expressions().begin(),p->expressions().end(),[](const Expression::Ptr &e) {
+            const auto expressions = p->expressions();
+            return std::any_of(expressions.begin(), expressions.end(),[](const Expression::Ptr &e) {
                 return contains_outer(*e);
             });
         });
     }
 private:
     static std::optional<Expression::Ptr> strip_rule(const Expression::Ptr &expression) {
-        if (const auto *outer = dynamic_cast<const OuterReference *>(expression.get())) return outer->expression();
+        if (const auto *outer = dynamic_cast<const OuterReference *>(expression.operator->())) return outer->expression();
         return {};
     }
 };

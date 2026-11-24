@@ -23,20 +23,20 @@ namespace cspark::catalyst {
 AliasHelper::AliasMap AliasHelper::get_alias_map(const std::vector<NamedPtr> &expressions) {
     AliasMap::Entries aliases;
     for (const auto &expression : expressions) {
-        if (auto alias = std::dynamic_pointer_cast<const Alias>(expression)) aliases.emplace_back(alias->to_attribute(), alias);
+        if (auto alias = execution::CurrentAccess::get().cast<const Alias>(expression)) aliases.emplace_back(alias->to_attribute(), alias);
     }
     return AliasMap(std::move(aliases));
 }
 Expression::Ptr AliasHelper::replace_alias(const Expression::Ptr &expression, const AliasMap &aliases) {
     if (!expression) throw std::invalid_argument("null alias replacement expression");
     return trim_aliases(expression->transform_up([&](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
-        if (const auto *attribute = dynamic_cast<const Attribute *>(node.get()))
+        if (const auto *attribute = dynamic_cast<const Attribute *>(node.operator->()))
             if (const auto alias = aliases.get(*attribute)) return *alias;
         return {};
     }));
 }
 AliasHelper::NamedPtr AliasHelper::replace_alias_but_keep_name(const NamedPtr &expression, const AliasMap &aliases) {
-    if (auto attribute = std::dynamic_pointer_cast<const Attribute>(expression)) {
+    if (auto attribute = execution::CurrentAccess::get().cast<const Attribute>(expression)) {
         if (auto alias = aliases.get(*attribute)) return (*alias)->with_name(attribute->name());
         return attribute;
     }
@@ -44,23 +44,23 @@ AliasHelper::NamedPtr AliasHelper::replace_alias_but_keep_name(const NamedPtr &e
     // refer to an attribute with the same ExprId as the alias output.
     auto result = expression->map_children([&](const Expression::Ptr &child) {
         return child->transform_up([&](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
-            if (auto attribute = std::dynamic_pointer_cast<const Attribute>(node)) {
+            if (auto attribute = execution::CurrentAccess::get().cast<const Attribute>(node)) {
                 if (auto alias = aliases.get(*attribute)) return (*alias)->child();
             }
             return {};
         });
     });
-    auto named = std::dynamic_pointer_cast<const NamedExpression>(result);
+    auto named = execution::CurrentAccess::get().cast<const NamedExpression>(result);
     if (!named) throw std::logic_error("AliasHelper replacement lost NamedExpression shape");
     return named;
 }
 Expression::Ptr AliasHelper::trim_aliases(const Expression::Ptr &expression) {
     if (!expression) throw std::invalid_argument("null alias trimming expression");
-    if (auto alias = std::dynamic_pointer_cast<const Alias>(expression)) return trim_aliases(alias->child());
-    if (auto alias = std::dynamic_pointer_cast<const MultiAlias>(expression)) return trim_aliases(alias->child());
-    if (dynamic_cast<const CreateNamedStruct *>(expression.get())) {
+    if (auto alias = execution::CurrentAccess::get().cast<const Alias>(expression)) return trim_aliases(alias->child());
+    if (auto alias = execution::CurrentAccess::get().cast<const MultiAlias>(expression)) return trim_aliases(alias->child());
+    if (dynamic_cast<const CreateNamedStruct *>(expression.operator->())) {
         return expression->map_children([](const Expression::Ptr &child) {
-            if (auto alias = std::dynamic_pointer_cast<const Alias>(child); alias && !alias->metadata().empty())
+            if (auto alias = execution::CurrentAccess::get().cast<const Alias>(child); alias && !alias->metadata().empty())
                 return child;
             return trim_aliases(child);
         });
@@ -68,14 +68,15 @@ Expression::Ptr AliasHelper::trim_aliases(const Expression::Ptr &expression) {
     return expression->map_children([](const Expression::Ptr &child) { return trim_aliases(child); });
 }
 Expression::Ptr AliasHelper::trim_non_top_level_aliases(const Expression::Ptr &expression) {
+    auto access = execution::CurrentAccess::get();
     if (!expression) throw std::invalid_argument("null top-level alias trimming expression");
-    if (auto alias = std::dynamic_pointer_cast<const Alias>(expression)) {
+    if (auto alias = execution::CurrentAccess::get().cast<const Alias>(expression)) {
         const auto metadata = alias->metadata();
-        auto result = std::make_shared<Alias>(trim_aliases(alias->child()), alias->name(), alias->expr_id(),
+        auto result = NodeFactory<Alias>::make(access, trim_aliases(alias->child()), alias->name(), alias->expr_id(),
             alias->qualifier(), metadata, alias->non_inheritable_metadata_keys());
         result->copy_tags_from(*alias); return result;
     }
-    if (auto alias = std::dynamic_pointer_cast<const MultiAlias>(expression))
+    if (auto alias = execution::CurrentAccess::get().cast<const MultiAlias>(expression))
         return alias->with_new_children({trim_aliases(alias->child())});
     return trim_aliases(expression);
 }

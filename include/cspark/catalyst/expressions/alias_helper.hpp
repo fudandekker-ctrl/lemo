@@ -23,8 +23,8 @@ class Project;
 class Aggregate;
 class AliasHelper {
 protected:
-    using NamedPtr = std::shared_ptr<const NamedExpression>;
-    using AliasPtr = std::shared_ptr<const Alias>;
+    using NamedPtr = PlanningBorrow<const NamedExpression>;
+    using AliasPtr = PlanningBorrow<const Alias>;
     using AliasMap = AttributeMap<AliasPtr>;
     static AliasMap get_alias_map(const Project &);
     static AliasMap get_alias_map(const Aggregate &);

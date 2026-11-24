@@ -22,46 +22,51 @@
 namespace cspark {
 namespace c=catalyst;
 c::Expression::Ptr NativeAsOfJoinBackend::add(c::Expression::Ptr l,c::Expression::Ptr r) const {
-    return bind_native_binary_arithmetic(*owner_,std::make_shared<c::Add>(std::move(l),std::move(r)));
+    auto access = execution::CurrentAccess::get();
+    return bind_native_binary_arithmetic(*owner(),catalyst::NodeFactory<c::Add>::make(access, std::move(l),std::move(r)));
 }
 c::Expression::Ptr NativeAsOfJoinBackend::subtract(c::Expression::Ptr l,c::Expression::Ptr r) const {
-    return bind_native_binary_arithmetic(*owner_,std::make_shared<c::Subtract>(std::move(l),std::move(r)));
+    auto access = execution::CurrentAccess::get();
+    return bind_native_binary_arithmetic(*owner(),catalyst::NodeFactory<c::Subtract>::make(access, std::move(l),std::move(r)));
 }
 c::Expression::Ptr NativeAsOfJoinBackend::default_value(const c::Expression::Ptr &e) const {
+    auto access = execution::CurrentAccess::get();
     if(!e || !e->resolved() || !e->data_type().IsNumeric())
         throw std::invalid_argument("AsOfJoin native default tolerance currently requires a resolved numeric type");
-    return std::make_shared<c::Literal>(duckdb::Value::Numeric(e->data_type(),int64_t(0)),e->type_annotations());
+    return catalyst::NodeFactory<c::Literal>::make(access, duckdb::Value::Numeric(e->data_type(),int64_t(0)),e->type_annotations());
 }
 c::Expression::Ptr NativeAsOfJoinBackend::create_struct(const c::LogicalPlan::Attributes &output) const {
+    auto access = execution::CurrentAccess::get();
     c::Expression::Children fields;
     for(const auto &a:output) {
-        fields.push_back(std::make_shared<c::Literal>(duckdb::Value(a->name())));
+        fields.push_back(catalyst::NodeFactory<c::Literal>::make(access, duckdb::Value(a->name())));
         fields.push_back(a);
     }
-    CatalystExpressionCompiler compiler(*owner_,c::AttributeSeq(output));
-    return compiler.bind_named_struct(std::make_shared<c::CreateNamedStruct>(std::move(fields)));
+    CatalystExpressionCompiler compiler(*owner(),c::AttributeSeq(output));
+    return compiler.bind_named_struct(catalyst::NodeFactory<c::CreateNamedStruct>::make(access, std::move(fields)));
 }
-std::shared_ptr<const c::AggregateFunction> NativeAsOfJoinBackend::min_by(c::Expression::Ptr value,c::Expression::Ptr order) const {
-    return bind_native_min_by(*owner_,std::move(value),std::move(order));
+execution::PlanningBorrow<const c::AggregateFunction> NativeAsOfJoinBackend::min_by(c::Expression::Ptr value,c::Expression::Ptr order) const {
+    return bind_native_min_by(*owner(),std::move(value),std::move(order));
 }
 } // namespace cspark
 
 namespace cspark {
-std::shared_ptr<const catalyst::AsOfJoin> NativeAsOfJoinBackend::bind(const std::shared_ptr<const catalyst::AsOfJoin> &plan) const {
+execution::PlanningBorrow<const catalyst::AsOfJoin> NativeAsOfJoinBackend::bind(const execution::PlanningBorrow<const catalyst::AsOfJoin> &plan) const {
+    auto access = execution::CurrentAccess::get();
     if(!plan)throw std::invalid_argument("null AsOfJoin binding input");
     auto input=plan->left()->output();const auto right=plan->right()->output();input.insert(input.end(),right.begin(),right.end());
-    CatalystExpressionCompiler compiler(*owner_,catalyst::AttributeSeq(input));
-    auto bound=std::dynamic_pointer_cast<const catalyst::AsOfJoin>(plan->transform_expressions_up(
+    CatalystExpressionCompiler compiler(*owner(),catalyst::AttributeSeq(input));
+    auto bound=access.cast<const catalyst::AsOfJoin>(plan->transform_expressions_up(
         [&](const catalyst::Expression::Ptr &e)->std::optional<catalyst::Expression::Ptr> {
-            if(const auto comparison=std::dynamic_pointer_cast<const catalyst::BinaryComparison>(e))return compiler.bind_comparison(comparison);
+            if(const auto comparison=access.cast<const catalyst::BinaryComparison>(e))return compiler.bind_comparison(comparison);
             return {};
         }));
     const auto assertion=bound->tolerance_assertion();
     if(!assertion || !(*assertion)->foldable())return bound;
     auto value=compiler.evaluate_constant(*assertion);
     if(value.type()!=duckdb::LogicalType::BOOLEAN)throw std::invalid_argument("AsOfJoin tolerance assertion must return BOOLEAN");
-    auto folded=std::make_shared<catalyst::Literal>(std::move(value),(*assertion)->type_annotations());
-    return std::dynamic_pointer_cast<const catalyst::AsOfJoin>(bound->map_expressions([&](const catalyst::Expression::Ptr &e)->catalyst::Expression::Ptr {
+    auto folded=catalyst::NodeFactory<catalyst::Literal>::make(access, std::move(value),(*assertion)->type_annotations());
+    return access.cast<const catalyst::AsOfJoin>(bound->map_expressions([&](const catalyst::Expression::Ptr &e)->catalyst::Expression::Ptr {
         return e==*assertion ? catalyst::Expression::Ptr(folded) : e;
     }));
 }

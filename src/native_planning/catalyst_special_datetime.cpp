@@ -3,13 +3,9 @@
 #include <duckdb/common/types/date.hpp>
 #include <duckdb/main/client_context.hpp>
 namespace cspark {
-NativeSpecialDatetimeConverter::NativeSpecialDatetimeConverter(std::shared_ptr<duckdb::Connection> connection)
-    : connection_(std::move(connection)) {
-    if (!connection_ || !connection_->context) throw std::invalid_argument("special datetime conversion requires live native owner");
-}
-std::optional<duckdb::Value> NativeSpecialDatetimeConverter::convert(const std::shared_ptr<const catalyst::Cast> &cast) const {
+std::optional<duckdb::Value> NativeSpecialDatetimeConverter::convert(const execution::PlanningBorrow<const catalyst::Cast> &cast) const {
     if (!cast) throw std::invalid_argument("null special datetime cast");
-    CatalystExpressionCompiler compiler(*connection_,catalyst::AttributeSeq({}));
+    CatalystExpressionCompiler compiler(*connection(),catalyst::AttributeSeq({}));
     const auto input=compiler.evaluate_constant(cast->child());
     if (input.IsNull()) return {};
     const auto text=input.GetValue<std::string>();
