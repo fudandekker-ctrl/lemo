@@ -18,6 +18,7 @@
 #include "cspark/execution/aggregate/agg_utils.hpp"
 #include "cspark/catalyst/expressions/expression_set.hpp"
 #include <unordered_map>
+#include "cspark/execution/spark_planner_backend.hpp"
 namespace cspark::execution::aggregate {
 namespace {
 namespace c = catalyst;
@@ -30,8 +31,9 @@ Names attributes(const Names &expressions) {
 }
 SparkPlan::Expressions expressions(const Names &names) { return {names.begin(), names.end()}; }
 Aggregates with_mode(const Aggregates &expressions, c::AggregateMode mode) {
+    auto access = c::CurrentAccess::get();
     Aggregates result;
-    for (const auto &expr : expressions) result.push_back(std::make_shared<c::AggregateExpression>(
+    for (const auto &expr : expressions) result.push_back(c::NodeFactory<c::AggregateExpression>::make(access,
         expr->aggregate_function(), mode, expr->is_distinct(), expr->filter(), expr->result_id()));
     return result;
 }
@@ -59,16 +61,17 @@ void require_non_session_groups(const Names &groups) {
         throw std::logic_error("AggUtils requires session-window UpdatingSessions/MergingSessions planning support");
 }
 }
-AggUtils::AggUtils(NodeFactory factory) : factory_(std::move(factory)) {
-    if (!factory_) throw std::invalid_argument("AggUtils requires an explicit native aggregate node factory");
+AggUtils::AggUtils(PlanningBorrow<const SparkPlannerBackend> backend) : backend_(backend) {
+    if (!backend_) throw std::invalid_argument("AggUtils requires an explicit native aggregate node factory");
 }
 SparkPlan::Ptr AggUtils::create_aggregate(AggregateExecRequest request) const {
+    auto access = c::CurrentAccess::get();
     for (auto &expr : request.aggregate_expressions) {
         if (expr->filter() && expr->mode() != c::AggregateMode::Partial && expr->mode() != c::AggregateMode::Complete)
-            expr = std::make_shared<c::AggregateExpression>(expr->aggregate_function(), expr->mode(), expr->is_distinct(),
+            expr = c::NodeFactory<c::AggregateExpression>::make(access, expr->aggregate_function(), expr->mode(), expr->is_distinct(),
                 std::nullopt, expr->result_id());
     }
-    auto result = factory_(std::move(request));
+    auto result = backend_->make_aggregate(std::move(request));
     if (!result) throw std::logic_error("Aggregate node factory returned no physical plan");
     return result;
 }
@@ -90,6 +93,7 @@ std::vector<SparkPlan::Ptr> AggUtils::plan_aggregate_with_one_distinct(const Nam
     const AggregateList &with_distinct, const AggregateList &without_distinct,
     const SparkPlan::Expressions &distinct_expressions, const NamedList &named_distinct,
     const NamedList &results, SparkPlan::Ptr child) const {
+    auto access = c::CurrentAccess::get();
     require_non_session_groups(groups);
     // Source's attribute lookup is a zip of these two equally sized sequences.
     if (distinct_expressions.size() != named_distinct.size())
@@ -119,16 +123,16 @@ std::vector<SparkPlan::Ptr> AggUtils::plan_aggregate_with_one_distinct(const Nam
     append_input_buffers(merge_results, partial_merge);
     auto merge_node = create_aggregate({expressions(expanded_attributes), false, std::nullopt, expanded_attributes, partial_merge,
         result_attributes(partial_merge), static_cast<int32_t>(expanded_attributes.size()), merge_results, std::move(partial_node)});
-    std::unordered_map<c::Expression::Ptr, std::shared_ptr<const c::NamedExpression>, c::ExpressionHash, c::StructuralExpressionEquals> lookup;
+    std::unordered_map<c::Expression::Ptr, PlanningBorrow<const c::NamedExpression>, c::ExpressionHash, c::StructuralExpressionEquals> lookup;
     for (size_t index = 0; index < distinct_expressions.size(); ++index)
         lookup[distinct_expressions[index]->canonicalized()] = distinct_attributes[index];
-    std::vector<std::shared_ptr<const c::AggregateFunction>> rewritten_functions;
+    std::vector<PlanningBorrow<const c::AggregateFunction>> rewritten_functions;
     for (const auto &expr : with_distinct) {
         auto rewritten = expr->aggregate_function()->transform_down([&](const c::Expression::Ptr &e) -> std::optional<c::Expression::Ptr> {
             const auto found = lookup.find(e->canonicalized());
             return found == lookup.end() ? std::nullopt : std::optional<c::Expression::Ptr>(found->second);
         });
-        auto function = std::dynamic_pointer_cast<const c::AggregateFunction>(rewritten);
+        auto function = c::CurrentAccess::get().cast<const c::AggregateFunction>(rewritten);
         if (!function) throw std::logic_error("DISTINCT rewrite lost its AggregateFunction root");
         rewritten_functions.push_back(std::move(function));
     }
@@ -139,7 +143,7 @@ std::vector<SparkPlan::Ptr> AggUtils::plan_aggregate_with_one_distinct(const Nam
     for (size_t index = 0; index < rewritten_functions.size(); ++index) {
         // Fresh resultId per source AggregateExpression(...) construction;
         // aggregateAttributes deliberately refer to the original DISTINCT result.
-        auto expr = std::make_shared<c::AggregateExpression>(rewritten_functions[index], c::AggregateMode::Partial, true);
+        auto expr = c::NodeFactory<c::AggregateExpression>::make(access, rewritten_functions[index], c::AggregateMode::Partial, true);
         distinct_partial.push_back(expr);
         partial_distinct_expressions.push_back(expr);
         partial_distinct_attributes.push_back(with_distinct[index]->result_attribute());
@@ -152,7 +156,7 @@ std::vector<SparkPlan::Ptr> AggUtils::plan_aggregate_with_one_distinct(const Nam
     auto final = with_mode(without_distinct, c::AggregateMode::Final);
     auto final_attributes = result_attributes(final);
     for (size_t index = 0; index < rewritten_functions.size(); ++index) {
-        final.push_back(std::make_shared<c::AggregateExpression>(rewritten_functions[index], c::AggregateMode::Final, true));
+        final.push_back(c::NodeFactory<c::AggregateExpression>::make(access, rewritten_functions[index], c::AggregateMode::Final, true));
         final_attributes.push_back(with_distinct[index]->result_attribute());
     }
     return {create_aggregate({expressions(grouping_attributes), false, std::nullopt, grouping_attributes, final, final_attributes,

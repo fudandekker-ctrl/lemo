@@ -18,6 +18,7 @@
 #pragma once
 #include "cspark/execution/spark_strategies.hpp"
 #include "cspark/catalyst/optimizer/collapse_project.hpp"
+#include "cspark/execution/experimental_methods.hpp"
 namespace cspark::sql { class ExperimentalMethods; }
 namespace cspark::execution {
 // Immutable query configuration supplied by the session owner. Mapping the
@@ -27,26 +28,26 @@ struct SparkPlannerSettings {
     catalyst::CollapseProjectOptions scan_projection;
     std::optional<int32_t> leaf_node_default_parallelism;
     int32_t top_k_sort_fallback_threshold = std::numeric_limits<int32_t>::max() - 15;
-};
-// Backend capability/constructor collaborators for the original strategies.
-// This is not a replacement strategy list or a whole-query planner callback.
-struct SparkPlannerBackend {
-    aggregate::AggUtils::NodeFactory aggregate_factory;
-    Aggregation::NormalizeKey normalize_key;
-    catalyst::ExtractEquiJoinKeys::DefaultLiteralFactory default_literal;
-    catalyst::JoinSelectionHelper::HashKeySupport hash_key_support;
-    JoinSelection::OrderableKeys orderable_keys;
-    std::shared_ptr<catalyst::HintErrorHandler> hint_error_handler;
+    using Stored = std::tuple<JoinSelectionConfig::Stored, catalyst::CollapseProjectOptionsStored,
+        std::optional<int32_t>, int32_t>;
+    static Stored store(PlanningOwnerAccess &, const SparkPlannerSettings &);
+    static SparkPlannerSettings read(PlanningOwnerAccess &, const Stored &);
 };
 class SparkPlanner : public SparkStrategies {
+    using StrategyStorage = std::vector<cppgc::Member<const catalyst::GenericStrategy<SparkPlan>>>;
+    using Stored = std::tuple<std::optional<SparkPlannerSettings::Stored>, cppgc::Member<const sql::ExperimentalMethods>, StrategyStorage>;
+    struct GCArgs { Stored fields; };
+    friend struct catalyst::NodeFactory<SparkPlanner>;
+    static GCArgs prepare(PlanningOwnerAccess &, SparkPlannerSettings, SparkPlannerBackend::Ptr,
+        PlanningBorrow<const sql::ExperimentalMethods>);
 public:
-    SparkPlanner(SparkPlannerSettings, SparkPlannerBackend,
-        std::shared_ptr<sql::ExperimentalMethods>);
+    SparkPlanner(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *v) const override { SparkStrategies::Trace(v); fields_.Trace(v); }
     std::vector<StrategyPtr> strategies() const override;
     virtual std::vector<StrategyPtr> extra_planning_strategies() const { return {}; }
-    const SparkPlannerSettings &settings() const;
+    SparkPlannerSettings settings() const;
     int32_t num_partitions() const;
-    using NamedList = std::vector<std::shared_ptr<const catalyst::NamedExpression>>;
+    using NamedList = std::vector<PlanningBorrow<const catalyst::NamedExpression>>;
     using PrunePushedDownFilters = std::function<catalyst::Expression::Children(const catalyst::Expression::Children &)>;
     using ScanBuilder = std::function<PhysicalPtr(const SparkPlan::Attributes &)>;
     PhysicalPtr prune_filter_project(const NamedList &, const catalyst::Expression::Children &,
@@ -54,12 +55,10 @@ public:
 protected:
     // Existing derived planners may provide their own source strategies hook.
     // An unconfigured base cannot supply a fake default sequence or settings.
-    SparkPlanner() = default;
+    explicit SparkPlanner(PlanningOwnerAccess &access) noexcept : SparkStrategies(access), fields_(std::make_tuple(Stored{std::nullopt, nullptr, StrategyStorage{}})) {}
     Placeholders collect_placeholders(const PhysicalPtr &) const override;
     Plans prune_plans(Plans plans) const override { return plans; }
 private:
-    const std::optional<SparkPlannerSettings> settings_;
-    const std::shared_ptr<sql::ExperimentalMethods> experimental_methods_;
-    std::vector<StrategyPtr> default_strategies_;
+    catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace cspark::execution

@@ -21,43 +21,58 @@
 #include "cspark/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 namespace cspark::execution {
-SparkPlanner::SparkPlanner(SparkPlannerSettings settings, SparkPlannerBackend backend,
-        std::shared_ptr<sql::ExperimentalMethods> experimental)
-    : settings_(std::move(settings)), experimental_methods_(std::move(experimental)) {
-    if (!experimental_methods_) throw std::invalid_argument("SparkPlanner requires ExperimentalMethods");
-    if (settings_->join_selection.join_selection.num_shuffle_partitions <= 0 ||
-        (settings_->leaf_node_default_parallelism && *settings_->leaf_node_default_parallelism <= 0))
-        throw std::invalid_argument("SparkPlanner partition counts must be positive");
-    // SparkPlanner.scala:43-54, preserving relative order of the migrated batch
-    // strategies. Other source/AQE/Python/cache/script families remain unsupported;
-    // no placeholder strategy or whole-query fallback is installed for them.
-    default_strategies_ = {
-        std::make_shared<datasources::v2::DataSourceV2Strategy>(settings_->scan_projection),
-        std::make_shared<SpecialLimits>(settings_->top_k_sort_fallback_threshold),
-        std::make_shared<Aggregation>(std::move(backend.aggregate_factory), std::move(backend.normalize_key)),
-        std::make_shared<Window>(), std::make_shared<WindowGroupLimit>(),
-        std::make_shared<JoinSelection>(settings_->join_selection, std::move(backend.default_literal),
-            std::move(backend.hash_key_support), std::move(backend.orderable_keys), std::move(backend.hint_error_handler)),
-        std::make_shared<BasicOperators>(settings_->leaf_node_default_parallelism)};
+SparkPlannerSettings::Stored SparkPlannerSettings::store(PlanningOwnerAccess &access, const SparkPlannerSettings &value) {
+    return {JoinSelectionConfig::store(access, value.join_selection),
+        catalyst::FieldCodec<catalyst::CollapseProjectOptions>::store(access, value.scan_projection),
+        value.leaf_node_default_parallelism, value.top_k_sort_fallback_threshold};
 }
-const SparkPlannerSettings &SparkPlanner::settings() const {
-    if (!settings_) throw std::logic_error("SparkPlanner session settings unavailable");
-    return *settings_;
+SparkPlannerSettings SparkPlannerSettings::read(PlanningOwnerAccess &access, const Stored &stored) {
+    return {JoinSelectionConfig::read(access, std::get<0>(stored)),
+        catalyst::FieldRead<catalyst::CollapseProjectOptionsStored>::read(access, std::get<1>(stored)),
+        std::get<2>(stored), std::get<3>(stored)};
+}
+SparkPlanner::GCArgs SparkPlanner::prepare(PlanningOwnerAccess &access, SparkPlannerSettings settings,
+        SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {
+    if (!experimental) throw std::invalid_argument("SparkPlanner requires ExperimentalMethods");
+    if (settings.join_selection.join_selection.num_shuffle_partitions <= 0 ||
+        (settings.leaf_node_default_parallelism && *settings.leaf_node_default_parallelism <= 0))
+        throw std::invalid_argument("SparkPlanner partition counts must be positive");
+    auto stored_settings = SparkPlannerSettings::store(access, settings);
+    auto stored_experimental = access.member(experimental);
+    std::vector<StrategyPtr> strategies{
+        catalyst::NodeFactory<datasources::v2::DataSourceV2Strategy>::make(access, settings.scan_projection),
+        catalyst::NodeFactory<SpecialLimits>::make(access, settings.top_k_sort_fallback_threshold),
+        catalyst::NodeFactory<Aggregation>::make(access, backend),
+        catalyst::NodeFactory<Window>::make(access), catalyst::NodeFactory<WindowGroupLimit>::make(access),
+        catalyst::NodeFactory<JoinSelection>::make(access, settings.join_selection, backend),
+        catalyst::NodeFactory<BasicOperators>::make(access, settings.leaf_node_default_parallelism)};
+    StrategyStorage stored_strategies;
+    stored_strategies.reserve(strategies.size());
+    for (auto strategy : strategies) stored_strategies.push_back(access.member(strategy));
+    return {{std::move(stored_settings), stored_experimental, std::move(stored_strategies)}};
+}
+SparkPlanner::SparkPlanner(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : SparkStrategies(access), fields_(std::make_tuple(std::move(args.fields))) {}
+SparkPlannerSettings SparkPlanner::settings() const {
+    const auto &stored = std::get<0>(fields_.get<0>());
+    if (!stored) throw std::logic_error("SparkPlanner session settings unavailable");
+    auto access = catalyst::CurrentAccess::get(); return SparkPlannerSettings::read(access, *stored);
 }
 int32_t SparkPlanner::num_partitions() const { return settings().join_selection.join_selection.num_shuffle_partitions; }
 std::vector<SparkPlanner::StrategyPtr> SparkPlanner::strategies() const {
-    if (!settings_ || !experimental_methods_) throw std::logic_error("SparkPlanner default strategies unavailable");
-    std::vector<StrategyPtr> result;
-    for (const auto &strategy : experimental_methods_->extra_strategies()) result.push_back(strategy);
-    auto extra = extra_planning_strategies();
-    result.insert(result.end(), extra.begin(), extra.end());
-    result.insert(result.end(), default_strategies_.begin(), default_strategies_.end());
+    auto access = catalyst::CurrentAccess::get();
+    auto experimental = access.local(std::get<1>(fields_.get<0>()));
+    if (!std::get<0>(fields_.get<0>()) || !experimental) throw std::logic_error("SparkPlanner default strategies unavailable");
+    auto result = experimental->extra_strategies();
+    auto extra = extra_planning_strategies(); result.insert(result.end(), extra.begin(), extra.end());
+    for (const auto &strategy : std::get<2>(fields_.get<0>())) result.push_back(access.local(strategy));
     return result;
 }
 SparkPlanner::PhysicalPtr SparkPlanner::prune_filter_project(const NamedList &projects,
         const catalyst::Expression::Children &predicates, const PrunePushedDownFilters &prune,
         const ScanBuilder &build_scan) const {
     namespace c = catalyst;
+    auto access = c::CurrentAccess::get();
     if (!prune || !build_scan) throw std::invalid_argument("pruneFilterProject requires scan collaborators");
     SparkPlan::Attributes projected_attributes;
     c::AttributeSet project_set;
@@ -72,7 +87,7 @@ SparkPlanner::PhysicalPtr SparkPlanner::prune_filter_project(const NamedList &pr
     c::Expression::Ptr condition;
     for (const auto &predicate : prune(predicates)) {
         if (!predicate) throw std::invalid_argument("pruneFilterProject filter pruning returned null");
-        condition = condition ? std::make_shared<c::And>(condition, predicate) : predicate;
+        condition = condition ? catalyst::NodeFactory<c::And>::make(access, condition, predicate) : predicate;
     }
     const bool scan_only = c::AttributeSet::from_expressions(
         c::Expression::Children(projected_attributes.begin(), projected_attributes.end())) == project_set &&
@@ -82,21 +97,21 @@ SparkPlanner::PhysicalPtr SparkPlanner::prune_filter_project(const NamedList &pr
         // The source casts to Seq[Attribute] in this branch. Preserve the
         // actual projection objects and order; aliases must retain Project.
         for (const auto &project : projects) {
-            auto attribute = std::dynamic_pointer_cast<const c::Attribute>(project);
+            auto attribute = catalyst::CurrentAccess::get().cast<const c::Attribute>(project);
             if (!attribute) throw std::logic_error("pruneFilterProject attribute-only branch contains an alias");
             scan_attributes.push_back(std::move(attribute));
         }
     } else scan_attributes = project_set.united(filter_set).to_seq();
     auto result = build_scan(scan_attributes);
     if (!result) throw std::invalid_argument("pruneFilterProject scan builder returned null");
-    if (condition) result = std::make_shared<FilterExec>(std::move(condition), std::move(result));
-    if (!scan_only) result = std::make_shared<ProjectExec>(projects, std::move(result));
+    if (condition) result = catalyst::NodeFactory<FilterExec>::make(access, std::move(condition), std::move(result));
+    if (!scan_only) result = catalyst::NodeFactory<ProjectExec>::make(access, projects, std::move(result));
     return result;
 }
 SparkPlanner::Placeholders SparkPlanner::collect_placeholders(const PhysicalPtr &plan) const {
     return plan->collect<std::pair<PhysicalPtr,catalyst::LogicalPlan::Ptr>>([](const PhysicalPtr &node)
         -> std::optional<std::pair<PhysicalPtr,catalyst::LogicalPlan::Ptr>> {
-        if (auto placeholder = std::dynamic_pointer_cast<const PlanLater>(node)) return std::make_pair(node, placeholder->plan());
+        if (auto placeholder = catalyst::CurrentAccess::get().cast<const PlanLater>(node)) return std::make_pair(node, placeholder->plan());
         return {};
     });
 }

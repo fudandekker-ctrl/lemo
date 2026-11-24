@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/execution/aggregate/base_aggregate_exec.hpp"
+namespace cspark::execution { class SparkPlannerBackend; }
 namespace cspark::execution::aggregate {
 // Named arguments for the unchanged source aggregate-node constructor fields.
 // This is a planner call, not a new plan node, task protocol or data layout.
@@ -39,8 +40,7 @@ public:
     // boundary: Spark UnsafeRow/JVM-object capability is not DuckDB capability.
     // A production provider must qualify the native implementation explicitly.
     // No implicit Hash/Sort/Single fallback is supplied by this module.
-    using NodeFactory = std::function<SparkPlan::Ptr(AggregateExecRequest)>;
-    explicit AggUtils(NodeFactory);
+    explicit AggUtils(PlanningBorrow<const SparkPlannerBackend>);
     std::vector<SparkPlan::Ptr> plan_aggregate_without_distinct(const NamedList &, const AggregateList &,
         const NamedList &result_expressions, SparkPlan::Ptr child) const;
     std::vector<SparkPlan::Ptr> plan_aggregate_with_one_distinct(const NamedList &,
@@ -49,6 +49,7 @@ public:
         const NamedList &result_expressions, SparkPlan::Ptr child) const;
 private:
     SparkPlan::Ptr create_aggregate(AggregateExecRequest) const;
-    NodeFactory factory_;
+    // Stack-local utility; never an owning field of a managed strategy.
+    PlanningBorrow<const SparkPlannerBackend> backend_;
 };
 } // namespace cspark::execution::aggregate

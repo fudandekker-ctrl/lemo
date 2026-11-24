@@ -24,13 +24,14 @@
 #include <algorithm>
 namespace cspark::execution {
 namespace c = catalyst;
-JoinSelection::JoinSelection(JoinSelectionConfig config, c::ExtractEquiJoinKeys::DefaultLiteralFactory defaults,
-        HashKeySupport hash_support, OrderableKeys orderable, std::shared_ptr<c::HintErrorHandler> handler)
-    : config_([&] {
-          config.join_selection.statistics.distinct_keys.default_literal = defaults;
-          return std::move(config);
-      }()), default_literal_(std::move(defaults)), hash_key_support_(std::move(hash_support)),
-      orderable_keys_(std::move(orderable)), hint_error_handler_(std::move(handler)) {}
+JoinSelectionConfig::Stored JoinSelectionConfig::store(PlanningOwnerAccess &access, const JoinSelectionConfig &value) {
+    return {c::FieldCodec<c::JoinSelectionOptions>::store(access, value.join_selection),
+        value.broadcast_hash_join.output_partitioning_expand_limit, value.require_all_cluster_keys};
+}
+JoinSelectionConfig JoinSelectionConfig::read(PlanningOwnerAccess &access, const Stored &stored) {
+    return {c::FieldRead<typename c::FieldCodec<c::JoinSelectionOptions>::Stored>::read(access, std::get<0>(stored)),
+        {std::get<1>(stored)}, std::get<2>(stored)};
+}
 void JoinSelection::check_hint_build_side(bool hint_only, const std::optional<c::BuildSide> &side,
         const c::JoinType::Ptr &type, const c::JoinHint &hint, bool broadcast) const {
     if (!hint_only || side) return;
@@ -39,9 +40,9 @@ void JoinSelection::check_hint_build_side(bool hint_only, const std::optional<c:
         // actually needs a diagnostic. Internal ExistenceJoin has no SQL name.
         auto sql = type->sql();
         std::transform(sql.begin(), sql.end(), sql.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        if (!hint_error_handler_)
+        if (!backend()->hint_error_handler())
             throw std::invalid_argument("JoinSelection requires a hint diagnostic handler for an invalid build-side hint");
-        hint_error_handler_->join_hint_not_supported(info, std::string("build ") + build + " for " + sql + " join");
+        backend()->hint_error_handler()->join_hint_not_supported(info, std::string("build ") + build + " for " + sql + " join");
     };
     if (broadcast) {
         if (hint_to_broadcast_left(hint)) invalid(*hint.left_hint, "left");
@@ -53,49 +54,58 @@ void JoinSelection::check_hint_build_side(bool hint_only, const std::optional<c:
 }
 void JoinSelection::check_hint_non_equi_join(const c::JoinHint &hint) const {
     if (hint_to_shuffle_hash_join(hint) || hint_to_prefer_shuffle_hash_join(hint) || hint_to_sort_merge_join(hint)) {
-        if (!hint_error_handler_)
+        if (!backend()->hint_error_handler())
             throw std::invalid_argument("JoinSelection requires a hint diagnostic handler for a non-equi hint");
-        hint_error_handler_->join_hint_not_supported(hint.left_hint ? *hint.left_hint : *hint.right_hint, "no equi-join keys");
+        backend()->hint_error_handler()->join_hint_not_supported(hint.left_hint ? *hint.left_hint : *hint.right_hint, "no equi-join keys");
     }
 }
 JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) const {
-    const auto join = std::dynamic_pointer_cast<const c::Join>(plan);
+    const auto join = c::CurrentAccess::get().cast<const c::Join>(plan);
     if (!join) return {};
     // Native collaborators are consumed only by the corresponding source
     // branch: ordinary equi SHJ needs no NULL-safe default or sort-order probe.
-    const auto &options = config_.join_selection;
+    auto access = c::CurrentAccess::get();
+    const auto provider = backend();
+    if (!provider) throw std::invalid_argument("JoinSelection requires its native planning collaborators");
+    auto configuration = config();
+    const auto defaults = c::ExtractEquiJoinKeys::DefaultLiteralFactory::make(access,
+        std::tuple<SparkPlannerBackend::Ptr>{provider},
+        +[](PlanningOwnerAccess &, const std::tuple<SparkPlannerBackend::Ptr> &captures, const c::Expression::Ptr &key) {
+            return std::get<0>(captures)->default_literal(key);
+        });
+    configuration.join_selection.statistics.distinct_keys.default_literal = defaults;
+    const auto &options = configuration.join_selection;
+    const HashKeySupport hash_key_support = [provider](const c::Expression::Ptr &key) { return provider->hash_key_supported(key); };
     const auto &type = join->join_type();
     const auto &hint = join->hint();
     const auto &left = join->left(), &right = join->right();
-    if (const auto keys = c::ExtractEquiJoinKeys::unapply(*join, default_literal_)) {
-        const bool hash_support = hash_join_supported(keys->left_keys, keys->right_keys, hash_key_support_);
+    if (const auto keys = c::ExtractEquiJoinKeys::unapply(*join, defaults)) {
+        const bool hash_support = hash_join_supported(keys->left_keys, keys->right_keys, hash_key_support);
         auto broadcast_hash = [&](bool hint_only) -> PhysicalPtr {
             if (!hash_support) return {};
             const auto side = get_broadcast_build_side(*join, hint_only, options);
             check_hint_build_side(hint_only, side, type, hint, true);
             if (!side) return {};
-            return std::make_shared<joins::BroadcastHashJoinExec>(keys->left_keys, keys->right_keys, type,
-                *side, keys->other_condition, plan_later(left), plan_later(right), false, config_.broadcast_hash_join);
+            return c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->left_keys, keys->right_keys, type,
+                *side, keys->other_condition, plan_later(left), plan_later(right), false, configuration.broadcast_hash_join);
         };
         auto shuffled_hash = [&](bool hint_only) -> PhysicalPtr {
             if (!hash_support) return {};
             const auto side = get_shuffle_hash_join_build_side(*join, hint_only, options);
             check_hint_build_side(hint_only, side, type, hint, false);
             if (!side) return {};
-            return std::make_shared<joins::ShuffledHashJoinExec>(keys->left_keys, keys->right_keys, type,
-                *side, keys->other_condition, plan_later(left), plan_later(right), false, config_.require_all_cluster_keys);
+            return c::NodeFactory<joins::ShuffledHashJoinExec>::make(access, keys->left_keys, keys->right_keys, type,
+                *side, keys->other_condition, plan_later(left), plan_later(right), false, configuration.require_all_cluster_keys);
         };
         auto sort_merge = [&]() -> PhysicalPtr {
             if (dynamic_cast<const c::LeftSingle *>(type.get())) return {};
-            if (!orderable_keys_)
-                throw std::invalid_argument("JoinSelection requires native orderability for SortMergeJoin");
-            if (!orderable_keys_(keys->left_keys)) return {};
-            return std::make_shared<joins::SortMergeJoinExec>(keys->left_keys, keys->right_keys, type,
-                keys->other_condition, plan_later(left), plan_later(right), false, config_.require_all_cluster_keys);
+            if (!provider->orderable_keys(keys->left_keys)) return {};
+            return c::NodeFactory<joins::SortMergeJoinExec>::make(access, keys->left_keys, keys->right_keys, type,
+                keys->other_condition, plan_later(left), plan_later(right), false, configuration.require_all_cluster_keys);
         };
         auto cartesian = [&]() -> PhysicalPtr {
             if (!dynamic_cast<const c::InnerLike *>(type.get()) || hint_to_not_broadcast_and_replicate(hint)) return {};
-            return std::make_shared<joins::CartesianProductExec>(plan_later(left), plan_later(right), join->condition());
+            return c::NodeFactory<joins::CartesianProductExec>::make(access, plan_later(left), plan_later(right), join->condition());
         };
         auto without_hint = [&]() -> PhysicalPtr {
             if (auto result = broadcast_hash(false)) return result;
@@ -104,7 +114,7 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
             if (auto result = cartesian()) return result;
             const auto required = get_broadcast_nested_loop_join_build_side(hint, type);
             const auto side = required ? *required : get_smaller_side(*left, *right, options.statistics);
-            return std::make_shared<joins::BroadcastNestedLoopJoinExec>(plan_later(left), plan_later(right), side, type, join->condition());
+            return c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access, plan_later(left), plan_later(right), side, type, join->condition());
         };
         if (!hint.is_empty()) {
             if (auto result = broadcast_hash(true)) return {result};
@@ -115,8 +125,8 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
         return {without_hint()};
     }
     if (const auto keys = c::ExtractSingleColumnNullAwareAntiJoin::unapply(*join, options.optimize_null_aware_anti_join))
-        return {std::make_shared<joins::BroadcastHashJoinExec>(keys->first, keys->second, std::make_shared<c::LeftAnti>(),
-            c::BuildRight, std::nullopt, plan_later(left), plan_later(right), true, config_.broadcast_hash_join)};
+        return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->first, keys->second, c::NodeFactory<c::LeftAnti>::make(access, ),
+            c::BuildRight, std::nullopt, plan_later(left), plan_later(right), true, configuration.broadcast_hash_join)};
     check_hint_non_equi_join(hint);
     const auto desired = dynamic_cast<const c::InnerLike *>(type.get()) || dynamic_cast<const c::FullOuter *>(type.get())
         ? get_smaller_side(*left, *right, options.statistics) : (can_build_broadcast_left(type) ? c::BuildLeft : c::BuildRight);
@@ -127,11 +137,11 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
             can_broadcast_by_size(*right, options) && !hint_to_not_broadcast_and_replicate_right(hint);
         if (!build_left && !build_right) return {};
         const auto side = build_left && build_right ? desired : (build_left ? c::BuildLeft : c::BuildRight);
-        return std::make_shared<joins::BroadcastNestedLoopJoinExec>(plan_later(left), plan_later(right), side, type, join->condition());
+        return c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access, plan_later(left), plan_later(right), side, type, join->condition());
     };
     auto cartesian = [&]() -> PhysicalPtr {
         if (!dynamic_cast<const c::InnerLike *>(type.get()) || hint_to_not_broadcast_and_replicate(hint)) return {};
-        return std::make_shared<joins::CartesianProductExec>(plan_later(left), plan_later(right), join->condition());
+        return c::NodeFactory<joins::CartesianProductExec>::make(access, plan_later(left), plan_later(right), join->condition());
     };
     if (!hint.is_empty()) {
         if (auto result = broadcast_loop(true)) return {result};
@@ -141,6 +151,6 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
     if (auto result = cartesian()) return {result};
     const auto required = get_broadcast_nested_loop_join_build_side(hint, type);
     const auto side = required ? *required : desired;
-    return {std::make_shared<joins::BroadcastNestedLoopJoinExec>(plan_later(left), plan_later(right), side, type, join->condition())};
+    return {c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access, plan_later(left), plan_later(right), side, type, join->condition())};
 }
 } // namespace cspark::execution
