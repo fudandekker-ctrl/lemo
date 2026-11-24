@@ -38,87 +38,100 @@ int64_t wrap_long(const BigInt &value) {
 }
 }
 LogicalPlan::Attributes Range::get_output_attrs() {
-    return {std::make_shared<AttributeReference>("id", duckdb::LogicalType::BIGINT, false)};
+    auto access = CurrentAccess::get();
+    return {NodeFactory<AttributeReference>::make(access, "id", duckdb::LogicalType::BIGINT, false)};
 }
-Range::Range(int64_t start, int64_t end, int64_t step, std::optional<int32_t> slices, Attributes output, bool streaming)
-    : start_(start), end_(end), step_(step), slices_(slices), output_(std::move(output)), streaming_(streaming),
-      count_(catalyst::num_elements(start, end, step)) {
-    for (const auto &attribute : output_) if (!attribute) throw std::invalid_argument("Range output contains null Attribute");
+Range::GCArgs Range::prepare(PlanningOwnerAccess &access, int64_t start, int64_t end, int64_t step,
+        std::optional<int32_t> slices, Attributes output, bool streaming) {
+    auto origin = capture_origin();
+    auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+    auto count = catalyst::num_elements(start, end, step);
+    for (const auto &attribute : output) if (!attribute) throw std::invalid_argument("Range output contains null Attribute");
+    StoredOutput stored;
+    stored.reserve(output.size());
+    for (const auto &attribute : output) stored.push_back(access.member(attribute));
+    return {std::move(origin), std::move(children), {start, end, step, slices, std::move(stored), streaming, qualify_native(std::move(count))}};
 }
+Range::Range(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 SortOrder::Ordering Range::output_ordering() const {
+    auto access = CurrentAccess::get();
     SortOrder::Ordering result;
-    const auto direction = step_ > 0 ? SortDirection::ascending() : SortDirection::descending();
-    for (const auto &attribute : output_) result.push_back(std::make_shared<SortOrder>(attribute, direction));
+    const auto direction = step() > 0 ? SortDirection::ascending() : SortDirection::descending();
+    for (const auto &attribute : this->output()) result.push_back(NodeFactory<SortOrder>::make(access, attribute, direction));
     return result;
 }
 LogicalPlan::Ptr Range::new_instance() const {
+    auto access = CurrentAccess::get();
     Attributes output;
-    for (const auto &attribute : output_) {
-        auto fresh = std::dynamic_pointer_cast<const Attribute>(attribute->new_instance());
+    for (const auto &attribute : this->output()) {
+        auto fresh = access.cast<const Attribute>(attribute->new_instance());
         if (!fresh) throw std::logic_error("Range newInstance requires Attributes");
         output.push_back(std::move(fresh));
     }
-    return std::make_shared<Range>(start_, end_, step_, slices_, output, streaming_);
+    return NodeFactory<Range>::make(access, start(), end(), step(), num_slices(), output, is_streaming());
 }
 std::optional<int64_t> Range::max_rows() const {
-    return valid_long(count_) ? std::optional<int64_t>(count_.convert_to<int64_t>()) : std::nullopt;
+    return valid_long(num_elements()) ? std::optional<int64_t>(num_elements().convert_to<int64_t>()) : std::nullopt;
 }
 std::optional<int64_t> Range::max_rows_per_partition() const {
-    if (!slices_) return max_rows();
-    if (*slices_ == 0) throw std::domain_error("Range maxRowsPerPartition divides by zero numSlices");
-    BigInt rows = count_ / *slices_;
-    if (count_ % *slices_ != 0) ++rows;
+    if (!num_slices()) return max_rows();
+    if (*num_slices() == 0) throw std::domain_error("Range maxRowsPerPartition divides by zero numSlices");
+    BigInt rows = num_elements() / *num_slices();
+    if (num_elements() % *num_slices() != 0) ++rows;
     return valid_long(rows) ? std::optional<int64_t>(rows.convert_to<int64_t>()) : max_rows();
 }
 Statistics Range::compute_stats(const StatisticsOptions &options) const {
-    if (count_ == 0) return Statistics(0, BigInt(0));
+    if (num_elements() == 0) return Statistics(0, BigInt(0));
     if (options.histogram_enabled)
         throw std::logic_error("Range histogram statistics are not yet supported");
     ColumnStat column;
-    column.distinct_count = count_; column.null_count = BigInt(0);
+    column.distinct_count = num_elements(); column.null_count = BigInt(0);
     column.avg_len = 8; column.max_len = 8;
-    if (valid_long(count_)) {
-        const int64_t last = wrap_long(BigInt(start_) + (count_ - 1) * step_);
-        column.min = duckdb::Value::BIGINT(step_ > 0 ? start_ : last);
-        column.max = duckdb::Value::BIGINT(step_ > 0 ? last : start_);
+    if (valid_long(num_elements())) {
+        const int64_t last = wrap_long(BigInt(start()) + (num_elements() - 1) * step());
+        column.min = duckdb::Value::BIGINT(step() > 0 ? start() : last);
+        column.max = duckdb::Value::BIGINT(step() > 0 ? last : start());
     }
-    return Statistics(BigInt(8) * count_, count_, AttributeMap<ColumnStat>({{output_.at(0), column}}));
+    return Statistics(BigInt(8) * num_elements(), num_elements(), AttributeMap<ColumnStat>({{this->output().at(0), column}}));
 }
 std::string Range::arg_string(size_t) const {
-    return std::to_string(start_) + ", " + std::to_string(end_) + ", step=" + std::to_string(step_) +
-        (slices_ ? ", splits=" + std::to_string(*slices_) : "");
+    return std::to_string(start()) + ", " + std::to_string(end()) + ", step=" + std::to_string(step()) +
+        (num_slices() ? ", splits=" + std::to_string(*num_slices()) : "");
 }
 Range::JsonFields Range::json_fields() const {
-    return {{"start", std::to_string(start_)}, {"end", std::to_string(end_)}, {"step", std::to_string(step_)},
-        {"numSlices", slices_ ? std::to_string(*slices_) : "null"}, {"isStreaming", streaming_ ? "true" : "false"}};
+    return {{"start", std::to_string(start())}, {"end", std::to_string(end())}, {"step", std::to_string(step())},
+        {"numSlices", num_slices() ? std::to_string(*num_slices()) : "null"}, {"isStreaming", is_streaming() ? "true" : "false"}};
 }
 LogicalPlan::Ptr Range::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
     if (!children.empty()) throw std::invalid_argument("Range is a leaf");
-    return std::make_shared<Range>(start_, end_, step_, slices_, output_, streaming_);
+    return NodeFactory<Range>::make(access, start(), end(), step(), num_slices(), this->output(), is_streaming());
 }
 LogicalPlan::Ptr Range::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != output_.size()) throw std::invalid_argument("Range output expression arity");
+    auto access = CurrentAccess::get();
+    if (expressions.size() != this->output().size()) throw std::invalid_argument("Range output expression arity");
     Attributes output;
     for (const auto &expression : expressions) {
-        auto attribute = std::dynamic_pointer_cast<const Attribute>(expression);
+        auto attribute = access.cast<const Attribute>(expression);
         if (!attribute) throw std::invalid_argument("Range requires output Attributes");
         output.push_back(std::move(attribute));
     }
-    return std::make_shared<Range>(start_, end_, step_, slices_, output, streaming_);
+    return NodeFactory<Range>::make(access, start(), end(), step(), num_slices(), output, is_streaming());
 }
 bool Range::same_parameters(const LogicalPlan &plan) const {
     const auto &other = static_cast<const Range &>(plan);
-    if (start_ != other.start_ || end_ != other.end_ || step_ != other.step_ || slices_ != other.slices_ ||
-        streaming_ != other.streaming_ || output_.size() != other.output_.size()) return false;
-    for (size_t i = 0; i < output_.size(); ++i) if (!output_[i]->fast_equals(*other.output_[i])) return false;
+    if (start() != other.start() || end() != other.end() || step() != other.step() || num_slices() != other.num_slices() ||
+        is_streaming() != other.is_streaming() || this->output().size() != other.output().size()) return false;
+    for (size_t i = 0; i < this->output().size(); ++i) if (!this->output()[i]->fast_equals(*other.output()[i])) return false;
     return true;
 }
 size_t Range::parameter_hash() const {
-    size_t hash = std::hash<int64_t>{}(start_);
+    size_t hash = std::hash<int64_t>{}(start());
     const auto add = [&](size_t value) { hash = hash * 31 + value; };
-    add(std::hash<int64_t>{}(end_)); add(std::hash<int64_t>{}(step_)); add(slices_.has_value());
-    if (slices_) add(std::hash<int32_t>{}(*slices_));
-    add(streaming_); for (const auto &attribute : output_) add(attribute->hash_code());
+    add(std::hash<int64_t>{}(end())); add(std::hash<int64_t>{}(step())); add(num_slices().has_value());
+    if (num_slices()) add(std::hash<int32_t>{}(*num_slices()));
+    add(is_streaming()); for (const auto &attribute : this->output()) add(attribute->hash_code());
     return hash;
 }
 } // namespace cspark::catalyst

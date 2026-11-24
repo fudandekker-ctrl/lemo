@@ -19,28 +19,35 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
 class EmptyRelation final : public LeafNode {
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<cppgc::Member<const LogicalPlan>, bool, std::vector<cppgc::Member<const SortOrder>>> fields;
+    };
+    friend struct NodeFactory<EmptyRelation>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr);
 public:
-    explicit EmptyRelation(Ptr logical);
-    const Ptr &logical() const { return logical_; }
-    Attributes output() const override { return logical_->output(); }
-    bool is_streaming() const override { return streaming_; }
-    SortOrder::Ordering output_ordering() const override { return ordering_; }
+    EmptyRelation(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Ptr logical() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }
+    Attributes output() const override { return logical()->output(); }
+    bool is_streaming() const override { return fields_.get<1>(); }
+    SortOrder::Ordering output_ordering() const override { auto access = CurrentAccess::get(); return FieldRead<std::vector<cppgc::Member<const SortOrder>>>::read(access, fields_.get<2>()); }
     Statistics compute_stats(const StatisticsOptions &) const override { return Statistics(0, BigInt(0)); }
     std::optional<int64_t> max_rows() const override { return 0; }
     std::optional<int64_t> max_rows_per_partition() const override { return 0; }
     std::string node_name() const override { return "EmptyRelation"; }
-    std::string arg_string(size_t fields) const override { return logical_->simple_string(fields); }
-    std::string code_arguments() const override { return logical_->as_code(); }
-    JsonFields json_fields() const override { return {{"logical", logical_->to_json()}}; }
+    std::string arg_string(size_t fields) const override { return logical()->simple_string(fields); }
+    std::string code_arguments() const override { return logical()->as_code(); }
+    JsonFields json_fields() const override { return {{"logical", logical()->to_json()}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
-    bool same_parameters(const LogicalPlan &other) const override { return logical_->fast_equals(*static_cast<const EmptyRelation &>(other).logical_); }
-    size_t parameter_hash() const override { return logical_->hash_code(); }
+    bool same_parameters(const LogicalPlan &other) const override { return logical()->fast_equals(*static_cast<const EmptyRelation &>(other).logical()); }
+    size_t parameter_hash() const override { return logical()->hash_code(); }
 private:
-    const Ptr logical_;
-    const bool streaming_;
-    const SortOrder::Ordering ordering_;
+    PlanningFields<cppgc::Member<const LogicalPlan>, bool, std::vector<cppgc::Member<const SortOrder>>> fields_;
 };
 } // namespace cspark::catalyst
