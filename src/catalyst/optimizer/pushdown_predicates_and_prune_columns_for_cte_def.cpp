@@ -24,7 +24,7 @@ using Expr = Expression::Ptr;
 using Mapping = std::vector<std::pair<AttributePtr, AttributePtr>>;
 Expr restore(const Expr &expression, const Mapping &mapping) {
     return expression->transform_down([&](const Expr &e) -> std::optional<Expr> {
-        if (!dynamic_cast<const Attribute *>(e.get())) return {};
+        if (!dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return {};
         for (const auto &entry : mapping) if (entry.first->semantic_equals(*e)) return entry.second;
         return {};
     });
@@ -36,7 +36,7 @@ Expr combine(const Expression::Children &predicates, bool conjunction) {
     if (predicates.empty()) throw std::logic_error("cannot combine empty CTE predicates");
     Expr result = predicates.front();
     for (size_t i = 1; i < predicates.size(); ++i)
-        result = conjunction ? Expr(std::make_shared<And>(result, predicates[i])) : Expr(std::make_shared<Or>(result, predicates[i]));
+        result = conjunction ? Expr([&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, result, predicates[i]); }()) : Expr([&] { auto access = CurrentAccess::get(); return NodeFactory<Or>::make(access, result, predicates[i]); }());
     return result;
 }
 bool needs_pruning(const LogicalPlan::Ptr &plan, const AttributeSet &attributes) {
@@ -46,13 +46,13 @@ bool needs_pruning(const LogicalPlan::Ptr &plan, const AttributeSet &attributes)
 }
 LogicalPlan::Ptr PushdownPredicatesAndPruneColumnsForCTEDef::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null CTE pushdown plan");
-    if (dynamic_cast<const Subquery *>(plan.get()) || !plan->tree_pattern_bits().contains_pattern(TreePattern::CTE)) return plan;
+    if (dynamic_cast<const Subquery *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || !plan->tree_pattern_bits().contains_pattern(TreePattern::CTE)) return plan;
     CTEMap map;
     gather(plan, map);
     return push_down(plan, map);
 }
 void PushdownPredicatesAndPruneColumnsForCTEDef::gather(const Ptr &plan, CTEMap &map) const {
-    if (const auto with = std::dynamic_pointer_cast<const WithCTE>(plan)) {
+    if (const auto with = CurrentAccess::get().cast<const WithCTE>(plan)) {
         const auto &definitions = with->cte_defs();
         for (size_t i = 0; i < definitions.size(); ++i) {
             gather(definitions[i]->child(), map);
@@ -61,8 +61,8 @@ void PushdownPredicatesAndPruneColumnsForCTEDef::gather(const Ptr &plan, CTEMap 
         gather(with->plan(), map);
         return;
     }
-    const auto operation = operation_.unapply(plan);
-    const auto ref = operation ? std::dynamic_pointer_cast<const CTERelationRef>(operation->child) : nullptr;
+    const auto operation = operation()->unapply(plan);
+    const auto ref = operation ? CurrentAccess::get().cast<const CTERelationRef>(operation->child) : nullptr;
     if (ref) {
         auto &info = map.at(ref->cte_id());
         const auto output = info.definition->output(), ref_output = ref->output();
@@ -77,9 +77,9 @@ void PushdownPredicatesAndPruneColumnsForCTEDef::gather(const Ptr &plan, CTEMap 
             Expression::Children filtered;
             for (const auto &predicate : operation->filters) {
                 const bool forward = predicate->exists([&](const Expr &e) {
-                    const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>(e.get());
+                    const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
                     return subquery && subquery->plan()->exists([&](const Ptr &p) {
-                        const auto *r = dynamic_cast<const CTERelationRef *>(p.get());
+                        const auto *r = dynamic_cast<const CTERelationRef *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
                         if (!r) return false;
                         const auto found = map.find(r->cte_id());
                         return found == map.end() || found->second.precedence >= info.precedence;
@@ -113,7 +113,7 @@ void PushdownPredicatesAndPruneColumnsForCTEDef::gather(const Ptr &plan, CTEMap 
 }
 LogicalPlan::Ptr PushdownPredicatesAndPruneColumnsForCTEDef::push_down(const Ptr &plan, const CTEMap &map) {
     return plan->transform_with_subqueries([&](const Ptr &p) -> std::optional<Ptr> {
-        if (const auto definition = std::dynamic_pointer_cast<const CTERelationDef>(p)) {
+        if (const auto definition = CurrentAccess::get().cast<const CTERelationDef>(p)) {
             const auto &info = map.at(definition->id());
             const auto &old = definition->original_plan_with_predicates();
             const auto original = old ? old->first : definition->child();
@@ -125,15 +125,15 @@ LogicalPlan::Ptr PushdownPredicatesAndPruneColumnsForCTEDef::push_down(const Ptr
                 Ptr child = original;
                 if (needs_pruning(original, info.attributes)) {
                     const auto attributes = info.attributes.to_seq();
-                    child = std::make_shared<Project>(Project::ProjectList(attributes.begin(), attributes.end()), child);
+                    child = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(attributes.begin(), attributes.end()), child); }();
                 }
-                return std::make_shared<CTERelationDef>(std::make_shared<Filter>(combine(info.predicates, false), child), definition->id(), CTERelationDef::OriginalPlanWithPredicates{original, info.predicates});
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, combine(info.predicates, false), child); }(), definition->id(), CTERelationDef::OriginalPlanWithPredicates{original, info.predicates}); }();
             }
             if (needs_pruning(definition->child(), info.attributes)) {
                 const auto attributes = info.attributes.to_seq();
-                return std::make_shared<CTERelationDef>(std::make_shared<Project>(Project::ProjectList(attributes.begin(), attributes.end()), definition->child()), definition->id(), CTERelationDef::OriginalPlanWithPredicates{original, previous});
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(attributes.begin(), attributes.end()), definition->child()); }(), definition->id(), CTERelationDef::OriginalPlanWithPredicates{original, previous}); }();
             }
-        } else if (const auto ref = std::dynamic_pointer_cast<const CTERelationRef>(p)) {
+        } else if (const auto ref = CurrentAccess::get().cast<const CTERelationRef>(p)) {
             const auto &info = map.at(ref->cte_id());
             if (needs_pruning(info.definition->child(), info.attributes)) {
                 const auto definition_output = info.definition->output(), output = ref->output();
@@ -143,7 +143,7 @@ LogicalPlan::Ptr PushdownPredicatesAndPruneColumnsForCTEDef::push_down(const Ptr
                     if (found == definition_output.end()) throw std::logic_error("pruned CTE attribute absent from definition output");
                     next.push_back(output.at(static_cast<size_t>(found - definition_output.begin())));
                 }
-                return std::make_shared<CTERelationRef>(ref->cte_id(), ref->resolved(), std::move(next), ref->is_streaming(), ref->stats_opt(), ref->recursive());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<CTERelationRef>::make(access, ref->cte_id(), ref->resolved(), std::move(next), ref->is_streaming(), ref->stats_opt(), ref->recursive()); }();
             }
         }
         return {};
@@ -155,9 +155,9 @@ LogicalPlan::Ptr CleanUpTempCTEInfo::apply(const Ptr &plan) const {
     // subquery-aware traversal used by pushdown.
     return plan->transform_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::CTE); }, unknown_rule_id,
         [](const Ptr &p) -> std::optional<Ptr> {
-            const auto definition = std::dynamic_pointer_cast<const CTERelationDef>(p);
+            const auto definition = CurrentAccess::get().cast<const CTERelationDef>(p);
             if (!definition || !definition->original_plan_with_predicates()) return {};
-            return std::make_shared<CTERelationDef>(definition->child(), definition->id(), std::nullopt, definition->under_subquery());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(access, definition->child(), definition->id(), std::nullopt, definition->under_subquery()); }();
         });
 }
 } // namespace cspark::catalyst

@@ -48,7 +48,8 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
         // Its typed source skip must be installed when that descriptor is ported.
         const auto scalar = std::dynamic_pointer_cast<const ScalarSubquery>(e);
         if (scalar && owner_.configuration_.prevent_constant_folding_for_count_bug && scalar->may_have_count_bug().value_or(false)) {
-            const auto operation = PhysicalOperation(owner_.configuration_.subquery_collapse_project).unapply(scalar->plan());
+            auto access = CurrentAccess::get();
+            const auto operation = NodeFactory<PhysicalOperation>::make(access, owner_.configuration_.subquery_collapse_project)->unapply(scalar->plan());
             const auto aggregate = operation ? std::dynamic_pointer_cast<const Aggregate>(operation->child) : nullptr;
             if (aggregate) {
                 const auto refs = aggregate->references();

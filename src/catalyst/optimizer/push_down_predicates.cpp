@@ -22,9 +22,9 @@ LogicalPlan::Ptr PushDownPredicates::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::FILTER) || bits.contains_pattern(TreePattern::JOIN);
     }, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
-        if (auto result = combine_.apply_locally(node)) return result;
-        if (auto result = non_join_.apply_locally(node)) return result;
-        return join_.apply_locally(node);
+        if (auto result = combine()->apply_locally(node)) return result;
+        if (auto result = non_join()->apply_locally(node)) return result;
+        return join()->apply_locally(node);
     });
 }
 } // namespace cspark::catalyst

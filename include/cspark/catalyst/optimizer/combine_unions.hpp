@@ -19,12 +19,22 @@
 #include "cspark/catalyst/optimizer/collapse_project.hpp"
 namespace cspark::catalyst {
 class CombineUnions final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const CollapseProject>> fields; };
+    friend struct NodeFactory<CombineUnions>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CollapseProjectOptions options = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.CombineUnions");
+        auto collapse = NodeFactory<CollapseProject>::make(access, std::move(options));
+        return {std::move(rule_name), {access.member(collapse)}};
+    }
 public:
-    explicit CombineUnions(CollapseProjectOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.CombineUnions"), collapse_(std::move(options)) {}
+    CombineUnions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    std::shared_ptr<const Union> flatten_union(const Union &, bool flatten_distinct) const;
-    const CollapseProject collapse_;
+    PlanningBorrow<const Union> flatten_union(const Union &, bool flatten_distinct) const;
+    PlanningBorrow<const CollapseProject> collapse() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const CollapseProject>> fields_;
 };
 } // namespace cspark::catalyst

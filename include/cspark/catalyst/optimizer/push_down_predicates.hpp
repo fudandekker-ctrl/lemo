@@ -21,13 +21,26 @@
 #include "cspark/catalyst/optimizer/push_predicate_through_join.hpp"
 namespace cspark::catalyst {
 class PushDownPredicates final : public Rule<LogicalPlan> {
+private:
+    using Fields = PlanningFields<cppgc::Member<const CombineFilters>, cppgc::Member<const PushPredicateThroughNonJoin>, cppgc::Member<const PushPredicateThroughJoin>>;
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const CombineFilters>, cppgc::Member<const PushPredicateThroughNonJoin>, cppgc::Member<const PushPredicateThroughJoin>> fields; };
+    friend struct NodeFactory<PushDownPredicates>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CommutativeOptions options = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.PushDownPredicates");
+        auto combine = NodeFactory<CombineFilters>::make(access, options);
+        auto non_join = NodeFactory<PushPredicateThroughNonJoin>::make(access, options);
+        auto join = NodeFactory<PushPredicateThroughJoin>::make(access, options);
+        return {std::move(rule_name), {access.member(combine), access.member(non_join), access.member(join)}};
+    }
 public:
-    explicit PushDownPredicates(CommutativeOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.PushDownPredicates"), combine_(options), non_join_(options), join_(options) {}
+    PushDownPredicates(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const CombineFilters combine_;
-    const PushPredicateThroughNonJoin non_join_;
-    const PushPredicateThroughJoin join_;
+    PlanningBorrow<const CombineFilters> combine() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningBorrow<const PushPredicateThroughNonJoin> non_join() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    PlanningBorrow<const PushPredicateThroughJoin> join() const { auto access = CurrentAccess::get(); return access.local(fields_.get<2>()); }
+    Fields fields_;
 };
 } // namespace cspark::catalyst

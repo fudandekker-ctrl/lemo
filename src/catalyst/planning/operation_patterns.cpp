@@ -22,26 +22,26 @@ namespace cspark::catalyst {
 OperationHelper::IntermediateType OperationHelper::collect_projects_and_filters(const LogicalPlan::Ptr &plan, bool always_inline) const {
     if (!plan) throw std::invalid_argument("null operation pattern plan");
     const auto empty = [&]() -> IntermediateType { return {std::nullopt, {}, plan, {}}; };
-    if (const auto *project = dynamic_cast<const Project *>(plan.get())) {
+    if (const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         auto collected = collect_projects_and_filters(project->child(), always_inline);
         const Expression::Children fields(project->project_list().begin(), project->project_list().end());
-        if (!collapse_.can_collapse_expressions(fields, collected.aliases, always_inline)) return empty();
+        if (!collapse()->can_collapse_expressions(fields, collected.aliases, always_inline)) return empty();
         NamedList replaced;
         for (const auto &field : project->project_list()) replaced.push_back(replace_alias_but_keep_name(field, collected.aliases));
         auto aliases = get_alias_map(replaced);
         return {std::move(replaced), std::move(collected.filters), std::move(collected.child), std::move(aliases)};
     }
-    if (const auto *filter = dynamic_cast<const Filter *>(plan.get())) {
+    if (const auto *filter = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         auto collected = collect_projects_and_filters(filter->child(), always_inline);
         const bool deterministic_projects = !collected.fields || std::all_of(collected.fields->begin(), collected.fields->end(),
             [](const auto &field) { return field->deterministic(); });
-        if (!deterministic_projects || !collapse_.can_collapse_expressions({filter->condition()}, collected.aliases, always_inline)) return empty();
+        if (!deterministic_projects || !collapse()->can_collapse_expressions({filter->condition()}, collected.aliases, always_inline)) return empty();
         const bool include = collected.filters.empty() || (collected.filters.back()->deterministic() && filter->condition()->deterministic());
         if (!include && !collect_all_filters()) return empty();
         collected.filters.push_back(replace_alias(filter->condition(), collected.aliases));
         return collected;
     }
-    if (const auto *hint = dynamic_cast<const ResolvedHint *>(plan.get())) return collect_projects_and_filters(hint->child(), always_inline);
+    if (const auto *hint = dynamic_cast<const ResolvedHint *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return collect_projects_and_filters(hint->child(), always_inline);
     return empty();
 }
 OperationHelper::NamedList OperationHelper::final_fields(const IntermediateType &collected) {

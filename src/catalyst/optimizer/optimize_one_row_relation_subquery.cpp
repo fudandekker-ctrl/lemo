@@ -25,7 +25,7 @@ namespace {
 Project::ProjectList strip(const Project::ProjectList &list) {
     Project::ProjectList result;
     for (const auto &expression : list) {
-        auto named = std::dynamic_pointer_cast<const NamedExpression>(SubExprUtils::strip_outer_reference(*expression));
+        auto named = CurrentAccess::get().cast<const NamedExpression>(SubExprUtils::strip_outer_reference(*expression));
         if (!named) throw std::logic_error("one-row projection lost NamedExpression");
         result.push_back(std::move(named));
     }
@@ -33,22 +33,22 @@ Project::ProjectList strip(const Project::ProjectList &list) {
 }
 LogicalPlan::Ptr move_generator(const Generate &generator, const LogicalPlan::Ptr &left) {
     const auto stripped = generator.transform_expressions([](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (const auto *outer = dynamic_cast<const OuterReference *>(expression.get())) return outer->expression();
+        if (const auto *outer = dynamic_cast<const OuterReference *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return outer->expression();
         return {};
     });
     return stripped->with_new_children({left});
 }
 }
-std::shared_ptr<const UnaryNode> OptimizeOneRowRelationSubquery::OneRowSubquery::unapply(
+PlanningBorrow<const UnaryNode> OptimizeOneRowRelationSubquery::OneRowSubquery::unapply(
     const Ptr &plan, const OptimizeOneRowRelationSubqueryOptions &options) {
-    auto collapsed = CollapseProject(options.collapse_project).apply([&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSubqueryAliases>::make(access); }()->apply(plan), options.always_inline);
-    if (const auto project = std::dynamic_pointer_cast<const Project>(collapsed)) {
-        if (dynamic_cast<const OneRowRelation *>(project->child().get())) return project;
-        if (const auto *generate = dynamic_cast<const Generate *>(project->child().get()))
-            if (dynamic_cast<const OneRowRelation *>(generate->child().get())) return project;
+    auto collapsed = [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseProject>::make(access, options.collapse_project); }()->apply([&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSubqueryAliases>::make(access); }()->apply(plan), options.always_inline);
+    if (const auto project = CurrentAccess::get().cast<const Project>(collapsed)) {
+        if (dynamic_cast<const OneRowRelation *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return project;
+        if (const auto *generate = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
+            if (dynamic_cast<const OneRowRelation *>([&] { const auto planning_checked_borrow = generate->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return project;
     }
-    if (const auto generate = std::dynamic_pointer_cast<const Generate>(collapsed))
-        if (dynamic_cast<const OneRowRelation *>(generate->child().get())) return generate;
+    if (const auto generate = CurrentAccess::get().cast<const Generate>(collapsed))
+        if (dynamic_cast<const OneRowRelation *>([&] { const auto planning_checked_borrow = generate->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return generate;
     return {};
 }
 bool OptimizeOneRowRelationSubquery::has_correlated_subquery(const Ptr &plan) {
@@ -62,32 +62,32 @@ LogicalPlan::Ptr OptimizeOneRowRelationSubquery::rewrite(const Ptr &plan) const 
     auto projection = options_.projection;
     projection.empty_to_null_ordering_compatible = false;
     return plan->transform_up_with_subqueries([&](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto *lateral = dynamic_cast<const LateralJoin *>(node.get()); lateral && !lateral->condition()) {
+        if (const auto *lateral = dynamic_cast<const LateralJoin *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); lateral && !lateral->condition()) {
             const auto &right = lateral->right();
             // Preserve source extractor/guard order and inspect the original
             // right plan, not just its collapsed candidate.
             if (const auto candidate = OneRowSubquery::unapply(right->plan(), options_);
                 candidate && !has_correlated_subquery(right->plan()) && right->join_cond().empty()) {
-                if (const auto *project = dynamic_cast<const Project *>(candidate.get())) {
+                if (const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = candidate; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
                     auto list = strip(project->project_list());
                     const auto left_output = lateral->left()->output();
                     list.insert(list.begin(), left_output.begin(), left_output.end());
-                    if (const auto *generator = dynamic_cast<const Generate *>(project->child().get()))
-                        return std::make_shared<Project>(std::move(list), move_generator(*generator, lateral->left()), projection);
-                    return std::make_shared<Project>(std::move(list), lateral->left(), projection);
+                    if (const auto *generator = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
+                        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(list), move_generator(*generator, lateral->left()), projection); }();
+                    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(list), lateral->left(), projection); }();
                 }
-                if (const auto *generator = dynamic_cast<const Generate *>(candidate.get())) return move_generator(*generator, lateral->left());
+                if (const auto *generator = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = candidate; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return move_generator(*generator, lateral->left());
                 throw std::logic_error("Unexpected plan when optimizing one row relation subquery");
             }
         }
         return node->transform_expressions_up_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_pattern(TreePattern::SCALAR_SUBQUERY);
         }, unknown_rule_id, [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            const auto *scalar = dynamic_cast<const ScalarSubquery *>(expression.get());
+            const auto *scalar = dynamic_cast<const ScalarSubquery *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             if (!scalar) return {};
             const auto candidate = OneRowSubquery::unapply(scalar->plan(), options_);
-            const auto *project = dynamic_cast<const Project *>(candidate.get());
-            if (!project || !dynamic_cast<const OneRowRelation *>(project->child().get()) ||
+            const auto *project = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = candidate; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+            if (!project || !dynamic_cast<const OneRowRelation *>([&] { const auto planning_checked_borrow = project->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
                 has_correlated_subquery(scalar->plan()) || !scalar->join_cond().empty()) return {};
             if (project->project_list().size() != 1) throw std::logic_error("one-row scalar subquery must project exactly one expression");
             return SubExprUtils::strip_outer_reference(*project->project_list().front());

@@ -22,13 +22,22 @@
 #include <unordered_map>
 namespace cspark::catalyst {
 class PushdownPredicatesAndPruneColumnsForCTEDef final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const PhysicalOperation>> fields; };
+    friend struct NodeFactory<PushdownPredicatesAndPruneColumnsForCTEDef>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CollapseProjectOptions options = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.PushdownPredicatesAndPruneColumnsForCTEDef");
+        auto operation = NodeFactory<PhysicalOperation>::make(access, std::move(options));
+        return {std::move(rule_name), {access.member(operation)}};
+    }
 public:
-    explicit PushdownPredicatesAndPruneColumnsForCTEDef(CollapseProjectOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.PushdownPredicatesAndPruneColumnsForCTEDef"), operation_(options) {}
+    PushdownPredicatesAndPruneColumnsForCTEDef(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     struct CTEInfo {
-        std::shared_ptr<const CTERelationDef> definition;
+        PlanningBorrow<const CTERelationDef> definition;
         size_t precedence;
         Expression::Children predicates;
         AttributeSet attributes;
@@ -36,7 +45,8 @@ private:
     using CTEMap = std::unordered_map<int64_t, CTEInfo>;
     void gather(const Ptr &, CTEMap &) const;
     static Ptr push_down(const Ptr &, const CTEMap &);
-    const PhysicalOperation operation_;
+    PlanningBorrow<const PhysicalOperation> operation() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const PhysicalOperation>> fields_;
 };
 class CleanUpTempCTEInfo final : public Rule<LogicalPlan> {
 private:

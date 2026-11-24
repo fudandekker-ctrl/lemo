@@ -141,9 +141,10 @@ Expression::Children StarSchemaDetection::find_join_conditions(const LogicalPlan
     return result;
 }
 bool StarSchemaDetection::is_selective_star_join(const Plans &dimensions, const Expression::Children &conditions) const {
-    const PhysicalOperation physical(options_.collapse_project);
+    auto access = CurrentAccess::get();
+    const auto physical = NodeFactory<PhysicalOperation>::make(access, options_.collapse_project);
     for (const auto &plan : dimensions) {
-        const auto operation = physical.unapply(plan);
+        const auto operation = physical->unapply(plan);
         if (!operation || !dynamic_cast<const LeafNode *>(operation->child.get())) continue;
         bool local_predicates = false;
         for (const auto &condition : conditions) {

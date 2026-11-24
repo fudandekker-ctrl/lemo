@@ -30,13 +30,67 @@ struct CollapseProjectOptions {
     SimplifyConditionals::EqualityFactory null_safe_equality;
     SimplifyExtractValueOps::MapKeyProof map_keys;
 };
+class CollapseProjectOptionsStored {
+    using Values = std::tuple<bool, typename FieldCodec<ConstantFolding::Evaluator>::Stored,
+        typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored,
+        typename FieldCodec<SimplifyConditionals::EqualityFactory>::Stored,
+        typename FieldCodec<SimplifyExtractValueOps::MapKeyProof>::Stored>;
+    using Fields = PlanningFields<bool, typename FieldCodec<ConstantFolding::Evaluator>::Stored,
+        typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored,
+        typename FieldCodec<SimplifyConditionals::EqualityFactory>::Stored,
+        typename FieldCodec<SimplifyExtractValueOps::MapKeyProof>::Stored>;
+    friend struct FieldCodec<CollapseProjectOptions>;
+    friend struct FieldRead<CollapseProjectOptionsStored>;
+    explicit CollapseProjectOptionsStored(Values &&values) noexcept : fields_(std::move(values)) {}
+public:
+    CollapseProjectOptionsStored(CollapseProjectOptionsStored &&) noexcept = default;
+    CollapseProjectOptionsStored(const CollapseProjectOptionsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<CollapseProjectOptionsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const CollapseProjectOptionsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const CollapseProjectOptionsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<CollapseProjectOptions> {
+    using Stored = CollapseProjectOptionsStored;
+    static Stored store(PlanningOwnerAccess &access, CollapseProjectOptions value) {
+        return Stored({value.always_inline, FieldCodec<ConstantFolding::Evaluator>::store(access, value.constant_evaluator),
+            FieldCodec<CaseKeyWhen::EqualityFactory>::store(access, value.equality),
+            FieldCodec<SimplifyConditionals::EqualityFactory>::store(access, value.null_safe_equality),
+            FieldCodec<SimplifyExtractValueOps::MapKeyProof>::store(access, value.map_keys)});
+    }
+};
+template<> struct FieldRead<CollapseProjectOptionsStored> {
+    using Local = CollapseProjectOptions;
+    static Local read(PlanningOwnerAccess &access, const CollapseProjectOptionsStored &value) {
+        value.pin_into(access);
+        return {value.fields_.get<0>(),
+            FieldRead<typename FieldCodec<ConstantFolding::Evaluator>::Stored>::read(access, value.fields_.get<1>()),
+            FieldRead<typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored>::read(access, value.fields_.get<2>()),
+            FieldRead<typename FieldCodec<SimplifyConditionals::EqualityFactory>::Stored>::read(access, value.fields_.get<3>()),
+            FieldRead<typename FieldCodec<SimplifyExtractValueOps::MapKeyProof>::Stored>::read(access, value.fields_.get<4>())};
+    }
+};
 class CollapseProject final : public Rule<LogicalPlan>, public AliasHelper {
 public:
-    using NamedList = std::vector<std::shared_ptr<const NamedExpression>>;
+    using NamedList = std::vector<PlanningBorrow<const NamedExpression>>;
     using ProducerMap = AttributeMap<Expression::Ptr>;
-    using ProducerAliases = AttributeMap<std::shared_ptr<const Alias>>;
-    explicit CollapseProject(CollapseProjectOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.CollapseProject"), options_(std::move(options)) {}
+    using ProducerAliases = AttributeMap<PlanningBorrow<const Alias>>;
+private:
+    struct GCArgs { std::string rule_name; std::tuple<CollapseProjectOptionsStored> fields; };
+    friend struct NodeFactory<CollapseProject>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CollapseProjectOptions options = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.CollapseProject");
+        return {std::move(rule_name), {FieldCodec<CollapseProjectOptions>::store(access, std::move(options))}};
+    }
+public:
+    CollapseProject(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
     Ptr apply(const Ptr &, bool always_inline) const;
     bool can_collapse_expressions(const Expression::Children &, const NamedList &, bool always_inline) const;
@@ -48,6 +102,7 @@ private:
     Expression::Ptr simplify_extract_values(const Expression::Ptr &) const;
     bool find_noncheap_accesses(const Expression::Ptr &, const AttributePtr &, const Expression::Ptr &, bool &) const;
     static bool is_renaming(const NamedList &, const NamedList &);
-    const CollapseProjectOptions options_;
+    CollapseProjectOptions options_value() const { auto access = CurrentAccess::get(); return FieldRead<CollapseProjectOptionsStored>::read(access, fields_.get<0>()); }
+    PlanningFields<CollapseProjectOptionsStored> fields_;
 };
 } // namespace cspark::catalyst

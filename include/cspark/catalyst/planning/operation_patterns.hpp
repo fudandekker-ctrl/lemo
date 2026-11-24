@@ -21,12 +21,19 @@
 namespace cspark::catalyst {
 // The source patterns.scala mechanisms that depend on optimizer policy belong
 // to cspark_catalyst_optimizer; independent patterns remain in the plans library.
-class OperationHelper : public PredicateHelper {
+class OperationHelper : public execution::PlanningHeapObject, public PredicateHelper {
 public:
-    explicit OperationHelper(CollapseProjectOptions options = {})
-        : collapse_(options), always_inline_(options.always_inline) {}
+    void Trace(cppgc::Visitor *visitor) const override { execution::PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
     virtual ~OperationHelper() = default;
 protected:
+    using GCBase = std::tuple<cppgc::Member<const CollapseProject>, bool>;
+    static GCBase prepare_base(PlanningOwnerAccess &access, CollapseProjectOptions options) {
+        const bool always_inline = options.always_inline;
+        auto collapse = NodeFactory<CollapseProject>::make(access, std::move(options));
+        return {access.member(collapse), always_inline};
+    }
+    OperationHelper(PlanningOwnerAccess &access, GCBase &&base) noexcept
+        : PlanningHeapObject(access), fields_(std::move(base)) {}
     using NamedList = CollapseProject::NamedList;
     struct IntermediateType {
         std::optional<NamedList> fields;
@@ -36,15 +43,19 @@ protected:
     };
     virtual bool collect_all_filters() const = 0;
     IntermediateType collect_projects_and_filters(const LogicalPlan::Ptr &, bool always_inline) const;
-    bool always_inline() const { return always_inline_; }
+    bool always_inline() const { return fields_.get<1>(); }
     static NamedList final_fields(const IntermediateType &);
 private:
-    const CollapseProject collapse_;
-    const bool always_inline_;
+    PlanningBorrow<const CollapseProject> collapse() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const CollapseProject>, bool> fields_;
 };
 class PhysicalOperation final : public OperationHelper {
+private:
+    struct GCArgs { GCBase base; };
+    friend struct NodeFactory<PhysicalOperation>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CollapseProjectOptions options = {}) { return {prepare_base(access, std::move(options))}; }
 public:
-    using OperationHelper::OperationHelper;
+    PhysicalOperation(PlanningOwnerAccess &access, GCArgs &&args) noexcept : OperationHelper(access, std::move(args.base)) {}
     struct Result {
         CollapseProject::NamedList projects;
         Expression::Children filters;
@@ -55,8 +66,12 @@ protected:
     bool collect_all_filters() const override { return false; }
 };
 class ScanOperation final : public OperationHelper {
+private:
+    struct GCArgs { GCBase base; };
+    friend struct NodeFactory<ScanOperation>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CollapseProjectOptions options = {}) { return {prepare_base(access, std::move(options))}; }
 public:
-    using OperationHelper::OperationHelper;
+    ScanOperation(PlanningOwnerAccess &access, GCArgs &&args) noexcept : OperationHelper(access, std::move(args.base)) {}
     struct Result {
         CollapseProject::NamedList projects;
         Expression::Children filters_stay_up, filters_to_push_down;
