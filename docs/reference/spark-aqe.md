@@ -237,6 +237,12 @@ standalone依赖配方与独立宿主基础已经实现，TreeNode/Expression/LP
 
 **受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/cspark/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)覆盖 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，已纳入下述真实宿主验证。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
 
+**整图切换新增布局门禁（已实现、静态未验证）。** 固定V8 `8ab91836885699b9ef686c3a30df4778501ef7d1`的`include/cppgc/internal/gc-info.h:110–145`在virtual析构基类且未启object names时折叠GCInfo到ParentMost；`allocation.h:181`实际采用该类型。由于非Mixin Trace/finalizer从payload直接转该类型，Base位于内部偏移的对象不能登记为Persistent<Base>，且在旧配置下placement后拒绝也不能承诺安全回收。现正式配方采用官方`cppgc_enable_object_names=true`（`gni/v8.gni:122`、`BUILD.gn:956`），使GCInfo保留具体T的Trace/finalizer；版本、来源hash、CLT/RTTI和atomic full/non-generational模式均不变。此配置增加类型/名字metadata与具体callback条目，不宣称性能更优，不放行任意offset布局。
+
+`construct<T>`静态要求T*能唯一public无歧义转换PlanningHeapObject*；MakeGarbageCollected正常返回后、native completed及任何Persistent登记前，比较实际T payload起址与该GC基地址，非零偏移在placement之外明确拒绝，不抛穿受管构造、不手动析构。拒绝对象保持native未completed，self/Member升格不可发布；官方具体类型回调允许它在后续正常GC析构并摘除记录。新增真实多态prefix与virtual-GC-base反例及拒绝后正常Mixin创建/collect/close测试，尚未运行。有效类仍须唯一非虚主GC链加officialMixin能力接口，开关只使错误布局拒绝路径可安全终结。
+
+配方identity/ABI key、GN args、逐cppgc translation unit实际命令校验、public CMake定义与manifest回执统一要求object names；不能仅给主工程补-D模拟新库。旧`d16b644f77836e2de9e79381`包保留，下面原基础报告只覆盖其原构建制品，不认证本次新flag或布局门禁。后续准备由主线程沿正式入口在原collector checkout复用既有源码material生成新身份包，不复制build或改其它checkout依赖。
+
 当前[依赖消费测试](../../tests/catalyst/planning_collector_test.cpp)、[宿主测试](../../tests/execution/planning_heap_test.cpp)及owner测试已在macOS arm64 / CLT 14.3.1 / SDK 13.3下通过[真实C++17构建与链接](../../runs/collector-foundation-build-r2/report.json)及[3项合同执行](../../runs/collector-foundation-final/report.json)。固定collector的完整静态闭包使用匹配主工程的RTTI，保留上游禁exceptions约束；配方按实际能力适配CLT SDK探测及一个LLVM backend调优参数，来源、配置、宏和对象摘要归[正式依赖入口](../testing/runner.md)。本次不证明其它平台、完整上游suite或生产LP/PP图回收；没有据底层对象环夹具解除LogicalQueryStage回链保护。typed tag、lazy/Iterator闭包、失败记录及TreeNode全图的生产消费者仍按本节门槛逐批迁移。
 
 <a id="planning-graph-api-proposal"></a>

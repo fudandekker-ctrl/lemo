@@ -38,7 +38,7 @@ struct HeapState;
 struct ObjectRecord {
     HeapState *state;
     PlanningHeapObject *object = nullptr;
-    bool completed = false;
+    bool completed = false; // Set only after cppgc completion and the public GC-base layout gate.
     ObjectRecord *previous = nullptr, *next = nullptr;
     explicit ObjectRecord(HeapState *owner) noexcept : state(owner) {}
 };

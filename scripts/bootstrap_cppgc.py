@@ -25,6 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ['scripts/bootstrap_cppgc.py', 'scripts/cppgc-sources.json',
            'scripts/bootstrap_provenance.py']
 OUTPUTS = ['include', 'lib', 'cmake', 'licenses', 'cppgc-manifest.json']
+# Official option retains each concrete type's Trace/finalizer callbacks so an
+# invalid base-offset allocation can be rejected after placement and reclaimed.
+COLLECTOR_OPTIONS = {'cppgc_enable_object_names': True, 'use_rtti': True}
 
 
 def run(command, cwd=None, capture=False, env=None):
@@ -108,7 +111,7 @@ def identity(root=ROOT, build_type='Release'):
         runtime['glibc'] = run(['getconf', 'GNU_LIBC_VERSION'], capture=True)
     return {'version': 1, 'pins': json.loads((root / SOURCES[1]).read_text()),
             'recipe': {name: digest(root / name) for name in SOURCES},
-            'build_type': build_type, 'system': platform.system(),
+            'build_type': build_type, 'collector_options': dict(COLLECTOR_OPTIONS), 'system': platform.system(),
             'machine': platform.machine(), 'sdk': sdk, 'environment': environment,
             'platform_tools': platform_tools, 'runtime': runtime,
             'toolchain': {name: {'path': path, 'sha256': digest(path),
@@ -118,6 +121,23 @@ def identity(root=ROOT, build_type='Release'):
                                              ('ninja', tool('ninja'))]}}
 
 
+def verify_object_names(words, filename, source):
+    """Check actual collector compile flags, not just the generated interface."""
+    feature = 'CPPGC_SUPPORTS_OBJECT_NAMES'
+    enabled = False
+    for word in words:
+        if word == '-D' + feature or word == '-D' + feature + '=1':
+            enabled = True
+        elif word == '-U' + feature or word.startswith('-D' + feature + '='):
+            raise RuntimeError('cppgc object has conflicting object-names ABI flags: ' + filename)
+    # libbase/platform helpers do not consume cppgc GCInfo headers. Record their
+    # real flags rather than fabricating a define on unrelated translation units.
+    requires_feature = Path(filename).resolve().is_relative_to(Path(source).resolve() / 'src/heap/cppgc')
+    if requires_feature and not enabled:
+        raise RuntimeError('cppgc object omits concrete-type callback ABI flag: ' + filename)
+    return 'enabled' if enabled else 'not-a-cppgc-translation-unit'
+
+
 def verified(root, destination):
     destination = Path(destination)
     try:
@@ -125,6 +145,8 @@ def verified(root, destination):
         return (not destination.is_symlink() and
                 not any(path.is_symlink() for path in destination.rglob('*')) and
                 data['identity'] == identity(root, data['identity']['build_type']) and
+                all(data['gn_args'].get(key) is value for key, value in COLLECTOR_OPTIONS.items()) and
+                'CPPGC_SUPPORTS_OBJECT_NAMES' in data['defines'] and
                 verify_receipt(root, destination, SOURCES, OUTPUTS))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
         return False
@@ -377,7 +399,7 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
             'is_component_build': False, 'is_debug': build_type == 'Debug',
             'target_cpu': arch, 'clang_base_path': str(Path(ident['toolchain']['cxx']['path']).parent.parent),
             'clang_use_chrome_plugins': False, 'use_custom_libcxx': False,
-            'use_rtti': True,
+            **COLLECTOR_OPTIONS,
             'v8_enable_i18n_support': False, 'v8_enable_webassembly': False,
             'use_lld': False, 'treat_warnings_as_errors': False,
             'symbol_level': 2 if build_type != 'Release' else 0}
@@ -443,9 +465,10 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
             exception_flags = [word for word in words if word in ('-fexceptions', '-fno-exceptions')]
             if not exception_flags or exception_flags[-1] != '-fno-exceptions':
                 raise RuntimeError('cppgc object differs from the retained upstream no-exceptions policy: ' + filename)
+            object_names = verify_object_names(words, filename, source)
             cxx_abi[str(obj.relative_to(out))] = {
                 'rtti': 'explicit-enabled' if '-frtti' in words else 'clang-driver-default-enabled',
-                'exceptions': 'explicit-disabled'}
+                'exceptions': 'explicit-disabled', 'object_names': object_names}
         if '-fPIC' not in words:
             raise RuntimeError('cppgc object is not PIC: ' + filename)
         objects.append(obj)
@@ -475,6 +498,8 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
                         'CPPGC_2GB_CAGE', 'CPPGC_ENABLE_LARGER_CAGE',
                         'CPPGC_SLIM_WRITE_BARRIER', 'V8_GN_HEADER'}
         public_defines = sorted(value for value in definitions if value in abi_features)
+        if 'CPPGC_SUPPORTS_OBJECT_NAMES' not in public_defines:
+            raise RuntimeError('cppgc GN graph omits required concrete-type callback ABI definition')
         if any('/' in value or value.startswith('-') for value in libraries):
             raise RuntimeError('Non-system cppgc link item requires explicit packaging: ' + repr(libraries))
         (stage / 'cmake').mkdir()
@@ -502,7 +527,9 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
                     shutil.copy2(license_file, stage / 'licenses' / (label + '-' + license_file.name))
         manifest = {'identity': ident, 'gn_args': args, 'gn_root_patterns': ['//:cppgc'],
                     'targets': sorted(closure),
-                    'cxx_abi': {'requested_rtti': True, 'objects': cxx_abi,
+                    'cxx_abi': {'requested_rtti': True, 'requested_object_names': True,
+                                'gc_info': 'per-concrete-type callbacks; official object-names option disables GCInfo folding',
+                                'objects': cxx_abi,
                                 'exception_boundary': 'GC construction, Trace and finalization must not throw; collector retains upstream -fno-exceptions'},
                     'objects': {str(obj.relative_to(out)): digest(obj) for obj in objects},
                     'defines': public_defines, 'libraries': sorted(libraries), 'frameworks': sorted(frameworks),

@@ -5,6 +5,9 @@
 #include <cppgc/garbage-collected.h>
 #include <cppgc/member.h>
 #include <cppgc/visitor.h>
+#if !defined(CPPGC_SUPPORTS_OBJECT_NAMES) || !CPPGC_SUPPORTS_OBJECT_NAMES
+#error "planning heap requires the pinned cppgc object-names ABI for concrete allocation callbacks"
+#endif
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -332,10 +335,19 @@ private:
     friend class CurrentAccess;
     explicit PlanningOwnerAccess(std::shared_ptr<heap_detail::AccessFrame> frame) : frame_(std::move(frame)) {}
     template<class T, class... Args> T *construct(Args &&...args) {
+        static_assert(std::is_convertible_v<T *, PlanningHeapObject *>,
+            "managed allocations require one public unambiguous PlanningHeapObject base");
         heap_detail::ConstructionScope construction(frame_);
         auto *object = cppgc::MakeGarbageCollected<T>(heap_detail::allocation(frame_), *this, std::forward<Args>(args)...);
-        // MakeGarbageCollected has completed its own MarkFullyConstructed step.
-        heap_detail::object_completed(object->heap_record_, object);
+        auto *base = static_cast<PlanningHeapObject *>(object);
+        // This validation is outside cppgc placement construction, after its
+        // MarkFullyConstructed step and before native completion or any root.
+        // The required official object-names ABI retains T's actual callbacks,
+        // so a rejected allocation can be finalized normally without folding
+        // the payload address to an offset PlanningHeapObject subobject.
+        if (static_cast<const void *>(object) != static_cast<const void *>(base))
+            throw std::logic_error("managed allocation requires its PlanningHeapObject base at the allocation payload start");
+        heap_detail::object_completed(base->heap_record_, base);
         return object;
     }
     template<class T> PlanningBorrow<T> local_object(T *object) {

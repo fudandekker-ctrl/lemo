@@ -180,5 +180,49 @@ class CollectorPackageTests(unittest.TestCase):
         self.assertFalse(sibling.exists())
 
 
+class CollectorConcreteCallbackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('cppgc_concrete_callback_adapter',
+            SCRIPT.with_name('bootstrap_cppgc.py'))
+        cls.adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.adapter)
+
+    def test_collector_commands_require_the_real_feature(self):
+        source = Path('/fixed/v8')
+        filename = str(source / 'src/heap/cppgc/heap.cc')
+        self.assertEqual(self.adapter.verify_object_names(
+            ['clang++', '-DCPPGC_SUPPORTS_OBJECT_NAMES'], filename, source), 'enabled')
+        with self.assertRaisesRegex(RuntimeError, 'omits concrete-type callback'):
+            self.adapter.verify_object_names(['clang++'], filename, source)
+        for conflicting in ('-DCPPGC_SUPPORTS_OBJECT_NAMES=0', '-UCPPGC_SUPPORTS_OBJECT_NAMES'):
+            with self.assertRaisesRegex(RuntimeError, 'conflicting object-names'):
+                self.adapter.verify_object_names(
+                    ['clang++', '-DCPPGC_SUPPORTS_OBJECT_NAMES', conflicting], filename, source)
+        self.assertEqual(self.adapter.verify_object_names(['clang++'],
+            str(source / 'src/base/platform/platform-posix.cc'), source),
+            'not-a-cppgc-translation-unit')
+
+    def test_receipt_cannot_approve_old_or_header_only_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary)
+            ident = {'build_type': 'Release'}
+            manifest = {'identity': ident,
+                'gn_args': {'use_rtti': True, 'cppgc_enable_object_names': True},
+                'defines': ['CPPGC_SUPPORTS_OBJECT_NAMES']}
+            path = destination / 'cppgc-manifest.json'
+            with patch.object(self.adapter, 'identity', return_value=ident), \
+                    patch.object(self.adapter, 'verify_receipt', return_value=True):
+                path.write_text(json.dumps(manifest))
+                self.assertTrue(self.adapter.verified(destination, destination))
+                manifest['gn_args']['cppgc_enable_object_names'] = False
+                path.write_text(json.dumps(manifest))
+                self.assertFalse(self.adapter.verified(destination, destination))
+                manifest['gn_args']['cppgc_enable_object_names'] = True
+                manifest['defines'] = []
+                path.write_text(json.dumps(manifest))
+                self.assertFalse(self.adapter.verified(destination, destination))
+
+
 if __name__ == '__main__':
     unittest.main()

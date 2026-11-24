@@ -18,7 +18,7 @@ def identity(root, build_type):
         collector = adapter.identity(root, build_type)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         raise PackageError('cppgc toolchain/SDK identity failed: ' + str(error)) from error
-    return {'format': 1, 'collector': collector,
+    return {'format': 1, 'gc_layout_contract': 'concrete-type-callbacks-v1', 'collector': collector,
             'package_recipe': fingerprint(root, ['scripts/cppgc_package.py'])}
 
 

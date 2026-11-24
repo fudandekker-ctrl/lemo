@@ -305,6 +305,92 @@ static_assert(!PlanningOwnerResultTraits<PlanningFrameStamp>::value);
 static_assert(std::is_convertible_v<PlanningBorrow<MixinNode>, PlanningBorrow<const MixinView>>);
 static_assert(!std::is_convertible_v<PlanningBorrow<const MixinView>, PlanningBorrow<MixinNode>>);
 static_assert(!std::is_assignable_v<PlanningBorrow<MixinView> &, PlanningBorrow<const MixinNode>>);
+struct LayoutFacts {
+    unsigned constructed = 0, destroyed = 0;
+    bool offset = false;
+};
+class NativeLayoutPrefix {
+public:
+    virtual ~NativeLayoutPrefix() = default;
+private:
+    uintptr_t prefix_ = 0;
+};
+class OffsetManaged final : public NativeLayoutPrefix, public PlanningHeapObject {
+public:
+    OffsetManaged(PlanningOwnerAccess &access, std::shared_ptr<LayoutFacts> facts, OffsetManaged **observed) noexcept
+        : PlanningHeapObject(access), facts_(std::move(facts)) {
+        ++facts_->constructed;
+        facts_->offset = static_cast<const void *>(this) != static_cast<const void *>(static_cast<PlanningHeapObject *>(this));
+        *observed = this; // Test-only observation; the production factory must never publish this object.
+    }
+    ~OffsetManaged() noexcept override { ++facts_->destroyed; }
+    PlanningBorrow<const PlanningHeapObject> self() const { return local_self<PlanningHeapObject>(); }
+private:
+    std::shared_ptr<LayoutFacts> facts_;
+};
+class VirtualManaged final : public NativeLayoutPrefix, public virtual PlanningHeapObject {
+public:
+    VirtualManaged(PlanningOwnerAccess &access, std::shared_ptr<LayoutFacts> facts, VirtualManaged **observed) noexcept
+        : PlanningHeapObject(access), facts_(std::move(facts)) {
+        ++facts_->constructed;
+        facts_->offset = static_cast<const void *>(this) != static_cast<const void *>(static_cast<PlanningHeapObject *>(this));
+        *observed = this;
+    }
+    ~VirtualManaged() noexcept override { ++facts_->destroyed; }
+    PlanningBorrow<const PlanningHeapObject> self() const { return local_self<PlanningHeapObject>(); }
+private:
+    std::shared_ptr<LayoutFacts> facts_;
+};
+static_assert(std::is_convertible_v<OffsetManaged *, PlanningHeapObject *>);
+static_assert(std::is_convertible_v<VirtualManaged *, PlanningHeapObject *>);
+static_assert(std::is_convertible_v<MixinNode *, PlanningHeapObject *>);
+void managed_allocation_layout_gate() {
+    PlanningHeapHost host;
+    auto offset_facts = std::make_shared<LayoutFacts>();
+    auto virtual_facts = std::make_shared<LayoutFacts>();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto layout_rejects = [](auto &&action) {
+            try { action(); }
+            catch (const std::logic_error &error) {
+                check(std::string(error.what()).find("allocation payload start") != std::string::npos,
+                    "layout rejection must identify the required canonical GC base address");
+                return;
+            }
+            throw std::runtime_error("invalid managed allocation layout was published");
+        };
+        OffsetManaged *offset = nullptr;
+        layout_rejects([&] { (void)access.make_root<OffsetManaged>(offset_facts, &offset); });
+        check(offset && offset_facts->constructed == 1 && offset_facts->offset,
+            "polymorphic prefix fixture must complete construction with an offset GC base");
+        rejects([&] { (void)offset->self(); });
+        rejects([&] { (void)access.local(cppgc::Member<OffsetManaged>(offset)); });
+        VirtualManaged *virtual_object = nullptr;
+        layout_rejects([&] { (void)access.make_local<VirtualManaged>(virtual_facts, &virtual_object); });
+        check(virtual_object && virtual_facts->constructed == 1 && virtual_facts->offset,
+            "virtual-base fixture must complete construction before layout rejection");
+        rejects([&] { (void)virtual_object->self(); });
+        rejects([&] { (void)access.local(cppgc::Member<VirtualManaged>(virtual_object)); });
+        // Neither native record is completed. No Persistent or outward Borrow
+        // was published; only concrete-type callbacks in the official ABI may
+        // finalize these fully constructed but unreachable allocations.
+    });
+    host.collect();
+    check(offset_facts->destroyed == 1 && virtual_facts->destroyed == 1,
+        "rejected fully constructed allocations finalize once through their actual concrete callbacks");
+    auto healthy_facts = std::make_shared<Facts>();
+    auto healthy = host.make_root<MixinNode>(healthy_facts, 701);
+    host.collect();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto node = access.borrow(healthy);
+        auto view = access.cast<const MixinView>(node);
+        check(view->value() == 701 && access.same_identity(node, view),
+            "layout failures do not prevent subsequent official mixin allocation and rooted survival");
+    });
+    healthy.reset();
+    host.close();
+    check(healthy_facts->destroyed == 1 && offset_facts->destroyed == 1 && virtual_facts->destroyed == 1,
+        "close must not finalize any rejected object twice");
+}
 void current_frames_and_mixin_views() {
     rejects([] { auto invalid = CurrentAccess::get(); });
     PlanningHeapHost host, foreign;
@@ -785,7 +871,7 @@ void dispatcher_cleanup_queues_after_collection() {
 }
 } // namespace
 int main() {
-    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); current_frames_and_mixin_views(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
+    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); managed_allocation_layout_gate(); current_frames_and_mixin_views(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }
