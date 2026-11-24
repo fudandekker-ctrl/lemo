@@ -61,7 +61,7 @@ template<class Range, class Render> std::string joined(const Range &values, Rend
     for (const auto &v : values) { if (!first) result += sep; first = false; result += render(v); }
     return result;
 }
-std::string expressions_sql(const Expression::Children &values, bool quoted = true) {
+template<class Range> std::string expressions_sql(const Range &values, bool quoted = true) {
     return joined(values, [&](const auto &e) { return quoted ? sql_expr(*e) : e->sql(); });
 }
 void unresolved_attribute(const Plan &p, const Attribute &a, const std::string &category) {
@@ -78,7 +78,7 @@ void unresolved_attribute(const Plan &p, const Attribute &a, const std::string &
 }
 void check_unspecified_window(const Expression::Children &expressions) {
     for (const auto &root : expressions) root->foreach([](const Expr &e) {
-        if (const auto *w = dynamic_cast<const UnresolvedWindowExpression *>(e.get()))
+        if (const auto *w = dynamic_cast<const UnresolvedWindowExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
             throw QueryCompilationErrors::window_specification_not_defined_error(w->window_spec().name);
     });
 }
@@ -86,26 +86,26 @@ void check_metric(const Expr &root, const Expr &e, bool seen_aggregate = false) 
     const auto reject = [&](const std::string &reason) {
         fail("INVALID_OBSERVED_METRICS." + reason, "42K0E", {{"expr", sql_expr(*root)}}, e->origin());
     };
-    if (dynamic_cast<const WindowExpression *>(e.get())) reject("WINDOW_EXPRESSIONS_UNSUPPORTED");
-    if (const auto *a = dynamic_cast<const AggregateExpression *>(e.get())) {
+    if (dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) reject("WINDOW_EXPRESSIONS_UNSUPPORTED");
+    if (const auto *a = dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (seen_aggregate) reject("NESTED_AGGREGATES_UNSUPPORTED");
         if (a->is_distinct()) reject("AGGREGATE_EXPRESSION_WITH_DISTINCT_UNSUPPORTED");
         if (a->filter()) reject("AGGREGATE_EXPRESSION_WITH_FILTER_UNSUPPORTED");
     }
-    if (dynamic_cast<const AggregateExpression *>(e.get()) || dynamic_cast<const AggregateFunction *>(e.get())) {
+    if (dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const AggregateFunction *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         for (const auto &c : e->children()) check_metric(root, c, true);
-    } else if (dynamic_cast<const Attribute *>(e.get()) && !seen_aggregate) reject("NON_AGGREGATE_FUNC_ARG_IS_ATTRIBUTE");
-    else if (const auto *a = dynamic_cast<const Alias *>(e.get())) check_metric(root, a->child(), seen_aggregate);
+    } else if (dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !seen_aggregate) reject("NON_AGGREGATE_FUNC_ARG_IS_ATTRIBUTE");
+    else if (const auto *a = dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check_metric(root, a->child(), seen_aggregate);
     else if (!e->deterministic() && !seen_aggregate) reject("NON_AGGREGATE_FUNC_ARG_IS_NON_DETERMINISTIC");
     else for (const auto &c : e->children()) check_metric(root, c, seen_aggregate);
 }
 bool allows_nondeterminism(const Plan &p) {
-    if (const auto *allow = dynamic_cast<const SupportsNonDeterministicExpression *>(p.get()); allow && allow->allow_non_deterministic_expression()) return true;
-    return dynamic_cast<const Project *>(p.get()) || dynamic_cast<const CollectMetrics *>(p.get()) ||
-        dynamic_cast<const Filter *>(p.get()) || dynamic_cast<const Aggregate *>(p.get()) ||
-        dynamic_cast<const Window *>(p.get()) || dynamic_cast<const Expand *>(p.get()) ||
-        dynamic_cast<const Generate *>(p.get()) || dynamic_cast<const CreateVariable *>(p.get()) ||
-        dynamic_cast<const LateralJoin *>(p.get());
+    if (const auto *allow = dynamic_cast<const SupportsNonDeterministicExpression *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); allow && allow->allow_non_deterministic_expression()) return true;
+    return dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const CollectMetrics *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const CreateVariable *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const LateralJoin *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
 }
 std::string ordinal(size_t index) {
     if (index == 0) return "first";
@@ -115,24 +115,26 @@ std::string ordinal(size_t index) {
 }
 }
 void CheckAnalysis::check_trailing_comma_in_select(const Plan &p, bool star_removed) const {
-    std::vector<std::shared_ptr<const NamedExpression>> values;
-    if (const auto *proj = dynamic_cast<const Project *>(p.get())) values = proj->project_list();
-    else if (const auto *agg = dynamic_cast<const Aggregate *>(p.get())) values = agg->aggregate_expressions();
+    std::vector<PlanningBorrow<const NamedExpression>> values;
+    if (const auto *proj = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) values = proj->project_list().to_vector();
+    else if (const auto *agg = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) values = agg->aggregate_expressions();
     if (values.empty()) return;
-    const auto *alias = dynamic_cast<const Alias *>(values.back().get());
-    const auto *attr = alias ? dynamic_cast<const UnresolvedAttribute *>(alias->child().get()) : nullptr;
+    const auto *alias = dynamic_cast<const Alias *>(&*values.back());
+    const auto *attr = alias ? dynamic_cast<const UnresolvedAttribute *>([&] { const auto planning_checked_borrow = alias->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) : nullptr;
     if (!attr || attr->name_parts().size() != 1) return;
     auto name = attr->name_parts().front();
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    if (name == "FROM" && (values.size() > 1 || star_removed) && p->exists([](const Plan &node) { return dynamic_cast<const OneRowRelation *>(node.get()) != nullptr; }))
+    if (name == "FROM" && (values.size() > 1 || star_removed) && p->exists([](const Plan &node) { return dynamic_cast<const OneRowRelation *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr; }))
         fail("TRAILING_COMMA_IN_SELECT", "42601", {}, values.back()->origin());
 }
 Expression::Children CheckAnalysis::get_all_expressions(const Plan &plan) {
-    if (const auto *a = dynamic_cast<const Aggregate *>(plan.get())) {
-        Expression::Children result(a->aggregate_expressions().begin(), a->aggregate_expressions().end());
-        result.insert(result.end(), a->grouping_expressions().begin(), a->grouping_expressions().end()); return result;
+    if (const auto *a = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+        const auto aggregates = a->aggregate_expressions();
+        const auto grouping = a->grouping_expressions();
+        Expression::Children result(aggregates.begin(), aggregates.end());
+        result.insert(result.end(), grouping.begin(), grouping.end()); return result;
     }
-    return plan->expressions();
+    return plan->expressions().to_vector();
 }
 duckdb::Value CheckAnalysis::evaluate_constant(const Expr &e) const {
     if (!checks_value().constant_evaluator) throw UnsupportedAnalysisPath("CheckAnalysis native constant evaluator unavailable");
@@ -172,13 +174,13 @@ void CheckAnalysis::check_collected_metrics(const Plan &plan) {
     std::unordered_map<std::string, int64_t> names;
     std::function<void(const Plan &)> check = [&](const Plan &p) {
         p->foreach([&](const Plan &node) {
-            if (const auto *m = dynamic_cast<const CollectMetrics *>(node.get())) {
+            if (const auto *m = dynamic_cast<const CollectMetrics *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
                 auto entry = names.emplace(m->name(), m->dataframe_id());
                 if (!entry.second && entry.first->second != m->dataframe_id())
                     fail("DUPLICATED_METRICS_NAME", "42710", {{"metricName", m->name()}}, CurrentOrigin::get());
             }
             for (const auto &e : node->expressions()) e->foreach([&](const Expr &v) {
-                if (const auto *s = dynamic_cast<const SubqueryExpression<LogicalPlan> *>(v.get())) check(s->plan());
+                if (const auto *s = dynamic_cast<const SubqueryExpression<LogicalPlan> *>([&] { const auto planning_checked_borrow = v; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check(s->plan());
             });
         });
     }; check(plan);
@@ -187,15 +189,15 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
     if (!plan) throw std::invalid_argument("null CheckAnalysis plan");
     plan->foreach([&](const Plan &p) {
         check_trailing_comma_in_select(p);
-        if (const auto *loop = dynamic_cast<const UnionLoop *>(p.get())) ResolveWithCTE::check_if_self_reference_is_placed_correctly(p, loop->id());
+        if (const auto *loop = dynamic_cast<const UnionLoop *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) ResolveWithCTE::check_if_self_reference_is_placed_correctly(p, loop->id());
     });
     plan->foreach_up([&](const Plan &p) {
         if (p->analyzed()) return;
-        if (const auto *u = dynamic_cast<const UnresolvedNamespace *>(p.get()))
+        if (const auto *u = dynamic_cast<const UnresolvedNamespace *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
             fail("SCHEMA_NOT_FOUND", "42704", {{"schemaName", quote_resolution_name(u->multipart_identifier())}}, p->origin());
-        if (const auto *u = dynamic_cast<const UnresolvedRelation *>(p.get()))
+        if (const auto *u = dynamic_cast<const UnresolvedRelation *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
             fail("TABLE_OR_VIEW_NOT_FOUND", "42P01", {{"relationName", quote_resolution_name(u->multipart_identifier())}}, p->origin());
-        if (const auto *u = dynamic_cast<const UnresolvedFunctionName *>(p.get())) {
+        if (const auto *u = dynamic_cast<const UnresolvedFunctionName *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             const auto &manager=catalog_manager();
             if(!manager)throw UnsupportedAnalysisPath("CheckAnalysis CatalogManager unavailable");
             auto catalog_path=manager->current_catalog()->name();
@@ -203,27 +205,27 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
             throw QueryCompilationErrors::unresolved_routine_error(u->multipart_identifier(),
                 {"system.builtin","system.session",catalog_path},u->origin());
         }
-        if (const auto *u = dynamic_cast<const UnresolvedHint *>(p.get())) throw CatalystInternalError("Hint not found: " + quote_resolution_name({u->name()}), p->origin());
+        if (const auto *u = dynamic_cast<const UnresolvedHint *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) throw CatalystInternalError("Hint not found: " + quote_resolution_name({u->name()}), p->origin());
         // Source downward prechecks precede all ordinary upward expression checks.
         for (const auto &root : p->expressions()) root->foreach([&](const Expr &e) {
-            if (const auto *hof = dynamic_cast<const HigherOrderFunction *>(e.get())) {
+            if (const auto *hof = dynamic_cast<const HigherOrderFunction *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
                 const auto args = hof->arguments();
-                if (std::any_of(args.begin(), args.end(), [](const Expr &a) { return dynamic_cast<const LambdaFunction *>(a.get()); }))
+                if (std::any_of(args.begin(), args.end(), [](const Expr &a) { return dynamic_cast<const LambdaFunction *>([&] { const auto planning_checked_borrow = a; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); }))
                     fail("INVALID_LAMBDA_FUNCTION_CALL.PARAMETER_DOES_NOT_ACCEPT_LAMBDA_FUNCTION", "42K0D", {}, e->origin());
                 if (hof->arguments_resolved() && hof->check_argument_data_types().is_failure()) fail_type_check(e, hof->check_argument_data_types());
             }
-            if (const auto *m = dynamic_cast<const GetMapValue *>(e.get()); m && m->child()->resolved() &&
+            if (const auto *m = dynamic_cast<const GetMapValue *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); m && m->child()->resolved() &&
                 m->child()->data_type().id() == duckdb::LogicalTypeId::MAP &&
                 duckdb::MapType::KeyType(m->child()->data_type()).id() == duckdb::LogicalTypeId::VARCHAR) {
-                if (const auto *key = dynamic_cast<const Attribute *>(m->key().get()); key && !key->resolved()) unresolved_attribute(p, *key, "UNRESOLVED_MAP_KEY");
+                if (const auto *key = dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = m->key(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); key && !key->resolved()) unresolved_attribute(p, *key, "UNRESOLVED_MAP_KEY");
             }
             if (e->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE)) {
                 std::vector<std::string> refs;
-                e->foreach([&](const Expr &v) { if (const auto *r = dynamic_cast<const LateralColumnAliasReference *>(v.get())) refs.push_back(r->name_parts().at(0)); });
-                for (const auto &value : p->expressions()) if (const auto *a = dynamic_cast<const Alias *>(value.get());
-                    a && std::find(refs.begin(), refs.end(), a->name()) != refs.end() && a->exists([](const Expr &v) { return dynamic_cast<const Generator *>(v.get()) != nullptr; })) {
+                e->foreach([&](const Expr &v) { if (const auto *r = dynamic_cast<const LateralColumnAliasReference *>([&] { const auto planning_checked_borrow = v; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) refs.push_back(r->name_parts().at(0)); });
+                for (const auto &value : p->expressions()) if (const auto *a = dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = value; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+                    a && std::find(refs.begin(), refs.end(), a->name()) != refs.end() && a->exists([](const Expr &v) { return dynamic_cast<const Generator *>([&] { const auto planning_checked_borrow = v; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr; })) {
                     std::vector<std::string> names;
-                    e->foreach([&](const Expr &v) { if (const auto *r = dynamic_cast<const LateralColumnAliasReference *>(v.get()); r && std::find(names.begin(), names.end(), r->name()) == names.end()) names.push_back(r->name()); });
+                    e->foreach([&](const Expr &v) { if (const auto *r = dynamic_cast<const LateralColumnAliasReference *>([&] { const auto planning_checked_borrow = v; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); r && std::find(names.begin(), names.end(), r->name()) == names.end()) names.push_back(r->name()); });
                     fail("UNSUPPORTED_FEATURE.LATERAL_COLUMN_ALIAS_IN_GENERATOR", "0A000", {{"lca", quote_resolution_name(names)}, {"generatorExpr", sql_expr(*e)}}, CurrentOrigin::get());
                 }
             }
@@ -231,106 +233,108 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
         ResolveReferencesInAggregate::check_unresolved_group_by_all(p);
         Expr staged_error;
         for (const auto &root : get_all_expressions(p)) root->foreach_up([&](const Expr &e) {
-            if (const auto *a = dynamic_cast<const Attribute *>(e.get()); a && !a->resolved()) unresolved_attribute(p, *a, "UNRESOLVED_COLUMN");
-            else if (dynamic_cast<const Star *>(e.get())) fail("INVALID_USAGE_OF_STAR_OR_REGEX", "42000", {{"elem", "'*'"}, {"prettyName", p->node_name()}}, e->origin());
-            else if (const auto *w = dynamic_cast<const UnresolvedWindowExpression *>(e.get())) throw QueryCompilationErrors::window_specification_not_defined_error(w->window_spec().name);
+            if (const auto *a = dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); a && !a->resolved()) unresolved_attribute(p, *a, "UNRESOLVED_COLUMN");
+            else if (dynamic_cast<const Star *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) fail("INVALID_USAGE_OF_STAR_OR_REGEX", "42000", {{"elem", "'*'"}, {"prettyName", p->node_name()}}, e->origin());
+            else if (const auto *w = dynamic_cast<const UnresolvedWindowExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) throw QueryCompilationErrors::window_specification_not_defined_error(w->window_spec().name);
             else if (const auto result = e->check_input_data_types(); result.is_failure()) fail_type_check(e, result);
-            else if (dynamic_cast<const Cast *>(e.get()) && !e->resolved()) throw CatalystInternalError("Found the unresolved Cast: " + e->simple_string(25), e->origin());
-            else if (const auto *r = dynamic_cast<const RuntimeReplaceable *>(e.get()); r && !r->replacement()->resolved()) throw CatalystInternalError("Cannot resolve runtime replaceable expression: " + sql_expr(*e), e->origin());
-            else if (dynamic_cast<const Grouping *>(e.get()) || dynamic_cast<const GroupingID *>(e.get())) { if (!staged_error) staged_error = e; }
-            else if (e->resolved() && !dynamic_cast<const WindowExpression *>(e.get()) && std::any_of(e->children().begin(), e->children().end(), [](const Expr &c) { return dynamic_cast<const WindowFunction *>(c.get()); })) {
-                const auto it = std::find_if(e->children().begin(), e->children().end(), [](const Expr &c) { return dynamic_cast<const WindowFunction *>(c.get()); });
+            else if (dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !e->resolved()) throw CatalystInternalError("Found the unresolved Cast: " + e->simple_string(25), e->origin());
+            else if (const auto *r = dynamic_cast<const RuntimeReplaceable *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); r && !r->replacement()->resolved()) throw CatalystInternalError("Cannot resolve runtime replaceable expression: " + sql_expr(*e), e->origin());
+            else if (dynamic_cast<const Grouping *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const GroupingID *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) { if (!staged_error) staged_error = e; }
+            else if (e->resolved() && !dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && std::any_of(e->children().begin(), e->children().end(), [](const Expr &c) { return dynamic_cast<const WindowFunction *>([&] { const auto planning_checked_borrow = c; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); })) {
+                const auto it = std::find_if(e->children().begin(), e->children().end(), [](const Expr &c) { return dynamic_cast<const WindowFunction *>([&] { const auto planning_checked_borrow = c; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); });
                 fail("WINDOW_FUNCTION_WITHOUT_OVER_CLAUSE", "42601", {{"funcName", sql_expr(**it)}}, e->origin());
-            } else if (const auto *w = dynamic_cast<const WindowExpression *>(e.get())) {
-                if (const auto *a = dynamic_cast<const AggregateExpression *>(w->window_function().get()); a && a->is_distinct())
+            } else if (const auto *w = dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+                if (const auto *a = dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = w->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); a && a->is_distinct())
                     fail("DISTINCT_WINDOW_FUNCTION_UNSUPPORTED", "0A000", {{"windowExpr", sql_expr(*e)}}, e->origin());
-                else if (dynamic_cast<const FrameLessOffsetWindowFunction *>(w->window_function().get())) {
-                    const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>(w->window_spec()->frame_specification().get());
+                else if (dynamic_cast<const FrameLessOffsetWindowFunction *>([&] { const auto planning_checked_borrow = w->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+                    const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>([&] { const auto planning_checked_borrow = w->window_spec()->frame_specification(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
                     if (frame && (w->window_spec()->order_spec().empty() || !frame->is_offset())) fail("WINDOW_FUNCTION_AND_FRAME_MISMATCH", "42K0E", {{"funcName", sql_expr(*w->window_function())}, {"windowExpr", sql_expr(*e)}}, e->origin());
-                } else if (!dynamic_cast<const AggregateExpression *>(w->window_function().get()) && !dynamic_cast<const AggregateWindowFunction *>(w->window_function().get()))
+                } else if (!dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = w->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !dynamic_cast<const AggregateWindowFunction *>([&] { const auto planning_checked_borrow = w->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
                     fail("UNSUPPORTED_EXPR_FOR_WINDOW", "42P20", {{"sqlExpr", sql_expr(*w->window_function())}}, w->window_function()->origin());
-            } else if (const auto sub = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(e)) check_subquery_expression(p, sub);
-            else if (const auto *random = dynamic_cast<const ExpressionWithRandomSeed *>(e.get()); random && !random->seed_expression()->foldable())
+            } else if (const auto sub = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(e)) check_subquery_expression(p, sub);
+            else if (const auto *random = dynamic_cast<const ExpressionWithRandomSeed *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); random && !random->seed_expression()->foldable())
                 fail("SEED_EXPRESSION_IS_UNFOLDABLE", "42K08", {{"seedExpr", sql_expr(*random->seed_expression())}, {"exprWithSeed", sql_expr(*e)}}, e->origin());
-            else if (const auto *parameter = dynamic_cast<const Parameter *>(e.get()))
+            else if (const auto *parameter = dynamic_cast<const Parameter *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
                 fail("UNBOUND_SQL_PARAMETER", "42P02", {{"name", parameter->name()}}, e->origin());
-            else if (const auto *a = dynamic_cast<const MultiAlias *>(e.get()); a && a->child()->resolved() && !dynamic_cast<const Generator *>(a->child().get()))
+            else if (const auto *a = dynamic_cast<const MultiAlias *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); a && a->child()->resolved() && !dynamic_cast<const Generator *>([&] { const auto planning_checked_borrow = a->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
                 fail("MULTI_ALIAS_WITHOUT_GENERATOR", "42K0E", {{"expr", sql_expr(*a->child())}, {"names", joined(a->names(), [](const auto &s) { return s; })}}, e->origin());
         });
         if (staged_error) fail("UNSUPPORTED_GROUPING_EXPRESSION", "42K0E", {}, staged_error->origin());
         // First operator match: the source cases are mutually exclusive.
-        if (const auto *f = dynamic_cast<const Filter *>(p.get()); f && f->condition()->data_type() != duckdb::LogicalType::BOOLEAN)
+        if (const auto *f = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); f && f->condition()->data_type() != duckdb::LogicalType::BOOLEAN)
             fail("DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN", "42K09", {{"sqlExpr", expressions_sql(p->expressions())}, {"filter", sql_expr(*f->condition())}, {"type", sql_type(f->condition()->data_type())}}, p->origin());
-        else if (const auto *j = dynamic_cast<const Join *>(p.get()); j && j->condition() && (*j->condition())->data_type() != duckdb::LogicalType::BOOLEAN)
+        else if (const auto *j = dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && j->condition() && (*j->condition())->data_type() != duckdb::LogicalType::BOOLEAN)
             fail("JOIN_CONDITION_IS_NOT_BOOLEAN_TYPE", "42K0E", {{"joinCondition", sql_expr(**j->condition())}, {"conditionType", sql_type((*j->condition())->data_type())}}, p->origin());
-        else if (const auto *j = dynamic_cast<const AsOfJoin *>(p.get()); j && j->condition() && (*j->condition())->data_type() != duckdb::LogicalType::BOOLEAN)
+        else if (const auto *j = dynamic_cast<const AsOfJoin *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && j->condition() && (*j->condition())->data_type() != duckdb::LogicalType::BOOLEAN)
             throw CatalystInternalError("join condition '" + sql_expr(**j->condition()) + "' of type " + sql_type((*j->condition())->data_type()) + " is not a boolean.",p->origin());
-        else if (const auto *j = dynamic_cast<const AsOfJoin *>(p.get()); j && j->tolerance_assertion()) {
-            const auto &assertion=*j->tolerance_assertion();
+        else if (const auto *j = dynamic_cast<const AsOfJoin *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && j->tolerance_assertion()) {
+            const auto assertion=*j->tolerance_assertion();
             if(!assertion->foldable())fail("AS_OF_JOIN.TOLERANCE_IS_UNFOLDABLE","42604",{},p->origin());
             const auto value=evaluate_constant(assertion);
             if(value.type()!=duckdb::LogicalType::BOOLEAN)throw CatalystInternalError("AsOfJoin tolerance assertion must return BOOLEAN",p->origin());
             if(value.IsNull() || !value.GetValue<bool>())fail("AS_OF_JOIN.TOLERANCE_IS_NON_NEGATIVE","42604",{},p->origin());
         }
-        else if (const auto *a = dynamic_cast<const Aggregate *>(p.get())) {
+        else if (const auto *a = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             if (!a->grouping_expressions().empty() && !checks_value().grouping_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native grouping capability unavailable");
             ExprUtils::assert_valid_aggregation(*a, checks_value().grouping_type_check);
         }
-        else if (const auto *m = dynamic_cast<const CollectMetrics *>(p.get())) {
+        else if (const auto *m = dynamic_cast<const CollectMetrics *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             if (m->name().empty()) fail("INVALID_OBSERVED_METRICS.MISSING_NAME", "42K0E", {{"operator", p->tree_string()}}, p->origin());
             for (const auto &metric : m->metrics()) check_metric(metric, metric);
-        } else if (const auto *u = dynamic_cast<const Unpivot *>(p.get())) {
+        } else if (const auto *u = dynamic_cast<const Unpivot *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+            const auto ids_snapshot = u->ids();
+            const auto values_snapshot = u->values();
             const auto all_resolved = [](const auto &values) { return std::all_of(values.begin(), values.end(), [](const auto &e) { return e->resolved(); }); };
             const auto requires_attributes = [&](const auto &values, const std::string &given, const std::string &empty) {
                 Expression::Children invalid;
-                for (const auto &e : values) if (!dynamic_cast<const AttributeReference *>(e.get())) invalid.push_back(e);
+                for (const auto &e : values) if (!dynamic_cast<const AttributeReference *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) invalid.push_back(e);
                 if (!invalid.empty()) fail("UNPIVOT_REQUIRES_ATTRIBUTES", "42K0A", {{"given", given}, {"empty", empty}, {"expressions", expressions_sql(invalid)}}, CurrentOrigin::get());
             };
-            if (u->children_resolved() && u->ids() && !u->values() && all_resolved(*u->ids())) {
-                requires_attributes(*u->ids(), "id", "value");
-            } else if (u->children_resolved() && !u->ids() && u->values()) {
+            if (u->children_resolved() && ids_snapshot && !values_snapshot && all_resolved(*ids_snapshot)) {
+                requires_attributes(*ids_snapshot, "id", "value");
+            } else if (u->children_resolved() && !ids_snapshot && values_snapshot) {
                 Unpivot::NamedList values;
-                for (const auto &group : *u->values()) values.insert(values.end(), group.begin(), group.end());
+                for (const auto &group : *values_snapshot) values.insert(values.end(), group.begin(), group.end());
                 if (all_resolved(values)) requires_attributes(values, "value", "id");
             }
-            if (u->children_resolved() && u->ids() && u->values() && all_resolved(*u->ids())) {
-                if (u->values()->empty()) fail("UNPIVOT_REQUIRES_VALUE_COLUMNS", "42K0A", {}, CurrentOrigin::get());
-                for (const auto &group : *u->values()) if (group.size() != u->value_column_names().size())
+            if (u->children_resolved() && ids_snapshot && values_snapshot && all_resolved(*ids_snapshot)) {
+                if (values_snapshot->empty()) fail("UNPIVOT_REQUIRES_VALUE_COLUMNS", "42K0A", {}, CurrentOrigin::get());
+                for (const auto &group : *values_snapshot) if (group.size() != u->value_column_names().size())
                     fail("UNPIVOT_VALUE_SIZE_MISMATCH", "428C4", {{"names", std::to_string(u->value_column_names().size())}}, CurrentOrigin::get());
             }
             if (u->can_be_coercioned() && !u->values_type_coercioned()) throw UnsupportedAnalysisPath("CheckAnalysis Unpivot type mismatch diagnostic formatting not yet ported");
-        } else if (const auto *s = dynamic_cast<const Sort *>(p.get())) {
+        } else if (const auto *s = dynamic_cast<const Sort *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             for (const auto &order : s->order()) {
                 if (!checks_value().ordering_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native ordering capability unavailable");
                 if (checks_value().ordering_type_check(order->data_type()).is_failure())
                     fail("EXPRESSION_TYPE_IS_NOT_ORDERABLE", "42822", {{"exprType", sql_type(order->data_type())}}, order->origin());
             }
-        } else if (const auto *w = dynamic_cast<const Window *>(p.get())) {
+        } else if (const auto *w = dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             for (const auto &part : w->partition_spec()) {
                 if (!checks_value().ordering_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native ordering capability unavailable");
                 if (checks_value().ordering_type_check(part->data_type()).is_failure()) fail("EXPRESSION_TYPE_IS_NOT_ORDERABLE", "42822", {{"expr", sql_expr(*part)}, {"exprType", sql_type(part->data_type())}}, part->origin());
             }
-        } else if (const auto *l = dynamic_cast<const GlobalLimit *>(p.get())) check_limit_like_clause("limit", l->limit_expr());
-        else if (const auto *l = dynamic_cast<const LocalLimit *>(p.get())) {
+        } else if (const auto *l = dynamic_cast<const GlobalLimit *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check_limit_like_clause("limit", l->limit_expr());
+        else if (const auto *l = dynamic_cast<const LocalLimit *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             check_limit_like_clause("limit", l->limit_expr());
-            if (const auto *o = dynamic_cast<const Offset *>(l->child().get())) {
+            if (const auto *o = dynamic_cast<const Offset *>([&] { const auto planning_checked_borrow = l->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
                 const auto limit = evaluate_constant(l->limit_expr()).GetValue<int32_t>();
                 const auto offset = evaluate_constant(o->offset_expr()).GetValue<int32_t>();
                 if (std::numeric_limits<int32_t>::max() - limit < offset) fail("SUM_OF_LIMIT_AND_OFFSET_EXCEEDS_MAX_INT", "22003", {{"limit", std::to_string(limit)}, {"offset", std::to_string(offset)}}, o->origin());
             }
-        } else if (const auto *o = dynamic_cast<const Offset *>(p.get())) check_limit_like_clause("offset", o->offset_expr());
-        else if (const auto *l = dynamic_cast<const Tail *>(p.get())) check_limit_like_clause("tail", l->limit_expr());
-        else if ((dynamic_cast<const Union *>(p.get()) || dynamic_cast<const SetOperation *>(p.get())) && p->children().size() > 1) {
+        } else if (const auto *o = dynamic_cast<const Offset *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check_limit_like_clause("offset", o->offset_expr());
+        else if (const auto *l = dynamic_cast<const Tail *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check_limit_like_clause("tail", l->limit_expr());
+        else if ((dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const SetOperation *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) && p->children().size() > 1) {
             const auto output = p->children().front()->output();
             for (size_t i = 1; i < p->children().size(); ++i) {
                 const auto other = p->children()[i]->output();
                 if (other.size() != output.size()) fail("NUM_COLUMNS_MISMATCH", "42826", {{"operator", p->node_name()}, {"firstNumColumns", std::to_string(output.size())}, {"invalidOrdinalNum", ordinal(i)}, {"invalidNumColumns", std::to_string(other.size())}}, p->origin());
                 if (!checks_value().set_operation_types_compatible) throw UnsupportedAnalysisPath("CheckAnalysis native set-operation compatibility unavailable");
-                for (size_t c = 0; c < output.size(); ++c) if (!checks_value().set_operation_types_compatible(other[c]->data_type(), output[c]->data_type(), dynamic_cast<const Union *>(p.get()) != nullptr))
+                for (size_t c = 0; c < output.size(); ++c) if (!checks_value().set_operation_types_compatible(other[c]->data_type(), output[c]->data_type(), dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr))
                     fail("INCOMPATIBLE_COLUMN_TYPE", "42825", {{"operator", p->node_name()}, {"columnOrdinalNumber", ordinal(c)}, {"tableOrdinalNumber", ordinal(i)}, {"dataType1", sql_type(other[c]->data_type())}, {"dataType2", sql_type(output[c]->data_type())}, {"hint", ""}}, p->origin());
             }
-        } else if (const auto *v = dynamic_cast<const CreateVariable *>(p.get()); v && v->resolved() && v->default_expr()->child()->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {
-            const auto ident = std::dynamic_pointer_cast<const ResolvedIdentifier>(v->name());
+        } else if (const auto *v = dynamic_cast<const CreateVariable *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); v && v->resolved() && v->default_expr()->child()->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {
+            const auto ident = CurrentAccess::get().cast<const ResolvedIdentifier>(v->name());
             if (!ident) throw CatalystInternalError("CreateVariable resolved name is not ResolvedIdentifier", p->origin());
             auto parts = ident->identifier()->name_space(); parts.push_back(ident->identifier()->name()); parts.insert(parts.begin(), ident->catalog()->name());
             fail("INVALID_DEFAULT_VALUE.SUBQUERY_EXPRESSION", "42623", {{"statement", "DECLARE VARIABLE"}, {"colName", quote_resolution_name(parts)}, {"defaultValue", v->default_expr()->original_sql()}}, CurrentOrigin::get());
@@ -346,24 +350,24 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
             std::map<std::string, std::string> params{{"missingAttributes", joined(missing.iterator(), [](const auto &a) { return sql_expr(*a); })}, {"input", joined(input.iterator(), [](const auto &a) { return sql_expr(*a); })}, {"operator", p->simple_string(25)}};
             if (!same_name.empty()) params.emplace("operation", expressions_sql(same_name));
             fail("MISSING_ATTRIBUTES." + std::string(same_name.empty() ? "RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT" : "RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION"), "XX000", std::move(params), p->origin());
-        } else if (const auto *proj = dynamic_cast<const Project *>(p.get())) check_unspecified_window(Expression::Children(proj->project_list().begin(), proj->project_list().end()));
-        else if (const auto *a = dynamic_cast<const Aggregate *>(p.get()); a && PlanHelper::special_expressions_in_unsupported_operator(*p).empty()) check_unspecified_window(Expression::Children(a->aggregate_expressions().begin(), a->aggregate_expressions().end()));
-        else if (const auto *j = dynamic_cast<const Join *>(p.get()); j && !j->duplicate_resolved()) throw CatalystInternalError("Failure when resolving conflicting references in Join: " + plan->tree_string(), p->origin());
-        else if (const auto *j = dynamic_cast<const AsOfJoin *>(p.get()); j && !j->duplicate_resolved())
+        } else if (const auto *proj = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) check_unspecified_window(Expression::Children(proj->project_list().begin(), proj->project_list().end()));
+        else if (const auto *a = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); a && PlanHelper::special_expressions_in_unsupported_operator(*p).empty()) { const auto aggregates = a->aggregate_expressions(); check_unspecified_window(Expression::Children(aggregates.begin(), aggregates.end())); }
+        else if (const auto *j = dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && !j->duplicate_resolved()) throw CatalystInternalError("Failure when resolving conflicting references in Join: " + plan->tree_string(), p->origin());
+        else if (const auto *j = dynamic_cast<const AsOfJoin *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && !j->duplicate_resolved())
             throw CatalystInternalError("Failure when resolving conflicting references in AsOfJoin: " + plan->tree_string() + "\nConflicting attributes: " +
                 joined(j->left()->output_set().intersect(j->right()->output_set()).iterator(),[](const auto &a){return sql_expr(*a);}),p->origin());
-        else if (const auto *s = dynamic_cast<const SetOperation *>(p.get()); s && !s->duplicate_resolved()) throw CatalystInternalError("Failure when resolving conflicting references in " + p->node_name() + ": " + plan->tree_string(), p->origin());
+        else if (const auto *s = dynamic_cast<const SetOperation *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); s && !s->duplicate_resolved()) throw CatalystInternalError("Failure when resolving conflicting references in " + p->node_name() + ": " + plan->tree_string(), p->origin());
         else {
             // Spark's Map/Variant bans reflect its local engine limitations.
             // DuckDB owns admissible key types; do not copy Spark type tables.
             LogicalPlan::Attributes keys;
-            if (dynamic_cast<const Distinct *>(p.get()) || dynamic_cast<const SetOperation *>(p.get())) keys = p->output();
-            else if (const auto *d = dynamic_cast<const Deduplicate *>(p.get())) keys = d->keys();
+            if (dynamic_cast<const Distinct *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const SetOperation *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) keys = p->output();
+            else if (const auto *d = dynamic_cast<const Deduplicate *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) keys = d->keys();
             if (!keys.empty()) {
                 if (!checks_value().grouping_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native set key capability unavailable");
                 for (const auto &key : keys) if (checks_value().grouping_type_check(key->data_type()).is_failure()) throw UnsupportedAnalysisPath("DuckDB set-operation key type unsupported: " + key->data_type().ToString());
             }
-            if (const auto *r = dynamic_cast<const RepartitionByExpression *>(p.get())) {
+            if (const auto *r = dynamic_cast<const RepartitionByExpression *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
                 for (const auto &key : r->partition_expressions()) {
                     if (!checks_value().grouping_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native partition key capability unavailable");
                     if (checks_value().grouping_type_check(key->data_type()).is_failure()) throw UnsupportedAnalysisPath("DuckDB partition key type unsupported: " + key->data_type().ToString());
@@ -374,7 +378,7 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
                 fail("INVALID_NON_DETERMINISTIC_EXPRESSIONS", "42K0E", {{"sqlExprs", expressions_sql(expressions)}}, p->origin());
             const auto special = PlanHelper::special_expressions_in_unsupported_operator(*p);
             if (!special.empty()) {
-                if (const auto *f = dynamic_cast<const Filter *>(p.get())) fail("INVALID_WHERE_CONDITION", "42903", {{"condition", sql_expr(*f->condition())}, {"expressionList", expressions_sql(special, false)}}, p->origin());
+                if (const auto *f = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) fail("INVALID_WHERE_CONDITION", "42903", {{"condition", sql_expr(*f->condition())}, {"expressionList", expressions_sql(special, false)}}, p->origin());
                 fail("UNSUPPORTED_EXPR_FOR_OPERATOR", "42K0E", {{"invalidExprSqls", expressions_sql(special)}}, p->origin());
             }
         }
@@ -384,7 +388,7 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
     plan->foreach_up([&](const Plan &p) {
         if (!p->resolved()) throw CatalystInternalError("Found the unresolved operator: " + p->simple_string(25), p->origin());
         for (const auto &root : p->expressions()) root->foreach([&](const Expr &e) {
-            if (dynamic_cast<const LateralColumnAliasReference *>(e.get())) set_preempted_error(CatalystInternalError("Resolved plan should not contain any LateralColumnAliasReference. Plan: " + p->tree_string(), e->origin()));
+            if (dynamic_cast<const LateralColumnAliasReference *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) set_preempted_error(CatalystInternalError("Resolved plan should not contain any LateralColumnAliasReference. Plan: " + p->tree_string(), e->origin()));
         });
     });
 }
