@@ -16,6 +16,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_fields.hpp"
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include "cspark/catalyst/expressions/attribute_map.hpp"
 #include <boost/multiprecision/cpp_int.hpp>
 #include <duckdb/common/types/value.hpp>
@@ -49,6 +51,31 @@ struct ColumnStat {
         const ColumnStat *updated = nullptr) const;
     bool operator==(const ColumnStat &) const;
 };
+// Native metadata has no callback or graph field; Value qualification retains
+// the native type domain rather than accepting unknown extension payloads.
+template<> struct NativeQualification<BigInt> {
+    static BigInt prepare(BigInt value) { return value; }
+    static void validate(const BigInt &) {}
+};
+template<> struct NativeQualification<ColumnStat> {
+    static ColumnStat prepare(ColumnStat value) {
+        if (value.min) value.min = NativeQualification<duckdb::Value>::prepare(std::move(*value.min));
+        if (value.max) value.max = NativeQualification<duckdb::Value>::prepare(std::move(*value.max));
+        return value;
+    }
+    static void validate(const ColumnStat &value) {
+        if (value.min) NativeQualification<duckdb::Value>::validate(*value.min);
+        if (value.max) NativeQualification<duckdb::Value>::validate(*value.max);
+    }
+};
+template<> struct FieldCodec<ColumnStat> {
+    using Stored = QualifiedNative<ColumnStat>;
+    static Stored store(PlanningOwnerAccess &, ColumnStat value) { return qualify_native(std::move(value)); }
+};
+template<> struct FieldRead<QualifiedNative<ColumnStat>> {
+    using Local = ColumnStat;
+    static Local read(PlanningOwnerAccess &, const QualifiedNative<ColumnStat> &value) { return value.get(); }
+};
 struct Statistics {
     BigInt size_in_bytes;
     std::optional<BigInt> row_count;
@@ -60,6 +87,44 @@ struct Statistics {
     std::string simple_string() const;
     std::string to_string() const { return "Statistics(" + simple_string() + ')'; }
     bool operator==(const Statistics &) const;
+};
+class StatisticsStored {
+    using Fields = PlanningFields<QualifiedNative<BigInt>, std::optional<QualifiedNative<BigInt>>,
+        AttributeMapStored<ColumnStat>, bool>;
+    friend struct FieldCodec<Statistics>;
+    friend struct FieldRead<StatisticsStored>;
+    explicit StatisticsStored(std::tuple<QualifiedNative<BigInt>, std::optional<QualifiedNative<BigInt>>,
+        AttributeMapStored<ColumnStat>, bool> &&values) noexcept : fields_(std::move(values)) {}
+public:
+    StatisticsStored(StatisticsStored &&) noexcept = default;
+    StatisticsStored(const StatisticsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<StatisticsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const StatisticsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const StatisticsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<Statistics> {
+    using Stored = StatisticsStored;
+    static Stored store(PlanningOwnerAccess &access, Statistics value) {
+        std::optional<QualifiedNative<BigInt>> rows;
+        if (value.row_count) rows.emplace(qualify_native(std::move(*value.row_count)));
+        auto attrs = FieldCodec<AttributeMap<ColumnStat>>::store(access, std::move(value.attribute_stats));
+        return Stored({qualify_native(std::move(value.size_in_bytes)), std::move(rows), std::move(attrs), value.is_runtime});
+    }
+};
+template<> struct FieldRead<StatisticsStored> {
+    using Local = Statistics;
+    static Local read(PlanningOwnerAccess &access, const StatisticsStored &value) {
+        value.pin_into(access);
+        const auto &rows = value.fields_.get<1>();
+        return Statistics(value.fields_.get<0>().get(), rows ? std::optional<BigInt>(rows->get()) : std::nullopt,
+            FieldRead<AttributeMapStored<ColumnStat>>::read(access, value.fields_.get<2>()), value.fields_.get<3>());
+    }
 };
 class LogicalPlan;
 struct StatisticsOptions;
@@ -79,7 +144,7 @@ public:
         double lower, double upper);
     static double to_double(const duckdb::Value &, const duckdb::LogicalType &);
     static duckdb::Value from_double(double, const duckdb::LogicalType &);
-    static bool row_counts_exist(const std::vector<std::shared_ptr<const LogicalPlan>> &, const StatisticsOptions &);
+    static bool row_counts_exist(const std::vector<PlanningBorrow<const LogicalPlan>> &, const StatisticsOptions &);
     static AttributeMap<ColumnStat>::Entries get_alias_stats(const Expression::Children &,
         const AttributeMap<ColumnStat> &, const BigInt &rows, const ConstantEvaluator & = {});
     // Language/backend adaptation of ceil(BigDecimal(count) * Double ratio).

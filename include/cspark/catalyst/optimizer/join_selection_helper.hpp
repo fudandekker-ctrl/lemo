@@ -41,6 +41,41 @@ struct JoinSelectionOptions {
     bool testing = false;
     std::string force_apply_shuffled_hash_join = "false";
 };
+
+class JoinSelectionOptionsStored {
+    using LocalValues = std::tuple<int64_t, std::optional<int64_t>, int32_t, int32_t, bool, bool, StatisticsOptions, bool, std::string>;
+    using Values = typename FieldCodec<LocalValues>::Stored;
+    friend struct FieldCodec<JoinSelectionOptions>;
+    friend struct FieldRead<JoinSelectionOptionsStored>;
+    explicit JoinSelectionOptionsStored(Values &&values) noexcept : fields_(std::tuple<Values>(std::move(values))) {}
+public:
+    JoinSelectionOptionsStored(JoinSelectionOptionsStored &&) noexcept = default;
+    JoinSelectionOptionsStored(const JoinSelectionOptionsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<decltype(fields_)>::pin_into(access, fields_); }
+private:
+    PlanningFields<Values> fields_;
+};
+template<> struct PlanningFieldTraits<JoinSelectionOptionsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const JoinSelectionOptionsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const JoinSelectionOptionsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<JoinSelectionOptions> {
+    using Stored = JoinSelectionOptionsStored;
+    static Stored store(PlanningOwnerAccess &access, const JoinSelectionOptions &value) {
+        return Stored(FieldCodec<Stored::LocalValues>::store(access,
+            Stored::LocalValues(value.auto_broadcast_join_threshold, value.adaptive_auto_broadcast_join_threshold, value.num_shuffle_partitions, value.shuffle_hash_join_factor, value.prefer_sort_merge_join, value.optimize_null_aware_anti_join, value.statistics, value.testing, value.force_apply_shuffled_hash_join)));
+    }
+};
+template<> struct FieldRead<JoinSelectionOptionsStored> {
+    using Local = JoinSelectionOptions;
+    static Local read(PlanningOwnerAccess &access, const JoinSelectionOptionsStored &value) {
+        value.pin_into(access);
+        auto values = FieldRead<JoinSelectionOptionsStored::Values>::read(access, value.fields_.get<0>());
+        return Local{std::move(std::get<0>(values)), std::move(std::get<1>(values)), std::move(std::get<2>(values)), std::move(std::get<3>(values)), std::move(std::get<4>(values)), std::move(std::get<5>(values)), std::move(std::get<6>(values)), std::move(std::get<7>(values)), std::move(std::get<8>(values))};
+    }
+};
 struct JoinSelectionHelper {
     using HashKeySupport = std::function<bool(const Expression::Ptr &)>;
     static std::optional<BuildSide> get_broadcast_build_side(const Join &, bool hint_only, const JoinSelectionOptions &);

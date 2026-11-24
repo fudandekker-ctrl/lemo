@@ -62,11 +62,17 @@ public:
     using Rule = typename Base::Rule;
     using OutputRule = typename Base::OutputRule;
     using Condition = typename Base::Condition;
-    bool analyzed() const { return analyzed_.load(); }
+    void Trace(cppgc::Visitor *visitor) const override {
+        Base::Trace(visitor); analysis_fields_.Trace(visitor);
+    }
+    bool analyzed() const { return analysis_fields_.template get<0>(); }
     // Internal compiler API: only CheckAnalysis may mark accepted plans in the
     // production pipeline. Marking does not substitute for resolved/validation.
     void set_analyzed() const {
-        if (!analyzed_.exchange(true)) for (const auto &child : this->children()) child->set_analyzed();
+        if (!analyzed()) {
+            analysis_fields_.template get<0>() = true;
+            for (const auto &child : this->children()) child->set_analyzed();
+        }
     }
     Ptr resolve_operators(const Rule &rule) const { return resolve_operators_with_pruning(this->always_process, unknown_rule_id, rule); }
     Ptr resolve_operators_with_pruning(const Condition &condition, RuleId id, const Rule &rule) const {
@@ -80,7 +86,7 @@ public:
             auto after_children = this->map_children([&](const Ptr &child) { return child->resolve_operators_up_with_pruning(condition, id, rule); });
             auto input = this->fast_equals(*after_children) ? this->self() : after_children;
             auto after = apply_rule(rule, input);
-            if (after.get() == this) this->mark_rule_as_ineffective(id);
+            if (&*after == this) this->mark_rule_as_ineffective(id);
             else after->copy_tags_from(*this);
             return after;
         });
@@ -91,7 +97,7 @@ public:
             auto after = apply_rule(rule, this->self());
             if (this->fast_equals(*after)) {
                 auto rewritten = this->map_children([&](const Ptr &child) { return child->resolve_operators_down_with_pruning(condition, id, rule); });
-                if (rewritten.get() == this) this->mark_rule_as_ineffective(id);
+                if (&*rewritten == this) this->mark_rule_as_ineffective(id);
                 else rewritten->copy_tags_from(*this);
                 return rewritten;
             }
@@ -105,7 +111,7 @@ public:
             auto transformed = plan->transform_expressions_up_with_pruning([&](const TreePatternBits &bits) {
                 return bits.contains_pattern(TreePattern::PLAN_EXPRESSION) && condition(bits);
             }, unknown_rule_id, [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-                if (const auto *subquery = dynamic_cast<const SubqueryExpression<PlanType> *>(e.get()))
+                if (const auto *subquery = dynamic_cast<const SubqueryExpression<PlanType> *>(&*e))
                     return subquery->with_new_plan(subquery->plan()->resolve_operators_up_with_subqueries_and_pruning(condition, id, rule));
                 return {};
             });
@@ -153,8 +159,8 @@ public:
     }
 protected:
     using PreparedOrigin = typename Base::PreparedOrigin;
-    AnalysisHelper() = default;
-    explicit AnalysisHelper(PreparedOrigin &&origin) noexcept : Base(std::move(origin)) {}
+    AnalysisHelper(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
+        : Base(access, std::move(origin)), analysis_fields_(std::tuple<bool>{false}) {}
     void assert_not_analysis_rule() const {
         if (AnalysisHelperContext::testing() && AnalysisHelperContext::in_analyzer() > 0 && AnalysisHelperContext::resolve_operator_depth() == 0)
             throw std::logic_error("transform method called in Analyzer; use resolve operators/expressions");
@@ -168,6 +174,6 @@ private:
         if (!result) throw std::invalid_argument("null analysis rule result");
         return result;
     }
-    mutable std::atomic<bool> analyzed_{false};
+    mutable PlanningFields<bool> analysis_fields_;
 };
 } // namespace cspark::catalyst

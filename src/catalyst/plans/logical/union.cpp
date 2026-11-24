@@ -67,7 +67,7 @@ ExpressionSet rewrite_constraints(const LogicalPlan::Attributes &reference,const
     const AttributeMap<AttributePtr> mapping(std::move(entries));
     return constraints.map([&](const Expression::Ptr &expression) {
         return expression->transform([&](const Expression::Ptr &node)->std::optional<Expression::Ptr> {
-            if (const auto *attribute=dynamic_cast<const Attribute *>(node.get())) {
+            if (const auto *attribute=dynamic_cast<const Attribute *>(&*node)) {
                 auto replacement=mapping.get(*attribute);
                 if (!replacement) throw std::out_of_range("Union constraint attribute missing from child output");
                 return *replacement;
@@ -89,21 +89,23 @@ AttributeMap<Expression::Children> group_single_reference(const ExpressionSet &c
     return result;
 }
 Expression::Ptr conjunction(const Expression::Children &expressions) {
+    auto access = CurrentAccess::get();
     auto result=expressions.at(0);
-    for (size_t i=1;i<expressions.size();++i) result=std::make_shared<And>(result,expressions[i]);
+    for (size_t i=1;i<expressions.size();++i) result=NodeFactory<And>::make(access, result,expressions[i]);
     return result;
 }
 ExpressionSet merge_constraints(const ExpressionSet &a,const ExpressionSet &b) {
+    auto access = CurrentAccess::get();
     auto common=a.filter([&](const Expression::Ptr &expression){return b.contains(expression);});
     const auto other_a=group_single_reference(a.difference(common.iterator()));
     const auto other_b=group_single_reference(b.difference(common.iterator()));
     for (const auto &entry:other_a.iterator()) {
         if (const auto right=other_b.get(*entry.first))
-            common=common.added(std::make_shared<Or>(conjunction(entry.second),conjunction(*right)));
+            common=common.added(NodeFactory<Or>::make(access, conjunction(entry.second),conjunction(*right)));
     }
     return common;
 }
-template<class Bound> std::optional<int64_t> sum_bounds(const LogicalPlan::Children &children,Bound bound) {
+template<class Nodes, class Bound> std::optional<int64_t> sum_bounds(const Nodes &children,Bound bound) {
     BigInt sum=0;
     for (const auto &child:children) {
         const auto value=bound(*child);
@@ -114,11 +116,20 @@ template<class Bound> std::optional<int64_t> sum_bounds(const LogicalPlan::Child
     return sum.convert_to<int64_t>();
 }
 }
-UnionBase::UnionBase(Children children,SetOperationOptions options)
-    : children_(std::move(children)),options_(options) {
-    for (const auto &child:children_) if (!child) throw std::invalid_argument("Union child is missing");
+UnionBase::PreparedChildren UnionBase::prepare_children(PlanningOwnerAccess &access, Children children) {
+    PreparedChildren stored;
+    stored.reserve(children.size());
+    for (const auto &child : children) {
+        if (!child) throw std::invalid_argument("Union child is missing");
+        stored.push_back(access.member(child));
+    }
+    return stored;
 }
+UnionBase::UnionBase(PlanningOwnerAccess &access, PreparedOrigin &&origin, PreparedChildren &&children, SetOperationOptions options) noexcept
+    : LogicalPlan(access, std::move(origin)), fields_(std::tuple<PreparedChildren, bool,
+        std::optional<std::vector<cppgc::Member<const Attribute>>>>{std::move(children), options.lazy_output, std::nullopt}) {}
 LogicalPlan::Attributes Union::merge_child_outputs(const std::vector<Attributes> &outputs) {
+    auto access = CurrentAccess::get();
     if (outputs.empty()) return {};
     const auto &first=outputs.front();
     for (const auto &output:outputs) if (output.size()!=first.size()) throw std::invalid_argument("Union output arity mismatch");
@@ -137,7 +148,7 @@ LogicalPlan::Attributes Union::merge_child_outputs(const std::vector<Attributes>
         for (const auto &output : outputs) annotations.emplace_back(output[i]->data_type(), output[i]->type_annotations());
         auto merged = union_annotations(annotations);
         if (same_type_annotations(merged, first[i]->type_annotations())) result.push_back(first[i]->with_nullability(nullable));
-        else result.push_back(std::make_shared<AttributeReference>(first[i]->name(), first[i]->data_type(), nullable,
+        else result.push_back(NodeFactory<AttributeReference>::make(access, first[i]->name(), first[i]->data_type(), nullable,
             first[i]->metadata(), first[i]->expr_id(), first[i]->qualifier(), std::move(merged)));
     }
     return result;
@@ -148,8 +159,17 @@ LogicalPlan::Attributes UnionBase::output() const {
         for (const auto &child:children()) outputs.push_back(child->output());
         return Union::merge_child_outputs(outputs);
     };
-    if (!options_.lazy_output) return compute();
-    std::call_once(output_once_,[&]{output_=compute();});return output_;
+    if (!options().lazy_output) return compute();
+    auto access = CurrentAccess::get();
+    auto &slot = fields_.get<2>();
+    if (!slot) {
+        auto next = compute();
+        std::vector<cppgc::Member<const Attribute>> stored;
+        stored.reserve(next.size());
+        for (const auto &attribute : next) stored.push_back(access.member(attribute));
+        if (!slot) slot.emplace(std::move(stored));
+    }
+    return FieldRead<std::vector<cppgc::Member<const Attribute>>>::read(access, *slot);
 }
 ExpressionSet UnionBase::compute_valid_constraints(const ConstraintOptions &options) const {
     if (children().empty()) throw std::logic_error("Union constraints require a nonempty child sequence");
@@ -159,22 +179,31 @@ ExpressionSet UnionBase::compute_valid_constraints(const ConstraintOptions &opti
         result=merge_constraints(result,rewrite_constraints(reference,children()[i]->output(),children()[i]->constraints(options)));
     return result;
 }
-Union::Union(Children children,bool by_name,bool allow_missing_col,SetOperationOptions options)
-    : UnionBase(std::move(children),options),by_name_(by_name),allow_missing_col_(allow_missing_col) {
-    if (allow_missing_col_ && !by_name_) throw std::invalid_argument("allowMissingCol can be true only if byName is true");
+Union::GCArgs Union::prepare(PlanningOwnerAccess &access, Children children, bool by_name, bool allow_missing_col, SetOperationOptions options) {
+    auto origin = capture_origin();
+    auto stored = UnionBase::prepare_children(access, std::move(children));
+    if (allow_missing_col && !by_name) throw std::invalid_argument("allowMissingCol can be true only if byName is true");
+    return {std::move(origin), std::move(stored), options, {by_name, allow_missing_col, std::nullopt}};
 }
+Union::Union(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnionBase(access, std::move(args.origin), std::move(args.children), args.options), fields_(std::move(args.fields)) {}
 bool Union::resolved() const {
-    std::call_once(resolved_once_,[&] {
-        if (children().size()<=1 || by_name_ || allow_missing_col_ || !children_resolved()) return;
-        const auto first=children().front()->output();
-        for (size_t i=1;i<children().size();++i) {
-            const auto output=children()[i]->output();
-            if (output.size()!=first.size()) return;
-            for (size_t j=0;j<first.size();++j)
-                if (!first[j]->data_type().EqualsIncludingCollation(output[j]->data_type())) return;
-        }
-        resolved_=true;
-    });return resolved_;
+    auto &slot = fields_.get<2>();
+    if (!slot) {
+        auto compute = [&] {
+            if (children().size() <= 1 || by_name() || allow_missing_col() || !children_resolved()) return false;
+            const auto first = children().front()->output();
+            for (size_t i = 1; i < children().size(); ++i) {
+                const auto output = children()[i]->output();
+                if (output.size() != first.size()) return false;
+                for (size_t j = 0; j < first.size(); ++j)
+                    if (!first[j]->data_type().EqualsIncludingCollation(output[j]->data_type())) return false;
+            }
+            return true;
+        };
+        auto next = compute(); if (!slot) slot = next;
+    }
+    return *slot;
 }
 bool Union::duplicate_resolved() const {
     size_t total=0;std::vector<AttributeSet> sets;
@@ -185,17 +214,18 @@ std::optional<int64_t> Union::max_rows() const {return sum_bounds(children(),[](
 std::optional<int64_t> Union::max_rows_per_partition() const {return sum_bounds(children(),[](const LogicalPlan &child){return child.max_rows_per_partition();});}
 LogicalPlan::Ptr Union::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("Union has no expression arguments");
-    return copy_with_children(children());
+    auto values = children();
+    return copy_with_children(Children(values.begin(), values.end()));
 }
 bool Union::same_parameters(const LogicalPlan &other) const {
     const auto &u=static_cast<const Union &>(other);
-    return by_name_==u.by_name_ && allow_missing_col_==u.allow_missing_col_;
+    return by_name()==u.by_name() && allow_missing_col()==u.allow_missing_col();
 }
-std::string Union::arg_string(size_t) const {return std::string(by_name_?"true":"false")+", "+(allow_missing_col_?"true":"false");}
+std::string Union::arg_string(size_t) const {return std::string(by_name()?"true":"false")+", "+(allow_missing_col()?"true":"false");}
 std::string Union::code_arguments() const {
     std::string result="{";
     for (const auto &child:children()) {if (result.size()>1) result+=',';result+=child->as_code();}
-    return result+"},"+(by_name_?"true":"false")+','+(allow_missing_col_?"true":"false");
+    return result+"},"+(by_name()?"true":"false")+','+(allow_missing_col()?"true":"false");
 }
-AnyTreeNode::JsonFields Union::json_fields() const {return {{"byName",by_name_?"true":"false"},{"allowMissingCol",allow_missing_col_?"true":"false"}};}
+AnyTreeNode::JsonFields Union::json_fields() const {return {{"byName",by_name()?"true":"false"},{"allowMissingCol",allow_missing_col()?"true":"false"}};}
 } // namespace cspark::catalyst

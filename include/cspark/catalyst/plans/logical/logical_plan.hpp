@@ -46,11 +46,18 @@ public:
 class LogicalPlan : public AnalysisHelper<LogicalPlan>, public LogicalPlanStats<LogicalPlan>,
     public LogicalPlanDistinctKeys<LogicalPlan>, public QueryPlanConstraints<LogicalPlan> {
 public:
+    void Trace(cppgc::Visitor *visitor) const override {
+        AnalysisHelper<LogicalPlan>::Trace(visitor);
+        LogicalPlanStats<LogicalPlan>::Trace(visitor);
+        LogicalPlanDistinctKeys<LogicalPlan>::Trace(visitor);
+        QueryPlanConstraints<LogicalPlan>::Trace(visitor);
+        logical_fields_.Trace(visitor);
+    }
     using Resolver = AttributeSeq::Resolver;
-    using Named = std::shared_ptr<const NamedExpression>;
+    using Named = PlanningBorrow<const NamedExpression>;
     virtual Attributes metadata_output() const;
-    std::shared_ptr<const AttributeReference> get_metadata_attribute_by_name_opt(const std::string &,const Resolver &) const;
-    std::shared_ptr<const AttributeReference> get_metadata_attribute_by_name(const std::string &,const Resolver &) const;
+    PlanningBorrow<const AttributeReference> get_metadata_attribute_by_name_opt(const std::string &,const Resolver &) const;
+    PlanningBorrow<const AttributeReference> get_metadata_attribute_by_name(const std::string &,const Resolver &) const;
     virtual bool is_streaming() const;
     virtual bool resolved() const;
     virtual bool children_resolved() const;
@@ -69,48 +76,42 @@ public:
     inline static const TreeNodeTag<int64_t> plan_id_tag{"plan_id"};
     inline static const TreeNodeTag<std::monostate> is_metadata_col_tag{"is_metadata_col"};
 protected:
-    LogicalPlan() = default;
-    explicit LogicalPlan(PreparedOrigin &&origin) noexcept : AnalysisHelper<LogicalPlan>(std::move(origin)) {
-        static_assert(std::is_nothrow_default_constructible_v<LogicalPlanStats<LogicalPlan>>);
-        static_assert(std::is_nothrow_default_constructible_v<LogicalPlanDistinctKeys<LogicalPlan>>);
-        static_assert(std::is_nothrow_default_constructible_v<QueryPlanConstraints<LogicalPlan>>);
+    LogicalPlan(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : AnalysisHelper<LogicalPlan>(access, std::move(origin)),
+          logical_fields_(std::tuple<std::optional<bool>, std::optional<bool>,
+              std::optional<AttributeSeqStored>, std::optional<AttributeSeqStored>,
+              std::optional<AttributeSeqStored>, std::optional<AttributeSeqStored>>{}) {
     }
     std::string state_prefix() const override;
 private:
-    const AttributeSeq &child_attributes() const;
-    const AttributeSeq &child_metadata_attributes() const;
-    const AttributeSeq &output_attributes() const;
-    const AttributeSeq &output_metadata_attributes() const;
-    mutable std::once_flag resolved_once_, streaming_once_, child_attrs_once_, child_metadata_once_, output_attrs_once_, output_metadata_once_;
-    mutable bool resolved_ = false, streaming_ = false;
-    mutable std::unique_ptr<AttributeSeq> child_attrs_, child_metadata_attrs_, output_attrs_, output_metadata_attrs_;
+    AttributeSeq child_attributes() const;
+    AttributeSeq child_metadata_attributes() const;
+    AttributeSeq output_attributes() const;
+    AttributeSeq output_metadata_attributes() const;
+    mutable PlanningFields<std::optional<bool>, std::optional<bool>, std::optional<AttributeSeqStored>,
+        std::optional<AttributeSeqStored>, std::optional<AttributeSeqStored>, std::optional<AttributeSeqStored>> logical_fields_;
 };
 class LeafNode : public LeafLike<LogicalPlan> {
 public:
     AttributeSet produced_attributes() const override { return output_set(); }
     virtual Statistics compute_stats(const StatisticsOptions &) const;
 protected:
-    LeafNode() : LeafLike(Children{}) {}
-    LeafNode(PreparedOrigin &&origin, LeafLike<LogicalPlan>::PreparedChildren &&children) noexcept
-        : LeafLike(std::move(origin), std::move(children)) {}
+    LeafNode(PlanningOwnerAccess &access, PreparedOrigin &&origin, LeafLike<LogicalPlan>::PreparedChildren &&children) noexcept
+        : LeafLike(access, std::move(origin), std::move(children)) {}
 };
 class UnaryNode : public UnaryLike<LogicalPlan> {
 public:
     using EqualityFactory = ConstraintOptions::EqualityFactory;
 protected:
-    explicit UnaryNode(Ptr child) : UnaryLike(Children{std::move(child)}) {}
-    UnaryNode(PreparedOrigin &&origin, UnaryLike<LogicalPlan>::PreparedChildren &&children) noexcept
-        : UnaryLike(std::move(origin), std::move(children)) {}
+    UnaryNode(PlanningOwnerAccess &access, PreparedOrigin &&origin, UnaryLike<LogicalPlan>::PreparedChildren &&children) noexcept
+        : UnaryLike(access, std::move(origin), std::move(children)) {}
     ExpressionSet compute_valid_constraints(const ConstraintOptions &options) const override { return child()->constraints(options); }
     ExpressionSet get_all_valid_constraints(const std::vector<Named> &,const ConstraintOptions &,const EqualityFactory &) const;
 };
 class OrderPreservingUnaryNode : public AliasAwareQueryOutputOrdering<UnaryNode> {
 protected:
-    explicit OrderPreservingUnaryNode(Ptr child,AliasProjectionOptions options = {})
-        : AliasAwareQueryOutputOrdering(options,std::move(child)) {}
-    OrderPreservingUnaryNode(PreparedOrigin &&origin, UnaryLike<LogicalPlan>::PreparedChildren &&children,
-            AliasProjectionOptions options) noexcept
-        : AliasAwareQueryOutputOrdering(std::move(origin), options, std::move(children)) {}
+    OrderPreservingUnaryNode(PlanningOwnerAccess &access, PreparedOrigin &&origin,
+            UnaryLike<LogicalPlan>::PreparedChildren &&children, AliasProjectionOptions options) noexcept
+        : AliasAwareQueryOutputOrdering(access, std::move(origin), options, std::move(children)) {}
     std::vector<Named> output_expressions() const override {
         const auto attrs = child()->output();
         return {attrs.begin(),attrs.end()};
@@ -119,7 +120,8 @@ protected:
 };
 class BinaryNode : public BinaryLike<LogicalPlan> {
 protected:
-    BinaryNode(Ptr left,Ptr right) : BinaryLike(Children{std::move(left),std::move(right)}) {}
+    BinaryNode(PlanningOwnerAccess &access, PreparedOrigin &&origin, BinaryLike<LogicalPlan>::PreparedChildren &&children) noexcept
+        : BinaryLike(access, std::move(origin), std::move(children)) {}
 };
 // Scala trait composition retains the actual leaf/unary/binary family. The
 // resolver is passed explicitly from the query configuration snapshot.
@@ -133,36 +135,48 @@ public:
     virtual LogicalPlan::Ptr with_metadata_columns() const override = 0;
 protected:
     using PlanBase::PlanBase;
-    std::vector<std::shared_ptr<const AttributeReference>> metadata_output_without_conflicts(
-        const std::vector<std::shared_ptr<const AttributeReference>> &metadata, const LogicalPlan::Resolver &resolver,
+    std::vector<PlanningBorrow<const AttributeReference>> metadata_output_without_conflicts(
+        const std::vector<PlanningBorrow<const AttributeReference>> &metadata, const LogicalPlan::Resolver &resolver,
         bool rename_on_conflict = true) const {
-        std::vector<std::shared_ptr<const AttributeReference>> from_output;
+        auto access = CurrentAccess::get();
+        std::vector<PlanningBorrow<const AttributeReference>> from_output;
         for (const auto &attribute : this->output()) {
             if (MetadataColumnHelper(attribute).is_metadata_col()) {
-                auto reference = std::dynamic_pointer_cast<const AttributeReference>(attribute);
+                auto reference = access.template cast<const AttributeReference>(attribute);
                 if (!reference) throw std::logic_error("metadata output requires AttributeReference");
                 from_output.push_back(std::move(reference));
             }
         }
         if (!from_output.empty()) return from_output;
         const auto output = this->output_set();
+        const auto output_values = output.iterator();
         auto conflict = [&](const std::string &name) {
-            return std::any_of(output.iterator().begin(),output.iterator().end(),[&](const AttributePtr &a) { return resolver(name,a->name()); });
+            return std::any_of(output_values.begin(), output_values.end(),[&](const AttributePtr &a) { return resolver(name,a->name()); });
         };
-        std::vector<std::shared_ptr<const AttributeReference>> result;
+        std::vector<PlanningBorrow<const AttributeReference>> result;
         for (const auto &attribute : metadata) {
             auto name = attribute->name();
             if (!conflict(name)) result.push_back(attribute);
             else if (rename_on_conflict) {
                 do { name = '_' + name; } while (conflict(name));
-                result.push_back(std::dynamic_pointer_cast<const AttributeReference>(attribute->with_name(std::move(name))));
+                result.push_back(access.template cast<const AttributeReference>(attribute->with_name(std::move(name))));
             }
         }
         return result;
     }
 };
 class OneRowRelation final : public LeafNode {
+private:
+    struct GCArgs { PreparedOrigin origin; LeafLike<LogicalPlan>::PreparedChildren children; };
+    friend struct NodeFactory<OneRowRelation>;
+    static GCArgs prepare(PlanningOwnerAccess &access) {
+        auto origin = capture_origin();
+        auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+        return {std::move(origin), std::move(children)};
+    }
 public:
+    OneRowRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafNode(access, std::move(args.origin), std::move(args.children)) {}
     Attributes output() const override { return {}; }
     std::optional<int64_t> max_rows() const override { return 1; }
     Statistics compute_stats(const StatisticsOptions &) const override { return Statistics(1); }
@@ -174,9 +188,11 @@ protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_expressions(Expressions expressions) const override {
         if (!expressions.empty()) throw std::invalid_argument("OneRowRelation expression arity");
-        return std::make_shared<OneRowRelation>();
+        auto access = CurrentAccess::get();
+        return NodeFactory<OneRowRelation>::make(access);
     }
-    Ptr copy_with_children(Children) const override { return std::make_shared<OneRowRelation>(); }
+    Ptr copy_with_children(Children) const override { auto access = CurrentAccess::get();
+        return NodeFactory<OneRowRelation>::make(access); }
     bool same_parameters(const LogicalPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
 };

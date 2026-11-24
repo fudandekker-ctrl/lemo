@@ -29,8 +29,10 @@ duckdb::LogicalType PlanSchema::data_type() const {
     }
     return unnamed ? duckdb::LogicalType::TUPLE(std::move(children)) : duckdb::LogicalType::STRUCT(std::move(children));
 }
-std::unordered_map<AnyTreeNode::AnyPtr, int64_t> &PlanOperatorIds::get() {
-    static thread_local std::unordered_map<AnyTreeNode::AnyPtr, int64_t> ids;
-    return ids;
+PlanningBorrow<const PlanOperatorIds> PlanOperatorIds::get() {
+    auto access = CurrentAccess::get();
+    return access.host_service<PlanOperatorIds>("query_plan.operator_ids", [](PlanningOwnerAccess &owner) {
+        return NodeFactory<PlanOperatorIds>::make(owner);
+    });
 }
 } // namespace cspark::catalyst

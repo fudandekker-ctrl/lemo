@@ -28,12 +28,15 @@
 
 namespace cspark::catalyst {
 class Project final : public OrderPreservingUnaryNode {
+private:
+    struct GCArgs;
 public:
     using Named = LogicalPlan::Named;
     using ProjectList = std::vector<Named>;
-    Project(ProjectList project_list,Ptr child,AliasProjectionOptions options = {});
-    const ProjectList &project_list() const { return project_list_; }
-    const AliasProjectionOptions &projection_options() const { return alias_projection_options(); }
+    Project(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    auto project_list() const { return this->member_view(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { OrderPreservingUnaryNode::Trace(visitor); fields_.Trace(visitor); }
+    AliasProjectionOptions projection_options() const { return alias_projection_options(); }
     Attributes output() const override;
     Attributes metadata_output() const override;
     bool resolved() const override;
@@ -46,8 +49,8 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    std::vector<Named> output_expressions() const override { return project_list_; }
-    Expressions expression_arguments() const override { return {project_list_.begin(),project_list_.end()}; }
+    std::vector<Named> output_expressions() const override { auto list = project_list(); return {list.begin(), list.end()}; }
+    Expressions expression_arguments() const override { return {project_list().begin(),project_list().end()}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const LogicalPlan &) const override;
@@ -55,92 +58,95 @@ protected:
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::PROJECT}; }
     Ptr do_canonicalize() const override;
     ExpressionSet compute_valid_constraints(const ConstraintOptions &options) const override {
-        return get_all_valid_constraints(project_list_,options,options.null_safe_equality);
+        return get_all_valid_constraints(output_expressions(),options,options.null_safe_equality);
     }
 private:
-    struct Prepared {
+    struct GCArgs {
         PreparedOrigin origin;
         UnaryLike<LogicalPlan>::PreparedChildren children;
-        ProjectList project_list;
+        std::tuple<std::vector<cppgc::Member<const NamedExpression>>, std::optional<bool>> fields;
         AliasProjectionOptions options;
     };
-    static Prepared prepare(ProjectList, Ptr, AliasProjectionOptions);
-    explicit Project(Prepared &&) noexcept;
-    const ProjectList project_list_;
-    mutable std::once_flag resolved_once_;
-    mutable bool resolved_ = false;
+    friend struct NodeFactory<Project>;
+    static GCArgs prepare(PlanningOwnerAccess &, ProjectList, Ptr, AliasProjectionOptions = {});
+    mutable PlanningFields<std::vector<cppgc::Member<const NamedExpression>>, std::optional<bool>> fields_;
 };
 class Filter final : public OrderPreservingUnaryNode, public PredicateHelper {
+private:
+    struct GCArgs;
 public:
-    Filter(Expression::Ptr condition,Ptr child,AliasProjectionOptions options = {});
-    const Expression::Ptr &condition() const { return condition_; }
-    const AliasProjectionOptions &projection_options() const { return alias_projection_options(); }
+    Filter(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Expression::Ptr condition() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { OrderPreservingUnaryNode::Trace(visitor); fields_.Trace(visitor); }
+    AliasProjectionOptions projection_options() const { return alias_projection_options(); }
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override;
     std::optional<int64_t> max_rows_per_partition() const override;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_filter(*this); }
     std::string node_name() const override { return "Filter"; }
-    std::string arg_string(size_t fields) const override { return condition_->simple_string(fields); }
-    std::string code_arguments() const override { return condition_->as_code()+','+child()->as_code(); }
-    JsonFields json_fields() const override { return {{"condition",condition_->to_json()},{"child",child()->to_json()}}; }
+    std::string arg_string(size_t fields) const override { return condition()->simple_string(fields); }
+    std::string code_arguments() const override { return condition()->as_code()+','+child()->as_code(); }
+    JsonFields json_fields() const override { return {{"condition",condition()->to_json()},{"child",child()->to_json()}}; }
 protected:
-    Expressions expression_arguments() const override { return {condition_}; }
+    Expressions expression_arguments() const override { return {condition()}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
-    bool same_parameters(const LogicalPlan &other) const override { return condition_->fast_equals(*static_cast<const Filter &>(other).condition_); }
-    size_t parameter_hash() const override { return condition_->hash_code(); }
+    bool same_parameters(const LogicalPlan &other) const override { return condition()->fast_equals(*static_cast<const Filter &>(other).condition()); }
+    size_t parameter_hash() const override { return condition()->hash_code(); }
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::FILTER}; }
     ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
 private:
-    // Internal legacy-shared construction payload, consumed once by the public
-    // constructor's delegation. It is not a GC argument or external factory.
-    struct Prepared {
+    struct GCArgs {
         PreparedOrigin origin;
         UnaryLike<LogicalPlan>::PreparedChildren children;
-        Expression::Ptr condition;
+        std::tuple<cppgc::Member<const Expression>> fields;
         AliasProjectionOptions options;
-        Prepared(PreparedOrigin &&value, UnaryLike<LogicalPlan>::PreparedChildren &&input,
-                Expression::Ptr predicate, AliasProjectionOptions settings) noexcept
-            : origin(std::move(value)), children(std::move(input)), condition(std::move(predicate)), options(settings) {}
     };
-    static Prepared prepare(Expression::Ptr, Ptr, AliasProjectionOptions);
-    explicit Filter(Prepared &&) noexcept;
-    const Expression::Ptr condition_;
+    friend struct NodeFactory<Filter>;
+    static GCArgs prepare(PlanningOwnerAccess &, Expression::Ptr, Ptr, AliasProjectionOptions = {});
+    PlanningFields<cppgc::Member<const Expression>> fields_;
 };
 class SubqueryAlias final:public OrderPreservingUnaryNode {
+private:
+    struct GCArgs;
 public:
-    SubqueryAlias(AliasIdentifier identifier,Ptr child,AliasProjectionOptions options={});
-    SubqueryAlias(std::string name,Ptr child,AliasProjectionOptions options={}):SubqueryAlias(AliasIdentifier(std::move(name)),std::move(child),options){}
-    SubqueryAlias(std::string name,std::string database,Ptr child,AliasProjectionOptions options={}):SubqueryAlias(AliasIdentifier(std::move(name),{std::move(database)}),std::move(child),options){}
-    SubqueryAlias(std::vector<std::string>multipart,Ptr child,AliasProjectionOptions options={});
-    const AliasIdentifier&identifier()const{return identifier_;}
-    const std::string&alias()const{return identifier_.name;}
+    SubqueryAlias(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    AliasIdentifier identifier() const { return AliasIdentifier(fields_.get<0>(), fields_.get<1>()); }
+    const std::string &alias() const { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { OrderPreservingUnaryNode::Trace(visitor); fields_.Trace(visitor); }
     static std::string generate_subquery_name(const std::string&suffix=""){return "__auto_generated_subquery_name"+suffix;}
     Attributes output()const override;
     Attributes metadata_output()const override;
     std::optional<int64_t>max_rows()const override{return child()->max_rows();}
     std::string node_name()const override{return "SubqueryAlias";}
-    std::string arg_string(size_t)const override{return identifier_.to_string();}
-    std::string code_arguments()const override{return identifier_.to_string()+','+child()->as_code();}
+    std::string arg_string(size_t)const override{return identifier().to_string();}
+    std::string code_arguments()const override{return identifier().to_string()+','+child()->as_code();}
     JsonFields json_fields()const override;
 protected:
     Expressions expression_arguments()const override{return {};}
     Ptr copy_with_expressions(Expressions)const override;
     Ptr copy_with_children(Children)const override;
-    bool same_parameters(const LogicalPlan&p)const override{return identifier_==static_cast<const SubqueryAlias&>(p).identifier_;}
-    size_t parameter_hash()const override{return identifier_.hash_code();}
+    bool same_parameters(const LogicalPlan&p)const override{return identifier()==static_cast<const SubqueryAlias&>(p).identifier();}
+    size_t parameter_hash()const override{return identifier().hash_code();}
     std::vector<TreePattern>node_patterns()const final{return {TreePattern::SUBQUERY_ALIAS};}
     Ptr do_canonicalize()const override{return child()->canonicalized();}
 private:
-    struct Prepared {
+    struct GCArgs {
         PreparedOrigin origin;
         UnaryLike<LogicalPlan>::PreparedChildren children;
-        AliasIdentifier identifier;
+        std::tuple<std::string, std::vector<std::string>> fields;
         AliasProjectionOptions options;
     };
-    static Prepared prepare(AliasIdentifier, Ptr, AliasProjectionOptions);
-    explicit SubqueryAlias(Prepared &&) noexcept;
-    const AliasIdentifier identifier_;
+    friend struct NodeFactory<SubqueryAlias>;
+    static GCArgs prepare(PlanningOwnerAccess &, AliasIdentifier, Ptr, AliasProjectionOptions = {});
+    static GCArgs prepare(PlanningOwnerAccess &, std::vector<std::string>, Ptr, AliasProjectionOptions = {});
+    static GCArgs prepare(PlanningOwnerAccess &access, std::string name, Ptr child, AliasProjectionOptions options = {}) {
+        return prepare(access, AliasIdentifier(std::move(name)), std::move(child), options);
+    }
+    static GCArgs prepare(PlanningOwnerAccess &access, std::string name, std::string database, Ptr child, AliasProjectionOptions options = {}) {
+        return prepare(access, AliasIdentifier(std::move(name), {std::move(database)}), std::move(child), options);
+    }
+    PlanningFields<std::string, std::vector<std::string>> fields_;
 };
 class Distinct final:public UnaryNode {
 public:
@@ -185,27 +191,37 @@ struct SetOperationOptions { bool lazy_output=true; };
 // This base owns no recursive-CTE execution policy.
 class UnionBase : public LogicalPlan {
 public:
-    const Children &children() const final { return children_; }
+    auto children() const -> PlanningChildrenView<const LogicalPlan> final { return this->member_view(fields_.get<0>()); }
     Attributes output() const override;
     Attributes metadata_output() const override { return {}; }
-    const SetOperationOptions &options() const { return options_; }
+    SetOperationOptions options() const { return {fields_.get<1>()}; }
+    void Trace(cppgc::Visitor *visitor) const override { LogicalPlan::Trace(visitor); fields_.Trace(visitor); }
 protected:
-    UnionBase(Children children,SetOperationOptions options);
+    using PreparedChildren = std::vector<cppgc::Member<const LogicalPlan>>;
+    static PreparedChildren prepare_children(PlanningOwnerAccess &, Children);
+    UnionBase(PlanningOwnerAccess &, PreparedOrigin &&, PreparedChildren &&, SetOperationOptions) noexcept;
     Expressions expression_arguments() const override { return {}; }
     ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
 private:
-    const Children children_;
-    const SetOperationOptions options_;
-    mutable std::once_flag output_once_;
-    mutable Attributes output_;
+    mutable PlanningFields<PreparedChildren, bool, std::optional<std::vector<cppgc::Member<const Attribute>>>> fields_;
 };
 class Union final : public UnionBase {
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        PreparedChildren children;
+        SetOperationOptions options;
+        std::tuple<bool, bool, std::optional<bool>> fields;
+    };
+    friend struct NodeFactory<Union>;
+    static GCArgs prepare(PlanningOwnerAccess &, Children, bool = false, bool = false, SetOperationOptions = {});
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, SetOperationOptions options = {}) {
+        return prepare(access, Children{std::move(left), std::move(right)}, false, false, options);
+    }
 public:
-    Union(Children children,bool by_name=false,bool allow_missing_col=false,SetOperationOptions options={});
-    Union(Ptr left,Ptr right,SetOperationOptions options={})
-        : Union(Children{std::move(left),std::move(right)},false,false,options) {}
-    bool by_name() const { return by_name_; }
-    bool allow_missing_col() const { return allow_missing_col_; }
+    Union(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    bool by_name() const { return fields_.get<0>(); }
+    bool allow_missing_col() const { return fields_.get<1>(); }
     bool duplicate_resolved() const;
     bool resolved() const override;
     static Attributes merge_child_outputs(const std::vector<Attributes> &);
@@ -219,15 +235,16 @@ public:
 protected:
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<Union>(std::move(children),by_name_,allow_missing_col_,options());
+        auto access = CurrentAccess::get();
+        return NodeFactory<Union>::make(access, std::move(children), by_name(), allow_missing_col(), options());
     }
     bool same_parameters(const LogicalPlan &) const override;
-    size_t parameter_hash() const override { return static_cast<size_t>(by_name_) | (static_cast<size_t>(allow_missing_col_)<<1); }
+    size_t parameter_hash() const override { return static_cast<size_t>(by_name()) | (static_cast<size_t>(allow_missing_col())<<1); }
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::UNION}; }
+public:
+    void Trace(cppgc::Visitor *visitor) const override { UnionBase::Trace(visitor); fields_.Trace(visitor); }
 private:
-    const bool by_name_,allow_missing_col_;
-    mutable std::once_flag resolved_once_;
-    mutable bool resolved_=false;
+    mutable PlanningFields<bool, bool, std::optional<bool>> fields_;
 };
 struct PartitionExpressionOptions { int32_t num_shuffle_partitions=200; };
 class RepartitionOperation : public UnaryNode {

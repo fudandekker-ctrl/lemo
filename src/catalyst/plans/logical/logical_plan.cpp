@@ -29,24 +29,26 @@ LogicalPlan::Attributes LogicalPlan::metadata_output() const {
     }
     return result;
 }
-std::shared_ptr<const AttributeReference> LogicalPlan::get_metadata_attribute_by_name_opt(const std::string &name,const Resolver &resolver) const {
+PlanningBorrow<const AttributeReference> LogicalPlan::get_metadata_attribute_by_name_opt(const std::string &name,const Resolver &resolver) const {
+    auto access = CurrentAccess::get();
     auto attributes = metadata_output();
     auto regular = output(); attributes.insert(attributes.end(),regular.begin(),regular.end());
     for (const auto &attribute : attributes) {
-        auto reference = std::dynamic_pointer_cast<const AttributeReference>(attribute);
+        auto reference = access.cast<const AttributeReference>(attribute);
         if (!reference) continue;
         auto metadata = MetadataAttributeWithLogicalName::unapply(reference);
         if (metadata && resolver(name,metadata->second)) return metadata->first;
     }
-    return nullptr;
+    return {};
 }
-std::shared_ptr<const AttributeReference> LogicalPlan::get_metadata_attribute_by_name(const std::string &name,const Resolver &resolver) const {
+PlanningBorrow<const AttributeReference> LogicalPlan::get_metadata_attribute_by_name(const std::string &name,const Resolver &resolver) const {
+    auto access = CurrentAccess::get();
     if (auto found = get_metadata_attribute_by_name_opt(name,resolver)) return found;
     auto attributes = metadata_output();
     auto regular = output(); attributes.insert(attributes.end(),regular.begin(),regular.end());
     std::vector<std::string> available;
     for (const auto &attribute : attributes) {
-        auto reference = std::dynamic_pointer_cast<const AttributeReference>(attribute);
+        auto reference = access.cast<const AttributeReference>(attribute);
         if (!reference) continue;
         auto metadata = MetadataAttributeWithLogicalName::unapply(reference);
         if (metadata && std::find(available.begin(),available.end(),metadata->second) == available.end()) available.push_back(metadata->second);
@@ -63,14 +65,20 @@ std::shared_ptr<const AttributeReference> LogicalPlan::get_metadata_attribute_by
     throw NameResolutionError(available.empty()?"UNRESOLVED_COLUMN.WITHOUT_SUGGESTION":"UNRESOLVED_COLUMN.WITH_SUGGESTION","42703",std::move(parameters));
 }
 bool LogicalPlan::is_streaming() const {
-    std::call_once(streaming_once_,[&] { streaming_ = std::any_of(children().begin(),children().end(),[](const Ptr &p) { return p->is_streaming(); }); });
-    return streaming_;
+    auto &slot = logical_fields_.get<0>();
+    if (!slot) {
+        auto next = std::any_of(children().begin(), children().end(), [](const Ptr &p) { return p->is_streaming(); });
+        if (!slot) slot = next;
+    }
+    return *slot;
 }
 bool LogicalPlan::resolved() const {
-    std::call_once(resolved_once_,[&] {
-        resolved_ = std::all_of(expressions().begin(),expressions().end(),[](const ExprPtr &e) { return e->resolved(); }) && children_resolved();
-    });
-    return resolved_;
+    auto &slot = logical_fields_.get<1>();
+    if (!slot) {
+        auto next = std::all_of(expressions().begin(), expressions().end(), [](const ExprPtr &e) { return e->resolved(); }) && children_resolved();
+        if (!slot) slot = next;
+    }
+    return *slot;
 }
 bool LogicalPlan::children_resolved() const { return std::all_of(children().begin(),children().end(),[](const Ptr &p) { return p->resolved(); }); }
 std::string LogicalPlan::state_prefix() const {
@@ -79,33 +87,40 @@ std::string LogicalPlan::state_prefix() const {
     return prefix.empty() && is_streaming() ? "~" : prefix;
 }
 std::string LogicalPlan::verbose_string_with_suffix(size_t fields) const {
-    return QueryPlan<LogicalPlan>::verbose_string(fields) + (stats_cache_ ? ", " + stats_cache_->to_string() : "");
+    const auto &cached = cached_statistics();
+    return QueryPlan<LogicalPlan>::verbose_string(fields) + (cached ? ", " + cached->to_string() : "");
 }
-const AttributeSeq &LogicalPlan::child_attributes() const {
-    std::call_once(child_attrs_once_,[&] {
-        auto attributes = all_attributes();
-        child_attrs_ = std::make_unique<AttributeSeq>(AttributeSeq::from_normal_output(std::move(attributes)));
-    });
-    return *child_attrs_;
+AttributeSeq LogicalPlan::child_attributes() const {
+    auto access = CurrentAccess::get();
+    auto &slot = logical_fields_.get<2>();
+    if (!slot) { auto next = AttributeSeq::from_normal_output(all_attributes()); if (!slot) slot.emplace(FieldCodec<AttributeSeq>::store(access, std::move(next))); }
+    return FieldRead<AttributeSeqStored>::read(access, *slot);
 }
-const AttributeSeq &LogicalPlan::child_metadata_attributes() const {
-    std::call_once(child_metadata_once_,[&] {
+AttributeSeq LogicalPlan::child_metadata_attributes() const {
+    auto access = CurrentAccess::get();
+    auto &slot = logical_fields_.get<3>();
+    if (!slot) {
         Attributes attributes;
         for (const auto &child : children()) {
             auto metadata = child->metadata_output();
             attributes.insert(attributes.end(),metadata.begin(),metadata.end());
         }
-        child_metadata_attrs_ = std::make_unique<AttributeSeq>(std::move(attributes));
-    });
-    return *child_metadata_attrs_;
+        auto next = AttributeSeq(std::move(attributes));
+        if (!slot) slot.emplace(FieldCodec<AttributeSeq>::store(access, std::move(next)));
+    }
+    return FieldRead<AttributeSeqStored>::read(access, *slot);
 }
-const AttributeSeq &LogicalPlan::output_attributes() const {
-    std::call_once(output_attrs_once_,[&] { output_attrs_ = std::make_unique<AttributeSeq>(AttributeSeq::from_normal_output(output())); });
-    return *output_attrs_;
+AttributeSeq LogicalPlan::output_attributes() const {
+    auto access = CurrentAccess::get();
+    auto &slot = logical_fields_.get<4>();
+    if (!slot) { auto next = AttributeSeq::from_normal_output(output()); if (!slot) slot.emplace(FieldCodec<AttributeSeq>::store(access, std::move(next))); }
+    return FieldRead<AttributeSeqStored>::read(access, *slot);
 }
-const AttributeSeq &LogicalPlan::output_metadata_attributes() const {
-    std::call_once(output_metadata_once_,[&] { output_metadata_attrs_ = std::make_unique<AttributeSeq>(metadata_output()); });
-    return *output_metadata_attrs_;
+AttributeSeq LogicalPlan::output_metadata_attributes() const {
+    auto access = CurrentAccess::get();
+    auto &slot = logical_fields_.get<5>();
+    if (!slot) { auto next = AttributeSeq(metadata_output()); if (!slot) slot.emplace(FieldCodec<AttributeSeq>::store(access, std::move(next))); }
+    return FieldRead<AttributeSeqStored>::read(access, *slot);
 }
 LogicalPlan::Named LogicalPlan::resolve_children(const std::vector<std::string> &parts,const Resolver &resolver) const {
     auto found = child_attributes().resolve(parts,resolver);
@@ -119,6 +134,7 @@ LogicalPlan::Named LogicalPlan::resolve_quoted(const std::string &name,const Res
     return resolve(AttributeNameParser::parse_attribute_name(name),resolver);
 }
 LogicalPlan::Attributes LogicalPlan::resolve_schema(const PlanSchema &schema,const Resolver &resolver) const {
+    auto access = CurrentAccess::get();
     Attributes result;
     for (const auto &field : schema.fields) {
         auto found = resolve({field.name},resolver);
@@ -130,7 +146,7 @@ LogicalPlan::Attributes LogicalPlan::resolve_schema(const PlanSchema &schema,con
             }
             throw NameResolutionError("_LEGACY_ERROR_TEMP_1137","",{{"name",field.name},{"outputStr",std::move(output_names)}});
         }
-        auto attribute = std::dynamic_pointer_cast<const AttributeReference>(found);
+        auto attribute = access.cast<const AttributeReference>(found);
         if (!attribute) throw NameResolutionError("_LEGACY_ERROR_TEMP_2030","",{{"plan",this->tree_string()}});
         result.push_back(attribute->with_metadata(field.metadata));
     }
@@ -154,10 +170,10 @@ ExpressionSet UnaryNode::get_all_valid_constraints(const std::vector<Named> &pro
         return result;
     };
     for (const auto &named : project_list) {
-        const auto *alias = dynamic_cast<const Alias *>(named.get());
+        const auto *alias = dynamic_cast<const Alias *>(&*named);
         if (!alias) continue;
         const auto &expression = alias->child();
-        if (dynamic_cast<const Literal *>(expression.get())) {
+        if (dynamic_cast<const Literal *>(&*expression)) {
             all = all.added(null_safe_equal(alias->to_attribute(),expression));
         } else if (expression->deterministic()) {
             auto aliased = all.map([&](const ExprPtr &constraint) {

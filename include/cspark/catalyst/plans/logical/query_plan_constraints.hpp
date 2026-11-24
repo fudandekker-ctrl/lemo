@@ -17,13 +17,15 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/expression_set.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/expressions/attribute_set.hpp"
 #include <mutex>
 
 namespace cspark::catalyst {
 class EqualNullSafe;
 struct ConstraintOptions {
-    using EqualityFactory = std::function<std::shared_ptr<const EqualNullSafe>(const Expression::Ptr &,const Expression::Ptr &)>;
+    using EqualityFactory = PlanningClosure<PlanningBorrow<const EqualNullSafe>(const Expression::Ptr &, const Expression::Ptr &)>;
     bool constraint_propagation_enabled = true;
     // A query-scoped semantic service, consumed synchronously during lazy
     // inference. Only resulting descriptions are retained in the plan cache.
@@ -41,29 +43,37 @@ template<class PlanType> class QueryPlanConstraints : public ConstraintHelper {
 public:
     virtual ~QueryPlanConstraints() = default;
     virtual ExpressionSet constraints(const ConstraintOptions &options) const {
-        std::call_once(constraints_once_, [&] {
-            if (!options.constraint_propagation_enabled) return;
-            const auto valid = valid_constraints(options);
-            const auto additional = infer_additional_constraints(valid);
-            const auto &self = static_cast<const PlanType &>(*this);
-            const auto not_null = construct_is_not_null_constraints(valid,self.output());
-            const auto output = self.output_set();
-            constraints_ = valid.concat(additional.iterator()).concat(not_null.iterator()).filter([&](const Expression::Ptr &expression) {
-                const auto references = expression->references();
-                return !references.empty() && references.subset_of(output) && expression->deterministic();
-            });
-        });
-        return constraints_;
+        auto access = CurrentAccess::get();
+        auto &slot = fields_.template get<1>();
+        if (!slot) {
+            ExpressionSet next;
+            if (options.constraint_propagation_enabled) {
+                const auto valid = valid_constraints(options);
+                const auto additional = infer_additional_constraints(valid);
+                const auto &self = static_cast<const PlanType &>(*this);
+                const auto not_null = construct_is_not_null_constraints(valid, self.output());
+                const auto output = self.output_set();
+                next = valid.concat(additional.iterator()).concat(not_null.iterator()).filter([&](const Expression::Ptr &expression) {
+                    const auto references = expression->references();
+                    return !references.empty() && references.subset_of(output) && expression->deterministic();
+                });
+            }
+            if (!slot) slot.emplace(FieldCodec<ExpressionSet>::store(access, std::move(next)));
+        }
+        return FieldRead<ExpressionSetStored>::read(access, *slot);
     }
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
 protected:
+    QueryPlanConstraints() noexcept : fields_(std::tuple<std::optional<ExpressionSetStored>, std::optional<ExpressionSetStored>>{}) {}
     ExpressionSet valid_constraints(const ConstraintOptions &options) const {
-        std::call_once(valid_constraints_once_, [&] { valid_constraints_ = compute_valid_constraints(options); });
-        return valid_constraints_;
+        auto access = CurrentAccess::get();
+        auto &slot = fields_.template get<0>();
+        if (!slot) { auto next = compute_valid_constraints(options); if (!slot) slot.emplace(FieldCodec<ExpressionSet>::store(access, std::move(next))); }
+        return FieldRead<ExpressionSetStored>::read(access, *slot);
     }
     virtual ExpressionSet compute_valid_constraints(const ConstraintOptions &) const { return {}; }
 private:
-    mutable std::once_flag constraints_once_, valid_constraints_once_;
-    mutable ExpressionSet valid_constraints_;
-    mutable ExpressionSet constraints_;
+    mutable PlanningFields<std::optional<ExpressionSetStored>, std::optional<ExpressionSetStored>> fields_;
+
 };
 } // namespace cspark::catalyst

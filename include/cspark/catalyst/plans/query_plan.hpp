@@ -20,7 +20,8 @@
 #include "cspark/catalyst/expressions/struct_field.hpp"
 #include "cspark/catalyst/expressions/attribute_set.hpp"
 #include "cspark/catalyst/expressions/plan_expression.hpp"
-#include "cspark/catalyst/util/best_effort_lazy_val.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include <unordered_map>
 
 namespace cspark::catalyst {
@@ -31,13 +32,51 @@ struct PlanSchema {
     std::vector<PlanSchemaField> fields;
     duckdb::LogicalType data_type() const;
 };
+template<> struct NativeQualification<PlanSchema> {
+    static PlanSchema prepare(PlanSchema schema) {
+        for (auto &field : schema.fields) field = NativeQualification<StructField>::prepare(std::move(field));
+        return schema;
+    }
+    static void validate(const PlanSchema &schema) {
+        for (const auto &field : schema.fields) NativeQualification<StructField>::validate(field);
+    }
+};
 namespace detail {
 // C++ self-type mixin marker for the ReferenceAllColumns trait.
 class ReferenceAllColumnsMarker { public: virtual ~ReferenceAllColumnsMarker() = default; };
 }
-class PlanOperatorIds {
+struct PlanOperatorIdHash {
+    size_t operator()(const cppgc::Member<const AnyTreeNode> &key) const {
+        auto access = CurrentAccess::get(); return access.identity_hash(access.local(key));
+    }
+};
+struct PlanOperatorIdEquals {
+    bool operator()(const cppgc::Member<const AnyTreeNode> &left, const cppgc::Member<const AnyTreeNode> &right) const {
+        auto access = CurrentAccess::get(); return access.same_identity(access.local(left), access.local(right));
+    }
+};
+template<> struct PlanningNativePolicy<PlanOperatorIdHash> : std::true_type {};
+template<> struct PlanningNativePolicy<PlanOperatorIdEquals> : std::true_type {};
+class PlanOperatorIds final : public execution::PlanningHeapObject {
+    using Ids = std::unordered_map<cppgc::Member<const AnyTreeNode>, int64_t, PlanOperatorIdHash, PlanOperatorIdEquals>;
+    struct GCArgs { std::tuple<Ids> fields; };
+    friend struct NodeFactory<PlanOperatorIds>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {{Ids{}}}; }
 public:
-    static std::unordered_map<AnyTreeNode::AnyPtr, int64_t> &get();
+    PlanOperatorIds(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    static PlanningBorrow<const PlanOperatorIds> get();
+    void set(AnyTreeNode::AnyPtr node, int64_t id) const {
+        auto access = CurrentAccess::get(); fields_.get<0>().insert_or_assign(access.member(node), id);
+    }
+    std::optional<int64_t> lookup(AnyTreeNode::AnyPtr node) const {
+        auto access = CurrentAccess::get(); const auto &ids = fields_.get<0>();
+        const auto found = ids.find(access.member(node));
+        return found == ids.end() ? std::nullopt : std::optional<int64_t>(found->second);
+    }
+    void clear() const { fields_.get<0>().clear(); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+private:
+    mutable PlanningFields<Ids> fields_;
 };
 // Existential QueryPlan[_] role. The same LP/PP object supplies the view;
 // it is not another tree, owner, evaluator or serialization representation.
@@ -59,8 +98,8 @@ public:
     using Condition = typename TreeNode<PlanType>::Condition;
     using OutputRule = std::function<std::optional<std::pair<Ptr, AttrMapping>>(const Ptr &)>;
     virtual Attributes output() const = 0;
-    virtual std::vector<std::shared_ptr<const SortOrder>> output_ordering() const { return {}; }
-    AttributeSet output_set() const { return *cached(output_set_, &QueryPlan::compute_output_set); }
+    virtual std::vector<execution::PlanningBorrow<const SortOrder>> output_ordering() const { return {}; }
+    AttributeSet output_set() const { return cached_value<0>(&QueryPlan::compute_output_set); }
     AttributeSet input_set() const {
         if (this->children().size() == 1) return this->children()[0]->output_set();
         std::vector<AttributeSet> sets;
@@ -68,10 +107,13 @@ public:
         return AttributeSet::from_attribute_sets(sets);
     }
     virtual AttributeSet produced_attributes() const { return {}; }
-    virtual AttributeSet references() const { return *cached(references_, &QueryPlan::compute_references); }
-    virtual bool deterministic() const { return *cached(deterministic_, &QueryPlan::compute_deterministic); }
+    virtual AttributeSet references() const { return cached_value<1>(&QueryPlan::compute_references); }
+    virtual bool deterministic() const { return cached_value<2>(&QueryPlan::compute_deterministic); }
     AttributeSet missing_input() const { return references().difference(input_set()); }
-    const Expressions &expressions() const { return *cached(expressions_, &QueryPlan::compute_expressions); }
+    auto expressions() const {
+        ensure_expressions();
+        return this->member_view(*cache_fields_.template get<3>());
+    }
     Ptr map_expressions(const std::function<ExprPtr(const ExprPtr &)> &function) const {
         Expressions replacement;
         bool changed = false;
@@ -116,7 +158,10 @@ public:
     Ptr transform_all_expressions_with_subqueries(const Expression::Rule &rule) const {
         return transform_with_subqueries([&](const Ptr &p) -> std::optional<Ptr> { return p->transform_expressions(rule); });
     }
-    const Children &subqueries() const { return *cached(subqueries_, &QueryPlan::compute_subqueries); }
+    auto subqueries() const {
+        ensure_subqueries();
+        return this->member_view(*cache_fields_.template get<4>());
+    }
     Children subqueries_all() const {
         Children top;
         this->foreach([&](const Ptr &p) { top.insert(top.end(), p->subqueries().begin(), p->subqueries().end()); });
@@ -134,7 +179,7 @@ public:
     Ptr transform_up_with_subqueries(const Rule &rule) const {
         return this->transform_up([&](const Ptr &p) -> std::optional<Ptr> {
             auto transformed = p->transform_expressions_up([&](const ExprPtr &e) -> std::optional<ExprPtr> {
-                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(e.get()))
+                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(&*e))
                     return pe->with_new_plan_node(expression_plan(*pe)->transform_up_with_subqueries(rule));
                 return {};
             });
@@ -145,7 +190,7 @@ public:
         return this->transform_down_with_pruning(condition, id, [&](const Ptr &p) -> std::optional<Ptr> {
             auto transformed = apply_rule(rule, p);
             return transformed->transform_expressions_down([&](const ExprPtr &e) -> std::optional<ExprPtr> {
-                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(e.get()))
+                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(&*e))
                     return pe->with_new_plan_node(expression_plan(*pe)->transform_down_with_subqueries_and_pruning(condition, id, rule));
                 return {};
             });
@@ -156,7 +201,7 @@ public:
             auto transformed = p->transform_expressions_up_with_pruning([&](const TreePatternBits &bits) {
                 return bits.contains_pattern(TreePattern::PLAN_EXPRESSION) && condition(bits);
             }, unknown_rule_id, [&](const ExprPtr &e) -> std::optional<ExprPtr> {
-                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(e.get()))
+                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(&*e))
                     return pe->with_new_plan_node(expression_plan(*pe)->transform_up_with_subqueries_and_pruning(condition, id, rule));
                 return {};
             });
@@ -178,14 +223,19 @@ public:
         return result;
     }
     std::vector<typename TreeNode<PlanType>::AnyPtr> inner_children() const override {
-        return {subqueries().begin(), subqueries().end()};
+        auto queries = subqueries();
+        return {queries.begin(), queries.end()};
     }
     virtual Attributes all_attributes() const {
         Attributes result;
         for (const auto &child : this->children()) { auto attrs = child->output(); result.insert(result.end(), attrs.begin(), attrs.end()); }
         return result;
     }
-    const PlanSchema &schema() const { return *cached(schema_, &QueryPlan::compute_schema); }
+    const PlanSchema &schema() const {
+        auto &slot = cache_fields_.template get<5>();
+        if (!slot) { auto next = qualify_native(compute_schema()); if (!slot) slot.emplace(std::move(next)); }
+        return slot->get();
+    }
     std::string schema_string() const {
         std::string text = "root\n";
         for (const auto &field : schema().fields)
@@ -201,34 +251,44 @@ public:
         const auto arguments = this->arg_string(max_fields);
         return "\n" + formatted_node_name() + (arguments.empty() ? "\n" : "\nArguments: " + arguments + "\n");
     }
-    bool is_canonicalized_plan() const { return canonicalized_plan_.load(); }
-    Ptr canonicalized() const { return cached(canonicalized_, &QueryPlan::compute_canonicalized); }
+    bool is_canonicalized_plan() const { return cache_fields_.template get<7>(); }
+    Ptr canonicalized() const {
+        auto access = CurrentAccess::get();
+        auto &slot = cache_fields_.template get<6>();
+        if (!slot) { auto next = compute_canonicalized(); if (!slot) slot = access.member(next); }
+        return access.local(slot);
+    }
+    void Trace(cppgc::Visitor *visitor) const {
+        TreeNode<PlanType>::Trace(visitor);
+        cache_fields_.Trace(visitor);
+    }
     bool same_result(const PlanType &other) const { return canonicalized()->fast_equals(*other.canonicalized()); }
     size_t semantic_hash() const { return canonicalized()->hash_code(); }
     static ExprPtr normalize_expressions(const ExprPtr &expression, const Attributes &input) {
+        auto access = CurrentAccess::get();
         std::unordered_map<ExprId, int64_t, ExprIdHash> ordinals;
         for (size_t i = 0; i < input.size(); ++i) ordinals.emplace(input[i]->expr_id(), static_cast<int64_t>(i));
         auto transformed = expression->transform_up([&](const ExprPtr &e) -> std::optional<ExprPtr> {
-            if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(e.get())) {
+            if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(&*e)) {
                 auto plan = expression_plan(*pe)->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
                     return bits.contains_pattern(TreePattern::OUTER_REFERENCE);
                 }, unknown_rule_id, [&](const ExprPtr &outer) -> std::optional<ExprPtr> {
-                    if (const auto *ref = dynamic_cast<const OuterReference *>(outer.get())) {
+                    if (const auto *ref = dynamic_cast<const OuterReference *>(&*outer)) {
                         auto normalized = normalize_expressions(ref->expression(), input);
-                        auto named = std::dynamic_pointer_cast<const NamedExpression>(normalized);
+                        auto named = access.template cast<const NamedExpression>(normalized);
                         if (!named) throw std::logic_error("outer normalization lost NamedExpression");
-                        return std::make_shared<OuterReference>(std::move(named));
+                        return NodeFactory<OuterReference>::make(access, std::move(named));
                     }
                     return {};
                 });
                 return pe->with_new_plan_node(std::move(plan));
             }
-            if (const auto *attribute = dynamic_cast<const AttributeReference *>(e.get())) {
+            if (const auto *attribute = dynamic_cast<const AttributeReference *>(&*e)) {
                 const auto found = ordinals.find(attribute->expr_id());
                 if (found != ordinals.end()) return attribute->with_expr_id(ExprId(found->second));
             }
-            if (const auto *alias = dynamic_cast<const Alias *>(e.get()))
-                return std::make_shared<Alias>(alias->child(), alias->name(), ExprId(0), alias->qualifier(),
+            if (const auto *alias = dynamic_cast<const Alias *>(&*e))
+                return NodeFactory<Alias>::make(access, alias->child(), alias->name(), ExprId(0), alias->qualifier(),
                     alias->explicit_metadata(), alias->non_inheritable_metadata_keys());
             return {};
         });
@@ -236,8 +296,8 @@ public:
     }
     Ptr rewrite_attrs(const AttributeMap<AttributePtr> &mapping) const {
         return transform_expressions([&](const ExprPtr &e) -> std::optional<ExprPtr> {
-            if (const auto *attribute = dynamic_cast<const AttributeReference *>(e.get())) return update_attr(*attribute, mapping);
-            if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(e.get()))
+            if (const auto *attribute = dynamic_cast<const AttributeReference *>(&*e)) return update_attr(*attribute, mapping);
+            if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(&*e))
                 return pe->with_new_plan_node(update_outer_references_in_subquery(expression_plan(*pe), mapping));
             return {};
         });
@@ -253,7 +313,7 @@ public:
                 mapping.insert(mapping.end(), result.second.begin(), result.second.end());
                 return result.first;
             });
-            if (!mapping.empty() && !dynamic_cast<const detail::ReferenceAllColumnsMarker *>(plan.get())) {
+            if (!mapping.empty() && !dynamic_cast<const detail::ReferenceAllColumnsMarker *>(&*plan)) {
                 AttrMapping relevant;
                 const auto refs = plan->references();
                 for (const auto &entry : mapping) if (refs.contains(*entry.first)) relevant.push_back(entry);
@@ -293,7 +353,8 @@ public:
     }
 protected:
     static Ptr expression_plan(const PlanExpressionNode &expression) {
-        auto plan = std::dynamic_pointer_cast<const PlanType>(expression.plan_node());
+        auto access = CurrentAccess::get();
+        auto plan = access.template cast<const PlanType>(expression.plan_node());
         if (!plan) throw std::invalid_argument("QueryPlan subquery belongs to an incompatible plan family");
         return plan;
     }
@@ -303,15 +364,13 @@ protected:
         if (auto id = this->get_tag_value(TreeNodeTag<int>{"wholeStageCodegenId"})) name += " [codegen id : " + std::to_string(*id) + ']';
         return name;
     }
-    QueryPlan() = default;
     using PreparedOrigin = typename TreeNode<PlanType>::PreparedOrigin;
-    explicit QueryPlan(PreparedOrigin &&origin) noexcept
-        : TreeNode<PlanType>(std::move(origin)) {
-        static_assert(std::is_nothrow_default_constructible_v<Cache<AttributeSet, true>>);
-        static_assert(std::is_nothrow_default_constructible_v<Cache<Expressions, false>>);
-        static_assert(std::is_nothrow_default_constructible_v<Cache<PlanSchema, false>>);
-        static_assert(std::is_nothrow_default_constructible_v<Cache<PlanType, true>>);
-    }
+    QueryPlan(execution::PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
+        : TreeNode<PlanType>(access, std::move(origin)), cache_fields_(std::tuple<
+            std::optional<AttributeSetStored>, std::optional<AttributeSetStored>, std::optional<bool>,
+            std::optional<std::vector<cppgc::Member<const Expression>>>,
+            std::optional<std::vector<cppgc::Member<const PlanType>>>,
+            std::optional<QualifiedNative<PlanSchema>>, cppgc::Member<const PlanType>, bool>{}) {}
     // Explicit Product replacement: only ordinary constructor expressions,
     // in constructor/sequence order. Nodes retain their typed nested fields;
     // copy reconstructs the same shape and preserves all non-expression args.
@@ -323,14 +382,15 @@ protected:
         return bits;
     }
     virtual Ptr do_canonicalize() const {
+        auto access = CurrentAccess::get();
         Children children;
         for (const auto &child : this->children()) children.push_back(child->canonicalized());
         int64_t id = -1;
         const auto input = all_attributes();
         auto normalized = map_expressions([&](const ExprPtr &e) -> ExprPtr {
-            if (const auto *alias = dynamic_cast<const Alias *>(e.get()))
-                return std::make_shared<Alias>(normalize_expressions(alias->child(), input), "", ExprId(++id), alias->qualifier());
-            if (const auto *attribute = dynamic_cast<const AttributeReference *>(e.get())) {
+            if (const auto *alias = dynamic_cast<const Alias *>(&*e))
+                return NodeFactory<Alias>::make(access, normalize_expressions(alias->child(), input), "", ExprId(++id), alias->qualifier());
+            if (const auto *attribute = dynamic_cast<const AttributeReference *>(&*e)) {
                 const bool found = std::any_of(input.begin(), input.end(), [&](const auto &a) { return a->expr_id() == attribute->expr_id(); });
                 if (!found) return attribute->with_expr_id(ExprId(++id))->canonicalized();
             }
@@ -340,9 +400,8 @@ protected:
     }
 private:
     std::string operator_id() const {
-        const auto &ids = PlanOperatorIds::get();
-        const auto found = ids.find(this->any_self());
-        return found == ids.end() ? "unknown" : std::to_string(found->second);
+        const auto id = PlanOperatorIds::get()->lookup(this->any_self());
+        return id ? std::to_string(*id) : "unknown";
     }
     static void require_plan(const Ptr &plan) { if (!plan) throw std::invalid_argument("null QueryPlan replacement"); }
     static Ptr apply_rule(const Rule &rule, const Ptr &input) {
@@ -352,90 +411,99 @@ private:
         return AttributeSet::from_expressions(Expressions(attributes.begin(), attributes.end()));
     }
     static AttributePtr update_attr(const AttributeReference &attribute, const AttributeMap<AttributePtr> &mapping) {
+        auto access = CurrentAccess::get();
         auto target = mapping.get(attribute);
         if (!target) return attribute.to_attribute();
-        return std::make_shared<AttributeReference>(attribute.name(), (*target)->data_type(), attribute.nullable(),
+        return NodeFactory<AttributeReference>::make(access, attribute.name(), (*target)->data_type(), attribute.nullable(),
             attribute.metadata(), (*target)->expr_id(), attribute.qualifier(), (*target)->type_annotations());
     }
 protected:
     virtual Ptr update_outer_references_in_subquery(const Ptr &plan, const AttributeMap<AttributePtr> &mapping) const {
+        auto access = CurrentAccess::get();
         return plan->transform_down([&](const Ptr &p) -> std::optional<Ptr> {
             return p->transform_expressions([&](const ExprPtr &e) -> std::optional<ExprPtr> {
-                if (const auto *outer = dynamic_cast<const OuterReference *>(e.get())) {
-                    if (const auto *attribute = dynamic_cast<const AttributeReference *>(outer->expression().get()))
-                        return std::make_shared<OuterReference>(update_attr(*attribute, mapping));
+                if (const auto *outer = dynamic_cast<const OuterReference *>(&*e)) {
+                    if (const auto *attribute = dynamic_cast<const AttributeReference *>(&*outer->expression()))
+                        return NodeFactory<OuterReference>::make(access, update_attr(*attribute, mapping));
                 }
-                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(e.get()))
+                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(&*e))
                     return pe->with_new_plan_node(update_outer_references_in_subquery(expression_plan(*pe), mapping));
                 return {};
             });
         });
     }
 private:
-    // Same atomic publication as the original BestEffortLazyVal variants,
-    // but computation is a member operation rather than a persistent allocated
-    // std::function capturing this. Construction leaves every cache empty.
-    template<class T, bool Transient> struct Cache {
-        mutable std::shared_ptr<const T> value;
-        mutable std::atomic<bool> compute_enabled{true};
-    };
-    template<class T, bool Transient>
-    std::shared_ptr<const T> cached(const Cache<T, Transient> &slot,
-            std::shared_ptr<const T> (QueryPlan::*compute)() const) const {
-        auto value = std::atomic_load(&slot.value);
-        if (value) return value;
-        if (Transient || slot.compute_enabled.load()) {
-            auto next = (this->*compute)();
-            if (!next) throw std::logic_error("QueryPlan cache compute cannot return null");
-            std::shared_ptr<const T> expected;
-            std::atomic_compare_exchange_strong(&slot.value, &expected, next);
-            if (!Transient) slot.compute_enabled.store(false);
+    // Owner-confined cache publication preserves first successful publication:
+    // compute and all allocations finish before changing the persistent slot.
+    // A throwing computation leaves it empty, and reentrant computation cannot
+    // replace a result that an inner invocation already published.
+    template<std::size_t I, class F> auto cached_value(F compute) const {
+        auto &slot = cache_fields_.template get<I>();
+        auto access = CurrentAccess::get();
+        if constexpr (I == 2) {
+            if (!slot) { auto next = (this->*compute)(); if (!slot) slot.emplace(next); }
+            return *slot;
+        } else {
+            if (!slot) {
+                auto next = (this->*compute)();
+                auto stored = FieldCodec<AttributeSet>::store(access, std::move(next));
+                if (!slot) slot.emplace(std::move(stored));
+            }
+            return FieldRead<AttributeSetStored>::read(access, *slot);
         }
-        return std::atomic_load(&slot.value);
     }
-    std::shared_ptr<const AttributeSet> compute_output_set() const {
-        return std::make_shared<const AttributeSet>(attribute_set(output()));
+    void ensure_expressions() const {
+        auto &slot = cache_fields_.template get<3>();
+        if (slot) return;
+        auto values = expression_arguments();
+        auto access = CurrentAccess::get();
+        std::vector<cppgc::Member<const Expression>> stored;
+        stored.reserve(values.size());
+        for (const auto &value : values) stored.push_back(access.member(value));
+        if (!slot) slot.emplace(std::move(stored));
     }
-    std::shared_ptr<const AttributeSet> compute_references() const {
-        return std::make_shared<const AttributeSet>(AttributeSet::from_expressions(expressions()).difference(produced_attributes()));
-    }
-    std::shared_ptr<const bool> compute_deterministic() const {
-        const bool deterministic = std::all_of(expressions().begin(), expressions().end(), [](const auto &e) { return e->deterministic(); }) &&
-            std::all_of(this->children().begin(), this->children().end(), [](const auto &c) { return c->deterministic(); });
-        return std::make_shared<const bool>(deterministic);
-    }
-    std::shared_ptr<const Expressions> compute_expressions() const {
-        return std::make_shared<const Expressions>(expression_arguments());
-    }
-    std::shared_ptr<const Children> compute_subqueries() const {
+    void ensure_subqueries() const {
+        auto &slot = cache_fields_.template get<4>();
+        if (slot) return;
         Children queries;
         for (const auto &e : expressions()) if (e->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {
             auto plans = e->template collect<Ptr>([](const ExprPtr &node) -> std::optional<Ptr> {
-                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(node.get())) return expression_plan(*pe);
+                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(&*node)) return expression_plan(*pe);
                 return {};
             });
             queries.insert(queries.end(), plans.begin(), plans.end());
         }
-        return std::make_shared<const Children>(std::move(queries));
+        auto access = CurrentAccess::get();
+        std::vector<cppgc::Member<const PlanType>> stored;
+        stored.reserve(queries.size());
+        for (const auto &query : queries) stored.push_back(access.member(query));
+        if (!slot) slot.emplace(std::move(stored));
     }
-    std::shared_ptr<const PlanSchema> compute_schema() const {
+    AttributeSet compute_output_set() const { return attribute_set(output()); }
+    AttributeSet compute_references() const {
+        auto values = expressions();
+        return AttributeSet::from_expressions(Expressions(values.begin(), values.end())).difference(produced_attributes());
+    }
+    bool compute_deterministic() const {
+        return std::all_of(expressions().begin(), expressions().end(), [](const auto &e) { return e->deterministic(); }) &&
+            std::all_of(this->children().begin(), this->children().end(), [](const auto &c) { return c->deterministic(); });
+    }
+    PlanSchema compute_schema() const {
         PlanSchema schema;
         for (const auto &a : output()) schema.fields.push_back({a->name(), a->data_type(), a->nullable(), a->metadata(), a->type_annotations()});
-        return std::make_shared<const PlanSchema>(std::move(schema));
+        return schema;
     }
     Ptr compute_canonicalized() const {
         auto plan = do_canonicalize(); require_plan(plan);
-        if (plan.get() == this) plan = this->make_copy(this->children());
-        plan->canonicalized_plan_.store(true);
+        if (&*plan == this) { auto children = this->children(); plan = this->make_copy(Children(children.begin(), children.end())); }
+        static_cast<const QueryPlan &>(*plan).cache_fields_.template get<7>() = true;
         return plan;
     }
-    Cache<AttributeSet, true> output_set_, references_;
-    Cache<bool, false> deterministic_;
-    Cache<Expressions, false> expressions_;
-    Cache<Children, true> subqueries_;
-    Cache<PlanSchema, false> schema_;
-    Cache<PlanType, true> canonicalized_;
-    mutable std::atomic<bool> canonicalized_plan_{false};
+    mutable PlanningFields<std::optional<AttributeSetStored>, std::optional<AttributeSetStored>, std::optional<bool>,
+        std::optional<std::vector<cppgc::Member<const Expression>>>,
+        std::optional<std::vector<cppgc::Member<const PlanType>>>,
+        std::optional<QualifiedNative<PlanSchema>>, cppgc::Member<const PlanType>, bool> cache_fields_;
+
 };
 template<class BasePlan> class ReferenceAllColumns : public BasePlan, public detail::ReferenceAllColumnsMarker {
 public:
