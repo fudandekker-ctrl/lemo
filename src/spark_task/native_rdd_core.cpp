@@ -81,28 +81,32 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
             parts->at(size_t(partition.index())).get() == &partition, "native RDD compute received a foreign source partition");
         require(context->partition_id() == partition.index(), "native RDD partition differs from its TaskContext");
     };
+    if (direct->domain == DirectDomain::Inputless)
+        require(parts->size() == 1 && parts->front().get() == &partition && partition.index() == 0 && context->partition_id() == 0,
+            "native inputless leaf compute received a foreign partition/TaskContext");
     if (direct->domain == DirectDomain::Window) {
-        actual_partition();
+        require(partition.index() >= 0 && size_t(partition.index()) < parts->size() &&
+            parts->at(size_t(partition.index())).get() == &partition && context->partition_id() == partition.index(),
+            "native Window compute received a foreign partition/TaskContext");
         throw std::logic_error("native Window compute requires actual selected Shuffle IO; use Worker EP execution");
     }
     if (direct->domain == DirectDomain::Coalesced) {
         auto boundary = std::dynamic_pointer_cast<const NativeCoalescedRDD>(direct->boundary.lock());
         require(bool(boundary), "native Coalesce direct domain lost its actual dependency boundary");
-        (void)boundary->actual_partition(partition); actual_partition();
+        (void)boundary->actual_partition(partition);
+        require(context->partition_id() == partition.index(), "native Coalesce partition differs from its actual TaskContext");
         throw std::logic_error("native Coalesce direct compute requires separate RDD/Task partition binding; use Worker EP execution");
     }
     if (direct->domain == DirectDomain::Union) {
         auto boundary = std::dynamic_pointer_cast<const NativeUnionRDD>(direct->boundary.lock());
         require(bool(boundary), "native Union direct domain lost its actual dependency boundary");
-        (void)boundary->actual_partition(partition); actual_partition();
+        (void)boundary->actual_partition(partition);
+        require(context->partition_id() == partition.index(), "native Union partition differs from its actual TaskContext");
         throw std::logic_error("native Union direct compute requires separate RDD/Task partition binding; use Worker EP execution");
     }
     if (direct->domain == DirectDomain::Shuffle)
         throw std::logic_error("native Shuffle RDD compute requires actual local Shuffle IO; use Worker EP execution");
-    actual_partition();
-    if (direct->domain == DirectDomain::Inputless)
-        require(parts->size() == 1 && partition.index() == 0 && context->partition_id() == 0,
-            "native inputless leaf compute received a foreign partition/TaskContext");
+    if (direct->domain == DirectDomain::FixedSource) actual_partition();
     auto task_services = std::dynamic_pointer_cast<const NativeRDDTaskServices>(services_);
     require(bool(task_services), "native RDD compute requires actual task-local execution services");
     std::optional<NativeFixedInputUris> selected;

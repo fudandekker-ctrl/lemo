@@ -257,7 +257,7 @@ e::SparkPlan::Attributes NativeRDDOutputLayout::business_attributes() const {
 void NativeRDDOutputLayout::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
 void NativeRDDOutputLayout::validate(const NativeBatchPlanningRDD &actual_owner, const Schema &schema) const {
     const auto local_owner = owner();
-    require(local_owner.get() == &actual_owner && same_attributes(actual_attributes(local_owner), business_attributes()) &&
+    require(local_owner == actual_owner.self() && same_attributes(actual_attributes(local_owner), business_attributes()) &&
         schema == storage_schema(), "native output layout differs from actual RDD owner/physical schema");
 }
 void NativeRDDOutputLayout::validate_native(const NativeBatchPlanningRDD &actual_owner, d::LogicalOperator &root,
@@ -294,17 +294,19 @@ void require_collect_child(const e::CollectLimitExec &node,const NativeBatchPlan
         "native Collect parent differs from actual child computation");
     // This increment accepts the genuine fixed-source chain only. Merely
     // advertising Single or matching attributes does not qualify another leaf.
-    const NativeBatchPlanningRDD *current=&parent;
-    while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(current))current=narrow->parent().get();
-    require(dynamic_cast<const NativeDataSourcePlanningRDD *>(current),"native Collect requires its actual fixed-source chain");
+    auto access=e::CurrentAccess::get();
+    auto current=parent.self();
+    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current))current=narrow->parent();
+    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)),"native Collect requires its actual fixed-source chain");
 }
 
 void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node,const NativeBatchPlanningRDD &parent) {
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
         "native TakeOrdered parent differs from actual child computation");
-    const NativeBatchPlanningRDD *current=&parent;
-    while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(current))current=narrow->parent().get();
-    require(dynamic_cast<const NativeDataSourcePlanningRDD *>(current),"native TakeOrdered requires its actual fixed-source unary chain");
+    auto access=e::CurrentAccess::get();
+    auto current=parent.self();
+    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current))current=narrow->parent();
+    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)),"native TakeOrdered requires its actual fixed-source unary chain");
 }
 std::vector<uint32_t> take_ordered_ordinals(const e::TakeOrderedAndProjectExec &node) {
     require(!node.sort_order().empty(),"native TakeOrdered requires ordering keys");
@@ -835,11 +837,12 @@ void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Att
     }
 }
 void metadata(const e::window::WindowExec &node) {
+    auto access=e::CurrentAccess::get();
     require(!node.window_expressions().empty() && !node.order_spec().empty(),
         "native Window first profile requires ordered ranking");
     require(node.child() && !node.child()->output().empty() &&
-        (node.partition_spec().empty()?bool(dynamic_cast<const c::SinglePartition *>(node.child()->output_partitioning().get())):
-            bool(dynamic_cast<const c::HashPartitioning *>(node.child()->output_partitioning().get()))) &&
+        (node.partition_spec().empty()?bool(access.cast<const c::SinglePartition>(node.child()->output_partitioning())):
+            bool(access.cast<const c::HashPartitioning>(node.child()->output_partitioning()))) &&
         e::exchange::ValidateRequirements::validate_node(node),
         node.partition_spec().empty()?"native Window requires its actual complete Single input and ordering":
             "native Window requires its actual complete Hash input and ordering");
@@ -882,8 +885,8 @@ void metadata(const e::window::WindowExec &node) {
                 "native Window expression ORDER differs from its actual operator");
         const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
         require(frame && frame->frame_type()==c::RowFrame &&
-            dynamic_cast<const c::UnboundedPreceding *>(frame->lower().get()) &&
-            dynamic_cast<const c::CurrentRow *>(frame->upper().get()),
+            access.cast<const c::UnboundedPreceding>(frame->lower()) &&
+            access.cast<const c::CurrentRow>(frame->upper()),
             "native Window first profile requires the analyzed ranking ROWS frame");
         require(std::find(ids.begin(),ids.end(),alias->expr_id())==ids.end(),
             "native Window result identity shadows an actual input/result");
@@ -923,7 +926,7 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
             "native Window requires matching complete ordinary bucket indices");
     }
     if(node.partition_spec().empty()) {
-        require(dynamic_cast<const c::SinglePartition *>(exchange->output_partitioning().get()) &&
+        require(c::CurrentAccess::get().cast<const c::SinglePartition>(exchange->output_partitioning()) &&
             parts->size()==1 && !shuffle->hash_binding(),
             "native Window global ranking requires original Single Shuffle");
     } else {
@@ -944,7 +947,7 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
     e::PlanningBorrow<const NativeBatchPlanningRDD> source=shuffle->parent();
     while (const auto narrow=c::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(source)) {
         const auto pp=narrow->region();
-        require((dynamic_cast<const e::ProjectExec *>(pp.get()) || dynamic_cast<const e::FilterExec *>(pp.get())) &&
+        require((c::CurrentAccess::get().cast<const e::ProjectExec>(pp) || c::CurrentAccess::get().cast<const e::FilterExec>(pp)) &&
             !narrow->sort_binding() && !narrow->limit_binding(),
             "native Window first input requires fixed-source Project/Filter");
         for (const auto &expression : pp->expressions())
@@ -963,7 +966,7 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
                 "native Window input changed its actual fixed-source partition index");
         source=actual_parent;
     }
-    require(dynamic_cast<const NativeDataSourcePlanningRDD *>(source.get()) && source->get_num_partitions()>0 &&
+    require(c::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(source) && source->get_num_partitions()>0 &&
         source->context()==parent.context() && source->services()==parent.services(),
         "native Window first input requires its actual positive fixed-source domain");
     return shuffle->hash_binding();
@@ -991,7 +994,7 @@ void NativeWindowBinding::validate(const e::window::WindowExec &node, const Nati
 void NativeWindowBinding::validate_prepared(const e::window::WindowExec &node,
         e::PlanningBorrow<const e::window::WindowExec> actual, NativeRDDOutputLayout::Ptr layout,
         NativeHashShuffleBinding::Ptr hash, const NativeBatchPlanningRDD &parent) {
-    require(actual && layout->owner().get() == &parent && node.fast_equals(*actual),
+    require(actual && layout->owner() == parent.self() && node.fast_equals(*actual),
         "native Window immutable actual plan/parent differs");
     require(window_parent_scope(node, parent) == hash, "native Window Hash binding differs from its actual immutable owner");
     layout->validate(parent, native_rdd_task_output_schema(parent));
