@@ -21,7 +21,7 @@
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
 #include "cspark/catalyst/plans/join_types.hpp"
-#include "cspark/catalyst/plans/logical/hints.hpp"
+#include "cspark/catalyst/plans/logical/planning_native_hints.hpp"
 #include <tuple>
 #include "cspark/catalyst/plans/physical/partitioning.hpp"
 #include "cspark/catalyst/identifiers.hpp"
@@ -439,13 +439,19 @@ private:
     mutable PlanningFields<bool,bool,std::optional<StoredOutput>> fields_;
 };
 class Join final : public BinaryNode, public PredicateHelper {
+private:
+    using StoredCondition=std::optional<cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin;BinaryLike<LogicalPlan>::PreparedChildren children;std::tuple<cppgc::Member<const JoinType>,StoredCondition,QualifiedNative<JoinHint>,std::optional<bool>> fields; };
+    friend struct NodeFactory<Join>;
+    static GCArgs prepare(PlanningOwnerAccess &,Ptr,Ptr,JoinType::Ptr,std::optional<Expression::Ptr> = {},JoinHint = JoinHint::NONE);
 public:
-    Join(Ptr left,Ptr right,JoinType::Ptr join_type,std::optional<Expression::Ptr> condition={},JoinHint hint=JoinHint::NONE);
-    const JoinType::Ptr &join_type() const { return join_type_; }
-    const std::optional<Expression::Ptr> &condition() const { return condition_; }
-    const JoinHint &hint() const { return hint_; }
+    Join(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { BinaryNode::Trace(visitor);fields_.Trace(visitor); }
+    JoinType::Ptr join_type() const { auto access=CurrentAccess::get();return access.local(fields_.get<0>()); }
+    std::optional<Expression::Ptr> condition() const { auto access=CurrentAccess::get();return FieldRead<StoredCondition>::read(access,fields_.get<1>()); }
+    const JoinHint &hint() const { return fields_.get<2>().get(); }
     static Attributes compute_output(const JoinType::Ptr &,Attributes,Attributes);
-    Attributes output() const override { return compute_output(join_type_,left()->output(),right()->output()); }
+    Attributes output() const override { return compute_output(join_type(),left()->output(),right()->output()); }
     Attributes metadata_output() const override;
     std::optional<int64_t> max_rows() const override;
     bool duplicate_resolved() const;
@@ -457,7 +463,7 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return condition_ ? Expressions{*condition_} : Expressions{}; }
+    Expressions expression_arguments() const override { const auto value=condition();return value ? Expressions{*value} : Expressions{}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const LogicalPlan &) const override;
@@ -466,11 +472,7 @@ protected:
     Ptr do_canonicalize() const override;
     ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
 private:
-    const JoinType::Ptr join_type_;
-    const std::optional<Expression::Ptr> condition_;
-    const JoinHint hint_;
-    mutable std::once_flag resolved_except_natural_once_;
-    mutable bool resolved_except_natural_ = false;
+    mutable PlanningFields<cppgc::Member<const JoinType>,StoredCondition,QualifiedNative<JoinHint>,std::optional<bool>> fields_;
 };
 class GlobalLimit final : public UnaryNode {
 private:

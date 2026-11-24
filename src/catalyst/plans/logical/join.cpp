@@ -19,7 +19,7 @@
 
 namespace cspark::catalyst {
 namespace {
-template<class T> bool is(const JoinType::Ptr &type) { return dynamic_cast<const T *>(type.get()) != nullptr; }
+template<class T> bool is(const JoinType::Ptr &type) { auto access=CurrentAccess::get();return bool(access.cast<const T>(type)); }
 size_t hint_hash(const JoinHint &hint) {
     size_t hash=0;
     for (const auto &side : {hint.left_hint,hint.right_hint}) {
@@ -29,14 +29,21 @@ size_t hint_hash(const JoinHint &hint) {
     return hash;
 }
 }
-Join::Join(Ptr left,Ptr right,JoinType::Ptr type,std::optional<Expression::Ptr> condition,JoinHint hint)
-    : BinaryNode(std::move(left),std::move(right)),join_type_(std::move(type)),condition_(std::move(condition)),hint_(std::move(hint)) {
-    if (!join_type_) throw std::invalid_argument("null Join type");
-    if (condition_ && !*condition_) throw std::invalid_argument("null Join condition");
+Join::GCArgs Join::prepare(PlanningOwnerAccess &access,Ptr left,Ptr right,JoinType::Ptr type,std::optional<Expression::Ptr> condition,JoinHint hint) {
+    Children raw{std::move(left),std::move(right)};
+    auto origin=capture_origin();
+    auto children=BinaryLike<LogicalPlan>::prepare_children(access,std::move(raw));
+    if (!type) throw std::invalid_argument("null Join type");
+    if (condition && !*condition) throw std::invalid_argument("null Join condition");
+    StoredCondition stored;
+    if (condition) stored=access.member(*condition);
+    return {std::move(origin),std::move(children),{access.member(type),std::move(stored),qualify_native(std::move(hint)),std::nullopt}};
 }
+Join::Join(PlanningOwnerAccess &access,GCArgs &&args) noexcept
+    :BinaryNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
 LogicalPlan::Attributes Join::compute_output(const JoinType::Ptr &type,Attributes left,Attributes right) {
     if (!type) throw std::invalid_argument("null Join type");
-    if (const auto *existence=dynamic_cast<const ExistenceJoin *>(type.get())) { left.push_back(existence->exists());return left; }
+    if (const auto existence=CurrentAccess::get().cast<const ExistenceJoin>(type)) { left.push_back(existence->exists());return left; }
     if (LeftExistence::unapply(type)) return left;
     if (is<RightOuter>(type) || is<FullOuter>(type)) for (auto &attribute : left) attribute=attribute->with_nullability(true);
     if (is<LeftOuter>(type) || is<LeftSingle>(type) || is<FullOuter>(type)) for (auto &attribute : right) attribute=attribute->with_nullability(true);
@@ -45,21 +52,21 @@ LogicalPlan::Attributes Join::compute_output(const JoinType::Ptr &type,Attribute
 }
 LogicalPlan::Attributes Join::metadata_output() const {
     auto result=left()->metadata_output();
-    if (LeftExistence::unapply(join_type_)) return result;
+    if (LeftExistence::unapply(join_type())) return result;
     const auto right_metadata=right()->metadata_output();
     result.insert(result.end(),right_metadata.begin(),right_metadata.end());
     return result;
 }
 std::optional<int64_t> Join::max_rows() const {
-    if (is<LeftSemi>(join_type_) || is<LeftAnti>(join_type_)) return left()->max_rows();
-    if (!(is<Inner>(join_type_) || is<Cross>(join_type_) || is<FullOuter>(join_type_) ||
-        is<LeftOuter>(join_type_) || is<RightOuter>(join_type_) || is<LeftSingle>(join_type_))) return {};
+    if (is<LeftSemi>(join_type()) || is<LeftAnti>(join_type())) return left()->max_rows();
+    if (!(is<Inner>(join_type()) || is<Cross>(join_type()) || is<FullOuter>(join_type()) ||
+        is<LeftOuter>(join_type()) || is<RightOuter>(join_type()) || is<LeftSingle>(join_type()))) return {};
     auto l=left()->max_rows(),r=right()->max_rows();
     if (!l || !r) return {};
     BigInt min=0;
-    if (is<LeftOuter>(join_type_) || is<LeftSingle>(join_type_)) min=*l;
-    else if (is<RightOuter>(join_type_)) min=*r;
-    else if (is<FullOuter>(join_type_)) min=BigInt(*l)+*r;
+    if (is<LeftOuter>(join_type()) || is<LeftSingle>(join_type())) min=*l;
+    else if (is<RightOuter>(join_type())) min=*r;
+    else if (is<FullOuter>(join_type())) min=BigInt(*l)+*r;
     BigInt result=BigInt(*l)* *r;
     if (result<min) result=min;
     if (result<std::numeric_limits<int64_t>::min() || result>std::numeric_limits<int64_t>::max()) return {};
@@ -67,65 +74,70 @@ std::optional<int64_t> Join::max_rows() const {
 }
 bool Join::duplicate_resolved() const { return left()->output_set().intersect(right()->output_set()).empty(); }
 bool Join::resolved_except_natural() const {
-    std::call_once(resolved_except_natural_once_,[&] {
-        resolved_except_natural_=children_resolved() &&
-            std::all_of(expressions().begin(),expressions().end(),[](const Expression::Ptr &e) { return e->resolved(); }) &&
-            duplicate_resolved() && (!condition_ || (*condition_)->data_type().EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN));
-    });
-    return resolved_except_natural_;
+    auto &cached=fields_.get<3>();
+    if (!cached) {
+        const auto values=expressions();
+        const auto predicate=condition();
+        const bool result=children_resolved() &&
+            std::all_of(values.begin(),values.end(),[](const Expression::Ptr &e) { return e->resolved(); }) &&
+            duplicate_resolved() && (!predicate || (*predicate)->data_type().EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN));
+        cached=result;
+    }
+    return *cached;
 }
 bool Join::resolved() const {
-    return !(is<NaturalJoin>(join_type_) || is<UsingJoin>(join_type_)) && resolved_except_natural();
+    return !(is<NaturalJoin>(join_type()) || is<UsingJoin>(join_type())) && resolved_except_natural();
 }
 ExpressionSet Join::compute_valid_constraints(const ConstraintOptions &options) const {
-    if (is<InnerLike>(join_type_)) {
+    if (is<InnerLike>(join_type())) {
         auto result=left()->constraints(options).concat(right()->constraints(options).iterator());
-        return condition_ ? result.concat(ExpressionSet(split_conjunctive_predicates(*condition_)).iterator()) : result;
+        return condition() ? result.concat(ExpressionSet(split_conjunctive_predicates(*condition())).iterator()) : result;
     }
-    if (is<LeftSemi>(join_type_) && condition_) {
-        return left()->constraints(options).concat(ExpressionSet(split_conjunctive_predicates(*condition_)).iterator());
+    if (is<LeftSemi>(join_type()) && condition()) {
+        return left()->constraints(options).concat(ExpressionSet(split_conjunctive_predicates(*condition())).iterator());
     }
-    if (LeftExistence::unapply(join_type_) || is<LeftOuter>(join_type_) || is<LeftSingle>(join_type_)) return left()->constraints(options);
-    if (is<RightOuter>(join_type_)) return right()->constraints(options);
+    if (LeftExistence::unapply(join_type()) || is<LeftOuter>(join_type()) || is<LeftSingle>(join_type())) return left()->constraints(options);
+    if (is<RightOuter>(join_type())) return right()->constraints(options);
     return {};
 }
 std::vector<TreePattern> Join::node_patterns() const {
     std::vector<TreePattern> result{TreePattern::JOIN};
-    if (is<InnerLike>(join_type_)) result.push_back(TreePattern::INNER_LIKE_JOIN);
-    else if (is<LeftOuter>(join_type_) || is<FullOuter>(join_type_) || is<RightOuter>(join_type_) || is<LeftSingle>(join_type_)) result.push_back(TreePattern::OUTER_JOIN);
-    else if (LeftSemiOrAnti::unapply(join_type_)) result.push_back(TreePattern::LEFT_SEMI_OR_ANTI_JOIN);
-    else if (is<NaturalJoin>(join_type_) || is<UsingJoin>(join_type_)) result.push_back(TreePattern::NATURAL_LIKE_JOIN);
+    if (is<InnerLike>(join_type())) result.push_back(TreePattern::INNER_LIKE_JOIN);
+    else if (is<LeftOuter>(join_type()) || is<FullOuter>(join_type()) || is<RightOuter>(join_type()) || is<LeftSingle>(join_type())) result.push_back(TreePattern::OUTER_JOIN);
+    else if (LeftSemiOrAnti::unapply(join_type())) result.push_back(TreePattern::LEFT_SEMI_OR_ANTI_JOIN);
+    else if (is<NaturalJoin>(join_type()) || is<UsingJoin>(join_type())) result.push_back(TreePattern::NATURAL_LIKE_JOIN);
     return result;
 }
 LogicalPlan::Ptr Join::do_canonicalize() const {
-    auto normalized=std::static_pointer_cast<const Join>(QueryPlan<LogicalPlan>::do_canonicalize());
-    return std::make_shared<Join>(normalized->left(),normalized->right(),normalized->join_type_,normalized->condition_,JoinHint::NONE);
+    auto access=CurrentAccess::get();
+    auto normalized=access.cast<const Join>(QueryPlan<LogicalPlan>::do_canonicalize());
+    return NodeFactory<Join>::make(CurrentAccess::get(),normalized->left(),normalized->right(),normalized->join_type(),normalized->condition(),JoinHint::NONE);
 }
 LogicalPlan::Ptr Join::copy_with_children(Children children) const {
-    return std::make_shared<Join>(children.at(0),children.at(1),join_type_,condition_,hint_);
+    return NodeFactory<Join>::make(CurrentAccess::get(),children.at(0),children.at(1),join_type(),condition(),hint());
 }
 LogicalPlan::Ptr Join::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size()!=(condition_ ? 1u : 0u)) throw std::invalid_argument("Join condition arity");
-    return std::make_shared<Join>(left(),right(),join_type_,condition_ ? std::optional<Expression::Ptr>(expressions.at(0)) : std::nullopt,hint_);
+    if (expressions.size()!=(condition() ? 1u : 0u)) throw std::invalid_argument("Join condition arity");
+    return NodeFactory<Join>::make(CurrentAccess::get(),left(),right(),join_type(),condition() ? std::optional<Expression::Ptr>(expressions.at(0)) : std::nullopt,hint());
 }
 bool Join::same_parameters(const LogicalPlan &other) const {
     const auto &join=static_cast<const Join &>(other);
-    return *join_type_==*join.join_type_ && hint_==join.hint_ && bool(condition_)==bool(join.condition_) &&
-        (!condition_ || (*condition_)->fast_equals(**join.condition_));
+    return *join_type()==*join.join_type() && hint()==join.hint() && bool(condition())==bool(join.condition()) &&
+        (!condition() || (*condition())->fast_equals(**join.condition()));
 }
-size_t Join::parameter_hash() const { return join_type_->hash_code() ^ hint_hash(hint_) ^ (condition_ ? (*condition_)->hash_code()+1 : 0); }
+size_t Join::parameter_hash() const { return join_type()->hash_code() ^ hint_hash(hint()) ^ (condition() ? (*condition())->hash_code()+1 : 0); }
 std::string Join::arg_string(size_t fields) const {
-    auto result=join_type_->to_string();
-    if (condition_) result+=", "+(*condition_)->simple_string(fields);
-    if (!hint_.is_empty()) result+=", "+hint_.to_string();
+    auto result=join_type()->to_string();
+    if (condition()) result+=", "+(*condition())->simple_string(fields);
+    if (!hint().is_empty()) result+=", "+hint().to_string();
     return result;
 }
 std::string Join::code_arguments() const {
-    return left()->as_code()+','+right()->as_code()+','+join_type_->to_string()+','+
-        (condition_ ? (*condition_)->as_code() : "None")+','+hint_.to_string();
+    return left()->as_code()+','+right()->as_code()+','+join_type()->to_string()+','+
+        (condition() ? (*condition())->as_code() : "None")+','+hint().to_string();
 }
 AnyTreeNode::JsonFields Join::json_fields() const {
-    return {{"left",left()->to_json()},{"right",right()->to_json()},{"joinType",quote_json(join_type_->to_string())},
-        {"condition",condition_ ? (*condition_)->to_json() : "null"},{"hint",quote_json(hint_.to_string())}};
+    return {{"left",left()->to_json()},{"right",right()->to_json()},{"joinType",quote_json(join_type()->to_string())},
+        {"condition",condition() ? (*condition())->to_json() : "null"},{"hint",quote_json(hint().to_string())}};
 }
 } // namespace cspark::catalyst
