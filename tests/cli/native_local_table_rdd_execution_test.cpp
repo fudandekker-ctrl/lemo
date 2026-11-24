@@ -30,6 +30,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <type_traits>
 #include <string>
 #include <vector>
 namespace {
@@ -39,6 +40,13 @@ namespace e = execution;
 namespace p = physical;
 namespace d = duckdb;
 namespace fs = std::filesystem;
+template<class T> using Borrow = e::PlanningBorrow<const T>;
+template<class T, class... Args> Borrow<T> make(Args &&...args) {
+    auto access = e::CurrentAccess::get(); return c::NodeFactory<T>::make(access, std::forward<Args>(args)...);
+}
+template<class T, class U> Borrow<std::remove_const_t<T>> cast(const e::PlanningBorrow<U> &value) {
+    return e::CurrentAccess::get().cast<const std::remove_const_t<T>>(value);
+}
 class FixtureFailure final : public std::runtime_error { public: using std::runtime_error::runtime_error; };
 void check(bool value,const char *message) { if (!value) throw FixtureFailure(message); }
 enum class Phase { Session, ToRDD, Lower };
@@ -82,6 +90,17 @@ private:
 };
 class Services final : public NativeRDDPlanningServices {
 public:
+    static std::shared_ptr<Services> create(std::shared_ptr<NativePlanningRuntime> runtime, std::shared_ptr<NativeSparkContext> context) {
+        auto value = std::shared_ptr<Services>(new Services(std::move(runtime), std::move(context)));
+        value->owner_ = value; return value;
+    }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if (!value) throw std::invalid_argument("missing native family fixture services");
+        auto owner = value->owner_.lock();
+        if (!owner || owner.get() != value.get() || owner.owner_before(value) || value.owner_before(owner) ||
+            !NativePlanningRuntime::is_native_safe(value->runtime_) || !NativeSparkContext::is_native_safe(value->context_))
+            throw std::invalid_argument("foreign native family fixture services backing");
+    }
     Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
         : runtime_(std::move(runtime)), context_(std::move(context)) {}
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
@@ -92,17 +111,39 @@ public:
 private:
     const std::shared_ptr<NativePlanningRuntime> runtime_;
     const std::shared_ptr<NativeSparkContext> context_;
+    std::weak_ptr<Services> owner_;
 };
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::Services>> {
+    static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value) { validate(value); return value; }
+    static void validate(const std::shared_ptr<::Services> &value) { ::Services::validate(value); }
+};
+} // namespace cspark::catalyst
+namespace {
 class Hints final : public c::HintErrorHandler {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<Hints>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
-    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
-    void hint_overridden(const c::HintInfo &) override { fail(); }
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { fail(); }
+    void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("LocalTable fixture has no hints"); }
 };
+class SplitCounter final : public e::PlanningHeapObject {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<SplitCounter>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    SplitCounter(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
+    mutable int value = 0;
+};
+using SplitCapture = std::tuple<Borrow<SplitCounter>>;
 void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     std::string excluded;
     for(const auto *name:{"OptimizeRand","ReorderAssociativeOperator","EliminateSerialization",
@@ -112,68 +153,81 @@ void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     }
     conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
 }
-std::shared_ptr<const NativeLocalRelationData> snapshot(const std::shared_ptr<d::Connection> &connection,const std::string &sql) {
+std::shared_ptr<const NativeLocalRelationData> snapshot(const NativePlanningConnection &owner,const std::string &sql) {
+    auto connection=owner.get();
     auto result=connection->Query(sql);if(result->HasError())throw std::runtime_error(result->GetError());
     std::vector<d::unique_ptr<d::DataChunk>> chunks;
     std::vector<std::reference_wrapper<d::DataChunk>> refs;
     while(auto chunk=result->Fetch())chunks.push_back(std::move(chunk));
     for(auto &chunk:chunks)refs.emplace_back(*chunk);
-    return std::make_shared<NativeLocalRelationData>(connection,result->GetTypes(),refs);
+    return std::make_shared<NativeLocalRelationData>(owner,result->GetTypes(),refs);
 }
 class ForeignData final : public c::LocalRelationData {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<ForeignData>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
+    ForeignData(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : LocalRelationData(access) {}
     uint64_t row_count() const override { return 1; }
-    const d::vector<d::LogicalType> &types() const override { return types_; }
+    const d::vector<d::LogicalType> &types() const override {
+        static const d::vector<d::LogicalType> types{d::LogicalType::BIGINT,d::LogicalType::VARCHAR}; return types;
+    }
     bool equals(const c::LocalRelationData &other) const override { return this==&other; }
-private:
-    const d::vector<d::LogicalType> types_{d::LogicalType::BIGINT,d::LogicalType::VARCHAR};
 };
 enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project };
 struct Built {
     NativeRDDExecution execution;
-    std::weak_ptr<NativeReadSession> session;
+    std::weak_ptr<d::Connection> session_connection;
     std::weak_ptr<NativePlanningRuntime> runtime;
     std::weak_ptr<d::Connection> snapshot_connection;
     std::weak_ptr<const NativeLocalRelationData> data;
     std::weak_ptr<NativeLocalTableRDD> rdd;
     std::string oracle;
+    bool planning_heap_closed = false;
 };
 Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative negative=Negative::None) {
-    auto runtime=std::make_shared<NativePlanningRuntime>();
-    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+    std::optional<Built> built;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread_context = util::ThreadContext::bind_root();
+
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(runtime,context);
-    auto connection=std::make_shared<d::Connection>(runtime->database());
-    auto snapshot_connection=std::make_shared<d::Connection>(runtime->database());
-    auto data=snapshot(snapshot_connection,sql);
+    auto services=Services::create(runtime,context);
+    auto connection_lease = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection=connection_lease.get();
+    auto snapshot_owner=NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+    auto snapshot_connection=snapshot_owner.get();
+    auto data=snapshot(snapshot_owner,sql);
     if(negative==Negative::ZeroColumns) {
         d::DataChunk zero;zero.InitializeEmpty({});zero.SetChildCardinality(3);
-        data=std::make_shared<NativeLocalRelationData>(snapshot_connection,d::vector<d::LogicalType>{},
+        data=std::make_shared<NativeLocalRelationData>(snapshot_owner,d::vector<d::LogicalType>{},
             std::vector<std::reference_wrapper<d::DataChunk>>{zero});
     }
     c::LogicalPlan::Attributes attributes;
     for(const auto &type:data->types()) {
         const auto id=c::ExprId::new_expr_id();(void)c::ExprId::new_expr_id();
-        attributes.push_back(std::make_shared<c::AttributeReference>("duplicate",type,true,c::Metadata{},id));
+        attributes.push_back(make<c::AttributeReference>("duplicate",type,true,c::Metadata{},id));
     }
-    std::shared_ptr<const c::LocalRelationData> rows=negative==Negative::Foreign?
-        std::shared_ptr<const c::LocalRelationData>(std::make_shared<ForeignData>()):catalyst_local_relation_data(data);
-    c::LogicalPlan::Ptr logical=std::make_shared<c::LocalRelation>(attributes,rows,negative==Negative::Streaming);
-    if(negative==Negative::Shuffle)logical=std::make_shared<c::Repartition>(1,true,logical);
-    if(negative==Negative::Project)logical=std::make_shared<c::Project>(c::Project::ProjectList{
-        std::make_shared<c::Alias>(attributes.at(0),"changed"),attributes.at(1)},logical);
-    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    Borrow<c::LocalRelationData> rows=negative==Negative::Foreign?
+        Borrow<c::LocalRelationData>(make<ForeignData>()):catalyst_local_relation_data(data);
+    c::LogicalPlan::Ptr logical=make<c::LocalRelation>(attributes,rows,negative==Negative::Streaming);
+    if(negative==Negative::Shuffle)logical=make<c::Repartition>(1,true,logical);
+    if(negative==Negative::Project)logical=make<c::Project>(c::Project::ProjectList{
+        make<c::Alias>(attributes.at(0),"changed"),attributes.at(1)},logical);
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     if(negative==Negative::Project)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or(std::string{})+",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation");
     NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=parallelism;
-    std::shared_ptr<NativeReadSession> session;
+    NativeReadSession::Ptr session;
     try {
-        session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
-            std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+        session=NativeReadSession::create(access, connection_lease,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+            make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
             NativeReadCachePolicy::DisabledRegistration,options);
     } catch(const std::exception &error) { throw ObservedFailure(Phase::Session,error.what()); }
-    std::shared_ptr<e::SQLExecutionRDD> wrapper;
-    try { auto qe=session->execute_plan(logical);wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd()); }
+    Borrow<e::SQLPlanningRDD> wrapper;
+    try { auto qe=session->execute_plan(logical);wrapper=cast<e::SQLPlanningRDD>(qe->to_rdd()); }
     catch(const std::exception &error) { throw ObservedFailure(Phase::ToRDD,error.what()); }
     const Schema storage{{17,"stored_key",encode_duckdb_type(d::LogicalType::BIGINT),true},
         {83,"stored_value",encode_duckdb_type(d::LogicalType::VARCHAR),true}};
@@ -183,9 +237,9 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         throw FixtureFailure("LocalTable composition was unexpectedly enabled");
     }
     check(bool(wrapper),"LocalTable did not use original QueryExecution/SQLExecutionRDD");
-    auto local=std::dynamic_pointer_cast<NativeLocalTableRDD>(wrapper->sql_rdd);
-    check(local && typeid(*local)==typeid(NativeLocalTableRDD) && local->region()==local->scan() &&
-        local->native_data()==data && local->dependencies()->empty() && local->task_inputs().empty(),
+    auto local=cast<NativeLocalTablePlanningRDD>(wrapper->sql_rdd());
+    check(local && typeid(*local->typed_core())==typeid(NativeLocalTableRDD) && local->region()==local->scan() &&
+        local->native_data()==native_local_relation_data(*rows) && local->native_data()->shares_backing(*data) && local->dependencies()->empty() && local->task_inputs().empty(),
         "LocalTable root is not its actual independent native-owned RDD");
     check(parallelism && *parallelism>0 && local->leaf_node_default_parallelism()==*parallelism &&
         local->slice_offset()==0 && local->slice_count()==data->row_count() && local->get_num_partitions()==1,
@@ -193,10 +247,17 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     const auto parts=local->partitions();const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->at(0));
     check(parts->size()==1 && part && part->index()==0 && part->offset()==0 && part->count()==data->row_count(),
         "LocalTable RDD lost its single actual partition");
-    const auto partitioning=std::dynamic_pointer_cast<const c::UnknownPartitioning>(local->scan()->output_partitioning());
+    const auto partitioning=cast<const c::UnknownPartitioning>(local->scan()->output_partitioning());
     check(bool(partitioning),"single-slice adapter rewrote Spark LocalTableScan UnknownPartitioning");
+    check(services->compilations == 0, "independent planning view must not compile before export");
     auto execution=[&] {
-        try { return lower_native_rdd_execution(wrapper,{p::PlanId(170),0},p::SessionId(171),storage); }
+        try {
+            const auto sealed = e::export_execution_rdd(wrapper);
+            check(sealed == wrapper->sql_core() && services->compilations == 1,
+                "owner export must seal the same independent core exactly once");
+            check(e::export_execution_rdd(wrapper) == sealed && services->compilations == 1,
+                "repeated export must reuse the original sealed computation");
+            return lower_native_rdd_execution(wrapper,{p::PlanId(170),0},p::SessionId(171),storage); }
         catch(const std::exception &error) { throw ObservedFailure(Phase::Lower,error.what()); }
     }();
     check(execution.query.validation && validate_plan(execution.query).size()==1 && execution.query.stages.size()==1,
@@ -212,8 +273,14 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         execution.public_schema.fields[0].name=="duplicate" && execution.public_schema.fields[1].name=="duplicate" &&
         execution.output_expr_ids[0]==attributes[0]->expr_id() && execution.output_expr_ids[1]==attributes[1]->expr_id() &&
         execution.output_expr_ids[0]!=execution.output_expr_ids[1],"LocalTable public ordinal/ExprId/duplicate labels changed");
-    check(services->compilations==1,"independent LocalTable was not compiled exactly once");
-    return {std::move(execution),session,runtime,snapshot_connection,data,local,sql};
+    check(services->compilations==2,"independent LocalTable requires one owner seal and one EP encoding");
+    built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,local->typed_core(),sql,false});
+
+    });
+    host.collect();
+    host.close();
+    built->planning_heap_closed = true;
+    return std::move(*built);
 }
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
@@ -222,7 +289,7 @@ void run(const Directory &directory) {
     std::vector<Built> plans;
     plans.push_back(compile(one,3)); // min(N=1,P=3)==1; no synthetic Gather.
     plans.push_back(compile(three,1)); // min(N=3,P=1)==1; full row bag in one native slice.
-    for(const auto &built:plans)check(built.session.expired() && built.runtime.expired() &&
+    for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() &&
         built.snapshot_connection.expired() && built.data.expired() && built.rdd.expired(),
         "persisted LocalTable EP retained a Session/RDD/native snapshot connection owner");
     rejects(Phase::ToRDD,"native LocalTableScan requires leafNodeDefaultParallelism",[&]{(void)compile(three,{});});

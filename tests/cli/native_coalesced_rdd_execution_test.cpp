@@ -25,6 +25,7 @@
 #include <set>
 #include <unordered_set>
 #include <memory>
+#include <type_traits>
 #include <string>
 #include <vector>
 namespace {
@@ -34,6 +35,13 @@ namespace e = execution;
 namespace p = physical;
 namespace d = duckdb;
 namespace fs = std::filesystem;
+template<class T> using Borrow = e::PlanningBorrow<const T>;
+template<class T, class... Args> Borrow<T> make(Args &&...args) {
+    auto access = e::CurrentAccess::get(); return c::NodeFactory<T>::make(access, std::forward<Args>(args)...);
+}
+template<class T, class U> Borrow<std::remove_const_t<T>> cast(const e::PlanningBorrow<U> &value) {
+    return e::CurrentAccess::get().cast<const std::remove_const_t<T>>(value);
+}
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &message) {
     try { action(); } catch (const std::exception &error) {
@@ -65,6 +73,17 @@ private:
 };
 class Services final : public NativeRDDPlanningServices {
 public:
+    static std::shared_ptr<Services> create(std::shared_ptr<NativePlanningRuntime> runtime, std::shared_ptr<NativeSparkContext> context) {
+        auto value = std::shared_ptr<Services>(new Services(std::move(runtime), std::move(context)));
+        value->owner_ = value; return value;
+    }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if (!value) throw std::invalid_argument("missing native family fixture services");
+        auto owner = value->owner_.lock();
+        if (!owner || owner.get() != value.get() || owner.owner_before(value) || value.owner_before(owner) ||
+            !NativePlanningRuntime::is_native_safe(value->runtime_) || !NativeSparkContext::is_native_safe(value->context_))
+            throw std::invalid_argument("foreign native family fixture services backing");
+    }
     Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
         : runtime_(std::move(runtime)), context_(std::move(context)) {}
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
@@ -75,17 +94,39 @@ public:
 private:
     const std::shared_ptr<NativePlanningRuntime> runtime_;
     const std::shared_ptr<NativeSparkContext> context_;
+    std::weak_ptr<Services> owner_;
 };
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::Services>> {
+    static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value) { validate(value); return value; }
+    static void validate(const std::shared_ptr<::Services> &value) { ::Services::validate(value); }
+};
+} // namespace cspark::catalyst
+namespace {
 class Hints final : public c::HintErrorHandler {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<Hints>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
-    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
-    void hint_overridden(const c::HintInfo &) override { fail(); }
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { fail(); }
+    void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("Coalesce fixture has no hints"); }
 };
+class SplitCounter final : public e::PlanningHeapObject {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<SplitCounter>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    SplitCounter(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
+    mutable int value = 0;
+};
+using SplitCapture = std::tuple<Borrow<SplitCounter>>;
 void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     std::string excluded;
     for(const auto *name:{"OptimizeRand","ReorderAssociativeOperator","EliminateSerialization",
@@ -104,21 +145,27 @@ struct Case {
 };
 struct Built {
     NativeRDDExecution execution;
-    std::weak_ptr<NativeReadSession> session;
+    std::weak_ptr<d::Connection> session_connection;
     std::weak_ptr<NativePlanningRuntime> runtime;
-    std::weak_ptr<const NativeFixedInput> input;
+    bool planning_heap_closed = false;
     Case scenario;
     size_t tasks;
     std::vector<fs::path> files;
 };
 Built compile(const std::vector<fs::path> &files, Case scenario) {
+    std::optional<Built> built;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread_context = util::ThreadContext::bind_root();
+
     auto fixed = discover_parquet_table(files);
-    auto runtime = std::make_shared<NativePlanningRuntime>();
-    auto context = std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
-    auto services = std::make_shared<Services>(runtime, context);
-    auto connection = std::make_shared<d::Connection>(runtime->database());
-    auto conf = std::make_shared<sql::internal::SQLConf>();
+    auto services = Services::create(runtime, context);
+    auto connection_lease = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection = connection_lease.get();
+    auto conf = sql::internal::SQLConf::create_native_safe();
     configure(conf);
     if (scenario.consumer == Consumer::Filter || scenario.consumer == Consumer::Chain || scenario.consumer == Consumer::Empty) {
         auto excluded = conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("") +
@@ -128,12 +175,12 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
             excluded += ",org.apache.spark.sql.catalyst.optimizer.CollapseProject,org.apache.spark.sql.catalyst.optimizer.ColumnPruning";
         conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
     }
-    auto session = NativeReadSession::create(connection, make_bound_native_read_catalog(), std::make_shared<Hints>(), conf,
-        std::make_shared<sql::ExperimentalMethods>(), services, make_native_read_log_diagnostics(),
+    auto session = NativeReadSession::create(access, connection_lease, make_bound_native_read_catalog(access), make<Hints>(), c::NativeSQLConfLease::acquire(conf),
+        make<sql::ExperimentalMethods>(), make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))), make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration, NativeReadSessionOptions{});
-    auto splits = std::make_shared<std::atomic<int>>(0);
+    auto splits = make<SplitCounter>();
     const auto provider = make_native_fixed_read_builder({{"fixed", fixed}}, [splits, scenario](p::SourcePartitionDomain domain) {
-        ++*splits;
+        ++splits->value;
         if (!scenario.row_ranges) return p::fixed_source_domain_partitions(domain);
         check(domain.ranges.size() == 1 && !domain.empty, "row-range fixture requires one actual file occurrence");
         check(domain.ranges[0].row_groups.size() == 5, "row-range fixture requires five actual row-group boundaries");
@@ -145,64 +192,64 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     });
     auto query = test::scan_query_fixture("fixed", fixed);
     test::query_outputs(query, {{"key", test::query_column(query, 1, "key")}, {"value", test::query_column(query, 1, "value")}});
-    auto projected = std::dynamic_pointer_cast<const c::Project>(build_catalyst_query(*connection, query, provider));
+    auto projected = cast<const c::Project>(build_catalyst_query(*connection, query, provider));
     check(bool(projected), "fixed query omitted its original Project");
     c::LogicalPlan::Ptr input = projected->child();
     if (scenario.project_filter || scenario.empty) {
         const auto fields = input->output();
         const c::Expression::Ptr predicate = scenario.empty
-            ? c::Expression::Ptr(std::make_shared<c::And>(std::make_shared<c::IsNull>(fields[0]), std::make_shared<c::IsNull>(fields[1])))
-            : c::Expression::Ptr(std::make_shared<c::IsNotNull>(fields[0]));
-        input = std::make_shared<c::Filter>(predicate, input);
-        if (scenario.project_filter) input = std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(fields[1], "duplicate"), std::make_shared<c::Alias>(fields[0], "duplicate")}, input);
+            ? c::Expression::Ptr(make<c::And>(make<c::IsNull>(fields[0]), make<c::IsNull>(fields[1])))
+            : c::Expression::Ptr(make<c::IsNotNull>(fields[0]));
+        input = make<c::Filter>(predicate, input);
+        if (scenario.project_filter) input = make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(fields[1], "duplicate"), make<c::Alias>(fields[0], "duplicate")}, input);
     }
-    c::LogicalPlan::Ptr logical = std::make_shared<c::Repartition>(scenario.requested, false, input);
+    c::LogicalPlan::Ptr logical = make<c::Repartition>(scenario.requested, false, input);
     if (scenario.consumer == Consumer::Aliases) {
         const auto fields = logical->output();
-        logical = std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(fields[1], "duplicate"), std::make_shared<c::Alias>(fields[0], "duplicate")}, logical);
+        logical = make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(fields[1], "duplicate"), make<c::Alias>(fields[0], "duplicate")}, logical);
     } else if (scenario.consumer == Consumer::Computed) {
         const auto fields = logical->output();
-        logical = std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(fields[1]), "duplicate"),
-            std::make_shared<c::Alias>(fields[0], "duplicate")}, logical);
+        logical = make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::IsNull>(fields[1]), "duplicate"),
+            make<c::Alias>(fields[0], "duplicate")}, logical);
     } else if (scenario.consumer == Consumer::Filter || scenario.consumer == Consumer::Empty) {
         const auto fields = logical->output();
         const c::Expression::Ptr predicate = scenario.consumer == Consumer::Empty
-            ? c::Expression::Ptr(std::make_shared<c::And>(std::make_shared<c::IsNull>(fields[0]), std::make_shared<c::IsNull>(fields[1])))
-            : c::Expression::Ptr(std::make_shared<c::IsNotNull>(fields[1]));
-        logical = std::make_shared<c::Filter>(predicate, logical);
+            ? c::Expression::Ptr(make<c::And>(make<c::IsNull>(fields[0]), make<c::IsNull>(fields[1])))
+            : c::Expression::Ptr(make<c::IsNotNull>(fields[1]));
+        logical = make<c::Filter>(predicate, logical);
     } else if (scenario.consumer == Consumer::Chain) {
         const auto fields = logical->output(); // Lower P/F output is value,key.
-        logical = std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(fields[1], "first"), std::make_shared<c::Alias>(fields[0], "second")}, logical);
-        logical = std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(logical->output()[1]), logical);
+        logical = make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(fields[1], "first"), make<c::Alias>(fields[0], "second")}, logical);
+        logical = make<c::Filter>(make<c::IsNotNull>(logical->output()[1]), logical);
         const auto output = logical->output();
-        logical = std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(output[1]), "duplicate"),
-            std::make_shared<c::Alias>(output[0], "duplicate")}, logical);
+        logical = make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::IsNull>(output[1]), "duplicate"),
+            make<c::Alias>(output[0], "duplicate")}, logical);
     }
     const auto qe = session->execute_plan(logical);
-    const auto wrapper = std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    const auto wrapper = cast<e::SQLPlanningRDD>(qe->to_rdd());
     check(bool(wrapper), "Coalesce omitted actual QueryExecution/SQLExecutionRDD");
-    const auto root = std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    const auto root = cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
     check(bool(root), "Coalesce omitted its actual native RDD root");
     auto owner = root; size_t consumers = 0, projects = 0, filters = 0;
-    while (const auto narrow = std::dynamic_pointer_cast<NativeNarrowRDD>(owner)) {
-        const auto project = std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region());
-        const auto filter = std::dynamic_pointer_cast<const e::FilterExec>(narrow->region());
+    while (const auto narrow = cast<NativeNarrowPlanningRDD>(owner)) {
+        const auto project = cast<const e::ProjectExec>(narrow->region());
+        const auto filter = cast<const e::FilterExec>(narrow->region());
         check(bool(project) || bool(filter), "Coalesce consumer escaped actual P/F");
         for (const auto &expression : narrow->region()->expressions())
             check(expression && expression->deterministic(), "Coalesce consumer lost deterministic qualification");
         const auto dependencies = narrow->dependencies();
         const auto dependency = dependencies->size() == 1
             ? std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front()) : nullptr;
-        check(dependency && dependency->rdd() == narrow->parent() && *narrow->partitions() == *narrow->parent()->partitions(),
+        check(dependency && dependency->rdd() == narrow->parent()->native_core() && *narrow->partitions() == *narrow->parent()->partitions(),
             "Coalesce consumer changed its actual one-to-one partition identity");
         ++consumers; projects += bool(project); filters += bool(filter); owner = narrow->parent();
     }
-    const auto actual = std::dynamic_pointer_cast<NativeCoalescedRDD>(owner);
+    const auto actual = cast<NativeCoalescedPlanningRDD>(owner);
     check(bool(actual), "default Planner omitted actual CoalescedRDD");
     const bool actual_consumer = scenario.consumer == Consumer::None ? root == actual : consumers > 0;
     if (!actual_consumer) {
@@ -221,13 +268,13 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     if (scenario.consumer == Consumer::Filter)
         check(!root->region()->output()[1]->nullable(), "actual upper Filter lost nullable refinement");
     actual->validate();
-    const auto physical = std::dynamic_pointer_cast<const e::CoalesceExec>(actual->region());
+    const auto physical = cast<const e::CoalesceExec>(actual->region());
     check(physical && physical->num_partitions() == scenario.requested && physical->output_ordering().empty(),
         "Coalesce lost actual requested count or acquired ordering");
     if (scenario.requested == 1)
-        check(bool(std::dynamic_pointer_cast<const c::SinglePartition>(physical->output_partitioning())), "count-one Coalesce must retain SinglePartition");
+        check(bool(cast<const c::SinglePartition>(physical->output_partitioning())), "count-one Coalesce must retain SinglePartition");
     else {
-        const auto partitioning = std::dynamic_pointer_cast<const c::UnknownPartitioning>(physical->output_partitioning());
+        const auto partitioning = cast<const c::UnknownPartitioning>(physical->output_partitioning());
         check(partitioning && partitioning->num_partitions() == scenario.requested,
             "Coalesce PP must retain requested partitioning count rather than actual RDD count");
     }
@@ -235,12 +282,12 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     const auto parent_parts = parent->partitions();
     const size_t original_count = scenario.row_ranges ? 5 : files.size();
     const size_t tasks = std::min(size_t(scenario.requested), original_count);
-    check(parent_parts->size() == original_count && actual->partitions()->size() == tasks && *splits == 1,
+    check(parent_parts->size() == original_count && actual->partitions()->size() == tasks && splits->value == 1,
         "Coalesce changed/discovered its parent domain or expanded its actual partition count");
     const auto dependencies = actual->dependencies();
     check(dependencies->size() == 1, "Coalesce must own one actual narrow dependency");
     const auto dependency = std::dynamic_pointer_cast<rdd::NarrowDependency<d::DataChunk>>(dependencies->front());
-    check(dependency && dependency->rdd() == parent &&
+    check(dependency && dependency->rdd() == parent->native_core() &&
         !std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front()) &&
         !std::dynamic_pointer_cast<rdd::RangeDependency<d::DataChunk>>(dependencies->front()),
         "Coalesce lost its actual many-parent narrow dependency");
@@ -260,8 +307,8 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     check(coverage.size() == original_count, "Coalesce omitted or duplicated actual parent partitions");
     for (size_t i = 0; i < coverage.size(); ++i) check(coverage[i] == int32_t(i), "Coalesce parent coverage is not exact");
     auto leaf = parent;
-    while (const auto narrow = std::dynamic_pointer_cast<NativeNarrowRDD>(leaf)) leaf = narrow->parent();
-    const auto source = std::dynamic_pointer_cast<NativeDataSourceRDD>(leaf);
+    while (const auto narrow = cast<NativeNarrowPlanningRDD>(leaf)) leaf = narrow->parent();
+    const auto source = cast<NativeDataSourcePlanningRDD>(leaf);
     check(bool(source), "Coalesce parent escaped its actual Source/PF family");
     const auto coalesce_fields = actual->region()->output(), child_fields = parent->region()->output();
     check(coalesce_fields.size() == 2 && coalesce_fields.size() == child_fields.size(), "Coalesce changed actual output width");
@@ -271,11 +318,17 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     check(fields.size() == 2, "actual Coalesce consumer changed the declared public width");
     Schema storage{{101, "published_first", encode_duckdb_storage_type(fields[0]->data_type()), true},
         {109, "published_second", encode_duckdb_storage_type(fields[1]->data_type()), true}};
+    const auto before_export = services->compilations;
+    const auto sealed = e::export_execution_rdd(wrapper);
+    const auto after_export = services->compilations;
+    check(sealed == wrapper->sql_core() && e::export_execution_rdd(wrapper) == sealed &&
+        services->compilations == after_export, "repeated export must preserve the same core and sealed state");
+    check(after_export == before_export, "refused direct-compute domain must not fabricate a Task compilation");
     auto execution = lower_native_rdd_execution(wrapper, {p::PlanId(280), 0}, p::SessionId(281), storage);
     check(execution.query.validation && validate_plan(execution.query).size() == 1 && execution.query.stages.size() == 1 &&
         execution.query.stages[0].tasks.size() == tasks && execution.query.stages[0].exchanges.empty(),
         "narrow Coalesce acquired a Shuffle/materialization instead of grouped source Tasks");
-    check(*splits == 1 && execution.output_expr_ids.size() == fields.size() && execution.public_schema.fields.size() == fields.size(),
+    check(splits->value == 1 && execution.output_expr_ids.size() == fields.size() && execution.public_schema.fields.size() == fields.size(),
         "Coalesce EP rediscovered sources or lost public output");
     if (scenario.consumer == Consumer::Computed || scenario.consumer == Consumer::Chain)
         check(execution.result.columns.size() == 2 && execution.result.columns[0].value != execution.result.columns[1].value &&
@@ -284,7 +337,13 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     for (size_t i = 0; i < fields.size(); ++i)
         check(execution.output_expr_ids[i] == fields[i]->expr_id() && execution.public_schema.fields[i].name == fields[i]->name(),
             "Coalesce changed public output identity/name");
-    return {std::move(execution), session, runtime, source->input(), scenario, tasks, files};
+    built.emplace(Built{std::move(execution),connection, runtime, false, scenario, tasks, files});
+
+    });
+    host.collect();
+    host.close();
+    built->planning_heap_closed = true;
+    return std::move(*built);
 }
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path / "oracle").string());
@@ -312,7 +371,7 @@ void run(const Directory &directory) {
             plans.push_back(compile(files, {count, 5, consumer == Consumer::Chain, false, false, false, consumer}));
     check(plans.size() == 17, "Coalesce upper-consumer matrix changed");
     for (const auto &built : plans)
-        check(built.session.expired() && built.runtime.expired() && built.input.expired(), "Coalesce EP retained Session/runtime/fixed input owners");
+        check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired(), "Coalesce EP retained Session/runtime/fixed input owners");
     WorkerServer first({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-a"); first.start();
     WorkerServer second({"127.0.0.1",0}, "127.0.0.1", directory.path / "worker-b"); second.start();
     for (size_t iteration = 0; iteration < plans.size() + 2; ++iteration) {

@@ -32,6 +32,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <type_traits>
 #include <string>
 #include <vector>
 namespace {
@@ -41,6 +42,13 @@ namespace e = execution;
 namespace p = physical;
 namespace d = duckdb;
 namespace fs = std::filesystem;
+template<class T> using Borrow = e::PlanningBorrow<const T>;
+template<class T, class... Args> Borrow<T> make(Args &&...args) {
+    auto access = e::CurrentAccess::get(); return c::NodeFactory<T>::make(access, std::forward<Args>(args)...);
+}
+template<class T, class U> Borrow<std::remove_const_t<T>> cast(const e::PlanningBorrow<U> &value) {
+    return e::CurrentAccess::get().cast<const std::remove_const_t<T>>(value);
+}
 class FixtureFailure final : public std::runtime_error { public: using std::runtime_error::runtime_error; };
 void check(bool value,const char *message) { if (!value) throw FixtureFailure(message); }
 enum class Phase { Session, ToRDD, Lower };
@@ -84,6 +92,17 @@ private:
 };
 class Services final : public NativeRDDPlanningServices {
 public:
+    static std::shared_ptr<Services> create(std::shared_ptr<NativePlanningRuntime> runtime, std::shared_ptr<NativeSparkContext> context) {
+        auto value = std::shared_ptr<Services>(new Services(std::move(runtime), std::move(context)));
+        value->owner_ = value; return value;
+    }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if (!value) throw std::invalid_argument("missing native family fixture services");
+        auto owner = value->owner_.lock();
+        if (!owner || owner.get() != value.get() || owner.owner_before(value) || value.owner_before(owner) ||
+            !NativePlanningRuntime::is_native_safe(value->runtime_) || !NativeSparkContext::is_native_safe(value->context_))
+            throw std::invalid_argument("foreign native family fixture services backing");
+    }
     Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
         : runtime_(std::move(runtime)), context_(std::move(context)) {}
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
@@ -94,17 +113,39 @@ public:
 private:
     const std::shared_ptr<NativePlanningRuntime> runtime_;
     const std::shared_ptr<NativeSparkContext> context_;
+    std::weak_ptr<Services> owner_;
 };
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::Services>> {
+    static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value) { validate(value); return value; }
+    static void validate(const std::shared_ptr<::Services> &value) { ::Services::validate(value); }
+};
+} // namespace cspark::catalyst
+namespace {
 class Hints final : public c::HintErrorHandler {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<Hints>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
-    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
-    void hint_overridden(const c::HintInfo &) override { fail(); }
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { fail(); }
+    void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("Range fixture has no hints"); }
 };
+class SplitCounter final : public e::PlanningHeapObject {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<SplitCounter>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    SplitCounter(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
+    mutable int value = 0;
+};
+using SplitCapture = std::tuple<Borrow<SplitCounter>>;
 void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     std::string excluded;
     for(const auto *name:{"OptimizeRand","ReorderAssociativeOperator","EliminateSerialization",
@@ -121,47 +162,61 @@ struct Input {
 };
 struct Built {
     NativeRDDExecution execution;
-    std::weak_ptr<NativeReadSession> session;
+    std::weak_ptr<d::Connection> session_connection;
     std::weak_ptr<NativePlanningRuntime> runtime;
     std::weak_ptr<Services> services;
     std::weak_ptr<NativeRangeRDD> rdd;
     std::string oracle;
+    bool planning_heap_closed = false;
 };
 Built compile(Input input) {
-    auto runtime=std::make_shared<NativePlanningRuntime>();
-    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+    std::optional<Built> built;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread_context = util::ThreadContext::bind_root();
+
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(runtime,context);
-    auto connection=std::make_shared<d::Connection>(runtime->database());
-    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
-    auto logical=std::make_shared<c::Range>(input.start,input.end,input.step,input.slices,c::Range::get_output_attrs(),input.streaming);
+    auto services=Services::create(runtime,context);
+    auto connection_lease = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection=connection_lease.get();
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+    auto logical=make<c::Range>(input.start,input.end,input.step,input.slices,c::Range::get_output_attrs(),input.streaming);
     const auto attribute=logical->output().at(0);
     NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=1;
-    std::shared_ptr<NativeReadSession> session;
+    NativeReadSession::Ptr session;
     try {
-        session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
-            std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+        session=NativeReadSession::create(access, connection_lease,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+            make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
             NativeReadCachePolicy::DisabledRegistration,options);
     } catch(const std::exception &error) { throw ObservedFailure(Phase::Session,error.what()); }
-    std::shared_ptr<e::SQLExecutionRDD> wrapper;
+    Borrow<e::SQLPlanningRDD> wrapper;
     try {
         auto qe=session->execute_plan(logical);
-        wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+        wrapper=cast<e::SQLPlanningRDD>(qe->to_rdd());
     } catch(const std::exception &error) { throw ObservedFailure(Phase::ToRDD,error.what()); }
     check(bool(wrapper),"Range bypassed original QueryExecution/SQLExecutionRDD");
-    auto range=std::dynamic_pointer_cast<NativeRangeRDD>(wrapper->sql_rdd);
-    check(range && typeid(*range)==typeid(NativeRangeRDD) && range->region()==range->range() &&
+    auto range=cast<NativeRangePlanningRDD>(wrapper->sql_rdd());
+    check(range && typeid(*range->typed_core())==typeid(NativeRangeRDD) && range->region()==range->range() &&
         range->dependencies()->empty() && range->task_inputs().empty(),"Range root lost actual independent RDD owner");
     const auto node=range->range();
     check(node->range()->num_slices()==std::optional<int32_t>(1) && node->num_slices()==1 &&
-        bool(std::dynamic_pointer_cast<const c::SinglePartition>(node->output_partitioning())) &&
+        bool(cast<const c::SinglePartition>(node->output_partitioning())) &&
         node->output_ordering().size()==1 && !node->output()[0]->nullable(),"Range lost Single or nonnull ordered output");
     const auto parts=range->partitions();
     check(parts->size()==1 && range->get_num_partitions()==1 && parts->front()->index()==0 &&
         bool(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->front())),"Range lost true partition zero");
     const Schema storage{{37,"stored_id",encode_duckdb_type(d::LogicalType::BIGINT),false}};
+    check(services->compilations == 0, "independent planning view must not compile before export");
     auto execution=[&] {
-        try { return lower_native_rdd_execution(wrapper,{p::PlanId(172),0},p::SessionId(173),storage); }
+        try {
+            const auto sealed = e::export_execution_rdd(wrapper);
+            check(sealed == wrapper->sql_core() && services->compilations == 1,
+                "owner export must seal the same independent core exactly once");
+            check(e::export_execution_rdd(wrapper) == sealed && services->compilations == 1,
+                "repeated export must reuse the original sealed computation");
+            return lower_native_rdd_execution(wrapper,{p::PlanId(172),0},p::SessionId(173),storage); }
         catch(const std::exception &error) { throw ObservedFailure(Phase::Lower,error.what()); }
     }();
     check(execution.query.validation && validate_plan(execution.query).size()==1 && execution.query.stages.size()==1,
@@ -176,12 +231,18 @@ Built compile(Input input) {
     check(execution.public_schema.fields.size()==1 && execution.output_expr_ids==std::vector<c::ExprId>{attribute->expr_id()} &&
         execution.public_schema.fields[0].name==attribute->name() && !execution.public_schema.fields[0].nullable &&
         execution.public_schema.fields[0].data_type==d::LogicalType::BIGINT,"Range public identity/type/nullability drifted");
-    check(services->compilations==1,"Range was not compiled once through original native owner");
+    check(services->compilations==2,"Range requires one owner seal and one EP encoding; no Task compilation");
     // DuckDB is an independent oracle; no C++ range row loop or expected-row generator.
     const auto bigint=[](int64_t value){return "CAST('"+std::to_string(value)+"' AS BIGINT)";};
     const auto oracle="SELECT range FROM range("+bigint(input.start)+","+bigint(input.end)+","+bigint(input.step)+") ORDER BY range "+
         (input.step>0?"ASC":"DESC");
-    return {std::move(execution),session,runtime,services,range,oracle};
+    built.emplace(Built{std::move(execution),connection,runtime,services,range->typed_core(),oracle,false});
+
+    });
+    host.collect();
+    host.close();
+    built->planning_heap_closed = true;
+    return std::move(*built);
 }
 std::vector<int64_t> read(d::Connection &connection,const std::string &sql) {
     auto result=connection.Query(sql);if(result->HasError())throw FixtureFailure(result->GetError());
@@ -198,7 +259,7 @@ void run(const Directory &directory) {
     std::vector<Built> plans;
     for(const auto input:std::vector<Input>{{0,11,3},{5,-8,-4},{-8,-4,2},{-3,-8,-2},{17,18,7},
         {hi-8,hi,3},{lo+8,lo,-3},{lo,hi,hi},{hi,lo,lo}})plans.push_back(compile(input));
-    for(const auto &built:plans)check(built.session.expired() && built.runtime.expired() && built.services.expired() && built.rdd.expired(),
+    for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() && built.services.expired() && built.rdd.expired(),
         "persisted Range EP retained Session/runtime/services/RDD owner");
     rejects(Phase::ToRDD,"native read Range requires explicit numSlices=1",[&]{(void)compile({0,11,3,{}});});
     rejects(Phase::ToRDD,"native read Range requires explicit numSlices=1",[&]{(void)compile({0,11,3,2});});

@@ -27,6 +27,7 @@
 #include <set>
 #include <unordered_set>
 #include <memory>
+#include <type_traits>
 #include <string>
 #include <vector>
 namespace {
@@ -36,6 +37,13 @@ namespace e = execution;
 namespace p = physical;
 namespace d = duckdb;
 namespace fs = std::filesystem;
+template<class T> using Borrow = e::PlanningBorrow<const T>;
+template<class T, class... Args> Borrow<T> make(Args &&...args) {
+    auto access = e::CurrentAccess::get(); return c::NodeFactory<T>::make(access, std::forward<Args>(args)...);
+}
+template<class T, class U> Borrow<std::remove_const_t<T>> cast(const e::PlanningBorrow<U> &value) {
+    return e::CurrentAccess::get().cast<const std::remove_const_t<T>>(value);
+}
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &message) {
     try { action(); } catch (const std::exception &error) {
@@ -67,6 +75,17 @@ private:
 };
 class Services final : public NativeRDDPlanningServices {
 public:
+    static std::shared_ptr<Services> create(std::shared_ptr<NativePlanningRuntime> runtime, std::shared_ptr<NativeSparkContext> context) {
+        auto value = std::shared_ptr<Services>(new Services(std::move(runtime), std::move(context)));
+        value->owner_ = value; return value;
+    }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if (!value) throw std::invalid_argument("missing native family fixture services");
+        auto owner = value->owner_.lock();
+        if (!owner || owner.get() != value.get() || owner.owner_before(value) || value.owner_before(owner) ||
+            !NativePlanningRuntime::is_native_safe(value->runtime_) || !NativeSparkContext::is_native_safe(value->context_))
+            throw std::invalid_argument("foreign native family fixture services backing");
+    }
     Services(std::shared_ptr<NativePlanningRuntime> runtime,std::shared_ptr<NativeSparkContext> context)
         : runtime_(std::move(runtime)), context_(std::move(context)) {}
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
@@ -77,17 +96,39 @@ public:
 private:
     const std::shared_ptr<NativePlanningRuntime> runtime_;
     const std::shared_ptr<NativeSparkContext> context_;
+    std::weak_ptr<Services> owner_;
 };
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::Services>> {
+    static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value) { validate(value); return value; }
+    static void validate(const std::shared_ptr<::Services> &value) { ::Services::validate(value); }
+};
+} // namespace cspark::catalyst
+namespace {
 class Hints final : public c::HintErrorHandler {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<Hints>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { fail(); }
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { fail(); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
-    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { fail(); }
-    void hint_overridden(const c::HintInfo &) override { fail(); }
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { fail(); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { fail(); }
+    void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("Union fixture has no hints"); }
 };
+class SplitCounter final : public e::PlanningHeapObject {
+    using GCArgs = std::tuple<>;
+    friend struct c::NodeFactory<SplitCounter>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    SplitCounter(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
+    mutable int value = 0;
+};
+using SplitCapture = std::tuple<Borrow<SplitCounter>>;
 void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     std::string excluded;
     for(const auto *name:{"OptimizeRand","ReorderAssociativeOperator","EliminateSerialization",
@@ -105,19 +146,25 @@ struct Case {
 };
 struct Built {
     NativeRDDExecution execution;
-    std::weak_ptr<NativeReadSession> session;
+    std::weak_ptr<d::Connection> session_connection;
     std::weak_ptr<NativePlanningRuntime> runtime;
-    std::vector<std::weak_ptr<const NativeFixedInput>> sources;
+    bool planning_heap_closed = false;
     Case scenario;
     size_t tasks;
 };
 Built compile(const TableDefinition &left,const TableDefinition &right,Case scenario) {
-    auto runtime=std::make_shared<NativePlanningRuntime>();
-    auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
+    std::optional<Built> built;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread_context = util::ThreadContext::bind_root();
+
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(runtime,context);
-    auto connection=std::make_shared<d::Connection>(runtime->database());
-    auto conf=std::make_shared<sql::internal::SQLConf>();configure(conf);
+    auto services=Services::create(runtime,context);
+    auto connection_lease = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection=connection_lease.get();
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     if(scenario.consumer!=Consumer::None) {
         // CombineUnions has its own Project-through-Union implementation in
         // the early Union batch. Exclude that optional entry as well as the
@@ -133,98 +180,100 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
             excluded+=",org.apache.spark.sql.catalyst.optimizer.CollapseProject";
         conf->set_conf_string("spark.sql.optimizer.excludedRules",excluded);
     }
-    auto session=NativeReadSession::create(connection,make_bound_native_read_catalog(),std::make_shared<Hints>(),conf,
-        std::make_shared<sql::ExperimentalMethods>(),services,make_native_read_log_diagnostics(),
+    auto session=NativeReadSession::create(access, connection_lease,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+        make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration,NativeReadSessionOptions{});
-    auto splits=std::make_shared<std::atomic<int>>(0);
-    const auto provider=make_native_fixed_read_builder({{"left",left},{"right",right}},[splits](p::SourcePartitionDomain domain) {
-        ++*splits;return p::fixed_source_domain_partitions(domain);
-    });
+    auto splits=make<SplitCounter>();
+    const auto provider=make_native_fixed_read_builder(access, {{"left",left},{"right",right}}, NativeFixedSplitProvider::make(access, SplitCapture{splits},
+        [](e::PlanningOwnerAccess &, const SplitCapture &capture, p::SourcePartitionDomain domain) {
+            auto splits=std::get<0>(capture);
+        ++splits->value;return p::fixed_source_domain_partitions(domain);
+    }));
     const auto branch=[&](const std::string &name,const TableDefinition &table,bool empty,bool reorder) {
         auto query=test::scan_query_fixture(name,table);
         test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
         c::LogicalPlan::Ptr logical=build_catalyst_query(*connection,query,provider);
-        if(empty)logical=std::make_shared<c::Filter>(std::make_shared<c::And>(
-            std::make_shared<c::IsNull>(logical->output()[0]),std::make_shared<c::IsNull>(logical->output()[1])),logical);
+        if(empty)logical=make<c::Filter>(make<c::And>(
+            make<c::IsNull>(logical->output()[0]),make<c::IsNull>(logical->output()[1])),logical);
         if(name=="right" && scenario.nonnull_right)
-            logical=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(logical->output()[0]),logical);
+            logical=make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
         if(name=="left" && scenario.duplicate_output) {
             const auto key=logical->output()[0];
-            logical=std::make_shared<c::Project>(c::Project::ProjectList{key,key},logical);
+            logical=make<c::Project>(c::Project::ProjectList{key,key},logical);
             check(logical->output()[0]->expr_id()==logical->output()[1]->expr_id(),
                 "repeated ExprId fixture must use the same actual AttributeReference twice");
         } else if(reorder || scenario.duplicate_labels) {
             const auto output=logical->output();
-            logical=std::make_shared<c::Project>(c::Project::ProjectList{
-                std::make_shared<c::Alias>(output[reorder?1:0],scenario.duplicate_labels?"duplicate":"key"),
-                std::make_shared<c::Alias>(output[reorder?0:1],scenario.duplicate_labels?"duplicate":"value")},logical);
+            logical=make<c::Project>(c::Project::ProjectList{
+                make<c::Alias>(output[reorder?1:0],scenario.duplicate_labels?"duplicate":"key"),
+                make<c::Alias>(output[reorder?0:1],scenario.duplicate_labels?"duplicate":"value")},logical);
         }
         return logical;
     };
     const auto first=branch("left",left,scenario.empty_branch,false);
     const auto second=branch("right",right,false,scenario.reorder_right);
     c::LogicalPlan::Children children{first,second};if(scenario.repeated)children.push_back(first);
-    c::LogicalPlan::Ptr logical=std::make_shared<c::Union>(std::move(children));
+    c::LogicalPlan::Ptr logical=make<c::Union>(std::move(children));
     if(scenario.consumer==Consumer::Aliases && !scenario.repeated) {
         // These real Session refusals exercise the installed LP/read profile;
         // they are not an isolated test of the later PP-only check.
         const auto copy=logical->clone();
-        const auto random=std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(c::Rand::from_seed(3),"random")},copy);
+        const auto random=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(c::Rand::from_seed(3),"random")},copy);
         // Rand is outside the actual read Analyzer expression domain, so this
         // Session rejects before the later deterministic-Union profile check.
         // optimizer_read UT separately exercises that later typed guard.
         rejects([&]{session->execute_plan(random)->executed_plan();},
             "native read analysis expression family is not yet supported");
-        const auto limited=c::Limit::apply(std::make_shared<c::Literal>(d::Value::INTEGER(1)),copy);
+        const auto limited=c::Limit::apply(make<c::Literal>(d::Value::INTEGER(1)),copy);
         rejects([&]{session->execute_plan(limited)->executed_plan();},"Union consumers require");
-        check(*splits==0,"unsupported Union consumers discovered source partitions");
+        check(splits->value==0,"unsupported Union consumers discovered source partitions");
     }
     if(scenario.consumer==Consumer::Aliases) {
         const auto output=logical->output();
-        logical=std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(output[1],"duplicate"),std::make_shared<c::Alias>(output[0],"duplicate")},logical);
+        logical=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(output[1],"duplicate"),make<c::Alias>(output[0],"duplicate")},logical);
     } else if(scenario.consumer==Consumer::Computed) {
         const auto output=logical->output();
-        logical=std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(output[1]),"duplicate"),
-            std::make_shared<c::Alias>(output[0],"duplicate")},logical);
+        logical=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::IsNull>(output[1]),"duplicate"),
+            make<c::Alias>(output[0],"duplicate")},logical);
     } else if(scenario.consumer==Consumer::Filter || scenario.consumer==Consumer::Empty) {
         const auto output=logical->output();
         const c::Expression::Ptr condition=scenario.consumer==Consumer::Empty
-            ? c::Expression::Ptr(std::make_shared<c::And>(std::make_shared<c::IsNull>(output[0]),std::make_shared<c::IsNull>(output[1])))
-            : c::Expression::Ptr(std::make_shared<c::IsNotNull>(output[1]));
-        logical=std::make_shared<c::Filter>(condition,logical);
+            ? c::Expression::Ptr(make<c::And>(make<c::IsNull>(output[0]),make<c::IsNull>(output[1])))
+            : c::Expression::Ptr(make<c::IsNotNull>(output[1]));
+        logical=make<c::Filter>(condition,logical);
     } else if(scenario.consumer==Consumer::Chain) {
         const auto output=logical->output();
-        logical=std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(output[1],"first"),std::make_shared<c::Alias>(output[0],"second")},logical);
-        logical=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(logical->output()[0]),logical);
+        logical=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(output[1],"first"),make<c::Alias>(output[0],"second")},logical);
+        logical=make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
         const auto filtered=logical->output();
-        logical=std::make_shared<c::Project>(c::Project::ProjectList{
-            std::make_shared<c::Alias>(std::make_shared<c::IsNull>(filtered[0]),"duplicate"),
-            std::make_shared<c::Alias>(filtered[1],"duplicate")},logical);
+        logical=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::IsNull>(filtered[0]),"duplicate"),
+            make<c::Alias>(filtered[1],"duplicate")},logical);
     }
     auto qe=session->execute_plan(logical);
-    const auto wrapper=std::dynamic_pointer_cast<e::SQLExecutionRDD>(qe->to_rdd());
+    const auto wrapper=cast<e::SQLPlanningRDD>(qe->to_rdd());
     check(bool(wrapper),"Union omitted actual QueryExecution/SQLExecutionRDD");
-    const auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
+    const auto root=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
     check(bool(root),"Union omitted its actual native RDD root");
     auto owner=root;size_t consumers=0,projects=0,filters=0;
-    while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(owner)) {
-        const auto project=std::dynamic_pointer_cast<const e::ProjectExec>(narrow->region());
-        const auto filter=std::dynamic_pointer_cast<const e::FilterExec>(narrow->region());
+    while(const auto narrow=cast<NativeNarrowPlanningRDD>(owner)) {
+        const auto project=cast<const e::ProjectExec>(narrow->region());
+        const auto filter=cast<const e::FilterExec>(narrow->region());
         check(bool(project) || bool(filter),"Union consumer escaped actual P/F");
         for(const auto &expression:narrow->region()->expressions())
             check(expression && expression->deterministic(),"Union consumer lost deterministic qualification");
         const auto dependencies=narrow->dependencies();
         const auto dependency=dependencies->size()==1
             ? std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front()) : nullptr;
-        check(dependency && dependency->rdd()==narrow->parent() && *narrow->partitions()==*narrow->parent()->partitions(),
+        check(dependency && dependency->rdd()==narrow->parent()->native_core() && *narrow->partitions()==*narrow->parent()->partitions(),
             "Union consumer changed its actual one-to-one partition identity");
         ++consumers;projects+=bool(project);filters+=bool(filter);owner=narrow->parent();
     }
-    const auto actual=std::dynamic_pointer_cast<NativeUnionRDD>(owner);
+    const auto actual=cast<NativeUnionPlanningRDD>(owner);
     const bool retained_consumer=scenario.consumer==Consumer::None ? root==actual : consumers>0;
     if(!retained_consumer)
         std::cerr<<"UNION_CONSUMER_PLAN consumer="<<int(scenario.consumer)<<" projects="<<projects<<" filters="<<filters
@@ -239,19 +288,19 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         check(!root->region()->output()[1]->nullable(),"actual upper Union Filter lost nullable refinement");
     check(actual && actual->parents().size()==(scenario.repeated?3U:2U),"default Planner lost actual Union branch occurrences");
     actual->validate();
-    const auto physical=std::dynamic_pointer_cast<const e::UnionExec>(actual->region());
+    const auto physical=cast<const e::UnionExec>(actual->region());
     check(physical && actual->region()->output_ordering().empty() &&
-        bool(std::dynamic_pointer_cast<const c::UnknownPartitioning>(physical->output_partitioning())),
+        bool(cast<const c::UnknownPartitioning>(physical->output_partitioning())),
         "Union acquired inherited branch ordering/partitioning");
-    const auto fields=physical->output();size_t tasks=0;std::set<const NativeDataSourceRDD *> unique_sources;
-    std::vector<std::weak_ptr<const NativeFixedInput>> inputs;
+    const auto fields=physical->output();size_t tasks=0;std::set<const NativeDataSourcePlanningRDD *> unique_sources;
+    std::vector<Borrow<NativeFixedInput>> inputs;
     const auto dependencies=actual->dependencies();check(dependencies->size()==actual->parents().size(),"Union omitted a branch RangeDependency");
     const auto partitions=actual->partitions();
     for(size_t side=0;side<actual->parents().size();++side) {
-        const auto &parent=actual->parents()[side];const auto parent_parts=parent->partitions();
+        const auto parent=actual->parents()[side];const auto parent_parts=parent->partitions();
         check(parent_parts->size()==(side==1?right.files.size():left.files.size()),"Union changed actual source partition domain");
         const auto dependency=std::dynamic_pointer_cast<rdd::RangeDependency<d::DataChunk>>(dependencies->at(side));
-        check(dependency && dependency->rdd()==parent,"Union dependency lost actual branch owner");
+        check(dependency && dependency->rdd()==parent->native_core(),"Union dependency lost actual branch owner");
         for(size_t index=0;index<parent_parts->size();++index) {
             const auto part=std::dynamic_pointer_cast<const NativeUnionRDDPartition>(partitions->at(tasks+index));
             check(part && part->index()==int32_t(tasks+index) && part->parent_index()==side &&
@@ -266,12 +315,12 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         }
         tasks+=parent_parts->size();
         auto current=parent;
-        while(const auto narrow=std::dynamic_pointer_cast<NativeNarrowRDD>(current))current=narrow->parent();
-        const auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(current);
+        while(const auto narrow=cast<NativeNarrowPlanningRDD>(current))current=narrow->parent();
+        const auto source=cast<NativeDataSourcePlanningRDD>(current);
         check(bool(source),"Union branch escaped its actual Source/PF domain");
         if(unique_sources.insert(source.get()).second)inputs.emplace_back(source->input());
     }
-    check(tasks==size_t(actual->get_num_partitions()) && tasks==partitions->size() && *splits==int(unique_sources.size()),
+    check(tasks==size_t(actual->get_num_partitions()) && tasks==partitions->size() && splits->value==int(unique_sources.size()),
         "Union deduplicated occurrences or rediscovered an actual SourceRDD");
     const auto first_output=actual->parents()[0]->region()->output();
     for(size_t i=0;i<fields.size();++i) {
@@ -287,6 +336,12 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
             "Union common nullability did not merge actual nullable/nonnullable branch outputs");
     Schema storage{{101,"published_key",encode_duckdb_storage_type(published[0]->data_type()),true},
         {109,"published_value",encode_duckdb_storage_type(published[1]->data_type()),true}};
+    const auto before_export = services->compilations;
+    const auto sealed = e::export_execution_rdd(wrapper);
+    const auto after_export = services->compilations;
+    check(sealed == wrapper->sql_core() && e::export_execution_rdd(wrapper) == sealed &&
+        services->compilations == after_export, "repeated export must preserve the same core and sealed state");
+    check(after_export == before_export, "refused direct-compute domain must not fabricate a Task compilation");
     auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(260),0},p::SessionId(261),storage);
     check(execution.query.validation && validate_plan(execution.query).size()==1 && execution.query.stages.size()==1 &&
         execution.query.stages[0].tasks.size()==tasks && execution.query.stages[0].exchanges.empty(),
@@ -313,7 +368,13 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         execution.public_schema.fields[i].name==published[i]->name() &&
         execution.public_schema.fields[i].nullable==published[i]->nullable(),
         "Union consumer changed actual root public column identity/name/nullability");
-    return {std::move(execution),session,runtime,std::move(inputs),scenario,tasks};
+    built.emplace(Built{std::move(execution),connection,runtime,false,scenario,tasks});
+
+    });
+    host.collect();
+    host.close();
+    built->planning_heap_closed = true;
+    return std::move(*built);
 }
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
@@ -333,8 +394,8 @@ void run(const Directory &directory) {
     }
     std::vector<Built> plans;for(const auto &scenario:cases)plans.push_back(compile(left,right,scenario));
     for(const auto &built:plans) {
-        check(built.session.expired() && built.runtime.expired(),"Union EP retained Session/runtime");
-        for(const auto &source:built.sources)check(source.expired(),"Union EP retained fixed-source owners");
+        check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired(),"Union EP retained Session/runtime");
+        check(built.planning_heap_closed,"Union EP retained fixed-source roots past heap close");
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
