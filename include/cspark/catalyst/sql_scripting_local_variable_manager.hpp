@@ -22,25 +22,56 @@ namespace cspark::catalyst {
 // Catalyst's singleton context, not the sql/core script execution implementation.
 // LexicalThreadLocal's private set + Handle.runWith are expressed with C++ RAII.
 class SqlScriptingLocalVariableManager {
-public:
-    class Handle final {
+    class State final : public execution::PlanningHeapObject {
+        using GCArgs = std::tuple<cppgc::Member<const VariableManager>>;
+        friend struct NodeFactory<State>;
+        static GCArgs prepare(PlanningOwnerAccess &) { return {cppgc::Member<const VariableManager>{}}; }
     public:
+        State(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
+        PlanningBorrow<const VariableManager> current() const {
+            auto access = CurrentAccess::get(); return access.local(fields_.get<0>());
+        }
+        void install(PlanningBorrow<const VariableManager> value) const {
+            auto access = CurrentAccess::get(); fields_.get<0>() = access.member(value);
+        }
+        void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+    private:
+        mutable PlanningFields<cppgc::Member<const VariableManager>> fields_;
+    };
+    static PlanningBorrow<const State> state() {
+        auto access = CurrentAccess::get();
+        return access.host_service<State>("catalyst.sql_scripting_local_variables", [](PlanningOwnerAccess &owner) {
+            return NodeFactory<State>::make(owner);
+        });
+    }
+public:
+    class Handle final : public execution::PlanningHeapObject {
+        using GCArgs = std::tuple<cppgc::Member<const VariableManager>>;
+        friend struct NodeFactory<Handle>;
+        static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const VariableManager> value) {
+            return {access.member(value)};
+        }
+    public:
+        Handle(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
         template<class F> decltype(auto) run_with(F &&body) const {
+            auto access = CurrentAccess::get();
+            const auto context = state();
+            // Both saved dependencies are pinned by the active owner frame.
             struct Restore {
-                std::shared_ptr<VariableManager> previous;
-                ~Restore() { current_ = std::move(previous); }
-            } restore{current_};
-            current_ = value_;
+                PlanningBorrow<const State> context;
+                PlanningBorrow<const VariableManager> previous;
+                ~Restore() { context->install(previous); }
+            } restore{context, context->current()};
+            context->install(access.local(fields_.get<0>()));
             return std::invoke(std::forward<F>(body));
         }
+        void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
     private:
-        friend class SqlScriptingLocalVariableManager;
-        explicit Handle(std::shared_ptr<VariableManager> value) : value_(std::move(value)) {}
-        const std::shared_ptr<VariableManager> value_;
+        PlanningFields<cppgc::Member<const VariableManager>> fields_;
     };
-    static Handle create(std::shared_ptr<VariableManager> manager) { return Handle(std::move(manager)); }
-    static std::shared_ptr<VariableManager> get() { return current_; }
-private:
-    inline static thread_local std::shared_ptr<VariableManager> current_;
+    static PlanningBorrow<const Handle> create(PlanningBorrow<const VariableManager> manager) {
+        auto access = CurrentAccess::get(); return NodeFactory<Handle>::make(access, std::move(manager));
+    }
+    static PlanningBorrow<const VariableManager> get() { return state()->current(); }
 };
 } // namespace cspark::catalyst

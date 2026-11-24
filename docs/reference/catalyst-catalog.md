@@ -47,7 +47,7 @@ CatalogManager按源持有唯一TempVariableManager，getter始终返回同一�
 
 TempVariableManager每次操作在同一规划owner内完成，实际map的定义以Identifier受控副本、SQL字符串和Literal Member存储：以nameParts最后一段作case-sensitive key；调用方负责配置相关大小写归一和限定名有效性，manager不重新验证namespace。create的检查与写入原子，重复且不允许覆盖时抛VARIABLE_ALREADY_EXISTS/42723；set仅能替换已有名称，否则UNRESOLVED_VARIABLE/42883，保留完整输入名称与SYSTEM.SESSION searchPath。get返回可选定义快照，remove返回是否存在，clear删除全部变量。空nameParts从源Seq.last失败适配为invalid_argument，不能导致C++未定义行为。
 
-[SqlScriptingLocalVariableManager](../../include/cspark/catalyst/sql_scripting_local_variable_manager.hpp)对应Catalyst同名singleton及`common/utils/.../LexicalThreadLocal.scala`全文：create只构造Handle，不立即安装；run_with在当前线程安装可选manager，并在正常返回或任何异常后恢复原值，嵌套null handle可临时清空，handle可复用。C++将源trait私有thread-local及Handle内聚到该singleton，以RAII表达finally，shared_ptr保持作用域对象存活；不暴露任意set入口，不宣称已移植通用LexicalThreadLocal工具或`sql/core`的脚本执行上下文/变量查找实现。
+[SqlScriptingLocalVariableManager](../../include/cspark/catalyst/sql_scripting_local_variable_manager.hpp)对应Catalyst同名singleton及`common/utils/.../LexicalThreadLocal.scala`全文：create只构造Handle，不立即安装；run_with在当前线程安装可选manager，并在正常返回或任何异常后恢复原值，嵌套null handle可临时清空，handle可复用。C++将源trait私有thread-local适配为同一规划Host的managed service槽（owner串行运行），Handle为实际managed对象并以Member保持manager；create不安装，run_with只在活帧以RAII恢复之前的真实依赖。不同Host互不共享槽，跨帧保存Handle须显式Root，不以TLS shared_ptr隐含保活图。保留嵌套null清空与异常恢复，不暴露任意set入口，不宣称已移植通用LexicalThreadLocal工具或`sql/core`的脚本执行上下文/变量查找实现。该存储迁移未构建或运行。
 
 `qualify`按固定VariableManager.scala:139–142返回真实ResolvedIdentifier(FakeSystemCatalog, Identifier.of(["session"], name))。永久节点、无统计leaf和placeholder身份已按[目录定位合同](#resolve-catalogs)接入；不解析/规范化输入name，不检查变量存在性，不读取或修改变量值。Create/Drop变量的完整解析及脚本规则仍明确拒绝，不能由qualify可用推导变量SQL已接通。
 
