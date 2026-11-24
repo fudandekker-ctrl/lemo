@@ -66,8 +66,9 @@ void final_result_recovery(const Directory &directory,QueryResultDelivery delive
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
     auto built=compile(fixed,{});
-    check(built.session.expired() && built.runtime.expired() && !built.source.expired(),
-        "final-result fixture changed qualified observer metadata or planning owner lifetime");
+    check(built.execution.query.adaptive && built.execution.query.adaptive->materialization_observer &&
+        !built.runtime.expired(),
+        "final-result fixture lost its actual Exchange factory root and planning runtime");
     FileBackedShuffleFixture file_outputs;
     const auto first_root=directory.path/("final-result-worker-a-"+suffix),
         second_root=directory.path/("final-result-worker-b-"+suffix);

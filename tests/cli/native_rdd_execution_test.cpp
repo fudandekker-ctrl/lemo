@@ -259,12 +259,12 @@ public:
         auto access = e::CurrentAccess::get(); fields_.get<6>() = c::FieldCodec<NativeFixedSplitProvider>::store(access, value);
     }
     auto conf() const { return fields_.get<1>().get().get(); }
-    const std::shared_ptr<Trace> &trace() const { return fields_.get<2>().get()->trace(); }
+    const auto &trace() const { return fields_.get<2>().get()->trace(); }
     Borrow<SplitCounter> splits() const { return e::CurrentAccess::get().local(fields_.get<3>()); }
     void clear_backend() const { fields_.get<4>() = nullptr; }
     void set_adaptive_execution(bool enabled) const {
-        auto access = e::CurrentAccess::get(); auto options = e::NativeBatchPreparationOptions::read(access, fields_.get<5>());
-        options.adaptive_execution = enabled; fields_.get<5>() = e::NativeBatchPreparationOptions::store(access, options);
+        auto access = e::CurrentAccess::get(); (void)access.frame_stamp();
+        std::get<7>(fields_.get<5>()) = enabled;
     }
     void set_conf_error(c::PlanningFailure::Ptr error) const { conf_error_ = e::CurrentAccess::get().member(error); }
     void set_profile_error(c::PlanningFailure::Ptr error) const { profile_error_ = e::CurrentAccess::get().member(error); }
@@ -429,12 +429,12 @@ void bad_external_contract(Borrow<e::SQLPlanningRDD> wrapper) {
         pc::PhysicalComputation body;body.id=1;body.request=std::move(selected);pc::ComputationPartition task;task.id=0;
         const auto part=std::dynamic_pointer_cast<const NativeSourceRDDPartition>(root->partitions()->front());
         const auto source_view=root->source_rdd();
-        const auto selected=source_view->source_partitions()[0];
-        const auto source=selected->input();
+        const auto source_partition=source_view->source_partitions()[0];
+        const auto source=source_partition->input();
         check(part && part->index()==0 && source_view->partitions()->front()==root->partitions()->front(),
             "external-contract fixture lost its exact source partition identity");
         p::append_fixed_source_inputs(task.inputs,task.input_ports,{source->ranges(),source->definition().empty_source},
-            selected->partition(),source->definition().parquet_read_schema,0);
+            source_partition->partition(),source->definition().parquet_read_schema,0);
         task.output_ports={{0,OutputLayout::Single,1,0,0}};body.partitions={task};graph.computations={body};int calls=0;
         rejects([&]{pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},[&](const p::FragmentRequest &){
             ++calls;return p::EncodedPhysicalFragment{compiled.computation->fragment(),{{0,compiled.source_port}},compiled.computation};
