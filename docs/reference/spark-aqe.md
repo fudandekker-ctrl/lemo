@@ -129,7 +129,7 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 <a id="planning-lifetime-candidate"></a>
 ### 永久接口候选：显式外部根与可追踪内部引用
 
-**状态：统一图迁移仍待闭合，独立宿主基础已实现、待编译运行验证。** 对象级可达性管理的职责如下，不把一个查询的全部节点永久绑成一个arena。它适配的是JVM对象寿命，不改变Spark的TreeNode、RuleExecutor、AQE或Stage机制。不能据本节将当前shared_ptr合同标成已替换，也不能直接启用阶段回链。
+**状态：统一图迁移仍待闭合，独立宿主基础已实现并通过限定验证。** 对象级可达性管理的职责如下，不把一个查询的全部节点永久绑成一个arena。它适配的是JVM对象寿命，不改变Spark的TreeNode、RuleExecutor、AQE或Stage机制。不能据本节将当前shared_ptr合同标成已替换，也不能直接启用阶段回链。
 
 现有接口影响已经核读：[TreeNode](../../include/cspark/catalyst/trees/tree_node.hpp)的Ptr同时用于children、Rule返回值、self/shared_from_this、clone、延迟候选及对外查找；[PlanExpression](../../include/cspark/catalyst/expressions/plan_expression.hpp)另有硬编码shared_ptr与跨家族转换；[QueryExecution](../../include/cspark/execution/query_execution.hpp)的阶段getter返回独立拥有的LP/PP。[QueryPlan](../../include/cspark/catalyst/plans/query_plan.hpp)还持有表达式/子查询/canonical缓存；[Expression](../../src/catalyst/expressions/expression.cpp)目前专门避免canonical self强环。因此仅替换Ptr别名、两个back-link字段或普通children均不是完整适配。
 
@@ -231,13 +231,13 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 standalone依赖配方与独立宿主基础已经实现，TreeNode/Expression/LP/PP/QE及失败缓存仍未迁移；未证明完整规划图回收、吞吐、暂停或内存峰值。后续成本验收需包含规划延迟、保留图大小及并发暂停，不能用“仅元数据”推定代价可忽略。
 
 <a id="planning-heap-host"></a>
-#### 独立heap宿主基础（已实现，待编译运行验证）
+#### 独立heap宿主基础（已实现并通过限定验证）
 
 [PlanningHeap](../../include/cspark/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow在有效owner访问帧内登记临时Persistent pin。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。
 
-**受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/cspark/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)新增 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，尚待真实依赖编译运行。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
+**受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/cspark/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)覆盖 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，已纳入下述真实宿主验证。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
 
-当前[依赖消费测试](../../tests/catalyst/planning_collector_test.cpp)和[宿主测试](../../tests/execution/planning_heap_test.cpp)尚待完整编译运行验收；没有据底层对象环夹具解除LogicalQueryStage回链保护。typed tag、lazy/Iterator闭包、失败记录及TreeNode全图的生产消费者仍按本节门槛逐批迁移。
+当前[依赖消费测试](../../tests/catalyst/planning_collector_test.cpp)、[宿主测试](../../tests/execution/planning_heap_test.cpp)及owner测试已在macOS arm64 / CLT 14.3.1 / SDK 13.3下通过[真实C++17构建与链接](../../runs/collector-foundation-build-r2/report.json)及[3项合同执行](../../runs/collector-foundation-final/report.json)。固定collector的完整静态闭包使用匹配主工程的RTTI，保留上游禁exceptions约束；配方按实际能力适配CLT SDK探测及一个LLVM backend调优参数，来源、配置、宏和对象摘要归[正式依赖入口](../testing/runner.md)。本次不证明其它平台、完整上游suite或生产LP/PP图回收；没有据底层对象环夹具解除LogicalQueryStage回链保护。typed tag、lazy/Iterator闭包、失败记录及TreeNode全图的生产消费者仍按本节门槛逐批迁移。
 
 ## 运行状态权威与尚未接线的边界
 
