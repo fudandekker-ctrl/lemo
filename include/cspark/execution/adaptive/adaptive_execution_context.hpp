@@ -21,7 +21,7 @@ public:
         PlanningBorrow<const ExchangeQueryStageExec>) const;
     bool record_shuffle_id(int32_t) const;
     bool contains_shuffle_id(int32_t) const;
-    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
 private:
     template<class T> using Cache = std::vector<std::pair<cppgc::Member<const SparkPlan>, cppgc::Member<const T>>>;
     using GCArgs = std::tuple<cppgc::Member<const QueryExecutionSession>, cppgc::Member<const QueryExecution>,

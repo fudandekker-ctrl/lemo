@@ -493,6 +493,105 @@ void normalization_and_lazy_detection() {
     session->enable_check = false; first->with_cached_data(); check(session->check_calls == 0, "source support check flag respected");
     rejects<std::invalid_argument>([&] { e::QueryExecution::prepare_for_execution({Borrow<c::Rule<e::SparkPlan>>{}}, make<Physical>("x")); });
 }
+// Metadata-only implementations exercise real cache object identity and traced
+// edges. They never submit work or fabricate a materialization result.
+namespace aq = e::adaptive;
+int cached_stage_destructions = 0;
+class CachedStage final : public aq::ExchangeQueryStageExec {
+    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const aq::AdaptiveExecutionContext>> fields; };
+    friend struct c::NodeFactory<CachedStage>;
+    static GCArgs prepare(Access &access, int32_t id, PP plan, aq::AdaptiveExecutionContext::Ptr context) {
+        auto failure = c::PlanningFailure::capture(access, std::make_exception_ptr(std::runtime_error("cache fixture closed")));
+        auto outcome = aq::MaterializationOutcome::from_signal(access, aq::NativeMaterializationSignal::create(), failure);
+        return {prepare_exchange(access, id, plan, plan->canonicalized(), "CacheStage", outcome), {access.member(context)}};
+    }
+public:
+    CachedStage(Access &access, GCArgs &&args) noexcept
+        : ExchangeQueryStageExec(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    ~CachedStage() override { ++cached_stage_destructions; }
+    aq::AdaptiveExecutionContext::Ptr context() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
+    c::Statistics get_runtime_statistics() const override { throw std::logic_error("cache fixture has no runtime statistics"); }
+    Borrow<aq::ExchangeQueryStageExec> new_reuse_instance(int32_t id, Attributes) const override {
+        return make<CachedStage>(id, plan(), context());
+    }
+    std::string node_name() const override { return "CacheStageFixture"; }
+    void Trace(cppgc::Visitor *visitor) const override { ExchangeQueryStageExec::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    MaterializationFuture do_materialize() const override { throw std::logic_error("cache fixture must not submit work"); }
+    void do_cancel(const std::string &) const override { throw std::logic_error("cache fixture must not cancel work"); }
+    Ptr copy_with_children(Children children) const override { check(children.empty(), "cached stage is a leaf"); return make<CachedStage>(id(), plan(), context()); }
+private:
+    c::PlanningFields<cppgc::Member<const aq::AdaptiveExecutionContext>> fields_;
+};
+class CachedSubquery final : public e::BaseSubqueryExec {
+    struct GCArgs { PreparedOrigin origin; std::tuple<std::string, std::vector<cppgc::Member<const e::SparkPlan>>> fields; };
+    friend struct c::NodeFactory<CachedSubquery>;
+    static GCArgs prepare(Access &access, std::string name, PP child) {
+        return {capture_origin(), {std::move(name), {access.member(child)}}};
+    }
+public:
+    CachedSubquery(Access &access, GCArgs &&args) noexcept : BaseSubqueryExec(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    const std::string &name() const override { return fields_.get<0>(); }
+    Ptr child() const override { return e::CurrentAccess::get().local(fields_.get<1>().front()); }
+    c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<1>()); }
+    std::string node_name() const override { return "CacheSubqueryFixture"; }
+    std::string arg_string(size_t) const override { return name(); }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { BaseSubqueryExec::Trace(visitor); fields_.Trace(visitor); }
+protected:
+    Expressions expression_arguments() const override { return {}; }
+    Ptr copy_with_children(Children children) const override { check(children.size() == 1, "cached subquery has one child"); return make<CachedSubquery>(name(), children.front()); }
+    Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(), "cached subquery has no expression arguments"); return make<CachedSubquery>(name(), child()); }
+    bool same_parameters(const e::SparkPlan &other) const override { return name() == static_cast<const CachedSubquery &>(other).name(); }
+    size_t parameter_hash() const override { return std::hash<std::string>{}(name()); }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("cache fixture must not execute a subquery"); }
+private:
+    c::PlanningFields<std::string, std::vector<cppgc::Member<const e::SparkPlan>>> fields_;
+};
+void adaptive_context_cache_lifetime() {
+    e::PlanningHeapHost host;
+    auto root = host.export_root([](Access &) {
+        auto thread_context = cspark::util::ThreadContext::bind_root();
+        cspark::test::initialize_planner_conf();
+        auto session = make<Session>(); auto query = make<Query>(session, logical());
+        auto context = make<aq::AdaptiveExecutionContext>(session, query);
+        auto plan = make<Physical>("cached"); auto key = plan->canonicalized();
+        auto equivalent = make<Physical>("cached")->canonicalized();
+        check(key != equivalent && key->fast_equals(*equivalent), "cache test requires distinct equivalent canonical keys");
+        auto first = make<CachedStage>(1, plan, context); auto second = make<CachedStage>(2, plan, context);
+        check(context->cache_stage(key, first) == first && context->cache_stage(equivalent, second) == first &&
+            context->find_stage(equivalent) == first, "AQE stage cache preserves first actual stage across equivalent keys");
+        auto subquery = make<CachedSubquery>("first", plan);
+        check(context->cache_subquery(key, subquery) == subquery &&
+            context->cache_subquery(equivalent, make<CachedSubquery>("second", plan)) == subquery &&
+            context->find_subquery(equivalent) == subquery, "AQE subquery cache shares first actual subquery across equivalent keys");
+        auto independent = make<aq::AdaptiveExecutionContext>(session, make<Query>(session, logical()));
+        check(!independent->find_stage(key) && !independent->find_subquery(key), "different queries must not share an application-wide AQE cache");
+        check(!first->is_materialized() && !first->has_failed(), "cache insertion must not publish stage completion");
+        return context;
+    });
+    host.collect(); const auto retained = cached_stage_destructions;
+    e::PlanningRoot<const CachedStage> stage_root;
+    host.invoke([&](Access &access) {
+        auto context = access.borrow(root); auto key = make<Physical>("cached")->canonicalized();
+        auto stage = cast<CachedStage>(context->find_stage(key));
+        check(stage && stage->id() == 1 && stage->context() == context && context->find_subquery(key)->name() == "first",
+            "context Root traces both caches and the stage-to-context cycle across frames and collection");
+        stage_root = access.export_root(stage);
+    });
+    root.reset(); host.collect();
+    check(cached_stage_destructions == retained, "stage Root handoff must retain its actual context cache cycle");
+    host.invoke([&](Access &access) {
+        auto stage = access.borrow(stage_root); auto context = stage->context();
+        check(context->query_execution()->session() == context->session() &&
+            context->find_stage(make<Physical>("cached")->canonicalized()) == stage,
+            "root handoff must preserve actual query and cache identity");
+    });
+    stage_root.reset(); host.collect();
+    check(cached_stage_destructions > retained, "last external root must release the context cache cycle");
+    host.close();
+}
 void retained_phases_after_collection() {
     e::PlanningHeapHost host;
     auto query = host.export_root([](Access &) {
@@ -538,5 +637,6 @@ int main() {
             qe_fixture::command_modes(); qe_fixture::normalization_and_lazy_detection();
         });
         qe_fixture::retained_phases_after_collection();
+        qe_fixture::adaptive_context_cache_lifetime();
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

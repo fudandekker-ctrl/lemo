@@ -585,3 +585,5 @@ executor捕获释放合同新增修复（已实现，[集中r2](../../runs/test-
 C++首包新增同名类于原spark-execution owner，真实Session/QE和缓存key/value全部Member，容器参与统一Trace；NodeFactory.prepare先验证实际QE/session身份与heap成员，再不抛构造。没有native Root/dispatcher/TLS句柄回持图；canonical key用真实fast_equals，不用展示字符串。原并发TrieMap适配为已确认的owner串行访问，首次登记返回原值；当前使用可追踪向量保存canonical键值，未声称大缓存性能，后继可在同一权威内增加非拥有索引。DuckDB Task原并发和Stage物化publication不变。
 
 原QueryExecution保留阶段夹具现从context Root跨帧/GC取得同一QE/session，保全部原阶段缓存/不重算断言，新增shuffle ID去重/存活、空cache miss、非canonical/空值/错Session拒绝。此实现及夹具尚未构建/运行；完整两类cache实际命中、equivalent canonical key、同查询子查询共享、无根QE/context环及控制器接线仍在本owner后续队列，不能据空cache与root保活宣称AQE闭合。下一完整工作包为cache实际消费者与LogicalQueryStageStrategy/回链生命周期，随后集中构建、范围匹配测试与模块边界检查；不以每个提交触发回归。
+
+Context缓存实际对象夹具已补：以原ExchangeQueryStageExec/BaseSubqueryExec派生元数据对象，核不同但fast_equals的canonical键命中、两cache保首次实际对象、独立查询不共享、插入不发布materialization；以Context↔Stage Member环验证跨frame/GC保活、Context Root→Stage Root交接和最后撤根回收。所有对象禁止任务提交/取消及假物化，Stage生命周期计数只用于回收断言。此证明范围是cache环及持有的QE/session，不替代尚未实现的AdaptiveSparkPlanExec→Context→QE实际控制器环。首包与此夹具将集中验证，当前尚未构建/运行。
