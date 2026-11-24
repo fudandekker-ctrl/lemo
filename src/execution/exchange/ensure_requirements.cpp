@@ -77,7 +77,7 @@ SparkPlan::Children EnsureRequirements::ensure_distribution_and_ordering(
     for (size_t i = 0; i < distributions.size(); ++i)
         if (c::CurrentAccess::get().cast<const c::ClusteredDistribution>(distributions[i])) clustered.push_back(i);
     const bool prefer_single = std::all_of(clustered.begin(), clustered.end(), [&](size_t i) {
-        if (!dynamic_cast<const c::SinglePartition *>(children[i]->output_partitioning().get())) return false;
+        if (!c::CurrentAccess::get().cast<const c::SinglePartition>(children[i]->output_partitioning())) return false;
         auto logical = children[i]->logical_link();
         return !logical || logical->stats(options().statistics).size_in_bytes <= options().max_single_partition_bytes;
     });

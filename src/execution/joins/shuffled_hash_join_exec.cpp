@@ -107,9 +107,9 @@ PlanningRDD::Ptr ShuffledHashJoinExec::do_execute() const {
     return result;
 }
 c::SortOrder::Ordering ShuffledHashJoinExec::output_ordering() const {
-    if (dynamic_cast<const c::FullOuter *>(join_type().get()) ||
-        (dynamic_cast<const c::LeftOuter *>(join_type().get()) && build_side() == c::BuildLeft) ||
-        (dynamic_cast<const c::RightOuter *>(join_type().get()) && build_side() == c::BuildRight)) return {};
+    if (c::CurrentAccess::get().cast<const c::FullOuter>(join_type()) ||
+        (c::CurrentAccess::get().cast<const c::LeftOuter>(join_type()) && build_side() == c::BuildLeft) ||
+        (c::CurrentAccess::get().cast<const c::RightOuter>(join_type()) && build_side() == c::BuildRight)) return {};
     return HashJoin<ShuffledJoin>::output_ordering();
 }
 } // namespace cspark::execution::joins

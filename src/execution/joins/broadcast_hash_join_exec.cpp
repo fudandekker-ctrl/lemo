@@ -28,7 +28,7 @@ BroadcastHashJoinExec::Prepared BroadcastHashJoinExec::prepare(PlanningOwnerAcce
     for (auto key : right_keys) if (!key) throw std::invalid_argument("null right hash key");
     if (options.output_partitioning_expand_limit < 0) throw std::invalid_argument("broadcast output partitioning expansion limit must be non-negative");
     if (null_aware && (left_keys.size() != 1 || right_keys.size() != 1 ||
-            !dynamic_cast<const c::LeftAnti *>(type.get()) || !(build_side == c::BuildRight) || condition))
+            !c::CurrentAccess::get().cast<const c::LeftAnti>(type) || !(build_side == c::BuildRight) || condition))
         throw std::invalid_argument("null-aware anti join requires one key per side, LeftAnti, BuildRight and no condition");
     StoredExpressions stored_left, stored_right;
     stored_left.reserve(left_keys.size()); stored_right.reserve(right_keys.size());
@@ -87,7 +87,7 @@ c::PartitioningPtr BroadcastHashJoinExec::expand(const c::PartitioningPtr &parti
 }
 c::PartitioningPtr BroadcastHashJoinExec::output_partitioning() const {
     auto partitioning = streamed_plan()->output_partitioning();
-    if (dynamic_cast<const c::InnerLike *>(join_type().get()) && options().output_partitioning_expand_limit > 0) return expand(partitioning);
+    if (c::CurrentAccess::get().cast<const c::InnerLike>(join_type()) && options().output_partitioning_expand_limit > 0) return expand(partitioning);
     return partitioning;
 }
 SparkPlan::Expressions BroadcastHashJoinExec::expression_arguments() const {

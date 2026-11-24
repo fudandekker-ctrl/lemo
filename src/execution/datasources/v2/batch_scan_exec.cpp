@@ -101,7 +101,10 @@ bool BatchScanExec::same_parameters(const SparkPlan &plan) const {
     // diagnostic output/table fields. Hash/equality may initialize batch, as source.
     return batch() == static_cast<const BatchScanExec &>(plan).batch();
 }
-size_t BatchScanExec::parameter_hash() const { return std::hash<const c::Batch *>{}(batch().get()); }
+size_t BatchScanExec::parameter_hash() const {
+    const auto value = batch();
+    return std::hash<const c::Batch *>{}(value ? &*value : nullptr);
+}
 SparkPlan::Ptr BatchScanExec::do_canonicalize() const {
     Attributes output;
     for (const auto &attribute : this->output()) {

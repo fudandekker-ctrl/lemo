@@ -56,8 +56,8 @@ void SparkPlan::bind_rdd_backend(PlanningBorrow<const SparkPlanRDDBackend> backe
     std::unordered_set<const c::AnyTreeNode *> visited;
     while (!pending.empty()) {
         auto tree = std::move(pending.back()); pending.pop_back();
-        if (!visited.insert(tree.get()).second) continue;
-        if (const auto *node = dynamic_cast<const SparkPlan *>(tree.get())) nodes.push_back(node);
+        if (!visited.insert(&*tree).second) continue;
+        if (const auto node = access.cast<const SparkPlan>(tree)) nodes.push_back(&*node);
         for (const auto &child : tree->inner_children()) pending.push_back(child);
         for (const auto &child : tree->display_children()) pending.push_back(child);
     }
@@ -68,7 +68,7 @@ void SparkPlan::bind_rdd_backend(PlanningBorrow<const SparkPlanRDDBackend> backe
     for (auto *node : nodes) locks.emplace_back(node->rdd_backend_mutex_);
     for (auto *node : nodes) {
         if (node->fields_.get<2>()) throw std::logic_error("SparkPlan RDD binding after execution started");
-        if (node->fields_.get<3>() && node->fields_.get<3>().Get() != backend.get())
+        if (node->fields_.get<3>() && access.local(node->fields_.get<3>()) != backend)
             throw std::logic_error("SparkPlan has a conflicting RDD backend");
     }
     for (auto *node : nodes) node->fields_.get<3>() = stored;
@@ -90,17 +90,18 @@ void SparkPlan::set_logical_link(PlanningBorrow<const c::LogicalPlan> plan) cons
     // Reject before publishing any own or inherited logical-plan tags.
     // EmptyRelation.logical is a retained non-child field. Follow it along
     // with the ordinary LP/subquery graph so it cannot hide a prohibited stage.
+    auto access = c::CurrentAccess::get();
     std::vector<c::LogicalPlan::Ptr> pending{plan};
     std::unordered_set<const c::LogicalPlan *> visited;
     while (!pending.empty()) {
         auto node = std::move(pending.back()); pending.pop_back();
-        if (!visited.insert(node.get()).second) continue;
-        if (dynamic_cast<const c::LogicalQueryStage *>(node.get()))
+        if (!visited.insert(&*node).second) continue;
+        if (access.cast<const c::LogicalQueryStage>(node))
             throw std::logic_error("LogicalQueryStage physical back-links require the AQE query ownership adapter");
         pending.insert(pending.end(), node->children().begin(), node->children().end());
         const auto &subqueries = node->subqueries();
         pending.insert(pending.end(), subqueries.begin(), subqueries.end());
-        if (const auto *empty = dynamic_cast<const c::EmptyRelation *>(node.get())) pending.push_back(empty->logical());
+        if (const auto empty = access.cast<const c::EmptyRelation>(node)) pending.push_back(empty->logical());
     }
     set_logical_link(std::move(plan), false);
 }

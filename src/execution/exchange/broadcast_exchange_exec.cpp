@@ -44,7 +44,7 @@ bool BroadcastExchangeExec::same_parameters(const SparkPlan &plan) const {
     return *mode() == *static_cast<const BroadcastExchangeExec &>(plan).mode();
 }
 size_t BroadcastExchangeExec::parameter_hash() const {
-    const auto *value = mode().get();
+    const auto value = mode();
     return typeid(*value).hash_code(); // unequal modes may collide; equality still compares full modes
 }
 SparkPlan::Ptr BroadcastExchangeExec::do_canonicalize() const {
@@ -52,13 +52,13 @@ SparkPlan::Ptr BroadcastExchangeExec::do_canonicalize() const {
     return catalyst::NodeFactory<BroadcastExchangeExec>::make(access, mode()->canonicalized(), child()->canonicalized());
 }
 std::string BroadcastExchangeExec::arg_string(size_t fields) const {
-    const auto name = dynamic_cast<const catalyst::IdentityBroadcastMode *>(mode().get())
+    const auto name = catalyst::CurrentAccess::get().cast<const catalyst::IdentityBroadcastMode>(mode())
         ? "IdentityBroadcastMode" : "BroadcastMode";
     return std::string(name) + ", " + Exchange::arg_string(fields);
 }
 std::string BroadcastExchangeExec::code_arguments() const { return "BroadcastMode," + child()->as_code(); }
 SparkPlan::JsonFields BroadcastExchangeExec::json_fields() const {
-    return {{"mode", dynamic_cast<const catalyst::IdentityBroadcastMode *>(mode().get())
+    return {{"mode", catalyst::CurrentAccess::get().cast<const catalyst::IdentityBroadcastMode>(mode())
         ? "\"IdentityBroadcastMode\"" : "\"BroadcastMode\""}};
 }
 PlanningRDD::Ptr BroadcastExchangeExec::do_execute() const {

@@ -44,7 +44,7 @@ SparkPlan::Attributes ProjectExec::output() const { Attributes result; for(const
 c::AttributeSet ProjectExec::used_inputs() const {
     std::unordered_map<c::ExprId,size_t,c::ExprIdHash> counts;
     for (const auto &project:project_list()) project->foreach([&](const c::Expression::Ptr &expression){
-        if (const auto *attribute=dynamic_cast<const c::Attribute *>(expression.get())) ++counts[attribute->expr_id()];
+        if (const auto attribute = c::CurrentAccess::get().cast<const c::Attribute>(expression)) ++counts[attribute->expr_id()];
     });
     return references().filter([&](const c::AttributePtr &attribute){return counts[attribute->expr_id()]>1;});
 }
@@ -80,7 +80,7 @@ FilterExec::FilterExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
 SparkPlan::Attributes FilterExec::output() const {
     std::vector<c::ExprId> non_null;
     for(const auto &predicate:c::PredicateHelper::split_conjunctive_predicates(condition())) {
-        const auto *check=dynamic_cast<const c::IsNotNull *>(predicate.get());
+        const auto check = c::CurrentAccess::get().cast<const c::IsNotNull>(predicate);
         if(!check || !c::PredicateHelper::is_null_intolerant(check->child()) || !check->child()->references().subset_of(child()->output_set()))continue;
         const auto references=check->child()->references();
         for(const auto &attribute:references.iterator())non_null.push_back(attribute->expr_id());

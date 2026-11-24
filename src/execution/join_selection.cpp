@@ -98,13 +98,13 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
                 *side, keys->other_condition, plan_later(left), plan_later(right), false, configuration.require_all_cluster_keys);
         };
         auto sort_merge = [&]() -> PhysicalPtr {
-            if (dynamic_cast<const c::LeftSingle *>(type.get())) return {};
+            if (c::CurrentAccess::get().cast<const c::LeftSingle>(type)) return {};
             if (!provider->orderable_keys(keys->left_keys)) return {};
             return c::NodeFactory<joins::SortMergeJoinExec>::make(access, keys->left_keys, keys->right_keys, type,
                 keys->other_condition, plan_later(left), plan_later(right), false, configuration.require_all_cluster_keys);
         };
         auto cartesian = [&]() -> PhysicalPtr {
-            if (!dynamic_cast<const c::InnerLike *>(type.get()) || hint_to_not_broadcast_and_replicate(hint)) return {};
+            if (!c::CurrentAccess::get().cast<const c::InnerLike>(type) || hint_to_not_broadcast_and_replicate(hint)) return {};
             return c::NodeFactory<joins::CartesianProductExec>::make(access, plan_later(left), plan_later(right), join->condition());
         };
         auto without_hint = [&]() -> PhysicalPtr {
@@ -128,7 +128,7 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
         return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->first, keys->second, c::NodeFactory<c::LeftAnti>::make(access),
             c::BuildRight, std::nullopt, plan_later(left), plan_later(right), true, configuration.broadcast_hash_join)};
     check_hint_non_equi_join(hint);
-    const auto desired = dynamic_cast<const c::InnerLike *>(type.get()) || dynamic_cast<const c::FullOuter *>(type.get())
+    const auto desired = c::CurrentAccess::get().cast<const c::InnerLike>(type) || c::CurrentAccess::get().cast<const c::FullOuter>(type)
         ? get_smaller_side(*left, *right, options.statistics) : (can_build_broadcast_left(type) ? c::BuildLeft : c::BuildRight);
     auto broadcast_loop = [&](bool hint_only) -> PhysicalPtr {
         const bool build_left = hint_only ? hint_to_broadcast_left(hint) :
@@ -140,7 +140,7 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
         return c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access, plan_later(left), plan_later(right), side, type, join->condition());
     };
     auto cartesian = [&]() -> PhysicalPtr {
-        if (!dynamic_cast<const c::InnerLike *>(type.get()) || hint_to_not_broadcast_and_replicate(hint)) return {};
+        if (!c::CurrentAccess::get().cast<const c::InnerLike>(type) || hint_to_not_broadcast_and_replicate(hint)) return {};
         return c::NodeFactory<joins::CartesianProductExec>::make(access, plan_later(left), plan_later(right), join->condition());
     };
     if (!hint.is_empty()) {

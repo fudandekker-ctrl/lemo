@@ -62,7 +62,8 @@ bool LocalTableScanExec::same_parameters(const SparkPlan &plan) const {
     return row_count() == 0 || rows() == other.rows() || rows()->equals(*other.rows());
 }
 size_t LocalTableScanExec::parameter_hash() const {
-    size_t hash = row_count() ^ std::hash<const catalyst::SparkDataStream *>{}(get_stream().get());
+    const auto stream = get_stream();
+    size_t hash = row_count() ^ std::hash<const catalyst::SparkDataStream *>{}(stream ? &*stream : nullptr);
     hash=hash*31+std::hash<int32_t>{}(leaf_node_default_parallelism().value_or(0));
     for (const auto &attribute : output()) hash = hash * 31 + attribute->hash_code();
     return hash;

@@ -118,7 +118,7 @@ c::SortOrder::Ordering SortMergeJoinExec::get_key_ordering(const Expressions &ke
 }
 c::SortOrder::Ordering SortMergeJoinExec::output_ordering() const {
     auto access = c::CurrentAccess::get();
-    if (dynamic_cast<const c::InnerLike *>(join_type().get())) {
+    if (c::CurrentAccess::get().cast<const c::InnerLike>(join_type())) {
     auto access = c::CurrentAccess::get();
         auto l = get_key_ordering(left_keys(), left()->output_ordering()), r = get_key_ordering(right_keys(), right()->output_ordering());
         c::SortOrder::Ordering result;
@@ -128,10 +128,10 @@ c::SortOrder::Ordering SortMergeJoinExec::output_ordering() const {
         }
         return result;
     }
-    if (dynamic_cast<const c::LeftOuter *>(join_type().get()) || c::LeftExistence::unapply(join_type()))
+    if (c::CurrentAccess::get().cast<const c::LeftOuter>(join_type()) || c::LeftExistence::unapply(join_type()))
         return get_key_ordering(left_keys(), left()->output_ordering());
-    if (dynamic_cast<const c::RightOuter *>(join_type().get())) return get_key_ordering(right_keys(), right()->output_ordering());
-    if (dynamic_cast<const c::FullOuter *>(join_type().get())) return {};
+    if (c::CurrentAccess::get().cast<const c::RightOuter>(join_type())) return get_key_ordering(right_keys(), right()->output_ordering());
+    if (c::CurrentAccess::get().cast<const c::FullOuter>(join_type())) return {};
     throw std::invalid_argument("SortMergeJoinExec should not take " + join_type()->to_string() + " as the JoinType");
 }
 } // namespace cspark::execution::joins

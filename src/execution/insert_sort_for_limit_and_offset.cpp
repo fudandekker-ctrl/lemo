@@ -28,7 +28,7 @@ using Extracted = std::optional<std::pair<c::SortOrder::Ordering, SparkPlan::Ptr
 Extracted extract_ordering(const SparkPlan::Ptr &plan) {
     if (auto sort = catalyst::CurrentAccess::get().cast<const SortExec>(plan); sort && sort->global())
         return std::make_pair(sort->sort_order(), plan);
-    if (dynamic_cast<const LocalLimitExec *>(plan.get()) || dynamic_cast<const FilterExec *>(plan.get())) {
+    if (c::CurrentAccess::get().cast<const LocalLimitExec>(plan) || c::CurrentAccess::get().cast<const FilterExec>(plan)) {
         auto found = extract_ordering(plan->children()[0]);
         if (found) return std::make_pair(found->first, plan->with_new_children({found->second}));
         return {};
@@ -66,7 +66,7 @@ SparkPlan::Ptr InsertSortForLimitAndOffset::apply(const Ptr &plan) const {
         auto limit = catalyst::CurrentAccess::get().cast<const GlobalLimitExec>(node);
         if (!limit) return {};
         auto shuffle = catalyst::CurrentAccess::get().cast<const exchange::ShuffleExchangeExec>(limit->child());
-        if (!shuffle || !dynamic_cast<const c::SinglePartition *>(shuffle->output_partitioning().get())) return {};
+        if (!shuffle || !c::CurrentAccess::get().cast<const c::SinglePartition>(shuffle->output_partitioning())) return {};
         auto logical = shuffle->child()->logical_link();
         if (!logical) return {};
         auto found = extract_ordering(shuffle->child());

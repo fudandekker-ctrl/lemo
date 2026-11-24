@@ -27,7 +27,7 @@ public:
     virtual void update_result() const = 0;
     static bool has_subquery(const catalyst::Expression::Ptr &expression) {
         return expression && expression->exists([](const catalyst::Expression::Ptr &e) {
-            return dynamic_cast<const ExecSubqueryExpression *>(e.get()) != nullptr;
+            return bool(catalyst::CurrentAccess::get().cast<const ExecSubqueryExpression>(e));
         });
     }
 };

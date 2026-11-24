@@ -20,14 +20,15 @@
 #include "cspark/execution/aggregate/base_aggregate_exec.hpp"
 #include "cspark/execution/joins/base_join_exec.hpp"
 #include "cspark/execution/expand_exec.hpp"
+#include <optional>
 namespace cspark::execution {
 namespace {
-using AggregateList = std::vector<std::shared_ptr<const catalyst::AggregateExpression>>;
+using AggregateList = std::vector<PlanningBorrow<const catalyst::AggregateExpression>>;
 using OrderedAggregate = aggregate::BaseAggregateExec<PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>>;
-const AggregateList *aggregate_expressions(const SparkPlan &plan) {
-    if (const auto *node = dynamic_cast<const aggregate::BaseAggregateExec<> *>(&plan)) return &node->aggregate_expressions();
-    if (const auto *node = dynamic_cast<const OrderedAggregate *>(&plan)) return &node->aggregate_expressions();
-    return nullptr;
+std::optional<AggregateList> aggregate_expressions(const SparkPlan &plan) {
+    if (const auto *node = dynamic_cast<const aggregate::BaseAggregateExec<> *>(&plan)) return node->aggregate_expressions();
+    if (const auto *node = dynamic_cast<const OrderedAggregate *>(&plan)) return node->aggregate_expressions();
+    return {};
 }
 }
 RemoveRedundantProjects::Ptr RemoveRedundantProjects::apply(const Ptr &plan) const {
@@ -70,7 +71,7 @@ RemoveRedundantProjects::Ptr RemoveRedundantProjects::remove_project(const Ptr &
         }
         return project->map_children([&](const Ptr &child) { return remove_project(child, false); });
     }
-    if (const auto *expressions = aggregate_expressions(*plan)) {
+    if (const auto expressions = aggregate_expressions(*plan)) {
         const bool keep_ordering = std::any_of(expressions->begin(), expressions->end(), [](const auto &expression) {
             return expression->mode() == catalyst::AggregateMode::Final || expression->mode() == catalyst::AggregateMode::PartialMerge;
         });

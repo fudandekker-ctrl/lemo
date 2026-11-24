@@ -24,7 +24,7 @@ void append(SparkPlan::Attributes &output, SparkPlan::Attributes values, bool nu
     for (const auto &attribute : values) output.push_back(nullable ? attribute->with_nullability(true) : attribute);
 }
 bool is_left_outer_or_single(const c::JoinType::Ptr &type) {
-    return dynamic_cast<const c::LeftOuter *>(type.get()) || dynamic_cast<const c::LeftSingle *>(type.get());
+    return c::CurrentAccess::get().cast<const c::LeftOuter>(type) || c::CurrentAccess::get().cast<const c::LeftSingle>(type);
 }
 }
 std::string ShuffledJoin::node_name() const { return shuffled_join_node_name() + (is_skew_join() ? "(skew=true)" : ""); }
@@ -37,22 +37,22 @@ std::vector<PlanningBorrow<const c::Distribution>> ShuffledJoin::required_child_
 c::PartitioningPtr ShuffledJoin::output_partitioning() const {
     auto access = c::CurrentAccess::get();
     const auto &type = join_type();
-    if (dynamic_cast<const c::InnerLike *>(type.get()))
+    if (c::CurrentAccess::get().cast<const c::InnerLike>(type))
         return c::NodeFactory<c::PartitioningCollection>::make(access, std::vector<c::PartitioningPtr>{left()->output_partitioning(), right()->output_partitioning()});
     if (is_left_outer_or_single(type)) return left()->output_partitioning();
-    if (dynamic_cast<const c::RightOuter *>(type.get())) return right()->output_partitioning();
-    if (dynamic_cast<const c::FullOuter *>(type.get())) return c::NodeFactory<c::UnknownPartitioning>::make(access, left()->output_partitioning()->num_partitions());
+    if (c::CurrentAccess::get().cast<const c::RightOuter>(type)) return right()->output_partitioning();
+    if (c::CurrentAccess::get().cast<const c::FullOuter>(type)) return c::NodeFactory<c::UnknownPartitioning>::make(access, left()->output_partitioning()->num_partitions());
     if (c::LeftExistence::unapply(type)) return left()->output_partitioning();
     throw std::invalid_argument("ShuffledJoin should not take " + type->to_string() + " as the JoinType");
 }
 SparkPlan::Attributes ShuffledJoin::output() const {
     const auto &type = join_type();
     Attributes result;
-    if (dynamic_cast<const c::InnerLike *>(type.get())) { append(result, left()->output()); append(result, right()->output()); }
+    if (c::CurrentAccess::get().cast<const c::InnerLike>(type)) { append(result, left()->output()); append(result, right()->output()); }
     else if (is_left_outer_or_single(type)) { append(result, left()->output()); append(result, right()->output(), true); }
-    else if (dynamic_cast<const c::RightOuter *>(type.get())) { append(result, left()->output(), true); append(result, right()->output()); }
-    else if (dynamic_cast<const c::FullOuter *>(type.get())) { append(result, left()->output(), true); append(result, right()->output(), true); }
-    else if (const auto *existence = dynamic_cast<const c::ExistenceJoin *>(type.get())) { append(result, left()->output()); result.push_back(existence->exists()); }
+    else if (c::CurrentAccess::get().cast<const c::RightOuter>(type)) { append(result, left()->output(), true); append(result, right()->output()); }
+    else if (c::CurrentAccess::get().cast<const c::FullOuter>(type)) { append(result, left()->output(), true); append(result, right()->output(), true); }
+    else if (const auto existence = c::CurrentAccess::get().cast<const c::ExistenceJoin>(type)) { append(result, left()->output()); result.push_back(existence->exists()); }
     else if (c::LeftExistence::unapply(type)) append(result, left()->output());
     else throw std::invalid_argument(class_name() + " not take " + type->to_string() + " as the JoinType");
     return result;

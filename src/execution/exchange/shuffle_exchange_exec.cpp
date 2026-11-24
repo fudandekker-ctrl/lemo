@@ -37,10 +37,10 @@ std::string describe_partitioning(const c::PartitioningPtr &partitioning, size_t
     if (auto expression = c::CurrentAccess::get().cast<const c::Expression>(partitioning))
         return expression->simple_string(fields);
     std::string name;
-    if (dynamic_cast<const c::SinglePartition *>(partitioning.get())) return "SinglePartition";
-    if (dynamic_cast<const c::RoundRobinPartitioning *>(partitioning.get())) name = "RoundRobinPartitioning";
-    else if (dynamic_cast<const c::UnknownPartitioning *>(partitioning.get())) name = "UnknownPartitioning";
-    else if (dynamic_cast<const c::BroadcastPartitioning *>(partitioning.get())) name = "BroadcastPartitioning";
+    if (c::CurrentAccess::get().cast<const c::SinglePartition>(partitioning)) return "SinglePartition";
+    if (c::CurrentAccess::get().cast<const c::RoundRobinPartitioning>(partitioning)) name = "RoundRobinPartitioning";
+    else if (c::CurrentAccess::get().cast<const c::UnknownPartitioning>(partitioning)) name = "UnknownPartitioning";
+    else if (c::CurrentAccess::get().cast<const c::BroadcastPartitioning>(partitioning)) name = "BroadcastPartitioning";
     else name = "Partitioning";
     return name + "(" + std::to_string(partitioning->num_partitions()) + ")";
 }
@@ -82,7 +82,7 @@ bool ShuffleExchangeExec::same_parameters(const SparkPlan &plan) const {
     return *output_partitioning() == *other.output_partitioning() && shuffle_origin() == other.shuffle_origin() && advisory_partition_size() == other.advisory_partition_size();
 }
 size_t ShuffleExchangeExec::parameter_hash() const {
-    const auto *value = output_partitioning().get();
+    const auto value = output_partitioning();
     size_t hash = typeid(*value).hash_code();
     hash = hash * 31 + static_cast<size_t>(output_partitioning()->num_partitions());
     if (auto expression = c::CurrentAccess::get().cast<const c::Expression>(output_partitioning()))

@@ -49,7 +49,7 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
             if (exchange_reuse_enabled()) {
                 if (auto exchange_plan = c::CurrentAccess::get().cast<const exchange::Exchange>(node)) {
                     auto cached = exchanges.emplace(exchange_plan->canonicalized(), exchange_plan).first->second;
-                    if (cached.get() != exchange_plan.get())
+                    if (cached != exchange_plan)
                         return c::NodeFactory<exchange::ReusedExchangeExec>::make(access, exchange_plan->output(), std::move(cached));
                     return cached;
                 }
@@ -62,7 +62,7 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
                     if (!subquery) throw std::logic_error("subquery reuse lost BaseSubqueryExec type");
                     if (subquery_reuse_enabled()) {
                         auto cached = subqueries.emplace(subquery->canonicalized(), subquery).first->second;
-                        if (cached.get() != subquery.get()) subquery = c::NodeFactory<ReusedSubqueryExec>::make(access, std::move(cached));
+                        if (cached != subquery) subquery = c::NodeFactory<ReusedSubqueryExec>::make(access, std::move(cached));
                         else subquery = std::move(cached);
                     }
                     return sub->with_new_plan(std::move(subquery));
