@@ -1,0 +1,816 @@
+#include "cspark/spark_task/native_rdd_planning_bindings.hpp"
+#include "cspark/spark_task/native_rdd_planning.hpp"
+#include "cspark/spark_task/native_rdd.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/duckdb/types.hpp"
+#include "cspark/native_planning/state.hpp"
+#include "cspark/rdd/coalesced_partitioner.hpp"
+#include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/exchange/validate_requirements.hpp"
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/logical_operator.hpp>
+#include <algorithm>
+namespace cspark {
+namespace {
+namespace c = catalyst;
+namespace e = execution;
+namespace d = duckdb;
+void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
+bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right) {
+    if (left.size() != right.size()) return false;
+    for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
+    return true;
+}
+bool same_key_reference(const c::Attribute &reference, const c::Attribute &input) {
+    // FinishAnalysis removes SubqueryAlias nodes without rewriting reference
+    // qualifiers. BindReferences resolves by ExprId, never qualifier text.
+    // BindReferences takes nullability from the actual input; a conservative
+    // nullable reference remains legal after InferFilters strengthens its input.
+    // Reject an unsound non-NULL reference and seal actual input facts separately.
+    if (input.nullable() && !reference.nullable()) return false;
+    return reference.with_qualifier({})->with_nullability(input.nullable())->fast_equals(*input.with_qualifier({}));
+}
+std::vector<uint32_t> hash_ordinals(const c::HashPartitioning &partitioning,
+        const e::SparkPlan::Attributes &input, const Schema &schema) {
+    require(partitioning.num_partitions()>0 && partitioning.num_partitions()<=4096,
+        "native Hash bucket count outside physical contract");
+    require(!partitioning.expressions().empty() && input.size()==schema.size(),"native Hash requires keys and exact input schema");
+    c::AttributeSeq attributes(input);
+    std::vector<uint32_t> result;
+    for (const auto &expression:partitioning.expressions()) {
+        const auto key=c::CurrentAccess::get().cast<const c::AttributeReference>(expression);
+        require(key && key->deterministic(),"native Hash requires deterministic AttributeReference keys");
+        const auto ordinal=attributes.index_of(key->expr_id());
+        require(ordinal>=0 && same_key_reference(*key,*input[size_t(ordinal)]),"native Hash key does not match its actual input occurrence");
+        const auto &attribute=input[size_t(ordinal)];const auto type=attribute->data_type();
+        switch(type.id()) {
+        case d::LogicalTypeId::BOOLEAN: case d::LogicalTypeId::TINYINT: case d::LogicalTypeId::SMALLINT:
+        case d::LogicalTypeId::INTEGER: case d::LogicalTypeId::BIGINT: case d::LogicalTypeId::UTINYINT:
+        case d::LogicalTypeId::USMALLINT: case d::LogicalTypeId::UINTEGER: case d::LogicalTypeId::UBIGINT:
+        case d::LogicalTypeId::FLOAT: case d::LogicalTypeId::DOUBLE: case d::LogicalTypeId::DECIMAL:
+        case d::LogicalTypeId::DATE: case d::LogicalTypeId::TIME: case d::LogicalTypeId::TIMESTAMP:
+        case d::LogicalTypeId::VARCHAR: case d::LogicalTypeId::BLOB: break;
+        default: throw std::invalid_argument("native Hash key type is not qualified for binary scalar routing");
+        }
+        const auto annotations=attribute->type_annotations();
+        require((!annotations || (annotations->fields().empty() && annotations->children().empty() && !annotations->contains_null())) &&
+            (type.id()!=d::LogicalTypeId::VARCHAR || d::StringType::GetCollation(type).empty()),
+            "native Hash key annotations/collation are not qualified for binary scalar routing");
+        require(decode_duckdb_type(schema[size_t(ordinal)].type).EqualsIncludingCollation(type) &&
+            (schema[size_t(ordinal)].nullable || !attribute->nullable()),"native Hash storage key schema differs from actual input");
+        result.push_back(uint32_t(ordinal));
+    }
+    return result;
+}
+std::vector<c::ExprId> hash_expr_ids(const c::HashPartitioning &partitioning) {
+    std::vector<c::ExprId> ids;
+    for (const auto &key:partitioning.expressions()) ids.push_back(c::CurrentAccess::get().cast<const c::AttributeReference>(key)->expr_id());
+    return ids;
+}
+native_physical::NativeHashContract hash_contract(const e::SparkPlan::Attributes &input,const std::vector<uint32_t> &ordinals) {
+    std::vector<d::LogicalType> types;
+    for (auto ordinal:ordinals) types.push_back(input.at(ordinal)->data_type());
+    return native_physical::NativeHashContract(std::move(types));
+}
+c::SortOrder::Ordering bind_sort_orders(d::Connection &connection, const e::SortExec &sort) {
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(sort.child()->output()));
+    c::SortOrder::Ordering result;
+    for(const auto &key:sort.sort_order()) {
+        const auto qualified=key->native_binding()?key:compiler.bind_order(key);
+        auto compiled=compiler.compile_order(*qualified);
+        if (const auto attribute=c::CurrentAccess::get().cast<const c::AttributeReference>(key->child())) {
+            const c::AttributeSeq attributes(sort.child()->output());
+            const auto ordinal=attributes.index_of(attribute->expr_id());
+            require(ordinal>=0 && same_key_reference(*attribute,*sort.child()->output()[size_t(ordinal)]),
+                "native Sort key differs from actual child occurrence");
+            // PushCollation may wrap a VARCHAR in a same-type function. Type
+            // equality alone cannot certify the EP's direct-slot OrderSpec.
+            const auto reference=dynamic_cast<const d::BoundReferenceExpression *>(compiled.expression.get());
+            require(reference && reference->Index()==d::idx_t(ordinal) &&
+                reference->GetReturnType().EqualsIncludingCollation(sort.child()->output()[size_t(ordinal)]->data_type()),
+                "native Sort attribute ordering requires an unchanged direct input slot");
+        }
+        result.push_back(qualified);
+    }
+    return result;
+}
+std::vector<std::optional<uint32_t>> sort_ordinals(const e::SortExec &sort) {
+    c::AttributeSeq attributes(sort.child()->output());
+    std::vector<std::optional<uint32_t>> result;
+    for(const auto &key:sort.sort_order()) {
+        const auto attribute=c::CurrentAccess::get().cast<const c::AttributeReference>(key->child());
+        if(!attribute) { result.push_back({});continue; }
+        const auto position=attributes.index_of(attribute->expr_id());
+        require(position>=0 && same_key_reference(*attribute,*sort.child()->output()[size_t(position)]),
+            "native Sort key differs from actual child occurrence");
+        result.push_back(uint32_t(position));
+    }
+    return result;
+}
+} // namespace
+
+NativeHashShuffleBinding::GCArgs NativeHashShuffleBinding::prepare(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const c::HashPartitioning> partitioning, e::SparkPlan::Attributes input, Schema schema) {
+    auto ordinals = hash_ordinals(*partitioning, input, schema);
+    auto ids = hash_expr_ids(*partitioning);
+    auto contract = std::make_shared<const native_physical::NativeHashContract>(hash_contract(input, ordinals));
+    auto stored_input = c::FieldCodec<e::SparkPlan::Attributes>::store(access, input);
+    auto stored_schema = c::qualify_native(std::move(schema));
+    auto native_hash = c::qualify_native(NativeHashFacts(std::move(contract)));
+    return {{partitioning->num_partitions(), std::move(stored_input), std::move(stored_schema),
+        std::move(ordinals), std::move(ids), std::move(native_hash)}};
+}
+NativeHashShuffleBinding::NativeHashShuffleBinding(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::make_tuple(std::move(args.fields))) {}
+e::SparkPlan::Attributes NativeHashShuffleBinding::input() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredAttributes>::read(access, std::get<1>(fields_.get<0>()));
+}
+void NativeHashShuffleBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeHashShuffleBinding::validate(const c::HashPartitioning &partitioning,
+        const e::SparkPlan::Attributes &current_input, const Schema &current_schema) const {
+    const auto original_input = input();
+    require(current_input.size() == original_input.size() && current_schema == schema() &&
+        partitioning.num_partitions() == std::get<0>(fields_.get<0>()),
+        "native Hash binding schema/partition count differs from its sealed input");
+    for (size_t i = 0; i < current_input.size(); ++i)
+        require(current_input[i] && current_input[i]->fast_equals(*original_input[i]), "native Hash binding input occurrence differs");
+    auto ordinals = hash_ordinals(partitioning, current_input, current_schema);
+    auto ids = hash_expr_ids(partitioning);
+    auto expected = hash_contract(current_input, ordinals);
+    require(input_ordinals() == ordinals && key_expr_ids() == ids && hash().equals(expected),
+        "native Hash binding keys/family differ from sealed contract");
+}
+bool NativeHashShuffleBinding::matches_key(size_t index, const c::AttributeReference &reference) const {
+    return index < input_ordinals().size() && reference.expr_id() == key_expr_ids()[index] &&
+        same_key_reference(reference, *input().at(input_ordinals()[index]));
+}
+
+NativeSortBinding::GCArgs NativeSortBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
+        e::PlanningBorrow<const e::SortExec> sort, Schema schema) {
+    auto input = sort->child()->output();
+    auto original = sort->sort_order();
+    auto orders = bind_sort_orders(connection, *sort);
+    auto ordinals = sort_ordinals(*sort);
+    auto stored_input = c::FieldCodec<e::SparkPlan::Attributes>::store(access, input);
+    auto stored_original = c::FieldCodec<c::SortOrder::Ordering>::store(access, original);
+    auto stored_orders = c::FieldCodec<c::SortOrder::Ordering>::store(access, orders);
+    return {{std::move(stored_input), c::qualify_native(std::move(schema)), std::move(stored_original),
+        std::move(stored_orders), std::move(ordinals), sort->global(), sort->test_spill_frequency()}};
+}
+NativeSortBinding::NativeSortBinding(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::make_tuple(std::move(args.fields))) {}
+e::SparkPlan::Attributes NativeSortBinding::input() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredAttributes>::read(access, std::get<0>(fields_.get<0>()));
+}
+c::SortOrder::Ordering NativeSortBinding::original_orders() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, std::get<2>(fields_.get<0>()));
+}
+c::SortOrder::Ordering NativeSortBinding::orders() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, std::get<3>(fields_.get<0>()));
+}
+void NativeSortBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeSortBinding::validate(const e::SortExec &sort, const e::SparkPlan::Attributes &current_input,
+        const Schema &schema) const {
+    const auto original_input = input(); const auto original = original_orders();
+    require(same_attributes(original_input, current_input) && same_attributes(original_input, sort.child()->output()) &&
+        std::get<1>(fields_.get<0>()).get() == schema && std::get<5>(fields_.get<0>()) == sort.global() &&
+        std::get<6>(fields_.get<0>()) == sort.test_spill_frequency() && original.size() == sort.sort_order().size(),
+        "native Sort certificate differs from actual child/schema/Sort identity");
+    for (size_t i = 0; i < original.size(); ++i)
+        require(original[i]->fast_equals(*sort.sort_order()[i]), "native Sort certificate key/ordering identity differs");
+}
+void NativeSortBinding::revalidate(d::Connection &connection, const e::SortExec &sort) const {
+    const auto previous = orders();
+    require(sort.sort_order().size() == previous.size(), "native Sort certificate ordering width differs");
+    const auto current = bind_sort_orders(connection, sort);
+    for (size_t i = 0; i < previous.size(); ++i)
+        require(current[i]->fast_equals(*previous[i]), "native Sort ordering qualification differs from frozen certificate");
+}
+
+e::SparkPlan::Attributes NativeRDDOutputLayout::actual_attributes(e::PlanningBorrow<const NativeBatchPlanningRDD> owner) {
+    auto access = e::CurrentAccess::get();
+    if (const auto topk = access.cast<const NativeTakeOrderedPlanningRDD>(owner)) {
+        const auto actual = access.cast<const e::TakeOrderedAndProjectExec>(owner->region());
+        require(actual && topk->phase_binding(), "native TakeOrdered layout requires its actual phase owner");
+        topk->phase_binding()->validate(*actual, *topk->parent());
+        return topk->phase_binding()->output_attributes();
+    }
+    if (const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(owner)) {
+        if (const auto actual = shuffle->take_ordered_origin()) {
+            const auto producer = access.cast<const NativeTakeOrderedPlanningRDD>(shuffle->parent());
+            require(producer && producer->phase_binding()->scope() == NativeTakeOrderedScope::Candidate &&
+                owner->region()->fast_equals(*actual) && owner->get_num_partitions() == 1 &&
+                shuffle->handle()->num_partitions() == 1 && !shuffle->hash_binding() &&
+                dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()) &&
+                shuffle->dependency()->rdd() == producer->native_core() && producer->services() == owner->services() &&
+                producer->context() == owner->context(), "native TakeOrdered layout internal Shuffle owner differs");
+            shuffle->handle()->validate(shuffle->dependency());
+            producer->phase_binding()->validate(*actual, *producer->parent());
+            return actual_attributes(producer);
+        }
+    }
+    return owner->region()->output();
+}
+NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const NativeBatchPlanningRDD> owner, std::optional<Schema> storage) {
+    auto attributes = actual_attributes(owner);
+    Schema schema; std::vector<uint32_t> mapping; std::optional<uint32_t> row_carrier;
+    if (attributes.empty()) {
+        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(owner);
+        const auto project = access.cast<const e::ProjectExec>(owner->region());
+        require(narrow && project && project->project_list().empty(),
+            "native zero-column output requires its actual empty Project RDD owner");
+        schema = {{1, "__native_rdd_row_domain", {TypeKind::BigInt}, false}};
+        require(!storage || *storage == schema, "native zero-column storage differs from canonical row carrier layout");
+        row_carrier = 0;
+    } else {
+        if (storage) {
+            validate_storage_schema(*storage);
+            require(storage->size() == attributes.size(), "native RDD storage output width differs from physical output");
+            for (size_t i = 0; i < attributes.size(); ++i)
+                require((*storage)[i].type == encode_duckdb_storage_type(native_boundary_storage_type(attributes[i]->data_type())) &&
+                    (!attributes[i]->nullable() || (*storage)[i].nullable),
+                    "native RDD storage output type/nullability differs from physical output");
+            schema = std::move(*storage);
+        } else for (const auto &attribute : attributes) {
+            const auto name = "__native_rdd_slot_" + std::to_string(schema.size() + 1);
+            schema.push_back({uint32_t(schema.size() + 1), name,
+                encode_duckdb_storage_type(native_boundary_storage_type(attribute->data_type())), attribute->nullable()});
+        }
+        for (uint32_t i = 0; i < attributes.size(); ++i) mapping.push_back(i);
+    }
+    validate_storage_schema(schema);
+    auto stored_attributes = c::FieldCodec<e::SparkPlan::Attributes>::store(access, attributes);
+    return {{access.member(owner), std::move(stored_attributes), c::qualify_native(std::move(schema)),
+        std::move(mapping), row_carrier}};
+}
+NativeRDDOutputLayout::NativeRDDOutputLayout(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::make_tuple(std::move(args.fields))) {}
+e::PlanningBorrow<const NativeBatchPlanningRDD> NativeRDDOutputLayout::owner() const {
+    return e::CurrentAccess::get().local(std::get<0>(fields_.get<0>()));
+}
+e::SparkPlan::Attributes NativeRDDOutputLayout::business_attributes() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredAttributes>::read(access, std::get<1>(fields_.get<0>()));
+}
+void NativeRDDOutputLayout::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeRDDOutputLayout::validate(const NativeBatchPlanningRDD &actual_owner, const Schema &schema) const {
+    const auto local_owner = owner();
+    require(local_owner.get() == &actual_owner && same_attributes(actual_attributes(local_owner), business_attributes()) &&
+        schema == storage_schema(), "native output layout differs from actual RDD owner/physical schema");
+}
+void NativeRDDOutputLayout::validate_native(const NativeBatchPlanningRDD &actual_owner, d::LogicalOperator &root,
+        const NativeRowDomainBinding &proof) const {
+    validate(actual_owner, storage_schema()); proof.validate(root);
+    require(proof.carries_zero_column_rows() == bool(row_carrier_ordinal()) && root.types.size() == storage_schema().size(),
+        "native output layout differs from actual retained row domain");
+    if (row_carrier_ordinal()) require(*row_carrier_ordinal() == 0 && root.types[0] == d::LogicalType::BIGINT && business_to_storage().empty(),
+        "native row carrier is not its canonical private slot");
+    const auto attributes = business_attributes();
+    for (size_t i = 0; i < attributes.size(); ++i)
+        require(business_to_storage()[i] < root.types.size() &&
+            root.types[business_to_storage()[i]].EqualsIncludingCollation(attributes[i]->data_type()),
+            "native output business mapping differs from physical attributes");
+    for (size_t i = 0; i < storage_schema().size(); ++i)
+        require(decode_duckdb_type(storage_schema()[i].type).EqualsIncludingCollation(native_boundary_storage_type(root.types[i])),
+            "native output carrier type differs from sealed storage schema");
+}
+NativeRDDOutputLayout::Ptr native_rdd_output_layout(e::PlanningBorrow<const NativeBatchPlanningRDD> owner,
+        const std::optional<Schema> &schema) {
+    auto access = e::CurrentAccess::get(); return c::NodeFactory<NativeRDDOutputLayout>::make(access, owner, schema);
+}
+
+
+namespace {
+NativeLimitBounds collect_bounds(const e::CollectLimitExec &node,NativeCollectLimitScope scope) {
+    NativeLimitBounds bounds;
+    if(scope==NativeCollectLimitScope::Candidate)bounds.count=uint64_t(node.limit());
+    else {bounds.skip=uint64_t(node.offset());if(node.limit()>=0)bounds.count=uint64_t(node.limit()-node.offset());}
+    return bounds;
+}
+void require_collect_child(const e::CollectLimitExec &node,const NativeBatchPlanningRDD &parent) {
+    require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
+        "native Collect parent differs from actual child computation");
+    // This increment accepts the genuine fixed-source chain only. Merely
+    // advertising Single or matching attributes does not qualify another leaf.
+    const NativeBatchPlanningRDD *current=&parent;
+    while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(current))current=narrow->parent().get();
+    require(dynamic_cast<const NativeDataSourcePlanningRDD *>(current),"native Collect requires its actual fixed-source chain");
+}
+
+void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node,const NativeBatchPlanningRDD &parent) {
+    require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
+        "native TakeOrdered parent differs from actual child computation");
+    const NativeBatchPlanningRDD *current=&parent;
+    while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(current))current=narrow->parent().get();
+    require(dynamic_cast<const NativeDataSourcePlanningRDD *>(current),"native TakeOrdered requires its actual fixed-source unary chain");
+}
+std::vector<uint32_t> take_ordered_ordinals(const e::TakeOrderedAndProjectExec &node) {
+    require(!node.sort_order().empty(),"native TakeOrdered requires ordering keys");
+    const auto input=node.child()->output();const c::AttributeSeq attributes(input);
+    std::vector<uint32_t> result;
+    for(const auto &key:node.sort_order()) {
+        const auto reference=c::CurrentAccess::get().cast<const c::AttributeReference>(key->child());
+        const auto ordinal=reference?attributes.index_of(reference->expr_id()):-1;
+        require(ordinal>=0 && same_key_reference(*reference,*input[size_t(ordinal)]),
+            "native TakeOrdered requires unchanged direct AttributeReference keys");
+        result.push_back(uint32_t(ordinal));
+    }
+    return result;
+}
+c::SortOrder::Ordering bind_take_ordered(d::Connection &connection,const e::TakeOrderedAndProjectExec &node) {
+    const auto ordinals=take_ordered_ordinals(node);
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(node.child()->output()));
+    c::SortOrder::Ordering result;
+    for(size_t i=0;i<node.sort_order().size();++i) {
+        const auto key=node.sort_order()[i];const auto qualified=key->native_binding()?key:compiler.bind_order(key);
+        const auto bound=compiler.compile_order(*qualified);
+        const auto reference=dynamic_cast<const d::BoundReferenceExpression *>(bound.expression.get());
+        require(reference && reference->Index()==ordinals[i] && reference->GetReturnType().EqualsIncludingCollation(
+            node.child()->output()[ordinals[i]]->data_type()),"native TakeOrdered ordering requires unchanged native input slots");
+        result.push_back(qualified);
+    }
+    return result;
+}
+NativeLimitBounds take_ordered_bounds(const e::TakeOrderedAndProjectExec &node,NativeTakeOrderedScope scope) {
+    require(node.limit()>0 && node.offset()>=0 && node.offset()<node.limit(),"native TakeOrdered bounds are outside this increment");
+    NativeLimitBounds result;result.skip=scope==NativeTakeOrderedScope::Final?uint64_t(node.offset()):0;
+    result.count=uint64_t(node.limit())-result.skip;return result;
+}
+
+} // namespace
+
+NativeCollectLimitBinding::GCArgs NativeCollectLimitBinding::prepare(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const e::CollectLimitExec> node, NativeCollectLimitScope scope,
+        e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
+    auto actual = access.cast<const e::CollectLimitExec>(node->clone());
+    const auto bounds = collect_bounds(*node, scope);
+    auto layout = native_rdd_output_layout(parent);
+    validate_prepared(*node, actual, scope, bounds.count, bounds.skip, layout, *parent);
+    return {{access.member(actual), scope, bounds.count, bounds.skip, access.member(layout)}};
+}
+NativeCollectLimitBinding::NativeCollectLimitBinding(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+e::PlanningBorrow<const e::CollectLimitExec> NativeCollectLimitBinding::actual() const {
+    return e::CurrentAccess::get().local(fields_.get<0>());
+}
+NativeRDDOutputLayout::Ptr NativeCollectLimitBinding::input_layout() const {
+    return e::CurrentAccess::get().local(fields_.get<4>());
+}
+void NativeCollectLimitBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeCollectLimitBinding::validate(const e::CollectLimitExec &node, const NativeBatchPlanningRDD &parent) const {
+    validate_prepared(node, actual(), scope(), count(), skip(), input_layout(), parent);
+}
+void NativeCollectLimitBinding::validate_prepared(const e::CollectLimitExec &node,
+        e::PlanningBorrow<const e::CollectLimitExec> actual, NativeCollectLimitScope scope,
+        const std::optional<uint64_t> &count, uint64_t skip, NativeRDDOutputLayout::Ptr layout,
+        const NativeBatchPlanningRDD &parent) {
+    require(node.fast_equals(*actual) && !node.output().empty() && node.offset() >= 0 &&
+        ((node.limit() > 0 && node.offset() <= node.limit()) || (node.limit() == -1 && node.offset() > 0)),
+        "native Collect immutable phase or supported bounds differ");
+    layout->validate(parent, native_rdd_task_output_schema(parent));
+    require(same_attributes(node.output(), parent.region()->output()), "native Collect phase actual input output differs");
+    const auto shuffle = dynamic_cast<const NativeShuffledPlanningRDD *>(&parent);
+    if (scope == NativeCollectLimitScope::Candidate) {
+        require(node.limit() > 0 && parent.get_num_partitions() > 1, "native Collect Candidate requires positive multi-input bound");
+        require_collect_child(node, parent);
+    } else if (shuffle) {
+        require(shuffle->collect_origin() && shuffle->collect_origin()->fast_equals(node) && parent.get_num_partitions() == 1 &&
+            shuffle->handle()->num_partitions() == 1 && dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()),
+            "native Collect Final requires its actual internal Single Shuffle");
+        shuffle->handle()->validate(shuffle->dependency());
+        if (node.limit() > 0) {
+            auto access = e::CurrentAccess::get();
+            const auto candidate = access.cast<const NativeCollectLimitPlanningRDD>(shuffle->parent());
+            require(candidate && candidate->phase_binding()->scope() == NativeCollectLimitScope::Candidate,
+                "native Collect Final internal Shuffle has no Candidate");
+            candidate->phase_binding()->validate(node, *candidate->parent());
+        } else require_collect_child(node, *shuffle->parent());
+    } else {
+        require(parent.get_num_partitions() == 1, "native Collect direct Final requires one actual partition");
+        require_collect_child(node, parent);
+    }
+    const auto current = collect_bounds(node, scope);
+    require(current.count == count && current.skip == skip, "native Collect phase normalized bounds changed");
+}
+
+NativeTakeOrderedBinding::GCArgs NativeTakeOrderedBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
+        e::PlanningBorrow<const e::TakeOrderedAndProjectExec> node, NativeTakeOrderedScope scope,
+        e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
+    auto actual = access.cast<const e::TakeOrderedAndProjectExec>(node->clone());
+    const auto bounds = take_ordered_bounds(*node, scope);
+    auto layout = native_rdd_output_layout(parent);
+    auto orders = bind_take_ordered(connection, *node);
+    auto ordinals = take_ordered_ordinals(*node);
+    validate_prepared(*node, actual, scope, bounds.count, bounds.skip, layout, orders, ordinals, *parent);
+    if (scope == NativeTakeOrderedScope::Final) {
+        CatalystExpressionCompiler compiler(connection, c::AttributeSeq(node->child()->output()));
+        for (const auto &project : node->project_list()) (void)compiler.compile(project);
+    }
+    auto stored_orders = c::FieldCodec<c::SortOrder::Ordering>::store(access, orders);
+    return {{access.member(actual), scope, bounds.count, bounds.skip, access.member(layout), std::move(stored_orders), std::move(ordinals)}};
+}
+NativeTakeOrderedBinding::NativeTakeOrderedBinding(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::make_tuple(std::move(args.fields))) {}
+e::PlanningBorrow<const e::TakeOrderedAndProjectExec> NativeTakeOrderedBinding::actual() const {
+    return e::CurrentAccess::get().local(std::get<0>(fields_.get<0>()));
+}
+NativeRDDOutputLayout::Ptr NativeTakeOrderedBinding::input_layout() const {
+    return e::CurrentAccess::get().local(std::get<4>(fields_.get<0>()));
+}
+c::SortOrder::Ordering NativeTakeOrderedBinding::orders() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, std::get<5>(fields_.get<0>()));
+}
+e::SparkPlan::Attributes NativeTakeOrderedBinding::output_attributes() const {
+    return scope() == NativeTakeOrderedScope::Candidate ? actual()->child()->output() : actual()->output();
+}
+void NativeTakeOrderedBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeTakeOrderedBinding::validate(const e::TakeOrderedAndProjectExec &node, const NativeBatchPlanningRDD &parent) const {
+    validate_prepared(node, actual(), scope(), count(), skip(), input_layout(), orders(), input_ordinals(), parent);
+}
+void NativeTakeOrderedBinding::validate_prepared(const e::TakeOrderedAndProjectExec &node,
+        e::PlanningBorrow<const e::TakeOrderedAndProjectExec> actual, NativeTakeOrderedScope scope,
+        const std::optional<uint64_t> &count, uint64_t skip, NativeRDDOutputLayout::Ptr layout,
+        const c::SortOrder::Ordering &orders, const std::vector<uint32_t> &ordinals, const NativeBatchPlanningRDD &parent) {
+    require(node.fast_equals(*actual) && !node.child()->output().empty() && !node.output().empty() &&
+        node.limit() > 0 && node.offset() >= 0 && node.offset() < node.limit() && parent.get_num_partitions() > 0,
+        "native TakeOrdered immutable phase or supported bounds differ");
+    const auto bounds = take_ordered_bounds(node, scope);
+    require(bounds.count == count && bounds.skip == skip && take_ordered_ordinals(node) == ordinals &&
+        orders.size() == node.sort_order().size(), "native TakeOrdered phase bounds/order changed");
+    layout->validate(parent, native_rdd_task_output_schema(parent));
+    require(same_attributes(layout->business_attributes(), node.child()->output()),
+        "native TakeOrdered phase requires complete actual child output");
+    const auto shuffle = dynamic_cast<const NativeShuffledPlanningRDD *>(&parent);
+    if (scope == NativeTakeOrderedScope::Candidate) {
+        require(parent.get_num_partitions() > 1, "native TakeOrdered Candidate requires multiple actual partitions");
+        require_take_ordered_child(node, parent);
+    } else if (shuffle) {
+        require(shuffle->take_ordered_origin() && shuffle->take_ordered_origin()->fast_equals(node) &&
+            parent.get_num_partitions() == 1 && shuffle->handle()->num_partitions() == 1 &&
+            dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()),
+            "native TakeOrdered Final requires its actual internal Single Shuffle");
+        auto access = e::CurrentAccess::get();
+        const auto candidate = access.cast<const NativeTakeOrderedPlanningRDD>(shuffle->parent());
+        require(candidate && candidate->phase_binding()->scope() == NativeTakeOrderedScope::Candidate,
+            "native TakeOrdered Final requires its actual Candidate producer");
+        candidate->phase_binding()->validate(node, *candidate->parent());
+    } else {
+        require(parent.get_num_partitions() == 1, "native TakeOrdered Final requires one actual partition");
+        require_take_ordered_child(node, parent);
+    }
+}
+void NativeTakeOrderedBinding::revalidate(d::Connection &connection, const e::TakeOrderedAndProjectExec &node) const {
+    require(node.fast_equals(*actual()), "native TakeOrdered ordering actual owner changed");
+    const auto current = bind_take_ordered(connection, node); const auto previous = orders();
+    require(current.size() == previous.size(), "native TakeOrdered native ordering width changed");
+    for (size_t i = 0; i < previous.size(); ++i)
+        require(current[i]->fast_equals(*previous[i]), "native TakeOrdered native ordering qualification changed");
+}
+
+NativeLimitBinding::GCArgs NativeLimitBinding::prepare(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const e::BaseLimitExec> node, e::PlanningBorrow<const NativeBatchPlanningRDD> parent) {
+    auto actual = access.cast<const e::BaseLimitExec>(node->clone());
+    const auto global = access.cast<const e::GlobalLimitExec>(node);
+    const auto scope = global ? NativeLimitScope::Global : NativeLimitScope::Local;
+    const auto upper = node->limit(); const auto offset = global ? global->offset() : 0;
+    const auto bounds = native_limit_bounds(*node);
+    auto layout = native_rdd_output_layout(parent);
+    auto ordering = node->child()->output_ordering();
+    validate_prepared(*node, actual, scope, upper, offset, bounds.count, bounds.skip, layout, ordering, *parent);
+    auto stored_order = c::FieldCodec<c::SortOrder::Ordering>::store(access, ordering);
+    return {{access.member(actual), scope, upper, offset, bounds.count, bounds.skip, access.member(layout), std::move(stored_order)}};
+}
+NativeLimitBinding::NativeLimitBinding(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::make_tuple(std::move(args.fields))) {}
+NativeRDDOutputLayout::Ptr NativeLimitBinding::input_layout() const {
+    return e::CurrentAccess::get().local(std::get<6>(fields_.get<0>()));
+}
+c::SortOrder::Ordering NativeLimitBinding::required_input_ordering() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, std::get<7>(fields_.get<0>()));
+}
+void NativeLimitBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeLimitBinding::validate(const e::BaseLimitExec &node, const NativeBatchPlanningRDD &parent) const {
+    auto access = e::CurrentAccess::get();
+    validate_prepared(node, access.local(std::get<0>(fields_.get<0>())), scope(), upper_bound(), offset(), count(), skip(),
+        input_layout(), required_input_ordering(), parent);
+}
+void NativeLimitBinding::validate_prepared(const e::BaseLimitExec &node,
+        e::PlanningBorrow<const e::BaseLimitExec> actual, NativeLimitScope scope, int32_t upper, int32_t offset,
+        const std::optional<uint64_t> &count, uint64_t skip, NativeRDDOutputLayout::Ptr layout,
+        const c::SortOrder::Ordering &ordering, const NativeBatchPlanningRDD &parent) {
+    const auto global = dynamic_cast<const e::GlobalLimitExec *>(&node);
+    const auto local = dynamic_cast<const e::LocalLimitExec *>(&node);
+    require((global || local) && node.fast_equals(*actual) && node.limit() == upper && (global ? global->offset() : 0) == offset,
+        "native Limit differs from immutable actual phase");
+    require(!node.output().empty() && !parent.region()->output().empty(), "zero-business Limit RDD output is not yet supported");
+    require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(), parent.region()->output()) &&
+        same_attributes(node.output(), parent.region()->output()), "native Limit parent/output differs from actual physical child");
+    layout->validate(parent, native_rdd_task_output_schema(parent));
+    require(e::exchange::ValidateRequirements::validate_node(node), "native Limit has unmet physical requirements");
+    if (local) require(scope == NativeLimitScope::Local && node.limit() > 0, "native LocalLimit currently requires a positive bound");
+    else require(scope == NativeLimitScope::Global && parent.get_num_partitions() == 1 &&
+        node.child()->output_partitioning()->satisfies(*node.required_child_distribution()[0]),
+        "native GlobalLimit requires its actual single-partition AllTuples domain");
+    const auto current = native_limit_bounds(node);
+    require(current.count == count && current.skip == skip, "native Limit normalized bounds changed");
+    const auto order = node.child()->output_ordering();
+    require(order.size() == ordering.size(), "native Limit input ordering changed");
+    for (size_t i = 0; i < order.size(); ++i) require(order[i]->fast_equals(*ordering[i]), "native Limit input ordering changed");
+}
+
+
+namespace {
+template<class T> e::aggregate::AggregateExecRequest aggregate_request_fields(const T &node) {
+    return {node.required_child_distribution_expressions(), node.is_streaming(), node.num_shuffle_partitions(),
+        node.grouping_expressions(), node.aggregate_expressions(), node.aggregate_attributes(), node.initial_input_buffer_offset(),
+        node.result_expressions(), node.child()};
+}
+e::aggregate::AggregateExecRequest aggregate_request(const e::SparkPlan &node) {
+    if (const auto hash = dynamic_cast<const e::aggregate::HashAggregateExec *>(&node)) return aggregate_request_fields(*hash);
+    return aggregate_request_fields(static_cast<const e::aggregate::SortAggregateExec &>(node));
+}
+}
+NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
+        e::PlanningBorrow<const e::aggregate::HashAggregateExec> node,
+        e::PlanningBorrow<const NativeBatchPlanningRDD> parent, Schema schema) {
+    return prepare_actual(access, connection, access.cast<const e::aggregate::HashAggregateExec>(node->clone()), false, parent, std::move(schema));
+}
+NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
+        e::PlanningBorrow<const e::aggregate::SortAggregateExec> node,
+        e::PlanningBorrow<const NativeBatchPlanningRDD> parent, Schema schema) {
+    return prepare_actual(access, connection, access.cast<const e::aggregate::SortAggregateExec>(node->clone()), true, parent, std::move(schema));
+}
+NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(e::PlanningOwnerAccess &access,
+        d::Connection &connection, e::SparkPlan::Ptr actual, bool is_sort,
+        e::PlanningBorrow<const NativeBatchPlanningRDD> parent, Schema schema) {
+    auto input_ordering = actual->required_child_ordering().at(0);
+    auto output_ordering = actual->output_ordering();
+    auto request = aggregate_request(*actual);
+    auto input = parent->region()->output();
+    auto input_layout = native_rdd_output_layout(parent, schema);
+    auto phase = c::AggregateMode::Partial;
+    std::vector<uint32_t> groups, inputs, outputs;
+    e::SparkPlan::Attributes function_input_buffers, producer_buffers;
+    std::vector<NativeAggregateStateBinding::Ptr> states;
+    e::PlanningBorrow<const NativeAggregatePlanningRDD> local_partial;
+    const auto &node = *actual;
+    require(!request.is_streaming && !request.aggregate_expressions.empty() && request.aggregate_expressions.front(),
+        "native aggregate RDD requires nonempty ordinary batch aggregate functions");
+    require(request.child->fast_equals(*parent->region()) && same_attributes(request.child->output(),input),
+        "native aggregate RDD parent differs from actual physical child");
+    require(e::exchange::ValidateRequirements::validate_node(node),"native aggregate RDD has unmet physical requirements");
+    phase=request.aggregate_expressions.front()->mode();
+    require(phase==c::AggregateMode::Partial || phase==c::AggregateMode::Final ||
+        (is_sort && phase==c::AggregateMode::Complete),
+        is_sort ? "native Sort aggregate RDD requires Partial, Final or Complete" :
+            "native aggregate RDD currently supports Partial or Final only");
+    if (is_sort) {
+        require(request.grouping_expressions.size()==1 && parent->get_num_partitions()>0,
+            "native SortAggregate requires one grouping key and a nonzero actual partition domain");
+        require(c::SortOrder::ordering_satisfies(request.child->output_ordering(),inputordering),
+            "native SortAggregate input ordering is not satisfied");
+    }
+    c::AttributeSeq attributes(input);
+    for(const auto &group:request.grouping_expressions) {
+        const auto key=access.cast<const c::AttributeReference>(group);
+        require(key && key->deterministic(),"native aggregate RDD grouping requires actual scalar AttributeReference occurrences");
+        const auto ordinal=attributes.index_of(key->expr_id());
+        require(ordinal>=0 && same_key_reference(*key,*input[size_t(ordinal)]),
+            "native aggregate grouping differs from actual input occurrence");
+        const auto type=key->data_type();const auto annotations=key->type_annotations();
+        require(native_join_hash_type(type,true) && !type.HasAlias() && type.id()!=d::LogicalTypeId::UUID &&
+            type.id()!=d::LogicalTypeId::TIMESTAMP_TZ &&
+            (!annotations || (annotations->fields().empty() && annotations->children().empty() && !annotations->contains_null())),
+            "native aggregate grouping is outside the qualified scalar domain");
+        auto prepared=prepare_native_grouping_key(connection,d::make_uniq<d::BoundReferenceExpression>(type,0));
+        const auto reference=dynamic_cast<const d::BoundReferenceExpression *>(prepared.key.get());
+        require(!prepared.requires_representative && reference && reference->Index()==0 &&
+            reference->GetReturnType().EqualsIncludingCollation(type),"native aggregate grouping requires unchanged native scalar identity");
+        groups.push_back(uint32_t(ordinal));
+    }
+    const auto output=node.output();
+    for(size_t i=0;i<request.aggregate_expressions.size();++i) {
+        const auto &expression=request.aggregate_expressions[i];
+        require(expression && expression->mode()==phase && !expression->is_distinct(),
+            "native aggregate RDD requires uniform ordinary certified phase functions");
+        const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
+        require(function && !function->order_dependent(),"native aggregate RDD requires frozen order-independent native aggregate functions");
+        const auto buffers=function->agg_buffer_attributes(), incoming=function->inputagg_buffer_attributes();
+        require(buffers.size()==1 && incoming.size()==1,"native aggregate RDD requires one native state per function");
+        auto state=qualify_native_aggregate_state(connection,*function);
+        require(state && buffers[0]->data_type().EqualsIncludingCollation(state->state_type()) &&
+            incoming[0]->data_type().EqualsIncludingCollation(state->state_type()),"native aggregate function buffer state identity differs");
+        states.push_back(std::move(state));function_input_buffers.push_back(incoming[0]);
+        if(phase==c::AggregateMode::Partial) {
+            const auto position=groups.size()+i;
+            require(position<output.size() && output[position]->expr_id()==incoming[0]->expr_id() &&
+                output[position]->fast_equals(*incoming[0]),"native Partial output does not preserve its exact input buffer occurrence");
+            outputs.push_back(uint32_t(position));producer_buffers.push_back(output[position]);
+        } else if (phase==c::AggregateMode::Final) {
+            require(!expression->filter(),"native Final aggregate cannot retain input FILTER");
+            const auto position=size_t(request.initial_input_buffer_offset)+i;
+            require(position<input.size() && input[position]->data_type().EqualsIncludingCollation(states.back()->state_type()),
+                "native Final input buffer offset or state identity differs");
+            inputs.push_back(uint32_t(position));producer_buffers.push_back(input[position]);
+        }
+    }
+    if(phase==c::AggregateMode::Partial) {
+        require(!request.required_child_distribution_expressions && request.initial_input_buffer_offset==0 &&
+            output.size()==groups.size()+states.size(),"native Partial requires original AggUtils state layout");
+        for(size_t i=0;i<groups.size();++i)
+            require(output[i]->fast_equals(*request.grouping_expressions[i]->to_attribute()),
+                "native Partial output grouping identity differs");
+    } else if (phase==c::AggregateMode::Final) {
+        auto shuffle_parent=parent;
+        while (const auto sorted=access.cast<const NativeNarrowPlanningRDD>(shuffle_parent)) {
+            const auto source=sorted->parent();
+            require(access.cast<const e::SortExec>(sorted->region()) &&
+                sorted->context()==source->context() && sorted->services()==source->services() &&
+                same_attributes(sorted->region()->output(),source->region()->output()) &&
+                native_rdd_task_output_schema(*sorted)==native_rdd_task_output_schema(*source) &&
+                *sorted->region()->output_partitioning()==*source->region()->output_partitioning(),
+                "native Final requires exact ordering-only input wrappers");
+            const auto dependencies=sorted->dependencies();
+            const auto dependency=dependencies->size()==1 ?
+                std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front()) : nullptr;
+            require(dependency && typeid(*dependency)==typeid(rdd::OneToOneDependency<d::DataChunk>) &&
+                dependency->rdd_node()==source->native_core(),"native Final Sort input lost its actual OneToOne dependency");
+            const auto parts=sorted->partitions(), parent_parts=source->partitions();
+            require(parts->size()==parent_parts->size(),"native Final Sort input changed its partition domain");
+            for(size_t i=0;i<parts->size();++i)
+                require(parts->at(i)==parent_parts->at(i) && parts->at(i)->index()==int32_t(i) &&
+                    dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
+                    "native Final Sort input changed its actual parent partition mapping");
+            shuffle_parent=source;
+        }
+        const auto shuffle=access.cast<const NativeShuffledPlanningRDD>(shuffle_parent);
+        const auto partial=shuffle ? access.cast<const NativeAggregatePlanningRDD>(shuffle->parent()) :
+            access.cast<const NativeAggregatePlanningRDD>(shuffle_parent);
+        require(partial && partial->phasebinding()->phase()==c::AggregateMode::Partial,
+            "native Final requires its actual Partial producer");
+        if (!shuffle) {
+            require(access.cast<const c::SinglePartition>(parent->region()->output_partitioning()) &&
+                access.cast<const c::SinglePartition>(partial->region()->output_partitioning()),
+                "native local Final requires actual prepared Single properties");
+            const auto inputs=parent->partitions(), producer_parts=partial->partitions();
+            require(inputs->size()==1 && producer_parts->size()==1 && inputs->at(0)==producer_parts->at(0) &&
+                inputs->at(0)->index()==0,
+                "native local Final requires exact Single Partial partition mapping");
+            local_partial=partial;
+        }
+        const auto &producer=*partial->phasebinding();
+        require(request.initial_input_buffer_offset==int32_t(groups.size()) &&
+            input.size()==groups.size()+states.size() && producer.states().size()==states.size() &&
+            producer.group_input_ordinals().size()==groups.size(),"native Final differs from complete Partial state layout");
+        for(size_t i=0;i<groups.size();++i)
+            require(input[groups[i]]->expr_id()==partial->region()->output()[i]->expr_id() &&
+                request.grouping_expressions[i]->to_attribute()->expr_id()==input[groups[i]]->expr_id(),
+                "native Final grouping identity/order differs from Partial producer");
+        for(size_t i=0;i<states.size();++i) {
+            const auto position=producer.buffer_output_ordinals().at(i);
+            require(position==inputs[i] && producer.states()[i]->equals(*states[i]) &&
+                producer_buffers[i]->fast_equals(*partial->region()->output()[position]),
+                "native Final buffer occurrence differs from actual Partial state producer");
+        }
+        if (shuffle) {
+            shuffle->handle()->validate(shuffle->dependency());
+            if(groups.empty() || (is_sort && access.cast<const c::SinglePartition>(shuffle->region()->output_partitioning()))) {
+                require(access.cast<const c::SinglePartition>(shuffle->region()->output_partitioning()) &&
+                    shuffle->get_num_partitions()==1 && !shuffle->hash_binding(),"native global Final requires actual Single Shuffle domain");
+            } else {
+                const auto hash=access.cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
+                require(hash && shuffle->hash_binding() && shuffle->hash_binding()->inputordinals()==groups,
+                    "native grouped Final requires complete qualified Hash grouping occurrences");
+                shuffle->hash_binding()->validate(*hash,partial->region()->output(),shuffle->inputschema());
+                for(size_t i=0;i<groups.size();++i)
+                    require(access.cast<const c::AttributeReference>(input[groups[i]]) &&
+                        shuffle->hash_binding()->matches_key(i,*access.cast<const c::AttributeReference>(input[groups[i]])),
+                        "native Final Hash key identity differs");
+            }
+        }
+    }
+    if (phase==c::AggregateMode::Complete) {
+        require(is_sort && request.initial_input_buffer_offset>=0 &&
+            request.required_child_distribution_expressions.has_value(),
+            "native Complete requires the actual source Complete request");
+        const auto partitioning=parent->region()->output_partitioning();
+        if (access.cast<const c::SinglePartition>(partitioning))
+            require(parent->get_num_partitions()==1,"native Complete Single metadata differs from actual partition domain");
+        else {
+            const auto hash=access.cast<const c::HashPartitioning>(partitioning);
+            require(hash && hash->num_partitions()==parent->get_num_partitions() &&
+                hash->expressions().size()==groups.size(),"native Complete requires actual complete Single/Hash grouping domain");
+            for (size_t i=0;i<groups.size();++i) require(hash->expressions()[i]->semantic_equals(*request.grouping_expressions[i]),
+                "native Complete Hash grouping identity differs");
+        }
+    }
+    revalidate_prepared(connection, node, actual, states, function_input_buffers);
+    auto stored_request = store_request(access, request);
+    auto stored_input = c::FieldCodec<e::SparkPlan::Attributes>::store(access, input);
+    auto stored_input_order = c::FieldCodec<c::SortOrder::Ordering>::store(access, input_ordering);
+    auto stored_output_order = c::FieldCodec<c::SortOrder::Ordering>::store(access, output_ordering);
+    auto stored_functions = c::FieldCodec<e::SparkPlan::Attributes>::store(access, function_input_buffers);
+    auto stored_producers = c::FieldCodec<e::SparkPlan::Attributes>::store(access, producer_buffers);
+    auto stored_states = c::FieldCodec<std::vector<NativeAggregateStateBinding::Ptr>>::store(access, states);
+    return {{access.member(actual), is_sort, std::move(stored_input_order), std::move(stored_output_order),
+        std::move(stored_request), std::move(stored_input), c::qualify_native(std::move(schema)), access.member(input_layout), phase,
+        std::move(groups), std::move(inputs), std::move(outputs), std::move(stored_functions), std::move(stored_producers),
+        std::move(stored_states), access.member(local_partial)}};
+}
+NativeAggregatePhaseBinding::StoredRequest NativeAggregatePhaseBinding::store_request(e::PlanningOwnerAccess &access, const Request &value) {
+    return {c::FieldCodec<std::optional<e::SparkPlan::Expressions>>::store(access, value.required_child_distribution_expressions),
+        value.is_streaming, value.num_shuffle_partitions,
+        c::FieldCodec<decltype(value.grouping_expressions)>::store(access, value.grouping_expressions),
+        c::FieldCodec<decltype(value.aggregate_expressions)>::store(access, value.aggregate_expressions),
+        c::FieldCodec<e::SparkPlan::Attributes>::store(access, value.aggregate_attributes), value.initial_input_buffer_offset,
+        c::FieldCodec<decltype(value.result_expressions)>::store(access, value.result_expressions), access.member(value.child)};
+}
+NativeAggregatePhaseBinding::Request NativeAggregatePhaseBinding::read_request(e::PlanningOwnerAccess &access, const StoredRequest &stored) {
+    auto local = c::FieldRead<StoredRequest>::read(access, stored);
+    return {std::move(std::get<0>(local)), std::get<1>(local), std::get<2>(local), std::move(std::get<3>(local)),
+        std::move(std::get<4>(local)), std::move(std::get<5>(local)), std::get<6>(local),
+        std::move(std::get<7>(local)), std::move(std::get<8>(local))};
+}
+NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : PlanningHeapObject(access), fields_(std::make_tuple(std::move(args.fields))) {}
+e::SparkPlan::Ptr NativeAggregatePhaseBinding::actual_plan() const { return e::CurrentAccess::get().local(std::get<0>(fields_.get<0>())); }
+NativeAggregatePhaseBinding::Request NativeAggregatePhaseBinding::request() const {
+    auto access = e::CurrentAccess::get(); return read_request(access, std::get<4>(fields_.get<0>()));
+}
+NativeRDDOutputLayout::Ptr NativeAggregatePhaseBinding::input_layout() const { return e::CurrentAccess::get().local(std::get<7>(fields_.get<0>())); }
+std::vector<NativeAggregateStateBinding::Ptr> NativeAggregatePhaseBinding::states() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredStates>::read(access, std::get<14>(fields_.get<0>()));
+}
+c::SortOrder::Ordering NativeAggregatePhaseBinding::required_input_ordering() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, std::get<2>(fields_.get<0>()));
+}
+c::SortOrder::Ordering NativeAggregatePhaseBinding::output_ordering() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, std::get<3>(fields_.get<0>()));
+}
+e::SparkPlan::Attributes NativeAggregatePhaseBinding::input() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredAttributes>::read(access, std::get<5>(fields_.get<0>()));
+}
+e::SparkPlan::Attributes NativeAggregatePhaseBinding::function_input_buffers() const {
+    auto access = e::CurrentAccess::get(); return c::FieldRead<StoredAttributes>::read(access, std::get<12>(fields_.get<0>()));
+}
+e::PlanningBorrow<const NativeAggregatePlanningRDD> NativeAggregatePhaseBinding::local_partial_producer() const {
+    return e::CurrentAccess::get().local(std::get<15>(fields_.get<0>()));
+}
+void NativeAggregatePhaseBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+void NativeAggregatePhaseBinding::validate(const e::aggregate::HashAggregateExec &node,
+        const e::SparkPlan::Attributes &input, const Schema &schema) const {
+    require(!is_sort_aggregate(), "native Hash aggregate has a Sort phase certificate"); validate_actual(node, input, schema);
+}
+void NativeAggregatePhaseBinding::validate(const e::aggregate::SortAggregateExec &node,
+        const e::SparkPlan::Attributes &input, const Schema &schema) const {
+    require(is_sort_aggregate(), "native Sort aggregate has a Hash phase certificate"); validate_actual(node, input, schema);
+}
+void NativeAggregatePhaseBinding::validate_actual(const e::SparkPlan &node,
+        const e::SparkPlan::Attributes &current_input, const Schema &schema) const {
+    auto access = e::CurrentAccess::get();
+    require(node.fast_equals(*actual_plan()) && same_attributes(current_input, input()) && schema == std::get<6>(fields_.get<0>()).get(),
+        "native aggregate phase differs from frozen actual request/input layout");
+    auto layout = input_layout();
+    require(layout && same_attributes(layout->business_attributes(), current_input), "native aggregate input has no actual business/storage layout");
+    layout->validate(*layout->owner(), schema);
+    require(e::exchange::ValidateRequirements::validate_node(node), "native aggregate requirements changed after qualification");
+    if (auto partial = local_partial_producer()) {
+        const auto owner = layout->owner();
+        const auto current = owner->partitions(), producer = partial->partitions();
+        require(access.cast<const c::SinglePartition>(owner->region()->output_partitioning()) &&
+            access.cast<const c::SinglePartition>(partial->region()->output_partitioning()) &&
+            current->size() == 1 && producer->size() == 1 && current->at(0) == producer->at(0),
+            "native local Final Partial partition mapping changed after qualification");
+    }
+    if (is_sort_aggregate()) require(c::SortOrder::ordering_satisfies(node.children()[0]->output_ordering(), required_input_ordering()),
+        "native SortAggregate input ordering changed after qualification");
+}
+void NativeAggregatePhaseBinding::revalidate(d::Connection &connection, const e::aggregate::HashAggregateExec &node) const {
+    require(!is_sort_aggregate(), "native Hash aggregate has a Sort phase certificate"); revalidate_actual(connection, node);
+}
+void NativeAggregatePhaseBinding::revalidate(d::Connection &connection, const e::aggregate::SortAggregateExec &node) const {
+    require(is_sort_aggregate(), "native Sort aggregate has a Hash phase certificate"); revalidate_actual(connection, node);
+}
+void NativeAggregatePhaseBinding::revalidate_actual(d::Connection &connection, const e::SparkPlan &node) const {
+    revalidate_prepared(connection, node, actual_plan(), states(), function_input_buffers());
+}
+void NativeAggregatePhaseBinding::revalidate_prepared(d::Connection &connection, const e::SparkPlan &node,
+        e::SparkPlan::Ptr actual, const std::vector<NativeAggregateStateBinding::Ptr> &states,
+        const e::SparkPlan::Attributes &function_input_buffers) {
+    auto access = e::CurrentAccess::get();
+    require(node.fast_equals(*actual), "native aggregate request changed after qualification");
+    if (const auto hash = dynamic_cast<const e::aggregate::HashAggregateExec *>(&node))
+        require(qualify_native_hash_aggregate(connection, aggregate_request(*hash)) == hash->native_support(),
+            "native aggregate Hash support changed after qualification");
+    const auto request = aggregate_request(*actual);
+    require(request.aggregate_expressions.size() == states.size(), "native aggregate state width changed");
+    for (size_t i = 0; i < states.size(); ++i) {
+        const auto function = access.cast<const c::NativeAggregateFunction>(request.aggregate_expressions[i]->aggregate_function());
+        require(bool(function), "native aggregate function changed after qualification");
+        const auto incoming = function->input_agg_buffer_attributes();
+        require(incoming.size() == 1 && incoming[0]->fast_equals(*function_input_buffers.at(i)),
+            "native aggregate function input-buffer identity changed after qualification");
+        states[i]->revalidate(connection, *function);
+    }
+}
+} // namespace cspark
