@@ -346,9 +346,9 @@ GCArgs与typed tag/闭包payload使用同一**封闭字段描述**：实际拥�
 受限payload/closure前置草稿已交付，[manifest](../../runs/spark-porting-source/planning-payload-next/manifest.json)及[接线说明](../../runs/spark-porting-source/planning-payload-next/INTEGRATION.md)保留ignored源包状态。仅闭合集合标量/受审容器/最终内部Member角色可trace/copy，Root/shared_ptr/any/function及任意捕获默认拒绝；函数体隐藏全局根仍须审查。没有heap/假Member，也未替换当前Iterator/Lazy容器，不计生产实现。已知query_planner.hpp的Plans实际为共享单次Iterator，闭包接线须保child cursor只创建一次，不能用LazySequence替代。
 
 <a id="planning-materialization-future-proposal"></a>
-### 规划物化 Future 与 Stage 共享单元（待确认，仅提案）
+### 规划物化 Future 与 Stage 共享单元（方向已批准，实施中）
 
-**状态与必要性。** 此项尚未获本次公共合同扩展确认、未实施。仅影响隔离全图迁移中的规划物化接口，不将原主分支的运行证据用于认证该方案。当前 `QueryStageExec` 把可写 `optional<any>`/`optional<exception_ptr>` 作为 native 附件；`ShuffleQueryStageCompletion::failure` 未核错误来源，`Submission::failure` 原样 `promise.set_exception`。实际 `NetworkCoordinator::run` catch-all 经 `close_materialization_observer` 把异常交给 observer，不能证明只会收到 Task 错误。若是携规划记录 Root 的 facade，GC节点→native promise/cell→Root 会形成不可追踪保活环；只给 cells 创建来源发证不能约束后续写入。
+**状态与必要性。** 用户已明确接受本公共合同扩展；以下为批准的实施与验收合同，尚未完成实现或验证。仅影响隔离全图迁移中的规划物化接口，不将原主分支的运行证据用于认证该方案。当前 `QueryStageExec` 把可写 `optional<any>`/`optional<exception_ptr>` 作为 native 附件；`ShuffleQueryStageCompletion::failure` 未核错误来源，`Submission::failure` 原样 `promise.set_exception`。实际 `NetworkCoordinator::run` catch-all 经 `close_materialization_observer` 把异常交给 observer，不能证明只会收到 Task 错误。若是携规划记录 Root 的 facade，GC节点→native promise/cell→Root 会形成不可追踪保活环；只给 cells 创建来源发证不能约束后续写入。
 
 **固定源依据与保留差异。** Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `QueryStageExec.materialize/doMaterialize` 仅委托，`ShuffleQueryStageExec.newReuseInstance` 共享原 result/error 单元；`ShuffleExchangeExec` 保留 lazy 提交、同 Promise、提交前后取消；`AdaptiveSparkPlanExec` 的 Future callback 排入 StageSuccess/StageFailure，之后才由事件消费者发布 Stage 单元，失败保原 Throwable，ResultStage 解除 CompletionException cause。root实际读取本地固定tar的三个完整源码并核 Git blob，分别为 `0a5bdefea7bc550e64f654cf51e8e1d379385dc2`、`31a3f53eb7191cc72288dc97eefc2573614e7ed6`、`07d215f8a186f7a9f02c4de1f87ab7b3a63ed254`。现有取证另覆盖 AdaptiveQueryExecSuite 的同步提交失败、提交前取消、reuse结果及真实子查询等待；未发现上游直接证明 C++ Future外逃/GC或Throwable对象身份的测试。C++现有重复幂等/相反晚到拒绝属于本地加强，不声称逐行照搬。显式 owner、Member、外部句柄是C++寿命适配，不是Spark原生API。
 
@@ -367,7 +367,7 @@ producer关闭guard必须在owner上结算原promise/状态，然后才释放GC�
 
 **范围、替代与验收。** 最小范围为 `execution/adaptive/query_stage_exec.hpp/.cpp`、`cli/native_aqe_observer.hpp/.cpp`、必要同模块类型/构建登记，以及原query_stage、native_aqe网络和NativeRead外部寿命场景；保当前Result/Broadcast/TableCache其它能力边界，不借此实现整个Future家族。直接拒绝规划错误或抛native marker会破原错误域/分类；保raw facade仍有Root环；改所有Task/Worker/runtime futures会扩大范围。建议方案只适配规划Future。
 
-粗估三批：A共享可追踪outcome/publication、局部与外部接口和原Stage夹具；B实际Submission/observer及结果/错误来源接线；C固定完整源码后集中验证/独立审查。不是小时承诺；主要不确定性是外部等待、prepare失败及最后Root释放的交互。验收保原正常/NULL/重复/late/cancel/reuse全部断言，增加原typed失败同record/cause/plan身份、跨frame GC、外逃future、App先放、owner内不阻塞、关停排空及最后根回收，不能靠字符串或集合size代替。普通App/lower/CLI迁移继续；只有本公共Future/错误合同的实施待确认。
+粗估三批：A共享可追踪outcome/publication、局部与外部接口和原Stage夹具；B实际Submission/observer及结果/错误来源接线；C固定完整源码后集中验证/独立审查。不是小时承诺；主要不确定性是外部等待、prepare失败及最后Root释放的交互。验收保原正常/NULL/重复/late/cancel/reuse全部断言，增加原typed失败同record/cause/plan身份、跨frame GC、外逃future、App先放、owner内不阻塞、关停排空及最后根回收，不能靠字符串或集合size代替。普通App/lower/CLI迁移继续；本公共Future/错误合同已批准，由同一运行负责人统一接口并与实际observer生产接线收敛。
 
 <a id="planning-owner-executor-decision"></a>
 #### 单owner规划访问边界的具体影响（已实现，当前HeapHost贯穿未验证）
