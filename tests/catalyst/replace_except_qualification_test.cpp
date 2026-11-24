@@ -11,9 +11,12 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U> auto cast_node(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 namespace d = duckdb;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 std::vector<std::string> rows(d::QueryResult &result) {
@@ -30,44 +33,44 @@ std::vector<std::string> rows(d::QueryResult &result) {
 // outer Filter after CombineFilters converges. This candidate is an evidence
 // fixture; the production rule/default batch is not installed by this test.
 void counterexample() {
-    d::DuckDB db(nullptr); auto connection = std::make_shared<d::Connection>(db);
+    d::DuckDB db(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto connection=lease.get();
     const std::string source = "SELECT * FROM (VALUES (0::INTEGER,'1'::VARCHAR),(1,'2')) t(i,s)";
     auto fixture = connection->Query(source); if (fixture->HasError()) fixture->ThrowError();
     auto chunk = fixture->Fetch(); check(chunk && chunk->size() == 2,"native evidence input");
-    auto data = std::make_shared<cspark::NativeLocalRelationData>(connection,fixture->GetTypes(),
+    auto data = std::make_shared<cspark::NativeLocalRelationData>(lease,fixture->GetTypes(),
         std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
-    auto i = std::make_shared<AttributeReference>("i",d::LogicalType::INTEGER);
-    auto s = std::make_shared<AttributeReference>("s",d::LogicalType::VARCHAR);
-    auto left = std::make_shared<LocalRelation>(LogicalPlan::Attributes{i,s},cspark::catalyst_local_relation_data(data));
-    auto right = std::dynamic_pointer_cast<const LocalRelation>(left->new_instance());
+    auto i = make<AttributeReference>("i",d::LogicalType::INTEGER);
+    auto s = make<AttributeReference>("s",d::LogicalType::VARCHAR);
+    auto left = make<LocalRelation>(LogicalPlan::Attributes{i,s},cspark::catalyst_local_relation_data(data));
+    auto right = cast_node<const LocalRelation>(left->new_instance());
     check(left->same_result(*right) && left->max_rows() == 2,"same native relation identity under fresh attribute IDs");
     auto ri = right->output()[0], rs = right->output()[1];
     cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq(right->output()));
-    auto zero = std::make_shared<Literal>(d::Value::INTEGER(0));
-    auto inner_condition = compiler.bind_comparison(std::make_shared<GreaterThan>(ri,zero));
-    auto cast = compiler.bind_cast(std::make_shared<Cast>(rs,d::LogicalType::INTEGER));
-    auto outer_condition = compiler.bind_comparison(std::make_shared<GreaterThan>(cast,zero));
+    auto zero = make<Literal>(d::Value::INTEGER(0));
+    auto inner_condition = compiler.bind_comparison(make<GreaterThan>(ri,zero));
+    auto cast = compiler.bind_cast(make<Cast>(rs,d::LogicalType::INTEGER));
+    auto outer_condition = compiler.bind_comparison(make<GreaterThan>(cast,zero));
     check(inner_condition->deterministic() && !inner_condition->throwable() &&
         outer_condition->deterministic() && outer_condition->throwable(),"actual native facts require outer cast filter to remain separate");
-    LogicalPlan::Ptr right_filters = std::make_shared<Filter>(outer_condition,std::make_shared<Filter>(inner_condition,right));
-    auto original = std::make_shared<Except>(left,right_filters,false);
+    LogicalPlan::Ptr right_filters = make<Filter>(outer_condition,make<Filter>(inner_condition,right));
+    auto original = make<Except>(left,right_filters,false);
     const auto left_output = left->output();
-    auto left_source = std::make_shared<Project>(Project::ProjectList(left_output.begin(),left_output.end()),left);
+    auto left_source = make<Project>(Project::ProjectList(left_output.begin(),left_output.end()),left);
     const auto right_output = right->output();
-    auto right_source = std::make_shared<Project>(Project::ProjectList(right_output.begin(),right_output.end()),right);
+    auto right_source = make<Project>(Project::ProjectList(right_output.begin(),right_output.end()),right);
     check(original->resolved() && left_source->same_result(*right_source),"type-aligned non-ALL EXCEPT satisfies source projected-origin eligibility");
-    auto combined = CombineFilters().apply(right_filters);
-    while (!combined->fast_equals(*right_filters)) { right_filters = combined; combined = CombineFilters().apply(right_filters); }
-    auto top = std::dynamic_pointer_cast<const Filter>(combined);
-    check(top && std::dynamic_pointer_cast<const Filter>(top->child()),"fixed CombineFilters reaches two-level fixed point");
+    auto combined = make<CombineFilters>()->apply(right_filters);
+    while (!combined->fast_equals(*right_filters)) { right_filters = combined; combined = make<CombineFilters>()->apply(right_filters); }
+    auto top = cast_node<const Filter>(combined);
+    check(top && cast_node<const Filter>(top->child()),"fixed CombineFilters reaches two-level fixed point");
     // Preserve the original source's name-based transformCondition mapping.
     auto remapped = top->condition()->transform([&](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
-        const auto *a = dynamic_cast<const AttributeReference *>(e.get());
+        const auto *a = dynamic_cast<const AttributeReference *>(e.operator->());
         if (!a) return {};
         for (const auto &output : left->output()) if (output->name() == a->name()) return output;
         throw std::logic_error("source eligibility fixture missing left output name");
     });
-    auto predicate = std::make_shared<Not>(std::make_shared<Coalesce>(Expression::Children{remapped,Literal::false_literal()}));
+    auto predicate = make<Not>(make<Coalesce>(Expression::Children{remapped,Literal::false_literal()}));
     cspark::CatalystExpressionCompiler output_compiler(*connection,AttributeSeq(left->output()));
     auto native = output_compiler.compile(predicate);
     d::unique_ptr<d::LogicalOperator> input;
@@ -93,4 +96,4 @@ void counterexample() {
     std::cout << "native counterexample: EXCEPT={0|1|}; source candidate={}\n";
 }
 }
-int main() { try { counterexample(); return 0; } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }
+int main() { try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){counterexample();}); return 0; } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }
