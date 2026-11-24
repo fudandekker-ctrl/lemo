@@ -1,3 +1,4 @@
+#include "cspark/native_planning/planning_native_snapshot.hpp"
 #include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
 #include <duckdb/catalog/catalog.hpp>
@@ -69,43 +70,55 @@ bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnap
         a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;
 }
 class Definition final : public c::NativeRankingWindowDefinition {
+    using Fields = c::PlanningFields<c::RankingWindowKind, c::QualifiedNative<NativeExpressionSnapshot>>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<Definition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &, c::RankingWindowKind kind, NativeExpressionSnapshot snapshot) {
+        auto value_0 = kind;
+        auto value_1 = c::qualify_native(std::move(snapshot));
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1)))};
+    }
 public:
-    Definition(c::RankingWindowKind kind, NativeExpressionSnapshot snapshot) : kind_(kind),snapshot_(std::move(snapshot)) {}
-    c::RankingWindowKind kind() const override { return kind_; }
-    const d::LogicalType &result_type() const override { return snapshot_.properties.type; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
+    Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeRankingWindowDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeRankingWindowDefinition::Trace(v); fields_.Trace(v); }
+    c::RankingWindowKind kind() const override { return stored_kind(); }
+    const d::LogicalType &result_type() const override { return stored_snapshot().properties.type; }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
     // Native Expression::CanThrow does not certify window callbacks/state.
     bool throwable() const override { return true; }
     bool equals(const c::NativeRankingWindowDefinition &other) const override {
         const auto *definition = dynamic_cast<const Definition *>(&other);
-        return definition && kind_==definition->kind_ && same_snapshot(snapshot_,definition->snapshot_);
+        return definition && stored_kind()==definition->stored_kind() && same_snapshot(stored_snapshot(),definition->stored_snapshot());
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(snapshot_.payload)^static_cast<size_t>(kind_); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload)^static_cast<size_t>(stored_kind()); }
     d::unique_ptr<d::BoundWindowExpression> restore(d::Connection &connection) const {
-        auto current = bind_template(connection,kind_);
-        if (!same_snapshot(snapshot_,snapshot_native_expression(connection,*current)))
+        auto current = bind_template(connection,stored_kind());
+        if (!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))
             throw std::invalid_argument("native ranking binding environment changed; rebind the function");
-        auto restored = restore_native_expression(connection,snapshot_);
+        auto restored = restore_native_expression(connection,stored_snapshot());
         auto *window = dynamic_cast<d::BoundWindowExpression *>(restored.get());
         if (!window) throw std::invalid_argument("native ranking definition restored another expression family");
-        validate(*window,kind_);
+        validate(*window,stored_kind());
         restored.release();
         return d::unique_ptr<d::BoundWindowExpression>(window);
     }
 private:
-    const c::RankingWindowKind kind_;
-    const NativeExpressionSnapshot snapshot_;
+    const Fields fields_;
+    const c::RankingWindowKind &stored_kind() const { return fields_.get<0>(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<1>().get(); }
+
 };
 }
-std::shared_ptr<const c::RankingWindowFunction> bind_native_ranking_window(d::Connection &connection,
-    const std::shared_ptr<const c::RankingWindowFunction> &function) {
+execution::PlanningBorrow<const c::RankingWindowFunction> bind_native_ranking_window(d::Connection &connection,
+    const execution::PlanningBorrow<const c::RankingWindowFunction> &function) {
+    auto access = execution::CurrentAccess::get();
     if (!function || !function->children_resolved()) throw std::invalid_argument("native ranking requires resolved internal order children");
     auto native = bind_template(connection,function->kind());
-    auto definition = std::make_shared<Definition>(function->kind(),snapshot_native_expression(connection,*native));
-    auto result = c::CurrentOrigin::with_origin(function->origin(),[&]() -> std::shared_ptr<const c::RankingWindowFunction> {
-        if (dynamic_cast<const c::RowNumber *>(function.get())) return std::make_shared<c::RowNumber>(definition);
-        if (dynamic_cast<const c::Rank *>(function.get())) return std::make_shared<c::Rank>(function->children(),definition);
-        if (dynamic_cast<const c::DenseRank *>(function.get())) return std::make_shared<c::DenseRank>(function->children(),definition);
+    auto definition = c::NodeFactory<Definition>::make(access, function->kind(),snapshot_native_expression(connection,*native));
+    auto result = c::CurrentOrigin::with_origin(function->origin(),[&]() -> execution::PlanningBorrow<const c::RankingWindowFunction> {
+        if (dynamic_cast<const c::RowNumber *>(function.operator->())) return c::NodeFactory<c::RowNumber>::make(access, definition);
+        if (dynamic_cast<const c::Rank *>(function.operator->())) return c::NodeFactory<c::Rank>::make(access, c::Expression::Children(function->children().begin(), function->children().end()),definition);
+        if (dynamic_cast<const c::DenseRank *>(function.operator->())) return c::NodeFactory<c::DenseRank>::make(access, c::Expression::Children(function->children().begin(), function->children().end()),definition);
         throw std::invalid_argument("unsupported concrete ranking function");
     });
     result->copy_tags_from(*function);
@@ -113,17 +126,18 @@ std::shared_ptr<const c::RankingWindowFunction> bind_native_ranking_window(d::Co
 }
 d::unique_ptr<d::BoundWindowExpression> compile_native_ranking_window_expression(d::Connection &connection,
     const c::WindowExpression &expression, const c::AttributeSeq &input) {
-    const auto function = std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression.window_function());
+    auto access = execution::CurrentAccess::get();
+    const auto function = access.cast<const c::RankingWindowFunction>(expression.window_function());
     if (!function || !function->binding_matches_input()) throw std::invalid_argument("ranking window requires a native-bound function");
-    const auto *definition = dynamic_cast<const Definition *>(function->definition().get());
+    const auto *definition = dynamic_cast<const Definition *>(function->definition().operator->());
     if (!definition) throw std::invalid_argument("ranking window requires the native definition provider");
     const auto spec = expression.window_spec();
-    const auto *frame = dynamic_cast<const c::SpecifiedWindowFrame *>(spec->frame_specification().get());
+    const auto *frame = dynamic_cast<const c::SpecifiedWindowFrame *>(spec->frame_specification().operator->());
     if (!spec->resolved() || spec->order_spec().empty() || !frame || !(frame->frame_type()==c::RowFrame) ||
-        !dynamic_cast<const c::UnboundedPreceding *>(frame->lower().get()) ||
-        !dynamic_cast<const c::CurrentRow *>(frame->upper().get()))
+        !dynamic_cast<const c::UnboundedPreceding *>(frame->lower().operator->()) ||
+        !dynamic_cast<const c::CurrentRow *>(frame->upper().operator->()))
         throw std::invalid_argument("ranking window requires analyzed ORDER and ROWS UNBOUNDED PRECEDING/CURRENT ROW frame");
-    if (dynamic_cast<const c::RankLike *>(function.get())) {
+    if (dynamic_cast<const c::RankLike *>(function.operator->())) {
         if (function->children().size()!=spec->order_spec().size()) throw std::invalid_argument("ranking internal ORDER scope mismatch");
         for (size_t i=0;i<function->children().size();++i)
             if (!function->children()[i]->fast_equals(*spec->order_spec()[i]->child()))

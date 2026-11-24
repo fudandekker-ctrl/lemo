@@ -35,18 +35,24 @@ public:
 // Concrete logical subquery expression belongs to the planning library: the
 // generic expression library must not acquire a reverse dependency on LP.
 class ScalarSubquery final : public UnevaluableExpression<SubqueryExpression<LogicalPlan>> {
+    using LocalFields = PlanningFields<std::optional<bool>, std::optional<bool>>;
+    struct GCArgs { PreparedBase base; LocalFields fields; };
+    friend struct NodeFactory<ScalarSubquery>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer = {}, ExprId id = ExprId::new_expr_id(), Expressions join = {}, std::shared_ptr<const HintInfo> hint = {}, std::optional<bool> count_bug = {}, std::optional<bool> single_join = {}) {
+        auto base = prepare_base(access, std::move(plan), std::move(outer), id, std::move(join), std::move(hint));
+        return {std::move(base), LocalFields(std::make_tuple(count_bug, single_join))};
+    }
 public:
-    ScalarSubquery(PlanPtr plan, Expressions outer_attrs = {}, ExprId id = ExprId::new_expr_id(),
-                   Expressions join_cond = {}, std::shared_ptr<const HintInfo> hint = {},
-                   std::optional<bool> may_have_count_bug = {}, std::optional<bool> need_single_join = {});
-    const std::optional<bool> &may_have_count_bug() const { return count_bug_; }
-    const std::optional<bool> &need_single_join() const { return single_join_; }
+    ScalarSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnevaluableExpression<SubqueryExpression<LogicalPlan>>(access, std::move(args.base)), local_fields_(std::move(args.fields)) {}
+    const std::optional<bool> &may_have_count_bug() const { return local_fields_.get<0>(); }
+    const std::optional<bool> &need_single_join() const { return local_fields_.get<1>(); }
     duckdb::LogicalType data_type() const override;
     TypeAnnotationsPtr type_annotations() const override { data_type(); return plan()->schema().fields.front().type_annotations; }
     bool nullable() const override { return true; }
-    std::shared_ptr<const PlanExpression<LogicalPlan>> with_new_plan(PlanPtr) const override;
-    std::shared_ptr<const SubqueryExpression<LogicalPlan>> with_new_outer_attrs(Expressions) const override;
-    std::shared_ptr<const SubqueryExpression<LogicalPlan>> with_new_hint(std::shared_ptr<const HintInfo>) const override;
+    execution::PlanningBorrow<const PlanExpression<LogicalPlan>> with_new_plan(PlanPtr) const override;
+    execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> with_new_outer_attrs(Expressions) const override;
+    execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> with_new_hint(std::shared_ptr<const HintInfo>) const override;
     static bool has_correlated_scalar_subquery(const Expression &);
     std::string node_name() const override { return "ScalarSubquery"; }
     std::string arg_string(size_t) const override;
@@ -59,6 +65,9 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns_internal() const final { return {TreePattern::SCALAR_SUBQUERY}; }
 private:
-    const std::optional<bool> count_bug_, single_join_;
+    const LocalFields local_fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { UnevaluableExpression<SubqueryExpression<LogicalPlan>>::Trace(v); local_fields_.Trace(v); }
+
 };
 } // namespace cspark::catalyst

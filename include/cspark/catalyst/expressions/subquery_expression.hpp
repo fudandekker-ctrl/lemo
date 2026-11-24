@@ -22,61 +22,75 @@
 namespace cspark::catalyst {
 class LogicalPlan;
 struct HintInfo;
+template<> struct NativeQualification<std::shared_ptr<const HintInfo>> {
+    static std::shared_ptr<const HintInfo> prepare(std::shared_ptr<const HintInfo>);
+    static void validate(const std::shared_ptr<const HintInfo> &);
+};
 // The logical plan family supplies resolved(). Concrete subquery kinds retain
 // their own output/type/canonicalization contracts and withNew* constructors.
 template<class PlanType> class SubqueryExpression : public PlanExpression<PlanType> {
 public:
     using PlanPtr = typename PlanExpression<PlanType>::PlanPtr;
     using Expressions = Expression::Children;
-    SubqueryExpression(PlanPtr plan, Expressions outer_attrs, ExprId id, Expressions join_cond,
-        std::shared_ptr<const HintInfo> hint)
-        : plan_(std::move(plan)), outer_attrs_(std::move(outer_attrs)), id_(id), join_cond_(std::move(join_cond)),
-          hint_(std::move(hint)), children_(make_children(outer_attrs_, join_cond_)) {
-        if (!plan_) throw std::invalid_argument("null subquery plan");
-    }
-    const PlanPtr &plan() const override { return plan_; }
-    ExprId expr_id() const override { return id_; }
-    const Expressions &outer_attrs() const { return outer_attrs_; }
-    const Expressions &join_cond() const { return join_cond_; }
-    const Expressions &children() const override { return children_; }
+    PlanPtr plan() const override { auto access = execution::CurrentAccess::get(); return access.local(fields_.template get<0>()); }
+    ExprId expr_id() const override { return fields_.template get<2>(); }
+    Expressions outer_attrs() const { auto access = execution::CurrentAccess::get(); return FieldRead<std::vector<cppgc::Member<const Expression>>>::read(access, fields_.template get<1>()); }
+    Expressions join_cond() const { auto access = execution::CurrentAccess::get(); return FieldRead<std::vector<cppgc::Member<const Expression>>>::read(access, fields_.template get<3>()); }
+    PlanningChildrenView<const Expression> children() const override { return this->member_view(fields_.template get<5>()); }
     bool resolved() const override {
-        std::call_once(resolved_once_, [&] { resolved_ = this->children_resolved() && plan_->resolved(); });
+        std::call_once(resolved_once_, [&] { resolved_ = this->children_resolved() && plan()->resolved(); });
         return resolved_;
     }
-    AttributeSet references() const override { return AttributeSet::from_expressions(outer_attrs_); }
-    bool is_correlated() const { return !outer_attrs_.empty(); }
+    AttributeSet references() const override { return AttributeSet::from_expressions(outer_attrs()); }
+    bool is_correlated() const { return !outer_attrs().empty(); }
     // Spark's companion methods search ordinary expression children. The
     // embedded plan is a separate scope and must not be traversed here.
     static bool has_correlated_subquery(const Expression &expression) {
         return expression.exists([](const Expression::Ptr &e) {
-            const auto *subquery = dynamic_cast<const SubqueryExpression *>(e.get());
+            const auto *subquery = dynamic_cast<const SubqueryExpression *>(e.operator->());
             return subquery && subquery->is_correlated();
         });
     }
     static bool has_in_or_correlated_exists_subquery(const Expression &);
     static bool has_subquery(const Expression &expression) {
         return expression.exists([](const Expression::Ptr &e) {
-            return dynamic_cast<const SubqueryExpression *>(e.get()) != nullptr;
+            return dynamic_cast<const SubqueryExpression *>(e.operator->()) != nullptr;
         });
     }
-    virtual std::shared_ptr<const SubqueryExpression> with_new_outer_attrs(Expressions) const = 0;
-    const std::shared_ptr<const HintInfo> &hint() const { return hint_; }
-    virtual std::shared_ptr<const SubqueryExpression> with_new_hint(std::shared_ptr<const HintInfo>) const = 0;
-private:
-    static Expressions make_children(const Expressions &outer, const Expressions &join) {
-        auto result = outer;
-        result.insert(result.end(), join.begin(), join.end());
-        for (const auto &expression : result) if (!expression) throw std::invalid_argument("null subquery child");
-        return result;
+    virtual execution::PlanningBorrow<const SubqueryExpression> with_new_outer_attrs(Expressions) const = 0;
+    const std::shared_ptr<const HintInfo> &hint() const { return fields_.template get<4>().get(); }
+    virtual execution::PlanningBorrow<const SubqueryExpression> with_new_hint(std::shared_ptr<const HintInfo>) const = 0;
+protected:
+    using PreparedOrigin = typename PlanExpression<PlanType>::PreparedOrigin;
+    using Fields = PlanningFields<cppgc::Member<const PlanType>, std::vector<cppgc::Member<const Expression>>, ExprId,
+        std::vector<cppgc::Member<const Expression>>, QualifiedNative<std::shared_ptr<const HintInfo>>,
+        std::vector<cppgc::Member<const Expression>>>;
+    struct PreparedBase { PreparedOrigin origin; Fields fields; };
+    static PreparedBase prepare_base(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer, ExprId id,
+            Expressions join, std::shared_ptr<const HintInfo> hint) {
+        auto origin = PlanExpression<PlanType>::capture_origin();
+        auto children = outer;
+        children.insert(children.end(), join.begin(), join.end());
+        for (const auto &child : children) if (!child) throw std::invalid_argument("null subquery child");
+        if (!plan) throw std::invalid_argument("null subquery plan");
+        std::vector<cppgc::Member<const Expression>> outer_members, join_members, child_members;
+        outer_members.reserve(outer.size()); join_members.reserve(join.size()); child_members.reserve(children.size());
+        for (const auto &child : outer) outer_members.push_back(access.member(child));
+        for (const auto &child : join) join_members.push_back(access.member(child));
+        for (const auto &child : children) child_members.push_back(access.member(child));
+        auto plan_member = access.member(plan);
+        auto native_hint = qualify_native(std::move(hint));
+        return {std::move(origin), Fields(std::make_tuple(plan_member, std::move(outer_members), id,
+            std::move(join_members), std::move(native_hint), std::move(child_members)))};
     }
-    const PlanPtr plan_;
-    const Expressions outer_attrs_;
-    const ExprId id_;
-    const Expressions join_cond_;
-    const std::shared_ptr<const HintInfo> hint_;
-    const Expressions children_;
+    SubqueryExpression(PlanningOwnerAccess &access, PreparedBase &&args) noexcept
+        : PlanExpression<PlanType>(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+private:
+    const Fields fields_;
     mutable std::once_flag resolved_once_;
     mutable bool resolved_ = false;
+public:
+    void Trace(cppgc::Visitor *v) const override { PlanExpression<PlanType>::Trace(v); fields_.Trace(v); }
 };
 template<> bool SubqueryExpression<LogicalPlan>::has_in_or_correlated_exists_subquery(const Expression &);
 } // namespace cspark::catalyst

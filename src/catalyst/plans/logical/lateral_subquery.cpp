@@ -17,28 +17,32 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/expressions/lateral_subquery.hpp"
 namespace cspark::catalyst {
-LateralSubquery::LateralSubquery(PlanPtr plan, Expressions outer, ExprId id, Expressions join, std::shared_ptr<const HintInfo> hint)
-    : UnevaluableExpression<SubqueryExpression<LogicalPlan>>(std::move(plan), std::move(outer), id, std::move(join), std::move(hint)) {}
-std::shared_ptr<const PlanExpression<LogicalPlan>> LateralSubquery::with_new_plan(PlanPtr next) const {
-    return std::make_shared<LateralSubquery>(std::move(next), outer_attrs(), expr_id(), join_cond(), hint());
+
+execution::PlanningBorrow<const PlanExpression<LogicalPlan>> LateralSubquery::with_new_plan(PlanPtr next) const {
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<LateralSubquery>::make(access, std::move(next), outer_attrs(), expr_id(), join_cond(), hint());
 }
-std::shared_ptr<const SubqueryExpression<LogicalPlan>> LateralSubquery::with_new_outer_attrs(Expressions next) const {
-    return std::make_shared<LateralSubquery>(plan(), std::move(next), expr_id(), join_cond(), hint());
+execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> LateralSubquery::with_new_outer_attrs(Expressions next) const {
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<LateralSubquery>::make(access, plan(), std::move(next), expr_id(), join_cond(), hint());
 }
-std::shared_ptr<const SubqueryExpression<LogicalPlan>> LateralSubquery::with_new_hint(std::shared_ptr<const HintInfo> next) const {
-    return std::make_shared<LateralSubquery>(plan(), outer_attrs(), expr_id(), join_cond(), std::move(next));
+execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> LateralSubquery::with_new_hint(std::shared_ptr<const HintInfo> next) const {
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<LateralSubquery>::make(access, plan(), outer_attrs(), expr_id(), join_cond(), std::move(next));
 }
 Expression::Ptr LateralSubquery::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != outer_attrs().size() + join_cond().size()) throw std::invalid_argument("LateralSubquery expression arity");
     Expressions outer(children.begin(), children.begin() + outer_attrs().size());
     Expressions join(children.begin() + outer_attrs().size(), children.end());
-    return std::make_shared<LateralSubquery>(plan(), std::move(outer), expr_id(), std::move(join), hint());
+    return NodeFactory<LateralSubquery>::make(access, plan(), std::move(outer), expr_id(), std::move(join), hint());
 }
 Expression::Ptr LateralSubquery::compute_canonicalized() const {
+    auto access = execution::CurrentAccess::get();
     Expressions outer, join;
     for (const auto &e : outer_attrs()) outer.push_back(e->canonicalized());
     for (const auto &e : join_cond()) join.push_back(e->canonicalized());
-    return std::make_shared<LateralSubquery>(plan()->canonicalized(), std::move(outer), ExprId(0), std::move(join));
+    return NodeFactory<LateralSubquery>::make(access, plan()->canonicalized(), std::move(outer), ExprId(0), std::move(join));
 }
 bool LateralSubquery::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const LateralSubquery &>(expression);

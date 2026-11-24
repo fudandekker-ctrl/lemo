@@ -32,21 +32,23 @@ public:
 // operator. Plan references are not ordinary Expression children.
 template<class PlanType> class PlanExpression : public Expression, public PlanExpressionNode {
 public:
-    using PlanPtr = std::shared_ptr<const PlanType>;
+    using PlanPtr = PlanningBorrow<const PlanType>;
     AnyTreeNode::AnyPtr plan_node() const final { return plan(); }
     Expression::Ptr with_new_plan_node(AnyTreeNode::AnyPtr node) const final {
-        auto typed = std::dynamic_pointer_cast<const PlanType>(node);
+        auto access = execution::CurrentAccess::get();
+        auto typed = access.template cast<const PlanType>(node);
         if (!typed) throw std::invalid_argument("PlanExpression replacement has incompatible plan type");
         return with_new_plan(std::move(typed));
     }
     virtual ExprId expr_id() const = 0;
-    virtual const PlanPtr &plan() const = 0;
-    virtual std::shared_ptr<const PlanExpression> with_new_plan(PlanPtr) const = 0;
+    virtual PlanPtr plan() const = 0;
+    virtual PlanningBorrow<const PlanExpression> with_new_plan(PlanPtr) const = 0;
     bool deterministic() const override {
         std::call_once(deterministic_once_, [&] { deterministic_ = Expression::deterministic() && plan()->deterministic(); });
         return deterministic_;
     }
 protected:
+    PlanExpression(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : Expression(access, std::move(origin)) {}
     std::vector<TreePattern> node_patterns() const final {
         auto patterns = node_patterns_internal();
         patterns.insert(patterns.begin(), TreePattern::PLAN_EXPRESSION);

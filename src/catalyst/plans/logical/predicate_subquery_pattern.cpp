@@ -20,8 +20,9 @@
 namespace cspark::catalyst {
 template<> bool SubqueryExpression<LogicalPlan>::has_in_or_correlated_exists_subquery(const Expression &expression) {
     return expression.exists([](const Expression::Ptr &e) {
-        if (std::dynamic_pointer_cast<const ListQuery>(e)) return true;
-        const auto exists=std::dynamic_pointer_cast<const Exists>(e);
+        auto access = execution::CurrentAccess::get();
+        if (access.cast<const ListQuery>(e)) return true;
+        const auto exists=access.cast<const Exists>(e);
         return exists && exists->is_correlated();
     });
 }

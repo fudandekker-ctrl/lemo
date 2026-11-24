@@ -17,10 +17,14 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/expressions/scalar_subquery.hpp"
 namespace cspark::catalyst {
-ScalarSubquery::ScalarSubquery(PlanPtr plan, Expressions outer, ExprId id, Expressions join,
-    std::shared_ptr<const HintInfo> hint, std::optional<bool> count_bug, std::optional<bool> single_join)
-    : UnevaluableExpression<SubqueryExpression<LogicalPlan>>(std::move(plan), std::move(outer), id,
-          std::move(join), std::move(hint)), count_bug_(count_bug), single_join_(single_join) {}
+std::shared_ptr<const HintInfo> NativeQualification<std::shared_ptr<const HintInfo>>::prepare(std::shared_ptr<const HintInfo> hint) {
+    return hint ? std::make_shared<const HintInfo>(*hint) : std::shared_ptr<const HintInfo>{};
+}
+void NativeQualification<std::shared_ptr<const HintInfo>>::validate(const std::shared_ptr<const HintInfo> &) {
+    // HintInfo owns only optional<final JoinStrategyHint>, a closed enum value.
+}
+
+
 duckdb::LogicalType ScalarSubquery::data_type() const {
     const auto &fields = plan()->schema().fields;
     if (fields.empty()) throw ScalarSubqueryError(fields.size(), origin());
@@ -28,36 +32,41 @@ duckdb::LogicalType ScalarSubquery::data_type() const {
     // one-column constraint; do not add a different check at this accessor.
     return fields.front().data_type;
 }
-std::shared_ptr<const PlanExpression<LogicalPlan>> ScalarSubquery::with_new_plan(PlanPtr next) const {
-    return std::make_shared<ScalarSubquery>(std::move(next), outer_attrs(), expr_id(), join_cond(), hint(), count_bug_, single_join_);
+execution::PlanningBorrow<const PlanExpression<LogicalPlan>> ScalarSubquery::with_new_plan(PlanPtr next) const {
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<ScalarSubquery>::make(access, std::move(next), outer_attrs(), expr_id(), join_cond(), hint(), may_have_count_bug(), need_single_join());
 }
-std::shared_ptr<const SubqueryExpression<LogicalPlan>> ScalarSubquery::with_new_outer_attrs(Expressions next) const {
-    return std::make_shared<ScalarSubquery>(plan(), std::move(next), expr_id(), join_cond(), hint(), count_bug_, single_join_);
+execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> ScalarSubquery::with_new_outer_attrs(Expressions next) const {
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<ScalarSubquery>::make(access, plan(), std::move(next), expr_id(), join_cond(), hint(), may_have_count_bug(), need_single_join());
 }
-std::shared_ptr<const SubqueryExpression<LogicalPlan>> ScalarSubquery::with_new_hint(std::shared_ptr<const HintInfo> next) const {
-    return std::make_shared<ScalarSubquery>(plan(), outer_attrs(), expr_id(), join_cond(), std::move(next), count_bug_, single_join_);
+execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> ScalarSubquery::with_new_hint(std::shared_ptr<const HintInfo> next) const {
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<ScalarSubquery>::make(access, plan(), outer_attrs(), expr_id(), join_cond(), std::move(next), may_have_count_bug(), need_single_join());
 }
 Expression::Ptr ScalarSubquery::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != outer_attrs().size() + join_cond().size()) throw std::invalid_argument("ScalarSubquery expression arity");
     Expressions outer(children.begin(), children.begin() + outer_attrs().size());
     Expressions join(children.begin() + outer_attrs().size(), children.end());
-    return std::make_shared<ScalarSubquery>(plan(), std::move(outer), expr_id(), std::move(join), hint(), count_bug_, single_join_);
+    return NodeFactory<ScalarSubquery>::make(access, plan(), std::move(outer), expr_id(), std::move(join), hint(), may_have_count_bug(), need_single_join());
 }
 Expression::Ptr ScalarSubquery::compute_canonicalized() const {
+    auto access = execution::CurrentAccess::get();
     Expressions outer, join;
     for (const auto &e : outer_attrs()) outer.push_back(e->canonicalized());
     for (const auto &e : join_cond()) join.push_back(e->canonicalized());
-    return std::make_shared<ScalarSubquery>(plan()->canonicalized(), std::move(outer), ExprId(0), std::move(join));
+    return NodeFactory<ScalarSubquery>::make(access, plan()->canonicalized(), std::move(outer), ExprId(0), std::move(join));
 }
 bool ScalarSubquery::has_correlated_scalar_subquery(const Expression &expression) {
     return expression.exists([](const Ptr &e) {
-        const auto *scalar = dynamic_cast<const ScalarSubquery *>(e.get());
+        const auto *scalar = dynamic_cast<const ScalarSubquery *>(e.operator->());
         return scalar && scalar->is_correlated();
     });
 }
 bool ScalarSubquery::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const ScalarSubquery &>(expression);
-    return expr_id() == other.expr_id() && count_bug_ == other.count_bug_ && single_join_ == other.single_join_ &&
+    return expr_id() == other.expr_id() && may_have_count_bug() == other.may_have_count_bug() && need_single_join() == other.need_single_join() &&
         bool(hint()) == bool(other.hint()) && (!hint() || *hint() == *other.hint()) && plan()->fast_equals(*other.plan()) &&
         outer_attrs().size() == other.outer_attrs().size();
 }
@@ -65,7 +74,7 @@ size_t ScalarSubquery::parameter_hash() const {
     size_t hash = expr_id().hash_code(); auto add = [&](size_t n) { hash ^= n + (hash << 6) + (hash >> 2); };
     add(plan()->hash_code()); add(outer_attrs().size()); add(bool(hint()));
     if (hint()) add(std::hash<std::string>{}(hint()->to_string()));
-    add(count_bug_ ? (*count_bug_ ? 2 : 1) : 0); add(single_join_ ? (*single_join_ ? 2 : 1) : 0);
+    add(may_have_count_bug() ? (*may_have_count_bug() ? 2 : 1) : 0); add(need_single_join() ? (*need_single_join() ? 2 : 1) : 0);
     return hash;
 }
 std::string ScalarSubquery::arg_string(size_t fields) const {
@@ -79,6 +88,6 @@ std::string ScalarSubquery::arg_string(size_t fields) const {
 std::string ScalarSubquery::code_arguments() const { return arg_string(25); }
 ScalarSubquery::JsonFields ScalarSubquery::json_fields() const {
     auto flag = [](const std::optional<bool> &value) { return value ? (*value ? "true" : "false") : "null"; };
-    return {{"exprId", std::to_string(expr_id().id)}, {"mayHaveCountBug", flag(count_bug_)}, {"needSingleJoin", flag(single_join_)}};
+    return {{"exprId", std::to_string(expr_id().id)}, {"mayHaveCountBug", flag(may_have_count_bug())}, {"needSingleJoin", flag(need_single_join())}};
 }
 } // namespace cspark::catalyst

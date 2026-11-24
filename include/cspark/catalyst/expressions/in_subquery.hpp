@@ -26,19 +26,29 @@ struct NativeInSubqueryBinding {
     NativeOrderingBinding ordering;
 };
 class InSubquery final : public UnevaluableExpression<Predicate<Expression>> {
+    using StoredRow = std::tuple<std::vector<cppgc::Member<const Expression>>, std::vector<std::optional<std::string>>,
+        std::vector<QualifiedNative<duckdb::LogicalType>>, std::optional<QualifiedNative<duckdb::LogicalType>>>;
+    using StoredBinding = std::tuple<QualifiedNative<std::vector<duckdb::LogicalType>>, QualifiedNative<std::vector<duckdb::LogicalType>>,
+        std::optional<StoredRow>, QualifiedNative<NativeOrderingBinding>>;
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>, cppgc::Member<const ListQuery>, bool,
+        std::optional<StoredBinding>, std::vector<cppgc::Member<const Expression>>, cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    friend struct NodeFactory<InSubquery>;
+    static GCArgs prepare(PlanningOwnerAccess &, Children, execution::PlanningBorrow<const ListQuery>, bool = false,
+        std::optional<NativeInSubqueryBinding> = {});
 public:
-    InSubquery(Children values, std::shared_ptr<const ListQuery> query,
-        bool legacy_in_subquery_nullability = false, std::optional<NativeInSubqueryBinding> binding = {});
-    const Children &values() const { return values_; }
-    const std::shared_ptr<const ListQuery> &query() const { return query_; }
-    const Children &children() const override { return children_; }
-    bool legacy_in_subquery_nullability() const { return legacy_; }
-    const std::optional<NativeInSubqueryBinding> &native_binding() const { return binding_; }
-    const Ptr &value() const;
+    InSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnevaluableExpression<Predicate<Expression>>(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    PlanningChildrenView<const Expression> values() const { return member_view(fields_.get<0>()); }
+    execution::PlanningBorrow<const ListQuery> query() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<4>()); }
+    bool legacy_in_subquery_nullability() const { return fields_.get<2>(); }
+    std::optional<NativeInSubqueryBinding> native_binding() const;
+    Ptr value() const;
     bool nullable() const override;
     TypeCheckResult check_input_data_types() const override;
     bool binding_matches_input() const;
-    std::shared_ptr<const InSubquery> with_native_binding(NativeInSubqueryBinding) const;
+    execution::PlanningBorrow<const InSubquery> with_native_binding(NativeInSubqueryBinding) const;
     std::string node_name() const override { return "InSubquery"; }
     std::string sql() const override;
     std::string arg_string(size_t) const override;
@@ -50,12 +60,10 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::IN_SUBQUERY}; }
 private:
-    const Children values_;
-    const std::shared_ptr<const ListQuery> query_;
-    const bool legacy_;
-    const std::optional<NativeInSubqueryBinding> binding_;
-    const Children children_;
     mutable std::once_flag value_once_;
-    mutable Ptr value_;
+    mutable Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { UnevaluableExpression<Predicate<Expression>>::Trace(v); fields_.Trace(v); }
+
 };
 } // namespace cspark::catalyst

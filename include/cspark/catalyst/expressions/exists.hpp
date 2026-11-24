@@ -25,14 +25,20 @@
 namespace cspark::catalyst {
 // Concrete logical subquery; implementation belongs to cspark_catalyst_plans.
 class Exists final : public UnevaluableExpression<Predicate<SubqueryExpression<LogicalPlan>>> {
+    struct GCArgs { PreparedBase base; };
+    friend struct NodeFactory<Exists>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer = {}, ExprId id = ExprId::new_expr_id(), Expressions join = {}, std::shared_ptr<const HintInfo> hint = {}) {
+        auto base = prepare_base(access, std::move(plan), std::move(outer), id, std::move(join), std::move(hint));
+        return {std::move(base)};
+    }
 public:
-    Exists(PlanPtr plan, Expressions outer_attrs = {}, ExprId id = ExprId::new_expr_id(),
-        Expressions join_cond = {}, std::shared_ptr<const HintInfo> hint = {});
+    Exists(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnevaluableExpression<Predicate<SubqueryExpression<LogicalPlan>>>(access, std::move(args.base)) {}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     bool nullable() const override { return false; }
-    std::shared_ptr<const PlanExpression<LogicalPlan>> with_new_plan(PlanPtr) const override;
-    std::shared_ptr<const SubqueryExpression<LogicalPlan>> with_new_outer_attrs(Expressions) const override;
-    std::shared_ptr<const SubqueryExpression<LogicalPlan>> with_new_hint(std::shared_ptr<const HintInfo>) const override;
+    execution::PlanningBorrow<const PlanExpression<LogicalPlan>> with_new_plan(PlanPtr) const override;
+    execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> with_new_outer_attrs(Expressions) const override;
+    execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> with_new_hint(std::shared_ptr<const HintInfo>) const override;
     std::string node_name() const override { return "Exists"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
