@@ -783,6 +783,9 @@ StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins
 
 [spark_native_shuffle_output](../../tests/duckdb/spark_shuffle_output_test.cpp)作为跨模块IT组合现有接口：真实BasicOperators/SparkPlanner将LocalRelation→Filter→Project→局部Sort→LocalLimit→显式4桶RepartitionByExpression规划为PP；测试把Exchange孩子作为完整Task区域，显式选择3个源切片。每个Task在独立DuckDBExecutor中通过compile_native_task_region一次构造原生树，Executor直接提交LogicalPlanStatement；成功路径通过NativeQueryStream逐批取得owned DataChunk，DuckDBShuffleWriter在批次租约内借用并finish生成候选Parquet文件。空输出及消费失败路径仍覆盖同步回调接口。普通算子之间没有导出/导入或额外文件边界；局部Sort的计算和阻塞行为、输入LocalRelation及Shuffle的合法物化边界仍保留。
 
+规划图迁移分支已完整适配原spark_native_shuffle_output注册夹具：真实LP/Planner/Local数据走NodeFactory及受控Connection；native DuckDBPlan只捕获显式外部Root句柄，回调在owner frame借用实际Task/Scan，不保存Borrow，不改变TaskContext/RDD/Iterator/Writer权威。原25处check与全部字符串预期保持，三Task/四桶、空输出、callback/pull取消/失败、停止writer不发布收据、连接释放及同级已关闭输出不被删除均保原场景。未新建codec、Stage、协议或生产Worker PP依赖，尚未构建运行，留剩余执行消费者组集中验证，新独立审查未执行。
+
+
 该IT组合测试制品，**不修改Worker执行代码或生产入口**。Executor原生拉取接口的独立合同见[下一节](#native-query-stream)。仅测试制品组合cspark_spark_task、cspark_task_backend与既有cspark_worker/executor；Worker不因此消费全局PP、Analyzer或Optimizer。固定源依据为Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的ShuffleExchangeExec.prepareShuffleDependency及ShuffleWriteProcessor.write成功/失败关闭合同；本地适配实际读取Executor::query(DuckDBPlan)、region编译、DuckDBShuffleWriter及ParquetOutputWriter的native Hash/批次/关闭路径。没有移植JVM行序列化器。
 
 | 交接场景 | 断言与能力边界 |

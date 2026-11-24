@@ -1,3 +1,6 @@
+#include "../planning_fixture.hpp"
+#include "../execution/managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "../rdd/context_fixture.hpp"
 #include "cspark/spark_task/region.hpp"
 #include "cspark/spark_task/local_table_scan.hpp"
@@ -27,6 +30,7 @@ namespace c=cspark::catalyst;
 namespace e=cspark::execution;
 namespace d=duckdb;
 namespace fs=std::filesystem;
+using cspark::test::planning_node;using cspark::test::planning_cast;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 struct Directory {
     fs::path path;
@@ -43,8 +47,10 @@ struct Directory {
     }
 };
 class Planner final : public e::SparkPlanner {
+    struct GCArgs{};friend struct c::NodeFactory<Planner>;static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
 public:
-    std::vector<StrategyPtr> strategies() const override { return {std::make_shared<e::BasicOperators>()}; }
+    Planner(e::PlanningOwnerAccess &access,GCArgs &&)noexcept:SparkPlanner(access){}
+    std::vector<StrategyPtr> strategies() const override { return {planning_node<e::BasicOperators>()}; }
 };
 class Context final : public cspark::TaskContextImpl {
 public:
@@ -81,41 +87,48 @@ constexpr int64_t input_rows=19003;
 const std::string input_sql="SELECT CASE WHEN i%5=0 THEN NULL ELSE i END::BIGINT AS k, "
     "CASE WHEN i%11=0 THEN NULL ELSE repeat('payload-'||i::VARCHAR,12) END AS v FROM range(19003) t(i)";
 const cspark::Schema schema{{1,"key",{},false},{2,"payload",{cspark::TypeKind::Varchar},true}};
-struct Plans {
-    e::SparkPlan::Ptr task;
-    std::shared_ptr<const e::LocalTableScanExec> scan;
+// Explicit external roots only. Native Task closures never own local Borrows.
+struct PlanHandles {
+    e::PlanningRoot<const e::SparkPlan> task;
+    e::PlanningRoot<const e::LocalTableScanExec> scan;
+    PlanHandles(e::PlanningRoot<const e::SparkPlan> task_root,e::PlanningRoot<const e::LocalTableScanExec> scan_root)
+        :task(std::move(task_root)),scan(std::move(scan_root)){}
 };
-Plans plans(const std::shared_ptr<d::Connection> &source) {
-    auto result=source->Query(input_sql);result->Complete();if (result->HasError()) result->ThrowError();
+using Plans=std::shared_ptr<const PlanHandles>;
+Plans plans(const cspark::NativePlanningConnection &source) {
+    auto result=source.get()->Query(input_sql);result->Complete();if (result->HasError()) result->ThrowError();
     std::vector<d::unique_ptr<d::DataChunk>> chunks;
     while (auto chunk=result->Fetch()) chunks.push_back(std::move(chunk));
     std::vector<std::reference_wrapper<d::DataChunk>> refs;
     for (auto &chunk:chunks) refs.emplace_back(*chunk);
     auto data=cspark::catalyst_local_relation_data(std::make_shared<cspark::NativeLocalRelationData>(source,result->GetTypes(),refs));
-    auto k=std::make_shared<c::AttributeReference>("k",d::LogicalType::BIGINT,true);
-    auto v=std::make_shared<c::AttributeReference>("v",d::LogicalType::VARCHAR,true);
-    auto relation=std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{k,v},data);
-    auto filtered=std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(k),relation);
-    auto key=std::make_shared<c::Alias>(k,"key");auto payload=std::make_shared<c::Alias>(v,"payload");
-    auto projected=std::make_shared<c::Project>(c::Project::ProjectList{key,payload},filtered);
-    auto sorted=std::make_shared<c::Sort>(c::SortOrder::Ordering{std::make_shared<c::SortOrder>(key->to_attribute(),c::SortDirection::descending())},false,projected);
-    auto limited=std::make_shared<c::LocalLimit>(std::make_shared<c::Literal>(d::Value::INTEGER(5000)),sorted);
-    auto repartition=std::make_shared<c::RepartitionByExpression>(c::LogicalPlan::Expressions{key->to_attribute()},limited,4);
-    auto planner=std::make_shared<Planner>();auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(repartition).next());
-    auto exchange=std::dynamic_pointer_cast<const e::exchange::ShuffleExchangeExec>(prepared);
+    auto k=planning_node<c::AttributeReference>("k",d::LogicalType::BIGINT,true);
+    auto v=planning_node<c::AttributeReference>("v",d::LogicalType::VARCHAR,true);
+    auto relation=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{k,v},data);
+    auto filtered=planning_node<c::Filter>(planning_node<c::IsNotNull>(k),relation);
+    auto key=planning_node<c::Alias>(k,"key");auto payload=planning_node<c::Alias>(v,"payload");
+    auto projected=planning_node<c::Project>(c::Project::ProjectList{key,payload},filtered);
+    auto sorted=planning_node<c::Sort>(c::SortOrder::Ordering{planning_node<c::SortOrder>(key->to_attribute(),c::SortDirection::descending())},false,projected);
+    auto limited=planning_node<c::LocalLimit>(planning_node<c::Literal>(d::Value::INTEGER(5000)),sorted);
+    auto repartition=planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{key->to_attribute()},limited,4);
+    auto planner=planning_node<Planner>();auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(repartition).next());
+    auto exchange=planning_cast<const e::exchange::ShuffleExchangeExec>(prepared);
     check(exchange && exchange->output_partitioning()->num_partitions()==4 && exchange->shuffle_origin()==e::exchange::ShuffleOrigin::REPARTITION_BY_NUM,
         "real LP/Planner retains the explicitly requested four-way Exchange");
-    Plans output;output.task=exchange->child();
-    output.task->foreach([&](const e::SparkPlan::Ptr &node) { if (auto scan=std::dynamic_pointer_cast<const e::LocalTableScanExec>(node)) output.scan=scan; });
-    check(bool(output.scan),"real source scan planned inside native Task");return output;
+    auto task=exchange->child();e::PlanningBorrow<const e::LocalTableScanExec> scan;
+    task->foreach([&](const e::SparkPlan::Ptr &node) { if (auto found=planning_cast<const e::LocalTableScanExec>(node)) scan=found; });
+    check(bool(scan),"real source scan planned inside native Task");
+    auto access=c::CurrentAccess::get();return std::make_shared<PlanHandles>(access.export_root(task),access.export_root(scan));
+
 }
 cspark::DuckDBPlan task_plan(const Plans &plans,int64_t offset,int64_t count,int &binds) {
     return {[plans,offset,count,&binds](d::Connection &connection) {
+        auto access=c::CurrentAccess::get();auto task=access.borrow(plans->task);auto scan=access.borrow(plans->scan);
         uint64_t next=100;cspark::NativeTaskRegionOptions options;options.allocate_index=[&] { return d::TableIndex(next++); };
-        cspark::NativeTaskInputBinding input{plans.scan,[&](d::Connection &target,const cspark::NativeTaskIndexAllocator &allocate) {
-            return cspark::compile_native_local_table_scan(target,*plans.scan,offset,count,allocate());
+        cspark::NativeTaskInputBinding input{scan,[&](d::Connection &target,const cspark::NativeTaskIndexAllocator &allocate) {
+            return cspark::compile_native_local_table_scan(target,*scan,offset,count,allocate());
         }};
-        auto tree=cspark::compile_native_task_region(connection,plans.task,{input},options);++binds;
+        auto tree=cspark::compile_native_task_region(connection,task,{input},options);++binds;
         auto *cursor=tree.get();
         for (auto kind : {d::LogicalOperatorType::LOGICAL_PROJECTION,d::LogicalOperatorType::LOGICAL_LIMIT,
                 d::LogicalOperatorType::LOGICAL_ORDER_BY,d::LogicalOperatorType::LOGICAL_PROJECTION,d::LogicalOperatorType::LOGICAL_FILTER}) {
@@ -237,12 +250,14 @@ void failures(const Directory &directory,const Plans &plans,const std::vector<fs
 } // namespace
 int main() {
     try {
-        Directory directory;
-        {
-            d::DuckDB database(nullptr);auto source=std::make_shared<d::Connection>(database);auto physical=plans(source);
-            std::vector<fs::path> closed;success(directory,physical,closed);empty_output(directory,physical);failures(directory,physical,closed);
-        }
-        std::cout<<"Reclaimed Task fixture bytes: "<<directory.cleanup()<<'\n';
+        cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{
+            Directory directory;
+            {
+                d::DuckDB database(nullptr);auto source=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto physical=plans(source);
+                std::vector<fs::path> closed;success(directory,physical,closed);empty_output(directory,physical);failures(directory,physical,closed);
+            }
+            std::cout<<"Reclaimed Task fixture bytes: "<<directory.cleanup()<<'\n';
+        });
         std::cout<<"Spark native Task to existing Shuffle Parquet handoff passed\n";return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }
