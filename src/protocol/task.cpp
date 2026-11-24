@@ -816,7 +816,8 @@ NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
     for (uint32_t n=1;n<=count;++n) {
         field(in,"node");NativeExecutionRegionNode node;node.identity=number(in,UINT32_MAX);
         node.shared=bool(number(in,1));const auto encoded=quoted(in);
-        std::istringstream header(encoded);field(header,"native_fragment");const auto format=number(header,64);
+        std::istringstream header(encoded);field(header,"native_fragment");const auto format=number(header,66);
+        require(format<=64 || format==66,"unsupported region computation format");
         require(format>=1 && format!=26 && format!=43 && format!=44 && format!=47 && format!=48,"nested region is forbidden");
         node.fragment=decode_native_task_fragment(encoded);
         field(in,"inputs");const auto inputs=number(in,128);

@@ -876,7 +876,32 @@ int main() {
                 sparse_roundtrip(selected);
                 auto region=make_native_region_base({{{1,sorted,{{port,0,port,{}}}}},{{0,1}}},sorted.sources)->fragment();
                 require(native_task_protocol(region)==82,"region hid local Sort lineage capability");
+                const auto parsed_region=decode_native_region(region);
+                require(parsed_region.nodes.size()==1 && same_native_task_fragment(parsed_region.nodes.front().fragment,sorted),
+                    "raw region text parser lost the format66 leaf");
+                const auto decoded_region=decode_native_task_fragment(encode_native_task_fragment(region));
+                require(same_native_task_fragment(region,decoded_region) &&
+                    decode_native_region(decoded_region).nodes.front().fragment.format_version==66,
+                    "region envelope roundtrip bypassed or changed the raw format66 leaf parser");
+                for(const auto forbidden:{65u,67u,26u,43u,44u,47u,48u}) {
+                    auto bad_region=region;
+                    const std::string leaf_header="native_fragment 66 ";
+                    const auto at=bad_region.payload.find(leaf_header);
+                    require(at!=std::string::npos,"format66 region fixture lost its encoded leaf header");
+                    bad_region.payload.replace(at,leaf_header.size(),"native_fragment "+std::to_string(forbidden)+" ");
+                    rejects([&]{(void)decode_native_region(bad_region);});
+                }
+                auto retired_region=region;
+                retired_region.payload.replace(0,std::string("CSPARK_REGION 3").size(),"CSPARK_REGION 4");
+                rejects([&]{(void)decode_native_region(retired_region);});
                 selected.native_fragment=region;sparse_roundtrip(selected);
+                auto result_selected=selected;result_selected.result_port=result_selected.output_ports.front().port;
+                const auto result_wire=encode_task_spec(result_selected);
+                const auto result_decoded=decode_task_spec(result_wire);
+                require(result_decoded.result_port==result_selected.result_port && required_task_protocol(result_decoded)==82 &&
+                    same_native_task_fragment(*result_decoded.native_fragment,region) &&
+                    encode_task_spec(result_decoded)==result_wire,
+                    "result wrapper lost its raw decoded format66 region or capability");
                 auto old=encode_task_spec(selected);
                 old.replace(0,std::string("CSPARK_TASK 82").size(),"CSPARK_TASK 81");
                 rejects([&]{decode_task_spec(old);});
