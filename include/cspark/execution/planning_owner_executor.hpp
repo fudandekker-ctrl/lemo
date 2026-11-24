@@ -7,6 +7,15 @@
 #include <utility>
 
 namespace cspark::execution {
+// A native host may attach owner-thread resources without introducing those
+// dependencies into the executor. stop must tolerate a partially failed start.
+// Once the worker starts, start/stop/destruction all run on that worker.
+class OwnerLifecycle {
+public:
+    virtual ~OwnerLifecycle() noexcept = default;
+    virtual void start() = 0;
+    virtual void stop() noexcept = 0;
+};
 // This is a closed boundary for reviewed value snapshots/native artifacts.
 // Copyability alone does not establish that a value contains no planning graph.
 template<class T> struct PlanningOwnerResultTraits : std::bool_constant<
@@ -20,6 +29,7 @@ class PlanningOwnerExecutor final {
     struct State;
 public:
     PlanningOwnerExecutor();
+    explicit PlanningOwnerExecutor(std::unique_ptr<OwnerLifecycle>);
     ~PlanningOwnerExecutor();
     PlanningOwnerExecutor(const PlanningOwnerExecutor &) = delete;
     PlanningOwnerExecutor &operator=(const PlanningOwnerExecutor &) = delete;
@@ -56,7 +66,7 @@ public:
     void close();
 private:
     static void dispatch(const std::shared_ptr<State> &, std::function<void()>);
-    static void run(const std::shared_ptr<State> &);
+    static void run(const std::shared_ptr<State> &, std::unique_ptr<OwnerLifecycle>);
     const std::shared_ptr<State> state_;
 };
 } // namespace cspark::execution

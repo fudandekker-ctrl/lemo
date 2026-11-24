@@ -1,0 +1,215 @@
+// Real cppgc host contract; no LogicalPlan/PhysicalPlan migration is claimed.
+#include "cspark/execution/planning_heap.hpp"
+#include <atomic>
+#include <array>
+#include <future>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+#include <type_traits>
+namespace {
+using namespace cspark::execution;
+void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+template<class F> void rejects(F &&action) {
+    try { action(); } catch (const std::logic_error &) { return; }
+    throw std::runtime_error("planning heap must reject this lifetime boundary");
+}
+struct Facts {
+    std::atomic<unsigned> created{0}, destroyed{0};
+    std::atomic<bool> wrong_owner{false};
+    std::thread::id owner;
+    PlanningHeapHost *reentry_host = nullptr;
+    std::atomic<unsigned> rejected_reentry{0};
+};
+class Node final : public PlanningHeapObject {
+public:
+    Node(PlanningOwnerAccess &access, std::shared_ptr<Facts> facts, int value)
+        : PlanningHeapObject(access), facts_(std::move(facts)), value_(value) {
+        if (facts_->created++ == 0) facts_->owner = std::this_thread::get_id();
+        else if (facts_->owner != std::this_thread::get_id()) facts_->wrong_owner = true;
+    }
+    ~Node() noexcept override {
+        if (facts_->owner != std::this_thread::get_id()) facts_->wrong_owner = true;
+        if (facts_->reentry_host) {
+            try { facts_->reentry_host->invoke([](PlanningOwnerAccess &) {}); }
+            catch (const std::logic_error &) { ++facts_->rejected_reentry; }
+        }
+        ++facts_->destroyed;
+    }
+    int value() const { return value_; }
+    void link(Node &other) { next_ = &other; }
+    const cppgc::Member<Node> &next() const { return next_; }
+    void Trace(cppgc::Visitor *visitor) const override {
+        visitor->Trace(next_);
+        PlanningHeapObject::Trace(visitor);
+    }
+private:
+    const std::shared_ptr<Facts> facts_;
+    const int value_;
+    cppgc::Member<Node> next_;
+    // Enough real cppgc allocation pressure for the Borrow/root-reset stress;
+    // no explicit kNoHeapPointers collection is allowed inside that callback.
+    std::array<unsigned char, 16384> allocation_pressure_{};
+};
+static_assert(!std::is_copy_constructible_v<PlanningRoot<Node>>);
+static_assert(!std::is_move_constructible_v<PlanningBorrow<Node>>);
+static_assert(!PlanningOwnerResultTraits<PlanningRoot<Node>>::value);
+static_assert(!PlanningOwnerResultTraits<PlanningBorrow<Node>>::value);
+
+void concurrent_process_hosts() {
+    auto create_and_close = [] {
+        PlanningHeapHost host;
+        auto facts = std::make_shared<Facts>();
+        auto root = host.make_root<Node>(facts, 1);
+        root.reset();
+        host.close();
+        check(facts->created == 1 && facts->destroyed == 1 && !facts->wrong_owner,
+            "concurrent heaps share process bootstrap but keep independent owner lifetimes");
+    };
+    auto first = std::async(std::launch::async, create_and_close);
+    auto second = std::async(std::launch::async, create_and_close);
+    first.get(); second.get();
+}
+
+void cycles_and_opaque_roots() {
+    PlanningHeapHost host;
+    auto facts = std::make_shared<Facts>();
+    auto first = host.make_root<Node>(facts, 10);
+    auto second = host.make_root<Node>(facts, 11);
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto a = access.borrow(first);
+        auto b = access.borrow(second);
+        a->link(*b);
+        b->link(*a);
+    });
+    host.collect();
+    check(facts->destroyed == 0, "external root retains real Member cycle");
+    rejects([&] { host.close(); });
+    PlanningRoot<Node> retained;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto original = access.borrow(first);
+        retained = access.root(original->next());
+    });
+    first.reset(); second.reset();
+    host.collect();
+    check(facts->destroyed == 0 && host.invoke([&](PlanningOwnerAccess &access) {
+        auto value = access.borrow(retained);
+        return value->value();
+    }) == 11, "root promoted from actual traced Member retains graph identity");
+    std::thread caller([owned = std::move(retained)]() mutable { owned.reset(); });
+    caller.join();
+    host.collect();
+    check(facts->destroyed == 2 && !facts->wrong_owner, "last opaque root release collects cycle on actual owner");
+    host.close(); host.close();
+    rejects([&] { host.invoke([](PlanningOwnerAccess &) {}); });
+}
+
+void borrowed_lifetime_and_rejection() {
+    PlanningHeapHost host;
+    PlanningHeapHost foreign;
+    auto facts = std::make_shared<Facts>();
+    auto root = host.make_root<Node>(facts, 30);
+    rejects([&] { foreign.invoke([&](PlanningOwnerAccess &access) { auto invalid = access.borrow(root); }); });
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto borrowed = access.borrow(root);
+        root.reset();
+        // Borrow is really pinned even after the external root is reset and
+        // subsequent allocations are allowed to initiate cppgc collection.
+        for (int i = 0; i < 1000; ++i) { auto temporary = access.make_root<Node>(facts, i); }
+        check(borrowed->value() == 30, "temporary Persistent pin keeps Borrow alive across root reset and allocations");
+        rejects([&] { host.close(); });
+        rejects([&] { host.collect(); });
+        std::exception_ptr failed;
+        std::thread outsider([&] {
+            try { (void)borrowed->value(); } catch (...) { failed = std::current_exception(); }
+        });
+        outsider.join();
+        check(bool(failed), "Borrow cannot be dereferenced on an outside thread");
+    });
+    host.collect();
+    check(facts->destroyed == facts->created && !facts->wrong_owner, "all temporary roots and Borrow pins are released");
+    // Deliberate misuse through a native side effect still fails safely: no
+    // expired-frame dereference and no close/GC while a Borrow pin remains.
+    auto escaped_root = host.make_root<Node>(facts, 41);
+    std::unique_ptr<PlanningBorrow<Node>> escaped;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        escaped.reset(new PlanningBorrow<Node>(access.borrow(escaped_root)));
+    });
+    escaped_root.reset();
+    rejects([&] { (void)(*escaped)->value(); });
+    rejects([&] { host.close(); });
+    rejects([&] { host.collect(); });
+    escaped.reset();
+    // Failure cannot leak access scope or pin, nor close admission permanently.
+    auto again = host.make_root<Node>(facts, 42);
+    bool failed = false;
+    try { host.invoke([&](PlanningOwnerAccess &access) { auto value = access.borrow(again); throw std::runtime_error("body"); }); }
+    catch (const std::runtime_error &error) { failed = std::string(error.what()) == "body"; }
+    check(failed, "native callback exception is preserved");
+    again.reset();
+    host.close(); foreign.close();
+    check(facts->destroyed == facts->created, "close performs final atomic GC before heap reset");
+}
+
+void capture_and_finalizer_boundaries() {
+    PlanningHeapHost host;
+    auto facts = std::make_shared<Facts>();
+    auto root = host.make_root<Node>(facts, 60);
+    struct Request {
+        PlanningRoot<Node> root;
+        std::shared_ptr<std::atomic<bool>> destroyed;
+        Request(PlanningRoot<Node> value, std::shared_ptr<std::atomic<bool>> flag)
+            : root(std::move(value)), destroyed(std::move(flag)) {}
+        ~Request() { *destroyed = true; }
+        void operator()(PlanningOwnerAccess &) {}
+    };
+    auto destroyed = std::make_shared<std::atomic<bool>>(false);
+    // The move-only callable owns the last external root. Its actual capture
+    // must be destroyed on owner before invoke completion, not held by future.
+    auto request = std::make_unique<Request>(std::move(root), destroyed);
+    host.invoke([owned = std::move(request)](PlanningOwnerAccess &access) { (*owned)(access); });
+    check(*destroyed && facts->destroyed == 0, "callable releases its root before completion without collecting on its stack");
+    facts->reentry_host = &host;
+    host.collect();
+    check(facts->destroyed == 1 && facts->rejected_reentry == 1,
+        "independent atomic collection rejects managed finalizer callback reentry");
+    host.close();
+}
+
+void facade_and_admitted_lifetimes() {
+    auto facts = std::make_shared<Facts>();
+    PlanningRoot<Node> retained;
+    {
+        auto host = std::make_unique<PlanningHeapHost>();
+        retained = host->make_root<Node>(facts, 70);
+        host.reset();
+        check(facts->destroyed == 0, "facade destruction cannot reset a heap with an external root");
+    }
+    retained.reset();
+    check(facts->destroyed == 1 && !facts->wrong_owner, "last root owns native host through owner teardown");
+
+    PlanningHeapHost host;
+    std::promise<void> entered, resume;
+    auto release = resume.get_future().share();
+    auto running = std::async(std::launch::async, [&] {
+        host.invoke([&](PlanningOwnerAccess &) { entered.set_value(); release.wait(); });
+    });
+    entered.get_future().wait();
+    bool rejected = false;
+    try { host.close(); } catch (const std::logic_error &) { rejected = true; }
+    resume.set_value();
+    running.get();
+    check(rejected, "close rejects admitted callback without waiting on its caller");
+    check(host.invoke([](PlanningOwnerAccess &) { return 9; }) == 9, "rejected close preserves open admission");
+    host.close();
+
+    auto owner_dropped = std::make_shared<PlanningHeapHost>();
+    owner_dropped->invoke([&](PlanningOwnerAccess &) { owner_dropped.reset(); });
+    check(!owner_dropped, "last facade can be dropped in owner callback without self join");
+}
+} // namespace
+int main() {
+    try { concurrent_process_hosts(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); }
+    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+    return 0;
+}

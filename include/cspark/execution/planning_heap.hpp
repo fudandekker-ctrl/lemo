@@ -1,0 +1,177 @@
+// Native owner host for standalone cppgc, V8 12.4.254.21.
+#pragma once
+#include "cspark/execution/planning_owner_executor.hpp"
+#include <cppgc/allocation.h>
+#include <cppgc/garbage-collected.h>
+#include <cppgc/member.h>
+#include <cppgc/visitor.h>
+#include <cstdint>
+#include <optional>
+#include <tuple>
+
+namespace cspark::execution {
+class PlanningOwnerAccess;
+class PlanningHeapObject;
+template<class T> class PlanningRoot;
+template<class T> class PlanningBorrow;
+namespace heap_detail {
+class Control;
+struct AccessFrame;
+std::shared_ptr<Control> create_control();
+void check_call(const std::shared_ptr<Control> &);
+void run(const std::shared_ptr<Control> &, std::function<void(PlanningOwnerAccess &)>);
+void collect(const std::shared_ptr<Control> &);
+void close(const std::shared_ptr<Control> &);
+void release_root(const std::shared_ptr<Control> &, uint64_t) noexcept;
+void release_borrow(const std::shared_ptr<AccessFrame> &, uint64_t) noexcept;
+void check_frame(const std::shared_ptr<AccessFrame> &);
+const std::shared_ptr<Control> &control(const std::shared_ptr<AccessFrame> &);
+cppgc::AllocationHandle &allocation(const std::shared_ptr<AccessFrame> &);
+uint64_t add_root(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *, bool borrow);
+PlanningHeapObject *resolve(const std::shared_ptr<AccessFrame> &, const std::shared_ptr<Control> &, uint64_t);
+bool owns(const std::shared_ptr<AccessFrame> &, const PlanningHeapObject *);
+void *object_created(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *);
+void object_destroyed(void *, PlanningHeapObject *) noexcept;
+} // namespace heap_detail
+
+// Non-final cppgc base: derived types override virtual Trace and trace every
+// Member, including non-child caches/backlinks. Destructors must not allocate,
+// resurrect roots, enter callbacks, or access other managed objects.
+class PlanningHeapObject : public cppgc::GarbageCollected<PlanningHeapObject> {
+public:
+    virtual ~PlanningHeapObject() noexcept;
+    virtual void Trace(cppgc::Visitor *) const {}
+    PlanningHeapObject(const PlanningHeapObject &) = delete;
+    PlanningHeapObject &operator=(const PlanningHeapObject &) = delete;
+protected:
+    explicit PlanningHeapObject(PlanningOwnerAccess &);
+private:
+    friend class PlanningOwnerAccess;
+    void *const heap_state_;
+};
+
+// External native token only. No managed pointer, dereference or cppgc handle
+// crosses the owner boundary. Roots keep the native host alive until release.
+template<class T> class PlanningRoot final {
+public:
+    PlanningRoot() = default;
+    ~PlanningRoot() { reset(); }
+    PlanningRoot(const PlanningRoot &) = delete;
+    PlanningRoot &operator=(const PlanningRoot &) = delete;
+    PlanningRoot(PlanningRoot &&other) noexcept
+        : control_(std::move(other.control_)), token_(std::exchange(other.token_, 0)) {}
+    PlanningRoot &operator=(PlanningRoot &&other) noexcept {
+        if (this != &other) { reset(); control_ = std::move(other.control_); token_ = std::exchange(other.token_, 0); }
+        return *this;
+    }
+    explicit operator bool() const noexcept { return token_ != 0; }
+    void reset() noexcept {
+        const auto token = std::exchange(token_, 0);
+        auto control = std::move(control_);
+        if (token) heap_detail::release_root(control, token);
+    }
+private:
+    friend class PlanningOwnerAccess;
+    PlanningRoot(std::shared_ptr<heap_detail::Control> owner, uint64_t token)
+        : control_(std::move(owner)), token_(token) {}
+    std::shared_ptr<heap_detail::Control> control_;
+    uint64_t token_ = 0;
+};
+
+// Owner-local checked view, pinned by a real temporary Persistent while alive.
+// It cannot be moved/copied or returned through the public host invoke API.
+template<class T> class PlanningBorrow final {
+public:
+    ~PlanningBorrow() { heap_detail::release_borrow(frame_, token_); }
+    PlanningBorrow(const PlanningBorrow &) = delete;
+    PlanningBorrow &operator=(const PlanningBorrow &) = delete;
+    PlanningBorrow(PlanningBorrow &&) = delete;
+    PlanningBorrow &operator=(PlanningBorrow &&) = delete;
+    T *operator->() const { heap_detail::check_frame(frame_); return pointer_; }
+    T &operator*() const { return *operator->(); }
+private:
+    friend class PlanningOwnerAccess;
+    PlanningBorrow(std::shared_ptr<heap_detail::AccessFrame> frame, uint64_t token, T *pointer)
+        : frame_(std::move(frame)), token_(token), pointer_(pointer) {}
+    const std::shared_ptr<heap_detail::AccessFrame> frame_;
+    const uint64_t token_;
+    T *const pointer_;
+};
+
+class PlanningOwnerAccess final {
+public:
+    PlanningOwnerAccess(const PlanningOwnerAccess &) = delete;
+    PlanningOwnerAccess &operator=(const PlanningOwnerAccess &) = delete;
+    template<class T, class... Args> PlanningRoot<T> make_root(Args &&...args) {
+        static_assert(std::is_base_of_v<PlanningHeapObject, T>, "planning allocation requires the managed base");
+        auto *object = cppgc::MakeGarbageCollected<T>(heap_detail::allocation(frame_), *this, std::forward<Args>(args)...);
+        return root_object(object);
+    }
+    // Explicit promotion of an already traced Member target, on its actual owner.
+    template<class T> PlanningRoot<T> root(const cppgc::Member<T> &member) {
+        return root_object(member.Get());
+    }
+    template<class T> PlanningBorrow<T> borrow(const PlanningRoot<T> &root) {
+        auto *object = static_cast<T *>(heap_detail::resolve(frame_, root.control_, root.token_));
+        const auto token = heap_detail::add_root(frame_, object, true);
+        return PlanningBorrow<T>(frame_, token, object);
+    }
+private:
+    friend class heap_detail::Control;
+    friend class PlanningHeapObject;
+    explicit PlanningOwnerAccess(std::shared_ptr<heap_detail::AccessFrame> frame) : frame_(std::move(frame)) {}
+    template<class T> PlanningRoot<T> root_object(T *object) {
+        static_assert(std::is_base_of_v<PlanningHeapObject, T>, "planning root requires the managed base");
+        check_object(object);
+        const auto token = heap_detail::add_root(frame_, object, false);
+        return PlanningRoot<T>(heap_detail::control(frame_), token);
+    }
+    void check_object(PlanningHeapObject *) const;
+    const std::shared_ptr<heap_detail::AccessFrame> frame_;
+};
+
+class PlanningHeapHost final {
+public:
+    PlanningHeapHost();
+    ~PlanningHeapHost() = default;
+    PlanningHeapHost(const PlanningHeapHost &) = delete;
+    PlanningHeapHost &operator=(const PlanningHeapHost &) = delete;
+    // Destruction drops this facade; extant opaque roots retain the native host.
+    // Explicit close rejects live roots/borrows/admitted work without closing it.
+    void close() { heap_detail::close(control_); }
+    // Independent owner action: never a collection point within a user callback.
+    void collect() { heap_detail::collect(control_); }
+    template<class F, class R = std::invoke_result_t<F, PlanningOwnerAccess &>> R invoke(F &&action) {
+        static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && PlanningOwnerResultTraits<R>::value,
+            "planning heap results must be reviewed native values, never graph handles/borrows");
+        auto control = control_;
+        heap_detail::check_call(control);
+        // Destroy the actual user callable on owner before completion, even if
+        // the caller retains the native std::function/future envelope.
+        auto request = std::make_shared<std::unique_ptr<std::decay_t<F>>>(
+            std::make_unique<std::decay_t<F>>(std::forward<F>(action)));
+        if constexpr (std::is_void_v<R>) {
+            heap_detail::run(control, [request](PlanningOwnerAccess &access) {
+                auto owned = std::move(*request);
+                std::invoke(*owned, access);
+            });
+        } else {
+            std::optional<R> result;
+            heap_detail::run(control, [request, &result](PlanningOwnerAccess &access) {
+                auto owned = std::move(*request);
+                result.emplace(std::invoke(*owned, access));
+            });
+            return std::move(*result);
+        }
+    }
+    template<class T, class... Args> PlanningRoot<T> make_root(Args &&...args) {
+        std::optional<PlanningRoot<T>> result;
+        invoke([arguments = std::make_tuple(std::forward<Args>(args)...), &result](PlanningOwnerAccess &access) mutable {
+            std::apply([&](auto &&...values) { result.emplace(access.make_root<T>(std::move(values)...)); }, arguments);
+        });
+        return std::move(*result);
+    }
+private:
+    const std::shared_ptr<heap_detail::Control> control_;
+};
+} // namespace cspark::execution

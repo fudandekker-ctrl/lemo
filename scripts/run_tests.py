@@ -117,7 +117,7 @@ def select_tests(commands, tiers, suite, names, metadata_names=None):
 
 def features_for(selection, commands, prepare_targets=()):
     features = {'native'} if set(selection['main']) - SCRIPT_ONLY_MAIN or prepare_targets else set()
-    if 'planning_collector' in selection['main']:
+    if {'planning_collector', 'planning_heap'} & set(selection['main']):
         features.add('cppgc')
     for name in selection['main']:
         body = commands[name]

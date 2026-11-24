@@ -4,7 +4,7 @@
 
 HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
 
-规划元数据的 standalone cppgc 依赖通过 `--with-cppgc` 接入日常准备或测试；`planning_collector` 自动选择该依赖。`bootstrap_cppgc.py` 固定 V8/GN 来源，以独立 C++17 配方构建完整 collector，不安装 JavaScript runtime；主工程仍为 C++17。默认独立缓存为 `~/.cache/cspark/cppgc-v1`，可用 `--cppgc-dependency-cache` 指定；`--dependency-reuse off` 使用 checkout 内安装。`--cppgc-root` 只读消费带完整包回执的安装，来源、工具链、SDK、配置或实际文件不匹配即拒绝，不能借另一个 checkout 的 build。CMake 仅消费包导出的 `cspark_cppgc` 目标、公共头及固定 ABI 配置。环境准备、构建和执行仍按下述正式阶段分开；依赖合同测试不证明 LP/PP 全图已迁移，也不解除 AQE 回链保护。
+规划元数据的 standalone cppgc 依赖通过 `--with-cppgc` 接入日常准备或测试；`planning_collector` 与 `planning_heap` 自动选择该依赖。`bootstrap_cppgc.py` 固定 V8/GN 来源，以独立 C++17 配方构建完整 collector，不安装 JavaScript runtime；主工程仍为 C++17。默认独立缓存为 `~/.cache/cspark/cppgc-v1`，可用 `--cppgc-dependency-cache` 指定；`--dependency-reuse off` 使用 checkout 内安装。`--cppgc-root` 只读消费带完整包回执的安装，来源、工具链、SDK、配置或实际文件不匹配即拒绝，不能借另一个 checkout 的 build。CMake 仅消费包导出的 `cspark_cppgc` 目标、公共头及固定 ABI 配置。环境准备、构建和执行仍按下述正式阶段分开；依赖合同测试不证明 LP/PP 全图已迁移，也不解除 AQE 回链保护。
 
 日常 C++ + PG 开发准备只需从仓库根目录执行：
 

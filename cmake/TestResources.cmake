@@ -1,7 +1,7 @@
 # Preserve per-entry resource costs independently of boundary layers.
 if(COMMAND cspark_label_tests)
 cspark_label_tests(resource_1
-  planning_collector
+  planning_collector planning_heap
   task_context
   rdd_core
   rdd_properties

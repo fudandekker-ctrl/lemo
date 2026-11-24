@@ -6,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
+    "planning_owner": {"planning_owner"},
+    "planning_heap": {"planning_heap", "planning_owner"},
     "configuration": {"configuration"},
     "sql": {"sql", "configuration", "rdd"},
     "catalyst": {"catalyst", "sql"},
@@ -20,9 +22,9 @@ ALLOWED = {
     "executor": {"executor", "common", "duckdb"},
     "task_backend": {"task_backend", "rdd", "executor"},
     "scheduler": {"scheduler", "rdd"},
-    "execution": {"execution", "catalyst", "rdd", "sql"},
+    "execution": {"execution", "catalyst", "rdd", "sql", "planning_owner"},
     "rdd": {"rdd", "configuration"},
-    "execution": {"execution", "catalyst", "rdd", "sql"},
+    "execution": {"execution", "catalyst", "rdd", "sql", "planning_owner"},
     "rdd": {"rdd", "configuration"},
     "optimizer": {"optimizer", "plan", "common"},
     "runtime_filter": {"runtime_filter", "master", "plan", "protocol", "common"},
@@ -54,6 +56,13 @@ def include_target(source, name):
 
 def owner(path):
     relative = path.relative_to(ROOT)
+    # These std/collector foundations keep their public include locations while
+    # remaining independent of the Catalyst-dependent execution module.
+    for module, basename in (("planning_owner", "planning_owner_executor"),
+                             ("planning_heap", "planning_heap")):
+        if relative.as_posix() in ("include/cspark/execution/" + basename + ".hpp",
+                                   "src/execution/" + basename + ".cpp"):
+            return module
     if relative.parts[0] == "include":
         return relative.parts[2]
     return relative.parts[1]

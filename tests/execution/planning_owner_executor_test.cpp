@@ -1,5 +1,6 @@
 #include "cspark/execution/planning_owner_executor.hpp"
 #include <atomic>
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -28,6 +29,98 @@ struct CaptureLifetime {
         destroyed = true;
     }
 };
+struct LifecycleEvidence {
+    std::thread::id owner;
+    std::vector<std::string> events;
+    std::exception_ptr failure;
+    std::shared_future<void> start_release;
+    std::promise<void> started, destroyed;
+    std::atomic<bool> valid{true};
+    std::atomic<bool> capture_destroyed{false};
+    bool require_capture = false;
+};
+class LifecycleProbe final : public cspark::execution::OwnerLifecycle {
+public:
+    explicit LifecycleProbe(std::shared_ptr<LifecycleEvidence> evidence) : evidence_(std::move(evidence)) {}
+    void start() override {
+        evidence_->owner = std::this_thread::get_id();
+        evidence_->events.push_back("start");
+        evidence_->started.set_value();
+        if (evidence_->start_release.valid()) evidence_->start_release.wait();
+        if (evidence_->failure) std::rethrow_exception(evidence_->failure);
+    }
+    void stop() noexcept override {
+        evidence_->valid = evidence_->valid.load() && evidence_->owner == std::this_thread::get_id() &&
+            (!evidence_->require_capture || evidence_->capture_destroyed.load());
+        evidence_->events.push_back("stop");
+    }
+    ~LifecycleProbe() noexcept override {
+        evidence_->valid = evidence_->valid.load() && evidence_->owner == std::this_thread::get_id();
+        evidence_->events.push_back("destroy");
+        evidence_->destroyed.set_value();
+    }
+private:
+    std::shared_ptr<LifecycleEvidence> evidence_;
+};
+
+void lifecycle_startup_handshake_and_failure() {
+    using namespace std::chrono_literals;
+    auto evidence = std::make_shared<LifecycleEvidence>();
+    std::promise<void> release;
+    evidence->start_release = release.get_future().share();
+    auto started = evidence->started.get_future();
+    auto construction = std::async(std::launch::async, [evidence] {
+        return std::make_unique<PlanningOwnerExecutor>(std::make_unique<LifecycleProbe>(evidence));
+    });
+    started.wait();
+    check(construction.wait_for(10ms) == std::future_status::timeout,
+        "constructor waits for owner startup readiness");
+    release.set_value();
+    auto executor = construction.get();
+    executor->invoke([&] {
+        check(evidence->owner == std::this_thread::get_id(), "startup and action share owner");
+    });
+    std::thread one([&] { executor->close(); });
+    std::thread two([&] { executor->close(); });
+    one.join(); two.join();
+    check(evidence->valid && evidence->events == std::vector<std::string>{"start", "stop", "destroy"},
+        "double close stops and destroys lifecycle once on owner before join completes");
+
+    evidence = std::make_shared<LifecycleEvidence>();
+    evidence->failure = std::make_exception_ptr(113);
+    std::exception_ptr received;
+    try { PlanningOwnerExecutor failed(std::make_unique<LifecycleProbe>(evidence)); }
+    catch (...) { received = std::current_exception(); }
+    check(received == evidence->failure, "startup failure original exception identity");
+    check(evidence->valid && evidence->owner != std::this_thread::get_id() &&
+        evidence->events == std::vector<std::string>{"start", "stop", "destroy"},
+        "partial startup stops and destroys on owner before constructor rethrows");
+}
+
+void lifecycle_capture_and_last_facade_order() {
+    auto evidence = std::make_shared<LifecycleEvidence>();
+    evidence->require_capture = true;
+    auto destroyed = evidence->destroyed.get_future();
+    auto executor = std::make_shared<PlanningOwnerExecutor>(std::make_unique<LifecycleProbe>(evidence));
+    std::thread::id capture_thread;
+    struct FinalRequest {
+        std::shared_ptr<PlanningOwnerExecutor> executor;
+        std::unique_ptr<CaptureLifetime> capture;
+        void operator()() {
+            executor->close();
+            check(executor->invoke([] { return 17; }) == 17, "lifecycle close preserves admitted reentry");
+        }
+        // Reverse member destruction releases capture before the last facade.
+    };
+    auto *raw = executor.get();
+    std::weak_ptr<PlanningOwnerExecutor> weak = executor;
+    raw->invoke(FinalRequest{std::move(executor), std::unique_ptr<CaptureLifetime>(
+        new CaptureLifetime{capture_thread, evidence->capture_destroyed})});
+    destroyed.wait();
+    check(weak.expired() && evidence->valid && capture_thread == evidence->owner &&
+        evidence->events == std::vector<std::string>{"start", "stop", "destroy"},
+        "capture release precedes lifecycle stop/destruction after final facade dies on owner");
+}
 void captures_released_before_completion() {
     PlanningOwnerExecutor executor;
     std::thread::id owner;
@@ -170,6 +263,8 @@ int main() {
         owner_close_and_last_release();
         closed_owner_transaction_drains();
         captures_released_before_completion();
+        lifecycle_startup_handshake_and_failure();
+        lifecycle_capture_and_last_facade_order();
         std::cout << "planning owner executor tests passed\n";
         return 0;
     } catch (const std::exception &error) {

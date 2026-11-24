@@ -19,6 +19,8 @@ struct PlanningOwnerExecutor::State {
     bool joined = false;
     bool exited = false;
     bool executing = false;
+    bool startup_finished = false;
+    std::exception_ptr startup_error;
     std::thread::id owner;
     std::thread worker;
     ~State() {
@@ -29,11 +31,22 @@ struct PlanningOwnerExecutor::State {
     }
 };
 
-PlanningOwnerExecutor::PlanningOwnerExecutor() : state_(std::make_shared<State>()) {
+PlanningOwnerExecutor::PlanningOwnerExecutor() : PlanningOwnerExecutor(nullptr) {}
+PlanningOwnerExecutor::PlanningOwnerExecutor(std::unique_ptr<OwnerLifecycle> lifecycle)
+    : state_(std::make_shared<State>()) {
     const auto state = state_;
-    std::lock_guard<std::mutex> guard(state->lock);
-    state->worker = std::thread([state] { run(state); });
+    std::unique_lock<std::mutex> guard(state->lock);
+    state->worker = std::thread([state, lifecycle = std::move(lifecycle)]() mutable {
+        run(state, std::move(lifecycle));
+    });
     state->owner = state->worker.get_id();
+    state->changed.wait(guard, [&] { return state->startup_finished; });
+    const auto error = state->startup_error;
+    guard.unlock();
+    if (error) {
+        close();
+        std::rethrow_exception(error);
+    }
 }
 PlanningOwnerExecutor::~PlanningOwnerExecutor() { close(); }
 
@@ -56,16 +69,38 @@ void PlanningOwnerExecutor::dispatch(const std::shared_ptr<State> &state, std::f
     if (inline_call) action();
     else state->changed.notify_one();
 }
-void PlanningOwnerExecutor::run(const std::shared_ptr<State> &state) {
+void PlanningOwnerExecutor::run(const std::shared_ptr<State> &state,
+        std::unique_ptr<OwnerLifecycle> lifecycle) {
+    // Constructor publishes the native owner id before entering its ready wait.
+    { std::lock_guard<std::mutex> guard(state->lock); }
+    std::exception_ptr startup_error;
+    try { if (lifecycle) lifecycle->start(); }
+    catch (...) { startup_error = std::current_exception(); }
+    if (startup_error) {
+        lifecycle->stop();
+        lifecycle.reset();
+        {
+            std::lock_guard<std::mutex> guard(state->lock);
+            state->startup_error = startup_error;
+            state->closed = true;
+            state->exited = true;
+            state->startup_finished = true;
+        }
+        state->changed.notify_all();
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> guard(state->lock);
+        state->startup_finished = true;
+    }
+    state->changed.notify_all();
     for (;;) {
         std::function<void()> action;
         {
             std::unique_lock<std::mutex> guard(state->lock);
             state->changed.wait(guard, [&] { return state->closed || !state->queue.empty(); });
             if (state->queue.empty()) {
-                state->exited = true;
-                state->changed.notify_all();
-                return;
+                break;
             }
             action = std::move(state->queue.front());
             state->queue.pop_front();
@@ -77,6 +112,17 @@ void PlanningOwnerExecutor::run(const std::shared_ptr<State> &state) {
             state->executing = false;
         }
     }
+    // Every action and its actual request have left scope before host teardown.
+    // The empty queue holds no planning roots; futures retain only values/errors.
+    if (lifecycle) {
+        lifecycle->stop();
+        lifecycle.reset();
+    }
+    {
+        std::lock_guard<std::mutex> guard(state->lock);
+        state->exited = true;
+    }
+    state->changed.notify_all();
 }
 void PlanningOwnerExecutor::close() {
     const auto state = state_;

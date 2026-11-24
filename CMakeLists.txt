@@ -142,11 +142,17 @@ cspark_module(cspark_task_backend src/task_backend/native_iterator.cpp)
 target_link_libraries(cspark_task_backend PUBLIC cspark_rdd cspark_executor)
 cspark_module(cspark_scheduler_core src/scheduler/task.cpp src/scheduler/task_info.cpp src/scheduler/executor_loss_reason.cpp src/scheduler/stage.cpp src/scheduler/task_location.cpp src/scheduler/stage_info.cpp)
 target_link_libraries(cspark_scheduler_core PUBLIC cspark_rdd)
-cspark_module(cspark_spark_execution src/execution/planning_owner_executor.cpp src/execution/datasources/v2/batch_scan_exec.cpp src/execution/datasources/v2/data_source_v2_strategy.cpp src/execution/datasources/v2/v2_scan_relation_push_down.cpp src/execution/native_preparations.cpp src/execution/experimental_methods.cpp src/execution/spark_optimizer.cpp src/execution/range_exec.cpp src/execution/empty_relation_exec.cpp src/execution/local_table_scan_exec.cpp src/execution/window/window_exec.cpp src/execution/window/window_group_limit_exec.cpp src/execution/remove_redundant_window_group_limits.cpp src/execution/limit.cpp src/execution/insert_sort_for_limit_and_offset.cpp src/execution/reused_subquery_exec.cpp src/execution/reuse/reuse_exchange_and_subquery.cpp src/execution/adaptive/query_stage_exec.cpp src/execution/adaptive/logical_query_stage.cpp src/execution/remove_redundant_projects.cpp src/execution/remove_redundant_sorts.cpp src/execution/replace_hash_with_sort_agg.cpp src/execution/query_execution.cpp src/execution/sql_execution_rdd.cpp src/execution/basic_physical_operators.cpp src/execution/sort_exec.cpp src/execution/expand_exec.cpp src/execution/spark_strategies.cpp src/execution/join_selection.cpp src/execution/spark_planner.cpp src/execution/spark_plan.cpp src/execution/exchange/exchange.cpp src/execution/exchange/shuffle_exchange_exec.cpp src/execution/exchange/broadcast_exchange_exec.cpp src/execution/exchange/ensure_requirements.cpp
+cspark_module(cspark_planning_owner src/execution/planning_owner_executor.cpp)
+target_link_libraries(cspark_planning_owner PUBLIC Threads::Threads)
+if(CSPARK_CPPGC_ROOT)
+  cspark_module(cspark_planning_heap src/execution/planning_heap.cpp)
+  target_link_libraries(cspark_planning_heap PUBLIC cspark_planning_owner cspark_cppgc)
+endif()
+cspark_module(cspark_spark_execution src/execution/datasources/v2/batch_scan_exec.cpp src/execution/datasources/v2/data_source_v2_strategy.cpp src/execution/datasources/v2/v2_scan_relation_push_down.cpp src/execution/native_preparations.cpp src/execution/experimental_methods.cpp src/execution/spark_optimizer.cpp src/execution/range_exec.cpp src/execution/empty_relation_exec.cpp src/execution/local_table_scan_exec.cpp src/execution/window/window_exec.cpp src/execution/window/window_group_limit_exec.cpp src/execution/remove_redundant_window_group_limits.cpp src/execution/limit.cpp src/execution/insert_sort_for_limit_and_offset.cpp src/execution/reused_subquery_exec.cpp src/execution/reuse/reuse_exchange_and_subquery.cpp src/execution/adaptive/query_stage_exec.cpp src/execution/adaptive/logical_query_stage.cpp src/execution/remove_redundant_projects.cpp src/execution/remove_redundant_sorts.cpp src/execution/replace_hash_with_sort_agg.cpp src/execution/query_execution.cpp src/execution/sql_execution_rdd.cpp src/execution/basic_physical_operators.cpp src/execution/sort_exec.cpp src/execution/expand_exec.cpp src/execution/spark_strategies.cpp src/execution/join_selection.cpp src/execution/spark_planner.cpp src/execution/spark_plan.cpp src/execution/exchange/exchange.cpp src/execution/exchange/shuffle_exchange_exec.cpp src/execution/exchange/broadcast_exchange_exec.cpp src/execution/exchange/ensure_requirements.cpp
   src/execution/aggregate/sort_aggregate_exec.cpp src/execution/aggregate/hash_aggregate_exec.cpp src/execution/aggregate/agg_utils.cpp
   src/execution/joins/base_join_exec.cpp src/execution/joins/shuffled_join.cpp src/execution/joins/sort_merge_join_exec.cpp src/execution/joins/shuffled_hash_join_exec.cpp src/execution/joins/cartesian_product_exec.cpp src/execution/joins/broadcast_nested_loop_join_exec.cpp src/execution/joins/broadcast_hash_join_exec.cpp
   src/execution/exchange/validate_requirements.cpp)
-target_link_libraries(cspark_spark_execution PUBLIC cspark_catalyst_plans cspark_catalyst_optimizer cspark_rdd)
+target_link_libraries(cspark_spark_execution PUBLIC cspark_planning_owner cspark_catalyst_plans cspark_catalyst_optimizer cspark_rdd)
 # Pure fixed-source facts shared by both planning paths. No planner/runtime role.
 cspark_module(cspark_native_source src/native_planning/fixed_source.cpp)
 target_link_libraries(cspark_native_source PUBLIC cspark_plan cspark_query_plan)
@@ -262,9 +268,17 @@ function(cspark_forbid_dependencies target)
   endwhile()
 endfunction()
 set(cspark_role_targets cspark_pg cspark_frontend_runtime cspark_master cspark_worker cspark_catalog cspark_table cspark_transaction cspark_entry cspark_duckdb_planning cspark_physical_optimizer)
-foreach(foundation cspark_native_source cspark_sql_configuration cspark_configuration cspark_catalyst_ingress cspark_scheduler_core cspark_rdd cspark_spark_execution cspark_catalyst cspark_catalyst_expressions cspark_catalyst_plans cspark_catalyst_optimizer cspark_catalyst_analysis cspark_cluster_client cspark_common cspark_storage_base cspark_transport cspark_query_protocol cspark_query_plan cspark_protocol cspark_plan cspark_duckdb_types cspark_duckdb_semantics cspark_catalyst_duckdb)
+foreach(foundation cspark_planning_owner cspark_native_source cspark_sql_configuration cspark_configuration cspark_catalyst_ingress cspark_scheduler_core cspark_rdd cspark_spark_execution cspark_catalyst cspark_catalyst_expressions cspark_catalyst_plans cspark_catalyst_optimizer cspark_catalyst_analysis cspark_cluster_client cspark_common cspark_storage_base cspark_transport cspark_query_protocol cspark_query_plan cspark_protocol cspark_plan cspark_duckdb_types cspark_duckdb_semantics cspark_catalyst_duckdb)
   cspark_forbid_dependencies(${foundation} ${cspark_role_targets} cspark_executor)
 endforeach()
+if(TARGET cspark_planning_heap)
+  cspark_forbid_dependencies(cspark_planning_heap ${cspark_role_targets} cspark_executor
+    cspark_spark_execution cspark_catalyst cspark_catalyst_expressions cspark_catalyst_plans
+    cspark_catalyst_optimizer cspark_catalyst_analysis cspark_rdd cspark_duckdb_types cspark_duckdb_semantics)
+endif()
+cspark_forbid_dependencies(cspark_planning_owner cspark_catalyst cspark_catalyst_expressions
+  cspark_catalyst_plans cspark_catalyst_optimizer cspark_catalyst_analysis cspark_spark_execution
+  cspark_duckdb_types cspark_duckdb_semantics cspark_rdd)
 cspark_forbid_dependencies(cspark_task_backend ${cspark_role_targets} cspark_spark_execution
   cspark_catalyst cspark_catalyst_expressions cspark_catalyst_plans cspark_catalyst_optimizer cspark_catalyst_analysis)
 cspark_forbid_dependencies(cspark_scheduler_core cspark_catalyst cspark_catalyst_expressions cspark_catalyst_plans cspark_spark_execution cspark_duckdb_types cspark_duckdb_semantics)
@@ -333,6 +347,10 @@ if(BUILD_TESTING)
   add_test(NAME catalyst_pull_out_nondeterministic COMMAND catalyst_pull_out_nondeterministic_test)
   set_tests_properties(catalyst_pull_out_nondeterministic PROPERTIES TIMEOUT 30)
   if(CSPARK_CPPGC_ROOT)
+    add_executable(planning_heap_test tests/execution/planning_heap_test.cpp)
+    target_link_libraries(planning_heap_test PRIVATE cspark_planning_heap)
+    add_test(NAME planning_heap COMMAND planning_heap_test)
+    set_tests_properties(planning_heap PROPERTIES TIMEOUT 30)
     add_executable(planning_collector_test tests/catalyst/planning_collector_test.cpp)
     target_link_libraries(planning_collector_test PRIVATE cspark_cppgc Threads::Threads)
     add_test(NAME planning_collector COMMAND planning_collector_test)
