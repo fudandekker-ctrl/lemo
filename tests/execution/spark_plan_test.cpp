@@ -46,6 +46,7 @@ class Probe final : public e::SparkPlan {
         return {capture_origin(), {access.member(state), std::move(label), c::FieldCodec<Children>::store(access, children), c::FieldCodec<Expressions>::store(access, expressions)}};
     }
 public:
+    using SparkPlan::prepare;
     Probe(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkPlan(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
     c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<2>()); }
     Attributes output() const override { return {}; }

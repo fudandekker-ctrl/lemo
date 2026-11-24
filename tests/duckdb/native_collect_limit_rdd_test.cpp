@@ -9,6 +9,7 @@
 #include "cspark/rdd/native_spark_context.hpp"
 #include "cspark/rdd/dynamic_variable.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
+#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
 #include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 #include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -74,7 +75,7 @@ e::PlanningBorrow<const e::datasources::v2::BatchScanExec> physical_scan(const T
             std::get<0>(capture).get().increment();return physical::fixed_source_domain_partitions(domain);
         });
     auto table=test::native_rdd::make<NativeQueryTable>(relation,make_native_fixed_read_builder(access,{{"orders",fixed}},split));
-    auto logical = c::DataSourceV2Relation::create(table);
+    auto logical = c::DataSourceV2Relation::create(access,table);
     auto optimized = test::native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(logical);
     auto scan = test::native_rdd::cast<c::DataSourceV2ScanRelation>(optimized);
     check(bool(scan), "actual V2 builder did not produce ScanRelation");
