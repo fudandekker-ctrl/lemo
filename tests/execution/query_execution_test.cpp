@@ -1,3 +1,4 @@
+#include "cspark/execution/adaptive/adaptive_execution_context.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -499,13 +500,23 @@ void retained_phases_after_collection() {
         cspark::test::initialize_planner_conf();
         auto result = make<Query>(make<Session>(), logical(), make<c::QueryPlanningTracker>(make<Events>()));
         (void)result->executed_plan();
-        return result;
+        auto context = make<e::adaptive::AdaptiveExecutionContext>(result->session(), result);
+        check(context->record_shuffle_id(7) && !context->record_shuffle_id(7), "AQE context records each observed Shuffle identity once");
+        return context;
     });
     host.collect();
     host.invoke([&](Access &access) {
         auto thread_context = cspark::util::ThreadContext::bind_root();
         cspark::test::initialize_planner_conf();
-        auto retained = access.borrow(query);
+        auto context = access.borrow(query);
+        auto retained = context->query_execution();
+        check(context->session() == retained->session() && context->contains_shuffle_id(7) && !context->contains_shuffle_id(8),
+            "AQE context retains the actual Session, QueryExecution and observed Shuffle IDs across collection");
+        auto key = retained->spark_plan()->canonicalized();
+        check(!context->find_stage(key) && !context->find_subquery(key), "empty AQE reuse caches must remain genuine misses");
+        rejects<std::invalid_argument>([&] { context->find_stage(retained->spark_plan()); });
+        rejects<std::invalid_argument>([&] { context->cache_stage(key, {}); });
+        rejects<std::invalid_argument>([&] { make<e::adaptive::AdaptiveExecutionContext>(make<Session>(), retained); });
         check(retained->logical()->output().size() == 1 && retained->analyzed()->analyzed(), "query retains original and analyzed graph across frames and collection");
         check(retained->executed_plan()->node_name() == "prepared" && retained->spark_plan()->node_name() == "first", "query traces both physical stage caches");
         check(retained->prepare_calls == 1 && retained->planner_calls == 1 && retained->tracker()->phases().size() == 3,
