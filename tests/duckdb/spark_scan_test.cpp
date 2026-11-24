@@ -15,6 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "../planning_fixture.hpp"
+#include "../execution/managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "cspark/spark_task/scan.hpp"
 #include "cspark/spark_task/region.hpp"
 #include "cspark/native_planning/task.hpp"
@@ -40,6 +43,7 @@ namespace e = cspark::execution;
 namespace v = e::datasources::v2;
 namespace d = duckdb;
 namespace fs = std::filesystem;
+using cspark::test::planning_node;using cspark::test::planning_cast;
 using Checked = std::shared_ptr<const cspark::TaskComputationBase>;
 using Rows = std::vector<std::string>;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -61,35 +65,39 @@ struct Directory {
 // This fixture supplies planning metadata only. Real Parquet reading below goes
 // through the production Task codec and restore_native_task, never this object.
 class Scan final : public c::Scan {
+    struct GCArgs{std::tuple<c::QualifiedNative<c::PlanSchema>> fields;};friend struct c::NodeFactory<Scan>;
+    static GCArgs prepare(e::PlanningOwnerAccess &,c::PlanSchema schema){return {{c::qualify_native(std::move(schema))}};}
 public:
-    explicit Scan(c::PlanSchema schema) : schema_(std::move(schema)) {}
-    c::PlanSchema read_schema() const override { return schema_; }
-private:
-    const c::PlanSchema schema_;
+    Scan(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:c::Scan(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{c::Scan::Trace(visitor);fields_.Trace(visitor);}
+    c::PlanSchema read_schema() const override { return fields_.get<0>().get(); }
+private:c::PlanningFields<c::QualifiedNative<c::PlanSchema>> fields_;
 };
 class Table final : public c::Table {
+    struct GCArgs{std::tuple<c::QualifiedNative<c::PlanSchema>> fields;};friend struct c::NodeFactory<Table>;
+    static GCArgs prepare(e::PlanningOwnerAccess &,c::PlanSchema schema){return {{c::qualify_native(std::move(schema))}};}
 public:
-    explicit Table(c::PlanSchema schema) : schema_(std::move(schema)) {}
+    Table(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:c::Table(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{c::Table::Trace(visitor);fields_.Trace(visitor);}
     std::string name() const override { return "task_boundary_fixture"; }
-    c::PlanSchema schema() const override { return schema_; }
+    c::PlanSchema schema() const override { return fields_.get<0>().get(); }
     std::set<c::TableCapability> capabilities() const override { return {}; }
-private:
-    const c::PlanSchema schema_;
+private:c::PlanningFields<c::QualifiedNative<c::PlanSchema>> fields_;
 };
 struct Boundary {
-    std::shared_ptr<const v::BatchScanExec> scan;
+    e::PlanningBorrow<const v::BatchScanExec> scan;
     cspark::NativeTaskSource source;
     std::vector<uint32_t> mapping;
 };
 Boundary boundary(uint32_t port) {
     e::SparkPlan::Attributes output;
     for (const auto *name : {"logical_key", "logical_value", "logical_again"})
-        output.push_back(std::make_shared<c::AttributeReference>(name, d::LogicalType::BIGINT, true));
+        output.push_back(planning_node<c::AttributeReference>(name, d::LogicalType::BIGINT, true));
     c::PlanSchema schema{{{"logical_key", d::LogicalType::BIGINT, true, {}, {}},
         {"logical_value", d::LogicalType::BIGINT, true, {}, {}},
         {"logical_again", d::LogicalType::BIGINT, true, {}, {}}}};
-    auto scan = std::make_shared<v::BatchScanExec>(output, std::make_shared<Scan>(schema),
-        e::SparkPlan::Expressions{}, std::nullopt, std::make_shared<Table>(schema));
+    auto scan = planning_node<v::BatchScanExec>(output, planning_node<Scan>(schema),
+        e::SparkPlan::Expressions{}, std::nullopt, planning_node<Table>(schema));
     cspark::NativeTaskSource source{port, "same-table@snapshot-11",
         {{11, "raw_value", {}, true}, {27, "raw_key", {}, true},
          {41, "unused", {cspark::TypeKind::Varchar}, true}}};
@@ -123,12 +131,12 @@ Checked compile(const e::SparkPlan::Ptr &root, const std::vector<Boundary> &boun
 }
 e::SparkPlan::Ptr pipeline(const Boundary &input) {
     const auto columns = input.scan->output();
-    auto filtered = std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(columns[0]), input.scan);
-    auto project = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(columns[1], "value"),
-        std::make_shared<c::Alias>(columns[2], "again"),
-        std::make_shared<c::Alias>(columns[0], "key")}, filtered);
-    return std::make_shared<e::LocalLimitExec>(10000, project);
+    auto filtered = planning_node<e::FilterExec>(planning_node<c::IsNotNull>(columns[0]), input.scan);
+    auto project = planning_node<e::ProjectExec>(e::ProjectExec::NamedList{
+        planning_node<c::Alias>(columns[1], "value"),
+        planning_node<c::Alias>(columns[2], "again"),
+        planning_node<c::Alias>(columns[0], "key")}, filtered);
+    return planning_node<e::LocalLimitExec>(10000, project);
 }
 std::string row(const d::DataChunk &chunk, d::idx_t index) {
     std::string value;
@@ -183,14 +191,14 @@ void fixed_partitions_and_replay(const Directory &directory) {
     rejects([&] { execute(checked, {}); }, "invalid native file input");
     // Different physical objects, same table identity and schema, separate ports.
     const auto left = boundary(1), right = boundary(2);
-    auto product = std::make_shared<e::joins::CartesianProductExec>(left.scan, right.scan);
+    auto product = planning_node<e::joins::CartesianProductExec>(left.scan, right.scan);
     // This fixture explicitly supplies complete local input domains to the
     // generic Single fragment. It does not choose any production Gather/Task.
     e::ProjectExec::NamedList occurrence_outputs;
     for (const auto &attribute : product->output())
-        occurrence_outputs.push_back(std::make_shared<c::Alias>(attribute,
+        occurrence_outputs.push_back(planning_node<c::Alias>(attribute,
             "occurrence_" + std::to_string(occurrence_outputs.size())));
-    auto repeated = compile(std::make_shared<e::ProjectExec>(occurrence_outputs, product), {left, right}, false);
+    auto repeated = compile(planning_node<e::ProjectExec>(occurrence_outputs, product), {left, right}, false);
     const auto result = execute(repeated, {{1, {first.string()}, false, {}}, {2, {first.string()}, false, {}}});
     check(result.size() == 9 && repeated->fragment().sources[0].identity == repeated->fragment().sources[1].identity,
         "same source identity retains two independent occurrence ports and native Binder index domains");
@@ -226,27 +234,30 @@ void cancellation(const Directory &directory) {
 }
 namespace p = cspark::physical;
 Boundary fixed_boundary(uint32_t port, const cspark::TableDefinition &fixed,
-        p::SourceDomainSplitProvider split = p::fixed_source_domain_partitions) {
+        cspark::NativeFixedSplitProvider split = {}) {
     cspark::BoundRelation descriptor{9, "orders", "o", fixed};
     descriptor.definition.files.clear(); descriptor.definition.object_uris.clear();
     descriptor.definition.file_statistics.clear(); descriptor.definition.file_row_groups.clear();
-    auto table = std::make_shared<cspark::NativeQueryTable>(descriptor,
-        cspark::make_native_fixed_read_builder({{"orders", fixed}}, std::move(split)));
-    auto relation = c::DataSourceV2Relation::create(table);
+    auto access=c::CurrentAccess::get();
+    auto builder=split?cspark::make_native_fixed_read_builder(access,{{"orders",fixed}},std::move(split)):
+        cspark::make_native_fixed_read_builder(access,{{"orders",fixed}});
+    auto table=planning_node<cspark::NativeQueryTable>(descriptor,std::move(builder));
+    auto relation = c::DataSourceV2Relation::create(access,table);
     auto scan = table->new_scan_builder(c::CaseInsensitiveStringMap())->build();
-    return {std::make_shared<v::BatchScanExec>(relation->output(), scan, e::SparkPlan::Expressions{},
+    return {planning_node<v::BatchScanExec>(relation->output(), scan, e::SparkPlan::Expressions{},
         std::nullopt, table), {port, "orders@fixed-snapshot", fixed.schema}, {}};
 }
+
 e::SparkPlan::Ptr fixed_pipeline(const Boundary &input) {
     const auto columns = input.scan->output();
-    auto filtered = std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(columns[1]), input.scan);
-    return std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(columns[0], "value"),
-        std::make_shared<c::Alias>(columns[1], "again"),
-        std::make_shared<c::Alias>(columns[1], "key")}, filtered);
+    auto filtered = planning_node<e::FilterExec>(planning_node<c::IsNotNull>(columns[1]), input.scan);
+    return planning_node<e::ProjectExec>(e::ProjectExec::NamedList{
+        planning_node<c::Alias>(columns[0], "value"),
+        planning_node<c::Alias>(columns[1], "again"),
+        planning_node<c::Alias>(columns[1], "key")}, filtered);
 }
 cspark::PlanTask fixed_task_input(const c::InputPartition::Ptr &partition, uint32_t port) {
-    const auto fixed = std::dynamic_pointer_cast<const cspark::NativeFixedInputPartition>(partition);
+    const auto fixed = planning_cast<const cspark::NativeFixedInputPartition>(partition);
     check(bool(fixed), "real fixed Scan must publish NativeFixedInputPartition");
     const auto &owner = *fixed->input();
     cspark::PlanTask task;
@@ -329,11 +340,12 @@ void real_fixed_partitions_to_tasks(const Directory &directory) {
     std::sort(expected.begin(), expected.end());
     cspark::DuckDBExecutor storage_executor((directory.path/"fixed-storage").string());
     for (unsigned mode = 0; mode < 3; ++mode) {
-        p::SourceDomainSplitProvider split = [mode](p::SourcePartitionDomain domain) {
+        auto access=c::CurrentAccess::get();
+        auto split=cspark::NativeFixedSplitProvider::make(access,mode,[](e::PlanningOwnerAccess &,const unsigned &mode,p::SourcePartitionDomain domain) {
             if (mode == 0) return p::fixed_source_domain_partitions(domain);
             if (mode == 1) return p::parquet_source_domain_partitions(domain, 1);
             return p::pack_source_domain_partitions(domain, p::fixed_source_domain_partitions(domain), UINT64_MAX, 0);
-        };
+        });
         const auto input = fixed_boundary(1, actual, split);
         const auto checked = compile(fixed_pipeline(input), {input}, false);
         check(checked->fragment().payload.find(directory.path.string()) == std::string::npos,
@@ -362,13 +374,13 @@ void real_fixed_partitions_to_tasks(const Directory &directory) {
     write(writer, small, "SELECT * FROM (VALUES (10::BIGINT,1::BIGINT,'x'::VARCHAR),(20,2,'y'),(NULL,3,'z')) t(raw_value,raw_key,unused)");
     const auto repeated_table = cspark::discover_parquet_table({small});
     const auto left = fixed_boundary(1, repeated_table), right = fixed_boundary(2, repeated_table);
-    auto product = std::make_shared<e::joins::CartesianProductExec>(left.scan, right.scan);
+    auto product = planning_node<e::joins::CartesianProductExec>(left.scan, right.scan);
     e::ProjectExec::NamedList names;
     for (const auto &attribute : product->output())
-        names.push_back(std::make_shared<c::Alias>(attribute, "fixed_occurrence_" + std::to_string(names.size())));
-    const auto repeated = compile(std::make_shared<e::ProjectExec>(names, product), {left,right}, false);
+        names.push_back(planning_node<c::Alias>(attribute, "fixed_occurrence_" + std::to_string(names.size())));
+    const auto repeated = compile(planning_node<e::ProjectExec>(names, product), {left,right}, false);
     auto repeated_selected = fixed_task_input(left.scan->input_partitions().front(), 1);
-    const auto right_partition = std::dynamic_pointer_cast<const cspark::NativeFixedInputPartition>(right.scan->input_partitions().front());
+    const auto right_partition = planning_cast<const cspark::NativeFixedInputPartition>(right.scan->input_partitions().front());
     const auto &right_owner = *right_partition->input();
     p::append_fixed_source_inputs(repeated_selected.inputs, repeated_selected.input_ports,
         {right_owner.ranges(), right_owner.definition().empty_source}, right_partition->partition(),
@@ -416,13 +428,15 @@ void fixed_partition_cancellation(const Directory &directory) {
 }
 int main() {
     try {
-        Directory directory;
-        fixed_partitions_and_replay(directory);
-        binding_contracts();
-        cancellation(directory);
-        source_input_append_contracts();
-        real_fixed_partitions_to_tasks(directory);
-        fixed_partition_cancellation(directory);
+        cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{
+            Directory directory;
+            fixed_partitions_and_replay(directory);
+            binding_contracts();
+            cancellation(directory);
+            source_input_append_contracts();
+            real_fixed_partitions_to_tasks(directory);
+            fixed_partition_cancellation(directory);
+        });
         std::cout << "native Scan proxy Task pipeline passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
