@@ -23,38 +23,42 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/optimizer/inline_cte.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
+
 using namespace cspark::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-auto name(const std::string &text) { return std::make_shared<UnresolvedAttribute>(std::vector<std::string>{text}); }
-auto relation(const std::string &text) { return std::make_shared<UnresolvedRelation>(std::vector<std::string>{text}); }
+auto name(const std::string &text) { return make_node<UnresolvedAttribute>(std::vector<std::string>{text}); }
+auto relation(const std::string &text) { return make_node<UnresolvedRelation>(std::vector<std::string>{text}); }
 auto constant(int value) {
-    return std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(
-        std::make_shared<Literal>(duckdb::Value::INTEGER(value)), "v")}, std::make_shared<OneRowRelation>());
+    return make_node<Project>(Project::ProjectList{make_node<Alias>(
+        make_node<Literal>(duckdb::Value::INTEGER(value)), "v")}, make_node<OneRowRelation>());
 }
-auto select(Plan child) { return std::make_shared<Project>(Project::ProjectList{name("v")}, std::move(child)); }
-auto definition(const std::string &text, Plan body) { return std::make_pair(text, std::make_shared<const SubqueryAlias>(text, std::move(body))); }
-std::vector<std::shared_ptr<const CTERelationRef>> references(const Plan &plan) {
-    std::vector<std::shared_ptr<const CTERelationRef>> result;
-    if (auto ref = std::dynamic_pointer_cast<const CTERelationRef>(plan)) result.push_back(ref);
+auto select(Plan child) { return make_node<Project>(Project::ProjectList{name("v")}, std::move(child)); }
+auto definition(const std::string &text, Plan body) { return std::make_pair(text, make_node<SubqueryAlias>(text, std::move(body))); }
+std::vector<PlanningBorrow<const CTERelationRef>> references(const Plan &plan) {
+    std::vector<PlanningBorrow<const CTERelationRef>> result;
+    if (auto ref = CurrentAccess::get().cast<const CTERelationRef>(plan)) result.push_back(ref);
     for (const auto &child : plan->children()) {
         auto found = references(child); result.insert(result.end(), found.begin(), found.end());
     }
     return result;
 }
 size_t hosts(const Plan &plan) {
-    size_t count = dynamic_cast<const WithCTE *>(plan.get()) ? 1 : 0;
+    size_t count = dynamic_cast<const WithCTE *>(&*plan) ? 1 : 0;
     for (const auto &child : plan->children()) count += hosts(child);
     return count;
 }
 void declaration_order_and_identity() {
     auto first = constant(1);
     auto second = select(relation("FIRST"));
-    auto input = std::make_shared<UnresolvedWith>(select(relation("second")),
+    auto input = make_node<UnresolvedWith>(select(relation("second")),
         UnresolvedWith::Relations{definition("first", first), definition("second", second)});
-    Resolver resolver(nullptr);
-    auto result = std::dynamic_pointer_cast<const WithCTE>(resolver.resolve(input));
+    auto resolver=make_node<Resolver>(nullptr);
+    auto result = CurrentAccess::get().cast<const WithCTE>(resolver->resolve(input));
     check(result && result->resolved() && result->cte_defs().size() == 2 && hosts(result) == 1,
           "definitions are collected under one resolved root WithCTE");
     const auto defs = result->cte_defs();
@@ -69,77 +73,77 @@ void declaration_order_and_identity() {
           "definition mapping is isolated and each CTE reference obtains fresh output identity");
     check(main_refs[0]->output()[0]->qualifier() == defs[1]->output()[0]->qualifier(),
           "reference node preserves definition output qualification before reference alias wrapping");
-    ResolutionValidator{}.validate_plan(result);
-    auto inlined = InlineCTE(true, true).apply(result);
+    make_node<ResolutionValidator>()->validate_plan(result);
+    auto inlined = make_node<InlineCTE>(true,true)->apply(result);
     check(inlined->resolved() && references(inlined).empty(),
           "actual resolver output can be consumed by existing InlineCTE preparation");
 }
 void nested_shadow_and_collection() {
-    auto inner = std::make_shared<UnresolvedWith>(select(relation("same")),
+    auto inner = make_node<UnresolvedWith>(select(relation("same")),
         UnresolvedWith::Relations{definition("same", constant(2))});
-    auto input = std::make_shared<UnresolvedWith>(select(inner),
+    auto input = make_node<UnresolvedWith>(select(inner),
         UnresolvedWith::Relations{definition("same", constant(1))});
-    Resolver resolver(nullptr);
-    auto result = std::dynamic_pointer_cast<const WithCTE>(resolver.resolve(input));
+    auto resolver=make_node<Resolver>(nullptr);
+    auto result = CurrentAccess::get().cast<const WithCTE>(resolver->resolve(input));
     auto defs = result->cte_defs();
     auto used = references(result->plan());
     check(defs.size() == 2 && hosts(result) == 1 && used.size() == 1 && used[0]->cte_id() == defs[1]->id(),
           "inner definition shadows outer but all definitions merge into the root host");
-    auto visible = resolver.get_cte_registry().resolve_cte_name("SAME");
+    auto visible = resolver->get_cte_registry()->resolve_cte_name("SAME");
     check(visible && (*visible)->id() == defs[0]->id(),
           "leaving inner scope restores outer visibility despite collecting inner definition");
-    ResolutionValidator{}.validate_plan(result);
-    auto nested_definition = std::make_shared<UnresolvedWith>(select(relation("inner")),
+    make_node<ResolutionValidator>()->validate_plan(result);
+    auto nested_definition = make_node<UnresolvedWith>(select(relation("inner")),
         UnresolvedWith::Relations{definition("inner", constant(3))});
-    auto nested_input = std::make_shared<UnresolvedWith>(select(relation("outer")),
+    auto nested_input = make_node<UnresolvedWith>(select(relation("outer")),
         UnresolvedWith::Relations{definition("outer", nested_definition)});
-    Resolver nested(nullptr);
-    auto resolved = std::dynamic_pointer_cast<const WithCTE>(nested.resolve(nested_input));
+    auto nested=make_node<Resolver>(nullptr);
+    auto resolved = CurrentAccess::get().cast<const WithCTE>(nested->resolve(nested_input));
     check(resolved->cte_defs().size() == 2 && hosts(resolved) == 1 &&
-          !nested.get_cte_registry().resolve_cte_name("inner") &&
-          nested.get_cte_registry().resolve_cte_name("outer").has_value(),
+          !nested->get_cte_registry()->resolve_cte_name("inner") &&
+          nested->get_cte_registry()->resolve_cte_name("outer").has_value(),
           "known definitions in definition bodies propagate without leaking visible names");
-    ResolutionValidator{}.validate_plan(resolved);
+    make_node<ResolutionValidator>()->validate_plan(resolved);
 }
 void unused_and_failure_boundaries() {
-    Resolver unused(nullptr);
-    auto input = std::make_shared<UnresolvedWith>(constant(2),
+    auto unused=make_node<Resolver>(nullptr);
+    auto input = make_node<UnresolvedWith>(constant(2),
         UnresolvedWith::Relations{definition("unused", constant(1))});
-    auto resolved = std::dynamic_pointer_cast<const WithCTE>(unused.resolve(input));
+    auto resolved = CurrentAccess::get().cast<const WithCTE>(unused->resolve(input));
     check(resolved->cte_defs().size() == 1 && references(resolved).empty(),
           "analysis retains unused definitions for later optimizer decision");
-    auto forward = std::make_shared<UnresolvedWith>(select(relation("a")),
+    auto forward = make_node<UnresolvedWith>(select(relation("a")),
         UnresolvedWith::Relations{definition("a", select(relation("b"))), definition("b", constant(1))});
-    Resolver no_forward(nullptr);
-    auto original_scope = no_forward.get_name_scopes().top();
-    auto original_registry_scope = no_forward.get_cte_registry().current_scope();
-    try { no_forward.resolve(forward); throw std::runtime_error("forward CTE was accepted"); }
+    auto no_forward=make_node<Resolver>(nullptr);
+    auto original_scope = no_forward->get_name_scopes()->top();
+    auto original_registry_scope = no_forward->get_cte_registry()->current_scope();
+    try { no_forward->resolve(forward); throw std::runtime_error("forward CTE was accepted"); }
     catch (const UnsupportedAnalysisPath &error) {
         check(error.feature().find("non-CTE relation: b") != std::string::npos,
               "forward name is not visible and cannot fabricate a catalog lookup result");
     }
-    check(no_forward.get_name_scopes().top() == original_scope &&
-          no_forward.get_cte_registry().current_scope() == original_registry_scope &&
+    check(no_forward->get_name_scopes()->top() == original_scope &&
+          no_forward->get_cte_registry()->current_scope() == original_registry_scope &&
           original_registry_scope->get_known_ctes().empty(),
           "definition failure restores nested scopes before registration");
-    auto broken = std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(name("missing"), "v")},
-                                            std::make_shared<OneRowRelation>());
-    Resolver invalid_unused(nullptr);
+    auto broken = make_node<Project>(Project::ProjectList{make_node<Alias>(name("missing"), "v")},
+                                            make_node<OneRowRelation>());
+    auto invalid_unused=make_node<Resolver>(nullptr);
     try {
-        invalid_unused.resolve(std::make_shared<UnresolvedWith>(constant(2),
+        invalid_unused->resolve(make_node<UnresolvedWith>(constant(2),
             UnresolvedWith::Relations{definition("good", constant(1)), definition("bad_unused", broken)}));
         throw std::runtime_error("invalid unused definition was skipped");
     } catch (const AnalysisException &error) {
         check(error.sql_state == "42703", "unused definition is still analyzed and rejected");
     }
-    check(invalid_unused.get_cte_registry().current_scope()->get_known_ctes().size() == 1 &&
-          !invalid_unused.get_cte_registry().resolve_cte_name("bad_unused") &&
-          invalid_unused.get_name_scopes().top()->output().empty(),
+    check(invalid_unused->get_cte_registry()->current_scope()->get_known_ctes().size() == 1 &&
+          !invalid_unused->get_cte_registry()->resolve_cte_name("bad_unused") &&
+          invalid_unused->get_name_scopes()->top()->output().empty(),
           "source does not roll back previously registered definitions; failed resolver is discarded");
 }
 }
 int main() {
-    try { declaration_order_and_identity(); nested_shadow_and_collection(); unused_and_failure_boundaries();
+    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){declaration_order_and_identity(); nested_shadow_and_collection(); unused_and_failure_boundaries();});
           std::cout << "Resolver CTE contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

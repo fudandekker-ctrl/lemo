@@ -19,10 +19,14 @@
 #include "cspark/catalyst/analysis/resolver/resolves_operator_children.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
+
 using namespace cspark::catalyst;
 void check(bool v,const char *m) { if (!v) throw std::runtime_error(m); }
-auto definition() { return std::make_shared<CTERelationDef>(std::make_shared<OneRowRelation>()); }
+auto definition() { return make_node<CTERelationDef>(make_node<OneRowRelation>()); }
 void maps() {
     IdentifierMap<int> map;
     check(!map.get("x") && !map.contains("X"),"empty identifier map");
@@ -39,36 +43,36 @@ void maps() {
     try { map.get("中文");throw std::runtime_error("Unicode folding silently accepted"); } catch (const UnsupportedMetadataOperation &) {}
 }
 void scopes() {
-    CteRegistry registry;auto root=registry.current_scope();auto upper=definition(),inner=definition(),deep=definition();
+    auto registry=make_node<CteRegistry>();auto root=registry->current_scope();auto upper=definition(),inner=definition(),deep=definition();
     check(root->is_root() && root->is_opaque(),"initial root is opaque");root->register_cte("Name",upper);
-    auto result=registry.with_new_scope([&] {
-        check(registry.resolve_cte_name("NAME")==upper,"upper CTE visible in transparent child");
-        registry.current_scope()->register_cte("name",inner);
-        check(registry.resolve_cte_name("Name")==inner,"lowest definition shadows upper");
-        registry.with_new_scope([&] { registry.current_scope()->register_cte("Deep",deep); });
-        check(!registry.resolve_cte_name("deep") && registry.current_scope()->get_known_ctes()==std::vector<CteScope::Definition>{inner,deep},"known child definitions merge without becoming visible");return 17;
+    auto result=registry->with_new_scope([&] {
+        check(registry->resolve_cte_name("NAME")==upper,"upper CTE visible in transparent child");
+        registry->current_scope()->register_cte("name",inner);
+        check(registry->resolve_cte_name("Name")==inner,"lowest definition shadows upper");
+        registry->with_new_scope([&] { registry->current_scope()->register_cte("Deep",deep); });
+        check(!registry->resolve_cte_name("deep") && registry->current_scope()->get_known_ctes()==std::vector<CteScope::Definition>{inner,deep},"known child definitions merge without becoming visible");return 17;
     });
-    check(result==17 && registry.current_scope()==root && registry.resolve_cte_name("name")==upper,"scope return value and outer visibility restore");
+    check(result==17 && registry->current_scope()==root && registry->resolve_cte_name("name")==upper,"scope return value and outer visibility restore");
     check(root->get_known_ctes()==std::vector<CteScope::Definition>{upper,inner,deep},"definitions retain registration/merge order");
-    auto isolated=definition();std::shared_ptr<CteScope> retained;
-    registry.with_new_scope(true,false,[&] {
-        retained=registry.current_scope();check(registry.resolve_cte_name("name")==upper,"root flag alone does not block visibility");retained->register_cte("isolated",isolated);
+    auto isolated=definition();PlanningBorrow<const CteScope> retained;
+    registry->with_new_scope(true,false,[&] {
+        retained=registry->current_scope();check(registry->resolve_cte_name("name")==upper,"root flag alone does not block visibility");retained->register_cte("isolated",isolated);
     });
     check(retained->get_known_ctes()==std::vector<CteScope::Definition>{isolated} && root->get_known_ctes().size()==3,"root terminates definition collection");
-    auto opaque=definition();registry.with_new_scope(false,true,[&] {
-        check(!registry.resolve_cte_name("name"),"opaque scope blocks outer lookup");registry.current_scope()->register_cte("name",opaque);
-        check(registry.resolve_cte_name("NAME")==opaque,"opaque scope can resolve own names");
+    auto opaque=definition();registry->with_new_scope(false,true,[&] {
+        check(!registry->resolve_cte_name("name"),"opaque scope blocks outer lookup");registry->current_scope()->register_cte("name",opaque);
+        check(registry->resolve_cte_name("NAME")==opaque,"opaque scope can resolve own names");
     });
     check(root->get_known_ctes().size()==4,"opacity alone does not terminate collection");
-    auto failed=definition();try { registry.with_new_scope([&] { registry.current_scope()->register_cte("failed",failed);throw std::runtime_error("expected"); }); }
+    auto failed=definition();try { registry->with_new_scope([&] { registry->current_scope()->register_cte("failed",failed);throw std::runtime_error("expected"); }); }
     catch (const std::runtime_error &e) { check(std::string(e.what())=="expected","original body error propagates"); }
-    check(registry.current_scope()==root && !registry.resolve_cte_name("failed") && root->get_known_ctes().back()==failed,"source finally merges known definitions even on body failure");
-    root->register_cte("NAME",inner);check(registry.resolve_cte_name("name")==inner,"parser owns duplicate names; registry retains source overwrite behavior");
+    check(registry->current_scope()==root && !registry->resolve_cte_name("failed") && root->get_known_ctes().back()==failed,"source finally merges known definitions even on body failure");
+    root->register_cte("NAME",inner);check(registry->resolve_cte_name("name")==inner,"parser owns duplicate names; registry retains source overwrite behavior");
 }
 class ChildrenHelper final : public ResolvesOperatorChildren { public: using ResolvesOperatorChildren::with_resolved_children; };
 void children() {
-    auto left=std::make_shared<OneRowRelation>();auto right=std::make_shared<LocalRelation>(LogicalPlan::Attributes{});
-    auto join=std::make_shared<Join>(left,right,JoinType::parse("inner"));
+    auto left=make_node<OneRowRelation>();auto right=make_node<LocalRelation>(LogicalPlan::Attributes{});
+    auto join=make_node<Join>(left,right,JoinType::parse("inner"));
     ChildrenHelper helper;std::vector<LogicalPlan::Ptr> seen;
     auto changed=helper.with_resolved_children<Join>(join,[&](const LogicalPlan::Ptr &p) -> LogicalPlan::Ptr {
         seen.push_back(p);return p==left?LogicalPlan::Ptr(right):LogicalPlan::Ptr(left);
@@ -82,6 +86,6 @@ void children() {
 }
 }
 int main() {
-    try { maps();scopes();children();std::cout<<"CTE scope contracts passed\n";return 0; }
+    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){maps();scopes();children();});std::cout<<"CTE scope contracts passed\n";return 0; }
     catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }
