@@ -951,7 +951,7 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 
 本项目作明确正确性适配：只有actual Partial/Final的aggregate expression等长、按完整resultId唯一一一对应、函数身份与DISTINCT相同时，才用Final函数/resultId和Partial FILTER构造Complete，保Final aggregateAttributes、resultExpressions及公开输出身份。缺失、多余、歧义或任何不匹配均保原P/F边界，不能按位置、函数显示名或carrier猜配对。Final仍无FILTER，不能把原行predicate应用到merge-state输入；原Complete grouping/输入顺序、state、分布及输出Sort合同不变。
 
-已在[物理准备规则测试](../../tests/execution/physical_preparation_rules_test.cpp)补filtered正例、Final输出身份与精确配对反例，并在[原生Unary测试](../../tests/duckdb/spark_unary_test.cpp)用真实AggUtils/准备链对比替换开启/关闭，含NULL、重复行、filtered COUNT与未过滤COUNT的独立SQL袋oracle；原网络失败场景及原oracle保持。这些修订尚未构建/执行，不能把r3协议/RDD通过或静态审查当作本次修复运行通过。
+已在[物理准备规则测试](../../tests/execution/physical_preparation_rules_test.cpp)补filtered正例、Final输出身份与精确配对反例，并在[原生Unary测试](../../tests/duckdb/spark_unary_test.cpp)用真实AggUtils/准备链对比替换开启/关闭，含NULL、重复行、filtered COUNT与未过滤COUNT的独立SQL袋oracle；原网络失败场景及原oracle保持。修订制品 `8aad1ed3` 的[集中 r4](../../runs/test-runner/20261124-sort-complete-filter-r4/report.json)中，物理准备规则、原生 Unary、真实 SortAggregate 网络三项全部通过；该轮 documentation 单独失败，链接修补 `4befcc6b` 后的[r5 文档检查](../../runs/test-runner/20261124-sort-milestone-doc-r5/report.json)通过。固定修订快照的独立审查未发现可操作问题。以上是受影响行为的补验，并非所有旧检查在最终制品上重跑。
 
 #### 聚合 core → PartitionLocal Sort 的既有 codec 路径
 
@@ -966,13 +966,13 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 因此原“独立39/40 Sort 与聚合 core 拆分即可免新增 codec”的推断不足，现应停止于该真实边界，保完整 SortAggregate 目标及真实输入/输出 Sort，不缩减为无序结果，也不增加 Task/Stage 物化绕过。
 
 <a id="local-sort-lineage-codec-decision"></a>
-#### local Sort lineage 的明确版本化资格（实现待验证）
+#### local Sort lineage 的明确版本化资格
 
-已按确认范围接入 **fragment format66 / required Task protocol82**，一个格式以显式 state_codec flag 区分原生 state 与普通值；分配前源码基线为 `current_task_protocol=81`、已实现format上限64，原基线无Task82实现。该版本接线尚未运行验收。旧39/40的编码、解码、required protocol49/50及严格拒绝行为保持。SMJ 的format65身份保留，其原稿未实施/发布的required82占位同步改为后续83或更高、必须超过本localSort实际交付的82；这只调整未实现提案，不改写旧实际wire。Worker沿单调最大task_protocol准入，因此本次源码使用81之后紧接的82，不跳83留下能力空洞；Worker81在dispatch前拒绝新66/82，Worker82只接已实现准确格式、拒绝未实现SMJ65，不因上限提升就声称支持SMJ。
+已按确认范围接入 **fragment format66 / required Task protocol82**，一个格式以显式 state_codec flag 区分原生 state 与普通值；分配前源码基线为 `current_task_protocol=81`、已实现format上限64，原基线无Task82实现。该版本接线及后继 FILTER 修复已按上述集中报告完成限定验收；历史失败报告保留归因，不代表当前仍阻塞。旧39/40的编码、解码、required protocol49/50及严格拒绝行为保持。SMJ 的format65身份保留，其原稿未实施/发布的required82占位同步改为后续83或更高、必须超过本localSort实际交付的82；这只调整未实现提案，不改写旧实际wire。Worker沿单调最大task_protocol准入，因此本次源码使用81之后紧接的82，不跳83留下能力空洞；Worker81在dispatch前拒绝新66/82，Worker82只接已实现准确格式、拒绝未实现SMJ65，不因上限提升就声称支持SMJ。
 
 限定资格、证明与消费如下：
 
-| 边界 | 已接入、待验证的严格合同 |
+| 边界 | 已接入的严格合同 |
 |---|---|
 | 新 local Sort codec 域 | 单来源、至少一个实际 PartitionLocal Order、原合法 Project/Filter；本次 producer 仅真实 ordering-only Sort，同一 native计算域，不接 Limit/Offset/TopN/Window/Join/Aggregate/Set/Generator/Range或来源重组。它仍是完整分区内的实际排序，不宣称建立 Hash 分布 |
 | source/key/输出映射 | 从实际 bound native 树按 ColumnBinding/Slot 逐层求直接引用；Order 只透传 child binding，Project 仅直接同类型 slot 能提供 lineage，Filter 不改值身份。声明输出ordinal→source port/field必须与重新计算结果完全相符；计算/变型/换source/缺key不得按shape或显示名保留证明。每个原分布键必须有准确映射，tuple要保全体键及原顺序，不能挑一个可证明字段代替整tuple |
@@ -984,7 +984,7 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 
 实现的唯一 owner：`native_planning/fragment.hpp/.cpp` 的新matcher/lineage生成与restore重证，`native_planning/task.cpp` 的native/wire能力映射，`protocol/native_fragment.hpp`及`protocol/task.cpp`的格式/flags/native_lineage编解码和强拒绝、`protocol/task.hpp`的required能力上限；`spark_task/native_rdd.cpp`的选中Final core54/Sort66编译与`cli/native_rdd_execution.cpp`的准确消费资格；必要时在`plan/typed_execution.cpp`为新父格式增加准确角色拒绝及诊断，但不增加任意HashAggregate的Narrow豁免。模块依赖仍沿原native owner→协议值交接，不把DuckDB decoder反向引入纯plan/protocol验证器。
 
-已准备的新回归至少覆盖（未执行新制品）：纯值/state Sort的encode/restore与region重放、实际直接/重复Alias key映射、换port/字段/类型/tuple顺序/伪lineage/非法节点拒绝；Final54经真实Sort66 Narrow递归到原HashShuffle且bucket不变、key未显式保留时拒绝、普通Partial不获得56；旧39/40及旧Worker81准入不变，新Worker82对未实现SMJ65明确拒绝。网络继续原enabled/disabled P/F/Complete与cleanup-off矩阵，同Stage/Task/物化计数不变；最终reducer顺序与Complete顺序由原RemotePartitions reader核实，不宣称已直接测得Partial中间输出顺序。
+新回归的限定覆盖为：纯值/state Sort的encode/restore与region重放、实际直接/重复Alias key映射、换port/字段/类型/tuple顺序/伪lineage/非法节点拒绝；Final54经真实Sort66 Narrow递归到原HashShuffle且bucket不变、key未显式保留时拒绝、普通Partial不获得56；旧39/40及旧Worker81准入不变，新Worker82对未实现SMJ65明确拒绝。网络继续原enabled/disabled P/F/Complete与cleanup-off矩阵，同Stage/Task/物化计数不变；最终reducer顺序与Complete顺序由原RemotePartitions reader核实，不宣称已直接测得Partial中间输出顺序。
 
 仍需比较的替代是把实际输入 Sort 吸收到一个受认证的 aggregate computation，让该 computation 直接读取原 Shuffle，再在 native 子树内执行该 Sort 与聚合。这样可避开“keyed core 的输入边为 Narrow”，减少一个内部 computation，不能据当前失败断言所有不增加wire字段的方案都不可能。但现普通 aggregate matcher 的 source/row_local 证明不穿 Order，且 SortAggregate 自身输出Order仍须恢复；该替代必须给出输入Sort实际参与执行、原完整group域/Hash family/桶、state、native encode/restore及旧Worker准入的共同证明，不能仅把whole Order+Aggregate交旧codec或去掉Sort。它也会改变原RDD→typed core/Sort分解的编译接缝，尚未实现或证明可在旧能力版本下兼容。
 
@@ -992,7 +992,7 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 
 #### 验证与关闭条件
 
-已补[独立 RDD 测试](../../tests/duckdb/native_sort_aggregate_rdd_test.cpp)与[独立网络测试](../../tests/cli/native_sort_aggregate_rdd_execution_test.cpp)，保持原 Hash 矩阵独立；后者保原八场景及两次重放，另准备独立四场景关闭 RemoveRedundantSorts/Projects，必要 EnsureRequirements 与输出校验仍保留，并结合实际 final publication receipt 与原 RemotePartitions reader 验证每个 reducer 的输出顺序及空分区合同。新补场景与修订制品尚未执行，不把测试源码作为通过证据。须以实际准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；最终范围匹配的验证与独立审查完成前，本项不登记为已验收生产能力。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。
+已补[独立 RDD 测试](../../tests/duckdb/native_sort_aggregate_rdd_test.cpp)与[独立网络测试](../../tests/cli/native_sort_aggregate_rdd_execution_test.cpp)，保持原 Hash 矩阵独立；后者保原八场景及两次重放，另准备独立四场景关闭 RemoveRedundantSorts/Projects，必要 EnsureRequirements 与输出校验仍保留，并结合实际 final publication receipt 与原 RemotePartitions reader 验证每个 reducer 的输出顺序及空分区合同。cleanup-off 与最终 reducer/Complete 顺序场景已随上述 r4 网络检查通过；未直接测得 Partial 中间输出顺序。须以实际准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；本项仅按上述报告及固定快照审查登记为限定链已验收，不外推完整聚合家族。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。
 
 <a id="ordered-hash-join-codec-decision"></a>
 ### 待确认：SMJ 的显式 ordered Hash Join codec
