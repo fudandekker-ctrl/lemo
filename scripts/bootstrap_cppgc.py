@@ -51,7 +51,7 @@ def tool(name):
 def identity(root=ROOT, build_type='Release'):
     root = Path(root)
     environment = {name: os.environ.get(name, '') for name in
-                   ('SDKROOT', 'MACOSX_DEPLOYMENT_TARGET', 'CC', 'CXX',
+                   ('SDKROOT', 'MACOSX_DEPLOYMENT_TARGET', 'FORCE_MAC_SDK_MIN', 'CC', 'CXX',
                     'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS')}
     for name in ('CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS'):
         if environment[name]:
@@ -59,6 +59,8 @@ def identity(root=ROOT, build_type='Release'):
                                '; use an explicitly recorded toolchain configuration')
     if environment['MACOSX_DEPLOYMENT_TARGET']:
         raise RuntimeError('cppgc ambient MACOSX_DEPLOYMENT_TARGET needs an explicit GN deployment-target recipe')
+    if environment['FORCE_MAC_SDK_MIN']:
+        raise RuntimeError('cppgc does not accept an ambient FORCE_MAC_SDK_MIN override')
     compiler = tool(os.environ.get('CXX', 'clang++'))
     if 'clang' not in run([compiler, '--version'], capture=True).lower():
         raise RuntimeError('Standalone cppgc requires a Clang system toolchain')
@@ -69,7 +71,8 @@ def identity(root=ROOT, build_type='Release'):
           else tool('llvm-ar') if shutil.which('llvm-ar') else tool('ar'))
     sdk, platform_tools, runtime = {}, {}, {}
     if sys.platform == 'darwin':
-        for name, option in [('path', '--show-sdk-path'), ('version', '--show-sdk-version')]:
+        for name, option in [('path', '--show-sdk-path'), ('version', '--show-sdk-version'),
+                             ('build', '--show-sdk-build-version')]:
             sdk[name] = run(['xcrun', option], capture=True)
         sdk['settings_sha256'] = digest(Path(sdk['path']) / 'SDKSettings.json')
         if environment['SDKROOT'] and Path(environment['SDKROOT']).resolve() != Path(sdk['path']).resolve():
@@ -81,8 +84,9 @@ def identity(root=ROOT, build_type='Release'):
         # executable bytes and the Xcode build which supplied them.
         platform_tools['developer_directory'] = run(['xcode-select', '-p'], capture=True)
         xcode = subprocess.run(['xcodebuild', '-version'], text=True, capture_output=True)
-        platform_tools['xcode_version'] = (xcode.stdout.strip() if xcode.returncode == 0
+        platform_tools['developer_package_version'] = (xcode.stdout.strip() if xcode.returncode == 0
             else run(['pkgutil', '--pkg-info=com.apple.pkg.CLTools_Executables'], capture=True))
+        platform_tools['kind'] = 'xcode' if xcode.returncode == 0 else 'command-line-tools'
         runtime['files'] = {}
         for relative in ('usr/lib/libc++.tbd', 'usr/lib/libc++.1.tbd', 'usr/include/c++/v1/__config',
                          'usr/include/c++/v1/__config_site', 'usr/include/c++/v1/memory'):
@@ -217,6 +221,60 @@ def generate_gclient_args(source, pin):
             'sha256': digest(target), 'arguments': []}
 
 
+def apply_clt_overlay(source, pin, ident):
+    """Adapt the fixed macOS SDK plumbing for a CLT-only static cppgc build.
+
+    Keep Xcode's original discovery branch intact. No Xcode version is
+    synthesized: the only former consumer in this closure was a rebuild-key
+    macro, replaced by the actual CLT/SDK/toolchain identity fingerprint.
+    """
+    if ident['system'] != 'Darwin' or ident['platform_tools']['kind'] != 'command-line-tools':
+        return None
+    sdk_path = Path(ident['sdk']['path'])
+    if not sdk_path.is_dir() or tuple(map(int, ident['sdk']['version'].split('.'))) < (10, 15):
+        raise RuntimeError('CLT cppgc requires an actual macOS SDK >= 10.15')
+    bins = {str(Path(ident['platform_tools'][name]['path']).parent) for name in ('libtool', 'nm', 'otool')}
+    if len(bins) != 1:
+        raise RuntimeError('CLT archive/inspection tools must share the selected tool directory')
+    fingerprint = hashlib.sha256(json.dumps(ident, sort_keys=True).encode()).hexdigest()
+    generated = source / pin['facts_path']
+    facts = {'mac_sdk_path': str(sdk_path), 'mac_sdk_version': ident['sdk']['version'],
+             'mac_sdk_build_version': ident['sdk']['build'],
+             'mac_bin_path': bins.pop() + '/', 'cspark_cppgc_clt_fingerprint': fingerprint}
+    generated.write_text('# Generated from verified CLT/SDK identity; no Xcode version fields.\n' +
+                         '\n'.join(name + ' = ' + json.dumps(value) for name, value in facts.items()) + '\n')
+    sdk = source / pin['sdk_path']
+    compiler = source / pin['compiler_path']
+    for file, expected in [(sdk, pin['sdk_sha256']), (compiler, pin['compiler_sha256'])]:
+        if digest(file) != expected:
+            raise RuntimeError('CLT overlay input checksum mismatch: ' + str(file))
+    original = sdk.read_text()
+    marker = '# The path to the hermetic install of Xcode.'
+    if original.count(marker) != 1:
+        raise RuntimeError('CLT SDK overlay boundary differs from fixed source')
+    prelude, discovery = original.split(marker, 1)
+    branch = ('declare_args() {\n  cspark_cppgc_clt = false\n}\n'
+              'if (cspark_cppgc_clt) {\n'
+              '  assert(current_os == "mac" && target_os == "mac")\n'
+              '  assert(!build_with_chromium && !is_official_build)\n'
+              '  assert(use_system_xcode && !use_goma && !use_remoteexec && !use_siso)\n'
+              '  import("//' + pin['facts_path'] + '")\n'
+              '} else {\n' + marker + discovery + '\n}\n')
+    sdk.write_text(prelude + branch)
+    macro = '  defines = [ "CR_XCODE_VERSION=$xcode_version" ]'
+    original = compiler.read_text()
+    if original.count(macro) != 1:
+        raise RuntimeError('CLT rebuild-key overlay boundary differs from fixed source')
+    compiler.write_text(original.replace(macro,
+        '  if (defined(cspark_cppgc_clt) && cspark_cppgc_clt) {\n'
+        '    defines = [ "CSPARK_CPPGC_CLT_TOOLCHAIN_FINGERPRINT_${cspark_cppgc_clt_fingerprint}" ]\n'
+        '  } else {\n' + macro + '\n  }'))
+    return {'inputs': {pin['sdk_path']: pin['sdk_sha256'], pin['compiler_path']: pin['compiler_sha256']},
+            'outputs': {str(path.relative_to(source)): digest(path) for path in (sdk, compiler, generated)},
+            'toolchain_fingerprint': fingerprint, 'facts': facts,
+            'scope': 'macos-standalone-static-cppgc-only'}
+
+
 def install(root, destination, jobs=4, build_type='Release', offline=False, **unused):
     destination = Path(destination).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -242,6 +300,7 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
     for pin in pins['sources']:
         checkout(pin, source if pin['path'] == '.' else source / pin['path'], offline)
     gclient_args = generate_gclient_args(source, pins['gclient_args'])
+    clt_overlay = apply_clt_overlay(source, pins['clt_overlay'], ident)
     gn_source = material / 'gn'
     checkout(pins['gn'], gn_source, offline)
     gn_description = prepare_gn_history(gn_source, pins['gn'], offline)
@@ -269,12 +328,13 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
             'symbol_level': 2 if build_type != 'Release' else 0}
     if sys.platform.startswith('linux'):
         args['use_sysroot'] = False
+    if clt_overlay:
+        args['cspark_cppgc_clt'] = True
     out = source / 'out/cspark-cppgc'
     out.mkdir(parents=True, exist_ok=True)
     gn_args = '\n'.join(key + ' = ' + json.dumps(value) for key, value in args.items()) + '\n'
     (out / 'args.gn').write_text(gn_args)
     run([gn, 'gen', out, '--root-pattern=//:cppgc', '--fail-on-unused-args'], cwd=source, env=environment)
-    run([ident['toolchain']['ninja']['path'], '-C', out, '-j', jobs, 'cppgc'], cwd=source, env=environment)
     graph = json.loads(run([gn, 'desc', out, '*', '--root-pattern=//:cppgc', '--format=json'], cwd=source, capture=True))
     top = next((name for name in graph if name.split('(')[0] == '//:cppgc'), None)
     if not top:
@@ -289,6 +349,12 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
         closure.add(name)
         pending.extend(graph[name].get('deps', []))
         pending.extend(graph[name].get('public_deps', []))
+    if clt_overlay:
+        if any(graph[name].get('type') in ('create_bundle', 'bundle_data', 'shared_library', 'loadable_module')
+               for name in closure):
+            raise RuntimeError('CLT adapter cannot publish bundles or dynamic collector dependencies')
+        if any(str(path).endswith('.swift') for name in closure for path in graph[name].get('sources', [])):
+            raise RuntimeError('CLT adapter does not support Swift compilation')
     files, definitions, libraries, frameworks = set(), set(), set(), set()
     for name in closure:
         item = graph[name]
@@ -298,6 +364,7 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
         definitions.update(item.get('defines', []))
         libraries.update(item.get('libs', []))
         frameworks.update(item.get('frameworks', []))
+    run([ident['toolchain']['ninja']['path'], '-C', out, '-j', jobs, 'cppgc'], cwd=source, env=environment)
     commands = json.loads(run([ident['toolchain']['ninja']['path'], '-C', out, '-t', 'compdb', '-a'], capture=True))
     objects = []
     for entry in commands:
@@ -375,7 +442,7 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
                     'defines': public_defines, 'libraries': sorted(libraries), 'frameworks': sorted(frameworks),
                     'gn_binary_sha256': digest(gn), 'gn_commit_description': gn_description,
                     'gn_version_header_sha256': digest(gn_source / 'out/last_commit_position.h'),
-                    'generated_gclient_args': gclient_args}
+                    'generated_gclient_args': gclient_args, 'clt_overlay': clt_overlay}
         (stage / 'cppgc-manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
         write_receipt(root, stage, SOURCES, OUTPUTS)
         if destination.exists():
