@@ -61,7 +61,8 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
     if (temp_view) throw UnsupportedAnalysisPath("RelationResolution SessionCatalog.getTempViewRelation");
     const auto located = catalog_and_identifier(expand_identifier(u->multipart_identifier()));
     if (!located) return {};
-    const auto &[catalog, id] = *located;
+    const auto &catalog = located->first;
+    const auto &id = located->second;
     auto parts = id->name_space();
     parts.insert(parts.begin(), catalog->name()); parts.push_back(id->name());
     const AnalysisContext::RelationCacheKey key{parts, time_travel};
@@ -92,7 +93,7 @@ std::optional<LogicalPlan::Ptr> RelationResolution::resolve_relation(
         u->options().get(UnresolvedRelation::required_write_privileges));
     if (!table) return {};
     auto loaded = [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<SubqueryAlias>::make(planning_access,parts,
-        DataSourceV2Relation::create(table, catalog, id, u->clear_write_privileges()->options())); }();
+        DataSourceV2Relation::create(planning_access, table, catalog, id, u->clear_write_privileges()->options())); }();
     cache->insert_or_assign(key, loaded);
     return tag_for_connect(std::move(loaded));
 }

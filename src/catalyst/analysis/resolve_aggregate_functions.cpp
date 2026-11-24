@@ -120,7 +120,9 @@ Expression::Ptr ResolveAggregateFunctions::trim_temp_resolved_column(const Expre
 }
 LogicalPlan::Ptr ResolveAggregateFunctions::resolve_operator_with_aggregate(const Expressions &exprs,const PlanningBorrow<const Aggregate> &agg,const BuildOperator &build) const {
     if(!build)throw std::invalid_argument("null aggregate operator builder");
-    auto [extra,resolved]=resolve_exprs_with_aggregate(exprs,agg);
+    auto aggregate_expressions = resolve_exprs_with_aggregate(exprs,agg);
+    auto &extra = aggregate_expressions.first;
+    auto &resolved = aggregate_expressions.second;
     if(extra.empty())return build(resolved,agg);
     auto output=agg->aggregate_expressions();output.insert(output.end(),extra.begin(),extra.end());
     auto child=[&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(planning_access, agg->grouping_expressions(),std::move(output),agg->child(),agg->hint()); }();

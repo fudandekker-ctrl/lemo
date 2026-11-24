@@ -205,7 +205,9 @@ LogicalPlan::Ptr ExtractWindowExpressions::apply(const Ptr &plan) const {
                             throw QueryCompilationErrors::lateral_column_alias_in_agg_with_window_and_having_unsupported_error(lca->name_parts());
                     });
                 }
-                const auto [windows, regular] = extract(aggregate->aggregate_expressions());
+                const auto extracted = extract(aggregate->aggregate_expressions());
+                const auto &windows = extracted.first;
+                const auto &regular = extracted.second;
                 auto grouped = [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, aggregate->grouping_expressions(), regular, aggregate->child()); }();
                 auto filtered = [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, having->having_condition(), grouped); }();
                 auto with_window = add_window(windows, filtered);
@@ -218,7 +220,9 @@ LogicalPlan::Ptr ExtractWindowExpressions::apply(const Ptr &plan) const {
             else return {};
             if (!has_window(original) || ![&] { const auto planning_range_0 = node->expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &e) { return e->resolved(); }); }() ||
                 std::any_of(original.begin(), original.end(), [](const auto &e) { return e->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE); })) return {};
-            const auto [windows, regular] = extract(original);
+            const auto extracted = extract(original);
+            const auto &windows = extracted.first;
+            const auto &regular = extracted.second;
             Ptr prepared;
             if (aggregate) prepared = [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, grouping, regular, child); }();
             else prepared = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, regular, child); }();
