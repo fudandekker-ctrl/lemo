@@ -1,4 +1,4 @@
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "cspark/catalyst/rules/planning_rules_settings.hpp"
 #include <iostream>
 namespace {
 using namespace cspark::catalyst;
@@ -57,15 +57,25 @@ public:
 private:
     cppgc::Member<const Executor> back_;
 };
+class SettingsObserver final : public cspark::execution::PlanningHeapObject {
+public:
+    explicit SettingsObserver(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+    ~SettingsObserver() noexcept override {++destroyed;}
+    inline static unsigned destroyed=0;
+    unsigned provider_calls=0, log_calls=0;
+};
 class ManagedExecutor final : public Executor {
 public:
-    using Fields=PlanningFields<StoredBatches>;
+    using Fields=PlanningFields<StoredBatches,PlanningRuleExecutorSettings::Stored>;
     ManagedExecutor(PlanningOwnerAccess &access,Fields &&fields) noexcept : Executor(access),fields_(std::move(fields)) {}
     ~ManagedExecutor() noexcept override {++destroyed;}
     inline static unsigned destroyed=0;
     void Trace(cppgc::Visitor *visitor) const override {Executor::Trace(visitor);fields_.Trace(visitor);}
 protected:
     std::string name() const override {return "ManagedExecutor";}
+    RuleExecutorSettings settings() const override {
+        auto access=CurrentAccess::get();return PlanningRuleExecutorSettings::read(access,fields_.get<1>());
+    }
     std::vector<Batch> batches() const override {
         auto access=CurrentAccess::get();std::vector<Batch> result;
         for(const auto &batch:fields_.get<0>())result.push_back(Batch::load(access,batch));
@@ -82,13 +92,29 @@ int main() {
             auto rule=access.make_local<Decrement>(std::string("Decrement"));
             Executor::Batch batch{"converge",Executor::fixed_point(8),{rule}};
             Executor::StoredBatches stored{batch.store(access)};
-            ManagedExecutor::Fields fields(std::make_tuple(std::move(stored)));
+            auto observer=access.make_local<SettingsObserver>();
+            using Captures=std::tuple<PlanningBorrow<SettingsObserver>>;
+            PlanningRuleExecutorSettings settings;
+            settings.lightweight_validation_provider=PlanningRuleExecutorSettings::Provider::make(access,Captures{observer},
+                +[](PlanningOwnerAccess &,const Captures &captures) {++std::get<0>(captures)->provider_calls;return true;});
+            settings.plan_change_log.sink=PlanningPlanChangeLogSettings::Sink::make(access,Captures{observer},
+                +[](PlanningOwnerAccess &,const Captures &captures,PlanChangeLogLevel,const std::string &) {
+                    ++std::get<0>(captures)->log_calls;
+                });
+            auto settings_stored=settings.store(access);
+            // None and Some(empty) must not merge while moving native filters.
+            PlanningPlanChangeLogSettings filtered;
+            filtered.rules=std::set<std::string>{};
+            const auto restored=PlanningPlanChangeLogSettings::read(access,filtered.store(access));
+            check(restored.rules && restored.rules->empty() && !restored.batches,"settings lost optional filter identity");
+            ManagedExecutor::Fields fields(std::make_tuple(std::move(stored),std::move(settings_stored)));
             auto executor=access.make_local<ManagedExecutor>(std::move(fields));
             rule->link(access,executor);
             return executor;
         });
         host.collect();
-        check(Decrement::destroyed==0 && ManagedExecutor::destroyed==0,"traced Batch lost its real rule edge");
+        check(Decrement::destroyed==0 && ManagedExecutor::destroyed==0 && SettingsObserver::destroyed==0,
+            "traced Batch or settings closure lost its real graph edge");
         host.invoke([&](PlanningOwnerAccess &access) {
             auto executor=access.borrow(root);Executor::reset_metrics();
             auto output=executor->execute(make_node<Number>(3));
@@ -96,7 +122,8 @@ int main() {
             check(Executor::get_current_metrics().num_runs==4,"managed fixed point lost converging pass");
         });
         root.reset();host.collect();
-        check(Decrement::destroyed==1 && ManagedExecutor::destroyed==1,"unrooted executor-rule cycle was retained");
+        check(Decrement::destroyed==1 && ManagedExecutor::destroyed==1 && SettingsObserver::destroyed==1,
+            "unrooted executor-rule/settings closure graph was retained");
         host.close();std::cout<<"Managed rule batches and real cycles passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }
