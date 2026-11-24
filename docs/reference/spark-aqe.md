@@ -264,3 +264,21 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 已实现未验证前置：planning_failure_value.hpp提供exact四类分析错误的独立结构值，Origin逐字段深复制、不保plan/cause/exception_ptr或规划根；未知派生/native错误明确拒绝自动归类。它仅为未来失败记录的结构字段，不替代完整记录/原异常身份，也尚未接生产失败缓存。独立测试已登记planning_failure_value，未编译/运行；错误type/params/Origin/simple message和拒绝域来自固定Spark AnalysisException/ExtendedAnalysisException/HybridAnalyzer及本项目实际错误类。
 
 受限payload/closure前置草稿已交付，[manifest](../../runs/spark-porting-source/planning-payload-next/manifest.json)及[接线说明](../../runs/spark-porting-source/planning-payload-next/INTEGRATION.md)保留ignored源包状态。仅闭合集合标量/受审容器/最终内部Member角色可trace/copy，Root/shared_ptr/any/function及任意捕获默认拒绝；函数体隐藏全局根仍须审查。没有heap/假Member，也未替换当前Iterator/Lazy容器，不计生产实现。已知query_planner.hpp的Plans实际为共享单次Iterator，闭包接线须保child cursor只创建一次，不能用LazySequence替代。
+
+<a id="planning-owner-executor-decision"></a>
+#### 单owner规划访问边界的具体影响（待确认，未实施）
+
+固定cppgc线程限制要求真实owner归属，不可仅锁住当前shared_ptr。当前native_read_planning::compile可将完整Connection/LP/Session/QE/to_rdd/lower同步派发到owner，继续返回NativeRDDExecution并沿现SQL异常映射交付；但CompiledQuery返回的所有闭包仍须核无外线程规划图访问，尚不能宣称lower天然切断全部图。
+
+| 具体消费者 | 必要适配与保留合同 |
+|---|---|
+| NativeReadPlanningApplication / SessionActivation | 捕获实际LocalProperties、SQLConf与callsite，在owner上建立合法bootstrap/Session作用域；不能跨线程搬ActiveScope或把callsite替为executor栈 |
+| QueryExecution logical/tracker及analyzed/optimized/spark/executed getters | 外部返回opaque root或值快照，真实引用和节点指针仅owner内访问；owner调用dispatch必须inline重入，不能向自身队列提交再等 |
+| SparkPlan并发execute与HashJoin lazy属性 | 外围同步完成/一次发布可排队保持，但原12线程直接解引用API须迁移；operator->透明代理无法约束children/字段引用/lambda逃逸 |
+| SQLExecutionRDD / NativeBatchRDD region | TaskContext内并发iterator及DuckDB执行保留原线程；受管region不得逃逸到Task/computation闭包，需转不可变原生执行描述，不把整个RDD直接托管GC |
+| QueryStage future与SparkPlan子查询prepare/wait | 完成值和opaque根异步交回owner，原运行状态仍由现runtime发布；逐项核阻塞future不依赖owner才可等待，否则continuation |
+| cache及heap host | 当前NativeRead禁cache注册不能认证长期缓存；最后外部root/回调退出前非GC host不得Terminate，跨query只保可达子图 |
+
+必须禁止三类等待环：owner等待需要自己处理消息的future；owner等外线程而该线程同步回调owner；外线程持应用锁同步dispatch、owner再取同锁。不能用全局串行锁承诺无死锁。这里具体确认的是规划图访问线程归属、外部opaque API、原生制品隔离和异步完成交接；不等于已批准引入cppgc依赖、也不改Task/Worker调度/计算。
+
+实现顺序建议先形成线程/句柄边界与不可变返回制品的完整生产编译切片，再接成熟collector/Root/Member、失败记录及受限payload/lazy/Iterator；旧图回链保护直到全部必要拥有边与原两类源环验收才解除。该方案有公共API破兼容面，尚待明确选择；不以纯值错误前置或隔离闭包草稿替代这一主干。

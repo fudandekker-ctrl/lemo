@@ -450,3 +450,5 @@ Native Job结果交付恢复的Remote retain分支已通过[实际网络](../../
 滚动前置包planning_failure_value两文件与测试登记已集成，先本地提交、未构建/测试/独立审查。四类exact错误结构/Origin深复制可组合到未来record，不含规划拥有边；不计已接生产失败句柄或heap。collector线程取证与受限payload草稿继续并行，下一集中验证放到完整接口里程碑，不为本提交启动测试。
 
 受限payload/closure隔离包已接收并登记原AQE owner，尚未应用正式源码/验证；依赖统一Member和访问协议，不伪造heap。当前无交付积压可直接无冲突接入生产：纯错误值已commit，collector/ownerexecutor为下一唯一公共决策，旁路AQE helper取证已停止。
+
+owner-executor一次范围已收敛并向用户询问：compile同步门面可保留，但QE引用getter/Session指针/并发SparkPlan调用必须迁opaque owner访问；Task仍并发，region/closure须真正隔离，三个等待环明确禁止。依据与六处消费者归[原AQE owner](../reference/spark-aqe.md#planning-owner-executor-decision)，尚待确认、未实现。collector包未批准安装，当前不以旁支实现掩盖关键决定。
