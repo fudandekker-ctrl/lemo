@@ -14,7 +14,9 @@
 
 `ResolveRandomSeed` 将可调用的 SeedGenerator 单独存为 traced closure；其私有 native RNG payload 只有 mutex 与延迟初始化的引擎。调用仍在锁内，默认随机熵仍到首次需要种子时才取得。[FinishAnalysisServices](../../include/cspark/catalyst/optimizer/finish_analysis_services.hpp) 是原有协作者描述的独立头，避免基座与内嵌 FinishAnalysis 声明的 include 回环；规则仍在 prepare 阶段按原顺序建好后发布为 Member 序列。
 
-失败域仍须单独核实：开放异常派生不因继承受支持的 base 自动获得 native 资格；原生字符串转换把 DuckDB conversion 异常作为 AnalysisException cause 的路径仍需 failure owner 的精确 engine-leaf 配套，不能由回调已闭合推导失败记录全域已闭合。
+失败域仍须单独核实：开放异常派生不因继承受支持的 base 自动获得 native 资格。[原生字符串转换 cause 适配](../../include/cspark/native_planning/catalyst_conversion_failure.hpp)只认证固定 DuckDB 2.0.0 的精确 `ConversionException`，以及 `ErrorData::Throw` 实际重抛的精确 `Exception`；两者另须具有 CONVERSION 类别。高层资格检查原始异常对象，基础 Failure 的 external witness 绑定同一 `exception_ptr`、完整对象地址及动态类型，记录与重抛均不把派生异常复制成 base。未认证的派生类（包括 `throw_with_nested` 产生的类型）和其他类别原样透传，不进入该 native cause 记录；没有给 DuckDB 异常基类或任意 shared control block 通用资格。
+
+固定依据是 DuckDB `exception.hpp:98–154`、`exception/conversion_exception.hpp:16–35` 的无附加实例字段定义，`exception.cpp:20–49` 将消息与 extra-info 立即编码为自有 runtime-error 文本，`default_casts.cpp:75–79` 的直接 conversion 抛出，以及 `error_data.cpp:84–91` 的精确 base 重抛。`extraInfo` 在异常对象内不是 map、Connection 或查询对象引用。[真实 coercion 夹具](../../tests/duckdb/string_literal_type_coercion_test.cpp)保留原分析错误与原生计算断言，并检查原异常身份、精确类型、消息/extra-info 的跨帧 GC 重放及未知派生拒绝。本条为已实现、未构建/未运行的配套，不据此推导其他 engine/plugin 错误或失败记录全域已闭合。
 
 本轮源码仅完成静态核对和 `git diff --check`，**未构建、未运行测试**。其余具体 Rule、目录/表达式角色及生产调用方仍在同一全图隔离队列；节点工厂、角色定义和实际消费者全部汇合后，才能构建该制品并核验默认入口、关闭排空、失败重放及 collector。下文既有测试入口或迁移前报告不作为本轮制品已通过的证据。
 

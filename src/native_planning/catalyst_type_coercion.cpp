@@ -1,4 +1,5 @@
 #include "cspark/native_planning/catalyst_type_coercion.hpp"
+#include "cspark/native_planning/catalyst_conversion_failure.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/duckdb/semantic.hpp"
 #include <duckdb/common/error_data.hpp>
@@ -486,7 +487,8 @@ c::StringLiteralTypeCoercion::NativeBindings native_string_literal_type_coercion
         } catch (const d::Exception &error) {
             if (d::ErrorData(error).Type() != d::ExceptionType::CONVERSION) throw;
             throw c::AnalysisException("SECOND_FUNCTION_ARGUMENT_NOT_INTEGER", "22023", {{"functionName", function}},
-                expression->origin(), "The second argument of " + function + " function needs to be an integer.", std::current_exception());
+                expression->origin(), "The second argument of " + function + " function needs to be an integer.",
+                capture_native_conversion_cause(access, std::current_exception()));
         }
     });
     return {std::move(cast), std::move(evaluate)};
