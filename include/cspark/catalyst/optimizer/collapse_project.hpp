@@ -26,17 +26,17 @@ namespace cspark::catalyst {
 struct CollapseProjectOptions {
     bool always_inline = false;
     ConstantFolding::Evaluator constant_evaluator;
-    CaseKeyWhen::EqualityFactory equality;
+    SimplifyExtractValueOps::EqualityFactory equality;
     SimplifyConditionals::EqualityFactory null_safe_equality;
     SimplifyExtractValueOps::MapKeyProof map_keys;
 };
 class CollapseProjectOptionsStored {
     using Values = std::tuple<bool, typename FieldCodec<ConstantFolding::Evaluator>::Stored,
-        typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored,
+        typename FieldCodec<SimplifyExtractValueOps::EqualityFactory>::Stored,
         typename FieldCodec<SimplifyConditionals::EqualityFactory>::Stored,
         typename FieldCodec<SimplifyExtractValueOps::MapKeyProof>::Stored>;
     using Fields = PlanningFields<bool, typename FieldCodec<ConstantFolding::Evaluator>::Stored,
-        typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored,
+        typename FieldCodec<SimplifyExtractValueOps::EqualityFactory>::Stored,
         typename FieldCodec<SimplifyConditionals::EqualityFactory>::Stored,
         typename FieldCodec<SimplifyExtractValueOps::MapKeyProof>::Stored>;
     friend struct FieldCodec<CollapseProjectOptions>;
@@ -59,7 +59,7 @@ template<> struct FieldCodec<CollapseProjectOptions> {
     using Stored = CollapseProjectOptionsStored;
     static Stored store(PlanningOwnerAccess &access, CollapseProjectOptions value) {
         return Stored({value.always_inline, FieldCodec<ConstantFolding::Evaluator>::store(access, value.constant_evaluator),
-            FieldCodec<CaseKeyWhen::EqualityFactory>::store(access, value.equality),
+            FieldCodec<SimplifyExtractValueOps::EqualityFactory>::store(access, value.equality),
             FieldCodec<SimplifyConditionals::EqualityFactory>::store(access, value.null_safe_equality),
             FieldCodec<SimplifyExtractValueOps::MapKeyProof>::store(access, value.map_keys)});
     }
@@ -70,7 +70,7 @@ template<> struct FieldRead<CollapseProjectOptionsStored> {
         value.pin_into(access);
         return {value.fields_.get<0>(),
             FieldRead<typename FieldCodec<ConstantFolding::Evaluator>::Stored>::read(access, value.fields_.get<1>()),
-            FieldRead<typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored>::read(access, value.fields_.get<2>()),
+            FieldRead<typename FieldCodec<SimplifyExtractValueOps::EqualityFactory>::Stored>::read(access, value.fields_.get<2>()),
             FieldRead<typename FieldCodec<SimplifyConditionals::EqualityFactory>::Stored>::read(access, value.fields_.get<3>()),
             FieldRead<typename FieldCodec<SimplifyExtractValueOps::MapKeyProof>::Stored>::read(access, value.fields_.get<4>())};
     }

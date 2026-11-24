@@ -27,13 +27,14 @@ class SimplifyExtractValueOps final : public Rule<LogicalPlan> {
 public:
     // Backend proof of map key validation and equality compatibility only.
     // Matching, traversal, discarded-value and repeated-key policy stay here.
+    using EqualityFactory = PlanningClosure<PlanningBorrow<const EqualTo>(const Expression::Ptr &, const Expression::Ptr &)>;
     using MapKeyProof = PlanningClosure<bool(const CreateMap &, const Expression::Ptr &)>;
 private:
-    struct GCArgs { std::string rule_name; std::tuple<typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored, typename FieldCodec<MapKeyProof>::Stored> fields; };
+    struct GCArgs { std::string rule_name; std::tuple<typename FieldCodec<EqualityFactory>::Stored, typename FieldCodec<MapKeyProof>::Stored> fields; };
     friend struct NodeFactory<SimplifyExtractValueOps>;
-    static GCArgs prepare(PlanningOwnerAccess &access, CaseKeyWhen::EqualityFactory equality = {}, MapKeyProof map_keys = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &access, EqualityFactory equality = {}, MapKeyProof map_keys = {}) {
         auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.SimplifyExtractValueOps");
-        return {std::move(rule_name), {FieldCodec<CaseKeyWhen::EqualityFactory>::store(access, equality), FieldCodec<MapKeyProof>::store(access, map_keys)}};
+        return {std::move(rule_name), {FieldCodec<EqualityFactory>::store(access, equality), FieldCodec<MapKeyProof>::store(access, map_keys)}};
     }
 public:
     SimplifyExtractValueOps(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -46,8 +47,8 @@ private:
     std::optional<Expression::Ptr> simplify(const Expression::Ptr &) const;
 
 private:
-    CaseKeyWhen::EqualityFactory equality_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored>::read(access, fields_.get<0>()); }
+    EqualityFactory equality_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<EqualityFactory>::Stored>::read(access, fields_.get<0>()); }
     MapKeyProof map_keys_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<MapKeyProof>::Stored>::read(access, fields_.get<1>()); }
-    PlanningFields<typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored, typename FieldCodec<MapKeyProof>::Stored> fields_;
+    PlanningFields<typename FieldCodec<EqualityFactory>::Stored, typename FieldCodec<MapKeyProof>::Stored> fields_;
 };
 } // namespace cspark::catalyst

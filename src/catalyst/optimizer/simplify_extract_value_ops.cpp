@@ -94,7 +94,15 @@ std::optional<Expression::Ptr> SimplifyExtractValueOps::simplify(const Expressio
             if (!map_keys_value()) throw std::logic_error("SimplifyExtractValueOps requires native map key proof");
             if (!map_keys_value()(*map, lookup->key())) return {};
             if (map->children().empty()) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(lookup->data_type()), lookup->type_annotations()); }();
-            return CaseKeyWhen::apply(lookup->key(), map_values, equality_value());
+            const auto equality = equality_value();
+            // CaseKeyWhen consumes this callback synchronously; preserve its empty-factory check.
+            CaseKeyWhen::EqualityFactory local_equality;
+            if (equality) {
+                local_equality = [&equality](const Expression::Ptr &left, const Expression::Ptr &right) {
+                    return equality(left, right);
+                };
+            }
+            return CaseKeyWhen::apply(lookup->key(), map_values, local_equality);
         }
     }
     return {};
