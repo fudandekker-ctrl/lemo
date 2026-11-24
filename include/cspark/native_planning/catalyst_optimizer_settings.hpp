@@ -24,6 +24,12 @@ namespace cspark {
 // configure the seven qualified native exclusions; this factory never edits
 // SQLConf. The actual host activates query_conf and native TimeZone remains a
 // real FinishAnalysis runtime dependency, with its original capture timing.
+// Native callbacks retain this connection. The caller must exclusively own an
+// idle connection for synchronous planning, outside active queries and native
+// transaction callbacks: empty aggregate evaluation executes and completes an
+// engine-owned empty-input plan. The production planning owner creates a fresh
+// private connection for this scope; this factory does not synchronize shared
+// connection access.
 catalyst::OptimizerSettings make_native_read_optimizer_settings(
     std::shared_ptr<duckdb::Connection>,
     std::shared_ptr<catalyst::CatalogManager>,

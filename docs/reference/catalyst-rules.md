@@ -2993,6 +2993,10 @@ native 限定复用 `src/native_planning/catalyst_expression.cpp:127–167` 和 
 <a id="eliminate-aggregate-filter"></a>
 ## EliminateAggregateFilter：原常量过滤消除与 native 空聚合结果
 
+限定 native read 的[默认服务工厂](../../src/native_planning/catalyst_optimizer_settings.cpp)现将 `empty_aggregate` 委托现有 typed native provider，非 `NativeAggregateFunction` 明确拒绝。支持域保持为改写后仍保留真实普通聚合函数的 mixed Aggregate；单函数或全部 FALSE 改写后的无函数 Aggregate 仍按原 After proof 拒绝，不放开 group-only/global-cardinality lowering。默认链及实际 RDD/Worker 的新增测试尚未构建或运行，不以历史规则报告认证本次接线。
+
+该回调沿用[工厂调用合同](../../include/cspark/native_planning/catalyst_optimizer_settings.hpp)：连接必须由调用方独占、空闲且不在活跃查询或事务回调中。实际[生产 compile](../../src/cli/native_read_planning.cpp)在 planning owner 内新建私有连接，同步完成 LP、Session、`to_rdd`；空结果 provider 完成 restore 后执行并 Complete 自己的 EmptyResult 聚合计划，不与 Worker 计算共享编译连接。直接调用工厂不获得隐式并发同步。
+
 [永久 Rule](../../include/cspark/catalyst/optimizer/eliminate_aggregate_filter.hpp)及[实现](../../src/catalyst/optimizer/eliminate_aggregate_filter.cpp)对应固定 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `Optimizer.scala:558–574` 完整对象；已完整读取同版 `EliminateAggregateFilterSuite.scala:1–89`，补核 `aggregate/interfaces.scala`、Count/Sum 初始化与 evaluate 表达式。Optimizer.scala SHA256/blob 为 `ddf6d8796aade81d27972cba01d13a0a6bdf0d3dfdd69039f3c22445f5d5f17c` / `aa972c815591879519a423c59d8d8b7c1593b21f`，suite 为 `772d48cbc9ff19f4c5af6b8b5fcc3a7233baadf3567c20307efa97d2a7a9bd16` / `19e25bc678eede9b61e4cea220269297a5e4b9be`，对固定 inventory 一致；未运行 JVM suite。
 
 ### 本批合同、消费者与独立断言依据

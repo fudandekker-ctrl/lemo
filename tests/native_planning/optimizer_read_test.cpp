@@ -19,6 +19,7 @@
 #include "cspark/catalyst/analysis/function_registry.hpp"
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/native_planning/catalyst_ranking_window.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/expressions/random_expressions.hpp"
@@ -304,6 +305,89 @@ void limit_profile(Fixture &f) {
     check(folded.value() && folded.value()->type()==d::LogicalType::INTEGER &&
         folded.value()->GetValue<int32_t>()==3,"factory Least service must execute actual native minimum");
     check(f.splits==0,"Limit capability proof or default optimization requested source partitions");
+}
+// A metadata-only foreign function exercises capability refusal; it is never
+// admitted to the read plan or represented as a native executable function.
+class ForeignEmptyAggregate final : public c::AggregateFunction {
+public:
+    const Children &children() const override { static const Children empty; return empty; }
+    bool nullable() const override { return true; }
+    d::LogicalType data_type() const override { return d::LogicalType::BIGINT; }
+    d::LogicalType agg_buffer_schema() const override { return d::LogicalType::STRUCT({{"state",d::LogicalType::BLOB}}); }
+    BufferAttributes agg_buffer_attributes() const override { return {}; }
+    BufferAttributes input_agg_buffer_attributes() const override { return {}; }
+    std::string node_name() const override { return "ForeignEmptyAggregateFixture"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    bool same_parameters(const c::Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children) const override { return std::make_shared<ForeignEmptyAggregate>(); }
+};
+void mixed_aggregate_filter_profile(Fixture &f) {
+    const auto input=f.scan();
+    const auto count=bind_native_count(*f.connection,input->output()[0]);
+    // Use a supported DOUBLE SUM result, rather than widening BIGINT SUM's
+    // native HUGEINT result into this read profile without qualification.
+    const auto sum=bind_native_sum(*f.connection,std::make_shared<c::Literal>(d::Value::DOUBLE(1.0)));
+    const auto ordinary=bind_native_count_star(*f.connection)->to_aggregate_expression();
+    const auto false_count=count->to_aggregate_expression(false,c::Literal::false_literal());
+    const auto false_sum=sum->to_aggregate_expression(false,c::Literal::false_literal());
+    e::SparkOptimizer optimizer(f.manager,f.session,f.extensions,f.settings());
+    for(const bool grouped:{false,true}) {
+        c::LogicalPlan::Expressions groups;
+        c::Aggregate::AggregateList results;
+        if(grouped) { groups.push_back(input->output()[0]); results.push_back(input->output()[0]); }
+        results.push_back(std::make_shared<c::Alias>(false_count,"false_count"));
+        results.push_back(std::make_shared<c::Alias>(false_sum,"false_sum"));
+        results.push_back(std::make_shared<c::Alias>(ordinary,"ordinary_count"));
+        const auto plan=std::make_shared<c::Aggregate>(groups,results,input);
+        validate_native_optimizer_read_plan(*f.connection,plan,c::OptimizerReadPhase::Before);
+        const auto optimized=optimizer.execute(plan);
+        validate_native_optimizer_read_plan(*f.connection,optimized,c::OptimizerReadPhase::After);
+        const auto actual=std::dynamic_pointer_cast<const c::Aggregate>(optimized);
+        check(actual && actual->aggregate_expressions().size()==results.size(),"mixed aggregate default optimizer changed result arity");
+        const auto count_alias=std::dynamic_pointer_cast<const c::Alias>(actual->aggregate_expressions()[grouped?1:0]);
+        const auto sum_alias=std::dynamic_pointer_cast<const c::Alias>(actual->aggregate_expressions()[grouped?2:1]);
+        const auto count_literal=count_alias?std::dynamic_pointer_cast<const c::Literal>(count_alias->child()):nullptr;
+        const auto sum_literal=sum_alias?std::dynamic_pointer_cast<const c::Literal>(sum_alias->child()):nullptr;
+        check(count_literal && count_literal->value().type()==d::LogicalType::BIGINT && !count_literal->value().IsNull() &&
+            count_literal->value().GetValue<int64_t>()==0,"default FALSE COUNT must use native typed empty result");
+        check(sum_literal && sum_literal->value().type()==d::LogicalType::DOUBLE && sum_literal->value().IsNull(),
+            "default FALSE SUM must retain native typed NULL empty result");
+        check(c::AggregateExpression::contains_aggregate(*actual->aggregate_expressions().back()),
+            "mixed default rewrite must retain an actual aggregate phase");
+        for(size_t i=0;i<results.size();++i)
+            check(actual->aggregate_expressions()[i]->expr_id()==results[i]->expr_id() &&
+                actual->aggregate_expressions()[i]->data_type()==results[i]->data_type(),
+                "mixed aggregate rewrite changed public Alias/Attribute identity or type");
+        auto missing_settings=f.settings();
+        auto missing_services=std::make_shared<c::OptimizerServices>(*missing_settings.services);
+        missing_services->empty_aggregate={}; missing_settings.services=missing_services;
+        e::SparkOptimizer missing(f.manager,f.session,f.extensions,missing_settings);
+        rejects<c::UnsupportedOptimizerPath>([&]{missing.execute(plan);});
+        const auto prior=f.conf->get_conf_string("spark.sql.optimizer.excludedRules");
+        f.conf->set_conf_string("spark.sql.optimizer.excludedRules",*prior+
+            ",org.apache.spark.sql.catalyst.optimizer.EliminateAggregateFilter");
+        validate_native_optimizer_read_plan(*f.connection,optimizer.execute(plan),c::OptimizerReadPhase::After);
+        f.conf->set_conf_string("spark.sql.optimizer.excludedRules",*prior);
+    }
+    // Removing the last function needs a separate group-only lowering contract.
+    // Do not widen the current mandatory After proof while installing a service.
+    for(const c::Aggregate::AggregateList &results:std::vector<c::Aggregate::AggregateList>{
+            {std::make_shared<c::Alias>(false_count,"only_false")},
+            {std::make_shared<c::Alias>(false_count,"false_count"),std::make_shared<c::Alias>(false_sum,"false_sum")}}) {
+        const auto plan=std::make_shared<c::Aggregate>(c::LogicalPlan::Expressions{},results,input);
+        validate_native_optimizer_read_plan(*f.connection,plan,c::OptimizerReadPhase::Before);
+        rejects<c::UnsupportedOptimizerPath>([&]{optimizer.execute(plan);});
+    }
+    const auto settings=f.settings();
+    check(bool(settings.services->empty_aggregate),"default native optimizer lacks empty aggregate service");
+    rejects<c::UnsupportedOptimizerPath>([&]{settings.services->empty_aggregate(ForeignEmptyAggregate());});
+    auto stale=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(count->with_new_children({input->output()[1]}));
+    rejects<std::invalid_argument>([&]{settings.services->empty_aggregate(*stale);});
+    check(f.splits==0,"aggregate empty result/default optimization must not split fixed input");
 }
 void coalesce_profile(Fixture &f) {
     const auto input = f.scan();
@@ -718,7 +802,7 @@ int main() {
         for (const bool ansi : {false, true}) {
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); factory_contract(fixture);
         }
         std::cout << "Original native read SparkOptimizer default assembly contracts passed\n";

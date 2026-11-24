@@ -492,3 +492,5 @@ owner执行/统计桥集中里程碑：最终行为源码d0fe6b14，正式prepar
 Session负责人交付完整分析失败诊断恢复包：NativeReadSession::analysis_error在真实query Session/SQLConf作用域通知原diagnostics owner，正常/抛出均恢复外层；新增真实非Boolean Filter→Analyzer/CheckAnalysis→QueryExecution assert_analyzed重复失败消费者，错误条件/SQLSTATE与原query身份不变。三文件代码/测试/owner已收敛，本地提交、未构建/测试/审查。与executor捕获87ae2d58和默认Least be8f0eb8排入同一后续集中里程碑，running取消fixture继续独立准备，不重复逐包验证。
 
 调度负责人完整running取消见证已交付：复用既有publication-cleanup的test-only fragment TU替换，真实非空batch append后精确当前final Task gate，不持Worker锁；观察实际running/占用，取消后先不提前终结，释放gate后核原Cancelled、Worker排空及原Job解绑/listener/最终根退出。root补原target source登记，不改生产Worker/RPC/状态权威；新增独立执行不混原八场景计数。完整包本地提交、未构建/测试/审查；与三个独立前包统一下次里程碑验证。
+
+Optimizer负责人第三完整包交付：为Before已支持mixed Aggregate接原empty evaluator，保留至少一个真实聚合，全FALSE/group-only域仍拒绝；真实默认链资格/反证、typed零/NULL和网络4场景各重放一次测试已准备。工厂明确原idle独占Connection合同，生产owner每query独立Connection同步compile满足；不变类型资格/执行阶段/协议。五文件本地提交未构建/测试/审查。当前executor捕获、Least默认服务、Session诊断、running取消及mixed聚合五包收敛，可固定最终快照作下一集中验证；负责人后续工作需隔离且不得污染受验制品。
