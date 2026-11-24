@@ -119,8 +119,8 @@ void run() {
     check(to_pretty_sql(one) == "1" && to_pretty_sql(planning_node<Literal>(d::Value(d::LogicalType::INTEGER))) == "NULL", "numeric and typed NULL formatting");
     auto boolean = planning_node<Literal>(d::Value(true));
     check(to_pretty_sql(boolean) == boolean->sql(), "non numeric native literal retains native SQL representation");
-    auto observations=planning_node<AliasCount>();auto &generated=observations->value;
-    auto function=UnresolvedAlias::AliasFunction::make(CurrentAccess::get(),observations,[](PlanningOwnerAccess &,const PlanningBorrow<const AliasCount> &captured,const Expression::Ptr &)->std::string{++captured->value;return "custom";});
+    auto access=CurrentAccess::get();auto observations=planning_node<AliasCount>();auto &generated=observations->value;
+    auto function=UnresolvedAlias::AliasFunction::make(access,observations,[](PlanningOwnerAccess &,const PlanningBorrow<const AliasCount> &captured,const Expression::Ptr &)->std::string{++captured->value;return "custom";});
     check(resolve(attribute, function) == attribute && resolve(unresolved, function) == unresolved && generated == 0, "NamedExpression identity precedes resolved and callback checks");
     auto named_alias = planning_node<Alias>(one, "existing");
     check(resolve(named_alias, function) == named_alias, "existing Alias identity preserved");
