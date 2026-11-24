@@ -77,7 +77,7 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 <a id="native-result-job-handoff"></a>
 ### Native Result Job 接缝（B已确认，实现待验证）
 
-本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；用户已明确确认B及相应成功/清理边界，当前完整实现已整合且[产品构建](../../runs/dev-prepare/20261124-native-result-job/report.json)prepared（57.5s）；此前换账号交接时用户要求停止验证；恢复后已完成独立源码审查及15main加两项补验，具名报告见本节末尾。实际取消排空/末端fetch故障/重入取消仍待直接验证，不能称全部运行合同闭合。
+本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；用户已明确确认B及相应成功/清理边界，当前完整实现已整合且[产品构建](../../runs/dev-prepare/20261124-native-result-job/report.json)prepared（57.5s）；此前换账号交接时用户要求停止验证；恢复后已完成独立源码审查及15main加两项补验，具名报告见本节末尾。新增派发前取消排空、LocalFile末端fetch恢复及publication后重入取消已有独立实证；Remote retain故障、Worker运行中取消与完整application宿主仍未验，不能称全部运行合同闭合。
 
 当前实际链为NativeReadPlanningApplication::compile→lower_native_rdd_execution→原selector→CompiledQuery→NetworkCoordinator持有的cspark::DAGScheduler。CompiledQuery通过native_job附件携带真实RDD导出的source Stage映射和不可变provenance，不保留完整RDD图；query-owned NativeJobExecution在原DAG的准备/派发与发布边界接入源Stage/ResultStage/ShuffleMapStage/ActiveJob登记和清理。现DAG仍是唯一Stage推进/Attempt/恢复权威，该适配不等于完整Spark DAGScheduler应用宿主已经移植，也不建立第二份物化或输出权威。
 
@@ -455,6 +455,8 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 
 **本批验证：** [task_core/task_set/dag_scheduler_event/module_boundaries](../../runs/test-runner/20261122-task-core/report.json)四项通过，[文档检查](../../runs/test-runner/20261122-task-core-docs/report.json)记录最终静态结果。实际方法/必要内部组合与直接消费者固定完整源码做独立审查；Task基类不升级runtime-scheduler状态。未运行上游Scala、实际Task.run/metrics恢复、Worker线程取消、数据IO、PG/SQL、恢复或nightly。
 
-Native Job B恢复运行记录：[17main集中](../../runs/test-runner/20261124-native-result-job-resume-r2/report.json)15main及documentation通过，两个新增fixture错误按真实ThreadContext和Coordinator持有寿命修正后，[两项补验](../../runs/test-runner/20261124-native-result-job-fixtures/report.json)通过。产品未改；metadata unit与真实AQE Job/receipt/恢复运行范围分别保留，未覆盖实际取消排空、末端download/retain丢失及重入取消的完整验收。35文件固定源码独立审查无确认产品finding，文档实施前现状P3已修，fixture修订另待delta复审。
+Native Job B恢复运行记录：[17main集中](../../runs/test-runner/20261124-native-result-job-resume-r2/report.json)15main及documentation通过，两个新增fixture错误按真实ThreadContext和Coordinator持有寿命修正后，[两项补验](../../runs/test-runner/20261124-native-result-job-fixtures/report.json)通过。产品未改；metadata unit与真实AQE Job/receipt/恢复运行范围分别保留，该首轮恢复报告当时未覆盖取消排空、末端download/retain丢失及重入取消；后继三项直接实证及剩余边界见下段。35文件固定源码独立审查无确认产品finding，文档实施前现状P3已修，fixture修订另待delta复审。
 
 [独立生命周期/末端恢复网络](../../runs/test-runner/20261124-native-job-lifecycle-final-attempts/report.json)及documentation通过：新增3执行核publication后listener重入cancel=false及原异常action交付、Job注册后非阻塞拒绝result reserve配合异步真实cancel/排空、final completed后精确删一个非空真实Worker结果文件→原final fetch resubmission→同Job/新round/新selected Attempt，源3map复用、完整袋/回链/最后根释放。测试不改产品、RPC或执行权威。取消异常observer.close与failure listener核同原exception_ptr，外部run规范化新Cancelled仅核类型；原selected history被失效后状态是invalidated，不按累计selected计数。只证明派发前取消及LocalFile下载恢复，Remote retain失败/Worker运行中取消/完整application宿主仍未证。新增delta尚待独立复审。
+
+本增量[正式PG spark-read](../../runs/test-runner/20261124-native-job-pg/report.json)通过；[acceptance](../../runs/pg-resident-kgd81qe3/spark-read-acceptance.json)32正例/23拒绝，实际Master query-history含native Job注册/成功事件，认证QueryService::bind_execution私有附件到RemotePartitions交付，并不证明retain故障恢复。03ed21eb完整4文件测试/docs独立复审未发现新增测试缺陷，指出80行及首轮恢复记录残留旧待验状态，现已原位修正；review只读核实际报告未自行运行。
