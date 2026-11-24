@@ -48,20 +48,34 @@ LogicalPlan::Ptr TypeCoercionRule::propagate_types(const Ptr &plan) {
     if (changed.empty()) return plan;
     const AttributeMap<AttributePtr> input_map(std::move(changed));
     return plan->transform_expressions([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (const auto *reference = dynamic_cast<const AttributeReference *>(expression.get())) {
+        if (const auto *reference = dynamic_cast<const AttributeReference *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             if (auto replacement = input_map.get(*reference)) return *replacement;
         }
         return {};
     });
 }
-CombinedTypeCoercionRule::CombinedTypeCoercionRule(Rules rules, std::string name, bool testing_rules)
-    : TypeCoercionRule(std::move(name), testing_rules), rules_(std::move(rules)) {
-    for (const auto &rule : rules_) if (!rule) throw std::invalid_argument("null combined type coercion rule");
+CombinedTypeCoercionRule::BaseGCArgs CombinedTypeCoercionRule::prepare_base(
+    PlanningOwnerAccess &access, Rules rules, std::string name, bool testing_rules) {
+    std::vector<cppgc::Member<const TypeCoercionRule>> stored;
+    stored.reserve(rules.size());
+    for (const auto &rule : rules) {
+        if (!rule) throw std::invalid_argument("null combined type coercion rule");
+        stored.push_back(access.member(rule));
+    }
+    return {std::move(name), testing_rules, {std::move(stored)}};
 }
+CombinedTypeCoercionRule::GCArgs CombinedTypeCoercionRule::prepare(
+    PlanningOwnerAccess &access, Rules rules, std::string name, bool testing_rules) {
+    return {prepare_base(access, std::move(rules), std::move(name), testing_rules)};
+}
+CombinedTypeCoercionRule::CombinedTypeCoercionRule(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : CombinedTypeCoercionRule(access, std::move(args.base)) {}
+CombinedTypeCoercionRule::CombinedTypeCoercionRule(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
+    : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
 Expression::Rule CombinedTypeCoercionRule::transform() const {
-    struct Step { std::shared_ptr<const TypeCoercionRule> owner; Expression::Rule transform; };
+    struct Step { PlanningBorrow<const TypeCoercionRule> owner; Expression::Rule transform; };
     std::vector<Step> transforms;
-    for (const auto &rule : rules_) {
+    for (const auto &rule : rules()) {
         auto transform = rule->transform();
         if (!transform) throw std::invalid_argument("missing combined type coercion transform");
         transforms.push_back({rule, std::move(transform)});

@@ -31,61 +31,61 @@ void require_complete(const AnnotatedType &type) {
 }
 Expression::Ptr IfTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null IfTypeCoercion expression");
-    const auto *conditional = dynamic_cast<const If *>(expression.get());
+    const auto *conditional = dynamic_cast<const If *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!conditional) return expression;
     const auto left = type_of(conditional->true_value()), right = type_of(conditional->false_value());
-    if (!same_type(left, right, names_equal_)) {
-        if (!wider_) throw UnsupportedAnalysisPath("IfTypeCoercion native wider-type service unavailable");
-        const auto common = wider_(conditional->true_value(), conditional->false_value());
+    if (!same_type(left, right, names_equal_value())) {
+        if (!wider_value()) throw UnsupportedAnalysisPath("IfTypeCoercion native wider-type service unavailable");
+        const auto common = wider_value()(conditional->true_value(), conditional->false_value());
         if (!common) return expression;
         require_complete(*common);
         const auto convert = [&](const Expression::Ptr &child, const AnnotatedType &type) -> Expression::Ptr {
-            if (same_type(type, *common, names_equal_)) return child;
+            if (same_type(type, *common, names_equal_value())) return child;
             return cast(child, common->native_type)->with_target_annotations(common->annotations);
         };
-        return std::make_shared<If>(conditional->predicate(), convert(conditional->true_value(), left), convert(conditional->false_value(), right));
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, conditional->predicate(), convert(conditional->true_value(), left), convert(conditional->false_value(), right)); }();
     }
     if (conditional->predicate()->data_type().id() == duckdb::LogicalTypeId::SQLNULL) {
-        if (const auto *literal = dynamic_cast<const Literal *>(conditional->predicate().get()); literal && literal->value().IsNull())
-            return std::make_shared<If>(std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN)), conditional->true_value(), conditional->false_value());
-        return std::make_shared<If>(cast(conditional->predicate(), duckdb::LogicalType::BOOLEAN), conditional->true_value(), conditional->false_value());
+        if (const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = conditional->predicate(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); literal && literal->value().IsNull())
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN)); }(), conditional->true_value(), conditional->false_value()); }();
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, cast(conditional->predicate(), duckdb::LogicalType::BOOLEAN), conditional->true_value(), conditional->false_value()); }();
     }
     return expression;
 }
 Expression::Ptr CaseWhenTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null CaseWhenTypeCoercion expression");
-    const auto *conditional = dynamic_cast<const CaseWhen *>(expression.get());
+    const auto *conditional = dynamic_cast<const CaseWhen *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!conditional) return expression;
     std::vector<AnnotatedType> types;
     for (const auto &branch : conditional->branches()) types.emplace_back(branch.second->data_type(), branch.second->type_annotations());
     if (conditional->else_value()) types.emplace_back(conditional->else_value()->data_type(), conditional->else_value()->type_annotations());
-    if (types.size() <= 1 || std::all_of(types.begin() + 1, types.end(), [&](const auto &type) { return same_type(types[0], type, names_equal_); })) return expression;
-    if (!wider_) throw UnsupportedAnalysisPath("CaseWhenTypeCoercion native wider-common-type service unavailable");
+    if (types.size() <= 1 || std::all_of(types.begin() + 1, types.end(), [&](const auto &type) { return same_type(types[0], type, names_equal_value()); })) return expression;
+    if (!wider_value()) throw UnsupportedAnalysisPath("CaseWhenTypeCoercion native wider-common-type service unavailable");
     Expression::Children values;
     for (const auto &branch : conditional->branches()) values.push_back(branch.second);
     if (conditional->else_value()) values.push_back(conditional->else_value());
-    const auto common = wider_(values, bool(conditional->else_value()));
+    const auto common = wider_value()(values, bool(conditional->else_value()));
     if (!common) return expression;
     require_complete(*common);
     const auto convert = [&](const Expression::Ptr &child) -> Expression::Ptr {
-        if (same_type(type_of(child), *common, names_equal_)) return child;
+        if (same_type(type_of(child), *common, names_equal_value())) return child;
         return cast(child, common->native_type)->with_target_annotations(common->annotations);
     };
     auto branches = conditional->branches();
     for (auto &branch : branches) branch.second = convert(branch.second);
     auto fallback = conditional->else_value() ? convert(conditional->else_value()) : Expression::Ptr{};
-    return std::make_shared<CaseWhen>(std::move(branches), std::move(fallback));
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhen>::make(access, std::move(branches), std::move(fallback)); }();
 }
 Expression::Rule IfCoercion::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (!expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };
 }
 Expression::Rule CaseWhenCoercion::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (dynamic_cast<const CaseWhen *>(expression.get()) && !expression->children_resolved()) return {};
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+        if (dynamic_cast<const CaseWhen *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };

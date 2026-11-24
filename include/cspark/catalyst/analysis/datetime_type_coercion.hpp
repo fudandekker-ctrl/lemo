@@ -20,14 +20,24 @@
 namespace cspark::catalyst {
 // The helpers select source Cast placement. The query-owned backend factory
 // binds Cast; neither helper converts values or selects a global plan.
-class DateTimeOperationsTypeCoercion final : public CastSupport {
+class DateTimeOperationsTypeCoercion final : public execution::PlanningHeapObject, public CastSupport {
+private:
+    struct GCArgs { PreparedCast cast;  };
+    friend struct NodeFactory<DateTimeOperationsTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CastFactory factory = {}) { return {prepare_cast(access, factory)}; }
 public:
-    explicit DateTimeOperationsTypeCoercion(CastFactory factory = {}) : CastSupport(std::move(factory)) {}
+    DateTimeOperationsTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), CastSupport(access, std::move(args.cast)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 };
-class AnsiDateTimeOperationsTypeCoercion final : public CastSupport {
+class AnsiDateTimeOperationsTypeCoercion final : public execution::PlanningHeapObject, public CastSupport {
+private:
+    struct GCArgs { PreparedCast cast;  };
+    friend struct NodeFactory<AnsiDateTimeOperationsTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CastFactory factory = {}) { return {prepare_cast(access, factory)}; }
 public:
-    explicit AnsiDateTimeOperationsTypeCoercion(CastFactory factory = {}) : CastSupport(std::move(factory)) {}
+    AnsiDateTimeOperationsTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), CastSupport(access, std::move(args.cast)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 };
 } // namespace cspark::catalyst

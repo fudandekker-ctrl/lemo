@@ -23,25 +23,25 @@
 namespace cspark::catalyst {
 namespace { bool string(const Expression::Ptr &e) { return e->data_type().id() == duckdb::LogicalTypeId::VARCHAR; } }
 std::optional<AnnotatedType> AnsiStringPromotionTypeCoercion::find_wider_type_for_string(const AnnotatedType &left, const AnnotatedType &right) const {
-    if (!wider_) throw UnsupportedAnalysisPath("ANSI string wider-type service unavailable");
-    return wider_(left, right);
+    if (!wider_value()) throw UnsupportedAnalysisPath("ANSI string wider-type service unavailable");
+    return wider_value()(left, right);
 }
-std::optional<AnnotatedType> AnsiStringPromotionTypeCoercion::find_wider_type_for_string(const std::shared_ptr<const BinaryOperator> &expression) const {
+std::optional<AnnotatedType> AnsiStringPromotionTypeCoercion::find_wider_type_for_string(const PlanningBorrow<const BinaryOperator> &expression) const {
     if (!expression) throw std::invalid_argument("null ANSI string binary expression");
-    if (!binary_) throw UnsupportedAnalysisPath("ANSI string binary-type service unavailable");
-    return binary_(expression);
+    if (!binary_value()) throw UnsupportedAnalysisPath("ANSI string binary-type service unavailable");
+    return binary_value()(expression);
 }
 Expression::Ptr AnsiStringPromotionTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null AnsiStringPromotionTypeCoercion expression");
-    if (auto binary = std::dynamic_pointer_cast<const BinaryOperator>(expression)) {
+    if (auto binary = CurrentAccess::get().cast<const BinaryOperator>(expression)) {
         if (find_wider_type_for_string(binary)) {
             auto target = find_wider_type_for_string(binary);
             if (!target || !target->native_type.IsComplete()) throw std::logic_error("ANSI string target changed or is incomplete");
             const auto convert = [&](const Expression::Ptr &child) -> Expression::Ptr {
                 if (child->data_type() == duckdb::LogicalType::SQLNULL) {
-                    const auto *literal = dynamic_cast<const Literal *>(child.get());
+                    const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
                     if (!literal || !literal->value().IsNull()) throw UnsupportedAnalysisPath("ANSI string nonliteral NullType elimination is not qualified");
-                    return std::make_shared<Literal>(duckdb::Value(target->native_type), target->annotations);
+                    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(target->native_type), target->annotations); }();
                 }
                 if (AnnotatedType(child->data_type(), child->type_annotations()) == *target) return child;
                 return cast(child, target->native_type)->with_target_annotations(target->annotations);
@@ -51,19 +51,19 @@ Expression::Ptr AnsiStringPromotionTypeCoercion::apply(const Expression::Ptr &ex
             return expression->with_new_children({std::move(left), std::move(right)});
         }
     }
-    if (const auto *abs = dynamic_cast<const Abs *>(expression.get()); abs && string(abs->child())) {
-        auto result = CurrentOrigin::with_origin(expression->origin(), [&] { return std::make_shared<Abs>(cast(abs->child(), duckdb::LogicalType::DOUBLE), abs->fail_on_error()); });
+    if (const auto *abs = dynamic_cast<const Abs *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); abs && string(abs->child())) {
+        auto result = CurrentOrigin::with_origin(expression->origin(), [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Abs>::make(access, cast(abs->child(), duckdb::LogicalType::DOUBLE), abs->fail_on_error()); }(); });
         result->copy_tags_from(*expression);
         return result;
     }
-    if (const auto *minus = dynamic_cast<const UnaryMinus *>(expression.get()); minus && string(minus->child()))
+    if (const auto *minus = dynamic_cast<const UnaryMinus *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); minus && string(minus->child()))
         return expression->with_new_children({cast(minus->child(), duckdb::LogicalType::DOUBLE)});
-    if (const auto *positive = dynamic_cast<const UnaryPositive *>(expression.get()); positive && string(positive->child())) {
-        auto result = CurrentOrigin::with_origin(expression->origin(), [&] { return std::make_shared<UnaryPositive>(cast(positive->child(), duckdb::LogicalType::DOUBLE)); });
+    if (const auto *positive = dynamic_cast<const UnaryPositive *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); positive && string(positive->child())) {
+        auto result = CurrentOrigin::with_origin(expression->origin(), [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<UnaryPositive>::make(access, cast(positive->child(), duckdb::LogicalType::DOUBLE)); }(); });
         result->copy_tags_from(*expression);
         return result;
     }
-    if (dynamic_cast<const DateAdd *>(expression.get()) || dynamic_cast<const DateSub *>(expression.get())) {
+    if (dynamic_cast<const DateAdd *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const DateSub *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         const auto &children = expression->children();
         if (string(children[0])) return expression->with_new_children({cast(children[0], duckdb::LogicalType::DATE), children[1]});
         if (string(children[1])) return expression->with_new_children({children[0], cast(children[1], duckdb::LogicalType::INTEGER)});
@@ -73,7 +73,7 @@ Expression::Ptr AnsiStringPromotionTypeCoercion::apply(const Expression::Ptr &ex
     return expression;
 }
 Expression::Rule AnsiPromoteStrings::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (!expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));

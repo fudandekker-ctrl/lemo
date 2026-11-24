@@ -19,19 +19,33 @@
 #include "cspark/catalyst/analysis/cast_support.hpp"
 #include "cspark/catalyst/analysis/type_coercion_rule.hpp"
 namespace cspark::catalyst {
-class DivisionTypeCoercion final : public CastSupport {
+class DivisionTypeCoercion final : public execution::PlanningHeapObject, public CastSupport {
+private:
+    struct GCArgs { PreparedCast cast;  };
+    friend struct NodeFactory<DivisionTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CastFactory factory = {}) { return {prepare_cast(access, factory)}; }
 public:
-    explicit DivisionTypeCoercion(CastFactory factory = {}) : CastSupport(std::move(factory)) {}
+    DivisionTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), CastSupport(access, std::move(args.cast)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 };
 class Division final : public TypeCoercionRule {
 public:
-    explicit Division(std::shared_ptr<const DivisionTypeCoercion> helper, bool testing_rules = false)
-        : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$Division", testing_rules), helper_(std::move(helper)) {
-        if (!helper_) throw std::invalid_argument("Division requires native services");
+    private:
+    struct GCArgs { std::string rule_name; bool testing; std::tuple<cppgc::Member<const DivisionTypeCoercion>> fields; };
+    friend struct NodeFactory<Division>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const DivisionTypeCoercion> helper, bool testing_rules = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$Division");
+        if (!helper) throw std::invalid_argument("Division requires native services");
+        return {std::move(rule_name), testing_rules, {access.member(helper)}};
     }
+public:
+    Division(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { TypeCoercionRule::Trace(visitor); fields_.Trace(visitor); }
     Expression::Rule transform() const override;
 private:
-    const std::shared_ptr<const DivisionTypeCoercion> helper_;
+    PlanningBorrow<const DivisionTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const DivisionTypeCoercion>> fields_;
 };
 } // namespace cspark::catalyst

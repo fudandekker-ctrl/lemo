@@ -21,14 +21,25 @@
 namespace cspark::catalyst {
 class CollationTypeCasts final : public TypeCoercionRule {
 public:
-    using NativeCoercion = std::function<Expression::Ptr(const Expression::Ptr &)>;
-    explicit CollationTypeCasts(NativeCoercion native_coercion)
-        : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.CollationTypeCasts"),
-          native_coercion_(std::move(native_coercion)) {
-        if (!native_coercion_) throw std::invalid_argument("missing native collation coercion");
+    using NativeCoercion = PlanningClosure<Expression::Ptr(const Expression::Ptr &)>;
+private:
+    using CoercionStored = typename FieldCodec<NativeCoercion>::Stored;
+    struct GCArgs { std::string name; std::tuple<CoercionStored> fields; };
+    friend struct NodeFactory<CollationTypeCasts>;
+    static GCArgs prepare(PlanningOwnerAccess &access, NativeCoercion coercion) {
+        if (!coercion) throw std::invalid_argument("missing native collation coercion");
+        return {"org.apache.spark.sql.catalyst.analysis.CollationTypeCasts",
+            {FieldCodec<NativeCoercion>::store(access, std::move(coercion))}};
+    }
+public:
+    CollationTypeCasts(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        TypeCoercionRule::Trace(visitor);
+        fields_.Trace(visitor);
     }
     Expression::Rule transform() const override {
-        return [coercion = native_coercion_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+        return [coercion = native_coercion()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
             if (!expression->children_resolved()) return expression;
             auto result = coercion(expression);
             if (!result) throw std::logic_error("native collation coercion returned null");
@@ -36,6 +47,10 @@ public:
         };
     }
 private:
-    const NativeCoercion native_coercion_;
+    NativeCoercion native_coercion() const {
+        auto access = CurrentAccess::get();
+        return FieldRead<CoercionStored>::read(access, fields_.get<0>());
+    }
+    PlanningFields<CoercionStored> fields_;
 };
 } // namespace cspark::catalyst

@@ -20,23 +20,23 @@
 #include "cspark/catalyst/expressions/window_expressions.hpp"
 namespace cspark::catalyst {
 Expression::Ptr WindowFrameTypeCoercion::create_boundary_cast(const Expression::Ptr &boundary, const AnnotatedType &target) const {
-    if (dynamic_cast<const SpecialFrameBoundary *>(boundary.get())) return boundary;
+    if (dynamic_cast<const SpecialFrameBoundary *>([&] { const auto planning_checked_borrow = boundary; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return boundary;
     // Spark TimestampType is an instant; TimestampNTZType is not exempt.
     // Native TIMESTAMP_TZ and TIMESTAMP retain this distinction.
     if (target.native_type.id() == duckdb::LogicalTypeId::DATE || target.native_type.id() == duckdb::LogicalTypeId::TIMESTAMP_TZ) return boundary;
     const AnnotatedType source(boundary->data_type(), boundary->type_annotations());
     if (source == target) return boundary;
-    if (!can_cast_) throw UnsupportedAnalysisPath("WindowFrameTypeCoercion native cast qualification unavailable");
-    const auto allowed = can_cast_(source, target);
+    if (!can_cast_value()) throw UnsupportedAnalysisPath("WindowFrameTypeCoercion native cast qualification unavailable");
+    const auto allowed = can_cast_value()(source, target);
     if (!allowed) throw UnsupportedAnalysisPath("WindowFrameTypeCoercion native cast domain is not qualified");
     if (!*allowed) return boundary;
     return cast(boundary, target.native_type)->with_target_annotations(target.annotations);
 }
 Expression::Ptr WindowFrameTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null WindowFrameTypeCoercion expression");
-    const auto *spec = dynamic_cast<const WindowSpecDefinition *>(expression.get());
+    const auto *spec = dynamic_cast<const WindowSpecDefinition *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!spec || spec->order_spec().size() != 1) return expression;
-    const auto frame = std::dynamic_pointer_cast<const SpecifiedWindowFrame>(spec->frame_specification());
+    const auto frame = CurrentAccess::get().cast<const SpecifiedWindowFrame>(spec->frame_specification());
     if (!frame || !(frame->frame_type() == RangeFrame)) return expression;
     const auto order = spec->order_spec()[0];
     const AnnotatedType target(order->data_type(), order->type_annotations());
@@ -45,12 +45,12 @@ Expression::Ptr WindowFrameTypeCoercion::apply(const Expression::Ptr &expression
     // Preserve valid native preparation facts when source boundaries did not
     // change. Rebuilding an identical source frame must not erase C++ proofs.
     if (lower == frame->lower() && upper == frame->upper()) return expression;
-    auto replacement = std::make_shared<SpecifiedWindowFrame>(RangeFrame, std::move(lower), std::move(upper));
-    return std::make_shared<WindowSpecDefinition>(spec->partition_spec(), spec->order_spec(), std::move(replacement));
+    auto replacement = [&] { auto access = CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, RangeFrame, std::move(lower), std::move(upper)); }();
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowSpecDefinition>::make(access, spec->partition_spec(), spec->order_spec(), std::move(replacement)); }();
 }
 Expression::Rule WindowFrameCoercion::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (const auto *spec = dynamic_cast<const WindowSpecDefinition *>(expression.get());
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+        if (const auto *spec = dynamic_cast<const WindowSpecDefinition *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             spec && spec->order_spec().size() == 1 && !spec->order_spec()[0]->resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));

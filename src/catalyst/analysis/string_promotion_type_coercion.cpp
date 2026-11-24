@@ -27,7 +27,7 @@ bool source_timestamp(const Expression::Ptr &e) { return e->data_type() == duckd
 }
 Expression::Ptr StringPromotionTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null StringPromotionTypeCoercion expression");
-    if (const auto *arithmetic = dynamic_cast<const BinaryArithmetic *>(expression.get())) {
+    if (const auto *arithmetic = dynamic_cast<const BinaryArithmetic *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (string(arithmetic->left()) && !interval(arithmetic->right()))
             return expression->with_new_children({cast(arithmetic->left(), duckdb::LogicalType::DOUBLE), arithmetic->right()});
         if (string(arithmetic->right()) && !interval(arithmetic->left()))
@@ -39,20 +39,20 @@ Expression::Ptr StringPromotionTypeCoercion::apply(const Expression::Ptr &expres
         if (source_timestamp(equal->first) && string(equal->second))
             return expression->with_new_children({equal->first, cast(equal->second, duckdb::LogicalType::TIMESTAMP_TZ)});
     }
-    auto comparison = std::dynamic_pointer_cast<const BinaryComparison>(expression);
+    auto comparison = CurrentAccess::get().cast<const BinaryComparison>(expression);
     if (!comparison) return expression;
-    if (!common_) throw UnsupportedAnalysisPath("StringPromotionTypeCoercion native comparison type service unavailable");
-    if (!common_(comparison)) return expression;
+    if (!common_value()) throw UnsupportedAnalysisPath("StringPromotionTypeCoercion native comparison type service unavailable");
+    if (!common_value()(comparison)) return expression;
     // The fixed source asks twice: the guard and the selected body.
-    const auto target = common_(comparison);
+    const auto target = common_value()(comparison);
     if (!target || !target->native_type.IsComplete())
         throw std::logic_error("native string promotion common type changed or is incomplete");
     const auto convert = [&](const Expression::Ptr &child) -> Expression::Ptr {
         if (child->data_type() == duckdb::LogicalType::SQLNULL) {
-            const auto *literal = dynamic_cast<const Literal *>(child.get());
+            const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             if (!literal || !literal->value().IsNull())
                 throw UnsupportedAnalysisPath("StringPromotionTypeCoercion nonliteral NullType elimination is not qualified");
-            return std::make_shared<Literal>(duckdb::Value(target->native_type), target->annotations);
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(target->native_type), target->annotations); }();
         }
         if (AnnotatedType(child->data_type(), child->type_annotations()) == *target) return child;
         return cast(child, target->native_type)->with_target_annotations(target->annotations);
@@ -62,7 +62,7 @@ Expression::Ptr StringPromotionTypeCoercion::apply(const Expression::Ptr &expres
     return expression->with_new_children({std::move(left), std::move(right)});
 }
 Expression::Rule PromoteStrings::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (!expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));

@@ -19,24 +19,41 @@
 #include "cspark/catalyst/analysis/type_coercion_rule.hpp"
 #include "cspark/catalyst/expressions/expects_input_types.hpp"
 namespace cspark::catalyst {
-class ConcatTypeCoercion final {
+class ConcatTypeCoercion final : public execution::PlanningHeapObject {
 public:
-    using ImplicitCast = std::function<std::optional<Expression::Ptr>(const Expression::Ptr &, const NativeInputType &)>;
-    explicit ConcatTypeCoercion(ImplicitCast implicit_cast = {}, bool concat_binary_as_string = false)
-        : implicit_cast_(std::move(implicit_cast)), concat_binary_as_string_(concat_binary_as_string) {}
+    using ImplicitCast = PlanningClosure<std::optional<Expression::Ptr>(const Expression::Ptr &, const NativeInputType &)>;
+private:
+    struct GCArgs { std::tuple<typename FieldCodec<ImplicitCast>::Stored, bool> fields; };
+    friend struct NodeFactory<ConcatTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, ImplicitCast implicit_cast = {}, bool concat_binary_as_string = false) { return {{FieldCodec<ImplicitCast>::store(access, implicit_cast), concat_binary_as_string}}; }
+public:
+    ConcatTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 private:
-    const ImplicitCast implicit_cast_;
-    const bool concat_binary_as_string_;
+
+private:
+    ImplicitCast implicit_cast_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<ImplicitCast>::Stored>::read(access, fields_.get<0>()); }
+    bool concat_binary_as_string_value() const { return fields_.get<1>(); }
+    PlanningFields<typename FieldCodec<ImplicitCast>::Stored, bool> fields_;
 };
 class ConcatCoercion final : public TypeCoercionRule {
 public:
-    explicit ConcatCoercion(std::shared_ptr<const ConcatTypeCoercion> helper, bool testing_rules = false)
-        : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$ConcatCoercion", testing_rules), helper_(std::move(helper)) {
-        if (!helper_) throw std::invalid_argument("ConcatCoercion requires native services");
+private:
+    struct GCArgs { std::string rule_name; bool testing; std::tuple<cppgc::Member<const ConcatTypeCoercion>> fields; };
+    friend struct NodeFactory<ConcatCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const ConcatTypeCoercion> helper, bool testing_rules = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$ConcatCoercion");
+        if (!helper) throw std::invalid_argument("ConcatCoercion requires native services");
+        return {std::move(rule_name), testing_rules, {access.member(helper)}};
     }
+public:
+    ConcatCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { TypeCoercionRule::Trace(visitor); fields_.Trace(visitor); }
     Expression::Rule transform() const override;
 private:
-    const std::shared_ptr<const ConcatTypeCoercion> helper_;
+    PlanningBorrow<const ConcatTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const ConcatTypeCoercion>> fields_;
 };
 } // namespace cspark::catalyst

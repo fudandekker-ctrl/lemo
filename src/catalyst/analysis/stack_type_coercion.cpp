@@ -20,19 +20,20 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 namespace cspark::catalyst {
 Expression::Ptr StackTypeCoercion::apply(const Expression::Ptr &expression) const {
-    auto stack = std::dynamic_pointer_cast<const Stack>(expression);
+    auto stack = CurrentAccess::get().cast<const Stack>(expression);
     if (!expression) throw std::invalid_argument("null StackTypeCoercion expression");
     if (!stack || !stack->has_foldable_num_rows()) return expression;
     auto prepared = stack;
-    auto children = stack->children();
+    const auto original_children = stack->children();
+    Expression::Children children(original_children.begin(), original_children.end());
     for (size_t i = 1; i < children.size(); ++i) {
-        const auto *literal = dynamic_cast<const Literal *>(children[i].get());
+        const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = children[i]; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!literal || !literal->value().IsNull() || literal->data_type() != duckdb::LogicalType::SQLNULL) continue;
         // Source Stack.numRows is lazy. No binding (or value evaluation) occurs
         // until findDataType is actually needed for this exact NULL pattern.
         if (!prepared->binding_matches_input()) {
-            if (!binder_) throw UnsupportedAnalysisPath("StackTypeCoercion native row-count binding unavailable");
-            prepared = binder_(stack);
+            if (!binder_value()) throw UnsupportedAnalysisPath("StackTypeCoercion native row-count binding unavailable");
+            prepared = binder_value()(stack);
             if (!prepared || !prepared->binding_matches_input() || prepared->children().size() != children.size())
                 throw std::logic_error("native Stack binder returned an incompatible descriptor");
             for (size_t j = 0; j < children.size(); ++j)
@@ -44,13 +45,13 @@ Expression::Ptr StackTypeCoercion::apply(const Expression::Ptr &expression) cons
         if (prepared->num_rows() < 1) throw UnsupportedAnalysisPath("StackTypeCoercion invalid-row NULL diagnostic domain is not qualified");
         const auto type = prepared->find_data_type(i);
         if (!type.native_type.IsComplete()) throw std::logic_error("Stack findDataType returned incomplete type");
-        children[i] = std::make_shared<Literal>(duckdb::Value(type.native_type), type.annotations);
+        children[i] = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(type.native_type), type.annotations); }();
     }
     return prepared->with_new_children(std::move(children));
 }
 Expression::Rule StackCoercion::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (dynamic_cast<const Stack *>(expression.get()) && !expression->children_resolved()) return {};
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+        if (dynamic_cast<const Stack *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };

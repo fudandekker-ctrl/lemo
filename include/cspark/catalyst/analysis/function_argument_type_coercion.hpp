@@ -22,31 +22,52 @@ namespace cspark::catalyst {
 struct FunctionArgumentTypeCoercionBindings {
     // Immutable owner/value context lets the backend apply the corresponding
     // native operator's type binding, without transferring computation here.
-    using FindWiderType = std::function<std::optional<AnnotatedType>(const Expression &, const Expression::Children &)>;
+    using FindWiderType = PlanningClosure<std::optional<AnnotatedType>(const Expression &, const Expression::Children &)>;
     FindWiderType wider_common;
     FindWiderType wider_without_string_promotion;
     CastSupport::CastFactory cast;
-    FieldNameEquality names_equal;
+    PlanningFieldNameEquality names_equal;
 };
-class FunctionArgumentTypeCoercion final : public CastSupport {
+class FunctionArgumentTypeCoercion final : public execution::PlanningHeapObject, public CastSupport {
+private:
+    struct GCArgs { PreparedCast cast; std::tuple<typename FieldCodec<FunctionArgumentTypeCoercionBindings::FindWiderType>::Stored, typename FieldCodec<FunctionArgumentTypeCoercionBindings::FindWiderType>::Stored, typename FieldCodec<PlanningFieldNameEquality>::Stored> fields; };
+    friend struct NodeFactory<FunctionArgumentTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, FunctionArgumentTypeCoercionBindings bindings = {}) { return {prepare_cast(access, bindings.cast), {FieldCodec<FunctionArgumentTypeCoercionBindings::FindWiderType>::store(access, bindings.wider_common), FieldCodec<FunctionArgumentTypeCoercionBindings::FindWiderType>::store(access, bindings.wider_without_string_promotion), FieldCodec<PlanningFieldNameEquality>::store(access, bindings.names_equal)}}; }
 public:
-    explicit FunctionArgumentTypeCoercion(FunctionArgumentTypeCoercionBindings bindings = {})
-        : CastSupport(std::move(bindings.cast)), wider_(std::move(bindings.wider_common)), without_string_(std::move(bindings.wider_without_string_promotion)), names_equal_(std::move(bindings.names_equal)) {}
+    FunctionArgumentTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), CastSupport(access, std::move(args.cast)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); fields_.Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 private:
     bool have_same_type(const Expression::Children &) const;
     Expression::Children convert(const Expression &, const Expression::Children &, const FunctionArgumentTypeCoercionBindings::FindWiderType &) const;
-    const FunctionArgumentTypeCoercionBindings::FindWiderType wider_, without_string_;
-    const FieldNameEquality names_equal_;
+
+private:
+    FunctionArgumentTypeCoercionBindings::FindWiderType wider_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<FunctionArgumentTypeCoercionBindings::FindWiderType>::Stored>::read(access, fields_.get<0>()); }
+    FunctionArgumentTypeCoercionBindings::FindWiderType without_string_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<FunctionArgumentTypeCoercionBindings::FindWiderType>::Stored>::read(access, fields_.get<1>()); }
+    FieldNameEquality names_equal_value() const {
+        auto access = CurrentAccess::get();
+        const auto callback = FieldRead<typename FieldCodec<PlanningFieldNameEquality>::Stored>::read(access, fields_.get<2>());
+        return callback ? FieldNameEquality([callback](const std::string &a, const std::string &b) { return callback(a, b); }) : FieldNameEquality{};
+    }
+    PlanningFields<typename FieldCodec<FunctionArgumentTypeCoercionBindings::FindWiderType>::Stored, typename FieldCodec<FunctionArgumentTypeCoercionBindings::FindWiderType>::Stored, typename FieldCodec<PlanningFieldNameEquality>::Stored> fields_;
 };
 class FunctionArgumentConversion final : public TypeCoercionRule {
 public:
-    explicit FunctionArgumentConversion(std::shared_ptr<const FunctionArgumentTypeCoercion> helper, bool testing_rules = false)
-        : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$FunctionArgumentConversion", testing_rules), helper_(std::move(helper)) {
-        if (!helper_) throw std::invalid_argument("FunctionArgumentConversion requires native services");
+private:
+    struct GCArgs { std::string rule_name; bool testing; std::tuple<cppgc::Member<const FunctionArgumentTypeCoercion>> fields; };
+    friend struct NodeFactory<FunctionArgumentConversion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const FunctionArgumentTypeCoercion> helper, bool testing_rules = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$FunctionArgumentConversion");
+        if (!helper) throw std::invalid_argument("FunctionArgumentConversion requires native services");
+        return {std::move(rule_name), testing_rules, {access.member(helper)}};
     }
+public:
+    FunctionArgumentConversion(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { TypeCoercionRule::Trace(visitor); fields_.Trace(visitor); }
     Expression::Rule transform() const override;
 private:
-    const std::shared_ptr<const FunctionArgumentTypeCoercion> helper_;
+    PlanningBorrow<const FunctionArgumentTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const FunctionArgumentTypeCoercion>> fields_;
 };
 } // namespace cspark::catalyst

@@ -19,19 +19,33 @@
 #include "cspark/catalyst/analysis/cast_support.hpp"
 #include "cspark/catalyst/analysis/type_coercion_rule.hpp"
 namespace cspark::catalyst {
-class IntegralDivisionTypeCoercion final : public CastSupport {
+class IntegralDivisionTypeCoercion final : public execution::PlanningHeapObject, public CastSupport {
+private:
+    struct GCArgs { PreparedCast cast;  };
+    friend struct NodeFactory<IntegralDivisionTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CastFactory factory = {}) { return {prepare_cast(access, factory)}; }
 public:
-    explicit IntegralDivisionTypeCoercion(CastFactory factory = {}) : CastSupport(std::move(factory)) {}
+    IntegralDivisionTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), CastSupport(access, std::move(args.cast)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 };
 class IntegralDivision final : public TypeCoercionRule {
 public:
-    explicit IntegralDivision(std::shared_ptr<const IntegralDivisionTypeCoercion> helper, bool testing_rules = false)
-        : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$IntegralDivision", testing_rules), helper_(std::move(helper)) {
-        if (!helper_) throw std::invalid_argument("IntegralDivision requires native services");
+    private:
+    struct GCArgs { std::string rule_name; bool testing; std::tuple<cppgc::Member<const IntegralDivisionTypeCoercion>> fields; };
+    friend struct NodeFactory<IntegralDivision>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const IntegralDivisionTypeCoercion> helper, bool testing_rules = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$IntegralDivision");
+        if (!helper) throw std::invalid_argument("IntegralDivision requires native services");
+        return {std::move(rule_name), testing_rules, {access.member(helper)}};
     }
+public:
+    IntegralDivision(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { TypeCoercionRule::Trace(visitor); fields_.Trace(visitor); }
     Expression::Rule transform() const override;
 private:
-    const std::shared_ptr<const IntegralDivisionTypeCoercion> helper_;
+    PlanningBorrow<const IntegralDivisionTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const IntegralDivisionTypeCoercion>> fields_;
 };
 } // namespace cspark::catalyst

@@ -32,7 +32,7 @@ bool array_type(const Expression::Ptr &e) {
 }
 }
 bool FunctionArgumentTypeCoercion::have_same_type(const Expression::Children &children) const {
-    return children.size()<=1 || std::all_of(children.begin()+1,children.end(),[&](const auto &child){return same_type(type_of(children[0]),type_of(child),names_equal_);});
+    return children.size()<=1 || std::all_of(children.begin()+1,children.end(),[&](const auto &child){return same_type(type_of(children[0]),type_of(child),names_equal_value());});
 }
 Expression::Children FunctionArgumentTypeCoercion::convert(const Expression &owner, const Expression::Children &children,
     const FunctionArgumentTypeCoercionBindings::FindWiderType &finder) const {
@@ -42,40 +42,40 @@ Expression::Children FunctionArgumentTypeCoercion::convert(const Expression &own
     if (!target->native_type.IsComplete()) throw std::logic_error("native function argument coercion returned incomplete common type");
     Expression::Children result;
     for (const auto &child:children) {
-        if (same_type(type_of(child),*target,names_equal_)) result.push_back(child);
+        if (same_type(type_of(child),*target,names_equal_value())) result.push_back(child);
         else result.push_back(cast(child,target->native_type)->with_target_annotations(target->annotations));
     }
     return result;
 }
 Expression::Ptr FunctionArgumentTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null FunctionArgumentTypeCoercion expression");
-    if (const auto *array=dynamic_cast<const CreateArray *>(expression.get()); array && !have_same_type(array->children()))
-        return array->with_new_children(convert(*array,array->children(),wider_));
-    if (const auto *concat=dynamic_cast<const Concat *>(expression.get()); concat &&
-        std::all_of(concat->children().begin(),concat->children().end(),array_type) && !have_same_type(concat->children()))
+    if (const auto *array=dynamic_cast<const CreateArray *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); array && !have_same_type([&] { const auto view = array->children(); return Expression::Children(view.begin(), view.end()); }()))
+        return array->with_new_children(convert(*array,[&] { const auto view = array->children(); return Expression::Children(view.begin(), view.end()); }(),wider_value()));
+    if (const auto *concat=dynamic_cast<const Concat *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); concat &&
+        std::all_of(concat->children().begin(),concat->children().end(),array_type) && !have_same_type([&] { const auto view = concat->children(); return Expression::Children(view.begin(), view.end()); }()))
         // The C++-only native definition retains the original Operator/Function
         // kind; its existing signature validation guards stale preparation.
-        return concat->with_new_children(convert(*concat,concat->children(),wider_));
-    if (const auto *map=dynamic_cast<const CreateMap *>(expression.get()); map && map->keys().size()==map->values().size() &&
+        return concat->with_new_children(convert(*concat,[&] { const auto view = concat->children(); return Expression::Children(view.begin(), view.end()); }(),wider_value()));
+    if (const auto *map=dynamic_cast<const CreateMap *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); map && map->keys().size()==map->values().size() &&
         (!have_same_type(map->keys()) || !have_same_type(map->values()))) {
         // Source evaluates keys (including Cast construction), then values,
         // independently. None does not suppress the other group's work/errors.
-        const auto keys=convert(*map,map->keys(),wider_);
-        const auto values=convert(*map,map->values(),wider_);
+        const auto keys=convert(*map,map->keys(),wider_value());
+        const auto values=convert(*map,map->values(),wider_value());
         Expression::Children children;
         for (size_t i=0;i<keys.size();++i) {children.push_back(keys[i]);children.push_back(values[i]);}
         return map->with_new_children(std::move(children));
     }
-    if (const auto *coalesce=dynamic_cast<const Coalesce *>(expression.get()); coalesce && !have_same_type(coalesce->children()))
-        return coalesce->with_new_children(convert(*coalesce,coalesce->children(),wider_));
-    if (const auto *least=dynamic_cast<const Least *>(expression.get()); least && !have_same_type(least->children()))
-        return least->with_new_children(convert(*least,least->children(),without_string_));
+    if (const auto *coalesce=dynamic_cast<const Coalesce *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); coalesce && !have_same_type([&] { const auto view = coalesce->children(); return Expression::Children(view.begin(), view.end()); }()))
+        return coalesce->with_new_children(convert(*coalesce,[&] { const auto view = coalesce->children(); return Expression::Children(view.begin(), view.end()); }(),wider_value()));
+    if (const auto *least=dynamic_cast<const Least *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); least && !have_same_type([&] { const auto view = least->children(); return Expression::Children(view.begin(), view.end()); }()))
+        return least->with_new_children(convert(*least,[&] { const auto view = least->children(); return Expression::Children(view.begin(), view.end()); }(),without_string_value()));
     // Other fixed-source cases require their permanent expression roles;
     // no generic scalar-function name is treated as ArrayJoin/Sequence/etc.
     return expression;
 }
 Expression::Rule FunctionArgumentConversion::transform() const {
-    return [helper=helper_](const Expression::Ptr &expression)->std::optional<Expression::Ptr>{
+    return [helper=helper()](const Expression::Ptr &expression)->std::optional<Expression::Ptr>{
         if (!expression->children_resolved()) return {};
         auto result=helper->apply(expression);
         return result==expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));

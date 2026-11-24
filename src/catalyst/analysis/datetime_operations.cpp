@@ -17,21 +17,15 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/analysis/datetime_operations.hpp"
 namespace cspark::catalyst {
-DateTimeOperations::DateTimeOperations(CastSupport::CastFactory factory, bool testing_rules)
-    : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.TypeCoercion$DateTimeOperations", testing_rules),
-      helper_(std::make_shared<DateTimeOperationsTypeCoercion>(std::move(factory))) {}
 Expression::Rule DateTimeOperations::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (!expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };
 }
-AnsiDateTimeOperations::AnsiDateTimeOperations(CastSupport::CastFactory factory, bool testing_rules)
-    : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.AnsiTypeCoercion$DateTimeOperations", testing_rules),
-      helper_(std::make_shared<AnsiDateTimeOperationsTypeCoercion>(std::move(factory))) {}
 Expression::Rule AnsiDateTimeOperations::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (!expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));

@@ -29,12 +29,12 @@ void require_complete(const AnnotatedType &type) {
 }
 Expression::Ptr InTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null InTypeCoercion expression");
-    if (const auto *in = dynamic_cast<const InSubquery *>(expression.get()); in && !in->resolved() && in->values().size() == in->query()->plan()->output().size()) {
-        if (!wider_two_) throw UnsupportedAnalysisPath("InTypeCoercion native pair type service unavailable");
+    if (const auto *in = dynamic_cast<const InSubquery *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); in && !in->resolved() && in->values().size() == in->query()->plan()->output().size()) {
+        if (!wider_two_value()) throw UnsupportedAnalysisPath("InTypeCoercion native pair type service unavailable");
         const auto rhs = in->query()->plan()->output();
         std::vector<std::optional<AnnotatedType>> common;
         for (size_t i = 0; i < rhs.size(); ++i) {
-            auto target = wider_two_(in->values()[i], rhs[i]);
+            auto target = wider_two_value()(in->values()[i], rhs[i]);
             if (target) require_complete(*target);
             common.push_back(std::move(target));
         }
@@ -45,7 +45,7 @@ Expression::Ptr InTypeCoercion::apply(const Expression::Ptr &expression) const {
         for (size_t i = 0; i < rhs.size(); ++i) {
             const auto &target = *common[i];
             if (!(type_of(rhs[i]) == target)) {
-                projected.push_back(std::make_shared<Alias>(cast(rhs[i], target.native_type)->with_target_annotations(target.annotations), rhs[i]->name()));
+                projected.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, cast(rhs[i], target.native_type)->with_target_annotations(target.annotations), rhs[i]->name()); }());
                 changed = true;
             } else projected.push_back(rhs[i]);
         }
@@ -58,13 +58,13 @@ Expression::Ptr InTypeCoercion::apply(const Expression::Ptr &expression) const {
         }
         if (!changed) return expression;
         // Source always adds Project when either side changed, even for LHS-only casts.
-        auto query = std::dynamic_pointer_cast<const ListQuery>(in->query()->with_new_plan(std::make_shared<Project>(std::move(projected), in->query()->plan())));
-        return std::make_shared<InSubquery>(std::move(values), std::move(query), in->legacy_in_subquery_nullability());
+        auto query = CurrentAccess::get().cast<const ListQuery>(in->query()->with_new_plan([&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projected), in->query()->plan()); }()));
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<InSubquery>::make(access, std::move(values), std::move(query), in->legacy_in_subquery_nullability()); }();
     }
-    if (const auto *in = dynamic_cast<const In *>(expression.get()); in &&
+    if (const auto *in = dynamic_cast<const In *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); in &&
         std::any_of(in->list().begin(), in->list().end(), [&](const auto &item) { return !(type_of(item) == type_of(in->value())); })) {
-        if (!wider_common_) throw UnsupportedAnalysisPath("InTypeCoercion native common type service unavailable");
-        const auto target = wider_common_(in->children());
+        if (!wider_common_value()) throw UnsupportedAnalysisPath("InTypeCoercion native common type service unavailable");
+        const auto target = wider_common_value()([&] { const auto view = in->children(); return Expression::Children(view.begin(), view.end()); }());
         if (!target) return expression;
         require_complete(*target);
         Expression::Children children;
@@ -75,7 +75,7 @@ Expression::Ptr InTypeCoercion::apply(const Expression::Ptr &expression) const {
     return expression;
 }
 Expression::Rule InConversion::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (!expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));

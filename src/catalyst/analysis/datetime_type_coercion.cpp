@@ -30,8 +30,8 @@ bool timestamp_type(const duckdb::LogicalType &type) {
 Expression::Ptr coerce_date_start(const Expression::Ptr &expression, bool allow_string,
     const CastSupport::CastFactory &cast) {
     if (!expression) throw std::invalid_argument("null datetime coercion expression");
-    const auto add = std::dynamic_pointer_cast<const DateAdd>(expression);
-    const auto sub = std::dynamic_pointer_cast<const DateSub>(expression);
+    const auto add = CurrentAccess::get().cast<const DateAdd>(expression);
+    const auto sub = CurrentAccess::get().cast<const DateSub>(expression);
     if (!add && !sub) return expression;
     const auto &start = add ? add->start_date() : sub->start_date();
     const auto &days = add ? add->days() : sub->days();

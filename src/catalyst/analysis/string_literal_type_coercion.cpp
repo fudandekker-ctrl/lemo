@@ -22,26 +22,26 @@
 namespace cspark::catalyst {
 Expression::Ptr StringLiteralTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null StringLiteralTypeCoercion expression");
-    const bool add = dynamic_cast<const DateAdd *>(expression.get());
-    if (!add && !dynamic_cast<const DateSub *>(expression.get())) return expression;
+    const bool add = dynamic_cast<const DateAdd *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+    if (!add && !dynamic_cast<const DateSub *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return expression;
     const auto &days = expression->children()[1];
     if (days->data_type().id() != duckdb::LogicalTypeId::VARCHAR || !days->foldable()) return expression;
-    if (!evaluate_) throw UnsupportedAnalysisPath("StringLiteralCoercion native eager evaluator unavailable");
+    if (!evaluate_value()) throw UnsupportedAnalysisPath("StringLiteralCoercion native eager evaluator unavailable");
     auto converted = cast(days, duckdb::LogicalType::INTEGER);
-    auto value = evaluate_(converted, add ? "date_add" : "date_sub");
+    auto value = evaluate_value()(converted, add ? "date_add" : "date_sub");
     if (value.type() != duckdb::LogicalType::INTEGER || value.type().HasAlias())
         throw std::logic_error("StringLiteralCoercion native evaluator returned a non-INTEGER value");
     if (value.IsNull()) throw UnsupportedAnalysisPath("StringLiteralCoercion NULL unboxing/native semantics require qualification");
     auto result = CurrentOrigin::with_origin(expression->origin(), [&]() -> Expression::Ptr {
-        auto literal = std::make_shared<Literal>(std::move(value));
-        if (add) return std::make_shared<DateAdd>(expression->children()[0], std::move(literal));
-        return std::make_shared<DateSub>(expression->children()[0], std::move(literal));
+        auto literal = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, std::move(value)); }();
+        if (add) return [&] { auto access = CurrentAccess::get(); return NodeFactory<DateAdd>::make(access, expression->children()[0], std::move(literal)); }();
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<DateSub>::make(access, expression->children()[0], std::move(literal)); }();
     });
     result->copy_tags_from(*expression);
     return result;
 }
 Expression::Rule StringLiteralCoercion::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (!expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));

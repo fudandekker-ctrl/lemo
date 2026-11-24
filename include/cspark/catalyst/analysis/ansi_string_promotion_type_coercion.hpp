@@ -21,31 +21,47 @@
 #include "cspark/catalyst/expressions/binary_operator.hpp"
 namespace cspark::catalyst {
 struct AnsiStringPromotionTypeCoercionBindings {
-    using WiderType = std::function<std::optional<AnnotatedType>(const AnnotatedType &, const AnnotatedType &)>;
-    using BinaryType = std::function<std::optional<AnnotatedType>(const std::shared_ptr<const BinaryOperator> &)>;
+    using WiderType = PlanningClosure<std::optional<AnnotatedType>(const AnnotatedType &, const AnnotatedType &)>;
+    using BinaryType = PlanningClosure<std::optional<AnnotatedType>(const PlanningBorrow<const BinaryOperator> &)>;
     WiderType wider_type;
     BinaryType binary_type;
     CastSupport::CastFactory cast;
 };
-class AnsiStringPromotionTypeCoercion final : public CastSupport {
+class AnsiStringPromotionTypeCoercion final : public execution::PlanningHeapObject, public CastSupport {
+private:
+    struct GCArgs { PreparedCast cast; std::tuple<typename FieldCodec<AnsiStringPromotionTypeCoercionBindings::WiderType>::Stored, typename FieldCodec<AnsiStringPromotionTypeCoercionBindings::BinaryType>::Stored> fields; };
+    friend struct NodeFactory<AnsiStringPromotionTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, AnsiStringPromotionTypeCoercionBindings bindings = {}) { return {prepare_cast(access, bindings.cast), {FieldCodec<AnsiStringPromotionTypeCoercionBindings::WiderType>::store(access, bindings.wider_type), FieldCodec<AnsiStringPromotionTypeCoercionBindings::BinaryType>::store(access, bindings.binary_type)}}; }
 public:
-    explicit AnsiStringPromotionTypeCoercion(AnsiStringPromotionTypeCoercionBindings bindings = {})
-        : CastSupport(std::move(bindings.cast)), wider_(std::move(bindings.wider_type)), binary_(std::move(bindings.binary_type)) {}
+    AnsiStringPromotionTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), CastSupport(access, std::move(args.cast)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); fields_.Trace(visitor); }
     std::optional<AnnotatedType> find_wider_type_for_string(const AnnotatedType &, const AnnotatedType &) const;
-    std::optional<AnnotatedType> find_wider_type_for_string(const std::shared_ptr<const BinaryOperator> &) const;
+    std::optional<AnnotatedType> find_wider_type_for_string(const PlanningBorrow<const BinaryOperator> &) const;
     Expression::Ptr apply(const Expression::Ptr &) const;
 private:
-    const AnsiStringPromotionTypeCoercionBindings::WiderType wider_;
-    const AnsiStringPromotionTypeCoercionBindings::BinaryType binary_;
+
+private:
+    AnsiStringPromotionTypeCoercionBindings::WiderType wider_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<AnsiStringPromotionTypeCoercionBindings::WiderType>::Stored>::read(access, fields_.get<0>()); }
+    AnsiStringPromotionTypeCoercionBindings::BinaryType binary_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<AnsiStringPromotionTypeCoercionBindings::BinaryType>::Stored>::read(access, fields_.get<1>()); }
+    PlanningFields<typename FieldCodec<AnsiStringPromotionTypeCoercionBindings::WiderType>::Stored, typename FieldCodec<AnsiStringPromotionTypeCoercionBindings::BinaryType>::Stored> fields_;
 };
 class AnsiPromoteStrings final : public TypeCoercionRule {
 public:
-    explicit AnsiPromoteStrings(std::shared_ptr<const AnsiStringPromotionTypeCoercion> helper, bool testing_rules = false)
-        : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.AnsiTypeCoercion$PromoteStrings", testing_rules), helper_(std::move(helper)) {
-        if (!helper_) throw std::invalid_argument("AnsiPromoteStrings requires native services");
+private:
+    struct GCArgs { std::string rule_name; bool testing; std::tuple<cppgc::Member<const AnsiStringPromotionTypeCoercion>> fields; };
+    friend struct NodeFactory<AnsiPromoteStrings>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const AnsiStringPromotionTypeCoercion> helper, bool testing_rules = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.AnsiTypeCoercion$PromoteStrings");
+        if (!helper) throw std::invalid_argument("AnsiPromoteStrings requires native services");
+        return {std::move(rule_name), testing_rules, {access.member(helper)}};
     }
+public:
+    AnsiPromoteStrings(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { TypeCoercionRule::Trace(visitor); fields_.Trace(visitor); }
     Expression::Rule transform() const override;
 private:
-    const std::shared_ptr<const AnsiStringPromotionTypeCoercion> helper_;
+    PlanningBorrow<const AnsiStringPromotionTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const AnsiStringPromotionTypeCoercion>> fields_;
 };
 } // namespace cspark::catalyst

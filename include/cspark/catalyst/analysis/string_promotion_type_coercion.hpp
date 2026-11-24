@@ -21,26 +21,42 @@
 #include "cspark/catalyst/expressions/binary_comparison.hpp"
 namespace cspark::catalyst {
 struct StringPromotionTypeCoercionBindings {
-    using CommonType = std::function<std::optional<AnnotatedType>(const std::shared_ptr<const BinaryComparison> &)>;
+    using CommonType = PlanningClosure<std::optional<AnnotatedType>(const PlanningBorrow<const BinaryComparison> &)>;
     CommonType comparison_type;
     CastSupport::CastFactory cast;
 };
-class StringPromotionTypeCoercion final : public CastSupport {
+class StringPromotionTypeCoercion final : public execution::PlanningHeapObject, public CastSupport {
+private:
+    struct GCArgs { PreparedCast cast; std::tuple<typename FieldCodec<StringPromotionTypeCoercionBindings::CommonType>::Stored> fields; };
+    friend struct NodeFactory<StringPromotionTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, StringPromotionTypeCoercionBindings bindings = {}) { return {prepare_cast(access, bindings.cast), {FieldCodec<StringPromotionTypeCoercionBindings::CommonType>::store(access, bindings.comparison_type)}}; }
 public:
-    explicit StringPromotionTypeCoercion(StringPromotionTypeCoercionBindings bindings = {})
-        : CastSupport(std::move(bindings.cast)), common_(std::move(bindings.comparison_type)) {}
+    StringPromotionTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), CastSupport(access, std::move(args.cast)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); fields_.Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 private:
-    const StringPromotionTypeCoercionBindings::CommonType common_;
+
+private:
+    StringPromotionTypeCoercionBindings::CommonType common_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<StringPromotionTypeCoercionBindings::CommonType>::Stored>::read(access, fields_.get<0>()); }
+    PlanningFields<typename FieldCodec<StringPromotionTypeCoercionBindings::CommonType>::Stored> fields_;
 };
 class PromoteStrings final : public TypeCoercionRule {
 public:
-    explicit PromoteStrings(std::shared_ptr<const StringPromotionTypeCoercion> helper, bool testing_rules = false)
-        : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.TypeCoercion$PromoteStrings", testing_rules), helper_(std::move(helper)) {
-        if (!helper_) throw std::invalid_argument("PromoteStrings requires native services");
+private:
+    struct GCArgs { std::string rule_name; bool testing; std::tuple<cppgc::Member<const StringPromotionTypeCoercion>> fields; };
+    friend struct NodeFactory<PromoteStrings>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const StringPromotionTypeCoercion> helper, bool testing_rules = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.TypeCoercion$PromoteStrings");
+        if (!helper) throw std::invalid_argument("PromoteStrings requires native services");
+        return {std::move(rule_name), testing_rules, {access.member(helper)}};
     }
+public:
+    PromoteStrings(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { TypeCoercionRule::Trace(visitor); fields_.Trace(visitor); }
     Expression::Rule transform() const override;
 private:
-    const std::shared_ptr<const StringPromotionTypeCoercion> helper_;
+    PlanningBorrow<const StringPromotionTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const StringPromotionTypeCoercion>> fields_;
 };
 } // namespace cspark::catalyst

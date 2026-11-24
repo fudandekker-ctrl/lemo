@@ -19,22 +19,40 @@
 #include "cspark/catalyst/analysis/type_coercion_rule.hpp"
 #include "cspark/catalyst/expressions/generators.hpp"
 namespace cspark::catalyst {
-class StackTypeCoercion final {
+class StackTypeCoercion final : public execution::PlanningHeapObject {
 public:
-    using Binder = std::function<std::shared_ptr<const Stack>(const std::shared_ptr<const Stack> &)>;
-    explicit StackTypeCoercion(Binder binder = {}) : binder_(std::move(binder)) {}
+    using Binder = PlanningClosure<PlanningBorrow<const Stack>(const PlanningBorrow<const Stack> &)>;
+private:
+    struct GCArgs { std::tuple<typename FieldCodec<Binder>::Stored> fields; };
+    friend struct NodeFactory<StackTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Binder binder = {}) { return {{FieldCodec<Binder>::store(access, binder)}}; }
+public:
+    StackTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 private:
-    const Binder binder_;
+
+private:
+    Binder binder_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<Binder>::Stored>::read(access, fields_.get<0>()); }
+    PlanningFields<typename FieldCodec<Binder>::Stored> fields_;
 };
 class StackCoercion final : public TypeCoercionRule {
 public:
-    explicit StackCoercion(std::shared_ptr<const StackTypeCoercion> helper, bool testing_rules = false)
-        : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$StackCoercion", testing_rules), helper_(std::move(helper)) {
-        if (!helper_) throw std::invalid_argument("StackCoercion requires native services");
+private:
+    struct GCArgs { std::string rule_name; bool testing; std::tuple<cppgc::Member<const StackTypeCoercion>> fields; };
+    friend struct NodeFactory<StackCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const StackTypeCoercion> helper, bool testing_rules = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$StackCoercion");
+        if (!helper) throw std::invalid_argument("StackCoercion requires native services");
+        return {std::move(rule_name), testing_rules, {access.member(helper)}};
     }
+public:
+    StackCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { TypeCoercionRule::Trace(visitor); fields_.Trace(visitor); }
     Expression::Rule transform() const override;
 private:
-    const std::shared_ptr<const StackTypeCoercion> helper_;
+    PlanningBorrow<const StackTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const StackTypeCoercion>> fields_;
 };
 } // namespace cspark::catalyst

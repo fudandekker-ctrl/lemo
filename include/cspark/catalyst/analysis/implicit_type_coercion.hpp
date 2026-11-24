@@ -23,37 +23,53 @@
 namespace cspark::catalyst {
 // Source ImplicitTypeCoercion control flow; native services own target choice,
 // cast legality and default concrete types. Missing capability is not None.
-class ImplicitTypeCoercion final : public CastSupport {
+class ImplicitTypeCoercion final : public execution::PlanningHeapObject, public CastSupport {
 public:
-    using FindTightestCommonType = std::function<std::optional<AnnotatedType>(const AnnotatedType &, const AnnotatedType &)>;
-    using ImplicitCast = std::function<std::optional<Expression::Ptr>(const Expression::Ptr &, const NativeInputType &)>;
-    using DefaultConcreteType = std::function<AnnotatedType(const NativeInputType &)>;
+    using FindTightestCommonType = PlanningClosure<std::optional<AnnotatedType>(const AnnotatedType &, const AnnotatedType &)>;
+    using ImplicitCast = PlanningClosure<std::optional<Expression::Ptr>(const Expression::Ptr &, const NativeInputType &)>;
+    using DefaultConcreteType = PlanningClosure<AnnotatedType(const NativeInputType &)>;
     struct NativeBindings {
         FindTightestCommonType common;
         ImplicitCast implicit;
         DefaultConcreteType concrete;
         CastFactory cast;
     };
-    explicit ImplicitTypeCoercion(NativeBindings bindings)
-        : ImplicitTypeCoercion(std::move(bindings.common), std::move(bindings.implicit),
-              std::move(bindings.concrete), std::move(bindings.cast)) {}
-    ImplicitTypeCoercion(FindTightestCommonType common = {}, ImplicitCast implicit = {},
-        DefaultConcreteType concrete = {}, CastFactory factory = {})
-        : CastSupport(std::move(factory)), common_(std::move(common)), implicit_(std::move(implicit)), concrete_(std::move(concrete)) {}
+private:
+    struct GCArgs { PreparedCast cast; std::tuple<typename FieldCodec<FindTightestCommonType>::Stored, typename FieldCodec<ImplicitCast>::Stored, typename FieldCodec<DefaultConcreteType>::Stored> fields; };
+    friend struct NodeFactory<ImplicitTypeCoercion>;
+    static GCArgs prepare(PlanningOwnerAccess &access, FindTightestCommonType common = {}, ImplicitCast implicit = {}, DefaultConcreteType concrete = {}, CastFactory factory = {}) { return {prepare_cast(access, factory), {FieldCodec<FindTightestCommonType>::store(access, common), FieldCodec<ImplicitCast>::store(access, implicit), FieldCodec<DefaultConcreteType>::store(access, concrete)}}; }
+    static GCArgs prepare(PlanningOwnerAccess &access, NativeBindings bindings) {
+        return prepare(access, std::move(bindings.common), std::move(bindings.implicit), std::move(bindings.concrete), std::move(bindings.cast));
+    }
+public:
+    ImplicitTypeCoercion(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), CastSupport(access, std::move(args.cast)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); CastSupport::Trace(visitor); fields_.Trace(visitor); }
     Expression::Ptr apply(const Expression::Ptr &) const;
 private:
-    const FindTightestCommonType common_;
-    const ImplicitCast implicit_;
-    const DefaultConcreteType concrete_;
+
+private:
+    FindTightestCommonType common_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<FindTightestCommonType>::Stored>::read(access, fields_.get<0>()); }
+    ImplicitCast implicit_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<ImplicitCast>::Stored>::read(access, fields_.get<1>()); }
+    DefaultConcreteType concrete_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<DefaultConcreteType>::Stored>::read(access, fields_.get<2>()); }
+    PlanningFields<typename FieldCodec<FindTightestCommonType>::Stored, typename FieldCodec<ImplicitCast>::Stored, typename FieldCodec<DefaultConcreteType>::Stored> fields_;
 };
 class ImplicitTypeCasts final : public TypeCoercionRule {
 public:
-    explicit ImplicitTypeCasts(std::shared_ptr<const ImplicitTypeCoercion> helper, bool testing_rules = false)
-        : TypeCoercionRule("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$ImplicitTypeCasts", testing_rules), helper_(std::move(helper)) {
-        if (!helper_) throw std::invalid_argument("ImplicitTypeCasts requires native coercion services");
+private:
+    struct GCArgs { std::string rule_name; bool testing; std::tuple<cppgc::Member<const ImplicitTypeCoercion>> fields; };
+    friend struct NodeFactory<ImplicitTypeCasts>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const ImplicitTypeCoercion> helper, bool testing_rules = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.TypeCoercionBase$ImplicitTypeCasts");
+        if (!helper) throw std::invalid_argument("ImplicitTypeCasts requires native coercion services");
+        return {std::move(rule_name), testing_rules, {access.member(helper)}};
     }
+public:
+    ImplicitTypeCasts(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TypeCoercionRule(access, std::move(args.rule_name), args.testing), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { TypeCoercionRule::Trace(visitor); fields_.Trace(visitor); }
     Expression::Rule transform() const override;
 private:
-    const std::shared_ptr<const ImplicitTypeCoercion> helper_;
+    PlanningBorrow<const ImplicitTypeCoercion> helper() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const ImplicitTypeCoercion>> fields_;
 };
 } // namespace cspark::catalyst

@@ -173,28 +173,28 @@ std::vector<std::shared_ptr<const Rule<LogicalPlan>>> Analyzer::type_coercion_ru
     if (s.set_operation_type) result.push_back(std::make_shared<WidenSetOperationTypes>(s.set_operation_type, s.cast));
     // ProcedureArgumentCoercion has no producer in the verified read domain.
     CombinedTypeCoercionRule::Rules combined{s.collation_type_casts};
-    if (s.in) combined.push_back(std::make_shared<InConversion>(s.in));
+    if (s.in) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<InConversion>::make(access, s.in); }());
     const bool ansi = conf()->ansi_enabled();
-    if (ansi) combined.push_back(std::make_shared<AnsiPromoteStrings>(s.ansi_string_promotion));
-    else combined.push_back(std::make_shared<PromoteStrings>(s.string_promotion));
+    if (ansi) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiPromoteStrings>::make(access, s.ansi_string_promotion); }());
+    else combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<PromoteStrings>::make(access, s.string_promotion); }());
     // Missing DecimalPrecision/BooleanEquality domains are excluded by the
     // mandatory native same-type comparison proof, never by resolved() alone.
-    if (s.function_arguments) combined.push_back(std::make_shared<FunctionArgumentConversion>(s.function_arguments));
-    if (s.concat) combined.push_back(std::make_shared<ConcatCoercion>(s.concat));
+    if (s.function_arguments) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<FunctionArgumentConversion>::make(access, s.function_arguments); }());
+    if (s.concat) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ConcatCoercion>::make(access, s.concat); }());
     // MapZipWith/Elt producers are outside the verified native read domain.
-    if (s.case_when) combined.push_back(std::make_shared<CaseWhenCoercion>(s.case_when));
-    if (s.if_expression) combined.push_back(std::make_shared<IfCoercion>(s.if_expression));
-    if (s.stack) combined.push_back(std::make_shared<StackCoercion>(s.stack));
-    if (s.division) combined.push_back(std::make_shared<Division>(s.division));
-    if (s.integral_division) combined.push_back(std::make_shared<IntegralDivision>(s.integral_division));
-    combined.push_back(std::make_shared<ImplicitTypeCasts>(s.implicit_casts));
-    if (ansi) combined.push_back(std::make_shared<AnsiDateTimeOperations>(s.cast));
-    else combined.push_back(std::make_shared<DateTimeOperations>(s.cast));
-    if (s.window_frame) combined.push_back(std::make_shared<WindowFrameCoercion>(s.window_frame));
-    if (!ansi && s.string_literal) combined.push_back(std::make_shared<StringLiteralCoercion>(s.string_literal));
+    if (s.case_when) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhenCoercion>::make(access, s.case_when); }());
+    if (s.if_expression) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<IfCoercion>::make(access, s.if_expression); }());
+    if (s.stack) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<StackCoercion>::make(access, s.stack); }());
+    if (s.division) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Division>::make(access, s.division); }());
+    if (s.integral_division) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<IntegralDivision>::make(access, s.integral_division); }());
+    combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ImplicitTypeCasts>::make(access, s.implicit_casts); }());
+    if (ansi) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiDateTimeOperations>::make(access, s.cast); }());
+    else combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<DateTimeOperations>::make(access, s.cast); }());
+    if (s.window_frame) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<WindowFrameCoercion>::make(access, s.window_frame); }());
+    if (!ansi && s.string_literal) combined.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<StringLiteralCoercion>::make(access, s.string_literal); }());
     // ANSI GetDateFieldOperations is likewise excluded until its native rule exists.
-    if (ansi) result.push_back(std::make_shared<AnsiCombinedTypeCoercionRule>(std::move(combined)));
-    else result.push_back(std::make_shared<CombinedTypeCoercionRule>(std::move(combined)));
+    if (ansi) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<AnsiCombinedTypeCoercionRule>::make(access, std::move(combined)); }());
+    else result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<CombinedTypeCoercionRule>::make(access, std::move(combined)); }());
     return result;
 }
 Analyzer::Batch Analyzer::resolution_batch() const {
@@ -277,7 +277,7 @@ Analyzer::Batch Analyzer::subquery_batch() const {
 Analyzer::Batch Analyzer::remove_watermark_for_batch_query_batch() const {
     return {"Remove watermark for batch query",once,{[&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateEventTimeWatermark>::make(access); }()}};
 }
-LogicalPlan::Ptr Analyzer::execute_and_check(const Ptr &plan, QueryPlanningTracker &tracker) const {
+LogicalPlan::Ptr Analyzer::execute_and_check(const Ptr &plan, const QueryPlanningTracker &tracker) const {
     if (!plan) throw std::invalid_argument("null Analyzer plan");
     // Native capability proof is currently qualified only for the fixed-point
     // path. Validate assembly before Hybrid may select another resolver, even

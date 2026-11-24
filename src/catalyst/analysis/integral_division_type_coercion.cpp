@@ -20,7 +20,7 @@
 namespace cspark::catalyst {
 Expression::Ptr IntegralDivisionTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null IntegralDivisionTypeCoercion expression");
-    const auto *division = dynamic_cast<const IntegralDivide *>(expression.get());
+    const auto *division = dynamic_cast<const IntegralDivide *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!division) return expression;
     const auto convert = [&](const Expression::Ptr &child) -> Expression::Ptr {
         const auto type = child->data_type();
@@ -34,7 +34,7 @@ Expression::Ptr IntegralDivisionTypeCoercion::apply(const Expression::Ptr &expre
     return expression->with_new_children({std::move(left), std::move(right)});
 }
 Expression::Rule IntegralDivision::transform() const {
-    return [helper = helper_](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (!expression->children_resolved()) return {};
         auto result = helper->apply(expression);
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));

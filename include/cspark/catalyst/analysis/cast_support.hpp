@@ -25,11 +25,17 @@ namespace cspark::catalyst {
 class CastSupport {
 public:
     using CastFactory = PlanningClosure<PlanningBorrow<const Cast>(Expression::Ptr, duckdb::LogicalType)>;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
 protected:
-    explicit CastSupport(CastFactory factory = {}) : cast_factory_(std::move(factory)) {}
-    std::shared_ptr<const Cast> cast(Expression::Ptr child, duckdb::LogicalType type) const {
-        if (!cast_factory_) throw std::logic_error("native Cast binding is not configured");
-        auto result = cast_factory_(child, type);
+    using PreparedCast = typename FieldCodec<CastFactory>::Stored;
+    static PreparedCast prepare_cast(PlanningOwnerAccess &access, const CastFactory &factory) {
+        return FieldCodec<CastFactory>::store(access, factory);
+    }
+    CastSupport(PlanningOwnerAccess &, PreparedCast &&factory) noexcept : fields_(std::tuple<PreparedCast>{std::move(factory)}) {}
+    PlanningBorrow<const Cast> cast(Expression::Ptr child, duckdb::LogicalType type) const {
+        const auto factory = cast_factory();
+        if (!factory) throw std::logic_error("native Cast binding is not configured");
+        auto result = factory(child, type);
         if (!result || !result->child()->fast_equals(*child) ||
             !result->data_type().EqualsIncludingCollation(type) || result->mode() != CastMode::Native ||
             !result->binding_matches_input() || !result->resolved())
@@ -37,6 +43,7 @@ protected:
         return result;
     }
 private:
-    const CastFactory cast_factory_;
+    CastFactory cast_factory() const { auto access = CurrentAccess::get(); return FieldRead<PreparedCast>::read(access, fields_.get<0>()); }
+    PlanningFields<PreparedCast> fields_;
 };
 } // namespace cspark::catalyst
