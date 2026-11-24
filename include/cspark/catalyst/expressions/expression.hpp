@@ -71,7 +71,7 @@ private:
     mutable bool deterministic_ = false, throwable_ = false, resolved_ = false;
     // Construct and destroy the cache out of line where AttributeSetStored is
     // complete, including cleanup of the constructor's temporary tuple.
-    mutable PlanningFields<std::unique_ptr<AttributeSetStored>, cppgc::Member<const Expression>> graph_cache_;
+    mutable PlanningFields<std::unique_ptr<AttributeSetStored>, std::optional<cppgc::Member<const Expression>>> graph_cache_;
 };
 // Scala LeafExpression trait identity, including named leaf expressions.
 // LeafLike alone (e.g. DropField) deliberately does not implement this marker.

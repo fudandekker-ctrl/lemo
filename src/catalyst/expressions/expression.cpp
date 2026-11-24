@@ -22,10 +22,13 @@
 namespace cspark::catalyst {
 Expression::Expression(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
     : TreeNode<Expression>(access, std::move(origin)),
-      graph_cache_(std::tuple<std::unique_ptr<AttributeSetStored>, cppgc::Member<const Expression>>{}) {
+      graph_cache_(std::tuple<std::unique_ptr<AttributeSetStored>, std::optional<cppgc::Member<const Expression>>>{}) {
     static_assert(std::is_nothrow_default_constructible_v<std::once_flag>);
     static_assert(std::is_nothrow_default_constructible_v<std::unique_ptr<AttributeSetStored>>);
-    static_assert(std::is_nothrow_default_constructible_v<cppgc::Member<const Expression>>);
+    // The fixed compressed Member default constructor lacks a noexcept
+    // specification. Keep it disengaged during placement; construct the real
+    // traced edge only when this cache is published outside the constructor.
+    static_assert(std::is_nothrow_default_constructible_v<std::optional<cppgc::Member<const Expression>>>);
 }
 Expression::~Expression() = default;
 void PlanningFieldTraits<std::unique_ptr<AttributeSetStored>>::trace(cppgc::Visitor *visitor,
@@ -69,10 +72,10 @@ Expression::Ptr Expression::canonicalized() const {
         if (!result) throw std::invalid_argument("null canonical expression");
         // Self is a real traced graph edge; cppgc can collect canonical cycles.
         auto access = execution::CurrentAccess::get();
-        graph_cache_.get<1>() = access.member(result);
+        graph_cache_.get<1>().emplace(access.member(result));
     });
     auto access = execution::CurrentAccess::get();
-    return access.local(graph_cache_.get<1>());
+    return access.local(*graph_cache_.get<1>());
 }
 bool Expression::semantic_equals(const Expression &other) const {
     return deterministic() && other.deterministic() && canonicalized()->fast_equals(*other.canonicalized());
