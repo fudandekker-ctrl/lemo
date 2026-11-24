@@ -29,13 +29,21 @@ size_t hash_attributes(const LogicalPlan::Attributes &attrs) {
 }
 LogicalPlan::Attributes as_attributes(const LogicalPlan::Expressions &expressions, size_t size) {
     if (expressions.size() != size) throw std::invalid_argument("CTE output arity");
+    auto access = CurrentAccess::get();
     LogicalPlan::Attributes attrs;
     for (const auto &expression : expressions) {
-        auto a = std::dynamic_pointer_cast<const Attribute>(expression);
+        auto a = access.cast<const Attribute>(expression);
         if (!a) throw std::invalid_argument("CTE output requires Attribute");
         attrs.push_back(std::move(a));
     }
     return attrs;
+}
+std::vector<cppgc::Member<const Attribute>> store_attributes(PlanningOwnerAccess &access,
+        const LogicalPlan::Attributes &attributes) {
+    std::vector<cppgc::Member<const Attribute>> stored;
+    stored.reserve(attributes.size());
+    for (const auto &attribute : attributes) stored.push_back(access.member(attribute));
+    return stored;
 }
 void no_expressions(const LogicalPlan::Expressions &expressions) {
     if (!expressions.empty()) throw std::invalid_argument("CTE node has no ordinary expressions");
@@ -48,122 +56,283 @@ std::string attributes_json(const LogicalPlan::Attributes &attrs) {
 }
 const char *boolean(bool value) { return value ? "true" : "false"; }
 }
-UnionLoop::UnionLoop(int64_t id, Ptr anchor, Ptr recursion, std::optional<int32_t> limit, SetOperationOptions options)
-    : UnionBase({std::move(anchor), std::move(recursion)}, options), id_(id), limit_(limit) {}
-LogicalPlan::Ptr UnionLoop::copy_with_children(Children c) const { return std::make_shared<UnionLoop>(id_, c.at(0), c.at(1), limit_, options()); }
-LogicalPlan::Ptr UnionLoop::copy_with_expressions(Expressions e) const { no_expressions(e); return copy_with_children(children()); }
-bool UnionLoop::same_parameters(const LogicalPlan &p) const { const auto &o = static_cast<const UnionLoop &>(p); return id_ == o.id_ && limit_ == o.limit_; }
-size_t UnionLoop::parameter_hash() const { size_t hash = std::hash<int64_t>{}(id_); add_hash(hash, bool(limit_)); if (limit_) add_hash(hash, std::hash<int32_t>{}(*limit_)); return hash; }
-std::string UnionLoop::arg_string(size_t) const { return std::to_string(id_) + (limit_ ? ", limit=" + std::to_string(*limit_) : ""); }
-UnionLoop::JsonFields UnionLoop::json_fields() const { return {{"id", std::to_string(id_)}, {"limit", limit_ ? std::to_string(*limit_) : "null"}}; }
-UnionLoopRef::UnionLoopRef(int64_t id, Attributes output, bool accumulated) : loop_id_(id), output_(std::move(output)), accumulated_(accumulated) {
-    for (const auto &a : output_) if (!a) throw std::invalid_argument("null UnionLoopRef attribute");
+UnionLoop::GCArgs UnionLoop::prepare(PlanningOwnerAccess &access, int64_t id, Ptr anchor, Ptr recursion,
+        std::optional<int32_t> limit, SetOperationOptions options) {
+    Children raw_children{std::move(anchor), std::move(recursion)};
+    auto origin = capture_origin();
+    auto children = UnionBase::prepare_children(access, std::move(raw_children));
+    return {std::move(origin), std::move(children), options, {id, limit}};
+}
+UnionLoop::UnionLoop(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnionBase(access, std::move(args.origin), std::move(args.children), args.options), fields_(std::move(args.fields)) {}
+LogicalPlan::Ptr UnionLoop::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
+    return NodeFactory<UnionLoop>::make(access, id(), children.at(0), children.at(1), limit(), options());
+}
+LogicalPlan::Ptr UnionLoop::copy_with_expressions(Expressions e) const { no_expressions(e); return copy_with_children({anchor(), recursion()}); }
+bool UnionLoop::same_parameters(const LogicalPlan &p) const { const auto &o = static_cast<const UnionLoop &>(p); return id() == o.id() && limit() == o.limit(); }
+size_t UnionLoop::parameter_hash() const { size_t hash = std::hash<int64_t>{}(id()); add_hash(hash, bool(limit())); if (limit()) add_hash(hash, std::hash<int32_t>{}(*limit())); return hash; }
+std::string UnionLoop::arg_string(size_t) const { return std::to_string(id()) + (limit() ? ", limit=" + std::to_string(*limit()) : ""); }
+UnionLoop::JsonFields UnionLoop::json_fields() const { return {{"id", std::to_string(id())}, {"limit", limit() ? std::to_string(*limit()) : "null"}}; }
+UnionLoopRef::GCArgs UnionLoopRef::prepare(PlanningOwnerAccess &access, int64_t id, Attributes output, bool accumulated) {
+    auto origin = capture_origin();
+    auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+    for (const auto &a : output) if (!a) throw std::invalid_argument("null UnionLoopRef attribute");
+    return {std::move(origin), std::move(children), {id, store_attributes(access, output), accumulated}};
+}
+UnionLoopRef::UnionLoopRef(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+LogicalPlan::Attributes UnionLoopRef::output() const {
+    auto access = CurrentAccess::get();
+    return FieldRead<StoredOutput>::read(access, fields_.get<1>());
 }
 LogicalPlan::Ptr UnionLoopRef::new_instance() const {
-    Attributes attrs; for (const auto &a : output_) attrs.push_back(std::dynamic_pointer_cast<const Attribute>(a->new_instance()));
-    return std::make_shared<UnionLoopRef>(loop_id_, std::move(attrs), accumulated_);
+    auto access = CurrentAccess::get();
+    Attributes attrs;
+    for (const auto &a : output()) attrs.push_back(access.cast<const Attribute>(a->new_instance()));
+    return NodeFactory<UnionLoopRef>::make(access, loop_id(), std::move(attrs), accumulated());
 }
 Statistics UnionLoopRef::compute_stats(const StatisticsOptions &o) const { return Statistics(o.default_size_in_bytes); }
-LogicalPlan::Ptr UnionLoopRef::copy_with_children(Children c) const { no_children(c); return std::make_shared<UnionLoopRef>(loop_id_, output_, accumulated_); }
-LogicalPlan::Ptr UnionLoopRef::copy_with_expressions(Expressions e) const { return std::make_shared<UnionLoopRef>(loop_id_, as_attributes(e, output_.size()), accumulated_); }
-bool UnionLoopRef::same_parameters(const LogicalPlan &p) const { const auto &o = static_cast<const UnionLoopRef &>(p); return loop_id_ == o.loop_id_ && accumulated_ == o.accumulated_ && equal_expressions(expression_arguments(), o.expression_arguments()); }
-size_t UnionLoopRef::parameter_hash() const { size_t hash = hash_attributes(output_); add_hash(hash, std::hash<int64_t>{}(loop_id_)); add_hash(hash, accumulated_); return hash; }
-std::string UnionLoopRef::arg_string(size_t) const { return std::to_string(loop_id_) + ", accumulated=" + boolean(accumulated_); }
-std::string UnionLoopRef::verbose_string_with_operator_id(size_t) const {
-    std::string output = output_.empty() ? "Output: [" : "Output [" + std::to_string(output_.size()) + "]: [";
-    for (size_t i = 0; i < output_.size(); ++i) { if (i) output += ", "; output += output_[i]->simple_string(); }
-    return "\n" + formatted_node_name() + "\nLoop id: " + std::to_string(loop_id_) + "\n" + output + "]\nAccumulated: " + boolean(accumulated_) + "\n";
+LogicalPlan::Ptr UnionLoopRef::copy_with_children(Children children) const {
+    no_children(children);
+    auto access = CurrentAccess::get();
+    return NodeFactory<UnionLoopRef>::make(access, loop_id(), output(), accumulated());
 }
-UnionLoopRef::JsonFields UnionLoopRef::json_fields() const { return {{"loopId", std::to_string(loop_id_)}, {"output", attributes_json(output_)}, {"accumulated", boolean(accumulated_)}}; }
-CTERelationDef::CTERelationDef(Ptr child, int64_t id, std::optional<OriginalPlanWithPredicates> original, bool subquery)
-    : UnaryNode(std::move(child)), id_(id), original_(std::move(original)), under_subquery_(subquery) {
-    if (original_) { if (!original_->first) throw std::invalid_argument("null CTE original plan"); for (const auto &e : original_->second) if (!e) throw std::invalid_argument("null CTE original predicate"); }
+LogicalPlan::Ptr UnionLoopRef::copy_with_expressions(Expressions expressions) const {
+    auto access = CurrentAccess::get();
+    return NodeFactory<UnionLoopRef>::make(access, loop_id(), as_attributes(expressions, fields_.get<1>().size()), accumulated());
+}
+bool UnionLoopRef::same_parameters(const LogicalPlan &p) const { const auto &o = static_cast<const UnionLoopRef &>(p); return loop_id() == o.loop_id() && accumulated() == o.accumulated() && equal_expressions(expression_arguments(), o.expression_arguments()); }
+size_t UnionLoopRef::parameter_hash() const { size_t hash = hash_attributes(output()); add_hash(hash, std::hash<int64_t>{}(loop_id())); add_hash(hash, accumulated()); return hash; }
+std::string UnionLoopRef::arg_string(size_t) const { return std::to_string(loop_id()) + ", accumulated=" + boolean(accumulated()); }
+std::string UnionLoopRef::verbose_string_with_operator_id(size_t) const {
+    const auto attributes = output();
+    std::string output = attributes.empty() ? "Output: [" : "Output [" + std::to_string(attributes.size()) + "]: [";
+    for (size_t i = 0; i < attributes.size(); ++i) { if (i) output += ", "; output += attributes[i]->simple_string(); }
+    return "\n" + formatted_node_name() + "\nLoop id: " + std::to_string(loop_id()) + "\n" + output + "]\nAccumulated: " + boolean(accumulated()) + "\n";
+}
+UnionLoopRef::JsonFields UnionLoopRef::json_fields() const { return {{"loopId", std::to_string(loop_id())}, {"output", attributes_json(output())}, {"accumulated", boolean(accumulated())}}; }
+CTERelationDef::GCArgs CTERelationDef::prepare(PlanningOwnerAccess &access, Ptr child, int64_t id,
+        std::optional<OriginalPlanWithPredicates> original, bool subquery) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (original) {
+        if (!original->first) throw std::invalid_argument("null CTE original plan");
+        for (const auto &e : original->second) if (!e) throw std::invalid_argument("null CTE original predicate");
+    }
+    std::optional<StoredOriginal> stored;
+    if (original) {
+        std::vector<cppgc::Member<const Expression>> predicates;
+        predicates.reserve(original->second.size());
+        for (const auto &e : original->second) predicates.push_back(access.member(e));
+        stored.emplace(access.member(original->first), std::move(predicates));
+    }
+    return {std::move(origin), std::move(children), {id, std::move(stored), subquery}};
+}
+CTERelationDef::CTERelationDef(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)),
+      self_reference_cache_(std::tuple<std::optional<bool>, std::optional<bool>>{}) {}
+std::optional<CTERelationDef::OriginalPlanWithPredicates> CTERelationDef::original_plan_with_predicates() const {
+    auto access = CurrentAccess::get();
+    return FieldRead<std::optional<StoredOriginal>>::read(access, fields_.get<1>());
 }
 int64_t CTERelationDef::new_id() { static std::atomic<uint64_t> next{0}; return static_cast<int64_t>(next.fetch_add(1, std::memory_order_relaxed)); }
 bool CTERelationDef::has_self_reference_as_cte_ref() const {
-    std::call_once(cte_once_, [&] { self_cte_ = child()->exists([&](const Ptr &p) { const auto *r = dynamic_cast<const CTERelationRef *>(p.get()); return r && r->cte_id() == id_ && r->recursive(); }); }); return self_cte_;
+    auto &cached = self_reference_cache_.get<0>();
+    if (!cached) {
+        auto access = CurrentAccess::get();
+        const bool result = child()->exists([&](const Ptr &p) {
+            auto reference = access.cast<const CTERelationRef>(p);
+            return reference && reference->cte_id() == id() && reference->recursive();
+        });
+        cached.emplace(result);
+    }
+    return *cached;
 }
 bool CTERelationDef::has_self_reference_as_union_loop_ref() const {
-    std::call_once(loop_once_, [&] { self_loop_ = child()->exists([&](const Ptr &p) { const auto *r = dynamic_cast<const UnionLoopRef *>(p.get()); return r && r->loop_id() == id_; }); }); return self_loop_;
+    auto &cached = self_reference_cache_.get<1>();
+    if (!cached) {
+        auto access = CurrentAccess::get();
+        const bool result = child()->exists([&](const Ptr &p) {
+            auto reference = access.cast<const UnionLoopRef>(p);
+            return reference && reference->loop_id() == id();
+        });
+        cached.emplace(result);
+    }
+    return *cached;
 }
-LogicalPlan::Ptr CTERelationDef::copy_with_children(Children c) const { return std::make_shared<CTERelationDef>(c.at(0), id_, original_, under_subquery_); }
-LogicalPlan::Ptr CTERelationDef::copy_with_expressions(Expressions e) const { no_expressions(e); return copy_with_children(children()); }
+LogicalPlan::Ptr CTERelationDef::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
+    return NodeFactory<CTERelationDef>::make(access, children.at(0), id(), original_plan_with_predicates(), under_subquery());
+}
+LogicalPlan::Ptr CTERelationDef::copy_with_expressions(Expressions e) const { no_expressions(e); return copy_with_children({child()}); }
 bool CTERelationDef::same_parameters(const LogicalPlan &p) const {
-    const auto &o = static_cast<const CTERelationDef &>(p);
-    if (id_ != o.id_ || under_subquery_ != o.under_subquery_ || bool(original_) != bool(o.original_)) return false;
-    return !original_ || (original_->first->fast_equals(*o.original_->first) && equal_expressions(original_->second, o.original_->second));
+    const auto &other = static_cast<const CTERelationDef &>(p);
+    if (id() != other.id() || under_subquery() != other.under_subquery() ||
+            bool(fields_.get<1>()) != bool(other.fields_.get<1>())) return false;
+    const auto original = original_plan_with_predicates(), other_original = other.original_plan_with_predicates();
+    return !original || (original->first->fast_equals(*other_original->first) && equal_expressions(original->second, other_original->second));
 }
 size_t CTERelationDef::parameter_hash() const {
-    size_t hash = std::hash<int64_t>{}(id_); add_hash(hash, under_subquery_); add_hash(hash, bool(original_));
-    if (original_) { add_hash(hash, original_->first->hash_code()); for (const auto &e : original_->second) add_hash(hash, e->hash_code()); } return hash;
+    const auto original = original_plan_with_predicates();
+    size_t hash = std::hash<int64_t>{}(id()); add_hash(hash, under_subquery()); add_hash(hash, bool(original));
+    if (original) { add_hash(hash, original->first->hash_code()); for (const auto &e : original->second) add_hash(hash, e->hash_code()); } return hash;
 }
-std::string CTERelationDef::arg_string(size_t) const { return std::to_string(id_) + ", underSubquery=" + boolean(under_subquery_); }
+std::string CTERelationDef::arg_string(size_t) const { return std::to_string(id()) + ", underSubquery=" + boolean(under_subquery()); }
 CTERelationDef::JsonFields CTERelationDef::json_fields() const {
+    const auto value = original_plan_with_predicates();
     std::string original = "null";
-    if (original_) { original = "[" + original_->first->to_json() + ",["; for (size_t i = 0; i < original_->second.size(); ++i) { if (i) original += ','; original += original_->second[i]->to_json(); } original += "]]"; }
-    return {{"id", std::to_string(id_)}, {"originalPlanWithPredicates", original}, {"underSubquery", boolean(under_subquery_)}};
+    if (value) { original = "[" + value->first->to_json() + ",["; for (size_t i = 0; i < value->second.size(); ++i) { if (i) original += ','; original += value->second[i]->to_json(); } original += "]]"; }
+    return {{"id", std::to_string(id())}, {"originalPlanWithPredicates", original}, {"underSubquery", boolean(under_subquery())}};
 }
-CTERelationRef::CTERelationRef(int64_t id, bool resolved, Attributes output, bool streaming, std::optional<Statistics> stats, bool recursive)
-    : cte_id_(id), resolved_(resolved), output_(std::move(output)), streaming_(streaming), stats_(std::move(stats)), recursive_(recursive) {
-    for (const auto &a : output_) if (!a) throw std::invalid_argument("null CTERelationRef attribute");
+CTERelationRef::GCArgs CTERelationRef::prepare(PlanningOwnerAccess &access, int64_t id, bool resolved,
+        Attributes output, bool streaming, std::optional<Statistics> stats, bool recursive) {
+    auto origin = capture_origin();
+    auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+    for (const auto &a : output) if (!a) throw std::invalid_argument("null CTERelationRef attribute");
+    std::optional<StatisticsStored> stored_stats;
+    if (stats) stored_stats.emplace(FieldCodec<Statistics>::store(access, std::move(*stats)));
+    return {std::move(origin), std::move(children),
+        {id, resolved, store_attributes(access, output), streaming, std::move(stored_stats), recursive}};
+}
+CTERelationRef::CTERelationRef(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+LogicalPlan::Attributes CTERelationRef::output() const {
+    auto access = CurrentAccess::get();
+    return FieldRead<StoredOutput>::read(access, fields_.get<2>());
+}
+std::optional<Statistics> CTERelationRef::stats_opt() const {
+    auto access = CurrentAccess::get();
+    return FieldRead<std::optional<StatisticsStored>>::read(access, fields_.get<4>());
 }
 LogicalPlan::Ptr CTERelationRef::new_instance() const {
+    auto access = CurrentAccess::get();
+    const auto old_output = output();
     AttributeMap<AttributePtr>::Entries entries;
-    for (const auto &a : output_) entries.emplace_back(a, std::dynamic_pointer_cast<const Attribute>(a->new_instance()));
+    for (const auto &a : old_output) entries.emplace_back(a, access.cast<const Attribute>(a->new_instance()));
     const AttributeMap<AttributePtr> map(std::move(entries)); Attributes attrs;
-    for (const auto &a : output_) attrs.push_back(*map.get(*a));
-    return std::make_shared<CTERelationRef>(cte_id_, resolved_, std::move(attrs), streaming_, stats_, recursive_);
+    for (const auto &a : old_output) attrs.push_back(*map.get(*a));
+    return NodeFactory<CTERelationRef>::make(access, cte_id(), resolved(), std::move(attrs), is_streaming(), stats_opt(), recursive());
 }
-std::shared_ptr<const CTERelationRef> CTERelationRef::with_new_stats(std::optional<Statistics> stats) const { return std::make_shared<CTERelationRef>(cte_id_, resolved_, output_, streaming_, std::move(stats), recursive_); }
-Statistics CTERelationRef::compute_stats(const StatisticsOptions &o) const { return stats_ ? *stats_ : Statistics(o.default_size_in_bytes); }
-LogicalPlan::Ptr CTERelationRef::copy_with_children(Children c) const { no_children(c); return std::make_shared<CTERelationRef>(cte_id_, resolved_, output_, streaming_, stats_, recursive_); }
-LogicalPlan::Ptr CTERelationRef::copy_with_expressions(Expressions e) const { return std::make_shared<CTERelationRef>(cte_id_, resolved_, as_attributes(e, output_.size()), streaming_, stats_, recursive_); }
+PlanningBorrow<const CTERelationRef> CTERelationRef::with_new_stats(std::optional<Statistics> stats) const {
+    auto access = CurrentAccess::get();
+    return NodeFactory<CTERelationRef>::make(access, cte_id(), resolved(), output(), is_streaming(), std::move(stats), recursive());
+}
+Statistics CTERelationRef::compute_stats(const StatisticsOptions &options) const { auto stats = stats_opt(); return stats ? *stats : Statistics(options.default_size_in_bytes); }
+LogicalPlan::Ptr CTERelationRef::copy_with_children(Children children) const {
+    no_children(children);
+    auto access = CurrentAccess::get();
+    return NodeFactory<CTERelationRef>::make(access, cte_id(), resolved(), output(), is_streaming(), stats_opt(), recursive());
+}
+LogicalPlan::Ptr CTERelationRef::copy_with_expressions(Expressions expressions) const {
+    auto access = CurrentAccess::get();
+    return NodeFactory<CTERelationRef>::make(access, cte_id(), resolved(), as_attributes(expressions, fields_.get<2>().size()), is_streaming(), stats_opt(), recursive());
+}
 bool CTERelationRef::same_parameters(const LogicalPlan &p) const {
-    const auto &o = static_cast<const CTERelationRef &>(p); return cte_id_ == o.cte_id_ && resolved_ == o.resolved_ && streaming_ == o.streaming_ && recursive_ == o.recursive_ && stats_ == o.stats_ && equal_expressions(expression_arguments(), o.expression_arguments());
+    const auto &other = static_cast<const CTERelationRef &>(p);
+    return cte_id() == other.cte_id() && resolved() == other.resolved() && is_streaming() == other.is_streaming() &&
+        recursive() == other.recursive() && stats_opt() == other.stats_opt() && equal_expressions(expression_arguments(), other.expression_arguments());
 }
 size_t CTERelationRef::parameter_hash() const {
-    size_t hash = hash_attributes(output_); add_hash(hash, std::hash<int64_t>{}(cte_id_)); add_hash(hash, resolved_); add_hash(hash, streaming_); add_hash(hash, recursive_); add_hash(hash, bool(stats_));
-    // Statistics equality remains complete, including column stats. Coarse
-    // buckets are safe; statistics are metadata, never row encodings.
-    if (stats_) add_hash(hash, std::hash<std::string>{}(stats_->size_in_bytes.str())); return hash;
+    const auto stats = stats_opt();
+    size_t hash = hash_attributes(output()); add_hash(hash, std::hash<int64_t>{}(cte_id())); add_hash(hash, resolved()); add_hash(hash, is_streaming()); add_hash(hash, recursive()); add_hash(hash, bool(stats));
+    // Keep the original complete equality and safe coarse hash bucket.
+    if (stats) add_hash(hash, std::hash<std::string>{}(stats->size_in_bytes.str())); return hash;
 }
-std::string CTERelationRef::arg_string(size_t) const { return std::to_string(cte_id_) + ", resolved=" + boolean(resolved_) + ", recursive=" + boolean(recursive_); }
-CTERelationRef::JsonFields CTERelationRef::json_fields() const { return {{"cteId", std::to_string(cte_id_)}, {"resolved", boolean(resolved_)}, {"output", attributes_json(output_)}, {"isStreaming", boolean(streaming_)}, {"statsOpt", stats_ ? quote_json(stats_->to_string()) : "null"}, {"recursive", boolean(recursive_)}}; }
-WithCTE::WithCTE(Ptr plan, Definitions defs) : children_([&] {
-    if (!plan) throw std::invalid_argument("null WithCTE plan"); Children result;
-    for (auto &def : defs) { if (!def) throw std::invalid_argument("null CTE definition"); result.push_back(std::move(def)); }
-    result.push_back(std::move(plan)); return result;
-}()) {}
+std::string CTERelationRef::arg_string(size_t) const { return std::to_string(cte_id()) + ", resolved=" + boolean(resolved()) + ", recursive=" + boolean(recursive()); }
+CTERelationRef::JsonFields CTERelationRef::json_fields() const {
+    const auto stats = stats_opt();
+    return {{"cteId", std::to_string(cte_id())}, {"resolved", boolean(resolved())}, {"output", attributes_json(output())}, {"isStreaming", boolean(is_streaming())}, {"statsOpt", stats ? quote_json(stats->to_string()) : "null"}, {"recursive", boolean(recursive())}};
+}
+WithCTE::GCArgs WithCTE::prepare(PlanningOwnerAccess &access, Ptr plan, Definitions definitions) {
+    auto origin = capture_origin();
+    if (!plan) throw std::invalid_argument("null WithCTE plan");
+    StoredChildren children;
+    for (const auto &definition : definitions) {
+        if (!definition) throw std::invalid_argument("null CTE definition");
+        children.push_back(access.member(Ptr(definition)));
+    }
+    children.push_back(access.member(plan));
+    return {std::move(origin), {std::move(children)}};
+}
+WithCTE::WithCTE(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LogicalPlan(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
 WithCTE::Definitions WithCTE::cte_defs() const {
-    Definitions defs; for (size_t i = 0; i + 1 < children_.size(); ++i) defs.push_back(std::static_pointer_cast<const CTERelationDef>(children_[i])); return defs;
+    auto access = CurrentAccess::get();
+    const auto actual_children = children();
+    Definitions definitions;
+    for (size_t i = 0; i + 1 < actual_children.size(); ++i)
+        definitions.push_back(access.cast<const CTERelationDef>(actual_children[i]));
+    return definitions;
 }
-std::shared_ptr<const WithCTE> WithCTE::with_new_plan(Ptr plan) const {
-    auto next = children_; next.back() = std::move(plan); return std::dynamic_pointer_cast<const WithCTE>(with_new_children(std::move(next)));
+PlanningBorrow<const WithCTE> WithCTE::with_new_plan(Ptr plan) const {
+    auto access = CurrentAccess::get();
+    const auto actual_children = children();
+    Children next(actual_children.begin(), actual_children.end());
+    next.back() = std::move(plan);
+    return access.cast<const WithCTE>(with_new_children(std::move(next)));
 }
-LogicalPlan::Ptr WithCTE::copy_with_children(Children c) const {
-    if (c.empty()) throw std::invalid_argument("WithCTE requires final plan"); Definitions defs;
-    for (size_t i = 0; i + 1 < c.size(); ++i) { auto def = std::dynamic_pointer_cast<const CTERelationDef>(c[i]); if (!def) throw std::invalid_argument("WithCTE child must be CTERelationDef"); defs.push_back(std::move(def)); }
-    return std::make_shared<WithCTE>(c.back(), std::move(defs));
+LogicalPlan::Ptr WithCTE::copy_with_children(Children children) const {
+    if (children.empty()) throw std::invalid_argument("WithCTE requires final plan");
+    auto access = CurrentAccess::get();
+    Definitions definitions;
+    for (size_t i = 0; i + 1 < children.size(); ++i) {
+        auto definition = access.cast<const CTERelationDef>(children[i]);
+        if (!definition) throw std::invalid_argument("WithCTE child must be CTERelationDef");
+        definitions.push_back(std::move(definition));
+    }
+    return NodeFactory<WithCTE>::make(access, children.back(), std::move(definitions));
 }
-LogicalPlan::Ptr WithCTE::copy_with_expressions(Expressions e) const { no_expressions(e); return std::make_shared<WithCTE>(plan(), cte_defs()); }
-UnresolvedWith::UnresolvedWith(Ptr child, Relations relations, bool recursion) : UnaryNode(std::move(child)), relations_(std::move(relations)), allow_recursion_(recursion) {
-    for (const auto &r : relations_) if (!r.second) throw std::invalid_argument("null unresolved CTE relation");
+LogicalPlan::Ptr WithCTE::copy_with_expressions(Expressions expressions) const {
+    no_expressions(expressions);
+    auto access = CurrentAccess::get();
+    return NodeFactory<WithCTE>::make(access, plan(), cte_defs());
 }
-std::vector<AnyTreeNode::AnyPtr> UnresolvedWith::inner_children() const { std::vector<AnyPtr> result; for (const auto &r : relations_) result.push_back(r.second); return result; }
-LogicalPlan::Ptr UnresolvedWith::copy_with_children(Children c) const { return std::make_shared<UnresolvedWith>(c.at(0), relations_, allow_recursion_); }
-LogicalPlan::Ptr UnresolvedWith::copy_with_expressions(Expressions e) const { no_expressions(e); return copy_with_children(children()); }
+UnresolvedWith::GCArgs UnresolvedWith::prepare(PlanningOwnerAccess &access, Ptr child, Relations relations, bool recursion) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    for (const auto &relation : relations) if (!relation.second) throw std::invalid_argument("null unresolved CTE relation");
+    StoredRelations stored;
+    stored.reserve(relations.size());
+    for (auto &relation : relations) stored.emplace_back(std::move(relation.first), access.member(relation.second));
+    return {std::move(origin), std::move(children), {std::move(stored), recursion}};
+}
+UnresolvedWith::UnresolvedWith(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+UnresolvedWith::Relations UnresolvedWith::cte_relations() const {
+    auto access = CurrentAccess::get();
+    return FieldRead<StoredRelations>::read(access, fields_.get<0>());
+}
+std::vector<AnyTreeNode::AnyPtr> UnresolvedWith::inner_children() const {
+    std::vector<AnyPtr> result;
+    for (const auto &relation : cte_relations()) result.push_back(relation.second);
+    return result;
+}
+LogicalPlan::Ptr UnresolvedWith::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
+    return NodeFactory<UnresolvedWith>::make(access, children.at(0), cte_relations(), allow_recursion());
+}
+LogicalPlan::Ptr UnresolvedWith::copy_with_expressions(Expressions e) const { no_expressions(e); return copy_with_children({child()}); }
 bool UnresolvedWith::same_parameters(const LogicalPlan &p) const {
-    const auto &o = static_cast<const UnresolvedWith &>(p); if (allow_recursion_ != o.allow_recursion_ || relations_.size() != o.relations_.size()) return false;
-    for (size_t i = 0; i < relations_.size(); ++i) if (relations_[i].first != o.relations_[i].first || !relations_[i].second->fast_equals(*o.relations_[i].second)) return false; return true;
+    const auto &other = static_cast<const UnresolvedWith &>(p);
+    if (allow_recursion() != other.allow_recursion() || fields_.get<0>().size() != other.fields_.get<0>().size()) return false;
+    const auto relations = cte_relations(), other_relations = other.cte_relations();
+    for (size_t i = 0; i < relations.size(); ++i)
+        if (relations[i].first != other_relations[i].first || !relations[i].second->fast_equals(*other_relations[i].second)) return false;
+    return true;
 }
-size_t UnresolvedWith::parameter_hash() const { size_t hash = allow_recursion_; for (const auto &r : relations_) { add_hash(hash, std::hash<std::string>{}(r.first)); add_hash(hash, r.second->hash_code()); } return hash; }
+size_t UnresolvedWith::parameter_hash() const { size_t hash = allow_recursion(); for (const auto &r : cte_relations()) { add_hash(hash, std::hash<std::string>{}(r.first)); add_hash(hash, r.second->hash_code()); } return hash; }
 std::string UnresolvedWith::arg_string(size_t max_fields) const {
-    std::string result = "["; for (size_t i = 0; i < relations_.size() && i < max_fields; ++i) { if (i) result += ", "; result += relations_[i].first; }
-    if (relations_.size() > max_fields) result += "..."; return result + ']';
+    const auto relations = cte_relations();
+    std::string result = "["; for (size_t i = 0; i < relations.size() && i < max_fields; ++i) { if (i) result += ", "; result += relations[i].first; }
+    if (relations.size() > max_fields) result += "..."; return result + ']';
 }
 std::string UnresolvedWith::simple_string(size_t max_fields) const { return "CTE " + arg_string(max_fields); }
 UnresolvedWith::JsonFields UnresolvedWith::json_fields() const {
-    std::string relations = "["; for (size_t i = 0; i < relations_.size(); ++i) { if (i) relations += ','; relations += '[' + quote_json(relations_[i].first) + ',' + relations_[i].second->to_json() + ']'; }
-    return {{"cteRelations", relations + ']'}, {"allowRecursion", boolean(allow_recursion_)}};
+    const auto values = cte_relations();
+    std::string relations = "["; for (size_t i = 0; i < values.size(); ++i) { if (i) relations += ','; relations += '[' + quote_json(values[i].first) + ',' + values[i].second->to_json() + ']'; }
+    return {{"cteRelations", relations + ']'}, {"allowRecursion", boolean(allow_recursion())}};
 }
 } // namespace cspark::catalyst
