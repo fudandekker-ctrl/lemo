@@ -5,6 +5,7 @@
 #include <stdexcept>
 namespace cspark::catalyst {
 template<> struct NativeQualification<HintInfo> {
+    static HintInfo prepare(HintInfo hint) noexcept { return hint; }
     static void validate(const HintInfo &hint) {
         if (!hint.strategy) return;
         const auto strategy = *hint.strategy;
@@ -15,6 +16,7 @@ template<> struct NativeQualification<HintInfo> {
     }
 };
 template<> struct NativeQualification<JoinHint> {
+    static JoinHint prepare(JoinHint hint) noexcept { return hint; }
     static void validate(const JoinHint &hint) {
         if (hint.left_hint) NativeQualification<HintInfo>::validate(*hint.left_hint);
         if (hint.right_hint) NativeQualification<HintInfo>::validate(*hint.right_hint);

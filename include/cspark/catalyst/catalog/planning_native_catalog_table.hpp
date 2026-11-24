@@ -9,6 +9,11 @@ namespace cspark::catalyst {
 // scalar bins, not AttributeMap or executable native Value attachments. The
 // only computational-type attachments are recursively qualified schema fields.
 template<> struct NativeQualification<CatalogTable> {
+    static CatalogTable prepare(CatalogTable table) {
+        for (auto &field : table.schema.fields)
+            field = NativeQualification<StructField>::prepare(std::move(field));
+        return table;
+    }
     static void validate(const CatalogTable &table) {
         for (const auto &field : table.schema.fields) NativeQualification<StructField>::validate(field);
     }
