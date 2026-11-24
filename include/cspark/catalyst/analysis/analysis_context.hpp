@@ -63,6 +63,14 @@ public:
     bool empty() const { return fields_.get<0>().empty(); }
 private:mutable PlanningFields<Entries> fields_;
 };
+// This exact container owns only strings, the standard comparator and allocator.
+// No plugin policy, graph pointer or executable attachment can enter it.
+template<> struct PlanningFieldTraits<std::set<std::string>> {
+    static constexpr bool allowed = true;
+    static constexpr bool graph_free = true;
+    static void trace(cppgc::Visitor *, const std::set<std::string> &) noexcept {}
+    static void pin_into(PlanningOwnerAccess &, const std::set<std::string> &) noexcept {}
+};
 class AnalysisFunctionNames final : public execution::PlanningHeapObject {
     struct GCArgs { std::tuple<std::set<std::string>> fields; };
     friend struct NodeFactory<AnalysisFunctionNames>;
