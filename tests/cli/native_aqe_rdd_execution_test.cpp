@@ -291,7 +291,12 @@ Built compile(const TableDefinition &fixed,Case scenario,
     std::cerr << "NATIVE_AQE compile_step=cached_data\n";
     (void)qe->with_cached_data();
     std::cerr << "NATIVE_AQE compile_step=optimized_plan\n";
-    (void)qe->optimized_plan();
+    try { (void)qe->optimized_plan(); }
+    catch (...) {
+        for (const auto &entry : qe->tracker()->rules())
+            std::cerr << "NATIVE_AQE completed_rule=" << entry.first << '\n';
+        throw;
+    }
     std::cerr << "NATIVE_AQE compile_step=spark_plan\n";
     (void)qe->spark_plan();
     std::cerr << "NATIVE_AQE compile_step=executed_plan\n";
