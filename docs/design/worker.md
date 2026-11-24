@@ -546,3 +546,10 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 对照固定DuckDB **2.0.0**源码`parquet_extension.cpp`中元信息函数注册、`MultiFileReader::CreateFunctionSet`的文件列表重载，以及`parquet_metadata.cpp`的KEY_VALUE_META_DATA输出与多文件迭代；核对`test/sql/copy/parquet/kv_metadata.test`、`kv_metadata_null.test`的缺失/NULL及BLOB元信息边界，未运行上游测试。只采用原生批量查询，保留本项目逐文件类型、取消、失败及不可变身份合同。
 
 验证入口 `native_state_codec` 覆盖同一物理文件的逻辑别名、聚合状态、HUGEINT、UHUGEINT、STRUCT、独立身份分别验证及坏数据拒绝；历史基线报告为 `runs/test-runner/20261104T053922Z-24b7ff4a/report.json`。适配层调用次数不等同底层磁盘 I/O，短样本不能证明吞吐收益。
+
+
+### 全图迁移集中运行发现的清理寿命缺口
+
+2026-11-25 collector d9131b900的 `20261125-planning-graph-registered-consumers-r5` 中native_global_window_dynamic_tails在失败尾部SIGSEGV；macOS `native_physical_pipeline_test-2026-11-25-024239.ips`触发线程沿BroadcastInputCache::Impl析构→local artifact Lease析构→NetworkServer::Impl::release_reader→Worker artifact_drained回调，回调遍历receipts时访问无效map节点。Worker Impl字段声明中attempts晚于broadcast_cache、transport早于两者，逆序字段析构令该回调可能在receipts析构后触发；当前析构体虽join执行/transport线程，却未闭合这些租约的回调生命周期。此为已定位的失效路径，不将其归为规划heap拒绝，也不以一次重跑通过关闭。
+
+下一必要取证是local artifact租约跨Worker/来源transport存活边界及回调解绑/排空合同；单独提前reset缓存或清空回调尚未证明覆盖迟到/外部租约，不能借此削弱产物保留/删除确认。现有TaskRuntime、ArtifactLifecycle、transport读者及OutputTracker权威保持，修复未实现，正式动态尾部场景待重验；这项缺口仍归本Worker清理owner，不另建恢复或引用计数权威。

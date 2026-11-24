@@ -4073,3 +4073,6 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 
 Like全图迁移运行崩溃：r5的macOS诊断栈定位Rewriter::validate_source读取PlanningClosure时访问失效pin；源码Rewriter持const bindings引用，而apply传入bindings()按值结果，构造语句结束即悬空。005c15fa9使apply显式保同一binding_snapshot至整次transform结束，资格服务及图边仍来自原Member字段，不改Like算法/普通或MultiLike分支。实际重读固定Spark 29434ea766b0fc3c3bf6eaadb43a8f931133649e的expressions.scala LikeSimplification（698–780）与LikeSimplificationSuite（35–237）的单模式/escape/NULL/Multi/cheap资格场景；采用原变换语义，C++受控native资格与Task计算差异不变。原完整夹具保留，修正待与其他已定位寿命缺口集中验证，不以静态证明替代原运行。
+
+
+上述Deduplicate 0f7aa1a16及Like 005c15fa9寿命修正，在collector b1274c931的[四项寿命验证报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-runtime-lifetimes-r1/report.json)中，ReplaceOperators/Like原完整夹具均构建及运行通过；同轮query ingress、TakeOrdered原完整夹具亦通过。没有运行上游JVM suite，固定Spark语义核读与本地C++运行证据分别记录；本结果只关闭这四项触发，不替代r5剩余失败或整个目标验收，未做新独立审查。

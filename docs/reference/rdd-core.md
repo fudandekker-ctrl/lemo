@@ -877,3 +877,6 @@ Native Result Job B增量为NativeSparkContext增加真实SparkConf(false)/源de
 
 
 r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window_ingress复制SortOrder区间时SIGBUS，原Window.order_spec按值返回却分两次取begin/end；现保存同一original_orders并复用于四种非法Window拒绝夹具。TakeOrdered SIGSEGV栈在预期SortOrder Borrow读取，原const引用绑定到临时sort_order vector的元素；现保存同一expected_orders用于原方向/NULL/ordinal核对。两处只修夹具容器寿命，原输入、身份和所有断言字符串不变，未放宽图owner或把崩溃视为可接受拒绝。诊断来源为2026-11-25的macOS同名测试ips及正式r5失败记录，下一与Like/ReplaceOperators已定位寿命修正集中验证。
+
+
+上述ingress/TakeOrdered夹具快照修正在collector b1274c931的[四项寿命报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-runtime-lifetimes-r1/report.json)中构建及原完整场景运行通过，包含原非法Window拒绝、实际SortOrder方向/NULL/ordinal及TopK计算/恢复检查；原r5失败证据保留。该报告不关闭CollectLimit/TakeOrdered EP消费者断言或Worker清理崩溃。
