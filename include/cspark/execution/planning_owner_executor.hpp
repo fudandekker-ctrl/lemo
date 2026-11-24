@@ -34,7 +34,16 @@ public:
         // Retain native state independently of the facade: action may release
         // its final facade reference while running on the owner.
         const auto state = state_;
-        auto task = std::make_shared<std::packaged_task<R()>>(std::forward<F>(action));
+        // packaged_task publishes completion after its callable returns, but
+        // does not promise to destroy that callable at completion. Move the
+        // actual request into an owner-local lifetime so neither the caller's
+        // task reference nor its future can retain request captures afterward.
+        auto request = std::make_unique<std::decay_t<F>>(std::forward<F>(action));
+        auto task = std::make_shared<std::packaged_task<R()>>(
+            [request = std::move(request)]() mutable -> R {
+                auto owned_request = std::move(request);
+                return std::invoke(*owned_request);
+            });
         auto result = task->get_future();
         dispatch(state, [task] { (*task)(); });
         return result.get();

@@ -20,6 +20,47 @@ static_assert(!cspark::execution::PlanningOwnerResultTraits<int *>::value);
 static_assert(!cspark::execution::PlanningOwnerResultTraits<int &>::value);
 static_assert(!cspark::execution::PlanningOwnerResultTraits<std::shared_ptr<int>>::value);
 
+struct CaptureLifetime {
+    std::thread::id &destroyed_on;
+    std::atomic<bool> &destroyed;
+    ~CaptureLifetime() {
+        destroyed_on = std::this_thread::get_id();
+        destroyed = true;
+    }
+};
+void captures_released_before_completion() {
+    PlanningOwnerExecutor executor;
+    std::thread::id owner;
+    executor.invoke([&] { owner = std::this_thread::get_id(); });
+    for (int mode = 0; mode != 3; ++mode) {
+        std::thread::id destroyed_on;
+        std::atomic<bool> destroyed{false};
+        const auto original = std::make_exception_ptr(71);
+        std::exception_ptr received;
+        auto capture = std::unique_ptr<CaptureLifetime>(new CaptureLifetime{destroyed_on, destroyed});
+        if (mode == 0) {
+            check(executor.invoke([capture = std::move(capture)] { return 29; }) == 29,
+                "move-only capture returns value");
+        } else if (mode == 1) {
+            try {
+                executor.invoke([capture = std::move(capture), original] {
+                    std::rethrow_exception(original);
+                });
+            } catch (...) { received = std::current_exception(); }
+            check(received == original, "capture release preserves original exception identity");
+        } else {
+            executor.invoke([&] {
+                executor.close();
+                executor.invoke([capture = std::move(capture)] {});
+                check(destroyed.load() && destroyed_on == owner,
+                    "inline drain releases captures before nested invoke returns");
+            });
+        }
+        check(destroyed.load() && destroyed_on == owner,
+            "value/void/error completion follows capture destruction on owner");
+    }
+}
+
 void owner_serialization_and_reentry() {
     PlanningOwnerExecutor executor;
     check(!executor.is_owner_thread(), "caller is not planning owner");
@@ -128,6 +169,7 @@ int main() {
         close_racing_admission();
         owner_close_and_last_release();
         closed_owner_transaction_drains();
+        captures_released_before_completion();
         std::cout << "planning owner executor tests passed\n";
         return 0;
     } catch (const std::exception &error) {

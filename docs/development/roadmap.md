@@ -136,6 +136,20 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+当前模块负责人制（2026-11-24；本表维护近期队列，27模块状态仍以上方原表为准）：
+
+| 关联模块组 / 持续负责人 | 正在推进 / 下一就绪包 | 具体阻塞及解除条件 | 主线程保留决定 |
+|---|---|---|---|
+| trees、expressions-core、query-plan及图寿命 / planning_heap_contract | 固定collector构建闭包、Root/Member真实消费者；并行核身份/输出映射独立缺口 | collector安装与图节点迁移等待新增依赖/终结合同确认；普通身份消费者取证不等待 | 成熟依赖选择、Root/Member/Borrow公共合同 |
+| 规划运行基础、请求作用域 / planning_owner_executor_impl | callable真实捕获在owner销毁且早于future完成，代码/测试已交；下一owner startup/teardown提案 | heap lifecycle hook等待heap公共关闭顺序；当前捕获修复独立可提交 | executor公共hook及进程/heap寿命 |
+| Session、Analyzer、resolver/catalog、QueryExecution入口 / planning_compile_context | 已验证生产并发入口；继续检查默认分析实际消费者与完整ready包，准备句柄首片签名 | 图Ptr迁移依赖成熟heap；不存在的ConcreteSubqueryExec不列迁移任务 | 跨模块句柄与Session服务边界 |
+| 规则执行、默认Optimizer、statistics/CBO / aqe_next_control_evidence | fixed rows桥已验证；立即接已有native bind_least到生产settings并补默认Limit链测试 | Reorder/Rand/Object原资格仍归原owner待决，不扩大支持政策 | 新资格/公共服务改变；普通既有binder接线负责人决定 |
+| Planner、物理属性/preparations、RDD→Task / cppgc_runtime_evidence | owner observer代理已验证；核必要准备和region冻结实际消费者，选择独立包 | SMJ codec、zero-domain、Expand原公共待决；具体包另按真实接口说明 | 跨模块协议、执行阶段、分布权威 |
+| 运行RDD/Stage/Task、调度、Shuffle恢复/AQE交接 / aqe_graph_lifetime_evidence | 复用原Native Result Job设施，独立核未闭合运行合同及ready包 | 规划回链依赖heap；运行取消/终态等只按实际依赖判断，不整体暂停 | 状态权威、恢复语义与发布合同 |
+
+各负责人持续维护本组ready/提前取证/具体blocked队列，模块内可按总16额度分派实现/测试准备/独立取证并先收敛调用方、测试和原owner文档；交付后主动安排下一ready项，不等待主线程逐项续派。根统一CMake、公共接口、唯一进度与最终提交/制品资源，禁止互改归属文件或建立平行权威。完整包先本地提交标未验证，集中里程碑再验证；受验快照固定后下一实现必须隔离。当前不启动新回归，已验证切片与本次新捕获修复分开记录。
+
+
 LikeSimplification限定批次已提交 `48d791aa`，normalizer为 `98d099dd`。原Once规则为 `db22e386`。本批主线程核实接入TransformValues永久节点和私有native帧，代理分别准备节点/专属测试，独立审查与集中验证收尾；期间并行完成复杂构造器/条件分支隔离实现，新增独立实现代理准备专属测试，另一代理准备现有Aggregation接口的组合验证。后续隔离稿未纳入本制品/提交，没有把代码准备等同完成。当前批次受验源码固定，没有混入后续实现。
 
 | 类别 / 工作包 | 目标合同、依赖与固定依据 | 文件归属、完成条件与验证 |
