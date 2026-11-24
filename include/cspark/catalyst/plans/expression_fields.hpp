@@ -26,8 +26,17 @@ namespace cspark::catalyst {
 class ExpressionFieldCollector {
 public:
     template<class T> void append(const T &) {}
-    template<class T> void append(const std::shared_ptr<const T> &value) {
+    template<class T> void append(const execution::PlanningBorrow<const T> &value) {
         if constexpr (std::is_base_of_v<Expression, T>) { if (value) expressions_.push_back(value); }
+    }
+    template<class T> void append(const cppgc::Member<T> &value) {
+        if constexpr (std::is_base_of_v<Expression, std::remove_const_t<T>>) {
+            auto access = execution::CurrentAccess::get();
+            append(access.local(value));
+        }
+    }
+    template<class T> void append(const PlanningChildrenView<T> &values) {
+        for (const auto &value : values) append(value);
     }
     template<class T> void append(const std::optional<T> &value) { if (value) append(*value); }
     template<class T> void append(const std::vector<T> &values) { for (const auto &value : values) append(value); }
@@ -44,20 +53,33 @@ class ExpressionFieldRewriter {
 public:
     explicit ExpressionFieldRewriter(const std::vector<Expression::Ptr> &replacement) : replacement_(replacement) {}
     template<class T> T rewrite(const T &value) { return value; }
-    template<class T> std::shared_ptr<const T> rewrite(const std::shared_ptr<const T> &value) {
+    template<class T> execution::PlanningBorrow<const T> rewrite(const execution::PlanningBorrow<const T> &value) {
         if constexpr (std::is_base_of_v<Expression, T>) {
             if (!value) return value;
             if (index_ == replacement_.size()) throw std::invalid_argument("too few replacement expression fields");
-            auto result = std::dynamic_pointer_cast<const T>(replacement_[index_++]);
+            auto access = execution::CurrentAccess::get();
+            auto result = access.template cast<const T>(replacement_[index_++]);
             if (!result) throw std::invalid_argument("replacement expression field has incompatible type");
             return result;
         } else return value;
     }
-    template<class T> std::optional<T> rewrite(const std::optional<T> &value) {
-        return value ? std::optional<T>(rewrite(*value)) : std::nullopt;
+    template<class T> execution::PlanningBorrow<T> rewrite(const cppgc::Member<T> &value) {
+        auto access = execution::CurrentAccess::get();
+        return rewrite(access.local(value));
     }
-    template<class T> std::vector<T> rewrite(const std::vector<T> &values) {
-        std::vector<T> result;
+    template<class T> auto rewrite(const std::optional<T> &value) {
+        using Local = decltype(rewrite(std::declval<const T &>()));
+        return value ? std::optional<Local>(rewrite(*value)) : std::nullopt;
+    }
+    template<class T> auto rewrite(const std::vector<T> &values) {
+        using Local = decltype(rewrite(std::declval<const T &>()));
+        std::vector<Local> result;
+        result.reserve(values.size());
+        for (const auto &value : values) result.push_back(rewrite(value));
+        return result;
+    }
+    template<class T> auto rewrite(const PlanningChildrenView<T> &values) {
+        std::vector<execution::PlanningBorrow<T>> result;
         result.reserve(values.size());
         for (const auto &value : values) result.push_back(rewrite(value));
         return result;
