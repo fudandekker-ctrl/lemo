@@ -157,6 +157,42 @@ def cmake_quote(value):
     return '"' + str(value).replace('\\', '/').replace('"', '\\"') + '"'
 
 
+def probe_split_threshold(ident, directory):
+    """Probe one upstream backend tuning option inside managed preparation.
+
+    A failed compilation is not evidence that this option is unsupported
+    unless LLVM explicitly rejects this exact command-line argument.
+    identity() and cache lookup remain compile-free.
+    """
+    option = '-split-threshold-for-reg-with-hint=0'
+    command = [ident['toolchain']['cxx']['path'], '-x', 'c++', '-std=c++17',
+               '-fPIC', '-mllvm', option, '-c', 'empty.cpp', '-o', 'empty.o']
+    with tempfile.TemporaryDirectory(prefix='cppgc-backend-probe-', dir=directory) as temporary:
+        location = Path(temporary)
+        (location / 'empty.cpp').write_text('// Backend option capability probe; intentionally empty.\n')
+        result = subprocess.run(command, cwd=location, text=True, capture_output=True)
+        diagnostic = result.stdout + result.stderr
+        lines = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+        rejected = [line for line in lines if 'Unknown command line argument' in line and
+                    ("'" + option + "'" in line or '"' + option + '"' in line)]
+        unsupported = (bool(rejected) and not result.stdout.strip() and
+                       all(line in rejected or ('LLVM option parsing' in line and
+                                               ': Did you mean ' in line) for line in lines))
+        if result.returncode == 0:
+            if not (location / 'empty.o').is_file():
+                raise RuntimeError('cppgc backend capability probe produced no object')
+            supported = True
+        elif unsupported:
+            supported = False
+        else:
+            raise RuntimeError('cppgc backend capability probe failed for an unclassified reason:\n' + diagnostic)
+    return {'option': option, 'supported': supported, 'command': command,
+            'returncode': result.returncode,
+            'diagnostic_sha256': hashlib.sha256(diagnostic.encode()).hexdigest(),
+            'diagnostic': diagnostic,
+            'identity_sha256': hashlib.sha256(json.dumps(ident, sort_keys=True).encode()).hexdigest()}
+
+
 def prepare_gn_history(source, pin, offline):
     """Supply the real history required by GN's official version generator.
 
@@ -300,6 +336,7 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
     if verified(root, destination):
         return destination
     ident = identity(root, build_type)
+    backend_probe = probe_split_threshold(ident, destination.parent)
     pins = ident['pins']
     material = destination.parent / 'cppgc-material'
     source = material / 'v8'
@@ -321,7 +358,18 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
                                         'HEAD:config/compiler/BUILD.gn']).decode()
     if hashlib.sha256(original.encode()).hexdigest() != overlay['sha256']:
         raise RuntimeError('cppgc C++17 overlay input checksum mismatch')
+    adaptations = []
+    for replacement in overlay.get('replacements', []):
+        if replacement.get('requires_unsupported_split_threshold') and backend_probe['supported']:
+            continue
+        if original.count(replacement['before']) != 1:
+            raise RuntimeError('cppgc compiler adaptation boundary mismatch: ' + replacement['reason'])
+        original = original.replace(replacement['before'], replacement['after'])
+        adaptations.append(replacement['reason'])
     overlay_path.write_text(overlay['prefix'] + original)
+    compiler_overlay = {'input_sha256': overlay['sha256'], 'output_sha256': digest(overlay_path),
+                        'language': 'C++17',
+                        'adaptations': adaptations, 'backend_probe': backend_probe}
     arch = {'arm64': 'arm64', 'aarch64': 'arm64', 'x86_64': 'x64', 'amd64': 'x64'}.get(platform.machine().lower())
     if not arch:
         raise RuntimeError('Unregistered cppgc target architecture')
@@ -448,7 +496,8 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
                     'defines': public_defines, 'libraries': sorted(libraries), 'frameworks': sorted(frameworks),
                     'gn_binary_sha256': digest(gn), 'gn_commit_description': gn_description,
                     'gn_version_header_sha256': digest(gn_source / 'out/last_commit_position.h'),
-                    'generated_gclient_args': gclient_args, 'clt_overlay': clt_overlay}
+                    'generated_gclient_args': gclient_args, 'clt_overlay': clt_overlay,
+                    'compiler_overlay': compiler_overlay}
         (stage / 'cppgc-manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
         write_receipt(root, stage, SOURCES, OUTPUTS)
         if destination.exists():
