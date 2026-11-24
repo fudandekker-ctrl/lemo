@@ -20,12 +20,15 @@
 #include "cspark/catalyst/expressions/named_expression.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
 #include <iostream>
+#include "../planning_fixture.hpp"
 
 namespace {
 using namespace cspark::catalyst;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 void input_contracts() {
-    auto integer = std::make_shared<Literal>(duckdb::Value::INTEGER(1));
+    auto integer = planning_node<Literal>(duckdb::Value::INTEGER(1));
     auto boolean = Literal::true_literal();
     auto any = NativeInputType::any();
     auto exact = NativeInputType::exact(duckdb::LogicalType::INTEGER);
@@ -41,33 +44,33 @@ void input_contracts() {
 }
 void map_contracts() {
     auto type = duckdb::LogicalType::MAP(duckdb::LogicalType::VARCHAR, duckdb::LogicalType::INTEGER);
-    auto map = std::make_shared<AttributeReference>("m", type, false);
-    auto key = std::make_shared<AttributeReference>("k", duckdb::LogicalType::VARCHAR, false);
-    auto node = std::make_shared<GetMapValue>(map, key);
+    auto map = planning_node<AttributeReference>("m", type, false);
+    auto key = planning_node<AttributeReference>("k", duckdb::LogicalType::VARCHAR, false);
+    auto node = planning_node<GetMapValue>(map, key);
     check(node->child() == map && node->key() == key && node->left() == map && node->right() == key, "source binary map/key ordering");
     check(node->resolved() && node->nullable() && node->null_intolerant() && !node->foldable(), "missing map key may be NULL even with nonnull inputs");
     check(node->key_type() == duckdb::LogicalType::VARCHAR && node->data_type() == duckdb::LogicalType::INTEGER, "native map key/value types");
-    check(dynamic_cast<const BinaryExpression *>(node.get()) && dynamic_cast<const ImplicitCastInputTypes *>(node.get()) && dynamic_cast<const ExtractValue *>(node.get()), "source shape and input/extraction trait identities share one Expression");
+    check(dynamic_cast<const BinaryExpression *>(node.operator->()) && dynamic_cast<const ImplicitCastInputTypes *>(node.operator->()) && dynamic_cast<const ExtractValue *>(node.operator->()), "source shape and input/extraction trait identities share one Expression");
     check(node->input_types().size() == 2 && !node->input_types()[0].native_type() && node->input_types()[1].native_type()->EqualsIncludingCollation(key->data_type()), "input requirements target only map key type");
     check(node->tree_pattern_bits().contains_pattern(TreePattern::EXTRACT_VALUE), "map extraction source pattern");
-    auto changed = std::dynamic_pointer_cast<const GetMapValue>(node->with_new_children({map->with_nullability(true), key}));
+    auto changed = planning_cast<const GetMapValue>(node->with_new_children({map->with_nullability(true), key}));
     check(changed && changed->nullable() && changed->child()->nullable() && !node->child()->nullable(), "immutable map child replacement");
     check(node->clone()->fast_equals(*node) && node->clone()->hash_code() == node->hash_code(), "map clone and structural hash");
-    check(std::make_shared<GetMapValue>(map->with_name("other"), key->with_name("renamed"))->semantic_equals(*node), "map canonicalization keeps full input identities");
-    auto wrong = std::make_shared<GetMapValue>(map, Literal::true_literal());
+    check(planning_node<GetMapValue>(map->with_name("other"), key->with_name("renamed"))->semantic_equals(*node), "map canonicalization keeps full input identities");
+    auto wrong = planning_node<GetMapValue>(map, Literal::true_literal());
     check(!wrong->resolved() && wrong->check_input_data_types().message == "UNEXPECTED_INPUT_TYPE" && wrong->check_input_data_types().parameters.at("paramIndex") == "second", "uncoerced key remains unresolved");
-    auto unresolved = std::make_shared<GetMapValue>(map, std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"unknown"}));
+    auto unresolved = planning_node<GetMapValue>(map, planning_node<UnresolvedAttribute>(std::vector<std::string>{"unknown"}));
     check(!unresolved->resolved() && unresolved->nullable() && unresolved->data_type() == duckdb::LogicalType::INTEGER, "unresolved key does not prevent independent output descriptor access");
-    auto literal_map = std::make_shared<Literal>(duckdb::Value(type));
-    auto literal_key = std::make_shared<Literal>(duckdb::Value("a"));
-    auto folded = std::make_shared<GetMapValue>(literal_map, literal_key);
+    auto literal_map = planning_node<Literal>(duckdb::Value(type));
+    auto literal_key = planning_node<Literal>(duckdb::Value("a"));
+    auto folded = planning_node<GetMapValue>(literal_map, literal_key);
     check(folded->foldable() && folded->nullable(), "foldability propagated without evaluating map contents");
-    auto extracted = std::dynamic_pointer_cast<const GetMapValue>(ExtractValue::apply(map, literal_key, [](const auto &a, const auto &b) { return a == b; }));
+    auto extracted = planning_cast<const GetMapValue>(ExtractValue::apply(map, literal_key, [](const auto &a, const auto &b) { return a == b; }));
     check(extracted && extracted->child() == map && extracted->key() == literal_key, "ExtractValue factory preserves map key literal");
     check(node->sql().find('[') != std::string::npos, "map SQL diagnostic");
 }
 }
 int main() {
-    try { input_contracts(); map_contracts(); std::cout << "Input type/Map value contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { input_contracts(); map_contracts(); }); host.close(); std::cout << "Input type/Map value contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
