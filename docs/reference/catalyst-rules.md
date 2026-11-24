@@ -4070,3 +4070,6 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 
 全图迁移集中注册验证当前边界（不拼接历史局部绿测）：collector 5706834fb第二轮构建剩7个目标失败、零测试执行；补齐后第三轮剩NormalizeFloatingNumbers视图构造，第四轮为该夹具logical Window多余to_vector，均零测试执行。collector d9131b900的[第五轮正式报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-registered-consumers-r5/report.json)全部所选目标构建成功并执行同一424项登记选择：404 passed、19 failed、1 not-run（allocation probe实际Skipped）。这才是当前集中运行结果，不能写成整图通过；错误日志、测试耗时及各项责任均随报告保留。ReplaceOperators keys快照0f7aa1a16在第五轮固定快照之外，尚未重验。剩余失败优先核query ingress/Like/TakeOrdered/global dynamic-tail崩溃及跨owner/图寿命，再处理错误封装、键身份、原生/旧拒绝消费者；仍须最终集成与独立审查状态核对。
+
+
+Like全图迁移运行崩溃：r5的macOS诊断栈定位Rewriter::validate_source读取PlanningClosure时访问失效pin；源码Rewriter持const bindings引用，而apply传入bindings()按值结果，构造语句结束即悬空。005c15fa9使apply显式保同一binding_snapshot至整次transform结束，资格服务及图边仍来自原Member字段，不改Like算法/普通或MultiLike分支。实际重读固定Spark 29434ea766b0fc3c3bf6eaadb43a8f931133649e的expressions.scala LikeSimplification（698–780）与LikeSimplificationSuite（35–237）的单模式/escape/NULL/Multi/cheap资格场景；采用原变换语义，C++受控native资格与Task计算差异不变。原完整夹具保留，修正待与其他已定位寿命缺口集中验证，不以静态证明替代原运行。
