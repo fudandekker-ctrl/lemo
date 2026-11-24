@@ -1,5 +1,7 @@
 #include "cspark/native_planning/fixed_scan.hpp"
+#include "cspark/catalyst/connector/read/supports_report_statistics.hpp"
 #include "fixed_source.hpp"
+#include <limits>
 #include <stdexcept>
 
 namespace cspark {
@@ -33,7 +35,7 @@ private:
     const p::SourceDomainSplitProvider split_;
 };
 namespace {
-class NativeFixedScan final : public c::Scan {
+class NativeFixedScan final : public c::Scan, public c::SupportsReportStatistics {
 public:
     NativeFixedScan(std::shared_ptr<const NativeFixedInput> input, c::PlanSchema schema,
             p::SourceDomainSplitProvider split)
@@ -42,6 +44,16 @@ public:
     c::PlanSchema read_schema() const override { return schema_; }
     std::string description() const override { return "NativeFixedScan"; }
     c::Batch::Ptr to_batch() const override { return batch_; }
+    c::ScanStatistics estimate_statistics() const override {
+        c::ScanStatistics result;
+        const auto &statistics = input_->definition().statistics;
+        if (statistics && statistics->rows_known &&
+            statistics->rows <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+            result.num_rows = static_cast<int64_t>(statistics->rows);
+        // Stored file bytes are not the Spark FileScan size estimate. Keep
+        // size unknown until the backend has a supported estimation model.
+        return result;
+    }
 private:
     const std::shared_ptr<const NativeFixedInput> input_;
     const c::PlanSchema schema_;

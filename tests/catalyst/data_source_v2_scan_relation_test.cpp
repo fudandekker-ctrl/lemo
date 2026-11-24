@@ -18,6 +18,7 @@
 #include "cspark/catalyst/catalog/supports_read.hpp"
 #include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/connector/read/supports_report_statistics.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
@@ -53,6 +54,21 @@ public:
     mutable int batch_calls = 0;
 private:
     const c::Batch::Ptr batch_;
+};
+class ReportingScan final : public c::Scan, public c::SupportsReportStatistics {
+public:
+    explicit ReportingScan(c::PlanSchema schema) : schema_(std::move(schema)) {}
+    c::PlanSchema read_schema() const override { return schema_; }
+    c::ScanStatistics estimate_statistics() const override {
+        ++reports;
+        if (fail) throw std::runtime_error("statistics provider failure");
+        return reported;
+    }
+    c::ScanStatistics reported;
+    mutable unsigned reports = 0;
+    bool fail = false;
+private:
+    const c::PlanSchema schema_;
 };
 class Builder final : public c::ScanBuilder {
 public:
@@ -130,6 +146,43 @@ void metadata_and_identity() {
         "partition occurrence multiplicity remains provider-owned");
     rejects<c::UnsupportedScanPath>([&] { Scan(source->fields).to_batch(); });
 }
+void reported_statistics() {
+    auto source = table();
+    auto scan = std::make_shared<ReportingScan>(source->fields);
+    auto relation = c::DataSourceV2Relation::create(source);
+    auto plan = std::make_shared<c::DataSourceV2ScanRelation>(relation, scan, relation->output());
+    c::StatisticsOptions first; first.cbo_enabled = true; first.default_size_in_bytes = 111;
+    scan->reported.num_rows = 10; scan->reported.size_in_bytes = 80;
+    auto stats = plan->stats(first);
+    check(stats.row_count == std::optional<c::BigInt>(10) && stats.size_in_bytes == c::BigInt(80) &&
+        stats.attribute_stats.size() == 0 && !stats.is_runtime, "scan reporter must publish independent rows/bytes without invented column facts");
+    auto clone = std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(plan->clone());
+    check(clone && clone->scan() == scan && clone->output() == plan->output() &&
+        clone->compute_stats(first).row_count == stats.row_count, "reported scan clone must retain scan and output identity");
+    plan->invalidate_stats_cache();
+    scan->reported = {}; scan->reports = 0;
+    stats = plan->stats(first);
+    check(!stats.row_count && stats.size_in_bytes == c::BigInt(111), "absent reporter facts must preserve unknown rows/default bytes");
+    auto second = first; second.default_size_in_bytes = 222;
+    check(plan->stats(second).size_in_bytes == c::BigInt(111) && scan->reports == 1,
+        "statistics cache must retain the first options until explicit invalidation");
+    plan->invalidate_stats_cache();
+    check(plan->stats(second).size_in_bytes == c::BigInt(222) && scan->reports == 2,
+        "invalidation must recompute reporter/default from the new options");
+    scan->reported.num_rows = 0; scan->reported.size_in_bytes = 0;
+    stats = plan->compute_stats(first);
+    check(stats.row_count == std::optional<c::BigInt>(0) && stats.size_in_bytes == c::BigInt(0),
+        "known zero must remain distinct from absent facts");
+    scan->reported.num_rows.reset(); scan->reported.size_in_bytes = 17;
+    stats = plan->compute_stats(first);
+    check(!stats.row_count && stats.size_in_bytes == c::BigInt(17), "known bytes cannot manufacture row count");
+    scan->reported.num_rows = 7; scan->reported.size_in_bytes.reset();
+    stats = plan->compute_stats(first);
+    check(stats.row_count == std::optional<c::BigInt>(7) && stats.size_in_bytes == c::BigInt(111),
+        "known rows cannot manufacture a logical byte estimate");
+    scan->fail = true;
+    rejects<std::runtime_error>([&] { plan->compute_stats(first); });
+}
 void invalid_schemas_and_properties() {
     auto source = table(); auto scan = std::make_shared<Scan>(source->fields);
     auto relation = c::DataSourceV2Relation::create(source);
@@ -160,6 +213,6 @@ void invalid_schemas_and_properties() {
 }
 } // namespace
 int main() {
-    try { metadata_and_identity(); invalid_schemas_and_properties(); std::cout << "DataSourceV2 batch scan contracts passed\n"; }
+    try { metadata_and_identity(); reported_statistics(); invalid_schemas_and_properties(); std::cout << "DataSourceV2 batch scan contracts passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

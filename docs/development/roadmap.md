@@ -460,3 +460,5 @@ owner-executor一次范围已收敛并向用户询问：compile同步门面可�
 近期就绪队列：先集成上述两个包，再集成observer代理和完整compile切片；统计桥在接口证据齐后另作完整包。当前真正阻塞是返回制品中的observer PP逃逸，不是DuckDB Task computation（后者已核当前工厂仅协议片段）。下一集中验证关闭条件：compile及observer全生命周期owner访问、请求上下文并发隔离/异常恢复/重入、返回制品无已知外线程规划访问、Task执行并发与原AQE恢复行为保留。成熟collector、完整Root/Member及实际失败记录仍为后续必要主干，当前不计完整寿命迁移完成。粗略仍为2–4轮集成、4–7个完整包；collector构建和公共Ptr迁移不确定性大，不换算日期。
 
 owner执行切片接线已纳入下一完整提交：native application同步owner编译、owner内分析错误映射、lower的可选owner及真实AQE observer opaque代理；原八场景/重放与独立生命周期测试源已适配，尚未构建/测试/审查。新增生产entry并发测试由请求上下文负责人继续准备；统计桥负责人已拆分生产/测试独立包，采用fixed snapshot已知rows、未知bytes，不改默认CBO政策。集中验证仍等待本切片测试准备收敛；无测试运行报告，不复用旧绿色结果证明新线程合同。
+
+统计负责人独立交付fixed Scan→SupportsReportStatistics→原ScanRelation Statistics/CBO限定完整包：6源码/测试文件，rows-only来源、unknown/zero/溢出、缓存/clone与真实三Scan原CBO消费测试已写，未构建/测试/审查。本地提交不改变默认CBO配置，不计完整统计模块关闭；原owner catalyst-catalog同步，字节/列统计策略留原待办。

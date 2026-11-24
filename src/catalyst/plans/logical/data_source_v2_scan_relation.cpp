@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "cspark/catalyst/connector/read/supports_report_statistics.hpp"
 namespace cspark::catalyst {
 DataSourceV2ScanRelation::DataSourceV2ScanRelation(std::shared_ptr<const DataSourceV2Relation> relation,
         Scan::Ptr scan, Attributes output, std::optional<Expressions> partitioning,
@@ -48,6 +49,12 @@ void validate_scan_output(const Scan &scan, const LogicalPlan::Attributes &outpu
 }
 
 Statistics DataSourceV2ScanRelation::compute_stats(const StatisticsOptions &options) const {
+    if (const auto *reporter = dynamic_cast<const SupportsReportStatistics *>(scan_.get())) {
+        const auto reported = reporter->estimate_statistics();
+        std::optional<BigInt> rows;
+        if (reported.num_rows) rows = BigInt(*reported.num_rows);
+        return Statistics(BigInt(reported.size_in_bytes.value_or(options.default_size_in_bytes)), std::move(rows));
+    }
     // Original no-SupportsReportStatistics path: size-only, no fabricated rows.
     return Statistics(BigInt(options.default_size_in_bytes));
 }

@@ -1,10 +1,16 @@
 #include <unistd.h>
 #include "cspark/native_planning/fixed_scan.hpp"
 #include "cspark/native_planning/query.hpp"
+#include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
 #include "cspark/catalyst/expressions/named_expression.hpp"
 #include "cspark/table/parquet.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/catalyst/connector/read/supports_report_statistics.hpp"
+#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "cspark/catalyst/optimizer/cost_based_join_reorder.hpp"
+#include "cspark/catalyst/expressions/binary_comparison.hpp"
+#include <limits>
 #include <cstdlib>
 #include <iostream>
 
@@ -131,6 +137,88 @@ void real_catalog_and_lifetimes() {
     check(lifetime.expired(), "released input left an unowned fixed descriptor alive");
     temporary.success = true;
 }
+std::shared_ptr<c::DataSourceV2ScanRelation> statistics_scan(TableDefinition actual,
+        std::shared_ptr<unsigned> splits = std::make_shared<unsigned>(0)) {
+    auto relation = descriptor(actual);
+    auto provider = make_native_fixed_read_builder({{"orders", actual}}, [splits](p::SourcePartitionDomain domain) {
+        ++*splits; return p::fixed_source_domain_partitions(domain);
+    });
+    auto table = std::make_shared<NativeQueryTable>(relation, provider);
+    auto scan = table->new_scan_builder(c::CaseInsensitiveStringMap())->build();
+    auto logical = c::DataSourceV2Relation::create(table);
+    return std::make_shared<c::DataSourceV2ScanRelation>(logical, scan, logical->output());
+}
+void fixed_statistics_and_cbo() {
+    auto actual = synthetic_table();
+    TableStatistics facts; facts.rows = 41; facts.data_bytes = 987654;
+    actual.statistics = facts;
+    auto splits = std::make_shared<unsigned>(0);
+    auto scan = statistics_scan(actual, splits);
+    // The actual native Scan reports its fixed whole-source snapshot, not the
+    // caller's subsequently mutated catalog or a partition's local row count.
+    actual.statistics->rows = 999;
+    auto reporter = std::dynamic_pointer_cast<const c::SupportsReportStatistics>(scan->scan());
+    check(reporter && reporter->estimate_statistics().num_rows == std::optional<int64_t>(41) &&
+        !reporter->estimate_statistics().size_in_bytes && *splits == 0,
+        "fixed reporter must retain immutable rows without reusing stored bytes or splitting");
+    c::StatisticsOptions options; options.cbo_enabled = true; options.default_size_in_bytes = 321;
+    auto stats = scan->stats(options);
+    check(stats.row_count == std::optional<c::BigInt>(41) && stats.size_in_bytes == c::BigInt(321) &&
+        stats.attribute_stats.size() == 0 && !stats.is_runtime, "fixed scan statistics must reach real Catalyst leaf");
+    auto clone = std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(scan->clone());
+    check(clone && clone->scan() == scan->scan() && clone->output() == scan->output() &&
+        clone->stats(options).row_count == std::optional<c::BigInt>(41), "fixed scan clone lost source/output statistics identity");
+    auto changed_options = options; changed_options.default_size_in_bytes = 654;
+    check(scan->stats(changed_options).size_in_bytes == c::BigInt(321), "fixed stats cache must keep first options");
+    scan->invalidate_stats_cache();
+    check(scan->stats(changed_options).size_in_bytes == c::BigInt(654), "fixed stats invalidation must refresh default bytes");
+    for (unsigned variant = 0; variant < 5; ++variant) {
+        auto source = synthetic_table(); source.statistics = facts;
+        if (variant == 0) source.statistics.reset();
+        if (variant == 1) source.statistics->rows_known = false;
+        if (variant == 2) source.statistics->rows = uint64_t(std::numeric_limits<int64_t>::max()) + 1;
+        if (variant == 3) source.statistics->rows = 0;
+        if (variant == 4) source.statistics->rows = std::numeric_limits<int64_t>::max();
+        const auto value = statistics_scan(source)->compute_stats(options);
+        check(value.size_in_bytes == c::BigInt(321), "stored bytes must never become Catalyst logical bytes");
+        if (variant < 3) check(!value.row_count, "missing/unknown/overflow rows must stay unknown");
+        else check(value.row_count == std::optional<c::BigInt>(c::BigInt(source.statistics->rows)),
+            "zero and maximum representable rows must retain exact values");
+    }
+    auto left_source = synthetic_table(); left_source.statistics = facts;
+    auto middle_source = left_source; middle_source.statistics->rows = 3;
+    auto right_source = left_source; right_source.statistics->rows = 7;
+    auto left = statistics_scan(left_source), middle = statistics_scan(middle_source), right = statistics_scan(right_source);
+    duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
+    CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+    auto first_condition = compiler.bind_equality(std::make_shared<c::EqualTo>(left->output()[0], middle->output()[0]));
+    auto second_condition = compiler.bind_equality(std::make_shared<c::EqualTo>(middle->output()[0], right->output()[0]));
+    auto inner = std::make_shared<c::Join>(left, middle, std::make_shared<c::Inner>(), first_condition, c::JoinHint::NONE);
+    auto original = std::make_shared<c::Join>(inner, right, std::make_shared<c::Inner>(), second_condition, c::JoinHint::NONE);
+    unsigned searches = 0;
+    c::CostBasedJoinReorderOptions cbo; cbo.join_reorder_enabled = true; cbo.star_schema.statistics = options;
+    cbo.debug_log = [&](const std::string &) { ++searches; };
+    auto optimized = c::CostBasedJoinReorder(cbo).apply(original);
+    check(searches == 1 && optimized->output() == original->output(),
+        "three real fixed Scan LPs must enter original CBO search and preserve ordered output identity");
+    unsigned leaves = 0;
+    optimized->foreach([&](const c::LogicalPlan::Ptr &node) {
+        if (auto leaf = std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(node)) {
+            ++leaves;
+            check(leaf->scan() == left->scan() || leaf->scan() == middle->scan() || leaf->scan() == right->scan(),
+                "CBO must retain the actual fixed scan objects");
+        }
+    });
+    check(leaves == 3, "CBO lost or duplicated a fixed source occurrence");
+    right_source.statistics->rows_known = false;
+    auto unknown = statistics_scan(right_source);
+    auto unknown_condition = compiler.bind_equality(std::make_shared<c::EqualTo>(middle->output()[0], unknown->output()[0]));
+    auto conservative = std::make_shared<c::Join>(inner, unknown, std::make_shared<c::Inner>(), unknown_condition, c::JoinHint::NONE);
+    searches = 0;
+    auto unchanged = c::CostBasedJoinReorder(cbo).apply(conservative);
+    check(searches == 0 && unchanged->fast_equals(*conservative), "unknown real scan rows must conservatively disable CBO search");
+    check(*splits == 0, "statistics and CBO must not materialize source partitions");
+}
 void fixed_validation() {
     const auto actual = synthetic_table(); const auto relation = descriptor(actual);
     auto calls = std::make_shared<unsigned>(0);
@@ -197,7 +285,7 @@ void empty_and_retry() {
 }
 int main() {
     try {
-        real_catalog_and_lifetimes(); fixed_validation(); empty_and_retry();
+        real_catalog_and_lifetimes(); fixed_statistics_and_cbo(); fixed_validation(); empty_and_retry();
         std::cout << "native fixed scan contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
