@@ -27,6 +27,8 @@ public:
         explicit State(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
         virtual R invoke(PlanningOwnerAccess &, Args...) = 0;
     };
+    PlanningClosure() = default;
+    explicit operator bool() const { return bool(state_); }
     explicit PlanningClosure(PlanningBorrow<State> state) : state_(std::move(state)) {}
     template<class Captures, class F> static PlanningClosure make(
             PlanningOwnerAccess &access, const Captures &captures, F function) {
@@ -40,6 +42,7 @@ public:
         return PlanningClosure(state);
     }
     R operator()(Args... args) const {
+        if (!state_) throw std::invalid_argument("missing planning callback");
         auto access = execution::CurrentAccess::get();
         return state_->invoke(access, std::forward<Args>(args)...);
     }
