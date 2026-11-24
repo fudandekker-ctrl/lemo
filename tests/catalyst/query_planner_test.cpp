@@ -7,6 +7,9 @@
 namespace cspark::test { struct PlannerCounter { std::shared_ptr<int> value; }; }
 namespace cspark::catalyst {
 template<> struct NativeQualification<cspark::test::PlannerCounter> {
+    // This test-only fact is produced by the fixture's primitive counters;
+    // preserve the same observed counter while consuming the prepared value.
+    static cspark::test::PlannerCounter prepare(cspark::test::PlannerCounter value) { return value; }
     static void validate(const cspark::test::PlannerCounter &) {} // Exact primitive-only test fact.
 };
 }
