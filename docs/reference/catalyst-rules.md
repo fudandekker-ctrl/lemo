@@ -752,7 +752,7 @@ apply 依固定 TreeNode 委托执行 down/pruning，使用已登记的 ReorderJ
 <a id="cost-based-join-reorder"></a>
 ## CostBasedJoinReorder 与 JoinReorderDP
 
-原 `tests/duckdb/cost_based_join_reorder_test.cpp` 已迁移到实际 NodeFactory/同 owner frame：Source 保存 traced output/Statistics，行数修改先完整资格重建后原位发布；调试日志和默认 Literal 工厂使用真实 managed capture，未保存栈容器或原生回调里的规划对象。原三/四/五星图、weighted cost、输出全排列、重复memo稳定性、hint/unknown-stats/关闭开关和marker清理断言保留。重新核读固定 `29434ea` 的 CostBasedJoinReorder.scala 与 joinReorder/JoinReorderSuite.scala 三/四表与属性顺序主题；本包只完成夹具迁移，未修改产品规则，尚未构建/运行，不替代生产默认族验收。
+原 `tests/duckdb/cost_based_join_reorder_test.cpp` 已迁移到实际 NodeFactory/同 owner frame：Source 保存 traced output/Statistics，行数修改先完整资格重建后原位发布；调试日志和默认 Literal 工厂使用真实 managed capture，未保存栈容器或原生回调里的规划对象。原三/四/五星图、weighted cost、输出全排列、重复memo稳定性、hint/unknown-stats/关闭开关和marker清理断言保留。重新核读固定 `29434ea` 的 CostBasedJoinReorder.scala 与 joinReorder/JoinReorderSuite.scala 三/四表与属性顺序主题；本包未修改产品规则；collector `fcf7ad527` 的两项集中验证均通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-join-rules-r2/report.json`），包括本CBO原断言。原54处check、8处rejects文本计数和全部原字符串预期保留；不替代生产默认族验收。
 
 [接口](../../include/cspark/catalyst/optimizer/cost_based_join_reorder.hpp)/[实现](../../src/catalyst/optimizer/cost_based_join_reorder.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/CostBasedJoinReorder.scala:36–496`，包括 CostBasedJoinReorder、OrderedJoin、JoinReorderDP/JoinPlan、Cost、JoinReorderDPFilters 和 JoinGraphInfo。归 `cspark_catalyst_optimizer`，复用永久 LP/ExpressionSet/AttributeSet、已接入的 Join/Project 统计和 StarSchemaDetection；不定义 SQL 计算内核或另一个全局优化器。
 
@@ -799,7 +799,7 @@ split 先完整分出 deterministic && !throwable，再完整分左引用、右�
 
 单侧推送不调用 canEvaluateWithinJoin：例如 deterministic、不可抛错、只引用左侧的 Exists 可形成左 Filter；但包含 Exists 的跨侧 OR 不进入 ON。所有复制保留 hint；RightOuter 使用相同源类型。C++ 查询快照承接新 And 的 CommutativeOptions，普通新 Filter 沿既有默认的保守属性合同；完整 session/BindingEnvironment 接入仍由查询上下文 owner 负责。
 
-规划图适配已完成原 PushPredicateThroughJoin 注册夹具：Facts 的元数据事件通过显式 managed Events 保持原先读取顺序；输入/策略/Planner、HintHandler、JoinSelection backend、统计 Source 与 RuleExecutor 批次均使用 NodeFactory/Member/Trace。72组 Task 前后等价及原异常顺序、LeftSingle/FullOuter门禁与556行统计交接断言保留。本包未改产品规则，尚未构建/运行，不能用夹具存在证明同快照通过。
+规划图适配已完成原 PushPredicateThroughJoin 注册夹具：Facts 的元数据事件通过显式 managed Events 保持原先读取顺序；输入/策略/Planner、HintHandler、JoinSelection backend、统计 Source 与 RuleExecutor 批次均使用 NodeFactory/Member/Trace。72组 Task 前后等价及原异常顺序、LeftSingle/FullOuter门禁与556行统计交接断言保留。本包未改产品规则；collector `fcf7ad527` 的两项集中验证均通过（同上述join-rules-r2实际报告），包括本夹具全部72组原生等价、元数据与失败门禁、tracker有效调用及556行估计交接。原35处check、5处rejects文本计数和全部原字符串预期保留。r1仅因旧QueryPlanningTracker栈构造编译失败、零测试执行，补用真实NodeFactory后复验；不将其归为环境故障或替代完整默认Optimizer族。作者自检完成，依停止新增代理要求未做新独立审查，保留待审。
 
 [验证](../../tests/duckdb/push_predicate_through_join_test.cpp)直接比较 WHERE/ON 九类 Join 的整树方向、条件次序、hint、原 ON 嵌套和重复条件。真实 VARCHAR→INTEGER Cast 再接原生比较，先确认 deterministic=true/throwable=true，再验证不会推送；error() 的 volatile/fallible 双重性质未被当作 throwable 单因素证明。元数据夹具还覆盖 eager 检查异常次序、非确定性对 throwable 的短路、FullOuter 不读事实和 LeftSingle 先 split。Semi/Anti 上含非法右引用的局部矩阵仅验证源 helper 分组，不宣称是 Analyzer 合法 SQL。
 
