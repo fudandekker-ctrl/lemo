@@ -34,109 +34,118 @@ using namespace cspark::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Session final : public SessionCatalog {
+    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;
+    static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
 public:
-    std::string get_current_database() const override { return "default"; }
-    void set_current_database(const std::string &) override {}
-    void set_current_database_with_name_check(const std::string &s, const std::function<void(const std::string &)> &f) override { f(s); }
-    std::optional<std::shared_ptr<const TemporaryViewRelation>> get_raw_local_or_global_temp_view(const std::vector<std::string> &) const override { return {}; }
+    Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
+    void Trace(cppgc::Visitor *v)const override{SessionCatalog::Trace(v);}
+    std::string get_current_database()const override{return "default";}
+    void set_current_database(const std::string &)const override{}
+    void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)const override{f(s);}
+    std::optional<PlanningBorrow<const TemporaryViewRelation>> get_raw_local_or_global_temp_view(const std::vector<std::string> &)const override{return {};}
 };
 class Data final : public Table {
+    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Data>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
-    std::string name() const override { return "source.table"; }
-    PlanSchema schema() const override { throw std::logic_error("use columns"); }
-    std::vector<Column::Ptr> columns() const override { return {Column::create("id", AnnotatedType(duckdb::LogicalType::INTEGER), false)}; }
-    std::set<TableCapability> capabilities() const override { return {TableCapability::BATCH_READ}; }
+    Data(PlanningOwnerAccess &access,GCArgs &&)noexcept:Table(access){}
+    std::string name()const override{return "source.table";}
+    PlanSchema schema()const override{throw std::logic_error("use columns");}
+    std::vector<Column::Ptr> columns()const override{return {Column::create("id",AnnotatedType(duckdb::LogicalType::INTEGER),false)};}
+    std::set<TableCapability> capabilities()const override{return {TableCapability::BATCH_READ};}
 };
-class Tables final : public TableCatalog {
+class Tables final : public CatalogPlugin,public TableCatalog {
+    struct GCArgs{std::tuple<std::string,cppgc::Member<const Table>,int,bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<Tables>;
+    static GCArgs prepare(PlanningOwnerAccess &access){auto data=NodeFactory<Data>::make(access);return {{std::string{},access.member(data),0,false,false}};}
 public:
-    void initialize(std::string name, CaseInsensitiveStringMap) override { name_ = std::move(name); }
-    std::string name() const override { return name_; }
-    std::vector<std::shared_ptr<const Identifier>> list_tables(const std::vector<std::string> &) const override { return {}; }
-    TablePtr load_table(const Identifier &id) const override {
-        ++loads;
-        if (fail) throw std::domain_error("catalog error");
-        if (missing) throw NoSuchTableException(id);
-        return data;
+    Tables(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CatalogPlugin(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{CatalogPlugin::Trace(v);TableCatalog::Trace(v);fields_.Trace(v);}
+    void initialize(std::string name,CaseInsensitiveStringMap)const override{fields_.get<0>()=std::move(name);}
+    std::string name()const override{return fields_.get<0>();}
+    std::vector<std::shared_ptr<const Identifier>> list_tables(const std::vector<std::string> &)const override{return {};}
+    TablePtr load_table(const Identifier &id)const override{
+        ++fields_.get<2>();if(fields_.get<3>())throw std::domain_error("catalog error");if(fields_.get<4>())throw NoSuchTableException(id);
+        auto access=CurrentAccess::get();return access.local(fields_.get<1>());
     }
-    TablePtr alter_table(const Identifier &, const std::vector<std::shared_ptr<const TableChange>> &) override { throw std::logic_error("unused"); }
-    bool drop_table(const Identifier &) override { throw std::logic_error("unused"); }
-    void rename_table(const Identifier &, const Identifier &) override { throw std::logic_error("unused"); }
-    std::string name_;
-    TablePtr data = std::make_shared<Data>();
-    mutable int loads = 0;
-    bool fail = false, missing = false;
+    TablePtr alter_table(const Identifier &,const std::vector<std::shared_ptr<const TableChange>> &)override{throw std::logic_error("unused");}
+    bool drop_table(const Identifier &)const override{throw std::logic_error("unused");}
+    void rename_table(const Identifier &,const Identifier &)const override{throw std::logic_error("unused");}
+    int loads()const{return fields_.get<2>();}void fail(bool value)const{fields_.get<3>()=value;}void missing(bool value)const{fields_.get<4>()=value;}
+private:mutable PlanningFields<std::string,cppgc::Member<const Table>,int,bool,bool> fields_;
 };
 class BatchFixture final : public RuleExecutor<LogicalPlan> {
+    struct GCArgs{std::tuple<cppgc::Member<const Rule<LogicalPlan>>> fields;};friend struct cspark::catalyst::NodeFactory<BatchFixture>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const Rule<LogicalPlan>> rule){return {{access.member(rule)}};}
 public:
-    explicit BatchFixture(std::shared_ptr<const Rule<LogicalPlan>> rule) : rule_(std::move(rule)) {}
+    BatchFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor<LogicalPlan>(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{RuleExecutor<LogicalPlan>::Trace(v);fields_.Trace(v);}
 protected:
-    std::string name() const override { return "ResolveRelationsBatchFixture"; }
-    std::vector<Batch> batches() const override { return {{"fixture relations only", fixed_point(5, true), {rule_}}}; }
-private:
-    std::shared_ptr<const Rule<LogicalPlan>> rule_;
+    std::string name()const override{return "ResolveRelationsBatchFixture";}
+    std::vector<Batch> batches()const override{auto access=CurrentAccess::get();return {{"fixture relations only",fixed_point(5,true),{access.local(fields_.get<0>())}}};}
+private:PlanningFields<cppgc::Member<const Rule<LogicalPlan>>> fields_;
 };
+RelationResolution::NameComparator exact_names(){return RelationResolution::NameComparator::make(CurrentAccess::get(),std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;});}
 auto input(std::string name) {
-    return std::make_shared<UnresolvedRelation>(std::vector<std::string>{"prod", "ns", std::move(name)});
+    return NodeFactory<UnresolvedRelation>::make(CurrentAccess::get(), std::vector<std::string>{"prod", "ns", std::move(name)});
 }
 }
 int main() {
     try {
         using namespace cspark::catalyst;
-        AnalysisContext::with_new_analysis_context([&] {
-            auto tables = std::make_shared<Tables>();
-            auto builtin = std::make_shared<Tables>(); builtin->initialize("spark_catalog", CaseInsensitiveStringMap{});
-            auto settings = std::make_shared<CatalogManagerSettings>();
-            settings->registrations.emplace("prod", CatalogRegistration{[tables] { return tables; }, CaseInsensitiveStringMap{}});
-            auto manager = std::make_shared<CatalogManager>(builtin, std::make_shared<Session>(), settings);
-            auto relations = std::make_shared<RelationResolution>(manager, [](const std::string &a, const std::string &b) { return a == b; });
-            auto rule = std::make_shared<ResolveRelations>(relations);
+        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){AnalysisContext::with_new_analysis_context([&] {
+            auto tables = NodeFactory<Tables>::make(CurrentAccess::get());
+            auto builtin = NodeFactory<Tables>::make(CurrentAccess::get()); builtin->initialize("spark_catalog", CaseInsensitiveStringMap{});
+            auto settings = NodeFactory<CatalogManagerSettings>::make(CurrentAccess::get());
+            settings->register_catalog("prod",CatalogRegistration{CatalogFactory::make(CurrentAccess::get(),std::tuple{tables},[](PlanningOwnerAccess &,const std::tuple<PlanningBorrow<const Tables>> &captures)->PlanningBorrow<const CatalogPlugin>{return std::get<0>(captures);}),CaseInsensitiveStringMap{}});
+            auto manager = NodeFactory<CatalogManager>::make(CurrentAccess::get(), builtin, NodeFactory<Session>::make(CurrentAccess::get()), settings);
+            auto relations = NodeFactory<RelationResolution>::make(CurrentAccess::get(), manager, exact_names());
+            auto rule = NodeFactory<ResolveRelations>::make(CurrentAccess::get(), relations);
             check(rule->rule_name() == "org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveRelations", "canonical rule identity");
-            auto bridge = std::make_shared<AnalyzerBridgeState>();
+            auto bridge = NodeFactory<AnalyzerBridgeState>::make(CurrentAccess::get());
             AnalysisContext::get()->set_single_pass_resolver_bridge_state(bridge);
             const auto unresolved = input("t");
             unresolved->set_tag_value(LogicalPlan::plan_id_tag, int64_t(0));
-            auto project = std::make_shared<Project>(std::vector<LogicalPlan::Named>{
-                std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"id"})}, unresolved);
-            const auto result = std::dynamic_pointer_cast<const Project>(BatchFixture(rule).execute(project));
+            auto project = NodeFactory<Project>::make(CurrentAccess::get(), std::vector<LogicalPlan::Named>{
+                NodeFactory<UnresolvedAttribute>::make(CurrentAccess::get(), std::vector<std::string>{"id"})}, unresolved);
+            const auto result = CurrentAccess::get().cast<const Project>(NodeFactory<BatchFixture>::make(CurrentAccess::get(),rule)->execute(project));
             check(result && result->child()->resolved() && !result->resolved(), "relations rule resolves table while attribute resolution remains separate");
-            check(std::dynamic_pointer_cast<const SubqueryAlias>(result->child()) && tables->loads == 1, "real metadata loading through rule executor");
-            check(bridge->relations_with_resolved_metadata.size() == 1 &&
-                bridge->relations_with_resolved_metadata.at(unresolved)->fast_equals(*result->child()), "successful resolution published to query bridge");
+            check(CurrentAccess::get().cast<const SubqueryAlias>(result->child()) && tables->loads() == 1, "real metadata loading through rule executor");
+            check(bridge->relations_with_resolved_metadata().size() == 1 &&
+                bridge->relations_with_resolved_metadata().at(unresolved)->fast_equals(*result->child()), "successful resolution published to query bridge");
             check(result->child()->get_tag_value(LogicalPlan::plan_id_tag) == std::optional<int64_t>(0), "zero plan ID through rule transformation");
-            ResolutionValidator validator;
-            validator.validate_plan(result->child());
+            auto validator=NodeFactory<ResolutionValidator>::make(CurrentAccess::get());
+            validator->validate_plan(result->child());
             check(!result->analyzed(), "relation lookup must not certify analyzed status");
             const auto hit = *rule->resolve_relation(input("t"));
-            check(tables->loads == 1 && !(hit->output()[0]->expr_id() == result->child()->output()[0]->expr_id()), "rule helper retains source cache fresh IDs");
+            check(tables->loads() == 1 && !(hit->output()[0]->expr_id() == result->child()->output()[0]->expr_id()), "rule helper retains source cache fresh IDs");
             check(rule->apply(result) == result, "rule fixed point identity");
             // Spark 4.0.1 DataSourceResolver handles LogicalRelation, not DSv2.
-            Resolver single_pass(manager);
+            auto single_pass=NodeFactory<Resolver>::make(CurrentAccess::get(),manager);
             bool rejected = false;
-            try { single_pass.lookup_metadata_and_resolve(unresolved, bridge); }
+            try { single_pass->lookup_metadata_and_resolve(unresolved, bridge); }
             catch (const AnalysisException &error) {
                 rejected = error.condition == "UNSUPPORTED_SINGLE_PASS_ANALYZER_FEATURE";
             }
-            check(rejected && tables->loads == 1, "bridge avoids metadata reload but must not invent single-pass DSv2 support");
-            const auto before = bridge->relations_with_resolved_metadata.size();
-            tables->missing = true;
+            check(rejected && tables->loads() == 1, "bridge avoids metadata reload but must not invent single-pass DSv2 support");
+            const auto before = bridge->relations_with_resolved_metadata().size();
+            tables->missing(true);
             const auto absent = input("absent");
-            check(rule->apply(absent) == absent && bridge->relations_with_resolved_metadata.size() == before,
+            check(rule->apply(absent) == absent && bridge->relations_with_resolved_metadata().size() == before,
                   "missing remains unresolved and is not published");
-            tables->missing = false; tables->fail = true;
+            tables->missing(false); tables->fail(true);
             bool failed = false;
             try { rule->apply(input("error")); } catch (const std::domain_error &) { failed = true; }
-            check(failed && bridge->relations_with_resolved_metadata.size() == before, "catalog failure propagates and is not published");
-            tables->fail = false;
+            check(failed && bridge->relations_with_resolved_metadata().size() == before, "catalog failure propagates and is not published");
+            tables->fail(false);
             AnalysisContext::get()->set_single_pass_resolver_bridge_state({});
             check(bool(rule->resolve_relation(input("without_bridge"))), "bridge is optional");
-            const ColumnResolutionSettings columns{[](const std::string &a, const std::string &b) { return a == b; }, true};
-            ResolveReferences references(manager, columns, {}, false);
-            const auto resolved_project = references.apply(result);
+            const ColumnResolutionSettings columns{exact_names(), true};
+            auto references=NodeFactory<ResolveReferences>::make(CurrentAccess::get(),manager,columns,PlanningBorrow<const CollationRulesRunner>{},false);
+            const auto resolved_project = references->apply(result);
             check(resolved_project->resolved() && resolved_project->output()[0]->data_type() == duckdb::LogicalType::INTEGER &&
                   !resolved_project->output()[0]->nullable() && !resolved_project->analyzed(), "real table relation output binds Project in fixed-point rule components");
-            ResolutionValidator project_validator;
-            project_validator.validate_plan(resolved_project);
-        });
+            auto project_validator=NodeFactory<ResolutionValidator>::make(CurrentAccess::get());
+            project_validator->validate_plan(resolved_project);
+        });});
         std::cout << "ResolveRelations contracts passed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
