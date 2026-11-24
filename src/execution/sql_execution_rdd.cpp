@@ -90,4 +90,22 @@ void SQLPlanningRDD::Trace(cppgc::Visitor *visitor) const {
     fields_.Trace(visitor);
     PlanningRDD::Trace(visitor);
 }
+void SQLPlanningRDD::seal_for_execution() const {
+    // Reuse the original parent's native core. The wrapper never compiles a
+    // plan itself and cannot make Task execution call back into the owner.
+    seal_native_rdd_compute(sql_rdd());
+    (void)sql_core();
+}
+void seal_native_rdd_compute(PlanningRDD::Ptr view) {
+    if (!view) throw std::invalid_argument("cannot seal an empty planning RDD view");
+    (void)CurrentAccess::get();
+    view->seal_for_execution();
+}
+std::shared_ptr<SQLExecutionRDD> export_execution_rdd(PlanningRDD::Ptr view) {
+    auto access = CurrentAccess::get();
+    auto sql = access.cast<const SQLPlanningRDD>(view);
+    if (!sql) throw std::invalid_argument("native RDD export requires the actual SQL planning wrapper");
+    seal_native_rdd_compute(view);
+    return sql->sql_core();
+}
 } // namespace cspark::execution

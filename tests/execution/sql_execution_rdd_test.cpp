@@ -80,6 +80,48 @@ protected:
 private:
     const std::shared_ptr<cspark::DuckDBExecutor> engine_;
 };
+// This exact test provider contains only the existing native parent and a
+// scalar seal marker. It is not an arbitrary RDD-interface qualification.
+struct FixtureCoreAttachment {
+    std::shared_ptr<NativeParent> core;
+    std::shared_ptr<std::atomic<unsigned>> seals;
+};
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<::FixtureCoreAttachment> {
+    static void validate(const ::FixtureCoreAttachment &value) {
+        if (!value.core || !value.seals || value.core->failure)
+            throw std::invalid_argument("invalid native fixture core");
+    }
+};
+}
+namespace {
+class FixturePlanningRDD final : public e::PlanningRDD {
+    friend struct cspark::catalyst::NodeFactory<FixturePlanningRDD>;
+    using Core = cspark::catalyst::QualifiedNative<FixtureCoreAttachment>;
+    using Inputs = std::vector<cppgc::Member<const e::PlanningRDD>>;
+    using GCArgs = std::tuple<Core, Inputs>;
+    struct Prepared { GCArgs args; };
+    static Prepared prepare(e::PlanningOwnerAccess &, std::shared_ptr<NativeParent> core,
+            std::shared_ptr<std::atomic<unsigned>> seals) {
+        return {GCArgs{cspark::catalyst::qualify_native(FixtureCoreAttachment{std::move(core), std::move(seals)}), Inputs{}}};
+    }
+public:
+    FixturePlanningRDD(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningRDD(access), fields_(std::move(args)) {}
+    e::PlanningBorrow<const e::SparkPlan> region() const override { return {}; }
+    BatchRDDPtr core() const override { return fields_.get<0>().get().core; }
+    cspark::catalyst::PlanningChildrenView<const e::PlanningRDD> inputs() const override {
+        return member_view(fields_.get<1>());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); PlanningRDD::Trace(visitor); }
+private:
+    void seal_for_execution() const override {
+        unsigned empty = 0;
+        fields_.get<0>().get().seals->compare_exchange_strong(empty, 1);
+    }
+    const cspark::catalyst::PlanningFields<Core, Inputs> fields_;
+};
 void drain(const RDD::IteratorPtr &iterator, int32_t partition) {
     int64_t rows = 0; size_t batches = 0;
     while (iterator->has_next()) {
@@ -88,6 +130,43 @@ void drain(const RDD::IteratorPtr &iterator, int32_t partition) {
             check(batch->GetValue(0, row).GetValue<int64_t>() == int64_t(partition) * 5000 + rows, "native batches preserve values and order");
     }
     check(rows == 5000 && batches > 1, "complete native Task produces multiple batches, without wrapper materialization");
+}
+void planning_view_and_native_export(const Directory &directory) {
+    auto context = std::make_shared<Context>();
+    auto engine = std::make_shared<cspark::DuckDBExecutor>((directory.path/"planning-view.db").string());
+    auto parent = std::make_shared<NativeParent>(context, engine);
+    auto seals = std::make_shared<std::atomic<unsigned>>(0);
+    SQLConf conf; conf.set_conf_string("fixture.key", "sealed snapshot");
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const e::PlanningRDD> retained;
+    std::shared_ptr<e::SQLExecutionRDD> first, second;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto input = cspark::catalyst::NodeFactory<FixturePlanningRDD>::make(access, parent, seals);
+        auto view = cspark::catalyst::NodeFactory<e::SQLPlanningRDD>::make(access,
+            access.cast<const e::PlanningRDD>(input), conf);
+        check(*seals == 0 && context->next == 2, "planning views allocate no extra RDD identities or Task computation");
+        check(view->inputs().size() == 1 && view->sql_rdd()->core() == parent,
+            "planning parent Member corresponds to the original native dependency");
+        retained = access.export_root(access.cast<const e::PlanningRDD>(view));
+        first = e::export_execution_rdd(access.borrow(retained));
+        second = e::export_execution_rdd(access.borrow(retained));
+    });
+    check(first == second && *seals == 1 && context->next == 2,
+        "explicit export seals once and returns the identical SQLExecutionRDD core");
+    check(first->sql_rdd == parent && first->first_parent<d::DataChunk>() == parent &&
+        *first->partitions() == *parent->partitions(), "export retains actual parent partitions and one-to-one dependency");
+    conf.set_conf_string("fixture.key", "later caller mutation");
+    retained.reset();
+    host.close();
+    // Only the native wrapper/core/checked computation escape. A Task remains
+    // usable after the entire planning heap has stopped.
+    auto local = task();
+    cspark::TaskContext::set_task_context(local.get());
+    auto iterator = first->iterator(*first->partitions()->front(), *local);
+    drain(iterator, 0);
+    local->mark_task_completed();
+    cspark::TaskContext::unset();
+    check(parent->values.back() == "sealed snapshot", "native Task uses the original captured SQLConf after heap shutdown");
 }
 void native_and_metadata(const Directory &directory) {
     auto context = std::make_shared<Context>();
@@ -188,7 +267,7 @@ void lazy_retry_and_concurrency(const Directory &directory) {
 }
 }
 int main() {
-    try { Directory directory; native_and_metadata(directory); lazy_retry_and_concurrency(directory); }
+    try { Directory directory; planning_view_and_native_export(directory); native_and_metadata(directory); lazy_retry_and_concurrency(directory); }
     catch (const std::exception &error) { cspark::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

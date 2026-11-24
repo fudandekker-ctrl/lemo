@@ -83,6 +83,7 @@ public:
     std::shared_ptr<SQLExecutionRDD> sql_core() const;
     void Trace(cppgc::Visitor *) const override;
 private:
+    void seal_for_execution() const override;
     const catalyst::PlanningFields<Inputs, Core> fields_;
 };
 } // namespace cspark::execution

@@ -21,7 +21,9 @@ public:
     virtual BatchRDDPtr core() const = 0;
     virtual catalyst::PlanningChildrenView<const PlanningRDD> inputs() const = 0;
 protected:
+    friend void seal_native_rdd_compute(Ptr);
     explicit PlanningRDD(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+    virtual void seal_for_execution() const = 0;
 };
 
 // Both functions require the current planning owner frame. Sealing is complete
