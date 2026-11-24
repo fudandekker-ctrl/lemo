@@ -24,11 +24,12 @@ namespace {
     throw AnalysisException("INVALID_INLINE_TABLE."+kind,"42000",std::move(params),origin,kind);
 }
 }
-EvaluateUnresolvedInlineTable::EvaluateUnresolvedInlineTable(std::shared_ptr<const InlineTableTypeCoercion> coercion,
-    std::shared_ptr<const InlineTableEvaluator> evaluator) : coercion_(std::move(coercion)),evaluator_(std::move(evaluator)) {
-    if (!coercion_ || !evaluator_) throw std::invalid_argument("inline analysis requires native binding and evaluation");
+EvaluateUnresolvedInlineTable::GCArgs EvaluateUnresolvedInlineTable::prepare(PlanningOwnerAccess &access,PlanningBorrow<const InlineTableTypeCoercion> coercion,
+    PlanningBorrow<const InlineTableEvaluator> evaluator) {
+    if (!coercion || !evaluator) throw std::invalid_argument("inline analysis requires native binding and evaluation");
+    return {{access.member(coercion),access.member(evaluator)}};
 }
-LogicalPlan::Ptr EvaluateUnresolvedInlineTable::evaluate(const std::shared_ptr<const UnresolvedInlineTable> &table) const {
+LogicalPlan::Ptr EvaluateUnresolvedInlineTable::evaluate(const PlanningBorrow<const UnresolvedInlineTable> &table) const {
     if (!table) throw std::invalid_argument("null inline table");
     return table->expressions_resolved() ? evaluate_unresolved_inline_table(*table) : table;
 }
@@ -41,42 +42,42 @@ void EvaluateUnresolvedInlineTable::validate_input_evaluable(const UnresolvedInl
     for (const auto &row:table.rows()) for (const auto &e:row) {
         if (e->tree_pattern_bits().contains_pattern(TreePattern::CURRENT_LIKE)) continue;
         const auto prepared=trim_aliases(EvalHelper::prepare_for_eval(e));
-        if (!e->resolved() || !prepared->foldable() || !coercion_->evaluable(prepared))
+        if (!e->resolved() || !prepared->foldable() || !coercion()->evaluable(prepared))
             fail("CANNOT_EVALUATE_EXPRESSION_IN_INLINE_TABLE",{{"expr",AnyTreeNode::quote_json(e->sql())}},e->origin());
     }
 }
-std::shared_ptr<const ResolvedInlineTable> EvaluateUnresolvedInlineTable::find_common_types_and_cast(const UnresolvedInlineTable &table) const {
+PlanningBorrow<const ResolvedInlineTable> EvaluateUnresolvedInlineTable::find_common_types_and_cast(const UnresolvedInlineTable &table) const {
     if (table.rows().empty() && !table.names().empty()) throw CatalystInternalError("inline columns/empty rows mismatch",table.origin());
     ResolvedInlineTable::Rows rows(table.rows().size()); LogicalPlan::Attributes output;
     for (size_t col=0;col<table.names().size();++col) {
         Expression::Children column; bool nullable=false;
         for (const auto &row:table.rows()) { column.push_back(row.at(col)); nullable |= row.at(col)->nullable(); }
-        const auto target=coercion_->common_type(column);
+        const auto target=coercion()->common_type(column);
         if (!target) {
             auto name=table.names()[col]; size_t pos=0;
             while ((pos=name.find('`',pos))!=std::string::npos) { name.insert(pos,1,'`'); pos+=2; }
             fail("INCOMPATIBLE_TYPES_IN_INLINE_TABLE",{{"colName","`"+name+"`"}},table.origin());
         }
         for (size_t r=0;r<column.size();++r)
-            rows[r].push_back(column[r]->data_type().EqualsIncludingCollation(target->native_type) ? column[r] : coercion_->cast(column[r],*target));
-        output.push_back(std::make_shared<AttributeReference>(table.names()[col],target->native_type,nullable,
+            rows[r].push_back(column[r]->data_type().EqualsIncludingCollation(target->native_type) ? column[r] : coercion()->cast(column[r],*target));
+        output.push_back(NodeFactory<AttributeReference>::make(CurrentAccess::get(), table.names()[col],target->native_type,nullable,
             Metadata{},ExprId::new_expr_id(),std::vector<std::string>{},target->annotations));
     }
-    return std::make_shared<ResolvedInlineTable>(std::move(rows),std::move(output));
+    return NodeFactory<ResolvedInlineTable>::make(CurrentAccess::get(), std::move(rows),std::move(output));
 }
 LogicalPlan::Ptr EvaluateUnresolvedInlineTable::evaluate_unresolved_inline_table(const UnresolvedInlineTable &table) const {
     validate_input_dimension(table); validate_input_evaluable(table);
     const auto resolved=find_common_types_and_cast(table);
     for (const auto &row:resolved->rows()) for (const auto &e:row)
         if (e->tree_pattern_bits().contains_pattern(TreePattern::CURRENT_LIKE)) return resolved;
-    return evaluator_->eval(*resolved);
+    return evaluator()->eval(*resolved);
 }
 LogicalPlan::Ptr ResolveInlineTables::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null inline analysis plan");
     return plan->resolve_operators_with_pruning([](const TreePatternBits &){return true;},rule_id(),
         [&](const Ptr &p)->std::optional<Ptr> {
-            const auto table=std::dynamic_pointer_cast<const UnresolvedInlineTable>(p);
-            if (table && table->expressions_resolved()) return evaluate_.evaluate_unresolved_inline_table(*table);
+            const auto table=CurrentAccess::get().cast<const UnresolvedInlineTable>(p);
+            if (table && table->expressions_resolved()) return evaluate()->evaluate_unresolved_inline_table(*table);
             return {};
         });
 }

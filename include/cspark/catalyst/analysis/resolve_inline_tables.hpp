@@ -21,24 +21,37 @@
 #include "cspark/catalyst/expressions/alias_helper.hpp"
 #include "cspark/catalyst/rules/rule.hpp"
 namespace cspark::catalyst {
-class EvaluateUnresolvedInlineTable : protected AliasHelper {
+class EvaluateUnresolvedInlineTable : public execution::PlanningHeapObject, protected AliasHelper {
+    struct GCArgs { std::tuple<cppgc::Member<const InlineTableTypeCoercion>,cppgc::Member<const InlineTableEvaluator>> fields; };
+    friend struct NodeFactory<EvaluateUnresolvedInlineTable>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const InlineTableTypeCoercion>,PlanningBorrow<const InlineTableEvaluator>);
 public:
-    EvaluateUnresolvedInlineTable(std::shared_ptr<const InlineTableTypeCoercion>, std::shared_ptr<const InlineTableEvaluator>);
-    LogicalPlan::Ptr evaluate(const std::shared_ptr<const UnresolvedInlineTable> &) const;
+    EvaluateUnresolvedInlineTable(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v);fields_.Trace(v); }
+    LogicalPlan::Ptr evaluate(const PlanningBorrow<const UnresolvedInlineTable> &) const;
     LogicalPlan::Ptr evaluate_unresolved_inline_table(const UnresolvedInlineTable &) const;
     void validate_input_dimension(const UnresolvedInlineTable &) const;
     void validate_input_evaluable(const UnresolvedInlineTable &) const;
-    std::shared_ptr<const ResolvedInlineTable> find_common_types_and_cast(const UnresolvedInlineTable &) const;
+    PlanningBorrow<const ResolvedInlineTable> find_common_types_and_cast(const UnresolvedInlineTable &) const;
 private:
-    const std::shared_ptr<const InlineTableTypeCoercion> coercion_;
-    const std::shared_ptr<const InlineTableEvaluator> evaluator_;
+    PlanningBorrow<const InlineTableTypeCoercion> coercion() const {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+    PlanningBorrow<const InlineTableEvaluator> evaluator() const {auto access=CurrentAccess::get();return access.local(fields_.get<1>());}
+    PlanningFields<cppgc::Member<const InlineTableTypeCoercion>,cppgc::Member<const InlineTableEvaluator>> fields_;
 };
 class ResolveInlineTables final : public Rule<LogicalPlan> {
+    struct GCArgs { std::string name;std::tuple<cppgc::Member<const EvaluateUnresolvedInlineTable>> fields; };
+    friend struct NodeFactory<ResolveInlineTables>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const InlineTableTypeCoercion> coercion,PlanningBorrow<const InlineTableEvaluator> evaluator) {
+        std::string name="org.apache.spark.sql.catalyst.analysis.ResolveInlineTables";
+        auto evaluate=NodeFactory<EvaluateUnresolvedInlineTable>::make(access,std::move(coercion),std::move(evaluator));
+        return {std::move(name),{access.member(evaluate)}};
+    }
 public:
-    ResolveInlineTables(std::shared_ptr<const InlineTableTypeCoercion> coercion, std::shared_ptr<const InlineTableEvaluator> evaluator)
-        : Rule("org.apache.spark.sql.catalyst.analysis.ResolveInlineTables"), evaluate_(std::move(coercion),std::move(evaluator)) {}
+    ResolveInlineTables(PlanningOwnerAccess &access,GCArgs &&args) noexcept:Rule(access,std::move(args.name)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule::Trace(v);fields_.Trace(v); }
     Ptr apply(const Ptr &) const override;
 private:
-    const EvaluateUnresolvedInlineTable evaluate_;
+    PlanningBorrow<const EvaluateUnresolvedInlineTable> evaluate() const {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+    PlanningFields<cppgc::Member<const EvaluateUnresolvedInlineTable>> fields_;
 };
 } // namespace cspark::catalyst
