@@ -33,7 +33,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    PlanningBorrow<const Union> flatten_union(const Union &, bool flatten_distinct) const;
+    PlanningBorrow<const Union> flatten_union(const PlanningBorrow<const Union> &, bool flatten_distinct) const;
     PlanningBorrow<const CollapseProject> collapse() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
     PlanningFields<cppgc::Member<const CollapseProject>> fields_;
 };
