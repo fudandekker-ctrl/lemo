@@ -23,12 +23,17 @@ namespace cspark::execution::exchange {
 // submission and cancellation await the corresponding runtime modules.
 class BroadcastExchangeLike : public Exchange {
 protected:
-    explicit BroadcastExchangeLike(Ptr child) : Exchange(std::move(child)) {}
+    BroadcastExchangeLike(PlanningOwnerAccess &access, GCBase &&base) noexcept : Exchange(access, std::move(base)) {}
 };
 class BroadcastExchangeExec final : public BroadcastExchangeLike {
+    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const catalyst::BroadcastMode>> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<BroadcastExchangeExec>;
+    static Prepared prepare(PlanningOwnerAccess &, catalyst::BroadcastMode::Ptr, Ptr);
 public:
-    BroadcastExchangeExec(catalyst::BroadcastMode::Ptr mode, Ptr child);
-    const catalyst::BroadcastMode::Ptr &mode() const { return mode_; }
+    BroadcastExchangeExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    catalyst::BroadcastMode::Ptr mode() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *v) const override { BroadcastExchangeLike::Trace(v); fields_.Trace(v); }
     catalyst::PartitioningPtr output_partitioning() const override;
     std::string node_name() const override { return "BroadcastExchange"; }
     std::string arg_string(size_t max_fields = 25) const override;
@@ -41,9 +46,9 @@ protected:
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
     Ptr do_canonicalize() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
     std::any do_execute_broadcast() const override;
 private:
-    const catalyst::BroadcastMode::Ptr mode_;
+    catalyst::PlanningFields<cppgc::Member<const catalyst::BroadcastMode>> fields_;
 };
 } // namespace cspark::execution::exchange

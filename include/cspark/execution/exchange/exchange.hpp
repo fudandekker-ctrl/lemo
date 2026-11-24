@@ -27,17 +27,24 @@ public:
     Attributes output() const override { return child()->output(); }
     std::string arg_string(size_t max_fields = 25) const override;
 protected:
-    explicit Exchange(Ptr child) : UnaryExecNode(std::move(child)) {}
+    Exchange(PlanningOwnerAccess &access, GCBase &&base) noexcept : UnaryExecNode(access, std::move(base)) {}
     std::vector<catalyst::TreePattern> node_patterns() const final override {
         return {catalyst::TreePattern::EXCHANGE};
     }
 };
 class ReusedExchangeExec final : public LeafExecNode {
+    using Stored = std::tuple<std::vector<cppgc::Member<const catalyst::Attribute>>, cppgc::Member<const Exchange>,
+        std::optional<catalyst::AttributeMapStored<catalyst::AttributePtr>>>;
+    struct GCArgs { LeafExecNode::GCBase base; Stored fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<ReusedExchangeExec>;
+    static Prepared prepare(PlanningOwnerAccess &, Attributes, PlanningBorrow<const Exchange>);
 public:
-    ReusedExchangeExec(Attributes output, std::shared_ptr<const Exchange> child);
-    const std::shared_ptr<const Exchange> &child() const { return child_; }
-    Attributes output() const override { return output_; }
-    bool supports_columnar() const override { return child_->supports_columnar(); }
+    ReusedExchangeExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningBorrow<const Exchange> child() const { return catalyst::CurrentAccess::get().local(std::get<1>(fields_.get<0>())); }
+    Attributes output() const override { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<std::vector<cppgc::Member<const catalyst::Attribute>>>::read(access, std::get<0>(fields_.get<0>())); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
+    bool supports_columnar() const override { return child()->supports_columnar(); }
     catalyst::PartitioningPtr output_partitioning() const override;
     catalyst::SortOrder::Ordering output_ordering() const override;
     std::string node_name() const override { return "ReusedExchange"; }
@@ -51,15 +58,12 @@ protected:
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    Ptr do_canonicalize() const override { return child_->canonicalized(); }
-    BatchRDDPtr do_execute() const override { return child_->execute(); }
-    BatchRDDPtr do_execute_columnar() const override { return child_->execute_columnar(); }
-    std::any do_execute_broadcast() const override { return child_->execute_broadcast_value(); }
+    Ptr do_canonicalize() const override { return child()->canonicalized(); }
+    PlanningRDD::Ptr do_execute() const override { return child()->execute(); }
+    PlanningRDD::Ptr do_execute_columnar() const override { return child()->execute_columnar(); }
+    std::any do_execute_broadcast() const override { return child()->execute_broadcast_value(); }
 private:
     catalyst::Expression::Ptr update_attr(const catalyst::Expression::Ptr &) const;
-    const Attributes output_;
-    const std::shared_ptr<const Exchange> child_; // source Product field, not tree child
-    mutable std::once_flag update_attr_once_;
-    mutable catalyst::AttributeMap<catalyst::AttributePtr> original_to_new_;
+    mutable catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace cspark::execution::exchange

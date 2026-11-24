@@ -39,16 +39,21 @@ public:
     virtual ShuffleOrigin shuffle_origin() const = 0;
     virtual std::optional<int64_t> advisory_partition_size() const = 0;
 protected:
-    explicit ShuffleExchangeLike(Ptr child) : Exchange(std::move(child)) {}
+    ShuffleExchangeLike(PlanningOwnerAccess &access, GCBase &&base) noexcept : Exchange(access, std::move(base)) {}
 };
 class ShuffleExchangeExec final : public ShuffleExchangeLike {
+    using Stored = std::tuple<cppgc::Member<const catalyst::Partitioning>, ShuffleOrigin, std::optional<int64_t>>;
+    struct GCArgs { GCBase base; Stored fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<ShuffleExchangeExec>;
+    static Prepared prepare(PlanningOwnerAccess &, catalyst::PartitioningPtr, Ptr,
+        ShuffleOrigin = ShuffleOrigin::ENSURE_REQUIREMENTS, std::optional<int64_t> = {});
 public:
-    ShuffleExchangeExec(catalyst::PartitioningPtr output_partitioning, Ptr child,
-                        ShuffleOrigin origin = ShuffleOrigin::ENSURE_REQUIREMENTS,
-                        std::optional<int64_t> advisory_partition_size = {});
-    catalyst::PartitioningPtr output_partitioning() const override { return partitioning_; }
-    ShuffleOrigin shuffle_origin() const override { return origin_; }
-    std::optional<int64_t> advisory_partition_size() const override { return advisory_size_; }
+    ShuffleExchangeExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    catalyst::PartitioningPtr output_partitioning() const override { return catalyst::CurrentAccess::get().local(std::get<0>(fields_.get<0>())); }
+    ShuffleOrigin shuffle_origin() const override { return std::get<1>(fields_.get<0>()); }
+    std::optional<int64_t> advisory_partition_size() const override { return std::get<2>(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *v) const override { ShuffleExchangeLike::Trace(v); fields_.Trace(v); }
     std::string node_name() const override { return "Exchange"; }
     std::string arg_string(size_t max_fields = 25) const override;
     std::string code_arguments() const override;
@@ -59,10 +64,8 @@ protected:
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const catalyst::PartitioningPtr partitioning_;
-    const ShuffleOrigin origin_;
-    const std::optional<int64_t> advisory_size_;
+    catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace cspark::execution::exchange
