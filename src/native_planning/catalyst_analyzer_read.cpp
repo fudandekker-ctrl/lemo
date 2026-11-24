@@ -80,7 +80,7 @@ void check_coalesce(const c::Repartition &node, const LP &root) {
     if (node.num_partitions() <= 0 || node.output().empty() || node.is_streaming())
         unsupported("native read Coalesce requires its nonempty positive-count batch domain");
     auto consumer = root;
-    while (consumer.get() != &node) {
+    while ((consumer ? &*consumer : nullptr) != &node) {
         if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)))
             unsupported("native read Coalesce consumers require an actual Project/Filter root chain");
         for (const auto &expression : consumer->expressions())
@@ -115,8 +115,8 @@ void check_attribute(const c::AttributeReference &attribute, const Attributes &v
 }
 void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false) {
     require(bool(expression), "null native analysis expression");
-    if (const auto aggregate=std::dynamic_pointer_cast<const c::AggregateExpression>(expression)) {
-        const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
+    if (const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression)) {
+        const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
         if (!aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete || aggregate->is_distinct() ||
                 !function || function->order_dependent())
             unsupported("native read Aggregate requires ordinary order-independent bound native functions");
@@ -143,11 +143,11 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         exact<c::Or>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // These are the real permanent classes emitted by the PG/native adapter.
     } else if (limit_bound_scope && exact<c::Add>(*expression)) {
-        const auto add=std::dynamic_pointer_cast<const c::Add>(expression);
+        const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
     } else if (exact<c::SortOrder>(*expression)) {
-        const auto order=std::dynamic_pointer_cast<const c::SortOrder>(expression);
+        const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression);
         if (!exact<c::AttributeReference>(*order->child()) || !order->same_order_expressions().empty())
             unsupported("native read Sort currently requires ordinary AttributeReference keys");
         const auto rebound=compiler.bind_order(order);
@@ -157,7 +157,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::EqualTo>(*expression) || exact<c::LessThan>(*expression) ||
         exact<c::LessThanOrEqual>(*expression) || exact<c::GreaterThan>(*expression) ||
         exact<c::GreaterThanOrEqual>(*expression)) {
-        const auto comparison = std::dynamic_pointer_cast<const c::BinaryComparison>(expression);
+        const auto comparison = c::CurrentAccess::get().cast<const c::BinaryComparison>(expression);
         require(comparison->binding_matches_input() && comparison->left()->data_type().EqualsIncludingCollation(
             comparison->right()->data_type()), "native analysis comparison is not bound to identical operand types");
         const auto rebound = compiler.bind_comparison(comparison);
@@ -174,7 +174,7 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
     auto consumer=root;
     // Follow only the actual unary, row-local consumers. The ordinary visitor
     // independently checks every expression against its immediate child scope.
-    while (consumer.get()!=&node) {
+    while ((consumer ? &*consumer : nullptr)!=&node) {
         if (exact<c::SubqueryAlias>(*consumer)) {
             require(consumer->children().size()==1,"native Window qualifier has invalid unary arity");
             consumer=consumer->children()[0];
@@ -193,9 +193,9 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
     const bool partitioned=!node.partition_spec().empty();
     auto leaf=node.child();
     const auto hash_input=[&](const LP &input) {
-        const auto hash=std::dynamic_pointer_cast<const c::RepartitionByExpression>(input);
+        const auto hash=c::CurrentAccess::get().cast<const c::RepartitionByExpression>(input);
         require(hash && hash->shuffle() && hash->num_partitions()>0 &&
-            bool(std::dynamic_pointer_cast<const c::HashPartitioning>(hash->partitioning())) &&
+            bool(c::CurrentAccess::get().cast<const c::HashPartitioning>(hash->partitioning())) &&
             hash->partition_expressions().size()==node.partition_spec().size(),
             "native Window explicit partitioned input requires its actual Hash tuple");
         for(size_t i=0;i<node.partition_spec().size();++i)
@@ -203,21 +203,21 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
                 "native Window explicit Hash input differs from its actual partition tuple");
         return hash;
     };
-    if (const auto sort=std::dynamic_pointer_cast<const c::Sort>(leaf)) {
+    if (const auto sort=c::CurrentAccess::get().cast<const c::Sort>(leaf)) {
         if(sort->global()) unsupported("native read Window input requires a local Sort");
         leaf=sort->child();
         if(partitioned) (void)hash_input(leaf);
         else {
-            const auto single=std::dynamic_pointer_cast<const c::Repartition>(leaf);
+            const auto single=c::CurrentAccess::get().cast<const c::Repartition>(leaf);
             if(!single || !single->shuffle() || single->num_partitions()!=1)
                 unsupported("native read Window explicit input Sort requires its actual count-one Shuffle");
         }
     }
-    if (const auto shuffle=std::dynamic_pointer_cast<const c::Repartition>(leaf)) {
+    if (const auto shuffle=c::CurrentAccess::get().cast<const c::Repartition>(leaf)) {
         if(partitioned || !shuffle->shuffle() || shuffle->num_partitions()!=1)
             unsupported("native read Window input requires its actual count-one Shuffle");
         leaf=shuffle->child();
-    } else if(std::dynamic_pointer_cast<const c::RepartitionByExpression>(leaf)) {
+    } else if(c::CurrentAccess::get().cast<const c::RepartitionByExpression>(leaf)) {
         if(!partitioned) unsupported("global native Window cannot consume an explicit Hash input");
         leaf=hash_input(leaf)->child();
     }
@@ -240,14 +240,14 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
             unsupported("native read Window requires unique actual input/result ExprIds");
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
     for(const auto &partition:node.partition_spec()) {
-        if(!std::dynamic_pointer_cast<const c::AttributeReference>(partition))
+        if(!c::CurrentAccess::get().cast<const c::AttributeReference>(partition))
             unsupported("native Window requires actual direct partition attributes");
         check_expression(partition,input,compiler,connection);
     }
     for(const auto &order:node.order_spec()) check_expression(order,input,compiler,connection);
     for(const auto &named:node.window_expressions()) {
-        const auto alias=std::dynamic_pointer_cast<const c::Alias>(named);
-        const auto expression=alias?std::dynamic_pointer_cast<const c::WindowExpression>(alias->child()):nullptr;
+        const auto alias=c::CurrentAccess::get().cast<const c::Alias>(named);
+        const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):execution::PlanningBorrow<const c::WindowExpression>{};
         if(!expression || expression->window_spec()->partition_spec().size()!=node.partition_spec().size())
             unsupported("native read Window requires named native ranking expressions with the actual partition tuple");
         for(size_t i=0;i<node.partition_spec().size();++i)
@@ -257,7 +257,7 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         require(orders.size()==node.order_spec().size(),"native Window expression ORDER differs from its actual node");
         for(size_t i=0;i<orders.size();++i)
             require(orders[i]->fast_equals(*node.order_spec()[i]),"native Window expression ORDER differs from its actual node");
-        const auto function=std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression->window_function());
+        const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
         if(!function || !function->binding_matches_input())
             unsupported("native read Window requires an actual bound native ranking definition");
         for(const auto &argument:function->children()) check_expression(argument,input,compiler,connection);
@@ -268,13 +268,13 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         require(rebound->definition()->equals(*function->definition()),
             "native Window ranking definition differs from its actual binding environment");
         const auto frame=expression->window_spec()->frame_specification();
-        const bool unspecified=bool(std::dynamic_pointer_cast<const c::UnspecifiedFrame>(frame));
-        const auto specified=std::dynamic_pointer_cast<const c::SpecifiedWindowFrame>(frame);
+        const bool unspecified=bool(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame));
+        const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
         if(!unspecified && (!specified || !(specified->frame_type()==c::RowFrame) ||
-                !std::dynamic_pointer_cast<const c::UnboundedPreceding>(specified->lower()) ||
-                !std::dynamic_pointer_cast<const c::CurrentRow>(specified->upper())))
+                !c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) ||
+                !c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper())))
             throw std::invalid_argument("native Window ranking requires its default or required ROWS frame");
-        if(std::dynamic_pointer_cast<const c::RankLike>(function) && !function->children().empty()) {
+        if(c::CurrentAccess::get().cast<const c::RankLike>(function) && !function->children().empty()) {
             require(function->children().size()==orders.size(),"native Window internal rank ORDER width differs");
             for(size_t i=0;i<orders.size();++i)
                 require(function->children()[i]->fast_equals(*orders[i]->child()),
@@ -287,8 +287,8 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
             "native Window output differs from its actual native definition");
     }
 }
-void check_source(const std::shared_ptr<const c::DataSourceV2Relation> &relation) {
-    const auto source = std::dynamic_pointer_cast<const NativeQueryTable>(relation->table());
+void check_source(const execution::PlanningBorrow<const c::DataSourceV2Relation> &relation) {
+    const auto source = c::CurrentAccess::get().cast<const NativeQueryTable>(relation->table());
     if (!source) unsupported("native read analysis requires an owned PG fixed-source table");
     const auto schema = source->schema(); const auto output = relation->output();
     require(schema.fields.size() == output.size(), "native source declaration width differs from fixed Schema");
@@ -307,25 +307,25 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
         require(bool(node), "null native read analysis node");
-        if (const auto window=std::dynamic_pointer_cast<const c::Window>(node)) {
+        if (const auto window=c::CurrentAccess::get().cast<const c::Window>(node)) {
             check_window(*window,plan,connection);
             visit(window->child());
             return; // Window owns its native window verifier, never scalar/aggregate buffers.
         }
         if (exact<c::Union>(*node)) {
-            const auto union_node=std::dynamic_pointer_cast<const c::Union>(node);
+            const auto union_node=c::CurrentAccess::get().cast<const c::Union>(node);
             check_union(*union_node);
             for(const auto &child:node->children())visit(child);
             return; // Union declares positional outputs, not merged input references.
         }
         if (exact<c::DataSourceV2Relation>(*node)) {
-            check_source(std::dynamic_pointer_cast<const c::DataSourceV2Relation>(node));
+            check_source(c::CurrentAccess::get().cast<const c::DataSourceV2Relation>(node));
             // Leaf expressions declare output slots. They are not references to
             // an empty input scope and must not be compiled as executable input.
             return;
         }
         if (exact<c::LocalRelation>(*node)) {
-            const auto local=std::dynamic_pointer_cast<const c::LocalRelation>(node);
+            const auto local=c::CurrentAccess::get().cast<const c::LocalRelation>(node);
             require(!local->is_streaming() && !local->get_stream(),"native read LocalRelation has a streaming source");
             const auto output=local->output();
             for(const auto &attribute:output)
@@ -343,7 +343,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             return; // These expressions declare leaf slots, not input references.
         }
         if (exact<c::Range>(*node)) {
-            const auto range=std::dynamic_pointer_cast<const c::Range>(node);
+            const auto range=c::CurrentAccess::get().cast<const c::Range>(node);
             require(!range->is_streaming(),"native read Range requires a batch leaf");
             require(range->num_slices() && *range->num_slices()==1,"native read Range requires explicit numSlices=1");
             require(range->num_elements()>0 && range->start()!=range->end() &&
@@ -363,12 +363,12 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         }
         if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read analysis logical node family is not yet supported");
-        if (const auto *repartition = dynamic_cast<const c::Repartition *>(node.get())) {
+        if (const auto repartition = c::CurrentAccess::get().cast<const c::Repartition>(node)) {
             if (!repartition->shuffle()) check_coalesce(*repartition, plan);
             else if (repartition->num_partitions() != 1)
                 unsupported("native read Shuffle only supports Repartition(1, shuffle=true)");
         }
-        if (const auto *hash = dynamic_cast<const c::RepartitionByExpression *>(node.get())) {
+        if (const auto hash = c::CurrentAccess::get().cast<const c::RepartitionByExpression>(node)) {
             // Native execution currently accepts ordinary explicit Hash reducers.
             // The actual backend separately seals engine/type/comparison facts.
             if (!hash->opt_num_partitions() || hash->num_partitions() < 2 || hash->num_partitions() > 4096 ||
@@ -379,7 +379,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     unsupported("native read Hash currently requires deterministic AttributeReference keys");
         }
         for (const auto &child : node->children()) visit(child);
-        if (const auto *repartition = dynamic_cast<const c::RepartitionOperation *>(node.get())) {
+        if (const auto repartition = c::CurrentAccess::get().cast<const c::RepartitionOperation>(node)) {
             const auto output = repartition->output(), input = repartition->child()->output();
             require(output.size() == input.size(), "native read Repartition changed its child output width");
             for (size_t i = 0; i < output.size(); ++i)
@@ -391,13 +391,13 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             const auto fields = child->output();
             visible.insert(visible.end(), fields.begin(), fields.end());
         }
-        if (const auto join = std::dynamic_pointer_cast<const c::Join>(node)) {
+        if (const auto join = c::CurrentAccess::get().cast<const c::Join>(node)) {
             require(bool(join->join_type()), "null native read Join type");
             const auto &kind = *join->join_type();
             if (!(exact<c::Inner>(kind) || exact<c::LeftOuter>(kind) || exact<c::RightOuter>(kind) || exact<c::FullOuter>(kind)))
                 unsupported("native read analysis Join kind is not yet supported");
         }
-        const auto aggregate=std::dynamic_pointer_cast<const c::Aggregate>(node);
+        const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
         if (aggregate) {
             if (aggregate->grouping_expressions().size()>1 || aggregate->aggregate_expressions().empty())
                 unsupported("native read Aggregate currently requires global or one ordinary grouping key");
@@ -416,7 +416,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
             // Expression binding only. The native compiler checks exact column
             // identities/positions and original native facts; no rows are read.
-            if (const auto order=std::dynamic_pointer_cast<const c::SortOrder>(expression))
+            if (const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression))
                 (void)compiler.compile_order(*order);
             else (void)compiler.compile(expression);
         }
