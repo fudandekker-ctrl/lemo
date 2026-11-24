@@ -143,7 +143,7 @@ public:
     static void reset_metrics() { QueryExecutionMetering::global().reset_metrics(); }
     static QueryExecutionMetrics get_current_metrics() { return QueryExecutionMetering::global().get_metrics(); }
     static std::string dump_time_spent() { return QueryExecutionMetering::global().dump_time_spent(); }
-    virtual Ptr execute_and_track(const Ptr &plan, QueryPlanningTracker &tracker) const {
+    virtual Ptr execute_and_track(const Ptr &plan, const QueryPlanningTracker &tracker) const {
         return QueryPlanningTracker::with_tracker(tracker, [&] { return execute(plan); });
     }
     virtual Ptr execute(const Ptr &plan) const {

@@ -171,9 +171,9 @@ public:
     std::function<std::optional<std::string>(const Ptr &,const Ptr &)> full,light;
     virtual ~TestExecutor()=default;
     Ptr execute(const Ptr &plan) const {return invoke(plan,nullptr);}
-    Ptr execute_and_track(const Ptr &plan,QueryPlanningTracker &tracker) const {return invoke(plan,&tracker);}
+    Ptr execute_and_track(const Ptr &plan,const QueryPlanningTracker &tracker) const {return invoke(plan,&tracker);}
 private:
-    Ptr invoke(const Ptr &plan,QueryPlanningTracker *tracker) const {
+    Ptr invoke(const Ptr &plan,const QueryPlanningTracker *tracker) const {
         NativeExecutorInvocation invocation(settings());
         invocation.exclusions=exclusions;invocation.full=full;invocation.light=light;
         auto access=CurrentAccess::get();Executor::StoredBatches batches;
@@ -510,28 +510,28 @@ void validation_contracts() {
     rejects([&] { executor.execute(number(1)); }, "null Catalyst rule plan");
     executor.sequence = {{"failure", Executor::once, {make_change("Fail", [](const Ptr &) -> Ptr { throw std::runtime_error("rule failed"); })}}};
     Executor::reset_metrics();
-    QueryPlanningTracker tracker;
-    rejects([&] { executor.execute_and_track(number(1), tracker); }, "rule failed");
-    check(!QueryPlanningTracker::get() && tracker.rules().empty() && Executor::get_current_metrics().num_runs == 0,
+    auto tracker=make_node<QueryPlanningTracker>();
+    rejects([&] { executor.execute_and_track(number(1), *tracker); }, "rule failed");
+    check(!QueryPlanningTracker::get() && tracker->rules().empty() && Executor::get_current_metrics().num_runs == 0,
         "rule exception must propagate/restore tracker without counting success");
 }
 void ordered_failure_and_success_contracts() {
     auto &meter = QueryExecutionMetering::global();
     TestExecutor executor;
     executor.configuration.full_validation = true;
-    QueryPlanningTracker tracker, outer;
+    auto tracker=make_node<QueryPlanningTracker>();auto outer=make_node<QueryPlanningTracker>();
     std::vector<std::string> events;
     bool ran_later = false;
     executor.configuration.plan_change_log.sink = [&](auto, const std::string &message) {
         if (message.find("Applying Rule") == std::string::npos) return;
         events.push_back("log");
-        check(meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker.rules().empty(),
+        check(meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker->rules().empty(),
             "effective meter precedes logging, successful invocation and tracker follow validation");
     };
     executor.full = [&](const Ptr &before, const Ptr &after) -> std::optional<std::string> {
         if (before == after) { events.push_back("initial"); return {}; }
         events.push_back("validate");
-        check(meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker.rules().empty(),
+        check(meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker->rules().empty(),
             "failed validation sees effective-only counters");
         return "invalid replacement";
     };
@@ -539,57 +539,57 @@ void ordered_failure_and_success_contracts() {
     auto later = make_change("later", [&](const Ptr &node) { ran_later = true; return node; });
     executor.sequence = {{"validation-failure", Executor::fixed_point(1), {change, later}}};
     meter.reset_metrics();
-    QueryPlanningTracker::with_tracker(outer, [&] {
-        try { executor.execute_and_track(number(1), tracker); throw std::logic_error("missing validation failure"); }
+    QueryPlanningTracker::with_tracker(*outer, [&] {
+        try { executor.execute_and_track(number(1), *tracker); throw std::logic_error("missing validation failure"); }
         catch (const PlanValidationError &error) {
             check(error.error_class() == "PLAN_VALIDATION_FAILED_RULE_IN_BATCH" && error.parameters().at("rule") == "ordered" &&
                 error.parameters().at("batch") == "validation-failure" && error.parameters().at("reason") == "invalid replacement", "validation error retains source fields");
         }
-        check(QueryPlanningTracker::get() == &outer, "validation failure restores previous tracker");
+        check(QueryPlanningTracker::get() == outer.get(), "validation failure restores previous tracker");
     });
     check(events == std::vector<std::string>{"initial", "apply", "log", "validate"} && !ran_later &&
-        meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker.rules().empty() && outer.rules().empty(),
+        meter.get_metrics().num_effective_runs == 1 && meter.get_metrics().num_runs == 0 && tracker->rules().empty() && outer->rules().empty(),
         "failed validation retains effective counters and aborts batch before success/next rule");
     meter.reset_metrics(); events.clear(); executor.configuration.full_validation = false;
     executor.light = [&](const Ptr &, const Ptr &) -> std::optional<std::string> { events.push_back("light"); return {}; };
     later = make_change("later", [&](const Ptr &node) {
         events.push_back("later");
-        check(meter.get_metrics().num_runs == 1 && tracker.rules().at("ordered").num_invocations == 1 &&
-            tracker.rules().at("ordered").num_effective_invocations == 1, "successful meter and tracker publish before next rule");
+        check(meter.get_metrics().num_runs == 1 && tracker->rules().at("ordered").num_invocations == 1 &&
+            tracker->rules().at("ordered").num_effective_invocations == 1, "successful meter and tracker publish before next rule");
         return node;
     });
     executor.sequence = {{"success", Executor::fixed_point(1), {change, later}}};
-    check(value(executor.execute_and_track(number(1), tracker)) == 0 &&
+    check(value(executor.execute_and_track(number(1), *tracker)) == 0 &&
         events == std::vector<std::string>{"apply", "log", "light", "later"} && meter.get_metrics().num_runs == 2, "success ordering and unchanged-result invocation");
 }
 void once_recheck_accounting() {
     TestExecutor executor; executor.configuration.testing = true;
-    QueryPlanningTracker tracker;
+    auto tracker=make_node<QueryPlanningTracker>();
     int calls = 0;
     auto rule = make_change("once-accounting", [&](const Ptr &) {
         ++calls;
         check(Executor::get_current_metrics().num_runs == (calls == 1 ? 0 : 1), "idempotence probe does not enter successful counters");
-        check((calls == 1 && tracker.rules().empty()) || (calls == 2 && tracker.rules().at("once-accounting").num_invocations == 1),
+        check((calls == 1 && tracker->rules().empty()) || (calls == 2 && tracker->rules().at("once-accounting").num_invocations == 1),
             "idempotence probe observes only first official tracker call");
         return number(0);
     });
     executor.sequence = {{"checked", Executor::once, {rule}}}; Executor::reset_metrics();
-    check(value(executor.execute_and_track(number(1), tracker)) == 0 && calls == 2 &&
-        Executor::get_current_metrics().num_runs == 1 && tracker.rules().at("once-accounting").num_invocations == 1, "successful Once replay is not an official invocation");
+    check(value(executor.execute_and_track(number(1), *tracker)) == 0 && calls == 2 &&
+        Executor::get_current_metrics().num_runs == 1 && tracker->rules().at("once-accounting").num_invocations == 1, "successful Once replay is not an official invocation");
     int skipped = 0, checked = 0;
     auto excluded = make_change("excluded", [&](const Ptr &node) { ++skipped; return node; });
     auto changing = make_change("non-idempotent", [&](const Ptr &node) { ++checked; return number(value(node) - 1); });
     executor.exclusions = {"excluded"};
     executor.sequence = {{"excluded", Executor::once, {excluded}}, {"still-checked", Executor::once, {changing}}};
-    Executor::reset_metrics(); QueryPlanningTracker failure_tracker;
-    try { executor.execute_and_track(number(10), failure_tracker); throw std::logic_error("missing Once failure"); }
+    Executor::reset_metrics(); auto failure_tracker=make_node<QueryPlanningTracker>();
+    try { executor.execute_and_track(number(10), *failure_tracker); throw std::logic_error("missing Once failure"); }
     catch (const PlanValidationError &error) {
         const auto &plan = error.parameters().at("plan");
         check(error.error_class() == "_LEGACY_ERROR_TEMP_2172" && error.parameters().at("batchName") == "still-checked" &&
             plan.find("Number 9") != std::string::npos && plan.find("Number 8") != std::string::npos && plan.front() == '!', "source Once error includes batch and side-by-side plans");
     }
     check(skipped == 1 && checked == 2 && Executor::get_current_metrics().num_runs == 2 &&
-        failure_tracker.rules().at("non-idempotent").num_invocations == 1 && !QueryPlanningTracker::get(), "Once exclusion is local and failed probe restores scope without counting replay");
+        failure_tracker->rules().at("non-idempotent").num_invocations == 1 && !QueryPlanningTracker::get(), "Once exclusion is local and failed probe restores scope without counting replay");
 }
 class RuleIdProbe final : public Rule<Node> {
 public:
@@ -618,46 +618,53 @@ void rule_id_errors_and_laziness() {
 }
 class Callback final : public QueryPlanningTrackerCallback {
 public:
-    int failed = 0, analyzed_count = 0, ready = 0;
-    void analysis_failed(QueryPlanningTracker &, const std::shared_ptr<const LogicalPlan> &) override { ++failed; }
-    void analyzed(QueryPlanningTracker &, const std::shared_ptr<const LogicalPlan> &) override { ++analyzed_count; }
-    void ready_for_execution(QueryPlanningTracker &) override { ++ready; }
+    explicit Callback(PlanningOwnerAccess &access) noexcept
+        : QueryPlanningTrackerCallback(access),counts_(std::make_tuple(0,0,0)) {}
+    int failed() const {return counts_.get<0>();}
+    int analyzed_count() const {return counts_.get<1>();}
+    int ready() const {return counts_.get<2>();}
+    void analysis_failed(const QueryPlanningTracker &,LogicalPtr) const override {++counts_.get<0>();}
+    void analyzed(const QueryPlanningTracker &,LogicalPtr) const override {++counts_.get<1>();}
+    void ready_for_execution(const QueryPlanningTracker &) const override {++counts_.get<2>();}
+    void Trace(cppgc::Visitor *v) const override {QueryPlanningTrackerCallback::Trace(v);counts_.Trace(v);}
+private:
+    mutable PlanningFields<int,int,int> counts_;
 };
 void tracking_and_logging_contracts() {
-    QueryPlanningTracker tracker, outer;
+    auto tracker=make_node<QueryPlanningTracker>();auto outer=make_node<QueryPlanningTracker>();
     TestExecutor executor;
     executor.sequence = {{"once", Executor::fixed_point(1), {decrement()}}};
-    QueryPlanningTracker::with_tracker(outer, [&] {
-        executor.execute_and_track(number(2), tracker);
-        check(QueryPlanningTracker::get() == &outer, "nested tracker restoration");
+    QueryPlanningTracker::with_tracker(*outer, [&] {
+        executor.execute_and_track(number(2), *tracker);
+        check(QueryPlanningTracker::get() == outer.get(), "nested tracker restoration");
     });
-    check(!QueryPlanningTracker::get() && tracker.rules().at("Decrement").num_invocations == 1 &&
-        tracker.rules().at("Decrement").num_effective_invocations == 1 && outer.rules().empty(), "executeAndTrack statistics");
+    check(!QueryPlanningTracker::get() && tracker->rules().at("Decrement").num_invocations == 1 &&
+        tracker->rules().at("Decrement").num_effective_invocations == 1 && outer->rules().empty(), "executeAndTrack statistics");
     bool isolated = false;
-    QueryPlanningTracker::with_tracker(outer, [&] { std::thread t([&] { isolated = !QueryPlanningTracker::get(); }); t.join(); });
+    QueryPlanningTracker::with_tracker(*outer, [&] { std::thread t([&] { isolated = !QueryPlanningTracker::get(); }); t.join(); });
     check(isolated, "tracker thread isolation");
-    tracker.record_rule_invocation("r1", 1, false); tracker.record_rule_invocation("r2", 2, true);
-    tracker.record_rule_invocation("r3", 1, false); tracker.record_rule_invocation("r3", 2, true);
-    check(tracker.rules().at("r3").total_time_ns == 3 && tracker.rules().at("r3").num_invocations == 2 &&
-        tracker.rules().at("r3").num_effective_invocations == 1, "rule summary accumulation");
-    check(tracker.top_rules_by_time(0).empty() && tracker.top_rules_by_time(99).size() == 4, "top rules bounds");
-    QueryPlanningTracker ranking;
-    ranking.record_rule_invocation("r1", 1, false); ranking.record_rule_invocation("r4", 4, false);
-    ranking.record_rule_invocation("r3", 3, false);
-    check(ranking.top_rules_by_time(2)[0].first == "r4" && ranking.top_rules_by_time(2)[1].first == "r3", "top rules ordering");
-    auto result = tracker.measure_phase("phase", [] { return 42; });
-    auto first = tracker.phases().at("phase");
-    tracker.measure_phase("phase", [] {});
-    auto second = tracker.phases().at("phase");
+    tracker->record_rule_invocation("r1", 1, false); tracker->record_rule_invocation("r2", 2, true);
+    tracker->record_rule_invocation("r3", 1, false); tracker->record_rule_invocation("r3", 2, true);
+    check(tracker->rules().at("r3").total_time_ns == 3 && tracker->rules().at("r3").num_invocations == 2 &&
+        tracker->rules().at("r3").num_effective_invocations == 1, "rule summary accumulation");
+    check(tracker->top_rules_by_time(0).empty() && tracker->top_rules_by_time(99).size() == 4, "top rules bounds");
+    auto ranking=make_node<QueryPlanningTracker>();
+    ranking->record_rule_invocation("r1", 1, false); ranking->record_rule_invocation("r4", 4, false);
+    ranking->record_rule_invocation("r3", 3, false);
+    check(ranking->top_rules_by_time(2)[0].first == "r4" && ranking->top_rules_by_time(2)[1].first == "r3", "top rules ordering");
+    auto result = tracker->measure_phase("phase", [] { return 42; });
+    auto first = tracker->phases().at("phase");
+    tracker->measure_phase("phase", [] {});
+    auto second = tracker->phases().at("phase");
     check(result == 42 && second.start_time_ms == first.start_time_ms && second.end_time_ms >= first.end_time_ms, "phase union interval");
-    rejects([&] { tracker.measure_phase("failed", [] { throw std::runtime_error("phase failed"); }); }, "phase failed");
-    check(!tracker.phases().count("failed"), "failed phase must not register completed interval");
-    auto callback = std::make_shared<Callback>();
-    QueryPlanningTracker notified(callback);
-    notified.set_analysis_failed({}); notified.set_analysis_failed({});
-    notified.set_analyzed({}); notified.set_analyzed({});
-    notified.set_ready_for_execution(); notified.set_ready_for_execution();
-    check(callback->failed == 2 && callback->analyzed_count == 2 && callback->ready == 1, "planning callback multiplicity");
+    rejects([&] { tracker->measure_phase("failed", [] { throw std::runtime_error("phase failed"); }); }, "phase failed");
+    check(!tracker->phases().count("failed"), "failed phase must not register completed interval");
+    auto access=CurrentAccess::get();auto callback=access.make_local<Callback>();
+    auto notified=make_node<QueryPlanningTracker>(callback);
+    notified->set_analysis_failed({}); notified->set_analysis_failed({});
+    notified->set_analyzed({}); notified->set_analyzed({});
+    notified->set_ready_for_execution(); notified->set_ready_for_execution();
+    check(callback->failed() == 2 && callback->analyzed_count() == 2 && callback->ready() == 1, "planning callback multiplicity");
     std::vector<std::string> messages;
     executor.configuration.plan_change_log.rules = std::set<std::string>{"other"};
     executor.configuration.plan_change_log.batches = std::set<std::string>{};
