@@ -221,7 +221,7 @@ void native_matrix(Fixture &f){
         for(auto kind:{Kind::Operator,Kind::Function}){
 
             auto original=project(concat(f,{a,concat(f,{b,c1},kind)},kind),leaf);auto optimized=planning_node<Executor>(f)->execute(original);auto result=planning_cast<const c::Concat>(value(optimized));check(result->children().size()==3,"native scalar matrix actually flattens nested Concat");
-            if(type.id()!=d::LogicalTypeId::BLOB||kind!=Kind::Function)check(result->children()==c::Expression::Children{a,b,c1},"no unnecessary native coercion is introduced");
+            if(type.id()!=d::LogicalTypeId::BLOB||kind!=Kind::Function)check(result->children().to_vector()==c::Expression::Children{a,b,c1},"no unnecessary native coercion is introduced");
             for(bool empty:{false,true})check(execute_branch(f,original,leaf,empty?Rows{}:rows)==execute_branch(f,optimized,leaf,empty?Rows{}:rows),"Concat native Task preserves types/NULL/duplicates/empty input");
         }
         if(type.id()==d::LogicalTypeId::BLOB){
