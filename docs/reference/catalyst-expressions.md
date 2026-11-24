@@ -794,6 +794,9 @@ BinaryArithmetic 的其余具体节点、完整数学族、任意 n 项 canonica
 
 本批新增[精确源命中资格测试](../../tests/duckdb/reorder_associative_qualification_test.cpp)，只手工构造源flatten/partition/reduce的候选，不安装生产Rule。`(x+1)+(-1) → x+(1+-1)`、`(x*2)*0 → x*(2*0)`在INTEGER MAX下，真实native ExpressionExecutor由overflow变为值；两树输出类型/annotations一致、没有Cast阻断，provider仍保持can_reassociate=false。完整Task经DuckDB局部优化的实际观测则分别两边都为MAX、两边都为0，并与独立SQL原式/候选逐一对照；**未证明完整Task或Spark默认流水线存在该差异**。safe/NULL、grouping ExpressionSet、literal-context Cast屏障、stale binding拒绝和throwing-child乘零均有断言；真实provider保守nullable使源非空乘零整支消除当前不可达，不伪造provider扩大结论。[首轮](../../runs/test-runner/20261123-floating-tag-reorder-final/report.json)与[r2](../../runs/test-runner/20261123-floating-tag-reorder-final-r2/report.json)错误预设Task仍会overflow而失败；保留direct硬断言，Task改为独立SQL对照并记录真实结果后，[最终r3通过](../../runs/test-runner/20261123-floating-tag-reorder-final-r3/report.json)。未改产品、降低输入或启用规则；原生候选重建及完整等价资格仍是必要主干阻塞。
 
+规划图迁移分支已完整适配原catalyst_reorder_associative_qualification注册夹具：算术/LP/真实Input/策略/Planner走NodeFactory/Member，所有求值继续用同一真实DuckDB binder/ExpressionExecutor/完整Task。原34处check、6处rejects及全部字符串预期保持，direct overflow与Task独立SQL对照、provider拒绝重排、NULL/类型/转换错误边界不变；未安装ReorderAssociativeOperator或放宽算术资格，尚未编译运行，留剩余执行消费者组集中验证，新独立审查未执行。
+
+
 **待办/完成条件（原owner即本节，涉及optimizer与native_planning）：** 迁入源完整结构算法前，补真实的重建/等价资格接缝，保持原类型/annotations、literal绑定上下文、错误及求值边界；对一般checked链不能直接放开。不得翻转can_reassociate、伪造provider或换无检查内核来通过源结构预期；如需偏离源的适用域，先说明精确差异和最小适配再讨论。仅做a+0/a*1不能冒称完整literal重聚合已迁移；该必要依赖继续计入最终目标，不安装空Rule或扩大历史绿测结论。
 
 <a id="floating-point-normalization"></a>
