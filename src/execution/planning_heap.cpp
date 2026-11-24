@@ -42,15 +42,17 @@ struct ObjectRecord {
     ObjectRecord *previous = nullptr, *next = nullptr;
     explicit ObjectRecord(HeapState *owner) noexcept : state(owner) {}
 };
+enum class RootRole { External, Borrow, Service };
 struct HeapState {
     struct Entry {
         cppgc::Persistent<PlanningHeapObject> object;
-        bool borrow;
+        RootRole role;
     };
     const std::thread::id owner = std::this_thread::get_id();
     std::shared_ptr<ProcessRuntime> runtime;
     std::unique_ptr<cppgc::Heap> heap;
     std::map<uint64_t, Entry> roots;
+    std::map<std::pair<std::type_index, std::string>, uint64_t> services; // Zero token means factory in progress.
     uint64_t next = 0;
     size_t live_objects = 0;
     ObjectRecord *objects = nullptr;
@@ -97,7 +99,18 @@ public:
         auto &state = **slot_;
         // Executor calls this only after every admitted callable/capture has
         // unwound. No managed pointer or user Borrow remains on this stack.
-        if (state.owner != std::this_thread::get_id() || !state.roots.empty()) std::terminate();
+        if (state.owner != std::this_thread::get_id()) std::terminate();
+        // Services are internal roots only. Once all admitted work/external
+        // roots/leases have gone, retire their keys and registry entries before
+        // the final full collection. They never retain Control themselves.
+        for (const auto &service : state.services) {
+            const auto found = state.roots.find(service.second);
+            if (!service.second || found == state.roots.end() || found->second.role != RootRole::Service)
+                std::terminate();
+            state.roots.erase(found);
+        }
+        state.services.clear();
+        if (!state.roots.empty()) std::terminate();
         state.collect();
         if (state.live_objects != 0 || state.objects != nullptr) std::terminate();
         auto runtime = state.runtime;
@@ -186,7 +199,7 @@ public:
         const auto count = frame.pins.size();
         for (const auto token : frame.pins) {
             const auto found = state.roots.find(token);
-            if (found == state.roots.end() || !found->second.borrow) std::terminate();
+            if (found == state.roots.end() || found->second.role != RootRole::Borrow) std::terminate();
             state.roots.erase(found);
         }
         frame.pins.clear();
@@ -247,13 +260,15 @@ public:
             action();
         });
     }
-    uint64_t add(HeapState &state, PlanningHeapObject *object, bool borrow) {
+    uint64_t add(HeapState &state, PlanningHeapObject *object, RootRole role) {
         state.assert_owner();
         if (state.next == std::numeric_limits<uint64_t>::max()) throw std::overflow_error("planning root token exhausted");
         const auto token = ++state.next;
-        state.roots.emplace(token, HeapState::Entry{cppgc::Persistent<PlanningHeapObject>(object), borrow});
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (borrow) ++borrows_; else ++external_roots_;
+        state.roots.emplace(token, HeapState::Entry{cppgc::Persistent<PlanningHeapObject>(object), role});
+        if (role != RootRole::Service) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (role == RootRole::Borrow) ++borrows_; else ++external_roots_;
+        }
         return token;
     }
     void release(uint64_t token, bool borrow) {
@@ -270,7 +285,7 @@ public:
             auto &state = **slot_;
             state.assert_mutator();
             const auto found = state.roots.find(token);
-            if (found == state.roots.end() || found->second.borrow != borrow)
+            if (found == state.roots.end() || found->second.role != (borrow ? RootRole::Borrow : RootRole::External))
                 throw std::logic_error("planning root release has invalid owner token");
             state.roots.erase(found);
             std::lock_guard<std::mutex> lock(mutex_);
@@ -351,7 +366,7 @@ std::shared_ptr<BorrowPin> pin_local(const std::shared_ptr<AccessFrame> &frame, 
         const auto next = capacity ? (capacity > limit / 2 ? limit : capacity * 2) : (limit < 8 ? limit : 8);
         frame->pins.reserve(next);
     }
-    const auto token = frame->control->add(*frame->state, object, true);
+    const auto token = frame->control->add(*frame->state, object, RootRole::Borrow);
     frame->pins.push_back(token);
     pin->token = token;
     return pin;
@@ -361,7 +376,7 @@ void check_pin(const std::shared_ptr<BorrowPin> &pin) {
     auto frame = pin->frame.lock();
     check_frame(frame);
     const auto found = frame->state->roots.find(pin->token);
-    if (found == frame->state->roots.end() || !found->second.borrow)
+    if (found == frame->state->roots.end() || found->second.role != RootRole::Borrow)
         throw std::logic_error("planning borrow pin is no longer registered");
 }
 void check_pin_in(const std::shared_ptr<AccessFrame> &frame, const std::shared_ptr<BorrowPin> &pin) {
@@ -389,13 +404,13 @@ cppgc::AllocationHandle &allocation(const std::shared_ptr<AccessFrame> &frame) {
 }
 uint64_t add_root(const std::shared_ptr<AccessFrame> &frame, PlanningHeapObject *object, bool borrow) {
     check_frame(frame);
-    return frame->control->add(*frame->state, object, borrow);
+    return frame->control->add(*frame->state, object, borrow ? RootRole::Borrow : RootRole::External);
 }
 PlanningHeapObject *resolve(const std::shared_ptr<AccessFrame> &frame, const std::shared_ptr<Control> &owner, uint64_t token) {
     check_frame(frame);
     if (!token || owner != frame->control) throw std::logic_error("planning root belongs to another host or is empty");
     const auto found = frame->state->roots.find(token);
-    if (found == frame->state->roots.end() || found->second.borrow) throw std::logic_error("invalid external planning root");
+    if (found == frame->state->roots.end() || found->second.role != RootRole::External) throw std::logic_error("invalid external planning root");
     return found->second.object.Get();
 }
 bool owns(const std::shared_ptr<AccessFrame> &frame, const PlanningHeapObject *object) {
@@ -431,6 +446,41 @@ void object_completed(void *opaque, PlanningHeapObject *object) noexcept {
     if (!record || record->object != object || record->completed ||
             record->state->owner != std::this_thread::get_id()) std::terminate();
     record->completed = true;
+}
+ServiceScope::ServiceScope(std::shared_ptr<AccessFrame> frame, std::type_index type, std::string name)
+    : frame_(std::move(frame)), key_(type, std::move(name)) {
+    check_frame(frame_);
+    auto &state = *frame_->state;
+    const auto inserted = state.services.emplace(key_, 0);
+    if (inserted.second) {
+        pending_ = true;
+        return;
+    }
+    if (!inserted.first->second) throw std::logic_error("recursive planning host service factory for the same key");
+    const auto found = state.roots.find(inserted.first->second);
+    if (found == state.roots.end() || found->second.role != RootRole::Service || !owns(frame_, found->second.object.Get()))
+        throw std::logic_error("invalid planning host service registry token");
+    existing_ = found->second.object.Get();
+}
+ServiceScope::~ServiceScope() noexcept {
+    if (!pending_) return;
+    auto &state = *frame_->state;
+    if (state.owner != std::this_thread::get_id()) std::terminate();
+    const auto found = state.services.find(key_);
+    if (found == state.services.end() || found->second) std::terminate();
+    state.services.erase(found);
+}
+void ServiceScope::publish(PlanningHeapObject *object) {
+    check_frame(frame_);
+    if (!pending_ || !owns(frame_, object)) throw std::logic_error("planning service publication requires a completed same-heap object");
+    auto &state = *frame_->state;
+    const auto found = state.services.find(key_);
+    if (found == state.services.end() || found->second) throw std::logic_error("planning service reservation is no longer pending");
+    // The only fallible publication operation is registry insertion. A failure
+    // leaves a zero-token reservation which this scope removes on unwind.
+    const auto token = frame_->control->add(state, object, RootRole::Service);
+    found->second = token;
+    pending_ = false;
 }
 ConstructionScope::ConstructionScope(std::shared_ptr<AccessFrame> frame) : frame_(std::move(frame)) {
     check_frame(frame_);

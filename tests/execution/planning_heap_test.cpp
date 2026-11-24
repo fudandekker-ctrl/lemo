@@ -382,6 +382,121 @@ void current_frames_and_mixin_views() {
     outsider.reset(); foreign.close();
 }
 
+void host_service_roots() {
+    PlanningHeapHost host, other;
+    auto facts = std::make_shared<Facts>();
+    auto other_facts = std::make_shared<Facts>();
+    auto mixin_facts = std::make_shared<Facts>();
+    unsigned calls = 0, attempts = 0;
+    PlanningRoot<const Node> external;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto factory = [&](PlanningOwnerAccess &owner) {
+            ++calls;
+            return owner.make_local<Node>(facts, 301);
+        };
+        auto first = access.host_service<Node>("builtin", factory);
+        auto again = access.host_service<Node>("builtin", [&](PlanningOwnerAccess &) -> PlanningBorrow<Node> {
+            throw std::runtime_error("a service hit must never invoke its factory");
+        });
+        check(first == again && calls == 1, "same typed service key preserves canonical identity");
+        auto named = access.host_service<Node>("another-name", [&](PlanningOwnerAccess &owner) {
+            return owner.make_local<Node>(facts, 302);
+        });
+        check(first != named && named->value() == 302, "service names distinguish independent values");
+        auto typed = access.host_service<PlanningHeapObject>("builtin", [&](PlanningOwnerAccess &owner) {
+            return owner.make_local<Node>(facts, 303);
+        });
+        check(first != typed && access.cast<const Node>(typed)->value() == 303,
+            "service type participates in the native key and supports checked polymorphic views");
+        bool failed = false;
+        try {
+            (void)access.host_service<Node>("retry", [&](PlanningOwnerAccess &) -> PlanningBorrow<Node> {
+                ++attempts;
+                throw std::runtime_error("service preparation failed");
+            });
+        } catch (const std::runtime_error &error) { failed = std::string(error.what()) == "service preparation failed"; }
+        auto retry = access.host_service<Node>("retry", [&](PlanningOwnerAccess &owner) {
+            ++attempts;
+            return owner.make_local<Node>(facts, 304);
+        });
+        check(failed && attempts == 2 && retry->value() == 304, "failed factory is not cached and can be retried");
+        rejects([&] {
+            (void)access.host_service<Node>("recursive", [&](PlanningOwnerAccess &owner) {
+                return owner.host_service<Node>("recursive", [&](PlanningOwnerAccess &nested) {
+                    return nested.make_local<Node>(facts, 999);
+                });
+            });
+        });
+        auto recovered = access.host_service<Node>("recursive", [&](PlanningOwnerAccess &owner) {
+            return owner.make_local<Node>(facts, 305);
+        });
+        check(recovered->value() == 305, "recursive same-key failure removes the pending reservation");
+        rejects([&] { (void)access.host_service<Node>("empty", [](PlanningOwnerAccess &) { return PlanningBorrow<Node>{}; }); });
+        auto nonempty = access.host_service<Node>("empty", [&](PlanningOwnerAccess &owner) {
+            return owner.make_local<Node>(facts, 306);
+        });
+        check(nonempty->value() == 306, "empty factory result is rejected without caching an entry");
+        auto marker = std::make_shared<int>(7);
+        std::weak_ptr<int> weak_marker = marker;
+        (void)access.host_service<Node>("immediate", [marker, facts](PlanningOwnerAccess &owner) {
+            check(*marker == 7, "factory capture remains live during immediate invocation");
+            return owner.make_local<Node>(facts, 307);
+        });
+        marker.reset();
+        check(weak_marker.expired(), "host service registry must not retain its factory or native captures");
+        auto view = access.host_service<MixinView>("mixin", [&](PlanningOwnerAccess &owner) {
+            return owner.cast<MixinView>(owner.make_local<MixinNode>(mixin_facts, 401));
+        });
+        auto view_again = access.host_service<MixinView>("mixin", [&](PlanningOwnerAccess &) -> PlanningBorrow<MixinView> {
+            throw std::runtime_error("mixin service unexpectedly rebuilt");
+        });
+        check(view == view_again && access.cast<const MixinNode>(view)->value() == 401,
+            "service registry stores canonical allocation while preserving an official mixin view");
+        external = access.export_root(first);
+    });
+    rejects([&] { host.close(); });
+    host.collect();
+    check(facts->destroyed == 0 && mixin_facts->destroyed == 0, "service roots survive ordinary full collection");
+    other.invoke([&](PlanningOwnerAccess &access) {
+        auto own = access.host_service<Node>("builtin", [&](PlanningOwnerAccess &owner) {
+            return owner.make_local<Node>(other_facts, 501);
+        });
+        check(own->value() == 501, "another host has an independent service registry");
+    });
+    other.close();
+    check(other_facts->created == 1 && other_facts->destroyed == 1, "service-only heap can close and finalize its values");
+    external.reset();
+    host.collect();
+    check(facts->destroyed == 0, "retiring external roots leaves internal service ownership intact until host close");
+    host.close();
+    check(facts->created == 7 && facts->destroyed == facts->created && mixin_facts->destroyed == 1,
+        "close withdraws all service roles from the canonical registry before final collection");
+
+    auto retained_facts = std::make_shared<Facts>();
+    PlanningRoot<const Node> retained;
+    {
+        PlanningHeapHost facade;
+        retained = facade.export_root([&](PlanningOwnerAccess &access) {
+            return access.host_service<Node>("outliving-facade", [&](PlanningOwnerAccess &owner) {
+                return owner.make_local<Node>(retained_facts, 601);
+            });
+        });
+    }
+    check(retained_facts->destroyed == 0, "external service root keeps the host alive after its facade retires");
+    retained.reset();
+    check(retained_facts->destroyed == 1, "last external root tears down service-only ownership without a Control cycle");
+    auto service_only_facts = std::make_shared<Facts>();
+    {
+        PlanningHeapHost facade;
+        facade.invoke([&](PlanningOwnerAccess &access) {
+            (void)access.host_service<Node>("service-only", [&](PlanningOwnerAccess &owner) {
+                return owner.make_local<Node>(service_only_facts, 602);
+            });
+        });
+    }
+    check(service_only_facts->destroyed == 1, "service roots do not retain the host facade or Control");
+}
+
 void copyable_frame_protocol() {
     PlanningHeapHost host;
     PlanningHeapHost foreign;
@@ -664,7 +779,7 @@ void dispatcher_cleanup_queues_after_collection() {
 }
 } // namespace
 int main() {
-    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); current_frames_and_mixin_views(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
+    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); current_frames_and_mixin_views(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

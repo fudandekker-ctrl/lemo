@@ -9,6 +9,8 @@
 #include <optional>
 #include <stdexcept>
 #include <tuple>
+#include <string>
+#include <typeindex>
 #include <vector>
 
 namespace cspark::catalyst { class AnyTreeNode; template<class> class TreeNode; template<class> class PlanningChildrenView; }
@@ -52,6 +54,22 @@ PlanningHeapObject *canonical(const std::shared_ptr<AccessFrame> &, const void *
     bool (*matches)(PlanningHeapObject *, const void *));
 PlanningHeapObject *pin_object(const std::shared_ptr<AccessFrame> &, const std::shared_ptr<BorrowPin> &);
 void object_completed(void *, PlanningHeapObject *) noexcept;
+// The native key map owns no Persistent or Control. Published service tokens
+// refer to the same canonical root registry as external roots and frame pins.
+class ServiceScope final {
+public:
+    ServiceScope(std::shared_ptr<AccessFrame>, std::type_index, std::string);
+    ~ServiceScope() noexcept;
+    ServiceScope(const ServiceScope &) = delete;
+    ServiceScope &operator=(const ServiceScope &) = delete;
+    PlanningHeapObject *existing() const noexcept { return existing_; }
+    void publish(PlanningHeapObject *);
+private:
+    std::shared_ptr<AccessFrame> frame_;
+    std::pair<std::type_index, std::string> key_;
+    PlanningHeapObject *existing_ = nullptr;
+    bool pending_ = false;
+};
 // Native preparation precedes cppgc allocation. Consuming its record in the
 // managed base performs no allocation and cannot unwind through placement new.
 class ConstructionScope final {
@@ -232,6 +250,29 @@ public:
         std::is_nothrow_constructible_v<T, PlanningOwnerAccess &, Args &&...>, int> = 0>
     PlanningBorrow<T> make_local(Args &&...args) {
         return local_object(construct<T>(std::forward<Args>(args)...));
+    }
+    // Per-heap service roots have no external token/Control ownership cycle.
+    // Factories run immediately only on a miss; neither factory nor captures
+    // are stored in the service registry.
+    template<class T, class Factory>
+    PlanningBorrow<const T> host_service(std::string native_key, Factory &&factory) {
+        static_assert(!std::is_const_v<T> && !std::is_volatile_v<T> &&
+            (std::is_base_of_v<PlanningHeapObject, T> || std::is_base_of_v<cppgc::GarbageCollectedMixin, T>),
+            "host services require a non-cv managed object or official mixin view");
+        using Result = std::invoke_result_t<Factory &&, PlanningOwnerAccess &>;
+        static_assert(std::is_convertible_v<Result, PlanningBorrow<const T>>,
+            "host service factory must return a compatible owner-local borrow");
+        heap_detail::ServiceScope service(frame_, std::type_index(typeid(T)), std::move(native_key));
+        if (auto *existing = service.existing()) {
+            auto *view = dynamic_cast<const T *>(existing);
+            if (!view) throw std::logic_error("planning service has an incompatible stored view type");
+            return local_object(view);
+        }
+        PlanningBorrow<const T> value = std::invoke(std::forward<Factory>(factory), *this);
+        heap_detail::check_pin_in(frame_, value.pin_);
+        if (!value.pin_) throw std::logic_error("planning host service factory returned an empty borrow");
+        service.publish(heap_detail::pin_object(frame_, value.pin_));
+        return value;
     }
     template<class T> PlanningBorrow<T> local(const cppgc::Member<T> &value) {
         heap_detail::check_frame(frame_);

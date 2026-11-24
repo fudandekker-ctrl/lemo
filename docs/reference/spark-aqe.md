@@ -366,6 +366,8 @@ NodeFactory不是无消费者通用框架包：第一份实现须与Literal/Attr
 
 共享基座已在`codex/planning-graph-tree`的`4104e893`及后续同包修订开始实际切换；这是全图隔离开发快照，**未构建/测试、不能独立集成main**，不将现main的原句柄验证认证为本次Tree切换通过。AnyTreeNode现在唯一继承真实PlanningHeapObject；TreeNode::Ptr为Borrow、FixedArity实际tuple存Member children、getter返回parent-pin view，Origin按纯值返回。tags从std::any变为typed独占entry，实际Stored字段由PlanningFields承载，Trace从父直接枚举；copy先完整clone后提交，非空目标仍不合并。
 
+现同包新增`Access::host_service<T>(std::string native_key, factory) -> Borrow<const T>`：type+key限定同Host服务身份，miss即时执行factory(access)，不存producer/captures；key先预分配pending，异常/递归/空返回撤reservation，成功后仅同一root registry登记Service角色。服务Persistent不计外部Root/borrow、不持Control；Lifecycle stop在原callback/lease/root已终结后先撤service键和根，再atomic full GC核live0。因此Literal/VirtualColumn/Lambda等身份服务可以同Host复用，跨Host独立，不用globalRoot/每次新建代替。host_service的factory仍在mutator门禁内，finalizer/native cleanup不能重入；本次新增服务及整个隔离快照均未编译运行，尚待正式验证。Access::dispatcher沿同Control/checked frame提供无close native lease，只供外部Failure等envelope，不能放进managed字段。
+
 四个新增头已具实际实现：`planning_fields.hpp`包含封闭字段递归Trace/pin、NodeFactory、FieldRead与FrameLocal；`planning_native.hpp`提供未知默认拒绝的validate/QualifiedNative；`planning_children_view.hpp`提供父pin/稳定storage身份forward iterator；`planning_tags.hpp`提供Borrow图tag、递归vector及明确纯值codec。FrameLocal只保存native Stored及weak stamp，所有复制/移动/读取/消费核同一活frame，load先逐Member pin再copy，GCArgs消费只move。unordered容器保原hash/collision机制，policy必须显式资格；不同步引入TraceClosure或开放lambda字段。
 
 heap同时实现CurrentAccess、weak frame stamp、原生record完成阶段与官方GarbageCollectedMixin视图。仅MakeGarbageCollected正常返回后标completed；self拒构造中对象。Mixin local先遍历本heap completed的可信canonical对象做dynamic_cast匹配候选地址，绝不先对foreign Member指向对象作cast或解引用；Persistent registry始终仅存canonical PlanningHeapObject。Borrow协变只允许指针可转换的向上/加const，跨view身份比较canonical对象。成熟机制固定源码为V8 `8ab91836885699b9ef686c3a30df4778501ef7d1`的`garbage-collected.h:80–101`、`trace-trait.h:119–122`以及`garbage-collected-unittest.cc`/`member-unittest.cc`的多继承Mixin夹具；没有复制GC header私有状态或修改collector。
@@ -374,7 +376,7 @@ heap同时实现CurrentAccess、weak frame stamp、原生record完成阶段与�
 
 #### 全家族编码使用的精确声明清单（主线程确认方向，尚未实现）
 
-以下声明属于`cspark::catalyst`（heap已有类型仍在其现execution命名空间，调用方按现include引用），不另加Member包装别名。`Access`下列缩写专指现`PlanningOwnerAccess`，非新类型。NodeFactory实现放`planning_fields.hpp`；实际节点private prepare可沿prepared前置的具体参数顺序，不要求统一公开Prepared布局。
+以下声明属于`cspark::catalyst`（heap已有类型仍在其现execution命名空间，调用方按现include引用），不另加Member包装别名。`Access`下列缩写专指现`PlanningOwnerAccess`，非新类型。NodeFactory实现放`planning_fields.hpp`；实际节点private prepare可沿prepared前置的具体参数顺序，不要求统一公开Prepared布局。NodeFactory优先接受exact private GCArgs直接返回，也严格接受private wrapper.args为exact GCArgs并带局部guard的形状；无guard的新节点不另包wrapper。
 
 ```cpp
 // trees/planning_fields.hpp
