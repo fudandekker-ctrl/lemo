@@ -561,14 +561,17 @@ SortAggregate本轮行为里程碑已取得有限闭合证据：8aad1ed3在[最�
 用户已明确接受[Worker TaskContext首包方向](../reference/spark-scheduler.md#worker-task-context-proposal)：同一Context新增显式NativeExecution身份域，投影现EP四元身份、原取消/TLS/listener生命周期，缺source/properties/metrics不伪造；首包零wire，附属异常保完整Worker本地诊断。运行负责人aqe_graph_lifetime_evidence已从原task-context-contract独立分支转入实际完整包，可下派最多2实现代理分别拥有rdd Context/helper与Worker实际消费者/测试，负责人统一接口与集成。rdd不得因身份投影反依赖重protocol/Worker实现；原TaskRuntime/Attempt/发布/槽位退出权威和Task并发不变。完整source Task.run/driver metrics与远程结构化附件不是本次批准结果，仍留原owner；不以helper UT冒充Worker贯穿。此组与heap句柄及prepared构造两个实现组独立滚动，完成包即commit、未验证再统一集成。
 
 
-2026-11-24 全图迁移滚动集成更新：主分支保留4c097c3c已验证legacy图版本；全家族切换仅在独立`codex/planning-graph-migration`工作区推进，当前集成9e49ec05，未构建、未测试、未独立审查，不作为可运行交付。已接实际Tree/Expression/LP/PP/QE家族、受控native服务、typed失败记录与持久闭包；每个完整包已独立本地commit。源码依据仍为固定Spark4.0.1、DuckDB2.0.0与固定cppgc来源，具体机制及差异由原reference owner持有。
+2026-11-24 全图迁移滚动集成更新：主分支保留4c097c3c已验证legacy图版本；全家族切换仅在独立`codex/planning-graph-migration`工作区推进，当前全图生产源码与测试家族仍未完成集中构建、测试和独立审查，不作为可运行交付；heap独立关键门禁已取得下述有限证据。已接实际Tree/Expression/LP/PP/QE家族、受控native服务、typed失败记录与持久闭包；每个完整包已独立本地commit。源码依据仍为固定Spark4.0.1、DuckDB2.0.0与固定cppgc来源，具体机制及差异由原reference owner持有。
 
 | 模块组 / 持续负责人 | 当前实际推进及下一就绪 | 具体阻塞 / 主线程责任 |
 |---|---|---|
-| Tree/heap / planning_heap_contract | Member/Borrow/Root、heap所属通用view、native字段资格与实际布局拒绝已集成；继续heap闭合 | 固定cppgc默认GCInfo折叠不能安全终结偏移基类对象，已采用官方object-names编译选项；新配方SDK尚未准备验证，旧SDK保留。root协调正式环境入口及资源 |
+| Tree/heap / planning_heap_contract | Member/Borrow/Root、heap所属通用view、native字段资格与实际布局拒绝已集成；继续heap闭合 | 固定cppgc默认GCInfo折叠不能安全终结偏移基类对象，已采用官方object-names编译选项；新配方SDK ac62已通过正式环境准备，planning_heap单项实际通过、固定7c3d37a4隔离独立审查无可操作finding，旧SDK保留；root协调其余全图集成和资源 |
 | Expression/native定义 / planning_compile_context | 实际compiler/ingress、native值精确保表示重建、身份容器及原Literal/InSet/Lambda/聚合/函数消费者测试已提交集成；继续剩余真实fixture | DuckDB现有WithType无cast实现解除先前深拷贝API疑问；TYPE bytes与嵌套元信息不以序列化重编码替代，尚待测试。跨组LocalRelation消费者由LP接续 |
 | QueryPlan/LP/Analyzer/Optimizer / owner_milestone_review | LP家族、source角色、registry/session与原registry测试已集成；Resolver、Analyzer/Optimizer持久settings、fixedScan及真实调用方滚动实现 | 仅具体持久recipe编解码依赖deferred补包，已解除并集成；余下真实消费者和原测试未全闭合，无理由等待AQE线程决定 |
 | PP/QE/RDD生产交接 / planning_owner_executor_impl | PP家族、QE/失败测试、受控同Runtime/Context/Connection、聚合证书已集成；正在完整native core/view切换及App/lower/observer消费 | 新managed RDD bindings已提交但旧core尚未完整替换，不登记新cpp或宣称生产桥已闭合；须保持原RDD身份/依赖、Task仅native密封计算与原Job/Attempt权威 |
 | Rule/Planner/deferred/config / aqe_graph_lifetime_evidence | 持久closure/iterator/sequence/lazy与原消费者、SQLConf来源资格及settings精确往返codec均完整提交集成 | 本组未运行验证；其余模块按实际consumer闭合，不为并发增添新状态权威 |
 
-下一主干里程碑关闭条件：全家族可构造且持有边可追踪、真实Session→Planner→RDD view→原native core→EP闭合；旧支持域不收缩；所有持久graph回调/缓存无隐藏shared所有权；官方names SDK及布局拒绝可用；登记原与新增真实测试后，固定源码集中构建、范围匹配验证和独立审查。估计仍需2–4轮模块收敛/集成后才能固定候选快照，非日期承诺；主要不确定性为RDD生产消费者与Analyzer/Resolver剩余隐藏持有边。root负责公共合同、构建登记、集成和唯一进度表，不把普通模块工作全部回收。无push；已集成与待验证明确分离。
+下一主干里程碑关闭条件：全家族可构造且持有边可追踪、真实Session→Planner→RDD view→原native core→EP闭合；旧支持域不收缩；所有持久graph回调/缓存无隐藏shared所有权；官方names SDK及布局拒绝单项已验证；待原与新增真实测试/生产源码完整登记后，固定源码集中构建、范围匹配验证和独立审查。估计仍需2–4轮模块收敛/集成后才能固定候选快照，非日期承诺；主要不确定性为RDD生产消费者与Analyzer/Resolver剩余隐藏持有边。root负责公共合同、构建登记、集成和唯一进度表，不把普通模块工作全部回收。无push；已集成与待验证明确分离。
+
+
+当前复用证据：[cppgc新配方环境准备](../../runs/test-runner/20261124-cppgc-object-names-environment/report.json)、[heap布局门禁r2](../../runs/test-runner/20261124-cppgc-layout-contract-r2/report.json)。仅复制轻量JSON，实际执行root仍为原collector工作区；首轮CMake漏owner标签配置失败保留[原报告](../../runs/test-runner/20261124-cppgc-layout-contract/report.json)，不记产品断言失败或首次通过。此次关键合同聚焦验证不替代完整图里程碑；原TaskContext首包具名证据状态已同步scheduler owner。当前无活动runner，继续滚动实现。
