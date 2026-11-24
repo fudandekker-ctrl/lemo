@@ -23,7 +23,7 @@ namespace cspark::catalyst {
 Expression::Children SubExprUtils::get_correlated_predicates(const LogicalPlan &plan) {
     Expression::Children result;
     plan.foreach([&](const LogicalPlan::Ptr &p) {
-        if (const auto filter = std::dynamic_pointer_cast<const Filter>(p)) {
+        if (const auto filter = CurrentAccess::get().cast<const Filter>(p)) {
             for (const auto &predicate : PredicateHelper::split_conjunctive_predicates(filter->condition())) {
                 if (contains_outer(*predicate)) result.push_back(strip_outer_reference(*predicate));
             }
@@ -33,10 +33,10 @@ Expression::Children SubExprUtils::get_correlated_predicates(const LogicalPlan &
 }
 namespace {
 Expression::Ptr equivalent_to_outer(const Expression::Ptr &expression, bool allow_constants) {
-    const auto equal = std::dynamic_pointer_cast<const EqualTo>(expression);
+    const auto equal = CurrentAccess::get().cast<const EqualTo>(expression);
     if (!equal) return {};
     const auto has_attribute = [](const auto &e) {
-        return e->exists([](const auto &node) { return bool(std::dynamic_pointer_cast<const Attribute>(node)); });
+        return e->exists([](const auto &node) { return bool(CurrentAccess::get().cast<const Attribute>(node)); });
     };
     // Source matches EqualTo, not Equality: null-safe equality is not added.
     if ((allow_constants || SubExprUtils::contains_outer(*equal->right())) && !has_attribute(equal->right())) return equal->left();
@@ -60,11 +60,11 @@ ExpressionSet SubExprUtils::get_correlated_equivalent_inner_expressions(const Lo
     }
     if (const auto *join = dynamic_cast<const Join *>(&plan)) {
         const auto &type = join->join_type();
-        if (std::dynamic_pointer_cast<const InnerLike>(type)) return children(plan);
-        if (std::dynamic_pointer_cast<const LeftOuter>(type) || std::dynamic_pointer_cast<const LeftSemi>(type) || std::dynamic_pointer_cast<const LeftAnti>(type)) {
+        if (CurrentAccess::get().cast<const InnerLike>(type)) return children(plan);
+        if (CurrentAccess::get().cast<const LeftOuter>(type) || CurrentAccess::get().cast<const LeftSemi>(type) || CurrentAccess::get().cast<const LeftAnti>(type)) {
             return get_correlated_equivalent_inner_expressions(*join->left(), allow_constants);
         }
-        if (std::dynamic_pointer_cast<const RightOuter>(type)) return get_correlated_equivalent_inner_expressions(*join->right(), allow_constants);
+        if (CurrentAccess::get().cast<const RightOuter>(type)) return get_correlated_equivalent_inner_expressions(*join->right(), allow_constants);
         return {};
     }
     if (dynamic_cast<const Union *>(&plan)) return {};
@@ -84,7 +84,7 @@ ExpressionSet SubExprUtils::non_equivalent_groupby_cols(const LogicalPlan &query
     const auto equivalent = get_correlated_equivalent_inner_expressions(query, allow_constants);
     Expression::Children groups;
     for (const auto &expression : aggregate.grouping_expressions()) {
-        if (!std::dynamic_pointer_cast<const OuterReference>(expression) && !expression->references().empty()) groups.push_back(expression);
+        if (!CurrentAccess::get().cast<const OuterReference>(expression) && !expression->references().empty()) groups.push_back(expression);
     }
     return ExpressionSet(std::move(groups)).difference(equivalent.iterator());
 }

@@ -28,7 +28,7 @@ bool LogicalPlanIntegrity::can_get_output_attrs(const LogicalPlan &plan) {
     if (!plan.resolved()) return false;
     for (const auto &expression : plan.expressions()) {
         if (expression->exists([](const Expression::Ptr &e) {
-            const auto *scalar = dynamic_cast<const ScalarSubquery *>(e.get());
+            const auto scalar = CurrentAccess::get().cast<const ScalarSubquery>(e);
             return scalar && scalar->plan()->schema().fields.empty();
         })) return false;
     }
@@ -40,7 +40,7 @@ std::optional<std::string> LogicalPlanIntegrity::has_unique_expr_ids_for_output(
     std::unordered_map<ExprId, std::vector<OutputType>, ExprIdHash> types;
     std::unordered_set<ExprId, ExprIdHash> ignored;
     plan->foreach([&](const LogicalPlan::Ptr &p) {
-        if (const auto *u = dynamic_cast<const Union *>(p.get()); u && u->resolved()) {
+        if (const auto u = CurrentAccess::get().cast<const Union>(p); u && u->resolved()) {
             for (const auto &a : u->output()) ignored.insert(a->expr_id());
         } else if (can_get_output_attrs(*p)) {
             for (const auto &a : p->output()) if (a->resolved()) {
@@ -69,7 +69,7 @@ std::optional<std::string> LogicalPlanIntegrity::check_if_same_expr_id_not_reuse
         -> std::optional<std::optional<std::string>> {
         if (!p->resolved()) return {};
         std::optional<std::string> error;
-        for (const auto &e : p->expressions()) if (const auto *alias = dynamic_cast<const Alias *>(e.get())) {
+        for (const auto &e : p->expressions()) if (const auto alias = CurrentAccess::get().cast<const Alias>(e)) {
             const auto references = alias->references();
             for (const auto &ref : references.iterator()) if (ref->resolved() && ref->expr_id() == alias->expr_id()) {
                 error = "An alias reuses the same expression ID as previously present in an attribute, which is invalid: " +
@@ -92,7 +92,7 @@ std::optional<std::string> LogicalPlanIntegrity::validate_no_dangling_references
         // A matching None stops collectFirst; it does not prune this node and
         // continue into children. Preserve the source's Command/MultiInstance
         // exceptions and canGetOutputAttrs guard before reading missingInput.
-        if (dynamic_cast<const Command *>(p.get()) || dynamic_cast<const MultiInstanceRelation *>(p.get()))
+        if (CurrentAccess::get().cast<const Command>(p) || CurrentAccess::get().cast<const MultiInstanceRelation>(p))
             return std::optional<std::optional<std::string>>{std::in_place, std::nullopt};
         if (!can_get_output_attrs(*p)) return {};
         const auto missing = p->missing_input();
@@ -131,7 +131,7 @@ std::optional<std::string> LogicalPlanIntegrity::validate_aggregate_expressions(
     if (!plan) throw std::invalid_argument("null aggregate integrity plan");
     const auto result = plan->collect_first<std::optional<std::string>>([&](const LogicalPlan::Ptr &p)
         -> std::optional<std::optional<std::string>> {
-        const auto *aggregate = dynamic_cast<const Aggregate *>(p.get());
+        const auto aggregate = CurrentAccess::get().cast<const Aggregate>(p);
         if (!aggregate) return {};
         std::optional<std::string> error;
         try { ExprUtils::assert_valid_aggregation(*aggregate, check_type); }

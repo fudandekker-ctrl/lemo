@@ -37,12 +37,12 @@ Expression::Children PlanHelper::special_expressions_in_unsupported_operator(con
     };
     Expression::Children invalid;
     for (const auto &root : plan.expressions()) root->foreach([&](const Expression::Ptr &e) {
-        if (dynamic_cast<const WindowExpression *>(e.get())) {
+        if (CurrentAccess::get().cast<const WindowExpression>(e)) {
             if (!dynamic_cast<const Window *>(&plan)) invalid.push_back(e);
-        } else if (dynamic_cast<const AggregateExpression *>(e.get())) {
+        } else if (CurrentAccess::get().cast<const AggregateExpression>(e)) {
             if (!dynamic_cast<const Aggregate *>(&plan) && !dynamic_cast<const Window *>(&plan) &&
                 !dynamic_cast<const CollectMetrics *>(&plan) && !only_in_lateral()) invalid.push_back(e);
-        } else if (dynamic_cast<const Generator *>(e.get())) {
+        } else if (CurrentAccess::get().cast<const Generator>(e)) {
             if (!dynamic_cast<const Generate *>(&plan) && !dynamic_cast<const BaseEvalUDTF *>(&plan)) invalid.push_back(e);
         }
     });
