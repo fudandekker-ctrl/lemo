@@ -145,7 +145,7 @@ bool StarSchemaDetection::is_selective_star_join(const Plans &dimensions, const 
     const auto physical = NodeFactory<PhysicalOperation>::make(access, options_value().collapse_project);
     for (const auto &plan : dimensions) {
         const auto operation = physical->unapply(plan);
-        if (!operation || !dynamic_cast<const LeafNode *>(operation->[&] { const auto planning_checked_borrow = child; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) continue;
+        if (!operation || !CurrentAccess::get().cast<const LeafNode>(operation->child)) continue;
         bool local_predicates = false;
         for (const auto &condition : conditions) {
             if (!dynamic_cast<const IsNotNull *>([&] { const auto planning_checked_borrow = condition; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && can_evaluate(condition, *plan)) {

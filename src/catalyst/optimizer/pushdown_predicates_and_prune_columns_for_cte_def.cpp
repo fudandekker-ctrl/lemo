@@ -61,8 +61,8 @@ void PushdownPredicatesAndPruneColumnsForCTEDef::gather(const Ptr &plan, CTEMap 
         gather(with->plan(), map);
         return;
     }
-    const auto operation = operation()->unapply(plan);
-    const auto ref = operation ? CurrentAccess::get().cast<const CTERelationRef>(operation->child) : nullptr;
+    const auto operation = this->operation()->unapply(plan);
+    const auto ref = operation ? CurrentAccess::get().cast<const CTERelationRef>(operation->child) : PlanningBorrow<const CTERelationRef>{};
     if (ref) {
         auto &info = map.at(ref->cte_id());
         const auto output = info.definition->output(), ref_output = ref->output();
