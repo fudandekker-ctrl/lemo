@@ -455,3 +455,5 @@ NativeRDD lowering沿SQLExecutionRDD捕获的真实SQLConf scope读取typed adap
 后继[PG global ranking ingress](planning-kernel.md#native-pg-ranking-window)已接入且产品构建/限定真实PG运行及独立修订复审完成：沿现owned描述构造完整typed Window与最终Project，原PG权限/namespace/Portal不变；typed Session与真实PG证据分别保留在对应owner，不扩完整Window或默认切换。
 
 后继[PG direct PARTITION BY入口](planning-kernel.md#native-pg-hash-ranking-window)兼容增量已接入且限定C++/真实PG运行及独立源码审查完成：沿现owned tuple→actual Window→同一原默认阶段及Hash RDD，不改Session配置/服务权威；typed Hash 34/172与本批真实PG 32正例/23拒绝分别认证，全部报告与剩余范围归入口owner。
+
+固定Scan限定统计桥在d0fe6b14经[集中报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)验证：ScanRelation与真实fixed Scan/CBO测试通过，独立审查未发现可操作问题。此前“未验证”描述为该包交付时状态；当前bytes/列统计和默认生产CBO整体闭合限制保持。

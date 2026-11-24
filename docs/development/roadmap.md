@@ -466,3 +466,5 @@ owner执行切片接线已纳入下一完整提交：native application同步own
 生产entry并发测试包已补：同一真实application的两个caller并发提交，各自成功→失败→成功，检查同一owner、SQLConf/dynamic/props/callsite隔离、原SQLSTATE消息与caller恢复。仍未执行。当前切片代码与测试准备已收敛，可以开始一次正式入口集中构建和范围选择，独立审查固定最终快照，不逐提交重复验证。
 
 集中准备首次在CMake登记阶段停止：planning_failure_value缺plan owner标签，尚未编译/测试。独立审查同时指出native_read_planning日志try块被集成编辑误改；已恢复原日志体并补标签，修订后继续原范围集中验证。原失败报告保留，不归产品测试失败或通过。
+
+owner执行/统计桥集中里程碑：最终行为源码d0fe6b14，正式prepare_dev构建成功；[集中报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)8主项+documentation全部通过，包含真实native AQE、并发entry、executor/context、failure value、固定统计/CBO和模块边界。[正式PG报告](../../runs/test-runner/20261124-planning-owner-pg-r2/report.json) spark-read通过，实际acceptance 32正例/23拒绝；初次execute-only过期回执为环境失败，原报告保留。独立隔离review在d0fe6b14复审关闭日志语法finding，无剩余可操作问题；未审/未验完整GC、全部公开QE/PP API或完整ASPE。此切片闭合，不代表总体迁移完成。下一关键路径为固定成熟collector依赖构建闭包与owner heap startup/teardown，再迁Root/Member、实际失败记录及必要拥有边；不自造collector。

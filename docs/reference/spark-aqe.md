@@ -286,3 +286,5 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 owner执行切片已实现、未验证：NativeReadPlanningApplication在caller捕获请求上下文，将Connection/LP/Session/QE/to_rdd/lower同步交单owner；AnalysisException及既有支持域错误在owner内完成ClusterQueryError映射。lower在有owner时将实际Exchange bindings登记到native observer私有owner-thread registry；外部factory/observer只持host及opaque token，创建/完成/失效/统计/close与实际状态销毁均在owner，统计复制bucket counters。factory与各执行实例独立持有，关闭executor排空准入事务，退出时在owner清理剩余registry；关闭后代理调用拒绝。无owner的原lower入口保留原合同，不宣称所有QueryExecution/SparkPlan API已迁移。
 
 固定依据仍为Spark 4.0.1 EventLoop独占线程、SQLExecution上下文捕获及实际ShuffleQueryStage物化；同步future采用close-drain适配。此registry仅隔离当前真实observer拥有边，不是collector/Root-Member基础设施，不解除LogicalQueryStage回链保护；Task/Worker错误与并发执行合同未改。新增测试准备覆盖工厂先释放、实例独立、owner关闭、真实原AQE八场景及重放，尚未构建/执行或独立审查。
+
+上述owner执行切片已在d0fe6b14完成一次集中验证与隔离独立审查：[合同/真实AQE报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)、[PG spark-read报告](../../runs/test-runner/20261124-planning-owner-pg-r2/report.json)。覆盖请求并发恢复、close排空/重入、observer独立实例/关闭及原恢复场景；不将其外推为成熟GC或完整AQE控制已完成。固定collector取证确认公开atomic marking/sweeping可用，但Heap析构不是全图终结；后续必须先撤所有根/消息捕获，在owner独立teardown安全栈边界回收并确认归零。完整依赖配方和heap宿主尚未实现。
