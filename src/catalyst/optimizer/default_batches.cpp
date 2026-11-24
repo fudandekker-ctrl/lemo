@@ -143,7 +143,7 @@ Optimizer::Batch Optimizer::join_reorder_batch() const {
     return {"Join Reorder", fixed_point(1), {std::make_shared<CostBasedJoinReorder>(services().join_reorder)}};
 }
 Optimizer::Batch Optimizer::distinct_aggregate_rewrite_batch() const {
-    return {"Distinct Aggregate Rewrite", once, {std::make_shared<RewriteDistinctAggregates>(services().distinct_aggregates)}};
+    return {"Distinct Aggregate Rewrite", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteDistinctAggregates>::make(access, services().distinct_aggregates); }()}};
 }
 Optimizer::Batch Optimizer::check_cartesian_products_batch() const {
     return {"Check Cartesian Products", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<CheckCartesianProducts>::make(access, services().cross_join_enabled); }()}};

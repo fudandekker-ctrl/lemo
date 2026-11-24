@@ -21,14 +21,21 @@
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 #include <unordered_map>
 namespace cspark::catalyst {
+RewriteDistinctAggregates::GCArgs RewriteDistinctAggregates::prepare(PlanningOwnerAccess &access, RewriteDistinctAggregateBindings bindings) {
+    return {"org.apache.spark.sql.catalyst.optimizer.RewriteDistinctAggregates", {FieldCodec<RewriteDistinctAggregateBindings>::store(access, std::move(bindings))}};
+}
+RewriteDistinctAggregates::RewriteDistinctAggregates(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+void RewriteDistinctAggregates::Trace(cppgc::Visitor *visitor) const { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
+
 namespace {
 using Expr = Expression::Ptr;
-using Aggregates = std::vector<std::shared_ptr<const AggregateExpression>>;
+using Aggregates = std::vector<PlanningBorrow<const AggregateExpression>>;
 using Map = std::unordered_map<Expr, Expr, ExpressionHash, StructuralExpressionEquals>;
 Aggregates collect_aggregate_exprs(const Aggregate &plan) {
     Aggregates result;
     for (const auto &expr : plan.aggregate_expressions()) expr->foreach([&](const Expr &node) {
-        if (auto aggregate = std::dynamic_pointer_cast<const AggregateExpression>(node)) result.push_back(std::move(aggregate));
+        if (auto aggregate = CurrentAccess::get().cast<const AggregateExpression>(node)) result.push_back(std::move(aggregate));
     });
     return result;
 }
@@ -37,37 +44,37 @@ Aggregates distinct_exprs(const Aggregates &aggregates) {
     for (const auto &expr : aggregates) if (expr->is_distinct()) result.push_back(expr);
     return result;
 }
-bool all_foldable(const Expression::Children &expressions) {
+template<class Expressions> bool all_foldable(const Expressions &expressions) {
     return std::all_of(expressions.begin(), expressions.end(), [](const auto &expr) { return expr->foldable(); });
 }
-bool must_rewrite(const Aggregates &distinct, const Expression::Children &groups) {
+template<class Expressions> bool must_rewrite(const Aggregates &distinct, const Expressions &groups) {
     return std::any_of(distinct.begin(), distinct.end(), [&](const auto &expr) {
         return expr->filter() || (groups.empty() && all_foldable(expr->aggregate_function()->children()));
     });
 }
-std::shared_ptr<const AttributeReference> fresh_attribute(const Expr &expr, bool nullable) {
-    return std::make_shared<AttributeReference>(expr->sql(), expr->data_type(), nullable, Metadata{},
-        ExprId::new_expr_id(), std::vector<std::string>{}, expr->type_annotations());
+PlanningBorrow<const AttributeReference> fresh_attribute(const Expr &expr, bool nullable) {
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(access, expr->sql(), expr->data_type(), nullable, Metadata{},
+        ExprId::new_expr_id(), std::vector<std::string>{}, expr->type_annotations()); }();
 }
-Expr nullify(const Expr &expr) { return std::make_shared<Literal>(duckdb::Value(expr->data_type()), expr->type_annotations()); }
+Expr nullify(const Expr &expr) { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(expr->data_type()), expr->type_annotations()); }(); }
 void append_unique(Expression::Children &result, const Expr &expr) {
     if (std::none_of(result.begin(), result.end(), [&](const auto &e) { return e->fast_equals(*expr); })) result.push_back(expr);
 }
-std::shared_ptr<const AggregateFunction> patch(const std::shared_ptr<const AggregateFunction> &function, const Map &lookup, bool canonical) {
+PlanningBorrow<const AggregateFunction> patch(const PlanningBorrow<const AggregateFunction> &function, const Map &lookup, bool canonical) {
     Expression::Children children;
     for (const auto &expr : function->children()) {
         const auto found = lookup.find(canonical ? expr->canonicalized() : expr);
         children.push_back(found == lookup.end() ? expr : found->second);
     }
-    auto result = std::dynamic_pointer_cast<const AggregateFunction>(function->with_new_children(std::move(children)));
+    auto result = CurrentAccess::get().cast<const AggregateFunction>(function->with_new_children(std::move(children)));
     if (!result) throw std::logic_error("DISTINCT child patch lost AggregateFunction");
     return result;
 }
-std::shared_ptr<const AggregateExpression> copy_aggregate(const std::shared_ptr<const AggregateExpression> &expr,
-    std::shared_ptr<const AggregateFunction> function, bool distinct, std::optional<Expr> filter) {
-    return std::make_shared<AggregateExpression>(std::move(function), expr->mode(), distinct, std::move(filter), expr->result_id());
+PlanningBorrow<const AggregateExpression> copy_aggregate(const PlanningBorrow<const AggregateExpression> &expr,
+    PlanningBorrow<const AggregateFunction> function, bool distinct, std::optional<Expr> filter) {
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<AggregateExpression>::make(access, std::move(function), expr->mode(), distinct, std::move(filter), expr->result_id()); }();
 }
-void validate_function(const std::shared_ptr<const AggregateFunction> &function, const Expr &child) {
+void validate_function(const PlanningBorrow<const AggregateFunction> &function, const Expr &child) {
     if (!function || function->children().size() != 1 || function->children()[0] != child ||
         !function->resolved() || !function->data_type().EqualsIncludingCollation(child->data_type()) ||
         !same_type_annotations(function->type_annotations(), child->type_annotations()))
@@ -75,33 +82,33 @@ void validate_function(const std::shared_ptr<const AggregateFunction> &function,
 }
 }
 Expression::Ptr RewriteDistinctAggregates::equality(const Expr &left, const Expr &right) const {
-    if (!bindings_.equality) throw std::logic_error("RewriteDistinctAggregates requires native equality binding");
-    auto result = bindings_.equality(left, right);
+    if (!bindings().equality) throw std::logic_error("RewriteDistinctAggregates requires native equality binding");
+    auto result = bindings().equality(left, right);
     if (!result || result->left() != left || result->right() != right || !result->binding_matches_input())
         throw std::logic_error("RewriteDistinctAggregates received incompatible native equality binding");
     return result;
 }
-std::shared_ptr<const AggregateFunction> RewriteDistinctAggregates::max(const Expr &child) const {
-    if (!bindings_.max) throw std::logic_error("RewriteDistinctAggregates requires native Max binding");
-    auto result = bindings_.max(child); validate_function(result, child); return result;
+PlanningBorrow<const AggregateFunction> RewriteDistinctAggregates::max(const Expr &child) const {
+    if (!bindings().max) throw std::logic_error("RewriteDistinctAggregates requires native Max binding");
+    auto result = bindings().max(child); validate_function(result, child); return result;
 }
-std::shared_ptr<const AggregateFunction> RewriteDistinctAggregates::first(const Expr &child) const {
-    if (!bindings_.first) throw std::logic_error("RewriteDistinctAggregates requires native First(ignoreNulls=true) binding");
-    auto result = bindings_.first(child, true); validate_function(result, child); return result;
+PlanningBorrow<const AggregateFunction> RewriteDistinctAggregates::first(const Expr &child) const {
+    if (!bindings().first) throw std::logic_error("RewriteDistinctAggregates requires native First(ignoreNulls=true) binding");
+    auto result = bindings().first(child, true); validate_function(result, child); return result;
 }
 LogicalPlan::Ptr RewriteDistinctAggregates::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RewriteDistinctAggregates plan");
     // Source does not register/use a RuleId for this traversal.
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::AGGREGATE); },
         unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
-            auto aggregate = std::dynamic_pointer_cast<const Aggregate>(node);
+            auto aggregate = CurrentAccess::get().cast<const Aggregate>(node);
             if (!aggregate) return {};
             const auto distinct = distinct_exprs(collect_aggregate_exprs(*aggregate));
             if (distinct.size() > 1 || must_rewrite(distinct, aggregate->grouping_expressions())) return rewrite(aggregate);
             return {};
         });
 }
-std::shared_ptr<const Aggregate> RewriteDistinctAggregates::rewrite(const std::shared_ptr<const Aggregate> &plan) const {
+PlanningBorrow<const Aggregate> RewriteDistinctAggregates::rewrite(const PlanningBorrow<const Aggregate> &plan) const {
     const auto aggregates = collect_aggregate_exprs(*plan);
     const auto distinct = distinct_exprs(aggregates);
     struct Group { ExpressionSet key; Aggregates aggregates; };
@@ -116,11 +123,11 @@ std::shared_ptr<const Aggregate> RewriteDistinctAggregates::rewrite(const std::s
         else found->aggregates.push_back(expr);
     }
     if (groups.size() <= 1 && !must_rewrite(distinct, plan->grouping_expressions())) return plan;
-    auto gid = std::make_shared<AttributeReference>("gid", duckdb::LogicalType::INTEGER, false);
+    auto gid = [&] { auto access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(access, "gid", duckdb::LogicalType::INTEGER, false); }();
     std::vector<std::pair<Expr, AttributePtr>> group_by_map;
     LogicalPlan::Attributes group_attrs;
     for (const auto &expr : plan->grouping_expressions()) {
-        const auto named = std::dynamic_pointer_cast<const NamedExpression>(expr);
+        const auto named = CurrentAccess::get().cast<const NamedExpression>(expr);
         AttributePtr attribute = named ? named->to_attribute() : fresh_attribute(expr, expr->nullable());
         group_by_map.emplace_back(expr, attribute); group_attrs.push_back(std::move(attribute));
     }
@@ -136,7 +143,7 @@ std::shared_ptr<const Aggregate> RewriteDistinctAggregates::rewrite(const std::s
     Aggregate::AggregateList max_conditions;
     for (const auto &expr : distinct) if (expr->filter()) {
         const auto &filter = *expr->filter(); auto attribute = fresh_attribute(filter, true);
-        auto condition = std::make_shared<Alias>(max(attribute)->to_aggregate_expression(), attribute->name());
+        auto condition = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, max(attribute)->to_aggregate_expression(), attribute->name()); }();
         filters.push_back(filter); filter_attrs.push_back(attribute); max_conditions.push_back(condition);
         filter_lookup[filter] = condition->to_attribute();
     }
@@ -144,7 +151,7 @@ std::shared_ptr<const Aggregate> RewriteDistinctAggregates::rewrite(const std::s
     Map transformations;
     for (size_t index = 0; index < groups.size(); ++index) {
         const auto &group = groups[index];
-        const Expr group_id = std::make_shared<Literal>(duckdb::Value::INTEGER(static_cast<int32_t>(index + 1)));
+        const Expr group_id = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(static_cast<int32_t>(index + 1))); }();
         Expression::Children projection;
         for (const auto &expr : distinct_children) projection.push_back(group.key.contains(expr) ? expr : nullify(expr));
         projection.push_back(group_id);
@@ -159,7 +166,7 @@ std::shared_ptr<const Aggregate> RewriteDistinctAggregates::rewrite(const std::s
             auto function = all_foldable(expr->aggregate_function()->children()) ? expr->aggregate_function() :
                 patch(expr->aggregate_function(), distinct_lookup, true);
             Expr condition = equality(gid, group_id);
-            if (expr->filter()) condition = std::make_shared<And>(condition, filter_lookup.at(*expr->filter()));
+            if (expr->filter()) condition = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, condition, filter_lookup.at(*expr->filter())); }();
             transformations[expr] = copy_aggregate(expr, function, false, condition);
         }
     }
@@ -180,20 +187,20 @@ std::shared_ptr<const Aggregate> RewriteDistinctAggregates::rewrite(const std::s
     for (const auto &expr : regular_children) {
         auto attribute = fresh_attribute(expr, true); regular_attrs.push_back(attribute); regular_lookup[expr] = attribute;
     }
-    const Expr regular_id = std::make_shared<Literal>(duckdb::Value::INTEGER(0));
+    const Expr regular_id = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(0)); }();
     Aggregate::AggregateList regular_operators;
     for (const auto &expr : regular) {
         auto function = patch(expr->aggregate_function(), regular_lookup, false);
         std::optional<Expr> filter;
         if (expr->filter()) filter = (*expr->filter())->transform_down([&](const Expr &e) -> std::optional<Expr> {
-            if (!dynamic_cast<const Attribute *>(e.get())) return {};
+            if (!dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return {};
             const auto found = regular_lookup.find(e);
             return found == regular_lookup.end() ? std::nullopt : std::optional<Expr>(found->second);
         });
-        auto op = std::make_shared<Alias>(copy_aggregate(expr, function, false, filter), expr->sql());
+        auto op = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, copy_aggregate(expr, function, false, filter), expr->sql()); }();
         regular_operators.push_back(op);
         Expr result = first(op->to_attribute())->to_aggregate_expression(false, equality(gid, regular_id));
-        if (auto default_result = function->default_result()) result = std::make_shared<Coalesce>(Expression::Children{result, default_result});
+        if (auto default_result = function->default_result()) result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Coalesce>::make(access, Expression::Children{result, default_result}); }();
         transformations[expr] = result;
     }
     LogicalPlan::Attributes expand_output = group_attrs;
@@ -202,24 +209,26 @@ std::shared_ptr<const Aggregate> RewriteDistinctAggregates::rewrite(const std::s
     expand_output.insert(expand_output.end(), regular_attrs.begin(), regular_attrs.end());
     Expand::Projections projections;
     if (!regular.empty()) {
-        auto projection = plan->grouping_expressions();
+        const auto groups_view = plan->grouping_expressions();
+        Expression::Children projection(groups_view.begin(), groups_view.end());
         for (const auto &expr : distinct_children) projection.push_back(nullify(expr));
         projection.push_back(regular_id);
         for (const auto &filter : filters) projection.push_back(nullify(filter));
         projection.insert(projection.end(), regular_children.begin(), regular_children.end()); projections.push_back(std::move(projection));
     }
     for (const auto &distinct_projection : distinct_projections) {
-        auto projection = plan->grouping_expressions(); projection.insert(projection.end(), distinct_projection.begin(), distinct_projection.end());
+        const auto groups_view = plan->grouping_expressions();
+        Expression::Children projection(groups_view.begin(), groups_view.end()); projection.insert(projection.end(), distinct_projection.begin(), distinct_projection.end());
         for (const auto &expr : regular_children) projection.push_back(nullify(expr));
         projections.push_back(std::move(projection));
     }
-    auto expand = std::make_shared<Expand>(projections, expand_output, plan->child());
+    auto expand = [&] { auto access = CurrentAccess::get(); return NodeFactory<Expand>::make(access, projections, expand_output, plan->child()); }();
     Aggregate::AggregateList inner_results(group_attrs.begin(), group_attrs.end());
     inner_results.insert(inner_results.end(), distinct_attrs.begin(), distinct_attrs.end()); inner_results.push_back(gid);
     LogicalPlan::Expressions inner_grouping(inner_results.begin(), inner_results.end());
     inner_results.insert(inner_results.end(), max_conditions.begin(), max_conditions.end());
     inner_results.insert(inner_results.end(), regular_operators.begin(), regular_operators.end());
-    auto inner = std::make_shared<Aggregate>(inner_grouping, inner_results, expand);
+    auto inner = [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, inner_grouping, inner_results, expand); }();
     Aggregate::AggregateList outputs;
     for (const auto &expr : plan->aggregate_expressions()) {
         auto rewritten = expr->transform_down([&](const Expr &e) -> std::optional<Expr> {
@@ -228,11 +237,11 @@ std::shared_ptr<const Aggregate> RewriteDistinctAggregates::rewrite(const std::s
             const auto found = transformations.find(e);
             return found == transformations.end() ? std::nullopt : std::optional<Expr>(found->second);
         });
-        auto named = std::dynamic_pointer_cast<const NamedExpression>(rewritten);
+        auto named = CurrentAccess::get().cast<const NamedExpression>(rewritten);
         if (!named) throw std::logic_error("DISTINCT result rewrite lost NamedExpression");
         outputs.push_back(std::move(named));
     }
     // Source creates both aggregates with default hint, rather than copying it.
-    return std::make_shared<Aggregate>(LogicalPlan::Expressions(group_attrs.begin(), group_attrs.end()), outputs, inner);
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, LogicalPlan::Expressions(group_attrs.begin(), group_attrs.end()), outputs, inner); }();
 }
 } // namespace cspark::catalyst
