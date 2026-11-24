@@ -61,7 +61,7 @@ AnalysisException QueryCompilationErrors::grouping_col_invalid_error(const Expre
 AnalysisException QueryCompilationErrors::grouping_size_too_large_error(size_t limit) {
     return {"GROUPING_SIZE_LIMIT_EXCEEDED", "54000", {{"maxSize", std::to_string(limit)}}, CurrentOrigin::get(), "Too many grouping keys"};
 }
-AnalysisException QueryCompilationErrors::select_expr_not_in_group_by_error(const Expression &expression, const std::vector<std::shared_ptr<const Alias>> &aliases) {
+AnalysisException QueryCompilationErrors::select_expr_not_in_group_by_error(const Expression &expression, const std::vector<PlanningBorrow<const Alias>> &aliases) {
     std::string names = "List(";
     for (size_t i = 0; i < aliases.size(); ++i) { if (i) names += ", "; names += aliases[i]->simple_string(); }
     return {"_LEGACY_ERROR_TEMP_1005", "", {{"expr", expression.simple_string()}, {"groupByAliases", names + ')'}},
@@ -240,12 +240,16 @@ AnalysisException QueryCompilationErrors::ambiguous_relation_alias_name_in_neste
         {{"name", quote_resolution_name({name})}, {"config", "\"spark.sql.legacy.ctePrecedencePolicy\""},
          {"docroot", "https://spark.apache.org/docs/latest"}}, Origin{}, "Ambiguous alias in nested CTE: " + name);
 }
-ExtendedAnalysisException QueryCompilationErrors::fixed_point_failed_single_pass_succeeded(
-    const LogicalPlan::Ptr &single_pass, std::exception_ptr fixed_point_exception) {
-    return ExtendedAnalysisException(AnalysisException(
-        "HYBRID_ANALYZER_EXCEPTION.FIXED_POINT_FAILED_SINGLE_PASS_SUCCEEDED", "XX000",
+PlanningFailure::Ptr QueryCompilationErrors::fixed_point_failed_single_pass_succeeded(
+    PlanningOwnerAccess &access, const LogicalPlan::Ptr &single_pass, PlanningFailure::Ptr fixed_point_exception) {
+    const AnalysisException error("HYBRID_ANALYZER_EXCEPTION.FIXED_POINT_FAILED_SINGLE_PASS_SUCCEEDED", "XX000",
         {{"singlePassOutput", single_pass->tree_string()}}, Origin{},
-        "Fixed-point resolution failed, but single-pass resolution succeeded.", std::move(fixed_point_exception)), single_pass);
+        "Fixed-point resolution failed, but single-pass resolution succeeded.");
+    auto fields = PlanningFailureValue::from_exception(error);
+    if (!fields) throw std::logic_error("hybrid analyzer diagnostic lost AnalysisException identity");
+    auto failure = PlanningFailure::from_fields(access, std::move(*fields), {}, std::move(fixed_point_exception),
+        {PlanningFailureKind::Analysis, [](PlanningFailureHandle handle) { throw AnalysisException(std::move(handle)); }});
+    return ExtendedAnalysisException::annotate(access, std::move(failure), single_pass);
 }
 AnalysisException QueryCompilationErrors::hybrid_analyzer_output_schema_comparison_mismatch(
     const PlanSchema &fixed_point, const PlanSchema &single_pass) {

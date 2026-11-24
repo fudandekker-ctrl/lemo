@@ -34,7 +34,7 @@ public:
     static AnalysisException grouping_id_mismatch_error(const GroupingID &, const Expression::Children &);
     static AnalysisException grouping_col_invalid_error(const Expression &, const Expression::Children &);
     static AnalysisException grouping_size_too_large_error(size_t);
-    static AnalysisException select_expr_not_in_group_by_error(const Expression &, const std::vector<std::shared_ptr<const Alias>> &);
+    static AnalysisException select_expr_not_in_group_by_error(const Expression &, const std::vector<PlanningBorrow<const Alias>> &);
     static AnalysisException grouping_must_with_grouping_sets_or_cube_or_rollup_error();
     static AnalysisException order_by_position_range_error(int32_t index, size_t size, const Origin &);
     static AnalysisException group_by_position_range_error(int32_t index, size_t size);
@@ -62,7 +62,7 @@ public:
     static AnalysisException invalid_repartition_expressions_error(const Expression::Children &);
     static AnalysisException window_specification_not_defined_error(const std::string &);
     static AnalysisException ambiguous_relation_alias_name_in_nested_cte_error(const std::string &);
-    static ExtendedAnalysisException fixed_point_failed_single_pass_succeeded(const LogicalPlan::Ptr &, std::exception_ptr);
+    static PlanningFailure::Ptr fixed_point_failed_single_pass_succeeded(PlanningOwnerAccess &, const LogicalPlan::Ptr &, PlanningFailure::Ptr);
     static AnalysisException hybrid_analyzer_output_schema_comparison_mismatch(const PlanSchema &, const PlanSchema &);
     static AnalysisException hybrid_analyzer_logical_plan_comparison_mismatch(const LogicalPlan::Ptr &, const LogicalPlan::Ptr &);
 };

@@ -30,7 +30,7 @@ namespace {
 // allocation failure/cancellation escape immediately; unknown non-std throws do
 // too. Only ordinary C++ exceptions are captured for source dual-run arbitration.
 template<class F> LogicalPlan::Ptr record_resolution(F &&body, std::optional<int64_t> &duration,
-                                                    std::exception_ptr &failure) {
+                                                    PlanningFailure::Ptr &failure) {
     try {
         const auto start = std::chrono::steady_clock::now();
         auto result = body();
@@ -38,7 +38,7 @@ template<class F> LogicalPlan::Ptr record_resolution(F &&body, std::optional<int
         return result;
     } catch (const std::bad_alloc &) { throw; }
     catch (const cspark::Cancelled &) { throw; }
-    catch (const std::exception &) { failure = std::current_exception(); return {}; }
+    catch (const std::exception &) { auto access = CurrentAccess::get(); failure = PlanningFailure::capture_current(access); return {}; }
 }
 } // namespace
 HybridAnalyzer::HybridAnalyzer(const Analyzer &legacy, std::shared_ptr<ResolverGuard> guard,
@@ -49,7 +49,7 @@ HybridAnalyzer::HybridAnalyzer(const Analyzer &legacy, std::shared_ptr<ResolverG
       resolver_runner_(std::move(resolver), std::move(checks), settings_.resolver_runner) {
     if (!resolver_guard_) throw std::invalid_argument("null HybridAnalyzer dependency");
 }
-LogicalPlan::Ptr HybridAnalyzer::apply(const LogicalPlan::Ptr &plan, QueryPlanningTracker &tracker) {
+LogicalPlan::Ptr HybridAnalyzer::apply(const LogicalPlan::Ptr &plan, const QueryPlanningTracker &tracker) {
     const bool dual_run = settings_.dual_run_enabled &&
         (!check_supported_single_pass_features_ || resolver_guard_->apply(plan));
     const auto previous = AnalysisContext::get()->get_single_pass_resolver_bridge_state();
@@ -63,18 +63,19 @@ LogicalPlan::Ptr HybridAnalyzer::apply(const LogicalPlan::Ptr &plan, QueryPlanni
     if (settings_.single_pass_resolver_enabled) return resolve_in_single_pass(plan);
     return resolve_in_fixed_point(plan, tracker);
 }
-LogicalPlan::Ptr HybridAnalyzer::resolve_in_dual_run(const LogicalPlan::Ptr &plan, QueryPlanningTracker &tracker) {
-    std::exception_ptr fixed_error, single_error;
+LogicalPlan::Ptr HybridAnalyzer::resolve_in_dual_run(const LogicalPlan::Ptr &plan, const QueryPlanningTracker &tracker) {
+    auto access = CurrentAccess::get();
+    PlanningFailure::Ptr fixed_error, single_error;
     const auto fixed = record_resolution([&] { return resolve_in_fixed_point(plan, tracker); },
                                          fixed_point_resolution_duration_, fixed_error);
     const auto single = record_resolution([&] { return resolve_in_single_pass(plan); },
                                           single_pass_resolution_duration_, single_error);
     if (fixed_error) {
-        if (single_error) std::rethrow_exception(fixed_error);
-        throw QueryCompilationErrors::fixed_point_failed_single_pass_succeeded(single, fixed_error);
+        if (single_error) PlanningFailure::rethrow(access, fixed_error);
+        PlanningFailure::rethrow(access, QueryCompilationErrors::fixed_point_failed_single_pass_succeeded(access, single, fixed_error));
     }
     if (single_error) {
-        try { std::rethrow_exception(single_error); }
+        try { PlanningFailure::rethrow(access, single_error); }
         catch (const ExplicitlyUnsupportedResolverFeature &) {
             if (check_supported_single_pass_features_) return fixed;
             throw;
@@ -86,7 +87,7 @@ LogicalPlan::Ptr HybridAnalyzer::resolve_in_dual_run(const LogicalPlan::Ptr &pla
 LogicalPlan::Ptr HybridAnalyzer::resolve_in_single_pass(const LogicalPlan::Ptr &plan) {
     return resolver_runner_.resolve(plan, AnalysisContext::get()->get_single_pass_resolver_bridge_state());
 }
-LogicalPlan::Ptr HybridAnalyzer::resolve_in_fixed_point(const LogicalPlan::Ptr &plan, QueryPlanningTracker &tracker) {
+LogicalPlan::Ptr HybridAnalyzer::resolve_in_fixed_point(const LogicalPlan::Ptr &plan, const QueryPlanningTracker &tracker) {
     const auto result = legacy_analyzer_.execute_and_track(plan, tracker);
     QueryPlanningTracker::with_tracker(tracker, [&] { legacy_analyzer_.check_analysis(result); });
     return result;

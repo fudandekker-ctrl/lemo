@@ -135,8 +135,8 @@ Expression::Children CheckAnalysis::get_all_expressions(const Plan &plan) {
     return plan->expressions();
 }
 duckdb::Value CheckAnalysis::evaluate_constant(const Expr &e) const {
-    if (!checks_.constant_evaluator) throw UnsupportedAnalysisPath("CheckAnalysis native constant evaluator unavailable");
-    const auto result = checks_.constant_evaluator(e);
+    if (!checks_value().constant_evaluator) throw UnsupportedAnalysisPath("CheckAnalysis native constant evaluator unavailable");
+    const auto result = checks_value().constant_evaluator(e);
     if (const auto error = result.error()) std::rethrow_exception(error);
     if (!result.value()) throw UnsupportedAnalysisPath("CheckAnalysis native constant evaluation unavailable for expression");
     if (!result.value()->type().EqualsIncludingCollation(e->data_type())) throw CatalystInternalError("Native constant evaluation type differs from expression", e->origin());
@@ -273,8 +273,8 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
             if(value.IsNull() || !value.GetValue<bool>())fail("AS_OF_JOIN.TOLERANCE_IS_NON_NEGATIVE","42604",{},p->origin());
         }
         else if (const auto *a = dynamic_cast<const Aggregate *>(p.get())) {
-            if (!a->grouping_expressions().empty() && !checks_.grouping_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native grouping capability unavailable");
-            ExprUtils::assert_valid_aggregation(*a, checks_.grouping_type_check);
+            if (!a->grouping_expressions().empty() && !checks_value().grouping_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native grouping capability unavailable");
+            ExprUtils::assert_valid_aggregation(*a, checks_value().grouping_type_check);
         }
         else if (const auto *m = dynamic_cast<const CollectMetrics *>(p.get())) {
             if (m->name().empty()) fail("INVALID_OBSERVED_METRICS.MISSING_NAME", "42K0E", {{"operator", p->tree_string()}}, p->origin());
@@ -301,14 +301,14 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
             if (u->can_be_coercioned() && !u->values_type_coercioned()) throw UnsupportedAnalysisPath("CheckAnalysis Unpivot type mismatch diagnostic formatting not yet ported");
         } else if (const auto *s = dynamic_cast<const Sort *>(p.get())) {
             for (const auto &order : s->order()) {
-                if (!checks_.ordering_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native ordering capability unavailable");
-                if (checks_.ordering_type_check(order->data_type()).is_failure())
+                if (!checks_value().ordering_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native ordering capability unavailable");
+                if (checks_value().ordering_type_check(order->data_type()).is_failure())
                     fail("EXPRESSION_TYPE_IS_NOT_ORDERABLE", "42822", {{"exprType", sql_type(order->data_type())}}, order->origin());
             }
         } else if (const auto *w = dynamic_cast<const Window *>(p.get())) {
             for (const auto &part : w->partition_spec()) {
-                if (!checks_.ordering_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native ordering capability unavailable");
-                if (checks_.ordering_type_check(part->data_type()).is_failure()) fail("EXPRESSION_TYPE_IS_NOT_ORDERABLE", "42822", {{"expr", sql_expr(*part)}, {"exprType", sql_type(part->data_type())}}, part->origin());
+                if (!checks_value().ordering_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native ordering capability unavailable");
+                if (checks_value().ordering_type_check(part->data_type()).is_failure()) fail("EXPRESSION_TYPE_IS_NOT_ORDERABLE", "42822", {{"expr", sql_expr(*part)}, {"exprType", sql_type(part->data_type())}}, part->origin());
             }
         } else if (const auto *l = dynamic_cast<const GlobalLimit *>(p.get())) check_limit_like_clause("limit", l->limit_expr());
         else if (const auto *l = dynamic_cast<const LocalLimit *>(p.get())) {
@@ -325,8 +325,8 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
             for (size_t i = 1; i < p->children().size(); ++i) {
                 const auto other = p->children()[i]->output();
                 if (other.size() != output.size()) fail("NUM_COLUMNS_MISMATCH", "42826", {{"operator", p->node_name()}, {"firstNumColumns", std::to_string(output.size())}, {"invalidOrdinalNum", ordinal(i)}, {"invalidNumColumns", std::to_string(other.size())}}, p->origin());
-                if (!checks_.set_operation_types_compatible) throw UnsupportedAnalysisPath("CheckAnalysis native set-operation compatibility unavailable");
-                for (size_t c = 0; c < output.size(); ++c) if (!checks_.set_operation_types_compatible(other[c]->data_type(), output[c]->data_type(), dynamic_cast<const Union *>(p.get()) != nullptr))
+                if (!checks_value().set_operation_types_compatible) throw UnsupportedAnalysisPath("CheckAnalysis native set-operation compatibility unavailable");
+                for (size_t c = 0; c < output.size(); ++c) if (!checks_value().set_operation_types_compatible(other[c]->data_type(), output[c]->data_type(), dynamic_cast<const Union *>(p.get()) != nullptr))
                     fail("INCOMPATIBLE_COLUMN_TYPE", "42825", {{"operator", p->node_name()}, {"columnOrdinalNumber", ordinal(c)}, {"tableOrdinalNumber", ordinal(i)}, {"dataType1", sql_type(other[c]->data_type())}, {"dataType2", sql_type(output[c]->data_type())}, {"hint", ""}}, p->origin());
             }
         } else if (const auto *v = dynamic_cast<const CreateVariable *>(p.get()); v && v->resolved() && v->default_expr()->child()->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {
@@ -339,10 +339,10 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
         const auto missing = p->missing_input();
         if (!p->children().empty() && !missing.empty()) {
             const auto input = p->input_set();
-            if (!checks_.name_comparator) throw UnsupportedAnalysisPath("CheckAnalysis name resolver unavailable");
+            if (!checks_value().name_comparator) throw UnsupportedAnalysisPath("CheckAnalysis name resolver unavailable");
             Expression::Children same_name;
             const auto input_attributes = input.iterator();
-            for (const auto &a : missing.iterator()) if (std::any_of(input_attributes.begin(), input_attributes.end(), [&](const auto &b) { return checks_.name_comparator(a->name(), b->name()); })) same_name.push_back(a);
+            for (const auto &a : missing.iterator()) if (std::any_of(input_attributes.begin(), input_attributes.end(), [&](const auto &b) { return checks_value().name_comparator(a->name(), b->name()); })) same_name.push_back(a);
             std::map<std::string, std::string> params{{"missingAttributes", joined(missing.iterator(), [](const auto &a) { return sql_expr(*a); })}, {"input", joined(input.iterator(), [](const auto &a) { return sql_expr(*a); })}, {"operator", p->simple_string(25)}};
             if (!same_name.empty()) params.emplace("operation", expressions_sql(same_name));
             fail("MISSING_ATTRIBUTES." + std::string(same_name.empty() ? "RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT" : "RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION"), "XX000", std::move(params), p->origin());
@@ -360,13 +360,13 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
             if (dynamic_cast<const Distinct *>(p.get()) || dynamic_cast<const SetOperation *>(p.get())) keys = p->output();
             else if (const auto *d = dynamic_cast<const Deduplicate *>(p.get())) keys = d->keys();
             if (!keys.empty()) {
-                if (!checks_.grouping_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native set key capability unavailable");
-                for (const auto &key : keys) if (checks_.grouping_type_check(key->data_type()).is_failure()) throw UnsupportedAnalysisPath("DuckDB set-operation key type unsupported: " + key->data_type().ToString());
+                if (!checks_value().grouping_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native set key capability unavailable");
+                for (const auto &key : keys) if (checks_value().grouping_type_check(key->data_type()).is_failure()) throw UnsupportedAnalysisPath("DuckDB set-operation key type unsupported: " + key->data_type().ToString());
             }
             if (const auto *r = dynamic_cast<const RepartitionByExpression *>(p.get())) {
                 for (const auto &key : r->partition_expressions()) {
-                    if (!checks_.grouping_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native partition key capability unavailable");
-                    if (checks_.grouping_type_check(key->data_type()).is_failure()) throw UnsupportedAnalysisPath("DuckDB partition key type unsupported: " + key->data_type().ToString());
+                    if (!checks_value().grouping_type_check) throw UnsupportedAnalysisPath("CheckAnalysis native partition key capability unavailable");
+                    if (checks_value().grouping_type_check(key->data_type()).is_failure()) throw UnsupportedAnalysisPath("DuckDB partition key type unsupported: " + key->data_type().ToString());
                 }
             }
             const auto expressions = p->expressions();
@@ -384,7 +384,7 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
     plan->foreach_up([&](const Plan &p) {
         if (!p->resolved()) throw CatalystInternalError("Found the unresolved operator: " + p->simple_string(25), p->origin());
         for (const auto &root : p->expressions()) root->foreach([&](const Expr &e) {
-            if (dynamic_cast<const LateralColumnAliasReference *>(e.get())) preempted_error.set(CatalystInternalError("Resolved plan should not contain any LateralColumnAliasReference. Plan: " + p->tree_string(), e->origin()));
+            if (dynamic_cast<const LateralColumnAliasReference *>(e.get())) set_preempted_error(CatalystInternalError("Resolved plan should not contain any LateralColumnAliasReference. Plan: " + p->tree_string(), e->origin()));
         });
     });
 }

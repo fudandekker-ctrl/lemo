@@ -34,12 +34,13 @@ void assert_no_recursive_cte(const LogicalPlan::Ptr &plan) {
 }
 }
 void CheckAnalysis::check_subquery_expression(const LogicalPlan::Ptr &plan,
-    const std::shared_ptr<const SubqueryExpression<LogicalPlan>> &expression) const {
+    const PlanningBorrow<const SubqueryExpression<LogicalPlan>> &expression) const {
     if (!plan || !expression) throw std::invalid_argument("null subquery validation input");
     if (expression->plan()->is_streaming()) throw AnalysisException("INVALID_SUBQUERY_EXPRESSION.STREAMING_QUERY", "42823", {}, plan->origin(), "Streaming query in subquery");
     assert_no_recursive_cte(expression->plan());
     check_analysis0(expression->plan());
-    ValidateSubqueryExpression(subquery_settings_).apply(plan,expression);
+    auto access = CurrentAccess::get();
+    NodeFactory<ValidateSubqueryExpression>::make(access, subquery_settings_value())->apply(plan, expression);
 }
 void CheckAnalysis::check_analysis(const LogicalPlan::Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null CheckAnalysis plan");
@@ -50,14 +51,15 @@ void CheckAnalysis::check_analysis(const LogicalPlan::Ptr &plan) const {
         throw ExtendedAnalysisException(error, plan);
     }
     {
-        preempted_error.clear();
+        auto &errors = deferred_error();
+        errors.clear();
         struct Clear {
             PreemptedError &error;
             ~Clear() { error.clear(); }
-        } clear{preempted_error};
+        } clear{errors};
         try {
             check_analysis0(inlined);
-            if (const auto error = preempted_error.get_error_opt()) std::rethrow_exception(error);
+            if (const auto error = errors.get_error_opt()) { auto access = CurrentAccess::get(); PlanningFailure::rethrow(access, error); }
         } catch (const AnalysisException &error) {
             throw ExtendedAnalysisException(error, inlined);
         }

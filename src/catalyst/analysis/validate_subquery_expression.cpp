@@ -55,7 +55,7 @@ Plan clean_query(Plan plan) {
     }
 }
 }
-void ValidateSubqueryExpression::apply(const Plan &plan, const std::shared_ptr<const SubqueryExpression<LogicalPlan>> &expr) const {
+void ValidateSubqueryExpression::apply(const Plan &plan, const PlanningBorrow<const SubqueryExpression<LogicalPlan>> &expr) const {
     if (!plan || !expr) throw std::invalid_argument("null subquery validation input");
     if (!plan || !expr) throw std::invalid_argument("null subquery validation input");
     // Match source scope exactly: hasOuter searches the tree, but this check
@@ -75,7 +75,7 @@ void ValidateSubqueryExpression::apply(const Plan &plan, const std::shared_ptr<c
         if (query->output().size() != 1) throw AnalysisException("INVALID_SUBQUERY_EXPRESSION.SCALAR_SUBQUERY_RETURN_MORE_THAN_ONE_OUTPUT_COLUMN", "42823",
             {{"number",std::to_string(query->output().size())}}, expr->origin(), "Scalar subquery must return one column");
         if (!scalar->outer_attrs().empty()) {
-            if (!settings_.scalar_subquery_use_single_join) {
+            if (!settings_value().scalar_subquery_use_single_join) {
                 auto cleaned = clean_query(query);
                 auto aggregate = std::dynamic_pointer_cast<const Aggregate>(cleaned);
                 if (const auto filter = std::dynamic_pointer_cast<const Filter>(cleaned)) aggregate = std::dynamic_pointer_cast<const Aggregate>(filter->child());
@@ -83,8 +83,8 @@ void ValidateSubqueryExpression::apply(const Plan &plan, const std::shared_ptr<c
                     bool has_aggregate = false;
                     for (const auto &e : aggregate->expressions()) has_aggregate = has_aggregate || AggregateExpression::contains_aggregate(*e);
                     if (!has_aggregate) fail("MUST_AGGREGATE_CORRELATED_SCALAR_SUBQUERY",expr->origin());
-                    auto invalid = SubExprUtils::non_equivalent_groupby_cols(*query,*aggregate,settings_.allow_group_by_column_equal_to_constant);
-                    if (settings_.legacy_scalar_group_by_non_equality) {
+                    auto invalid = SubExprUtils::non_equivalent_groupby_cols(*query,*aggregate,settings_value().allow_group_by_column_equal_to_constant);
+                    if (settings_value().legacy_scalar_group_by_non_equality) {
                         const auto groups = AttributeSet::from_expressions(aggregate->grouping_expressions());
                         Expression::Children refs;
                         for (const auto &e : scalar->outer_attrs()) { const auto attributes=e->references(); for (const auto &a : attributes.iterator()) refs.push_back(a); }
@@ -93,7 +93,7 @@ void ValidateSubqueryExpression::apply(const Plan &plan, const std::shared_ptr<c
                             if (std::none_of(refs.begin(),refs.end(),[&](const auto &r){return r->fast_equals(*a);})) correlated.push_back(a);
                         }}
                         const auto legacy = groups.difference(AttributeSet::from_expressions(Expression::Children(correlated.begin(),correlated.end())));
-                        if (!invalid.empty() && legacy.empty() && settings_.warning_sink) settings_.warning_sink("Using legacy scalar subquery group-by correlation behavior; query may return wrong results");
+                        if (!invalid.empty() && legacy.empty() && settings_value().warning_sink) settings_value().warning_sink("Using legacy scalar subquery group-by correlation behavior; query may return wrong results");
                         const auto legacy_attributes = legacy.iterator();
                         invalid = ExpressionSet(Expression::Children(legacy_attributes.begin(), legacy_attributes.end()));
                     }
@@ -119,7 +119,7 @@ void ValidateSubqueryExpression::apply(const Plan &plan, const std::shared_ptr<c
         if (!join) throw std::logic_error("LateralSubquery validation requires LateralJoin host");
         if (!expr->deterministic() && (!join->left()->max_rows() || *join->left()->max_rows() > 1)) {
             const auto generator = std::dynamic_pointer_cast<const Generate>(clean_query(join->right()->plan()));
-            const bool one_row_udtf = generator && std::dynamic_pointer_cast<const UserDefinedGenerator>(generator->generator()) && std::dynamic_pointer_cast<const OneRowRelation>(generator->child()) && settings_.optimize_one_row_relation_subquery;
+            const bool one_row_udtf = generator && std::dynamic_pointer_cast<const UserDefinedGenerator>(generator->generator()) && std::dynamic_pointer_cast<const OneRowRelation>(generator->child()) && settings_value().optimize_one_row_relation_subquery;
             if (!one_row_udtf) fail("NON_DETERMINISTIC_LATERAL_SUBQUERIES",expr->origin(),{{"treeNode",plan->tree_string()}});
         }
         if (join->condition() && !(*join->condition())->deterministic()) fail("LATERAL_JOIN_CONDITION_NON_DETERMINISTIC",(*join->condition())->origin(),{{"condition",(*join->condition())->sql()}});
@@ -130,7 +130,7 @@ void ValidateSubqueryExpression::apply(const Plan &plan, const std::shared_ptr<c
     }
 }
 void ValidateSubqueryExpression::check_correlations_in_subquery(const Plan &sub, bool scalar, bool lateral) const {
-    const bool framework = (settings_.decorrelate_inner_query_enabled_for_exists_in || scalar || lateral) && settings_.decorrelate_inner_query_enabled;
+    const bool framework = (settings_value().decorrelate_inner_query_enabled_for_exists_in || scalar || lateral) && settings_value().decorrelate_inner_query_enabled;
     const auto fail_outer = [](const Plan &p) {
         for (const auto &e : p->expressions()) if (SubExprUtils::contains_outer(*e)) fail("ACCESSING_OUTER_QUERY_COLUMN_IS_NOT_ALLOWED",p->origin(),{{"treeNode",p->tree_string()}});
     };
@@ -151,7 +151,7 @@ void ValidateSubqueryExpression::check_correlations_in_subquery(const Plan &sub,
         const auto children = [&](bool next_aggregated,bool next_allow) {for (const auto &child:p->children()) check(child,next_aggregated,next_allow);};
         if (std::dynamic_pointer_cast<const ResolvedHint>(p) || std::dynamic_pointer_cast<const LeafNode>(p) || std::dynamic_pointer_cast<const Repartition>(p) || std::dynamic_pointer_cast<const SubqueryAlias>(p)) {children(aggregated,allow);return;}
         if (std::dynamic_pointer_cast<const SQLFunctionNode>(p)) {children(aggregated,allow);return;}
-        if (std::dynamic_pointer_cast<const Union>(p) || std::dynamic_pointer_cast<const SetOperation>(p)) {children(aggregated,allow && framework && settings_.decorrelate_set_ops_enabled);return;}
+        if (std::dynamic_pointer_cast<const Union>(p) || std::dynamic_pointer_cast<const SetOperation>(p)) {children(aggregated,allow && framework && settings_value().decorrelate_set_ops_enabled);return;}
         if (std::dynamic_pointer_cast<const Project>(p) || std::dynamic_pointer_cast<const Sort>(p) || std::dynamic_pointer_cast<const RepartitionByExpression>(p) || std::dynamic_pointer_cast<const LateralJoin>(p)) {invalid_outer(p);children(aggregated,allow);return;}
         if (const auto filter = std::dynamic_pointer_cast<const Filter>(p)) {
             invalid_outer(p);
@@ -174,8 +174,8 @@ void ValidateSubqueryExpression::check_correlations_in_subquery(const Plan &sub,
             children(aggregated,false);return;
         }
         if(const auto generate=std::dynamic_pointer_cast<const Generate>(p);generate && !generate->required_child_output().empty()){invalid_outer(p);check(generate->child(),aggregated,allow);return;}
-        if(const auto global=std::dynamic_pointer_cast<const GlobalLimit>(p)) if(const auto limit=Limit::unapply(*global)){invalid_outer(p);check(limit->second,aggregated,allow && settings_.decorrelate_limit_enabled);return;}
-        if(const auto offset=std::dynamic_pointer_cast<const Offset>(p)){invalid_outer(p);check(offset->child(),aggregated,allow && settings_.decorrelate_offset_enabled);return;}
+        if(const auto global=std::dynamic_pointer_cast<const GlobalLimit>(p)) if(const auto limit=Limit::unapply(*global)){invalid_outer(p);check(limit->second,aggregated,allow && settings_value().decorrelate_limit_enabled);return;}
+        if(const auto offset=std::dynamic_pointer_cast<const Offset>(p)){invalid_outer(p);check(offset->child(),aggregated,allow && settings_value().decorrelate_offset_enabled);return;}
         if(std::dynamic_pointer_cast<const WithCTE>(p)||std::dynamic_pointer_cast<const CTERelationDef>(p)){children(aggregated,allow);return;}
         children(aggregated,false);
     };

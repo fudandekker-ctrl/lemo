@@ -35,13 +35,13 @@ public:
     HybridAnalyzer(const Analyzer &legacy_analyzer, std::shared_ptr<ResolverGuard>,
         std::shared_ptr<Resolver>, std::vector<CheckAnalysis::ExtendedCheck> extended_checks = {},
         bool check_supported_single_pass_features = true, HybridAnalyzerSettings settings = {});
-    LogicalPlan::Ptr apply(const LogicalPlan::Ptr &, QueryPlanningTracker &);
+    LogicalPlan::Ptr apply(const LogicalPlan::Ptr &, const QueryPlanningTracker &);
     std::optional<int64_t> get_single_pass_resolution_duration() const { return single_pass_resolution_duration_; }
     std::optional<int64_t> get_fixed_point_resolution_duration() const { return fixed_point_resolution_duration_; }
 private:
-    LogicalPlan::Ptr resolve_in_dual_run(const LogicalPlan::Ptr &, QueryPlanningTracker &);
+    LogicalPlan::Ptr resolve_in_dual_run(const LogicalPlan::Ptr &, const QueryPlanningTracker &);
     LogicalPlan::Ptr resolve_in_single_pass(const LogicalPlan::Ptr &);
-    LogicalPlan::Ptr resolve_in_fixed_point(const LogicalPlan::Ptr &, QueryPlanningTracker &);
+    LogicalPlan::Ptr resolve_in_fixed_point(const LogicalPlan::Ptr &, const QueryPlanningTracker &);
     static void validate_logical_plans(const LogicalPlan::Ptr &, const LogicalPlan::Ptr &);
     const Analyzer &legacy_analyzer_;
     const std::shared_ptr<ResolverGuard> resolver_guard_;
