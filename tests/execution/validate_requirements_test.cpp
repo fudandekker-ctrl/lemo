@@ -7,52 +7,80 @@ namespace c = cspark::catalyst;
 namespace e = cspark::execution;
 using V = e::exchange::ValidateRequirements;
 using Keys = c::Expression::Children;
-using Dist = std::shared_ptr<const c::Distribution>;
+using Dist = e::PlanningBorrow<const c::Distribution>;
 using Orders = c::SortOrder::Ordering;
 void check(bool v, const char *s) { if (!v) throw std::runtime_error(s); }
+template<class T, class... Args> auto make_node(Args &&...args) {
+    auto access = c::CurrentAccess::get(); return c::NodeFactory<T>::make(access, std::forward<Args>(args)...);
+}
 template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected contract failure"); }
-auto key(const std::string &s) { return std::make_shared<c::AttributeReference>(s, duckdb::LogicalType::INTEGER); }
-Orders ascending(const Keys &keys) { Orders result; for (const auto &k : keys) result.push_back(std::make_shared<c::SortOrder>(k, c::SortDirection::ascending())); return result; }
+auto key(const std::string &s) { return make_node<c::AttributeReference>(s, duckdb::LogicalType::INTEGER); }
+Orders ascending(const Keys &keys) { Orders result; for (const auto &k : keys) result.push_back(make_node<c::SortOrder>(k, c::SortDirection::ascending())); return result; }
 // Configured properties only. No fake sorting, join, shuffle or compute.
 class Properties final : public e::SparkPlan {
+    using StoredChildren = std::vector<cppgc::Member<const e::SparkPlan>>;
+    using StoredOrdering = std::vector<cppgc::Member<const c::SortOrder>>;
+    using StoredDistribution = std::vector<cppgc::Member<const c::Distribution>>;
+    using Stored = std::tuple<StoredChildren, cppgc::Member<const c::Partitioning>, StoredOrdering,
+        StoredDistribution, std::vector<StoredOrdering>, int, int, bool, bool>;
+    struct GCArgs { PreparedOrigin origin; Stored fields; };
+    friend struct cspark::catalyst::NodeFactory<Properties>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Children children = {},
+            c::PartitioningPtr partitioning = make_node<c::UnknownPartitioning>(0),
+            Orders ordering = {}, std::vector<Dist> required = {}, std::vector<Orders> required_orders = {}) {
+        return {capture_origin(), {c::FieldCodec<Children>::store(access, children), access.member(partitioning),
+            c::FieldCodec<Orders>::store(access, ordering), c::FieldCodec<std::vector<Dist>>::store(access, required),
+            c::FieldCodec<std::vector<Orders>>::store(access, required_orders), 0, 0, false, false}};
+    }
 public:
-    Properties(Children children = {}, c::PartitioningPtr partitioning = std::make_shared<c::UnknownPartitioning>(0),
-               Orders ordering = {}, std::vector<Dist> required = {}, std::vector<Orders> required_orders = {})
-        : children_(std::move(children)), partitioning_(std::move(partitioning)), ordering_(std::move(ordering)), required_(std::move(required)), required_orders_(std::move(required_orders)) {}
-    const Children &children() const override { return children_; }
+    Properties(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SparkPlan(access, std::move(args.origin)), fields_(std::make_tuple(std::move(args.fields))) {}
+    c::PlanningChildrenView<const e::SparkPlan> children() const override { return this->member_view(std::get<0>(fields_.get<0>())); }
     Attributes output() const override { return {}; }
-    c::PartitioningPtr output_partitioning() const override { ++partition_reads; if (throw_partition) throw std::runtime_error("outputPartitioning failure"); return partitioning_; }
-    Orders output_ordering() const override { return ordering_; }
-    std::vector<Dist> required_child_distribution() const override { ++requirements_reads; if (throw_requirements) throw std::runtime_error("requiredDistribution failure"); return required_; }
-    std::vector<Orders> required_child_ordering() const override { return required_orders_; }
+    c::PartitioningPtr output_partitioning() const override {
+        ++std::get<6>(fields_.get<0>());
+        if (std::get<8>(fields_.get<0>())) throw std::runtime_error("outputPartitioning failure");
+        return partitioning();
+    }
+    Orders output_ordering() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, std::get<2>(fields_.get<0>())); }
+    std::vector<Dist> required_child_distribution() const override {
+        ++std::get<5>(fields_.get<0>());
+        if (std::get<7>(fields_.get<0>())) throw std::runtime_error("requiredDistribution failure");
+        auto access = c::CurrentAccess::get(); return c::FieldRead<StoredDistribution>::read(access, std::get<3>(fields_.get<0>()));
+    }
+    std::vector<Orders> required_child_ordering() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<std::vector<StoredOrdering>>::read(access, std::get<4>(fields_.get<0>())); }
     std::string node_name() const override { return "Properties"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
-    mutable int requirements_reads = 0, partition_reads = 0;
-    bool throw_requirements = false, throw_partition = false;
+    int requirements_reads() const { return std::get<5>(fields_.get<0>()); }
+    int partition_reads() const { return std::get<6>(fields_.get<0>()); }
+    void throw_requirements(bool value) const { std::get<7>(fields_.get<0>()) = value; }
+    void throw_partition(bool value) const { std::get<8>(fields_.get<0>()) = value; }
+    void Trace(cppgc::Visitor *visitor) const override { SparkPlan::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children cs) const override { return std::make_shared<Properties>(cs, partitioning_, ordering_, required_, required_orders_); }
-    Ptr copy_with_expressions(Expressions es) const override { check(es.empty(), "property fixture has no compute expressions"); return copy_with_children(children_); }
-    bool same_parameters(const e::SparkPlan &p) const override { return this == &p; }
+    Ptr copy_with_children(Children children) const override {
+        auto access = c::CurrentAccess::get();
+        auto required = c::FieldRead<StoredDistribution>::read(access, std::get<3>(fields_.get<0>()));
+        return make_node<Properties>(children, partitioning(), output_ordering(), std::move(required), required_child_ordering());
+    }
+    Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(), "property fixture has no compute expressions"); auto values = children(); return copy_with_children({values.begin(), values.end()}); }
+    bool same_parameters(const e::SparkPlan &plan) const override { return this == &plan; }
     size_t parameter_hash() const override { return 0; }
-    BatchRDDPtr do_execute() const override { throw std::logic_error("no native data backend in metadata fixture"); }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("no native data backend in metadata fixture"); }
 private:
-    const Children children_;
-    const c::PartitioningPtr partitioning_;
-    const Orders ordering_;
-    const std::vector<Dist> required_;
-    const std::vector<Orders> required_orders_;
+    c::PartitioningPtr partitioning() const { return c::CurrentAccess::get().local(std::get<1>(fields_.get<0>())); }
+    mutable c::PlanningFields<Stored> fields_;
 };
-std::shared_ptr<Properties> clustered(e::SparkPlan::Ptr l, e::SparkPlan::Ptr r, Keys lk, Keys rk) {
-    auto provided = std::make_shared<c::PartitioningCollection>(std::vector<c::PartitioningPtr>{l->output_partitioning(), r->output_partitioning()});
-    return std::make_shared<Properties>(e::SparkPlan::Children{l,r}, provided, ascending(lk),
-        std::vector<Dist>{std::make_shared<c::ClusteredDistribution>(lk), std::make_shared<c::ClusteredDistribution>(rk)},
+e::PlanningBorrow<const Properties> clustered(e::SparkPlan::Ptr l, e::SparkPlan::Ptr r, Keys lk, Keys rk) {
+    auto provided = make_node<c::PartitioningCollection>(std::vector<c::PartitioningPtr>{l->output_partitioning(), r->output_partitioning()});
+    return make_node<Properties>(e::SparkPlan::Children{l,r}, provided, ascending(lk),
+        std::vector<Dist>{make_node<c::ClusteredDistribution>(lk), make_node<c::ClusteredDistribution>(rk)},
         std::vector<Orders>{ascending(lk), ascending(rk)});
 }
-std::shared_ptr<Properties> leaf(Keys partition_keys, Keys order_keys, int count) {
-    return std::make_shared<Properties>(e::SparkPlan::Children{}, std::make_shared<c::HashPartitioning>(partition_keys, count), ascending(order_keys));
+e::PlanningBorrow<const Properties> leaf(Keys partition_keys, Keys order_keys, int count) {
+    return make_node<Properties>(e::SparkPlan::Children{}, make_node<c::HashPartitioning>(partition_keys, count), ascending(order_keys));
 }
 Keys select(const Keys &keys, const std::vector<int> &positions) { Keys result; for (auto i : positions) result.push_back(keys.at(i)); return result; }
 void upstream_flat_matrix() {
@@ -62,8 +90,8 @@ void upstream_flat_matrix() {
         auto l = leaf(select(a,left), lk, ln), r = leaf(select(b,right), rk, rn);
         // Leave root guarantee unknown here so inconsistent child counts can be
         // rejected by ValidateRequirements rather than by Collection construction.
-        auto plan = std::make_shared<Properties>(e::SparkPlan::Children{l,r}, std::make_shared<c::UnknownPartitioning>(0), Orders{},
-            std::vector<Dist>{std::make_shared<c::ClusteredDistribution>(lk), std::make_shared<c::ClusteredDistribution>(rk)}, std::vector<Orders>{ascending(lk),ascending(rk)});
+        auto plan = make_node<Properties>(e::SparkPlan::Children{l,r}, make_node<c::UnknownPartitioning>(0), Orders{},
+            std::vector<Dist>{make_node<c::ClusteredDistribution>(lk), make_node<c::ClusteredDistribution>(rk)}, std::vector<Orders>{ascending(lk),ascending(rk)});
         check(V::validate(*plan) == expected, "fixed ValidateRequirementsSuite flat matrix");
     };
     test({0,1,2},{1},{1},5,5,true);
@@ -74,7 +102,7 @@ void upstream_flat_matrix() {
     test({0,1,2},{0,1,2},{0,1,2},12,10,false);
     auto a = key("a"), b = key("b");
     auto one_hash = leaf({a},{a},1);
-    auto single = std::make_shared<Properties>(e::SparkPlan::Children{}, c::SinglePartition::instance(), ascending({b}));
+    auto single = make_node<Properties>(e::SparkPlan::Children{}, c::SinglePartition::instance(), ascending({b}));
     check(V::validate(*clustered(one_hash,single,{a},{b})), "source Hash(1) / Single compatible");
 }
 void upstream_nested_matrix() {
@@ -92,8 +120,8 @@ void upstream_nested_matrix() {
     Keys a{key("a"),key("b")}, b{key("c"),key("d")}, d{key("e"),key("f")};
     auto l=leaf(a,a,5), r=leaf(b,b,5);
     Orders equiv;
-    for (size_t i=0;i<a.size();++i) equiv.push_back(std::make_shared<c::SortOrder>(a[i],c::SortDirection::ascending(),Keys{b[i]}));
-    auto inner=std::make_shared<Properties>(e::SparkPlan::Children{l,r},std::make_shared<c::PartitioningCollection>(std::vector<c::PartitioningPtr>{l->output_partitioning(),r->output_partitioning()}),equiv,std::vector<Dist>{std::make_shared<c::ClusteredDistribution>(a),std::make_shared<c::ClusteredDistribution>(b)},std::vector<Orders>{ascending(a),ascending(b)});
+    for (size_t i=0;i<a.size();++i) equiv.push_back(make_node<c::SortOrder>(a[i],c::SortDirection::ascending(),Keys{b[i]}));
+    auto inner=make_node<Properties>(e::SparkPlan::Children{l,r},make_node<c::PartitioningCollection>(std::vector<c::PartitioningPtr>{l->output_partitioning(),r->output_partitioning()}),equiv,std::vector<Dist>{make_node<c::ClusteredDistribution>(a),make_node<c::ClusteredDistribution>(b)},std::vector<Orders>{ascending(a),ascending(b)});
     check(V::validate(*clustered(leaf(d,d,5),inner,d,b)), "nested use of second partitioning alternative and ordering equivalences");
     test({{0,0},{1,1}},{{1,1},{0,0}},false);
     test({{0,0},{1,1}},{{1,4},{0,3}},false);
@@ -105,35 +133,35 @@ void upstream_nested_matrix() {
 void ordering_root_and_errors() {
     auto a=key("a"), b=key("b");
     auto child=leaf({a},{a,b},8);
-    auto parent=[&](Orders orders, Dist dist) { return std::make_shared<Properties>(e::SparkPlan::Children{child},std::make_shared<c::UnknownPartitioning>(0),Orders{},std::vector<Dist>{std::move(dist)},std::vector<Orders>{orders}); };
-    check(V::validate(*parent(ascending({a}),std::make_shared<c::UnspecifiedDistribution>())), "ordering prefix accepted");
-    check(!V::validate(*parent(ascending({b}),std::make_shared<c::UnspecifiedDistribution>())), "wrong ordering rejected");
-    check(!V::validate(*parent({std::make_shared<c::SortOrder>(a,c::SortDirection::descending())},std::make_shared<c::UnspecifiedDistribution>())), "direction respected");
-    check(!V::validate(*parent({std::make_shared<c::SortOrder>(a,c::SortDirection::ascending(),c::NullOrdering::nulls_last())},std::make_shared<c::UnspecifiedDistribution>())), "null order respected");
-    check(!V::validate(*parent({},std::make_shared<c::AllTuples>())), "distributed input cannot satisfy AllTuples");
-    check(V::validate(*child,c::ClusteredDistribution({a})) && !V::validate(*child,c::AllTuples()), "root distribution overload");
-    auto unknown=std::make_shared<Properties>(); check(V::validate(*unknown) && !V::validate(*unknown,c::AllTuples()), "unknown leaf is not implicitly single");
-    auto malformed=std::make_shared<Properties>(e::SparkPlan::Children{child});
+    auto parent=[&](Orders orders, Dist dist) { return make_node<Properties>(e::SparkPlan::Children{child},make_node<c::UnknownPartitioning>(0),Orders{},std::vector<Dist>{std::move(dist)},std::vector<Orders>{orders}); };
+    check(V::validate(*parent(ascending({a}),make_node<c::UnspecifiedDistribution>())), "ordering prefix accepted");
+    check(!V::validate(*parent(ascending({b}),make_node<c::UnspecifiedDistribution>())), "wrong ordering rejected");
+    check(!V::validate(*parent({make_node<c::SortOrder>(a,c::SortDirection::descending())},make_node<c::UnspecifiedDistribution>())), "direction respected");
+    check(!V::validate(*parent({make_node<c::SortOrder>(a,c::SortDirection::ascending(),c::NullOrdering::nulls_last())},make_node<c::UnspecifiedDistribution>())), "null order respected");
+    check(!V::validate(*parent({},make_node<c::AllTuples>())), "distributed input cannot satisfy AllTuples");
+    check(V::validate(*child,*make_node<c::ClusteredDistribution>(Keys{a})) && !V::validate(*child,*make_node<c::AllTuples>()), "root distribution overload");
+    auto unknown=make_node<Properties>(); check(V::validate(*unknown) && !V::validate(*unknown,*make_node<c::AllTuples>()), "unknown leaf is not implicitly single");
+    auto malformed=make_node<Properties>(e::SparkPlan::Children{child});
     rejects([&] { V::validate(*malformed); });
-    auto only_order_arity=std::make_shared<Properties>(e::SparkPlan::Children{child},std::make_shared<c::UnknownPartitioning>(0),Orders{},std::vector<Dist>{std::make_shared<c::UnspecifiedDistribution>()});
+    auto only_order_arity=make_node<Properties>(e::SparkPlan::Children{child},make_node<c::UnknownPartitioning>(0),Orders{},std::vector<Dist>{make_node<c::UnspecifiedDistribution>()});
     rejects([&] { V::validate(*only_order_arity); });
-    auto invalid=parent(ascending({b}),std::make_shared<c::UnspecifiedDistribution>());
-    auto bottom_up=std::make_shared<Properties>(e::SparkPlan::Children{invalid}); bottom_up->throw_requirements=true; bottom_up->throw_partition=true;
-    check(!V::validate(*bottom_up,c::AllTuples()) && bottom_up->requirements_reads==0 && bottom_up->partition_reads==0, "recursive failure short circuits parent getters and root requirement");
-    auto later_child=std::make_shared<Properties>(); later_child->throw_requirements=true;
-    auto stop_siblings=std::make_shared<Properties>(e::SparkPlan::Children{invalid,later_child});
-    check(!V::validate(*stop_siblings) && later_child->requirements_reads==0, "children forall short circuits later siblings");
+    auto invalid=parent(ascending({b}),make_node<c::UnspecifiedDistribution>());
+    auto bottom_up=make_node<Properties>(e::SparkPlan::Children{invalid}); bottom_up->throw_requirements(true); bottom_up->throw_partition(true);
+    check(!V::validate(*bottom_up,*make_node<c::AllTuples>()) && bottom_up->requirements_reads()==0 && bottom_up->partition_reads()==0, "recursive failure short circuits parent getters and root requirement");
+    auto later_child=make_node<Properties>(); later_child->throw_requirements(true);
+    auto stop_siblings=make_node<Properties>(e::SparkPlan::Children{invalid,later_child});
+    check(!V::validate(*stop_siblings) && later_child->requirements_reads()==0, "children forall short circuits later siblings");
     auto third=leaf({a},{a},12);
-    auto all_clustered=std::make_shared<Properties>(e::SparkPlan::Children{child,child,third},std::make_shared<c::UnknownPartitioning>(0),Orders{},std::vector<Dist>(3,std::make_shared<c::ClusteredDistribution>(Keys{a})),std::vector<Orders>(3));
+    auto all_clustered=make_node<Properties>(e::SparkPlan::Children{child,child,third},make_node<c::UnknownPartitioning>(0),Orders{},std::vector<Dist>(3,make_node<c::ClusteredDistribution>(Keys{a})),std::vector<Orders>(3));
     check(!V::validate(*all_clustered), "compatibility checks all tail specs including third child");
-    auto throwing=std::make_shared<Properties>(); throwing->throw_partition=true;
-    rejects([&] { V::validate(*throwing,c::AllTuples()); });
-    check(!V::validate(*parent({},std::make_shared<c::ClusteredDistribution>(Keys{b}))), "unsatisfied clustered key returns false");
+    auto throwing=make_node<Properties>(); throwing->throw_partition(true);
+    rejects([&] { V::validate(*throwing,*make_node<c::AllTuples>()); });
+    check(!V::validate(*parent({},make_node<c::ClusteredDistribution>(Keys{b}))), "unsatisfied clustered key returns false");
     // A mixed list bypasses the co-partitioning branch in fixed Spark, even if
     // the two clustered sides differ; do not strengthen this into another rule.
     auto other=leaf({b},{b},12);
-    auto mixed=std::make_shared<Properties>(e::SparkPlan::Children{child,other,unknown},std::make_shared<c::UnknownPartitioning>(0),Orders{},std::vector<Dist>{std::make_shared<c::ClusteredDistribution>(Keys{a}),std::make_shared<c::ClusteredDistribution>(Keys{b}),std::make_shared<c::UnspecifiedDistribution>()},std::vector<Orders>(3));
+    auto mixed=make_node<Properties>(e::SparkPlan::Children{child,other,unknown},make_node<c::UnknownPartitioning>(0),Orders{},std::vector<Dist>{make_node<c::ClusteredDistribution>(Keys{a}),make_node<c::ClusteredDistribution>(Keys{b}),make_node<c::UnspecifiedDistribution>()},std::vector<Orders>(3));
     check(V::validate(*mixed), "source all-clustered gate excludes mixed requirements");
 }
 }
-int main() { try { upstream_flat_matrix(); upstream_nested_matrix(); ordering_root_and_errors(); std::cout << "ValidateRequirements source contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try { e::PlanningHeapHost host; host.invoke([](e::PlanningOwnerAccess &) { upstream_flat_matrix(); upstream_nested_matrix(); ordering_root_and_errors(); }); host.collect(); host.close(); std::cout << "ValidateRequirements source contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

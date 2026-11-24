@@ -90,7 +90,11 @@ PartitioningPtr OrderedDistribution::create_partitioning(int32_t count) const {
     auto access = execution::CurrentAccess::get(); return NodeFactory<RangePartitioning>::make(access, ordering(),count);}
 bool BroadcastMode::operator==(const BroadcastMode &other) const {return this==&other || (typeid(*this)==typeid(other) && same_parameters(other));}
 BroadcastMode::Ptr IdentityBroadcastMode::instance() {
-    auto access = execution::CurrentAccess::get();  return NodeFactory<IdentityBroadcastMode>::make(access); }
+    auto access = execution::CurrentAccess::get();
+    return access.host_service<IdentityBroadcastMode>("physical.identity_broadcast_mode", [](execution::PlanningOwnerAccess &owner) {
+        return NodeFactory<IdentityBroadcastMode>::make(owner);
+    });
+}
 BroadcastDistribution::Prepared BroadcastDistribution::prepare(execution::PlanningOwnerAccess &access, BroadcastMode::Ptr mode) {
     require(bool(mode), "missing broadcast mode");
     return {{{access.member(mode)}}};
@@ -104,7 +108,11 @@ bool Partitioning::satisfies0(const Distribution &required) const {return dynami
 ShuffleSpecPtr Partitioning::create_shuffle_spec(const ClusteredDistribution &,ShuffleSpecOptions) const {throw std::logic_error("Unexpected partitioning for ShuffleSpec");}
 bool Partitioning::operator==(const Partitioning &other) const {return this==&other || (typeid(*this)==typeid(other) && same_partitioning_parameters(other));}
 PartitioningPtr SinglePartition::instance() {
-    auto access = execution::CurrentAccess::get();  return NodeFactory<SinglePartition>::make(access); }
+    auto access = execution::CurrentAccess::get();
+    return access.host_service<SinglePartition>("physical.single_partition", [](execution::PlanningOwnerAccess &owner) {
+        return NodeFactory<SinglePartition>::make(owner);
+    });
+}
 bool SinglePartition::satisfies0(const Distribution &required) const {return !dynamic_cast<const BroadcastDistribution *>(&required);}
 ShuffleSpecPtr SinglePartition::create_shuffle_spec(const ClusteredDistribution &,ShuffleSpecOptions) const {return SinglePartitionShuffleSpec::instance();}
 HashPartitioningLike::GCBase HashPartitioningLike::prepare_base(execution::PlanningOwnerAccess &access, Children keys) {
@@ -235,7 +243,11 @@ bool BroadcastPartitioning::satisfies0(const Distribution &required) const {if (
 bool BroadcastPartitioning::same_partitioning_parameters(const Partitioning &other) const {return *mode()==*static_cast<const BroadcastPartitioning &>(other).mode();}
 PartitioningPtr ShuffleSpec::create_partitioning(const Expression::Children &) const {throw std::logic_error("ShuffleSpec createPartitioning is unsupported");}
 ShuffleSpecPtr SinglePartitionShuffleSpec::instance() {
-    auto access = execution::CurrentAccess::get();  return NodeFactory<SinglePartitionShuffleSpec>::make(access); }
+    auto access = execution::CurrentAccess::get();
+    return access.host_service<SinglePartitionShuffleSpec>("physical.single_partition_shuffle_spec", [](execution::PlanningOwnerAccess &owner) {
+        return NodeFactory<SinglePartitionShuffleSpec>::make(owner);
+    });
+}
 bool RangeShuffleSpec::is_compatible_with(const ShuffleSpec &other) const {if (dynamic_cast<const SinglePartitionShuffleSpec *>(&other)) return num_partitions()==1;return collection_compatible(*this,other);}
 HashShuffleSpec::Prepared HashShuffleSpec::prepare(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const HashPartitioning> partitioning,
