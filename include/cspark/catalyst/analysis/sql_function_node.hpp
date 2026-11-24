@@ -16,37 +16,61 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "cspark/catalyst/catalog/sql_function.hpp"
+#include "cspark/catalyst/catalog/planning_native_sql_function.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
 namespace cspark::catalyst {
 class SQLFunctionNode final : public UnaryNode {
+private:
+    using NativeFunction = QualifiedNative<std::shared_ptr<const SQLFunction>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<NativeFunction> fields;
+    };
+    friend struct NodeFactory<SQLFunctionNode>;
+    static GCArgs prepare(PlanningOwnerAccess &, std::shared_ptr<const SQLFunction>, Ptr);
 public:
-    SQLFunctionNode(std::shared_ptr<const SQLFunction>,Ptr child);
-    const auto &function() const { return function_; }
+    SQLFunctionNode(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    const std::shared_ptr<const SQLFunction> &function() const { return fields_.get<0>().get(); }
+    void Trace(cppgc::Visitor *visitor) const { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "SQLFunctionNode"; }
-    std::string arg_string(size_t) const override { return function_->name().to_string(); }
+    std::string arg_string(size_t) const override { return function()->name().to_string(); }
     std::string code_arguments() const override { return arg_string(0)+","+child()->as_code(); }
-    JsonFields json_fields() const override { return {{"function",quote_json(function_->name().to_string())},{"child",child()->to_json()}}; }
+    JsonFields json_fields() const override { return {{"function",quote_json(function()->name().to_string())},{"child",child()->to_json()}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
-    bool same_parameters(const LogicalPlan &p) const override { return *function_==*static_cast<const SQLFunctionNode &>(p).function_; }
-    size_t parameter_hash() const override { return function_->hash_code(); }
-private:const std::shared_ptr<const SQLFunction> function_;
+    bool same_parameters(const LogicalPlan &p) const override { return *function()==*static_cast<const SQLFunctionNode &>(p).function(); }
+    size_t parameter_hash() const override { return function()->hash_code(); }
+private:
+    PlanningFields<NativeFunction> fields_;
 };
 class SQLTableFunction final : public LeafNode {
+private:
+    using NativeFunction = QualifiedNative<std::shared_ptr<const SQLFunction>>;
+    using StoredInputs = std::vector<cppgc::Member<const Expression>>;
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<std::string, NativeFunction, StoredInputs, StoredOutput> fields;
+    };
+    friend struct NodeFactory<SQLTableFunction>;
+    static GCArgs prepare(PlanningOwnerAccess &, std::string, std::shared_ptr<const SQLFunction>, Expressions, Attributes);
 public:
-    SQLTableFunction(std::string name,std::shared_ptr<const SQLFunction>,Expressions inputs,Attributes output);
-    const auto &name() const { return name_; }
-    const auto &function() const { return function_; }
-    const auto &inputs() const { return inputs_; }
-    Attributes output() const override { return output_; }
+    SQLTableFunction(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    const std::string &name() const { return fields_.get<0>(); }
+    const std::shared_ptr<const SQLFunction> &function() const { return fields_.get<1>().get(); }
+    Expressions inputs() const;
+    Attributes output() const override;
+    void Trace(cppgc::Visitor *visitor) const { LeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "SQLTableFunction"; }
-    std::string arg_string(size_t) const override { return name_; }
-    std::string code_arguments() const override { return quote_json(name_); }
-    JsonFields json_fields() const override { return {{"name",quote_json(name_)}}; }
+    std::string arg_string(size_t) const override { return name(); }
+    std::string code_arguments() const override { return quote_json(name()); }
+    JsonFields json_fields() const override { return {{"name",quote_json(name())}}; }
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_expressions(Expressions) const override;
@@ -55,9 +79,6 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::SQL_TABLE_FUNCTION}; }
 private:
-    const std::string name_;
-    const std::shared_ptr<const SQLFunction> function_;
-    const Expressions inputs_;
-    const Attributes output_;
+    PlanningFields<std::string, NativeFunction, StoredInputs, StoredOutput> fields_;
 };
 } // namespace cspark::catalyst
