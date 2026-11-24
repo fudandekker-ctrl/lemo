@@ -701,7 +701,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 
 
 <a id="range-port-map"></a>
-规划图迁移分支已完整适配原spark_native_empty_relation注册夹具：可变MetadataState以实际Member/FieldCodec保输出与排序，Original/Planner/LP/PP走NodeFactory，保动态LP输出与冻结PP/排序/streaming的不同读取时机。原24处check、12处rejects与全部字符串预期保持，包括未知分布0、零列native结果、索引碰撞、隐藏LogicalQueryStage及scalar子查询拒绝。未新增零partition RDD执行或放宽AQE生命周期门禁；尚未构建/运行，留后续原生包集中验证，新独立审查未执行。
+规划图迁移分支已完整适配原spark_native_empty_relation注册夹具：可变MetadataState以实际Member/FieldCodec保输出与排序，Original/Planner/LP/PP走NodeFactory，保动态LP输出与冻结PP/排序/streaming的不同读取时机。原24处check、12处rejects与全部字符串预期保持，包括未知分布0、零列native结果、索引碰撞、隐藏LogicalQueryStage及scalar子查询拒绝。未新增零partition RDD执行或放宽AQE生命周期门禁；collector370c1940f的[Empty/Filter/Union集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-empty-filter-union-r2/report.json)三项构建及原场景执行全部通过，包括本项非child provenance、native零列、索引碰撞与隐藏Stage拒绝；新独立审查未执行，不作为零partition生产执行证明。
 
 ## Range实施前源码对应与永久接口清单
 
