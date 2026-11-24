@@ -26,63 +26,63 @@
 namespace cspark::catalyst {
 namespace {
 Expression::Ptr trim_alias(const LogicalPlan::Named &expression) {
-    if (const auto alias = std::dynamic_pointer_cast<const UnresolvedAlias>(expression)) return alias->child();
-    if (const auto alias = std::dynamic_pointer_cast<const Alias>(expression)) return alias->child();
-    if (const auto alias = std::dynamic_pointer_cast<const MultiAlias>(expression)) return alias->child();
+    if (const auto alias = CurrentAccess::get().cast<const UnresolvedAlias>(expression)) return alias->child();
+    if (const auto alias = CurrentAccess::get().cast<const Alias>(expression)) return alias->child();
+    if (const auto alias = CurrentAccess::get().cast<const MultiAlias>(expression)) return alias->child();
     return expression;
 }
 struct AliasedGenerator {
-    std::shared_ptr<const Generator> generator;
+    PlanningBorrow<const Generator> generator;
     std::vector<std::string> names;
     bool outer;
 };
 std::optional<AliasedGenerator> aliased_generator(const Expression::Ptr &expression) {
     Expression::Ptr child;
     std::vector<std::string> names;
-    if (const auto alias = std::dynamic_pointer_cast<const Alias>(expression)) { child = alias->child(); names = {alias->name()}; }
-    else if (const auto alias = std::dynamic_pointer_cast<const MultiAlias>(expression)) { child = alias->child(); names = alias->names(); }
+    if (const auto alias = CurrentAccess::get().cast<const Alias>(expression)) { child = alias->child(); names = {alias->name()}; }
+    else if (const auto alias = CurrentAccess::get().cast<const MultiAlias>(expression)) { child = alias->child(); names = alias->names(); }
     else return {};
-    auto generator = std::dynamic_pointer_cast<const Generator>(child);
+    auto generator = CurrentAccess::get().cast<const Generator>(child);
     if (!generator) return {};
     bool outer = false;
-    if (const auto wrapper = std::dynamic_pointer_cast<const GeneratorOuter>(generator)) { generator = wrapper->generator(); outer = true; }
+    if (const auto wrapper = CurrentAccess::get().cast<const GeneratorOuter>(generator)) { generator = wrapper->generator(); outer = true; }
     if (!generator->resolved()) return {};
     return AliasedGenerator{generator, std::move(names), outer};
 }
 bool has_agg_function_in_generator(const Project::ProjectList &expressions) {
     return std::any_of(expressions.begin(), expressions.end(), [](const auto &expression) {
         return expression->exists([](const Expression::Ptr &node) {
-            const auto generator = std::dynamic_pointer_cast<const Generator>(node);
+            const auto generator = CurrentAccess::get().cast<const Generator>(node);
             if (!generator) return false;
-            return std::any_of(generator->children().begin(), generator->children().end(), [](const auto &child) {
-                return child->exists([](const auto &e) { return bool(std::dynamic_pointer_cast<const AggregateFunction>(e)); });
-            });
+            return [&] { const auto planning_range_0 = generator->children(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &child) {
+                return child->exists([](const auto &e) { return bool(CurrentAccess::get().cast<const AggregateFunction>(e)); });
+            }); }();
         });
     });
 }
 }
 bool ExtractGenerator::has_generator(const Expression::Ptr &expression) {
-    return expression->exists([](const Expression::Ptr &node) { return bool(std::dynamic_pointer_cast<const Generator>(node)); });
+    return expression->exists([](const Expression::Ptr &node) { return bool(CurrentAccess::get().cast<const Generator>(node)); });
 }
 bool ExtractGenerator::has_nested_generator(const LogicalPlan::Named &expression) {
-    const auto trimmed = std::dynamic_pointer_cast<const NamedExpression>(trim_non_top_level_aliases(expression));
+    const auto trimmed = CurrentAccess::get().cast<const NamedExpression>(trim_non_top_level_aliases(expression));
     if (!trimmed) throw std::logic_error("generator alias trimming lost named expression");
     auto child = trim_alias(trimmed);
     // Only Alias, MultiAlias and UnresolvedAlias may directly wrap a generator.
     if (child == trimmed) return has_generator(trimmed);
-    auto generator = std::dynamic_pointer_cast<const Generator>(child);
+    auto generator = CurrentAccess::get().cast<const Generator>(child);
     if (!generator) return has_generator(trimmed);
-    while (const auto wrapper = std::dynamic_pointer_cast<const GeneratorOuter>(generator)) generator = wrapper->generator();
-    return std::any_of(generator->children().begin(), generator->children().end(), has_generator);
+    while (const auto wrapper = CurrentAccess::get().cast<const GeneratorOuter>(generator)) generator = wrapper->generator();
+    return [&] { const auto planning_range_0 = generator->children(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), has_generator); }();
 }
 LogicalPlan::Ptr ExtractGenerator::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null generator extraction plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::GENERATOR); },
         rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-            const auto project = std::dynamic_pointer_cast<const Project>(node);
-            const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(node);
+            const auto project = CurrentAccess::get().cast<const Project>(node);
+            const auto aggregate = CurrentAccess::get().cast<const Aggregate>(node);
             if (project || aggregate) {
-                const auto &list = project ? project->project_list() : aggregate->aggregate_expressions();
+                const auto &list = project ? project->project_list().to_vector() : aggregate->aggregate_expressions();
                 for (const auto &expression : list) {
                     if (has_nested_generator(expression)) throw QueryCompilationErrors::nested_generator_error(*trim_alias(expression));
                 }
@@ -99,7 +99,7 @@ LogicalPlan::Ptr ExtractGenerator::apply(const Ptr &plan) const {
                 Aggregate::AggregateList new_aggregates;
                 Project::ProjectList projected;
                 for (const auto &expression : list) {
-                    const auto other = std::dynamic_pointer_cast<const NamedExpression>(trim_non_top_level_aliases(expression));
+                    const auto other = CurrentAccess::get().cast<const NamedExpression>(trim_non_top_level_aliases(expression));
                     if (const auto match = aliased_generator(other)) {
                         if (visited) throw std::logic_error("More than one generator found in aggregate");
                         visited = true;
@@ -108,44 +108,44 @@ LogicalPlan::Ptr ExtractGenerator::apply(const Ptr &plan) const {
                         for (size_t i = 0; i < children.size(); ++i) {
                             if (children[i]->foldable()) new_children.push_back(children[i]);
                             else {
-                                auto alias = std::make_shared<Alias>(children[i], "_gen_input_" + std::to_string(i));
+                                auto alias = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, children[i], "_gen_input_" + std::to_string(i)); }();
                                 new_aggregates.push_back(alias); new_children.push_back(alias->to_attribute());
                             }
                         }
-                        auto rewritten = std::dynamic_pointer_cast<const Generator>(match->generator->with_new_children(new_children));
-                        if (match->outer) rewritten = std::make_shared<GeneratorOuter>(rewritten);
-                        if (match->names.size() == 1) projected.push_back(std::make_shared<Alias>(rewritten, match->names[0]));
-                        else projected.push_back(std::make_shared<MultiAlias>(rewritten, match->names));
+                        auto rewritten = CurrentAccess::get().cast<const Generator>(match->generator->with_new_children(new_children));
+                        if (match->outer) rewritten = [&] { auto access = CurrentAccess::get(); return NodeFactory<GeneratorOuter>::make(access, rewritten); }();
+                        if (match->names.size() == 1) projected.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, rewritten, match->names[0]); }());
+                        else projected.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<MultiAlias>::make(access, rewritten, match->names); }());
                     } else {
                         projected.push_back(other->to_attribute()); new_aggregates.push_back(other);
                     }
                 }
-                return std::make_shared<Project>(projected,
-                    std::make_shared<Aggregate>(aggregate->grouping_expressions(), new_aggregates, aggregate->child()));
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, projected,
+                    [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, aggregate->grouping_expressions(), new_aggregates, aggregate->child()); }()); }();
             }
             if (project) {
-                if (has_agg_function_in_generator(project->project_list())) return {};
+                if (has_agg_function_in_generator(project->project_list().to_vector())) return {};
                 for (const auto &expression : project->project_list()) {
-                    if (expression->exists([](const auto &e) { return bool(std::dynamic_pointer_cast<const Star>(e)); })) return {};
+                    if (expression->exists([](const auto &e) { return bool(CurrentAccess::get().cast<const Star>(e)); })) return {};
                 }
-                std::shared_ptr<const Generate> generated;
+                PlanningBorrow<const Generate> generated;
                 Project::ProjectList projected;
                 for (const auto &expression : project->project_list()) {
-                    const auto other = std::dynamic_pointer_cast<const NamedExpression>(trim_non_top_level_aliases(expression));
+                    const auto other = CurrentAccess::get().cast<const NamedExpression>(trim_non_top_level_aliases(expression));
                     const auto match = aliased_generator(other);
                     if (match && !generated && match->generator->children_resolved()) {
-                        generated = std::make_shared<Generate>(match->generator, std::vector<int32_t>{}, match->outer, std::nullopt,
-                            ResolveGenerate::make_generator_output(match->generator, match->names), project->child());
+                        generated = [&] { auto access = CurrentAccess::get(); return NodeFactory<Generate>::make(access, match->generator, std::vector<int32_t>{}, match->outer, std::nullopt,
+                            ResolveGenerate::make_generator_output(match->generator, match->names), project->child()); }();
                         const auto output = generated->nullable_output(); projected.insert(projected.end(), output.begin(), output.end());
                     } else projected.push_back(other);
                 }
-                if (generated) return std::make_shared<Project>(projected, generated);
+                if (generated) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, projected, generated); }();
                 return {};
             }
-            if (const auto generate = std::dynamic_pointer_cast<const Generate>(node)) {
-                if (const auto outer = std::dynamic_pointer_cast<const GeneratorOuter>(generate->generator())) {
-                    return std::make_shared<Generate>(outer->generator(), generate->unrequired_child_index(), true,
-                        generate->qualifier(), generate->generator_output(), generate->child());
+            if (const auto generate = CurrentAccess::get().cast<const Generate>(node)) {
+                if (const auto outer = CurrentAccess::get().cast<const GeneratorOuter>(generate->generator())) {
+                    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Generate>::make(access, outer->generator(), generate->unrequired_child_index(), true,
+                        generate->qualifier(), generate->generator_output(), generate->child()); }();
                 }
                 return {};
             }

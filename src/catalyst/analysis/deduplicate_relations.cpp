@@ -36,22 +36,22 @@ using ExprIdMap = std::unordered_map<std::type_index, std::unordered_set<int64_t
 using Renewed = std::pair<Plan, bool>;
 AttributeSet aliases(const Names &expressions) {
     std::vector<Expression::Ptr> found;
-    for (const auto &e : expressions) if (const auto *a = dynamic_cast<const Alias *>(e.get())) found.push_back(a->to_attribute());
+    for (const auto &e : expressions) if (const auto *a = dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) found.push_back(a->to_attribute());
     return AttributeSet::from_expressions(found);
 }
 Names new_aliases(const Names &expressions) {
     AttributeMap<Named>::Entries entries;
-    for (const auto &e : expressions) if (const auto *a = dynamic_cast<const Alias *>(e.get())) entries.emplace_back(a->to_attribute(), a->new_instance());
+    for (const auto &e : expressions) if (const auto *a = dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) entries.emplace_back(a->to_attribute(), a->new_instance());
     const AttributeMap<Named> mapping(std::move(entries));
     Names result;
     for (const auto &e : expressions) {
-        if (const auto *a = dynamic_cast<const Alias *>(e.get())) result.push_back(*mapping.get(*a->to_attribute()));
+        if (const auto *a = dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) result.push_back(*mapping.get(*a->to_attribute()));
         else result.push_back(e);
     }
     return result;
 }
 AttributePtr fresh_attr(const AttributePtr &a) {
-    auto result = std::dynamic_pointer_cast<const Attribute>(a->new_instance());
+    auto result = CurrentAccess::get().cast<const Attribute>(a->new_instance());
     if (!result) throw std::logic_error("newInstance changed attribute kind");
     return result;
 }
@@ -62,27 +62,27 @@ template<class F> Plan copied(const Plan &old, F action) {
     result->copy_tags_from(*old); return result;
 }
 Names names_of(const Plan &plan) {
-    if (const auto *p = dynamic_cast<const Project *>(plan.get())) return p->project_list();
-    if (const auto *a = dynamic_cast<const Aggregate *>(plan.get())) return a->aggregate_expressions();
-    if (const auto *s = dynamic_cast<const SerializeFromObject *>(plan.get())) return s->serializer();
-    if (const auto *w = dynamic_cast<const Window *>(plan.get())) return w->window_expressions();
+    if (const auto *p = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return p->project_list().to_vector();
+    if (const auto *a = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return a->aggregate_expressions();
+    if (const auto *s = dynamic_cast<const SerializeFromObject *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return s->serializer();
+    if (const auto *w = dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return w->window_expressions();
     throw std::logic_error("unexpected named-output renewal");
 }
 Plan replace_names(const Plan &old, Names names) {
     return copied(old, [&]() -> Plan {
-        if (const auto *p = dynamic_cast<const Project *>(old.get())) return std::make_shared<Project>(names, p->child(), p->projection_options());
-        if (const auto *a = dynamic_cast<const Aggregate *>(old.get())) return std::make_shared<Aggregate>(a->grouping_expressions(), names, a->child(), a->hint());
-        if (const auto *s = dynamic_cast<const SerializeFromObject *>(old.get())) return std::make_shared<SerializeFromObject>(names, s->child());
-        if (const auto *w = dynamic_cast<const Window *>(old.get())) return std::make_shared<Window>(names, w->partition_spec(), w->order_spec(), w->child(), w->hint());
+        if (const auto *p = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, names, p->child(), p->projection_options()); }();
+        if (const auto *a = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, a->grouping_expressions(), names, a->child(), a->hint()); }();
+        if (const auto *s = dynamic_cast<const SerializeFromObject *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<SerializeFromObject>::make(access, names, s->child()); }();
+        if (const auto *w = dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Window>::make(access, names, w->partition_spec(), w->order_spec(), w->child(), w->hint()); }();
         throw std::logic_error("unexpected named-output replacement");
     });
 }
 Plan replace_outputs(const Plan &old, Attrs output) {
     return copied(old, [&]() -> Plan {
-        if (const auto *g = dynamic_cast<const Generate *>(old.get())) return std::make_shared<Generate>(g->generator(), g->unrequired_child_index(), g->outer(), g->qualifier(), output, g->child());
-        if (const auto *e = dynamic_cast<const Expand *>(old.get())) return std::make_shared<Expand>(e->projections(), output, e->child());
-        if (const auto *s = dynamic_cast<const ScriptTransformation *>(old.get())) return std::make_shared<ScriptTransformation>(s->script(), output, s->child(), s->ioschema());
-        if (const auto *a = dynamic_cast<const AttachDistributedSequence *>(old.get())) return std::make_shared<AttachDistributedSequence>(output.at(0), a->child());
+        if (const auto *g = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Generate>::make(access, g->generator(), g->unrequired_child_index(), g->outer(), g->qualifier(), output, g->child()); }();
+        if (const auto *e = dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Expand>::make(access, e->projections(), output, e->child()); }();
+        if (const auto *s = dynamic_cast<const ScriptTransformation *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<ScriptTransformation>::make(access, s->script(), output, s->child(), s->ioschema()); }();
+        if (const auto *a = dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = old; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<AttachDistributedSequence>::make(access, output.at(0), a->child()); }();
         throw std::logic_error("unexpected explicit-output replacement");
     });
 }
@@ -95,7 +95,7 @@ Renewed deduplicate(ExprIdMap &existing, const Plan &plan) {
         auto renewed = renew(existing, child); children.push_back(renewed.first); changed |= renewed.second;
     }
     auto subqueries = plan->transform_expressions([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>(expression.get())) {
+        if (const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             auto renewed = renew(existing, subquery->plan()); changed |= renewed.second;
             return subquery->with_new_plan(renewed.first);
         }
@@ -118,27 +118,27 @@ Renewed renew(ExprIdMap &existing, const Plan &plan) {
     if (plan->is_streaming()) return {plan, false};
     auto renewed = deduplicate(existing, plan);
     const auto &current = renewed.first;
-    const bool renewable = dynamic_cast<const MultiInstanceRelation *>(current.get()) || dynamic_cast<const Project *>(current.get()) ||
-        dynamic_cast<const Aggregate *>(current.get()) || dynamic_cast<const SerializeFromObject *>(current.get()) ||
-        dynamic_cast<const Window *>(current.get()) || dynamic_cast<const Generate *>(current.get()) ||
-        dynamic_cast<const Expand *>(current.get()) || dynamic_cast<const AttachDistributedSequence *>(current.get()) ||
-        dynamic_cast<const ScriptTransformation *>(current.get());
+    const bool renewable = dynamic_cast<const MultiInstanceRelation *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const SerializeFromObject *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const ScriptTransformation *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!renewable || !current->resolved()) return renewed;
     Attrs tracked;
     std::function<Plan()> replace;
-    if (const auto *m = dynamic_cast<const MultiInstanceRelation *>(current.get())) {
+    if (const auto *m = dynamic_cast<const MultiInstanceRelation *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         tracked = current->output(); replace = [=] { return m->new_instance(); };
-    } else if (dynamic_cast<const Project *>(current.get()) || dynamic_cast<const Aggregate *>(current.get())) {
+    } else if (dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         tracked = aliases(names_of(current)).to_seq(); replace = [=] { return replace_names(current, new_aliases(names_of(current))); };
-    } else if (dynamic_cast<const SerializeFromObject *>(current.get()) || dynamic_cast<const Window *>(current.get())) {
+    } else if (dynamic_cast<const SerializeFromObject *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         for (const auto &n : names_of(current)) tracked.push_back(n->to_attribute());
         replace = [=] { return replace_names(current, fresh_names(names_of(current))); };
-    } else if (const auto *g = dynamic_cast<const Generate *>(current.get())) {
+    } else if (const auto *g = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         tracked = g->generator_output(); replace = [=] { return replace_outputs(current, fresh_attrs(g->generator_output())); };
-    } else if (dynamic_cast<const Expand *>(current.get()) || dynamic_cast<const AttachDistributedSequence *>(current.get())) {
+    } else if (dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         tracked = current->produced_attributes().to_seq();
-        replace = [=] { return replace_outputs(current, fresh_attrs(dynamic_cast<const Expand *>(current.get()) ? current->output() : current->produced_attributes().to_seq())); };
-    } else if (dynamic_cast<const ScriptTransformation *>(current.get())) {
+        replace = [=] { return replace_outputs(current, fresh_attrs(dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ? current->output() : current->produced_attributes().to_seq())); };
+    } else if (dynamic_cast<const ScriptTransformation *>([&] { const auto planning_checked_borrow = current; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         tracked = current->output(); replace = [=] { return replace_outputs(current, fresh_attrs(current->output())); };
     } else return renewed;
     if (tracked.empty()) return renewed;
@@ -156,47 +156,47 @@ struct PlanEquals { bool operator()(const Plan &a, const Plan &b) const { return
 using Replacements = std::unordered_map<Plan, Plan, PlanHash, PlanEquals>;
 void collect_conflicts(const Plan &plan, const AttributeSet &conflicts, Replacements &mapping) {
     const auto remember = [&](Plan replacement) { replacement->copy_tags_from(*plan); mapping.insert_or_assign(plan, std::move(replacement)); };
-    if (const auto *m = dynamic_cast<const MultiInstanceRelation *>(plan.get()); m && !plan->output_set().intersect(conflicts).empty()) {
+    if (const auto *m = dynamic_cast<const MultiInstanceRelation *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); m && !plan->output_set().intersect(conflicts).empty()) {
         remember(CurrentOrigin::with_origin(plan->origin(), [&] { return m->new_instance(); })); return;
     }
-    if (dynamic_cast<const SerializeFromObject *>(plan.get()) && !plan->output_set().intersect(conflicts).empty()) {
+    if (dynamic_cast<const SerializeFromObject *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !plan->output_set().intersect(conflicts).empty()) {
         remember(replace_names(plan, fresh_names(names_of(plan)))); return;
     }
-    if (const auto *p = dynamic_cast<const Project *>(plan.get())) {
-        const auto named_aliases = aliases(p->project_list());
-        if (!named_aliases.intersect(conflicts).empty()) { remember(replace_names(plan, new_aliases(p->project_list()))); return; }
+    if (const auto *p = dynamic_cast<const Project *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+        const auto named_aliases = aliases(p->project_list().to_vector());
+        if (!named_aliases.intersect(conflicts).empty()) { remember(replace_names(plan, new_aliases(p->project_list().to_vector()))); return; }
         bool outer_conflict = false;
-        for (const auto &e : p->project_list()) if (const auto *o = dynamic_cast<const OuterReference *>(e.get())) outer_conflict |= conflicts.contains(*o->to_attribute());
+        for (const auto &e : p->project_list()) if (const auto *o = dynamic_cast<const OuterReference *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) outer_conflict |= conflicts.contains(*o->to_attribute());
         if (outer_conflict) {
             Names expressions;
             for (const auto &e : p->project_list()) {
-                if (const auto *o = dynamic_cast<const OuterReference *>(e.get()); o && conflicts.contains(*o->to_attribute())) expressions.push_back(std::make_shared<Alias>(e, o->name()));
+                if (const auto *o = dynamic_cast<const OuterReference *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); o && conflicts.contains(*o->to_attribute())) expressions.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, e, o->name()); }());
                 else expressions.push_back(e);
             }
             remember(replace_names(plan, std::move(expressions))); return;
         }
         if (named_aliases.size() == p->project_list().size()) return;
     }
-    if (const auto *a = dynamic_cast<const Aggregate *>(plan.get())) {
+    if (const auto *a = dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         const auto named_aliases = aliases(a->aggregate_expressions());
         if (!named_aliases.intersect(conflicts).empty()) { remember(replace_names(plan, new_aliases(a->aggregate_expressions()))); return; }
         if (named_aliases.size() == a->aggregate_expressions().size()) return;
     }
-    if (dynamic_cast<const AttachDistributedSequence *>(plan.get()) && !plan->produced_attributes().intersect(conflicts).empty()) {
+    if (dynamic_cast<const AttachDistributedSequence *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !plan->produced_attributes().intersect(conflicts).empty()) {
         remember(replace_outputs(plan, fresh_attrs(plan->produced_attributes().to_seq()))); return;
     }
-    if (const auto *g = dynamic_cast<const Generate *>(plan.get()); g && !plan->produced_attributes().intersect(conflicts).empty()) {
+    if (const auto *g = dynamic_cast<const Generate *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); g && !plan->produced_attributes().intersect(conflicts).empty()) {
         remember(replace_outputs(plan, fresh_attrs(g->generator_output()))); return;
     }
-    if (const auto *e = dynamic_cast<const Expand *>(plan.get()); e && !plan->produced_attributes().intersect(conflicts).empty()) {
+    if (const auto *e = dynamic_cast<const Expand *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); e && !plan->produced_attributes().intersect(conflicts).empty()) {
         auto output = e->output(); const auto produced = e->produced_attributes();
         for (auto &a : output) if (produced.contains(*a)) a = fresh_attr(a);
         remember(replace_outputs(plan, std::move(output))); return;
     }
-    if (const auto *w = dynamic_cast<const Window *>(plan.get()); w && !w->window_output_set().intersect(conflicts).empty()) {
+    if (const auto *w = dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); w && !w->window_output_set().intersect(conflicts).empty()) {
         remember(replace_names(plan, new_aliases(w->window_expressions()))); return;
     }
-    if (dynamic_cast<const ScriptTransformation *>(plan.get()) && !plan->output_set().intersect(conflicts).empty()) {
+    if (dynamic_cast<const ScriptTransformation *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !plan->output_set().intersect(conflicts).empty()) {
         remember(replace_outputs(plan, fresh_attrs(plan->output()))); return;
     }
     for (const auto &child : plan->children()) collect_conflicts(child, conflicts, mapping);
@@ -224,26 +224,28 @@ LogicalPlan::Ptr DeduplicateRelations::apply(const Ptr &plan) const {
             bits.contains_pattern(TreePattern::EXCEPT) || bits.contains_pattern(TreePattern::UNION) || bits.contains_pattern(TreePattern::COMMAND);
     }, rule_id(), [](const Ptr &p) -> std::optional<Ptr> {
         if (!p->children_resolved()) return p;
-        if (const auto *j = dynamic_cast<const Join *>(p.get()); j && !j->duplicate_resolved() && no_missing_input(j->right()))
-            return copied(p, [&]() -> Plan { return std::make_shared<Join>(j->left(), dedup_right(j->left(), j->right()), j->join_type(), j->condition(), j->hint()); });
-        if (const auto *j = dynamic_cast<const LateralJoin *>(p.get()); j && j->right()->resolved() && !j->duplicate_resolved() && no_missing_input(j->right()->plan()))
-            return copied(p, [&]() -> Plan { return std::make_shared<LateralJoin>(j->left(), std::dynamic_pointer_cast<const LateralSubquery>(j->right()->with_new_plan(dedup_right(j->left(), j->right()->plan()))), j->join_type(), j->condition()); });
-        if (const auto *j = dynamic_cast<const AsOfJoin *>(p.get()); j && !j->duplicate_resolved() && no_missing_input(j->right()))
-            return copied(p, [&]() -> Plan { return std::make_shared<AsOfJoin>(j->left(), dedup_right(j->left(), j->right()), j->as_of_condition(), j->condition(), j->join_type(), j->order_expression(), j->tolerance_assertion()); });
-        if (const auto *i = dynamic_cast<const Intersect *>(p.get()); i && !i->duplicate_resolved() && no_missing_input(i->right()))
-            return copied(p, [&]() -> Plan { return std::make_shared<Intersect>(i->left(), dedup_right(i->left(), i->right()), i->is_all(), i->options()); });
-        if (const auto *e = dynamic_cast<const Except *>(p.get()); e && !e->duplicate_resolved() && no_missing_input(e->right()))
-            return copied(p, [&]() -> Plan { return std::make_shared<Except>(e->left(), dedup_right(e->left(), e->right()), e->is_all(), e->options()); });
-        if (const auto *u = dynamic_cast<const Union *>(p.get()); u && !u->by_name() && !u->duplicate_resolved()) {
+        if (const auto *j = dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && !j->duplicate_resolved() && no_missing_input(j->right()))
+            return copied(p, [&]() -> Plan { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, j->left(), dedup_right(j->left(), j->right()), j->join_type(), j->condition(), j->hint()); }(); });
+        if (const auto *j = dynamic_cast<const LateralJoin *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && j->right()->resolved() && !j->duplicate_resolved() && no_missing_input(j->right()->plan()))
+            return copied(p, [&]() -> Plan { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LateralJoin>::make(access, j->left(), CurrentAccess::get().cast<const LateralSubquery>(j->right()->with_new_plan(dedup_right(j->left(), j->right()->plan()))), j->join_type(), j->condition()); }(); });
+        if (const auto *j = dynamic_cast<const AsOfJoin *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); j && !j->duplicate_resolved() && no_missing_input(j->right()))
+            return copied(p, [&]() -> Plan { return [&] { auto access = CurrentAccess::get(); return NodeFactory<AsOfJoin>::make(access, j->left(), dedup_right(j->left(), j->right()), j->as_of_condition(), j->condition(), j->join_type(), j->order_expression(), j->tolerance_assertion()); }(); });
+        if (const auto *i = dynamic_cast<const Intersect *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); i && !i->duplicate_resolved() && no_missing_input(i->right()))
+            return copied(p, [&]() -> Plan { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Intersect>::make(access, i->left(), dedup_right(i->left(), i->right()), i->is_all(), i->options()); }(); });
+        if (const auto *e = dynamic_cast<const Except *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); e && !e->duplicate_resolved() && no_missing_input(e->right()))
+            return copied(p, [&]() -> Plan { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Except>::make(access, e->left(), dedup_right(e->left(), e->right()), e->is_all(), e->options()); }(); });
+        if (const auto *u = dynamic_cast<const Union *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); u && !u->by_name() && !u->duplicate_resolved()) {
             LogicalPlan::Children tail;
-            for (auto it = u->children().rbegin(); it != u->children().rend(); ++it) {
-                for (auto &child : tail) if (!(*it)->output_set().intersect(child->output_set()).empty()) {
-                    Names project; for (const auto &a : child->output()) project.push_back(std::make_shared<Alias>(a, a->name()));
-                    child = std::make_shared<Project>(std::move(project), child);
+            const auto union_children = u->children();
+            for (size_t index = union_children.size(); index > 0; --index) {
+                const auto previous = union_children[index - 1];
+                for (auto &child : tail) if (!previous->output_set().intersect(child->output_set()).empty()) {
+                    Names project; for (const auto &a : child->output()) project.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, a, a->name()); }());
+                    child = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(project), child); }();
                 }
-                tail.insert(tail.begin(), *it);
+                tail.insert(tail.begin(), previous);
             }
-            return copied(p, [&]() -> Plan { return std::make_shared<Union>(tail, u->by_name(), u->allow_missing_col(), u->options()); });
+            return copied(p, [&]() -> Plan { return [&] { auto access = CurrentAccess::get(); return NodeFactory<Union>::make(access, tail, u->by_name(), u->allow_missing_col(), u->options()); }(); });
         }
         return p;
     });
