@@ -1,3 +1,4 @@
+#include "native_rdd_fixture.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/execution/basic_physical_operators.hpp"
 #include "cspark/execution/limit.hpp"
@@ -51,31 +52,55 @@ private: d::DuckDB database_;d::Connection connection_;
 };
 class Services final : public NativeRDDPlanningServices {
 public:
-    explicit Services(std::shared_ptr<SparkContext> context):context_(std::move(context)){}
+    static std::shared_ptr<Services> create(std::shared_ptr<NativeSparkContext> context) {
+        if(!NativeSparkContext::is_native_safe(context))throw std::invalid_argument("uncertified fixture Context");
+        auto value=std::shared_ptr<Services>(new Services(std::move(context)));value->owner_=value;return value;
+    }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if(!value)throw std::invalid_argument("missing native phase services");
+        auto owner=value->owner_.lock();
+        if(!owner || owner.get()!=value.get() || owner.owner_before(value) || value.owner_before(owner) || !NativeSparkContext::is_native_safe(value->context_))
+            throw std::invalid_argument("foreign native phase services backing");
+    }
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
         ++compilations;return std::make_unique<Compile>();
     }
     mutable int compilations=0;
-private:const std::shared_ptr<SparkContext> context_;
+private: explicit Services(std::shared_ptr<NativeSparkContext> context):context_(std::move(context)){}
+    std::weak_ptr<Services> owner_;const std::shared_ptr<NativeSparkContext> context_;
 };
 class Context final : public TaskContextImpl {
 public:
     Context(int32_t partition,int32_t count):TaskContextImpl(1,0,partition,700+partition,0,count,{},
         std::make_shared<LocalProperties>(),{},{},1){}
 };
-std::shared_ptr<e::datasources::v2::BatchScanExec> physical_scan(const TableDefinition &fixed,
-        const std::string &name,const std::shared_ptr<std::atomic<int>> &splits) {
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::Services>> {
+    static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value){validate(value);return value;}
+    static void validate(const std::shared_ptr<::Services>&value){::Services::validate(value);}
+};
+}
+namespace {
+using Counter=test::native_rdd::Counter;
+e::PlanningBorrow<const e::datasources::v2::BatchScanExec> physical_scan(const TableDefinition &fixed,
+        const std::string &name,Counter splits) {
     BoundRelation relation{9,name,"source",fixed};
     relation.definition.files.clear();relation.definition.object_uris.clear();
     relation.definition.file_statistics.clear();relation.definition.file_row_groups.clear();
-    auto table=std::make_shared<NativeQueryTable>(relation,make_native_fixed_read_builder({{name,fixed}},
-        [splits](physical::SourcePartitionDomain domain){++*splits;return physical::fixed_source_domain_partitions(domain);}));
+    auto access=e::CurrentAccess::get();
+    using Capture=std::tuple<c::QualifiedNative<Counter>>;
+    auto split=NativeFixedSplitProvider::make(access,Capture{c::qualify_native(splits)},
+        [](e::PlanningOwnerAccess &,const Capture &capture,physical::SourcePartitionDomain domain){
+            std::get<0>(capture).get().increment();return physical::fixed_source_domain_partitions(domain);
+        });
+    auto table=test::native_rdd::make<NativeQueryTable>(relation,make_native_fixed_read_builder(access,{{name,fixed}},split));
     auto logical=c::DataSourceV2Relation::create(table);
-    auto optimized=e::datasources::v2::V2ScanRelationPushDown().apply(logical);
-    auto scan=std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(optimized);
+    auto optimized=test::native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(logical);
+    auto scan=test::native_rdd::cast<c::DataSourceV2ScanRelation>(optimized);
     check(bool(scan),"Union fixture requires actual V2 ScanRelation");
-    return std::make_shared<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
+    return test::native_rdd::make<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
         e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
 }
 bool no_union(const d::LogicalOperator &op) {
@@ -118,315 +143,331 @@ std::vector<uint32_t> input_ordinals(const NativeRDDCompiledRegion &compiled) {
     for(const auto &binding:plan.root->GetColumnBindings())result.push_back(input_ordinal(*plan.root,binding));
     return result;
 }
-NativeRDDRegionSelection consumer_selection(const std::shared_ptr<const NativeBatchRDD> &root,
-        const std::shared_ptr<const NativeUnionRDD> &union_rdd) {
-    auto cutoff=root->region();const NativeBatchRDD *current=root.get();
-    while(current!=union_rdd.get()) {
-        const auto narrow=dynamic_cast<const NativeNarrowRDD *>(current);
+NativeRDDRegionSelection consumer_selection(NativeBatchPlanningRDD::Ptr root,
+        e::PlanningBorrow<const NativeUnionPlanningRDD> union_rdd) {
+    auto cutoff=root->region();auto current=root;
+    while(current!=union_rdd) {
+        const auto narrow=test::native_rdd::cast<NativeNarrowPlanningRDD>(current);
         check(narrow && cutoff->children().size()==1,"Union fixture lost its actual consumer chain");
-        cutoff=cutoff->children()[0];current=narrow->parent().get();
+        cutoff=cutoff->children()[0];current=narrow->parent();
     }
-    check(bool(std::dynamic_pointer_cast<const e::UnionExec>(cutoff)) && cutoff->fast_equals(*union_rdd->region()),
+    check(bool(test::native_rdd::cast<e::UnionExec>(cutoff)) && cutoff->fast_equals(*union_rdd->region()),
         "Union fixture failed to find its whole-root cutoff");
     return {root,{{cutoff,union_rdd,native_rdd_task_output_schema(*union_rdd)}}};
 }
 void exercise(const TableDefinition &multiple,TableDefinition single,const TableDefinition &nullable_input) {
-    auto host=std::make_shared<NativeSparkContext>([]{return util::CallSite{"Union fixture","actual ordinary UnionRDD ranges"};},
-        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(host);auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
-    // Actual input data contains no NULL; only the first logical source declares
-    // NOT NULL. Union must retain that source's ExprIds but widen its output.
-    for(auto &column:single.schema)column.nullable=false;
-    auto splits=std::make_shared<std::atomic<int>>(0);
-    auto first=physical_scan(single,"first",splits),second=physical_scan(multiple,"second",splits);
-    auto node=std::make_shared<e::UnionExec>(e::SparkPlan::Children{first,second,first});node->bind_rdd_backend(backend);
-    auto actual=std::dynamic_pointer_cast<NativeUnionRDD>(node->execute());
-    check(actual && actual->parents().size()==3 && actual->parents()[0]==actual->parents()[2] && *splits==2,
-        "Union doExecute lost its repeated actual parent or rediscovered source partitions");
-    actual->validate();
-    check(!actual->partitioner() && actual->region()->output_ordering().empty() &&
-        bool(std::dynamic_pointer_cast<const c::UnknownPartitioning>(actual->region()->output_partitioning())),
-        "ordinary Union invented a partitioner or ordering");
-    const auto first_output=actual->parents()[0]->region()->output(),output=actual->region()->output();
-    check(output.size()==2 && !first_output[0]->nullable() && output[0]->nullable() && output[1]->nullable() &&
-        output[0]->expr_id()==first_output[0]->expr_id() && output[1]->expr_id()==first_output[1]->expr_id(),
-        "Union changed first-side ExprIds or failed actual nullable OR");
-    const auto parts=actual->partitions();const auto deps=actual->dependencies();
-    check(parts->size()==4 && deps->size()==3,"Union did not concatenate 1+2+1 actual partitions");
-    const std::vector<size_t> owners{0,1,1,2};const std::vector<int32_t> local{0,0,1,0};
-    for(size_t i=0;i<parts->size();++i) {
-        const auto part=std::dynamic_pointer_cast<const NativeUnionRDDPartition>(parts->at(i));
-        check(part && part->index()==int32_t(i) && part->parent_index()==owners[i] &&
-            part->parent_partition()==actual->parents()[owners[i]]->partitions()->at(size_t(local[i])),
-            "Union partition changed branch occurrence or actual parent partition");
-        for(size_t side=0;side<deps->size();++side) {
-            const auto dependency=std::dynamic_pointer_cast<rdd::RangeDependency<d::DataChunk>>(deps->at(side));
-            check(dependency && dependency->rdd()==actual->parents()[side] &&
-                dependency->get_parents(int32_t(i))==(side==owners[i]?std::vector<int32_t>{local[i]}:std::vector<int32_t>{}),
-                "Union RangeDependency changed its per-occurrence parent mapping");
+    e::PlanningHeapHost heap;
+    std::vector<std::function<void()>> native_actions;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto host=NativeSparkContext::create_native_safe([]{return util::CallSite{"Union fixture","actual ordinary UnionRDD ranges"};},
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto services=Services::create(host);auto backend=test::native_rdd::backend(services);
+        // Actual input data contains no NULL; only the first logical source declares
+        // NOT NULL. Union must retain that source's ExprIds but widen its output.
+        for(auto &column:single.schema)column.nullable=false;
+        auto splits=Counter::create();
+        auto first=physical_scan(single,"first",splits),second=physical_scan(multiple,"second",splits);
+        auto node=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{first,second,first});node->bind_rdd_backend(backend);
+        auto actual=test::native_rdd::cast<NativeUnionPlanningRDD>(node->execute());
+        check(actual && actual->parents().size()==3 && actual->parents()[0]==actual->parents()[2] && splits.value()==2,
+            "Union doExecute lost its repeated actual parent or rediscovered source partitions");
+        actual->validate();
+        check(!actual->partitioner() && actual->region()->output_ordering().empty() &&
+            bool(test::native_rdd::cast<c::UnknownPartitioning>(actual->region()->output_partitioning())),
+            "ordinary Union invented a partitioner or ordering");
+        const auto first_output=actual->parents()[0]->region()->output(),output=actual->region()->output();
+        check(output.size()==2 && !first_output[0]->nullable() && output[0]->nullable() && output[1]->nullable() &&
+            output[0]->expr_id()==first_output[0]->expr_id() && output[1]->expr_id()==first_output[1]->expr_id(),
+            "Union changed first-side ExprIds or failed actual nullable OR");
+        const auto parts=actual->partitions();const auto deps=actual->dependencies();
+        check(parts->size()==4 && deps->size()==3,"Union did not concatenate 1+2+1 actual partitions");
+        const std::vector<size_t> owners{0,1,1,2};const std::vector<int32_t> local{0,0,1,0};
+        for(size_t i=0;i<parts->size();++i) {
+            const auto part=std::dynamic_pointer_cast<const NativeUnionRDDPartition>(parts->at(i));
+            check(part && part->index()==int32_t(i) && part->parent_index()==owners[i] &&
+                part->parent_partition()==actual->parents()[owners[i]]->partitions()->at(size_t(local[i])),
+                "Union partition changed branch occurrence or actual parent partition");
+            for(size_t side=0;side<deps->size();++side) {
+                const auto dependency=std::dynamic_pointer_cast<rdd::RangeDependency<d::DataChunk>>(deps->at(side));
+                check(dependency && dependency->rdd()==actual->parents()[side]->core() &&
+                    dependency->get_parents(int32_t(i))==(side==owners[i]?std::vector<int32_t>{local[i]}:std::vector<int32_t>{}),
+                    "Union RangeDependency changed its per-occurrence parent mapping");
+            }
+            check(actual->preferred_locations(*part)==actual->parents()[owners[i]]->preferred_locations(*part->parent_partition()),
+                "Union preferred locations differ from its actual parent partition");
         }
-        check(actual->preferred_locations(*part)==actual->parents()[owners[i]]->preferred_locations(*part->parent_partition()),
-            "Union preferred locations differ from its actual parent partition");
-    }
-    const auto inputs=actual->task_inputs();
-    check(inputs.size()==3 && inputs[0].owner==inputs[2].owner && inputs[0].boundary==actual->region()->children()[0] &&
-        inputs[2].boundary==actual->region()->children()[2],"Union lost repeated physical input occurrences");
-    const auto layout=native_rdd_output_layout(*actual);layout.validate(*actual,layout.storage_schema());
-    const Schema storage{{101,"published_k",{TypeKind::BigInt},true},{109,"published_v",{TypeKind::BigInt},true}};
-    for(size_t side=0;side<actual->parents().size();++side) {
-        const auto compiled=compile_native_union_branch(*actual,side,storage);
-        check(compiled.computation && compiled.output_layout && compiled.output_layout->owner()==actual &&
-            compiled.computation->fragment().sources.size()==1 &&
-            compiled.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*actual->parents()[side]) &&
-            compiled.computation->fragment().output_schema==storage && compiled.source_port==1 && compiled.ports.size()==1 &&
-            compiled.ports[0].physical_port==side && compiled.ports[0].native_port==1,
-            "Union branch did not preserve exact actual producer input and common output");
-        // Each phase owns a different immutable port1 source identity/schema.
-        Compile restore;auto plan=restore_native_task_plan(restore.connection(),compiled.computation->fragment());
-        check(plan.root->types.size()==output.size() && no_union(*plan.root),
-            "one Union branch recursively merged actual parent computations");
-    }
-    const auto concat=compile_native_union_concat(*actual,storage);
-    check(concat.computation->fragment().sources.size()==1 &&
-        concat.computation->fragment().sources[0].schema==layout.storage_schema() &&
-        concat.computation->fragment().output_schema==storage && concat.ports.size()==1 &&
-        concat.ports[0].physical_port==0 && concat.ports[0].native_port==1,
-        "Union concatenation did not use its sealed normalized common input");
-    Compile restore_concat;auto concat_plan=restore_native_task_plan(restore_concat.connection(),concat.computation->fragment());
-    check(no_union(*concat_plan.root),"Union concatenation recomputed its branches");
-    rejects([&]{compile_native_rdd_region(*actual);},"actual branch or concatenation scope");
-    rejects([&]{compile_native_union_branch(*actual,3);},"branch occurrence");
-    auto bad_schema=storage;bad_schema[0].type={TypeKind::Boolean};
-    rejects([&]{compile_native_union_concat(*actual,bad_schema);},"storage output type/nullability");
-    bad_schema=storage;bad_schema[0].nullable=false;
-    rejects([&]{compile_native_union_branch(*actual,0,bad_schema);},"storage output type/nullability");
-    auto other=std::dynamic_pointer_cast<NativeUnionRDD>(backend->union_all(node,
-        {actual->parents()[0],actual->parents()[1],actual->parents()[2]}));
-    rejects([&]{layout.validate(*other,layout.storage_schema());},"actual RDD owner/physical schema");
-    auto foreign=std::make_shared<NativeSparkPlanRDDBackend>(std::make_shared<Services>(host));
-    rejects([&]{foreign->union_all(node,{actual->parents()[0],actual->parents()[1],actual->parents()[2]});},"another query");
-    rejects([&]{backend->union_all(node,{actual->parents()[1],actual->parents()[1],actual->parents()[2]});},"physical child occurrence");
-    rejects([&]{backend->union_all(std::make_shared<e::UnionExec>(e::SparkPlan::Children{first}),{actual->parents()[0]});},"2..128");
-    auto empty=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{},first);
-    auto zero=backend->project(empty,actual->parents()[0]);
-    rejects([&]{backend->union_all(std::make_shared<e::UnionExec>(e::SparkPlan::Children{empty,empty}),{zero,zero});},"nonzero business");
-    const auto source_output=actual->parents()[0]->region()->output();
-    auto random=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(c::Rand::from_seed(7),"random"),source_output[1]},actual->parents()[0]->region());
-    auto nondeterministic=backend->project(random,actual->parents()[0]);
-    rejects([&]{backend->union_all(std::make_shared<e::UnionExec>(e::SparkPlan::Children{random,random}),
-        {nondeterministic,nondeterministic});},"deterministic Project/Filter");
-    auto count=std::make_shared<e::CollectLimitExec>(2,actual->parents()[0]->region());
-    auto collected=backend->collect_limit(count,actual->parents()[0]);
-    rejects([&]{backend->union_all(std::make_shared<e::UnionExec>(e::SparkPlan::Children{count,count}),{collected,collected});},
-        "fixed-source Project/Filter");
-    auto projected_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(source_output[1],"duplicate"),std::make_shared<c::Alias>(source_output[0],"duplicate")},
-        actual->parents()[0]->region());
-    auto projected=backend->project(projected_node,actual->parents()[0]);
-    const auto nullable_source=actual->parents()[1]->region()->output();
-    auto filtered_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNull>(nullable_source[0]),
-        actual->parents()[1]->region());
-    auto filtered=backend->filter(filtered_node,actual->parents()[1]);
-    auto pf_node=std::make_shared<e::UnionExec>(e::SparkPlan::Children{projected_node,filtered_node,projected_node});
-    auto pf=std::dynamic_pointer_cast<NativeUnionRDD>(backend->union_all(pf_node,{projected,filtered,projected}));
-    check(pf && pf->get_num_partitions()==4 && pf->region()->output()[0]->name()=="duplicate" &&
-        pf->region()->output()[1]->name()=="duplicate" && pf->region()->output()[0]->expr_id()!=pf->region()->output()[1]->expr_id(),
-        "actual Source/PF branches lost source partitions or same-label independent output identities");
-    auto pf_branch=compile_native_union_branch(*pf,1);
-    check(pf_branch.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*pf->parents()[1]),
-        "Union Filter branch re-read the raw Source layout instead of its computed output");
-    // This Filter is false for every generated input row, but does not turn its
-    // two real Source partitions into a zero-partition RDD. Execution is checked
-    // separately through Worker EP; this unit certifies only its metadata domain.
-    check(pf->parents()[1]->get_num_partitions()==2,"empty-row branch lost its actual positive partition domain");
-    // Raw direct references retain the SAME first-side ExprId twice. The
-    // second branch's value/key positions differ, so the merged two-slot schema
-    // must stay ordinal-based instead of resolving that ExprId to slot zero.
-    auto repeated_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{source_output[0],source_output[0]},
-        actual->parents()[0]->region());
-    auto distinct_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{source_output[1],source_output[0]},
-        actual->parents()[0]->region());
-    auto repeated=backend->project(repeated_node,actual->parents()[0]);
-    auto distinct=backend->project(distinct_node,actual->parents()[0]);
-    auto repeated_union_node=std::make_shared<e::UnionExec>(e::SparkPlan::Children{repeated_node,distinct_node});
-    auto repeated_union=std::dynamic_pointer_cast<NativeUnionRDD>(backend->union_all(repeated_union_node,{repeated,distinct}));
-    const auto repeated_output=repeated_union->region()->output();
-    check(repeated_output.size()==2 && repeated_output[0]->expr_id()==source_output[0]->expr_id() &&
-        repeated_output[1]->expr_id()==source_output[0]->expr_id(),
-        "Union ordinal fixture lost its repeated actual first-side ExprId");
-    const std::vector<uint32_t> identity_ordinals{0,1};
-    for(size_t side=0;side<repeated_union->parents().size();++side)
-        check(input_ordinals(compile_native_union_branch(*repeated_union,side))==identity_ordinals,
-            "Union branch resolved duplicate first-side ExprIds instead of its actual input ordinals");
-    check(input_ordinals(compile_native_union_concat(*repeated_union))==identity_ordinals,
-        "Union concatenation collapsed two common output positions onto the first ExprId");
-    // Upper P/F consumes the sealed common Union output, not any individual
-    // branch and not the first-side ExprId map. The physical cutoff is taken
-    // from the final root's clone; the actual occurrence domain stays intact.
-    check(native_union_input(*actual)==actual.get() && !native_union_input(*actual->parents()[0]),
-        "Union lookup changed an unrelated source or actual Union identity");
-    auto direct_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{output[1],output[0],output[1]},actual->region());
-    auto direct=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(direct_node,actual));
-    check(direct && native_union_input(*direct)==actual.get() && *direct->partitions()==*parts,
-        "Union direct Project lost the complete occurrence domain");
-    const auto direct_selection=consumer_selection(direct,actual);
-    auto direct_compiled=compile_native_rdd_region(direct_selection);
-    check(input_ordinals(direct_compiled)==std::vector<uint32_t>({1,0,1}) &&
-        direct_compiled.computation->fragment().sources.size()==1 &&
-        direct_compiled.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*actual) &&
-        direct_compiled.output_layout->owner()==direct && direct_compiled.output_layout->business_attributes().size()==3,
-        "upper Union Project lost actual native input ordinals/root output layout");
-    auto consumer_project=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(std::make_shared<c::IsNull>(output[1]),"missing"),
-        std::make_shared<c::Alias>(output[1],"duplicate"),std::make_shared<c::Alias>(output[1],"duplicate")},actual->region());
-    auto projected_consumer=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(consumer_project,actual));
-    auto consumer_filter=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(consumer_project->output()[1]),consumer_project);
-    auto filtered_consumer=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->filter(consumer_filter,projected_consumer));
-    auto consumer_final=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        consumer_filter->output()[2],consumer_filter->output()[0],consumer_filter->output()[1]},consumer_filter);
-    auto final=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(consumer_final,filtered_consumer));
-    check(final && native_union_input(*final)==actual.get() && *final->partitions()==*parts,
-        "upper Union chain changed its actual partition occurrences");
-    const auto final_dependencies=final->dependencies();
-    const auto one_to_one=final_dependencies->size()==1?
-        std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(final_dependencies->front()):nullptr;
-    check(one_to_one && one_to_one->rdd()==filtered_consumer && one_to_one->get_parents(3)==std::vector<int32_t>{3},
-        "upper Union chain lost its actual OneToOneDependency");
-    const auto final_selection=consumer_selection(final,actual);
-    auto final_compiled=compile_native_rdd_region(final_selection);
-    check(final_compiled.output_layout->owner()==final && final_compiled.output_layout->business_attributes().size()==3 &&
-        final_compiled.output_layout->business_attributes()[1]->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN) &&
-        !final_compiled.output_layout->business_attributes()[2]->nullable(),
-        "upper Union computation/nullable refinement belongs to the actual final root");
-    Compile restored_consumer;auto native_consumer=restore_native_task_plan(restored_consumer.connection(),final_compiled.computation->fragment());
-    size_t consumer_scans=0,consumer_projects=0,consumer_filters=0;
-    const auto inspect_consumer=[&](const auto &self,const d::LogicalOperator &op)->void {
-        consumer_scans+=op.type==d::LogicalOperatorType::LOGICAL_GET;
-        consumer_projects+=op.type==d::LogicalOperatorType::LOGICAL_PROJECTION;
-        consumer_filters+=op.type==d::LogicalOperatorType::LOGICAL_FILTER;
-        for(const auto &child:op.children)self(self,*child);
-    };
-    inspect_consumer(inspect_consumer,*native_consumer.root);
-    check(consumer_scans==1 && consumer_projects>=3 && consumer_filters>=1 && no_union(*native_consumer.root),
-        "upper Union compilation recompiled branches or lost actual P/F operators");
-    rejects([&]{final_compiled.output_layout->validate(*actual,final_compiled.computation->fragment().output_schema);},"actual RDD owner");
-    rejects([&]{compile_native_rdd_region(*final);},"actual Union computed cutoff");
-    auto missing=final_selection;missing.inputs.clear();
-    rejects([&]{compile_native_rdd_region(missing);},"actual root and declared cutoffs");
-    auto wrong_schema=final_selection;wrong_schema.inputs[0].storage_schema->pop_back();
-    rejects([&]{compile_native_rdd_region(wrong_schema);},"complete common computed cutoff");
-    auto wrong_role=final_selection;wrong_role.inputs[0].role=NativeRDDRegionInputRole::SourceComputationOutput;
-    rejects([&]{compile_native_rdd_region(wrong_role);},"complete common computed cutoff");
-    auto wrong_cut=final_selection;wrong_cut.inputs[0].boundary=actual->region();
-    rejects([&]{compile_native_rdd_region(wrong_cut);},"actual owner/physical child occurrence");
-    auto other_cut=final_selection;other_cut.inputs[0].owner=other;
-    rejects([&]{compile_native_rdd_region(other_cut);},"complete common computed cutoff");
-    auto upper_random=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(c::Rand::from_seed(31),"random")},actual->region());
-    rejects([&]{backend->project(upper_random,actual);},"deterministic Project/Filter consumers");
-    auto upper_limit=std::make_shared<e::LocalLimitExec>(1,final->region());
-    rejects([&]{backend->limit(upper_limit,final);},"Project/Filter consumers");
-    rejects([&]{foreign->project(direct_node,actual);},"same-query parent");
-    auto empty_consumer_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNull>(output[0]),actual->region());
-    auto empty_consumer=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->filter(empty_consumer_node,actual));
-    check(empty_consumer && native_union_input(*empty_consumer)==actual.get() && empty_consumer->get_num_partitions()==4,
-        "empty-row Union Filter collapsed its positive occurrence domain");
-    (void)compile_native_rdd_region(consumer_selection(empty_consumer,actual));
-    auto repeated_consumer_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        repeated_output[1],repeated_output[0]},repeated_union->region());
-    auto repeated_consumer=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(repeated_consumer_node,repeated_union));
-    const auto repeated_selection=consumer_selection(repeated_consumer,repeated_union);
-    const auto repeated_compiled=compile_native_rdd_region(repeated_selection);
-    // Union's common input remains two distinct positions. The upper Project's
-    // Attribute references follow original BindReferences: duplicate ExprIds
-    // resolve to the first matching input ordinal, without rewriting Union.
-    check(repeated_compiled.computation->fragment().sources[0].schema.size()==2 &&
-        input_ordinals(repeated_compiled)==std::vector<uint32_t>({0,0}) &&
-        input_ordinals(compile_native_union_concat(*repeated_union))==identity_ordinals,
-        "upper Union binding changed original AttributeSeq semantics or collapsed common slots");
-    // Actual distinct Union slots with the same first-side ExprId: left(k,k),
-    // right(v,k), including a physical right-side row (7,NULL). An IsNotNull
-    // reference binds slot zero, so it cannot certify slot one's nullability.
-    auto null_splits=std::make_shared<std::atomic<int>>(0);
-    auto null_scan=physical_scan(nullable_input,"nullable",null_splits);
-    auto null_parent=std::dynamic_pointer_cast<NativeBatchRDD>(backend->data_source(null_scan));
-    const auto null_output=null_parent->region()->output();
-    auto nullable_right_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        null_output[1],null_output[0]},null_parent->region());
-    auto nullable_right=std::dynamic_pointer_cast<NativeBatchRDD>(backend->project(nullable_right_node,null_parent));
-    auto nullable_union_node=std::make_shared<e::UnionExec>(e::SparkPlan::Children{repeated_node,nullable_right_node});
-    auto nullable_union=std::dynamic_pointer_cast<NativeUnionRDD>(backend->union_all(nullable_union_node,{repeated,nullable_right}));
-    const auto nullable_common=nullable_union->region()->output();
-    check(nullable_common.size()==2 && nullable_common[0]->expr_id()==nullable_common[1]->expr_id() &&
-        nullable_common[0]->nullable() && nullable_common[1]->nullable(),
-        "Union refinement fixture lost actual repeated identity/nullable common positions");
-    auto ambiguous_filter_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(nullable_common[1]),nullable_union->region());
-    check(!ambiguous_filter_node->output()[0]->nullable() && !ambiguous_filter_node->output()[1]->nullable(),
-        "Union refinement fixture did not expose source ExprId-based metadata strengthening");
-    auto ambiguous_filter=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->filter(ambiguous_filter_node,nullable_union));
-    rejects([&]{native_union_input(*ambiguous_filter);},"duplicate-ExprId nullable refinement");
-    rejects([&]{compile_native_rdd_region(consumer_selection(ambiguous_filter,nullable_union));},
-        "duplicate-ExprId nullable refinement");
-    auto no_refinement_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNull>(nullable_common[1]),nullable_union->region());
-    auto no_refinement=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->filter(no_refinement_node,nullable_union));
-    check(native_union_input(*no_refinement)==nullable_union.get() && no_refinement->region()->output()[1]->nullable(),
-        "Union Filter without nullable refinement rejected actual duplicate ExprIds");
-    (void)compile_native_rdd_region(consumer_selection(no_refinement,nullable_union));
-    // A later same-ID slot already proved NOT NULL by its own branches does
-    // not require a new cross-slot fact. Only the first slot is strengthened.
-    auto nonnull_left_filter_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(source_output[0]),actual->parents()[0]->region());
-    auto nonnull_left_filter=std::dynamic_pointer_cast<NativeBatchRDD>(backend->filter(nonnull_left_filter_node,actual->parents()[0]));
-    auto nonnull_left_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        nonnull_left_filter_node->output()[0],nonnull_left_filter_node->output()[0]},nonnull_left_filter_node);
-    auto nonnull_left=std::dynamic_pointer_cast<NativeBatchRDD>(backend->project(nonnull_left_node,nonnull_left_filter));
-    auto nonnull_right_filter_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(null_output[0]),null_parent->region());
-    auto nonnull_right_filter=std::dynamic_pointer_cast<NativeBatchRDD>(backend->filter(nonnull_right_filter_node,null_parent));
-    auto nonnull_right_node=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        nonnull_right_filter_node->output()[1],nonnull_right_filter_node->output()[0]},nonnull_right_filter_node);
-    auto nonnull_right=std::dynamic_pointer_cast<NativeBatchRDD>(backend->project(nonnull_right_node,nonnull_right_filter));
-    auto first_only_union_node=std::make_shared<e::UnionExec>(e::SparkPlan::Children{nonnull_left_node,nonnull_right_node});
-    auto first_only_union=std::dynamic_pointer_cast<NativeUnionRDD>(backend->union_all(first_only_union_node,{nonnull_left,nonnull_right}));
-    const auto first_only_common=first_only_union->region()->output();
-    check(first_only_common[0]->expr_id()==first_only_common[1]->expr_id() && first_only_common[0]->nullable() &&
-        !first_only_common[1]->nullable(),"Union first-only refinement lost its independently nonnull sibling");
-    auto first_only_node=std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(first_only_common[1]),first_only_union->region());
-    auto first_only=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->filter(first_only_node,first_only_union));
-    check(native_union_input(*first_only)==first_only_union.get() && !first_only->region()->output()[0]->nullable(),
-        "Union first-slot refinement rejected an already-nonnull same-ID sibling");
-    (void)compile_native_rdd_region(consumer_selection(first_only,first_only_union));
-    check(*null_splits==1,"Union refinement qualification rediscovered its actual nullable source");
-    const auto consumer_before=services->compilations;
-    auto consumer_context=std::make_shared<Context>(3,4);
-    rejects([&]{final->compute(*final->partitions()->at(3),*consumer_context);},"use Worker EP execution");
-    check(consumer_context->partition_id()==3 && !consumer_context->is_completed() && services->compilations==consumer_before,
-        "upper Union direct refusal changed TaskContext or opened an engine");
-    auto one_field=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{source_output[0]},actual->parents()[0]->region());
+        const auto inputs=actual->task_inputs();
+        check(inputs.size()==3 && inputs[0].owner==inputs[2].owner && inputs[0].boundary==actual->region()->children()[0] &&
+            inputs[2].boundary==actual->region()->children()[2],"Union lost repeated physical input occurrences");
+        const auto layout=native_rdd_output_layout(actual);layout->validate(*actual,layout->storage_schema());
+        const Schema storage{{101,"published_k",{TypeKind::BigInt},true},{109,"published_v",{TypeKind::BigInt},true}};
+        for(size_t side=0;side<actual->parents().size();++side) {
+            const auto compiled=compile_native_union_branch(*actual,side,storage);
+            check(compiled.computation && compiled.output_layout && compiled.output_layout->owner()==actual &&
+                compiled.computation->fragment().sources.size()==1 &&
+                compiled.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*actual->parents()[side]) &&
+                compiled.computation->fragment().output_schema==storage && compiled.source_port==1 && compiled.ports.size()==1 &&
+                compiled.ports[0].physical_port==side && compiled.ports[0].native_port==1,
+                "Union branch did not preserve exact actual producer input and common output");
+            // Each phase owns a different immutable port1 source identity/schema.
+            Compile restore;auto plan=restore_native_task_plan(restore.connection(),compiled.computation->fragment());
+            check(plan.root->types.size()==output.size() && no_union(*plan.root),
+                "one Union branch recursively merged actual parent computations");
+        }
+        const auto concat=compile_native_union_concat(*actual,storage);
+        check(concat.computation->fragment().sources.size()==1 &&
+            concat.computation->fragment().sources[0].schema==layout->storage_schema() &&
+            concat.computation->fragment().output_schema==storage && concat.ports.size()==1 &&
+            concat.ports[0].physical_port==0 && concat.ports[0].native_port==1,
+            "Union concatenation did not use its sealed normalized common input");
+        Compile restore_concat;auto concat_plan=restore_native_task_plan(restore_concat.connection(),concat.computation->fragment());
+        check(no_union(*concat_plan.root),"Union concatenation recomputed its branches");
+        rejects([&]{compile_native_rdd_region(*actual);},"actual branch or concatenation scope");
+        rejects([&]{compile_native_union_branch(*actual,3);},"branch occurrence");
+        auto bad_schema=storage;bad_schema[0].type={TypeKind::Boolean};
+        rejects([&]{compile_native_union_concat(*actual,bad_schema);},"storage output type/nullability");
+        bad_schema=storage;bad_schema[0].nullable=false;
+        rejects([&]{compile_native_union_branch(*actual,0,bad_schema);},"storage output type/nullability");
+        auto other=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(node,
+            {actual->parents()[0],actual->parents()[1],actual->parents()[2]}));
+        rejects([&]{layout->validate(*other,layout->storage_schema());},"actual RDD owner/physical schema");
+        auto foreign=test::native_rdd::backend(Services::create(host));
+        rejects([&]{foreign->union_all(node,{actual->parents()[0],actual->parents()[1],actual->parents()[2]});},"another query");
+        rejects([&]{backend->union_all(node,{actual->parents()[1],actual->parents()[1],actual->parents()[2]});},"physical child occurrence");
+        rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{first}),{actual->parents()[0]});},"2..128");
+        auto empty=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},first);
+        auto zero=backend->project(empty,actual->parents()[0]);
+        rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{empty,empty}),{zero,zero});},"nonzero business");
+        const auto source_output=actual->parents()[0]->region()->output();
+        auto random=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            test::native_rdd::make<c::Alias>(c::Rand::from_seed(7),"random"),source_output[1]},actual->parents()[0]->region());
+        auto nondeterministic=backend->project(random,actual->parents()[0]);
+        rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{random,random}),
+            {nondeterministic,nondeterministic});},"deterministic Project/Filter");
+        auto count=test::native_rdd::make<e::CollectLimitExec>(2,actual->parents()[0]->region());
+        auto collected=backend->collect_limit(count,actual->parents()[0]);
+        rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{count,count}),{collected,collected});},
+            "fixed-source Project/Filter");
+        auto projected_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            test::native_rdd::make<c::Alias>(source_output[1],"duplicate"),test::native_rdd::make<c::Alias>(source_output[0],"duplicate")},
+            actual->parents()[0]->region());
+        auto projected=backend->project(projected_node,actual->parents()[0]);
+        const auto nullable_source=actual->parents()[1]->region()->output();
+        auto filtered_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNull>(nullable_source[0]),
+            actual->parents()[1]->region());
+        auto filtered=backend->filter(filtered_node,actual->parents()[1]);
+        auto pf_node=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{projected_node,filtered_node,projected_node});
+        auto pf=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(pf_node,{projected,filtered,projected}));
+        check(pf && pf->get_num_partitions()==4 && pf->region()->output()[0]->name()=="duplicate" &&
+            pf->region()->output()[1]->name()=="duplicate" && pf->region()->output()[0]->expr_id()!=pf->region()->output()[1]->expr_id(),
+            "actual Source/PF branches lost source partitions or same-label independent output identities");
+        auto pf_branch=compile_native_union_branch(*pf,1);
+        check(pf_branch.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*pf->parents()[1]),
+            "Union Filter branch re-read the raw Source layout instead of its computed output");
+        // This Filter is false for every generated input row, but does not turn its
+        // two real Source partitions into a zero-partition RDD. Execution is checked
+        // separately through Worker EP; this unit certifies only its metadata domain.
+        check(pf->parents()[1]->get_num_partitions()==2,"empty-row branch lost its actual positive partition domain");
+        // Raw direct references retain the SAME first-side ExprId twice. The
+        // second branch's value/key positions differ, so the merged two-slot schema
+        // must stay ordinal-based instead of resolving that ExprId to slot zero.
+        auto repeated_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{source_output[0],source_output[0]},
+            actual->parents()[0]->region());
+        auto distinct_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{source_output[1],source_output[0]},
+            actual->parents()[0]->region());
+        auto repeated=backend->project(repeated_node,actual->parents()[0]);
+        auto distinct=backend->project(distinct_node,actual->parents()[0]);
+        auto repeated_union_node=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{repeated_node,distinct_node});
+        auto repeated_union=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(repeated_union_node,{repeated,distinct}));
+        const auto repeated_output=repeated_union->region()->output();
+        check(repeated_output.size()==2 && repeated_output[0]->expr_id()==source_output[0]->expr_id() &&
+            repeated_output[1]->expr_id()==source_output[0]->expr_id(),
+            "Union ordinal fixture lost its repeated actual first-side ExprId");
+        const std::vector<uint32_t> identity_ordinals{0,1};
+        for(size_t side=0;side<repeated_union->parents().size();++side)
+            check(input_ordinals(compile_native_union_branch(*repeated_union,side))==identity_ordinals,
+                "Union branch resolved duplicate first-side ExprIds instead of its actual input ordinals");
+        check(input_ordinals(compile_native_union_concat(*repeated_union))==identity_ordinals,
+            "Union concatenation collapsed two common output positions onto the first ExprId");
+        // Upper P/F consumes the sealed common Union output, not any individual
+        // branch and not the first-side ExprId map. The physical cutoff is taken
+        // from the final root's clone; the actual occurrence domain stays intact.
+        check(native_union_input(*actual)==actual && !native_union_input(*actual->parents()[0]),
+            "Union lookup changed an unrelated source or actual Union identity");
+        auto direct_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{output[1],output[0],output[1]},actual->region());
+        auto direct=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(direct_node,actual));
+        check(direct && native_union_input(*direct)==actual && *direct->partitions()==*parts,
+            "Union direct Project lost the complete occurrence domain");
+        const auto direct_selection=consumer_selection(direct,actual);
+        auto direct_compiled=compile_native_rdd_region(direct_selection);
+        check(input_ordinals(direct_compiled)==std::vector<uint32_t>({1,0,1}) &&
+            direct_compiled.computation->fragment().sources.size()==1 &&
+            direct_compiled.computation->fragment().sources[0].schema==native_rdd_task_output_schema(*actual) &&
+            direct_compiled.output_layout->owner()==direct && direct_compiled.output_layout->business_attributes().size()==3,
+            "upper Union Project lost actual native input ordinals/root output layout");
+        auto consumer_project=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            test::native_rdd::make<c::Alias>(test::native_rdd::make<c::IsNull>(output[1]),"missing"),
+            test::native_rdd::make<c::Alias>(output[1],"duplicate"),test::native_rdd::make<c::Alias>(output[1],"duplicate")},actual->region());
+        auto projected_consumer=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(consumer_project,actual));
+        auto consumer_filter=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(consumer_project->output()[1]),consumer_project);
+        auto filtered_consumer=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(consumer_filter,projected_consumer));
+        auto consumer_final=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            consumer_filter->output()[2],consumer_filter->output()[0],consumer_filter->output()[1]},consumer_filter);
+        auto final=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(consumer_final,filtered_consumer));
+        check(final && native_union_input(*final)==actual && *final->partitions()==*parts,
+            "upper Union chain changed its actual partition occurrences");
+        const auto final_dependencies=final->dependencies();
+        const auto one_to_one=final_dependencies->size()==1?
+            std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(final_dependencies->front()):nullptr;
+        check(one_to_one && one_to_one->rdd()==filtered_consumer->core() && one_to_one->get_parents(3)==std::vector<int32_t>{3},
+            "upper Union chain lost its actual OneToOneDependency");
+        const auto final_selection=consumer_selection(final,actual);
+        auto final_compiled=compile_native_rdd_region(final_selection);
+        check(final_compiled.output_layout->owner()==final && final_compiled.output_layout->business_attributes().size()==3 &&
+            final_compiled.output_layout->business_attributes()[1]->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN) &&
+            !final_compiled.output_layout->business_attributes()[2]->nullable(),
+            "upper Union computation/nullable refinement belongs to the actual final root");
+        Compile restored_consumer;auto native_consumer=restore_native_task_plan(restored_consumer.connection(),final_compiled.computation->fragment());
+        size_t consumer_scans=0,consumer_projects=0,consumer_filters=0;
+        const auto inspect_consumer=[&](const auto &self,const d::LogicalOperator &op)->void {
+            consumer_scans+=op.type==d::LogicalOperatorType::LOGICAL_GET;
+            consumer_projects+=op.type==d::LogicalOperatorType::LOGICAL_PROJECTION;
+            consumer_filters+=op.type==d::LogicalOperatorType::LOGICAL_FILTER;
+            for(const auto &child:op.children)self(self,*child);
+        };
+        inspect_consumer(inspect_consumer,*native_consumer.root);
+        check(consumer_scans==1 && consumer_projects>=3 && consumer_filters>=1 && no_union(*native_consumer.root),
+            "upper Union compilation recompiled branches or lost actual P/F operators");
+        rejects([&]{final_compiled.output_layout->validate(*actual,final_compiled.computation->fragment().output_schema);},"actual RDD owner");
+        rejects([&]{compile_native_rdd_region(*final);},"actual Union computed cutoff");
+        auto missing=final_selection;missing.inputs.clear();
+        rejects([&]{compile_native_rdd_region(missing);},"actual root and declared cutoffs");
+        auto wrong_schema=final_selection;wrong_schema.inputs[0].storage_schema->pop_back();
+        rejects([&]{compile_native_rdd_region(wrong_schema);},"complete common computed cutoff");
+        auto wrong_role=final_selection;wrong_role.inputs[0].role=NativeRDDRegionInputRole::SourceComputationOutput;
+        rejects([&]{compile_native_rdd_region(wrong_role);},"complete common computed cutoff");
+        auto wrong_cut=final_selection;wrong_cut.inputs[0].boundary=actual->region();
+        rejects([&]{compile_native_rdd_region(wrong_cut);},"actual owner/physical child occurrence");
+        auto other_cut=final_selection;other_cut.inputs[0].owner=other;
+        rejects([&]{compile_native_rdd_region(other_cut);},"complete common computed cutoff");
+        auto upper_random=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            test::native_rdd::make<c::Alias>(c::Rand::from_seed(31),"random")},actual->region());
+        rejects([&]{backend->project(upper_random,actual);},"deterministic Project/Filter consumers");
+        auto upper_limit=test::native_rdd::make<e::LocalLimitExec>(1,final->region());
+        rejects([&]{backend->limit(upper_limit,final);},"Project/Filter consumers");
+        rejects([&]{foreign->project(direct_node,actual);},"same-query parent");
+        auto empty_consumer_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNull>(output[0]),actual->region());
+        auto empty_consumer=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(empty_consumer_node,actual));
+        check(empty_consumer && native_union_input(*empty_consumer)==actual && empty_consumer->get_num_partitions()==4,
+            "empty-row Union Filter collapsed its positive occurrence domain");
+        (void)compile_native_rdd_region(consumer_selection(empty_consumer,actual));
+        auto repeated_consumer_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            repeated_output[1],repeated_output[0]},repeated_union->region());
+        auto repeated_consumer=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(repeated_consumer_node,repeated_union));
+        const auto repeated_selection=consumer_selection(repeated_consumer,repeated_union);
+        const auto repeated_compiled=compile_native_rdd_region(repeated_selection);
+        // Union's common input remains two distinct positions. The upper Project's
+        // Attribute references follow original BindReferences: duplicate ExprIds
+        // resolve to the first matching input ordinal, without rewriting Union.
+        check(repeated_compiled.computation->fragment().sources[0].schema.size()==2 &&
+            input_ordinals(repeated_compiled)==std::vector<uint32_t>({0,0}) &&
+            input_ordinals(compile_native_union_concat(*repeated_union))==identity_ordinals,
+            "upper Union binding changed original AttributeSeq semantics or collapsed common slots");
+        // Actual distinct Union slots with the same first-side ExprId: left(k,k),
+        // right(v,k), including a physical right-side row (7,NULL). An IsNotNull
+        // reference binds slot zero, so it cannot certify slot one's nullability.
+        auto null_splits=Counter::create();
+        auto null_scan=physical_scan(nullable_input,"nullable",null_splits);
+        auto null_parent=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->data_source(null_scan));
+        const auto null_output=null_parent->region()->output();
+        auto nullable_right_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            null_output[1],null_output[0]},null_parent->region());
+        auto nullable_right=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(nullable_right_node,null_parent));
+        auto nullable_union_node=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{repeated_node,nullable_right_node});
+        auto nullable_union=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(nullable_union_node,{repeated,nullable_right}));
+        const auto nullable_common=nullable_union->region()->output();
+        check(nullable_common.size()==2 && nullable_common[0]->expr_id()==nullable_common[1]->expr_id() &&
+            nullable_common[0]->nullable() && nullable_common[1]->nullable(),
+            "Union refinement fixture lost actual repeated identity/nullable common positions");
+        auto ambiguous_filter_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(nullable_common[1]),nullable_union->region());
+        check(!ambiguous_filter_node->output()[0]->nullable() && !ambiguous_filter_node->output()[1]->nullable(),
+            "Union refinement fixture did not expose source ExprId-based metadata strengthening");
+        auto ambiguous_filter=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(ambiguous_filter_node,nullable_union));
+        rejects([&]{native_union_input(*ambiguous_filter);},"duplicate-ExprId nullable refinement");
+        rejects([&]{compile_native_rdd_region(consumer_selection(ambiguous_filter,nullable_union));},
+            "duplicate-ExprId nullable refinement");
+        auto no_refinement_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNull>(nullable_common[1]),nullable_union->region());
+        auto no_refinement=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(no_refinement_node,nullable_union));
+        check(native_union_input(*no_refinement)==nullable_union && no_refinement->region()->output()[1]->nullable(),
+            "Union Filter without nullable refinement rejected actual duplicate ExprIds");
+        (void)compile_native_rdd_region(consumer_selection(no_refinement,nullable_union));
+        // A later same-ID slot already proved NOT NULL by its own branches does
+        // not require a new cross-slot fact. Only the first slot is strengthened.
+        auto nonnull_left_filter_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(source_output[0]),actual->parents()[0]->region());
+        auto nonnull_left_filter=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(nonnull_left_filter_node,actual->parents()[0]));
+        auto nonnull_left_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            nonnull_left_filter_node->output()[0],nonnull_left_filter_node->output()[0]},nonnull_left_filter_node);
+        auto nonnull_left=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(nonnull_left_node,nonnull_left_filter));
+        auto nonnull_right_filter_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(null_output[0]),null_parent->region());
+        auto nonnull_right_filter=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(nonnull_right_filter_node,null_parent));
+        auto nonnull_right_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            nonnull_right_filter_node->output()[1],nonnull_right_filter_node->output()[0]},nonnull_right_filter_node);
+        auto nonnull_right=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(nonnull_right_node,nonnull_right_filter));
+        auto first_only_union_node=test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{nonnull_left_node,nonnull_right_node});
+        auto first_only_union=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(first_only_union_node,{nonnull_left,nonnull_right}));
+        const auto first_only_common=first_only_union->region()->output();
+        check(first_only_common[0]->expr_id()==first_only_common[1]->expr_id() && first_only_common[0]->nullable() &&
+            !first_only_common[1]->nullable(),"Union first-only refinement lost its independently nonnull sibling");
+        auto first_only_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(first_only_common[1]),first_only_union->region());
+        auto first_only=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(first_only_node,first_only_union));
+        check(native_union_input(*first_only)==first_only_union && !first_only->region()->output()[0]->nullable(),
+            "Union first-slot refinement rejected an already-nonnull same-ID sibling");
+        (void)compile_native_rdd_region(consumer_selection(first_only,first_only_union));
+        check(null_splits.value()==1,"Union refinement qualification rediscovered its actual nullable source");
+        auto consumer_core=test::native_rdd::export_core<NativeNarrowRDD>(final);
+        native_actions.push_back([consumer_core,services] {
+            const auto consumer_before=services->compilations;
+            auto consumer_context=std::make_shared<Context>(3,4);
+            rejects([&]{consumer_core->compute(*consumer_core->partitions()->at(3),*consumer_context);},"use Worker EP execution");
+            check(consumer_context->partition_id()==3 && !consumer_context->is_completed() && services->compilations==consumer_before,
+                "upper Union direct refusal changed TaskContext or opened an engine");
+    });
+    auto one_field=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{source_output[0]},actual->parents()[0]->region());
     auto short_parent=backend->project(one_field,actual->parents()[0]);
-    rejects([&]{backend->union_all(std::make_shared<e::UnionExec>(e::SparkPlan::Children{actual->parents()[0]->region(),one_field}),
+    rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{actual->parents()[0]->region(),one_field}),
         {actual->parents()[0],short_parent});},"arity mismatch");
-    auto bool_field=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{
-        std::make_shared<c::Alias>(std::make_shared<c::Literal>(d::Value::BOOLEAN(true)),"k"),source_output[1]},
+    auto bool_field=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+        test::native_rdd::make<c::Alias>(test::native_rdd::make<c::Literal>(d::Value::BOOLEAN(true)),"k"),source_output[1]},
         actual->parents()[0]->region());
     auto bool_parent=backend->project(bool_field,actual->parents()[0]);
-    rejects([&]{backend->union_all(std::make_shared<e::UnionExec>(e::SparkPlan::Children{actual->parents()[0]->region(),bool_field}),
+    rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{actual->parents()[0]->region(),bool_field}),
         {actual->parents()[0],bool_parent});},"aligned native types");
-    rejects([&]{backend->union_all(std::make_shared<e::UnionExec>(e::SparkPlan::Children{actual->region(),actual->region()}),
+    rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{actual->region(),actual->region()}),
         {actual,actual});},"fixed-source Project/Filter");
-    auto before=services->compilations;
-    auto context=std::make_shared<Context>(3,4);const auto attempt=context->task_attempt_id();
-    rejects([&]{actual->iterator(*parts->at(3),*context);},"use Worker EP execution");
-    check(context->partition_id()==3 && context->task_attempt_id()==attempt && !context->is_completed() &&
-        services->compilations==before,"Union direct refusal changed the original context or opened a native engine");
-    const auto &parent=*actual->parents()[2];
-    const auto parent_part=parent.partitions()->at(0);
-    rejects([&]{parent.compute(*parent_part,*context);},"differs from its TaskContext");
-    auto forged=std::make_shared<NativeUnionRDDPartition>(3,2,parent_part);
-    rejects([&]{actual->compute(*forged,*context);},"foreign partition owner");
-    auto wrong_context=std::make_shared<Context>(0,4);
-    rejects([&]{actual->compute(*parts->at(3),*wrong_context);},"actual TaskContext");
+    const auto before_export=services->compilations;
+    auto core=test::native_rdd::export_core<NativeUnionRDD>(actual);
+    check(services->compilations==before_export,"Union refusal-domain export compiled a new direct execution domain");
+    auto parent_core=test::native_rdd::export_core<NativeBatchRDD>(actual->parents()[2]);
+    native_actions.push_back([core,parent_core,services] {
+        auto before=services->compilations;
+        auto parts=core->partitions();
+        auto context=std::make_shared<Context>(3,4);const auto attempt=context->task_attempt_id();
+        rejects([&]{core->iterator(*parts->at(3),*context);},"use Worker EP execution");
+        check(context->partition_id()==3 && context->task_attempt_id()==attempt && !context->is_completed() &&
+            services->compilations==before,"Union direct refusal changed the original context or opened a native engine");
+        const auto parent_part=parent_core->partitions()->at(0);
+        rejects([&]{parent_core->compute(*parent_part,*context);},"differs from its TaskContext");
+        auto forged=std::make_shared<NativeUnionRDDPartition>(3,2,parent_part);
+        rejects([&]{core->compute(*forged,*context);},"foreign partition owner");
+        auto wrong_context=std::make_shared<Context>(0,4);
+        rejects([&]{core->compute(*parts->at(3),*wrong_context);},"actual TaskContext");
+    });
     rejects([&]{node->execute_columnar();},"BatchScan requires the distributed native Task input backend");
-    check(*splits==2,"Union branch/concat compilation caused a second source discovery");
+    check(splits.value()==2,"Union branch/concat compilation caused a second source discovery");
+    });
+    heap.collect();heap.close();
+    for(auto &action:native_actions)action();
 }
 }
 int main(){try{
