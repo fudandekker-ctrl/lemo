@@ -362,6 +362,77 @@ native叶准入逐型取证而非泛化豁免：已核`origin.hpp:29–42`，Ori
 
 NodeFactory不是无消费者通用框架包：第一份实现须与Literal/AttributeReference/And及实际输入LP/Filter工厂同snapshot落地；Tree基座负责人拥有factory准入协议，各族负责人拥有其private GCArgs/prepare/构造和所有new/make_shared/clone调用替换。上述新增头可先在隔离工作区准备，但Tree/Expr/QueryPlan签名切换等主线程建立整图分支并完成文件分工后才编码；本轮仅提交可实施合同。
 
+#### 全家族编码使用的精确声明清单（主线程确认方向，尚未实现）
+
+以下声明属于`cspark::catalyst`（heap已有类型仍在其现execution命名空间，调用方按现include引用），不另加Member包装别名。`Access`下列缩写专指现`PlanningOwnerAccess`，非新类型。NodeFactory实现放`planning_fields.hpp`；实际节点private prepare可沿prepared前置的具体参数顺序，不要求统一公开Prepared布局。
+
+```cpp
+// trees/planning_fields.hpp
+// 默认未定义：未知类型不得通过准入。
+template<class T> struct PlanningFieldTraits;
+template<class... Ts> class PlanningFields {
+public:
+    explicit PlanningFields(std::tuple<Ts...> &&) noexcept;
+    template<std::size_t I> decltype(auto) get() &;
+    template<std::size_t I> decltype(auto) get() const &;
+    void Trace(cppgc::Visitor *) const;
+private:
+    std::tuple<Ts...> values_; // 唯一实际存储，禁止镜像原字段
+};
+template<class T> struct NodeFactory {
+    template<class... Args>
+    static PlanningBorrow<const T> make(PlanningOwnerAccess &, Args &&...);
+};
+// 每个T：friend struct NodeFactory<T>; private GCArgs/Prepared/prepare;
+// public: T(PlanningOwnerAccess &, GCArgs &&) noexcept;
+// Fields.get仅在节点内部读真实Stored，公开getter转换为Borrow/view/纯值。
+
+// trees/planning_children_view.hpp
+// T可以是const Base；存储就是vector<Member<T>>，无Borrow字段。
+template<class T> class PlanningChildrenView {
+public:
+    class const_iterator; // forward: value_type/reference = PlanningBorrow<T>
+    std::size_t size() const;
+    bool empty() const;
+    PlanningBorrow<T> operator[](std::size_t) const;
+    PlanningBorrow<T> front() const;
+    PlanningBorrow<T> back() const;
+    const_iterator begin() const;
+    const_iterator end() const;
+    // 构造仅Tree共享基类friend可用，要求父Borrow与存储均属同一对象。
+};
+// TreeNode<Base>::Ptr = PlanningBorrow<const Base>;
+// Children=vector<Ptr>; virtual PlanningChildrenView<const Base> children() const=0;
+// Ptr self() const; virtual Ptr copy_with_children(Children) const=0;
+
+// trees/planning_tags.hpp
+// 现TreeNodeTag<T>迁此头；Local为算法值，Stored是封闭内部图表示。
+template<class Local> struct TagCodec; // 默认未定义
+// 每个显式codec必须具有：
+// using Stored = ...;
+// static Stored prepare(PlanningOwnerAccess &, const Local &);
+// static Local read(PlanningOwnerAccess &, const Stored &);
+// static void trace(cppgc::Visitor *, const Stored &);
+// static Stored copy(const Stored &); // 可抛native分配，提交前完成
+// AnyTreeNode保set/get/unset_tag_value、copy_tags_from原方法名/optional语义。
+
+// trees/planning_native.hpp
+// 由附件owner显式specialize；validate必须拒绝未知动态类型/附件域。
+template<class T> struct NativeQualification; // 默认未定义，无safe=true后门
+// specialization: static void validate(const T &); // 不合格抛明确unsupported错误
+// specialization需要源码证据且不能只验证对象指针非空。
+template<class T> class QualifiedNative; // 只含T；private构造，无任意unwrap修改
+// get() const返回const T&；nothrow move、copy能力随T，字段只接受此已资格包装。
+template<class T> QualifiedNative<std::decay_t<T>> qualify_native(T &&);
+// validate发生在GC前；不抛move不等于validate通过或图封闭。
+```
+
+`PlanningFields`构造只在所有Ts及tuple已证不抛移动时存在，否则编译拒绝，不能声明noexcept后内部执行可抛copy。显式递归FieldTraits覆盖Member、vector、optional、pair、tuple及QualifiedNative；纯标量/枚举/文本逐型准入，未知类/shared_ptr不通配。`QualifiedNative`不接受任意外部“证书”；只有对应owner已审NativeQualification可生产。NativeScalarFunction开放base和NativeAggregateDefinition当前持Literal default_result均不准作为shared_ptr叶；改为封闭native描述或真实Member附件须各族与主线程另定具体接口，不能在此框架用动态名称验证掩盖图边。
+
+受限self接缝由Tree基类friend使用，建议`CurrentAccess::local_self<T>(const T&) -> PlanningBorrow<const T>`，CurrentAccess无public构造/自由raw转借用。实现先取既有TLS活frame，再核对象native ObjectRecord的同heap与**完成发布阶段**；不能仅凭Base构造已登记判定安全。`PlanningOwnerAccess::construct`在cppgc::MakeGarbageCollected正常返回（即上游MarkFullyConstructed之后）更新同一native record为completed，再允许local_self；记录状态更新纯赋值不分配且不抛，不读cppgc内部header。发布外部/局部pin失败不回滚对象完成状态，该对象仍是正常可GC对象。构造内self拒绝；现native ObjectRecord登记/析构与ConstructionScope保持原职责。
+
+owner方法内需要当前Access时用受限CurrentAccess提供的受检按值access（不存到字段、不创建新frame）；NodeFactory显式传access，普通规则可调用`NodeFactory<T>::make(CurrentAccess::get(), ...)`的准确重载应由共享基座收敛为`make(PlanningOwnerAccess, ...)`或先具名局部access，不让各族各造TLS。为保持当前make/access引用合同，采用后者：`auto access = CurrentAccess::get(); NodeFactory<T>::make(access, ...)`。CurrentAccess::get只交付当前帧门面，帧退出后照包1失效，不延长帧有效期。
+
 最小验证计划（本提案未运行）：帧内复制/移动和重入、帧外/异线程拒绝、失效副本最后在caller释放且close不被卡住；prepared失败与分配触发GC时目标保活；clone/cache重算、typed tag复制、真实规则同identity返回；Iterator单次和Sequence replay区别；实际NativeRead成功及planning失败导出；跨query根保留一子图仍回收其它图、取消迟到回调与最后根撤销。原两类源环及长期cache未闭合前，LogicalQueryStage回链保护继续保留。
 
 ## 运行状态权威与尚未接线的边界
