@@ -444,7 +444,7 @@ If 保留常量条件、Boolean 输出、确定性条件下的等值输出，以
 
 生成的 EqualNullSafe 通过显式查询级 EqualityFactory 使用 DuckDB 原生绑定；规则只接受原操作数和有效绑定，不自造函数稳定性/异常事实。缺少服务或返回失配绑定明确报错，不能以 Gather、吞异常或省略该分支回退。类型化 NULL 使用 DuckDB Value 和原表达式的嵌套类型注解；条件与布尔组合仅为描述，求值仍由 DuckDB 完成。生产绑定服务与完整 Optimizer 批次尚未接通。
 
-原SimplifyConditionals注册夹具已迁移：Flagged child、FixedPoint equality服务和计数使用traced字段/受管捕获，实际Connection及input属性显式同源保存，不保compiler或计数栈引用。原216输入输出、四次绑定计数、不可达错误及普通比较/NULL-safe CASE顺序对照保持；原21处check、8处rejects文本计数与全部字符串预期保留。未改产品规则，尚未构建/运行，待本混合规则组集中验证。
+原SimplifyConditionals注册夹具已迁移：Flagged child、FixedPoint equality服务和计数使用traced字段/受管捕获，实际Connection及input属性显式同源保存，不保compiler或计数栈引用。原216输入输出、四次绑定计数、不可达错误及普通比较/NULL-safe CASE顺序对照保持；原21处check、8处rejects文本计数与全部字符串预期保留。collector `4b700fcf0` 三项集中构建与本条件项实际运行通过（同上述conditional-rules-r1报告），未改产品规则。三份新迁移均完成作者自检，未新增独立审查，不把本组三项升级为整Expr/LP族通过。
 
 [独立测试](../../tests/duckdb/simplify_conditionals_test.cpp)覆盖源码分支、改写优先级、FixedPoint、非确定性前缀、规则排除、Analyzer 门禁、嵌套类型 NULL、缺失/无效绑定；同一原生批次比较改写前后完整 Boolean/NULL 输入输出矩阵，并核对不可达异常分支与 DuckDB SQL。[BooleanSimplification](#boolean-simplification) 已移植，完整默认优化批次仍待接入；已接入的扫描模式见[OperationHelper](catalyst-query-planner.md#operationhelperphysicaloperation-与-scanoperation)。
 
@@ -972,7 +972,7 @@ Join 的 baseConstraints 是左右约束与 ON 合取项的集合，加一遍 in
 
 必要原生适配：比较必须已有匹配输入类型/排序家族的原生绑定，且该比较内核 consistent、非 volatile、不会抛错。会丢弃两个操作数的自反消去还要求操作数不抛错，避免删除 DuckDB eager 错误；Boolean 解包保留操作数及其非确定性/错误，不额外要求它 pure。这是后端语义资格，不是新的比较内核或类型表。实际核读当前 bind_comparison 生产者及固定 DuckDB v2.0.0 的 comparison_operators.hpp/vector_operations/comparison_operators.cpp；浮点 NaN 自等/严格/非严格比较按原生内核处理，不套用 C++ 默认 NaN 比较。
 
-原SimplifyBinaryComparison注册夹具已迁移同owner NodeFactory/Member：比较/非确定性描述、真实输入策略/Planner及全部32组native Task对照保持。原26处check文本计数和全部字符串预期保留，未改产品规则，尚未构建/运行，待本混合规则组集中验证。
+原SimplifyBinaryComparison注册夹具已迁移同owner NodeFactory/Member：比较/非确定性描述、真实输入策略/Planner及全部32组native Task对照保持。原26处check文本计数和全部字符串预期保留；collector `4b700fcf0` 的三项集中构建与本比较项实际运行通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-conditional-rules-r1/report.json`），未改产品规则，不认证完整默认族。
 
 [catalyst_simplify_binary_comparison](../../tests/duckdb/simplify_binary_comparison_test.cpp)验证六种比较的 nullable/非 nullable 自反形状、Filter 显式证明作用域、OR 和孩子证明反例、typed NULL、未绑定/可能抛错域保护、非确定性以及 Boolean literal 两侧与先匹配。真实原生 CAST 参与 eager 错误生产者的结构保持检查，该部分不声称已执行错误 Task。32 组完整 DuckDB Task 前后对照覆盖 INTEGER/DOUBLE/BOOLEAN 六种自反比较（断言实际折叠）、Boolean 两侧 literal/NULL 场景和 Filter 上下文，含 NaN、正负零、无穷与重复值；只有叶输入为夹具，普通算子之间没有物化。
 
@@ -990,7 +990,7 @@ And/Or 公共因子分支按源对偶实现：先拆孩子的另一种操作，�
 
 NOT 分支保留 Boolean literal、四种严格/非严格比较取反、DeMorgan、双重否定和 IsNull/IsNotNull 互换。比较取反复用已匹配的 native ordering 家族绑定，不凭未绑定类型添加事实；操作数和原生错误仍交给 DuckDB。实际核读固定 DuckDB v2.0.0 的 `optimizer/rule/conjunction_simplification.cpp` 和 `not_comparison_simplification.cpp`，其常量 AND/OR 消去及比较取反与本次适配相符；没有添加阻断整条规则的任意 throwable 开关。合取配置通过原 CommutativeOptions 查询快照传递。
 
-原BooleanSimplification注册夹具已迁移真实NodeFactory/受管FixedPoint和LP/PP输入策略；37类表达式×非空/三值输入、原生比较取反及可抛错/非确定性元信息域不缩减。原23处check文本计数、全部字符串预期保留；未改产品规则，尚未构建/运行，待本混合规则组集中验证。
+原BooleanSimplification注册夹具已迁移真实NodeFactory/受管FixedPoint和LP/PP输入策略；37类表达式×非空/三值输入、原生比较取反及可抛错/非确定性元信息域不缩减。原23处check文本计数、全部字符串预期保留；collector `4b700fcf0` 三项集中构建与本Boolean项实际运行通过（同上述conditional-rules-r1报告），未改产品规则。
 
 [catalyst_boolean_simplification](../../tests/duckdb/boolean_simplification_test.cpp)逐项检查上述源首轮形状、奇数平衡树、空输入、nullable 反例、typed NULL、非确定性/语义属性身份和重复应用稳定性。37 类表达式分别在四变量的 16 种非空与 81 种三值输入上，经真实 Planner→EnsureRequirements→完整 DuckDB Task 对比原表达式、实际改写和独立预期表达式结果；另对 INTEGER/DOUBLE 的四种比较取反执行 NULL、NaN、无穷与正负零对照。自定义非确定性仅用于规则元信息反例，不声称是原生 Rand 执行。
 
