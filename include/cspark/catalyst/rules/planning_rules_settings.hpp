@@ -1,6 +1,8 @@
 #pragma once
 #include "cspark/catalyst/rules/rule_executor.hpp"
 #include "cspark/catalyst/trees/planning_callable.hpp"
+#include "cspark/catalyst/planning_sql_conf.hpp"
+#include "cspark/sql/internal/sql_conf_module.hpp"
 
 namespace cspark::catalyst {
 // Persistent planning settings expose only closed native values and traced
@@ -138,4 +140,27 @@ template<> struct FieldRead<PlanningRuleExecutorSettings::Stored> {
         return Local::load(access, stored);
     }
 };
+// Reuse the existing SQLConf snapshot policy, but retain only closed callbacks.
+// In particular, the lightweight validation getter stays live and deferred.
+inline PlanningRuleExecutorSettings planning_rule_executor_settings_from_sql_conf(
+        PlanningOwnerAccess &access, const NativeSQLConfLease &conf,
+        std::optional<PlanningPlanChangeLogSettings::Sink> sink = {}) {
+    auto snapshot = rule_executor_settings_from_sql_conf(conf.get());
+    PlanningRuleExecutorSettings result;
+    result.testing = snapshot.testing;
+    result.full_validation = snapshot.full_validation;
+    result.lightweight_validation = snapshot.lightweight_validation;
+    result.plan_change_log.level = snapshot.plan_change_log.level;
+    result.plan_change_log.rules = std::move(snapshot.plan_change_log.rules);
+    result.plan_change_log.batches = std::move(snapshot.plan_change_log.batches);
+    result.plan_change_log.sink = std::move(sink);
+    using Captures = std::tuple<QualifiedNative<NativeSQLConfLease>>;
+    result.lightweight_validation_provider = PlanningRuleExecutorSettings::Provider::make(
+        access, Captures{qualify_native(conf)},
+        +[](PlanningOwnerAccess &, const Captures &captures) {
+            return std::get<0>(captures).get().get()->get_conf(
+                *sql::internal::SQLConfModule::get().lightweight_plan_change_validation);
+        });
+    return result;
+}
 } // namespace cspark::catalyst

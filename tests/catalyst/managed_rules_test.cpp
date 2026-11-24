@@ -71,6 +71,10 @@ public:
     ManagedExecutor(PlanningOwnerAccess &access,Fields &&fields) noexcept : Executor(access),fields_(std::move(fields)) {}
     ~ManagedExecutor() noexcept override {++destroyed;}
     inline static unsigned destroyed=0;
+    PlanningRuleExecutorSettings planning_settings() const {
+        auto access=CurrentAccess::get();
+        return FieldRead<PlanningRuleExecutorSettings::Stored>::read(access,fields_.get<1>());
+    }
     void Trace(cppgc::Visitor *visitor) const override {Executor::Trace(visitor);fields_.Trace(visitor);}
 protected:
     std::string name() const override {return "ManagedExecutor";}
@@ -85,6 +89,51 @@ protected:
 private:
     Fields fields_;
 };
+class ProducerRuntime final : public cspark::sql::internal::SQLConfRuntime {
+public:
+    bool is_scheduler_event_loop_thread() const override {return false;}
+    bool is_testing() const override {return false;}
+};
+void sql_conf_producer_contracts() {
+    using SQLConf=cspark::sql::internal::SQLConf;
+    SQLConf::set_runtime(std::make_shared<ProducerRuntime>());
+    cspark::execution::PlanningHeapHost host;
+    cspark::execution::PlanningRoot<ManagedExecutor> root;
+    std::weak_ptr<SQLConf> weak;
+    {
+        auto lease=NativeSQLConfLease::create();weak=lease.get();
+        lease.get()->set_conf_string("spark.sql.planChangeValidation","false");
+        lease.get()->set_conf_string("spark.sql.planChangeLog.level","debug");
+        lease.get()->set_conf_string("spark.sql.planChangeLog.rules","Decrement");
+        host.invoke([&](PlanningOwnerAccess &access) {
+            auto sink=PlanningPlanChangeLogSettings::Sink::make(access,std::tuple<>{},
+                +[](PlanningOwnerAccess &,const std::tuple<> &,PlanChangeLogLevel,const std::string &) {});
+            const auto recipe=planning_rule_executor_settings_from_sql_conf(access,lease,sink);
+            check(!recipe.testing && recipe.full_validation==std::optional<bool>(false) &&
+                recipe.plan_change_log.level==PlanChangeLogLevel::Debug && recipe.plan_change_log.rules &&
+                recipe.plan_change_log.rules->count("Decrement")==1 &&
+                access.same_identity(recipe.plan_change_log.sink->state(),sink.state()),
+                "SQLConf producer changed snapshot policy or typed sink identity");
+            ManagedExecutor::Fields fields(std::make_tuple(Executor::StoredBatches{},recipe.store(access)));
+            root=access.export_root(access.make_local<ManagedExecutor>(std::move(fields)));
+        });
+    }
+    host.collect();check(!weak.expired(),"closed provider lost its actual same-identity SQLConf");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        const auto recipe=access.borrow(root)->planning_settings();
+        check(recipe.lightweight_validation_provider && (*recipe.lightweight_validation_provider)(),
+            "SQLConf producer omitted the original live getter");
+    });
+    weak.lock()->set_conf_string("spark.sql.lightweightPlanChangeValidation","false");
+    weak.lock()->set_conf_string("spark.sql.planChangeLog.level","error");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        const auto recipe=access.borrow(root)->planning_settings();
+        check(!(*recipe.lightweight_validation_provider)() && recipe.plan_change_log.level==PlanChangeLogLevel::Debug,
+            "producer eagerly snapshotted the live getter or reread immutable per-execute metadata");
+    });
+    root.reset();host.collect();check(weak.expired(),"closed SQLConf provider retained a hidden native owner after collection");
+    host.close();
+}
 }
 int main() {
     try {
@@ -147,6 +196,6 @@ int main() {
             "unrooted executor-rule/settings closure graph was retained");
         check(SettingsObserver::last_provider_calls==1 && SettingsObserver::last_log_calls==5,
             "closed settings changed lazy provider or rule/batch/metrics logging order");
-        host.close();std::cout<<"Managed rule batches and real cycles passed\n";return 0;
+        host.close();sql_conf_producer_contracts();std::cout<<"Managed rule batches and real cycles passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }
