@@ -1,3 +1,4 @@
+#include <fstream>
 #include <cstdlib>
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
@@ -30,6 +31,11 @@
 #include <algorithm>
 #include <atomic>
 #include <iostream>
+#include <future>
+#include <thread>
+#include <condition_variable>
+#include <mutex>
+#include "cspark/common/cancelled.hpp"
 #include <map>
 #include <optional>
 #include <set>
@@ -108,6 +114,7 @@ struct Case {
 };
 struct Observation {
     size_t created=0, closed=0, views=0;
+    std::exception_ptr close_error;
     // External test roots retain source objects; listeners only weakly observe
     // this state, so no Job/listener/state ownership cycle is introduced.
     std::vector<std::shared_ptr<const scheduler::ActiveJob>> jobs;
@@ -218,7 +225,7 @@ public:
         }
         return result;
     }
-    void close(std::exception_ptr error) override { next_->close(error);++observed_->closed; }
+    void close(std::exception_ptr error) override { observed_->close_error=error;next_->close(error);++observed_->closed; }
 private:
     std::unique_ptr<AdaptiveMaterializationObserver> next_;
     std::shared_ptr<Observation> observed_;
@@ -461,6 +468,8 @@ void generation_recovery(const Directory &directory) {
     check(released_job.expired(),"recovery source Job remained in an ownership cycle after test root release");
 
 }
+#include "native_job_final_recovery.hpp"
+
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
@@ -558,6 +567,141 @@ void run(const Directory &directory) {
     factory={};
     check(inputs.front().expired() && runtimes.front().expired(),"last query/factory root leaked actual PP/runtime/input");
 }
+// Two independent lifecycle executions. Neither contributes to the original
+// eight-case/replay selected count or changes the selected-block-loss fixture.
+class LifecycleListener final : public scheduler::JobListener {
+public:
+    std::function<void(int32_t,const std::any &)> success;
+    std::function<void(std::exception_ptr)> failed;
+    void task_succeeded(int32_t index,const std::any &value) override { success(index,value); }
+    void job_failed(std::exception_ptr error) override { failed(error); }
+};
+void lifecycle_network(const Directory &directory) {
+    DuckDBExecutor oracle((directory.path/"lifecycle-oracle").string());
+    const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
+    const auto fixed=discover_parquet_table({a,b,a});
+    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"lifecycle-worker-a");first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"lifecycle-worker-b");second.start();
+    {
+        auto built=compile(fixed,{});
+        auto attachment=std::make_shared<NativeJobCompilation>(*built.execution.query.native_job);
+        const auto original_factory=attachment->make_listener;
+        const auto expected_error=std::make_exception_ptr(std::runtime_error("native lifecycle listener failure"));
+        std::exception_ptr observed_action,observed_failure;
+        size_t callbacks=0;
+        std::weak_ptr<const scheduler::ActiveJob> released;
+        {
+            test::RegisteredCoordinator coordinator(directory.path/"lifecycle-publication",{first.endpoint(),second.endpoint()});
+            attachment->make_listener=[&] {
+                auto listener=std::make_shared<LifecycleListener>();
+                auto original=original_factory();
+                listener->success=[&,original](int32_t index,const std::any &value) {
+                    original->task_succeeded(index,value);
+                    check(!coordinator.request_cancel(),"publication listener cancellation revoked committed outcome");
+                    ++callbacks;
+                    std::rethrow_exception(expected_error);
+                };
+                listener->failed=[&](std::exception_ptr error) { observed_failure=error; };
+                return listener;
+            };
+            attachment->action_failed=[&](std::exception_ptr error) { observed_action=error; };
+            built.execution.query.native_job=attachment;
+            const auto result=coordinator.execute(built.execution.query);
+            source_job_completed(*built.observed,coordinator.attempts(),1);
+            check(callbacks==1 && observed_action==expected_error && observed_failure==expected_error,
+                "listener/action failure lost exact exception after successful publication");
+            const auto expected="SELECT key,count(value),count(*) FROM "+source+" GROUP BY key";
+            const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+            check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
+                "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows==0,
+                "listener failure or late cancellation changed published complete result bag");
+            released=built.observed->jobs.front();
+        }
+        built.observed->jobs.clear();
+        check(released.expired(),"publication listener retained source Job after execution owner and test roots released");
+    }
+    {
+        auto built=compile(fixed,{});
+        auto attachment=std::make_shared<NativeJobCompilation>(*built.execution.query.native_job);
+        const auto original_registered=attachment->registered;
+        std::mutex cancel_mutex;
+        std::condition_variable cancel_changed;
+        bool registered=false,cancel_stop=false;
+        std::atomic<bool> registration_seen{false};
+        std::exception_ptr observed_failure;
+        size_t failures=0;
+        bool cleanup_observed=false;
+        std::weak_ptr<const scheduler::ActiveJob> released;
+        SchedulingHooks hooks;
+        // Never block a control turn or a dispatch permit. After registration,
+        // decline result reservations until the real cancellation is consumed.
+        hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &task) {
+            return task.stage_id!=built.execution.query.result_stage || !registration_seen.load();
+        };
+        {
+            test::RegisteredCoordinator coordinator(directory.path/"lifecycle-cancel",{first.endpoint(),second.endpoint()},{},hooks);
+            attachment->registered=[&](const auto &job) {
+                original_registered(job);
+                registration_seen.store(true);
+                { std::lock_guard<std::mutex> lock(cancel_mutex);registered=true; }
+                cancel_changed.notify_all();
+            };
+            attachment->make_listener=[&] {
+                auto listener=std::make_shared<LifecycleListener>();
+                listener->success=[](int32_t,const std::any &) { throw std::runtime_error("cancelled native Job published a result"); };
+                listener->failed=[&](std::exception_ptr error) {
+                    observed_failure=error;++failures;
+                    const auto &job=built.observed->jobs.front();
+                    const auto stage=std::dynamic_pointer_cast<scheduler::ResultStage>(job->final_stage);
+                    check(stage && !stage->active_job() && stage->job_ids.empty(),"cancellation failure callback preceded source cleanup");
+                    for(const auto &parent:stage->parents)check(parent->job_ids.empty(),"cancellation retained source parent membership");
+                    cleanup_observed=true;
+                };
+                return listener;
+            };
+            built.execution.query.native_job=attachment;
+            auto cancellation=std::async(std::launch::async,[&] {
+                std::unique_lock<std::mutex> lock(cancel_mutex);
+                cancel_changed.wait(lock,[&]{return registered || cancel_stop;});
+                if(!registered)return false;
+                lock.unlock();
+                return coordinator.request_cancel();
+            });
+            // Destroyed before the async future: an early execute failure wakes
+            // the cancellation waiter, then the future joins on every exit.
+            struct StopCancellation {
+                std::mutex &mutex;
+                std::condition_variable &changed;
+                bool &stop;
+                ~StopCancellation() {
+                    {std::lock_guard<std::mutex> lock(mutex);stop=true;}
+                    changed.notify_all();
+                }
+            } stop{cancel_mutex,cancel_changed,cancel_stop};
+            bool cancelled=false;
+            std::exception_ptr execution_failure;
+            try { coordinator.execute(built.execution.query); }
+            catch(const Cancelled &) { cancelled=true;execution_failure=std::current_exception(); }
+            // Even an unexpected successful execution must release the waiter.
+            {std::lock_guard<std::mutex> lock(cancel_mutex);cancel_stop=true;}
+            cancel_changed.notify_all();
+            check(cancellation.get() && cancelled && execution_failure && failures==1 && cleanup_observed &&
+                observed_failure && observed_failure==built.observed->close_error,
+                "registered cancellation did not cross actual Cancelled/detach/source failure boundary");
+            try { std::rethrow_exception(observed_failure); }
+            catch(const Cancelled &) {} // Preserve the real execution error type.
+            const auto &job=built.observed->jobs.front();
+            check(job->num_finished==0 && job->finished==std::vector<bool>(job->num_partitions,false) &&
+                built.observed->job_receipts.front().empty(),"registered cancellation synthesized source success");
+            released=job;
+        }
+        built.observed->jobs.clear();
+        check(released.expired(),"cancelled source Job retained after execution owner and test roots released");
+    }
+    std::cout<<"NATIVE_JOB_LIFECYCLE independent_executions=2 publication_listener_failure=1 registered_cancel=1\n";
+}
+
 }
 int main() {
     try {
@@ -565,7 +709,7 @@ int main() {
             return internal::config::EnvProvider{}.get(key);
         }));
         auto root=util::ThreadContext::bind_root();Directory directory;run(directory);
-        generation_recovery(directory);directory.success=true;
+        generation_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);directory.success=true;
         std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -424,3 +424,5 @@ B必要provider影响已只读界定：真实host配置/default ResourceProfile�
 2026-11-24 用户恢复推进Native Result Job B验证。968b637c完整35文件固定worktree独立审查已完成，未发现确认产品缺陷；owner实施前现状描述P3已修，运行证据尚待。集中runner在交互中断后会话丢失，原cmake/ninja子进程仍运行；没有重复启动或将preparing/results空当通过。后续须等待原子进程退出，再经正式runner补齐测试终态与报告，原报告保留中断边界。
 
 Native Result Job恢复验证：[集中报告](../../runs/test-runner/20261124-native-result-job-resume-r2/report.json)15main及documentation通过，native_rdd_execution缺请求线程绑定、AQE恢复weak过期断言早于Coordinator析构两项夹具失败。只修测试入口bind_root及Coordinator作用域、不改产品后，[两项及documentation补验](../../runs/test-runner/20261124-native-result-job-fixtures/report.json)通过；其余15main复用同产品证据。968b637c完整35文件独立固定源码审查未发现确认产品缺陷，旧owner现状P3已修；实际取消排空、末端download/retain故障与listener重入取消仍缺新路径直接运行证据，不宣称本批全合同闭合，计数仍3。
+
+Native Job新增独立网络3执行已在[最终补验](../../runs/test-runner/20261124-native-job-lifecycle-final-attempts/report.json)通过：publication后重入取消被拒且listener原异常独立交action failure，注册后派发前真实取消/排空/解绑，以及真实final文件单次丢失后原DAG补算同Job/新round/当前Attempt完整袋且源map复用。原AQE8+重放54及generation恢复保持，不将新3次混入原计数。先前lifecycle异常强等、eligible observer输入寿命、history状态累计三处fixture预期错误已按实际owner合同修，产品未改；各失败报告保留。RemotePartitions retain故障、Worker运行中取消与完整application/mapJob仍未验；新增测试delta待独立复审，不升级模块。

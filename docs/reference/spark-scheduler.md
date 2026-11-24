@@ -77,7 +77,7 @@ Stage真实metrics注册的前置[AccumulatorV2](rdd-core.md#accumulator-core)�
 <a id="native-result-job-handoff"></a>
 ### Native Result Job 接缝（B已确认，实现待验证）
 
-本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；用户已明确确认B及相应成功/清理边界，当前完整实现已整合且[产品构建](../../runs/dev-prepare/20261124-native-result-job/report.json)prepared（57.5s）；用户随后明确要求不做验证、直接收尾换账号。新增测试未编译/运行，独立审查已中止，不能称为运行或审查闭合。
+本提案只针对现唯一生产DAG承接一个native Result Job的源登记/Stage身份、成功交付及正常/终态cleanup义务；不另建只登记的scheduler，不自动扩为Spark application runtime或多Job提交宿主。前节已批准终态围栏后清理方向保持；用户已明确确认B及相应成功/清理边界，当前完整实现已整合且[产品构建](../../runs/dev-prepare/20261124-native-result-job/report.json)prepared（57.5s）；此前换账号交接时用户要求停止验证；恢复后已完成独立源码审查及15main加两项补验，具名报告见本节末尾。实际取消排空/末端fetch故障/重入取消仍待直接验证，不能称全部运行合同闭合。
 
 当前实际链为NativeReadPlanningApplication::compile→lower_native_rdd_execution→原selector→CompiledQuery→NetworkCoordinator持有的cspark::DAGScheduler。CompiledQuery通过native_job附件携带真实RDD导出的source Stage映射和不可变provenance，不保留完整RDD图；query-owned NativeJobExecution在原DAG的准备/派发与发布边界接入源Stage/ResultStage/ShuffleMapStage/ActiveJob登记和清理。现DAG仍是唯一Stage推进/Attempt/恢复权威，该适配不等于完整Spark DAGScheduler应用宿主已经移植，也不建立第二份物化或输出权威。
 
@@ -102,7 +102,7 @@ B不能造一个冒充原RDD的快照，不能仅补孤立登记helper，不能�
 
 当前源码落点：scheduler/native_stage_input.hpp及Stage/StageInfo双typed输入保留actual RDD旧路径，native路径只接受immutable provenance＋current snapshot Domain，source native attempt只观察原DAG round；entry/native_job_compilation沿actual Shuffle依赖和最终EP exchange owner建立独立source Stage图，不保RDD/services/planningDB，Source LocalProperties在SQLExecutionRDD构造时深快照。master/native_job.cpp按原源对象登记/共享membership/解绑，Source Map availability委托原OutputTracker/Shuffle scope；现DAG在prepare/factory后begin前认证注册，accepted commit传原round，Coordinator持图至detach后关闭。CompiledQuery与QueryExecutionDefinition同传private附件，不编码进Task/EP/wire。local receipt在staged文件上发布前求摘要，原terminal mutex内rename/保存receipt/提交，listener在锁外结算，错误单独交action failure且不逆publication。
 
-本批NativeSparkContext真实拥有SparkConf(false)默认配置并经源ResourceProfile默认工厂取实际ID；不承诺未支持的per-query资源覆盖或完整manager/bus。metadata metrics factory注册真实Context accumulator，cleaner按实际host可空，未接Worker采集。Stage.rdd()只允许actual RDD variant，native不可调用make_new_stage_attempt/skip/get_next分配轮次；静态provenance退休后可读，动态output availability按原scope拒绝。新增native_job为metadata UT（非payload实证），原AQE网络加入实际Job/receipt spy且不改数据、故障或执行数量；本批测试未运行，不以代码存在当已验证；用户已明确免除本次验证并要求直接close/全部commit，当前按未验证交接收尾，后续入口见[路线图交接](../development/roadmap.md#native-result-job-account-handoff)。
+本批NativeSparkContext真实拥有SparkConf(false)默认配置并经源ResourceProfile默认工厂取实际ID；不承诺未支持的per-query资源覆盖或完整manager/bus。metadata metrics factory注册真实Context accumulator，cleaner按实际host可空，未接Worker采集。Stage.rdd()只允许actual RDD variant，native不可调用make_new_stage_attempt/skip/get_next分配轮次；静态provenance退休后可读，动态output availability按原scope拒绝。新增native_job为metadata UT（非payload实证），原AQE网络加入实际Job/receipt spy且不改数据、故障或执行数量；此前交接时测试未运行；用户现已恢复推进，当前运行证据与剩余边界见本节末尾。原交接记录见[路线图交接](../development/roadmap.md#native-result-job-account-handoff)。
 
 <a id="event-loop"></a>
 ## EventLoop：源派发与 native 退出围栏
@@ -456,3 +456,5 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 **本批验证：** [task_core/task_set/dag_scheduler_event/module_boundaries](../../runs/test-runner/20261122-task-core/report.json)四项通过，[文档检查](../../runs/test-runner/20261122-task-core-docs/report.json)记录最终静态结果。实际方法/必要内部组合与直接消费者固定完整源码做独立审查；Task基类不升级runtime-scheduler状态。未运行上游Scala、实际Task.run/metrics恢复、Worker线程取消、数据IO、PG/SQL、恢复或nightly。
 
 Native Job B恢复运行记录：[17main集中](../../runs/test-runner/20261124-native-result-job-resume-r2/report.json)15main及documentation通过，两个新增fixture错误按真实ThreadContext和Coordinator持有寿命修正后，[两项补验](../../runs/test-runner/20261124-native-result-job-fixtures/report.json)通过。产品未改；metadata unit与真实AQE Job/receipt/恢复运行范围分别保留，未覆盖实际取消排空、末端download/retain丢失及重入取消的完整验收。35文件固定源码独立审查无确认产品finding，文档实施前现状P3已修，fixture修订另待delta复审。
+
+[独立生命周期/末端恢复网络](../../runs/test-runner/20261124-native-job-lifecycle-final-attempts/report.json)及documentation通过：新增3执行核publication后listener重入cancel=false及原异常action交付、Job注册后非阻塞拒绝result reserve配合异步真实cancel/排空、final completed后精确删一个非空真实Worker结果文件→原final fetch resubmission→同Job/新round/新selected Attempt，源3map复用、完整袋/回链/最后根释放。测试不改产品、RPC或执行权威。取消异常observer.close与failure listener核同原exception_ptr，外部run规范化新Cancelled仅核类型；原selected history被失效后状态是invalidated，不按累计selected计数。只证明派发前取消及LocalFile下载恢复，Remote retain失败/Worker运行中取消/完整application宿主仍未证。新增delta尚待独立复审。
