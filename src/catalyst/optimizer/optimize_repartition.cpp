@@ -24,14 +24,14 @@ LogicalPlan::Ptr OptimizeRepartition::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::REPARTITION_OPERATION);
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        const auto *repartition = dynamic_cast<const RepartitionByExpression *>(node.get());
+        const auto *repartition = dynamic_cast<const RepartitionByExpression *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!repartition || repartition->partition_expressions().empty() ||
-            !std::all_of(repartition->partition_expressions().begin(), repartition->partition_expressions().end(),
-                [](const auto &expression) { return expression->foldable(); }) || repartition->opt_num_partitions()) return {};
+            ![&] { const auto planning_range_0 = repartition->partition_expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+                [](const auto &expression) { return expression->foldable(); }); }() || repartition->opt_num_partitions()) return {};
         // Optimizer.scala1346-1354 changes only optNumPartitions. Keep query
         // options and the source constructor's advisory/count invariant.
-        return std::make_shared<RepartitionByExpression>(repartition->partition_expressions(), repartition->child(),
-            1, repartition->opt_advisory_partition_size(), repartition->partition_expression_options());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<RepartitionByExpression>::make(access, repartition->partition_expressions(), repartition->child(),
+            1, repartition->opt_advisory_partition_size(), repartition->partition_expression_options()); }();
     });
 }
 } // namespace cspark::catalyst

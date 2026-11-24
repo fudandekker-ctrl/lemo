@@ -25,17 +25,17 @@ LogicalPlan::Ptr CollapseRepartition::apply(const Ptr &plan) const {
     },rule_id(),[](const Ptr &node)->std::optional<Ptr> {
         const auto &child=node->children();
         if (child.empty()) return {};
-        const auto *operation=dynamic_cast<const RepartitionOperation *>(child.front().get());
-        if (const auto *r=dynamic_cast<const Repartition *>(node.get())) {
+        const auto *operation=dynamic_cast<const RepartitionOperation *>([&] { const auto planning_checked_borrow = child.front(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+        if (const auto *r=dynamic_cast<const Repartition *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             if (!operation) return {};
             if (!r->shuffle() && operation->shuffle()) return r->num_partitions()>=operation->num_partitions()?child.front():node;
             return r->with_new_children({operation->child()});
         }
-        const auto *sort=dynamic_cast<const Sort *>(child.front().get());
-        if (dynamic_cast<const RepartitionByExpression *>(node.get())) {
-            if (operation || (sort && sort->global())) return node->with_new_children(child.front()->children());
-        } else if (dynamic_cast<const RebalancePartitions *>(node.get())) {
-            if (operation || sort || dynamic_cast<const RebalancePartitions *>(child.front().get())) return node->with_new_children(child.front()->children());
+        const auto *sort=dynamic_cast<const Sort *>([&] { const auto planning_checked_borrow = child.front(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+        if (dynamic_cast<const RepartitionByExpression *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+            if (operation || (sort && sort->global())) return node->with_new_children(child.front()->children().to_vector());
+        } else if (dynamic_cast<const RebalancePartitions *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+            if (operation || sort || dynamic_cast<const RebalancePartitions *>([&] { const auto planning_checked_borrow = child.front(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return node->with_new_children(child.front()->children().to_vector());
         }
         return {};
     });
