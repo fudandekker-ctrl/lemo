@@ -2916,7 +2916,7 @@ EliminateOffsets已退出未迁列表，**整Optimizer仍为移植中，完整�
 <a id="eliminate-limits"></a>
 ## EliminateLimits：原七分支与真实 Least/native 组合
 
-限定 native read 的[默认服务工厂](../../src/native_planning/catalyst_optimizer_settings.cpp)现安装既有 `bind_native_least`，供原默认 EliminateLimits 及 Infer window group limit 批次消费，补齐合法嵌套 Limit 合并所需的 binder。原 Least 的操作数身份、INTEGER 与 native binding 校验保持不变，不新增函数资格、规则或支持政策。默认链组合测试归[原 native read 测试](../../tests/native_planning/optimizer_read_test.cpp)，本增量尚未构建或运行，历史直接规则报告不认证该接线。
+限定 native read 的[默认服务工厂](../../src/native_planning/catalyst_optimizer_settings.cpp)现安装既有 `bind_native_least`，供原默认 EliminateLimits 及 Infer window group limit 批次消费，补齐合法嵌套 Limit 合并所需的 binder。原 Least 的操作数身份、INTEGER 与 native binding 校验保持不变，不新增函数资格、规则或支持政策。默认链组合测试归[原 native read 测试](../../tests/native_planning/optimizer_read_test.cpp)，[Optimizer补验](../../runs/test-runner/20261124-module-rollup-aggregate-r3/report.json)中native_optimizer_read通过，历史直接规则报告不单独认证该接线。
 
 [永久Rule/选项](../../include/cspark/catalyst/optimizer/eliminate_limits.hpp)及[实现](../../src/catalyst/optimizer/eliminate_limits.cpp)对应固定Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `Optimizer.scala:2123–2146`。已读取原对象、CombiningLimitsSuite、OptimizeLimitZeroSuite、PushProjectionThroughLimitSuite及LimitPushdownSuite直接相关expected/组合；独立源码核查给出精确case/guard，主线程对照原对象、永久Limit extractor、总/分区maxRows和树copy核实。文件SHA256/blob匹配固定索引，不声称JVM suite已执行。
 
@@ -2993,7 +2993,7 @@ native 限定复用 `src/native_planning/catalyst_expression.cpp:127–167` 和 
 <a id="eliminate-aggregate-filter"></a>
 ## EliminateAggregateFilter：原常量过滤消除与 native 空聚合结果
 
-限定 native read 的[默认服务工厂](../../src/native_planning/catalyst_optimizer_settings.cpp)现将 `empty_aggregate` 委托现有 typed native provider，非 `NativeAggregateFunction` 明确拒绝。支持域保持为改写后仍保留真实普通聚合函数的 mixed Aggregate；单函数或全部 FALSE 改写后的无函数 Aggregate 仍按原 After proof 拒绝，不放开 group-only/global-cardinality lowering。新增默认链及 RDD/Worker 测试使用 FALSE COUNT→BIGINT 0、FALSE MAX→BIGINT NULL，并保留普通 COUNT(*)。DOUBLE SUM 在固定 DuckDB 2.0.0 中为 order-dependent，原 Before 资格继续拒绝；不能因其 FILTER 为 FALSE 跳过输入准入。[集中报告](../../runs/test-runner/20261124-module-rollup-r2/report.json)中的两项失败来自此前误选 DOUBLE SUM 的测试输入；修订为 MAX 并增加 SUM 拒绝反证后尚未重新验证，不以历史规则报告认证本次接线。
+限定 native read 的[默认服务工厂](../../src/native_planning/catalyst_optimizer_settings.cpp)现将 `empty_aggregate` 委托现有 typed native provider，非 `NativeAggregateFunction` 明确拒绝。支持域保持为改写后仍保留真实普通聚合函数的 mixed Aggregate；单函数或全部 FALSE 改写后的无函数 Aggregate 仍按原 After proof 拒绝，不放开 group-only/global-cardinality lowering。新增默认链及 RDD/Worker 测试使用 FALSE COUNT→BIGINT 0、FALSE MAX→BIGINT NULL，并保留普通 COUNT(*)。DOUBLE SUM 在固定 DuckDB 2.0.0 中为 order-dependent，原 Before 资格继续拒绝；不能因其 FILTER 为 FALSE 跳过输入准入。[集中报告](../../runs/test-runner/20261124-module-rollup-r2/report.json)中的两项失败来自此前误选 DOUBLE SUM 的测试输入；修订为 MAX 并增加 SUM 拒绝反证后，[Optimizer补验](../../runs/test-runner/20261124-module-rollup-aggregate-r3/report.json)的默认链通过；网络夹具另按固定源冗余Alias映射修订独立expected，[网络最终补验](../../runs/test-runner/20261124-module-aggregate-identity-r4/report.json)通过，未改产品资格或映射规则。隔离复审未发现剩余可操作问题，不外推DOUBLE SUM可用。
 
 该回调沿用[工厂调用合同](../../include/cspark/native_planning/catalyst_optimizer_settings.hpp)：连接必须由调用方独占、空闲且不在活跃查询或事务回调中。实际[生产 compile](../../src/cli/native_read_planning.cpp)在 planning owner 内新建私有连接，同步完成 LP、Session、`to_rdd`；空结果 provider 完成 restore 后执行并 Complete 自己的 EmptyResult 聚合计划，不与 Worker 计算共享编译连接。直接调用工厂不获得隐式并发同步。
 

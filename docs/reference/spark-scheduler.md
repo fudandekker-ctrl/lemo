@@ -467,7 +467,7 @@ RemotePartitions retain失效后继实证：[共享Local/Remote网络及document
 
 ### Native Result Job 在实际 Worker 输出流中的取消见证
 
-新增独立 running-cancel 网络测试已接入源码，**尚未构建、运行或独立审查**，不改变前述已通过报告的范围，也不把它们升级为运行中取消证据。它保留原AQE八场景/重放、generation恢复、两项lifecycle及Local/Remote retain恢复，另增加一次独立执行，不混合原selected计数。
+新增独立 running-cancel 网络测试已接入源码，[集中r2](../../runs/test-runner/20261124-module-rollup-r2/report.json)中native_aqe_rdd_execution通过，隔离独立审查未发现剩余可操作问题；运行中取消证据来自本报告，不追溯扩大前述历史报告。它保留原AQE八场景/重放、generation恢复、两项lifecycle及Local/Remote retain恢复，另增加一次独立执行，不混合原selected计数。
 
 固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实际核读DAGScheduler.scala:2859–2867/2996–3006及DAGSchedulerSuite.scala:914–925/2273–2311：取消已有Job须终止独立运行Stage，先清理Job/Stage登记再通知失败，不能把等待或运行取消变成成功。项目沿原Coordinator request_cancel、TaskRuntime同Attempt cancellation、DuckDB stop、scheduler detach及NativeJobExecution.close实现，不更改这些权威或错误传播。
 
