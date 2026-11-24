@@ -26,59 +26,71 @@
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <algorithm>
+#include "cspark/execution/planning_heap.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
 namespace c=cspark::catalyst; namespace d=duckdb;
+using namespace cspark::catalyst;
+template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
+template<class Callback,class Captures,class F> auto closure(const Captures &captures,F function) {auto access=CurrentAccess::get();return Callback::make(access,captures,function);}
 using LP=c::LogicalPlan::Ptr; using Expr=c::Expression::Ptr;
 void check(bool value,const char *message) { if(!value) throw std::runtime_error(message); }
-auto number(int32_t value) { return std::make_shared<c::Literal>(d::Value::INTEGER(value)); }
+auto number(int32_t value) { return make<c::Literal>(d::Value::INTEGER(value)); }
 class UnknownRows final : public c::LeafNode {
+private:
+    using Stored=std::vector<cppgc::Member<const c::Attribute>>;
+    struct GCArgs {PreparedOrigin origin;PreparedChildren children;std::tuple<Stored> fields;};friend struct NodeFactory<UnknownRows>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Attributes output) {return {capture_origin(),prepare_children(access,{}),{FieldCodec<Attributes>::store(access,output)}};}
 public:
-    explicit UnknownRows(Attributes output):output_(std::move(output)) {}
-    Attributes output() const override { return output_; }
+    UnknownRows(PlanningOwnerAccess &access,GCArgs &&args) noexcept : LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override {LeafNode::Trace(v);fields_.Trace(v);}
+    Attributes output() const override {auto access=CurrentAccess::get();return FieldRead<Stored>::read(access,fields_.get<0>());}
     std::string node_name() const override { return "UnknownRowsStatisticsFixture"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_expressions(Expressions) const override { return std::make_shared<UnknownRows>(output_); }
+    Ptr copy_with_expressions(Expressions) const override { return make<UnknownRows>(output()); }
     bool same_parameters(const c::LogicalPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children) const override { return std::make_shared<UnknownRows>(output_); }
-private: const Attributes output_;
+    Ptr copy_with_children(Children) const override { return make<UnknownRows>(output()); }
+private: PlanningFields<Stored> fields_;
 };
 struct Fixture {
-    d::DuckDB database{nullptr}; std::shared_ptr<d::Connection> connection=std::make_shared<d::Connection>(database);
-    c::AttributePtr a=std::make_shared<c::AttributeReference>("a",d::LogicalType::INTEGER);
+    d::DuckDB database{nullptr}; cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    std::shared_ptr<d::Connection> connection=lease.get();
+    c::AttributePtr a=make<c::AttributeReference>("a",d::LogicalType::INTEGER);
     cspark::CatalystExpressionCompiler compiler{*connection,c::AttributeSeq({a})};
     const std::string source="SELECT * FROM (VALUES (1::INTEGER),(1),(3),(5),(NULL),(9)) t(a)";
-    std::shared_ptr<const c::LocalRelation> leaf;
+    PlanningBorrow<const c::LocalRelation> leaf;
     int next_alias=0;
     Fixture() {
         auto result=connection->Query(source);if(result->HasError()) result->ThrowError();auto chunk=result->Fetch();
-        auto data=std::make_shared<cspark::NativeLocalRelationData>(connection,result->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
-        leaf=std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{a},cspark::catalyst_local_relation_data(data));
+        auto data=std::make_shared<cspark::NativeLocalRelationData>(lease,result->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
+        leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{a},cspark::catalyst_local_relation_data(data));
         check(leaf->max_rows()==6,"real native LocalRelation six-row bound");
     }
-    std::shared_ptr<const c::Window> window(c::RankingWindowKind kind=c::RankingWindowKind::RowNumber,LP child={},bool partitioned=false,bool descending=false) {
-        std::shared_ptr<const c::RankingWindowFunction> raw;
-        if(kind==c::RankingWindowKind::RowNumber) raw=std::make_shared<c::RowNumber>();
-        else if(kind==c::RankingWindowKind::Rank) raw=std::make_shared<c::Rank>(c::Expression::Children{a});
-        else raw=std::make_shared<c::DenseRank>(c::Expression::Children{a});
+    PlanningBorrow<const c::Window> window(c::RankingWindowKind kind=c::RankingWindowKind::RowNumber,LP child={},bool partitioned=false,bool descending=false) {
+        PlanningBorrow<const c::RankingWindowFunction> raw;
+        if(kind==c::RankingWindowKind::RowNumber) raw=make<c::RowNumber>();
+        else if(kind==c::RankingWindowKind::Rank) raw=make<c::Rank>(c::Expression::Children{a});
+        else raw=make<c::DenseRank>(c::Expression::Children{a});
         auto function=cspark::bind_native_ranking_window(*connection,raw);
-        auto order=compiler.bind_order(std::make_shared<c::SortOrder>(a,descending?c::SortDirection::descending():c::SortDirection::ascending(),c::NullOrdering::nulls_last()));
+        auto order=compiler.bind_order(make<c::SortOrder>(a,descending?c::SortDirection::descending():c::SortDirection::ascending(),c::NullOrdering::nulls_last()));
         auto partitions=partitioned?c::Expression::Children{a}:c::Expression::Children{};
-        auto frame=std::dynamic_pointer_cast<const c::WindowFunction>(function)->frame();
-        auto spec=std::make_shared<c::WindowSpecDefinition>(partitions,c::SortOrder::Ordering{order},frame);
-        auto alias=std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(function,spec),"r"+std::to_string(next_alias++));
-        return std::make_shared<c::Window>(c::Window::WindowExpressions{alias},partitions,c::SortOrder::Ordering{order},child?child:leaf);
+        auto frame=cast<const c::WindowFunction>(function)->frame();
+        auto spec=make<c::WindowSpecDefinition>(partitions,c::SortOrder::Ordering{order},frame);
+        auto alias=make<c::Alias>(make<c::WindowExpression>(function,spec),"r"+std::to_string(next_alias++));
+        return make<c::Window>(c::Window::WindowExpressions{alias},partitions,c::SortOrder::Ordering{order},child?child:leaf);
     }
 };
 // Test-only direct native consumer for the exact changed operators. It is not
 // a production LP compiler; no intermediate SQL, data export or materialization.
 d::unique_ptr<d::LogicalOperator> lower(Fixture &f,const LP &plan,uint64_t &next_table) {
-    if(auto leaf=std::dynamic_pointer_cast<const c::LocalRelation>(plan)) {
+    if(auto leaf=cast<const c::LocalRelation>(plan)) {
         check(leaf->fast_equals(*f.leaf),"native fixture accepts only its actual LocalRelation");
         auto statements=f.connection->ExtractStatements(f.source);d::unique_ptr<d::LogicalOperator> result;
         f.connection->context->RunFunctionInTransaction([&]{d::Planner planner(*f.connection->context);planner.CreatePlan(std::move(statements[0]));result=std::move(planner.plan);});return result;
@@ -90,24 +102,24 @@ d::unique_ptr<d::LogicalOperator> lower(Fixture &f,const LP &plan,uint64_t &next
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &ref,auto &node){node=d::make_uniq<d::BoundColumnRefExpression>(ref.GetReturnType(),bindings.at(ref.Index()));});return expression;
     };
     d::unique_ptr<d::LogicalOperator> result;
-    if(auto w=std::dynamic_pointer_cast<const c::Window>(plan)) {
+    if(auto w=cast<const c::Window>(plan)) {
         auto native=d::make_uniq<d::LogicalWindow>(d::TableIndex(next_table++));
         for(const auto &named:w->window_expressions()) {
-            auto alias=std::dynamic_pointer_cast<const c::Alias>(named);auto expression=std::dynamic_pointer_cast<const c::WindowExpression>(alias->child());
+            auto alias=cast<const c::Alias>(named);auto expression=cast<const c::WindowExpression>(alias->child());
             auto compiled=rebase(cspark::compile_native_ranking_window_expression(*f.connection,*expression,c::AttributeSeq(w->child()->output())));
             compiled->SetAlias(d::Identifier(alias->name()));native->expressions.push_back(std::move(compiled));
         }result=std::move(native);
-    } else if (auto filter = std::dynamic_pointer_cast<const c::Filter>(plan)) {
+    } else if (auto filter = cast<const c::Filter>(plan)) {
         result = d::make_uniq<d::LogicalFilter>(rebase(compiler.compile(filter->condition())));
-    } else if(auto s=std::dynamic_pointer_cast<const c::Sort>(plan)) {
+    } else if(auto s=cast<const c::Sort>(plan)) {
         d::vector<d::BoundOrderByNode> orders;
         for(const auto &order:s->order()) {auto native=compiler.compile_order(*order);native.expression=rebase(std::move(native.expression));orders.push_back(std::move(native));}
         result=d::make_uniq<d::LogicalOrder>(std::move(orders));
-    } else if(auto p=std::dynamic_pointer_cast<const c::Project>(plan)) {
+    } else if(auto p=cast<const c::Project>(plan)) {
         d::vector<d::unique_ptr<d::Expression>> expressions;for(const auto &e:p->project_list()) expressions.push_back(rebase(compiler.compile(e)));
         result=d::make_uniq<d::LogicalProjection>(d::TableIndex(next_table++),std::move(expressions));
     } else {
-        const auto *global=dynamic_cast<const c::GlobalLimit *>(plan.get());const auto *local=dynamic_cast<const c::LocalLimit *>(plan.get());
+        const auto *global=dynamic_cast<const c::GlobalLimit *>(plan.operator->());const auto *local=dynamic_cast<const c::LocalLimit *>(plan.operator->());
         check(global||local,"native fixture only supports changed limit operators");
         auto count=c::IntegerLiteral::unapply(*(global?global->limit_expr():local->limit_expr()));check(bool(count),"native fixture integer limits");
         result=d::make_uniq<d::LogicalLimit>(d::BoundLimitNode::ConstantValue(*count),d::BoundLimitNode::ConstantValue(0));
@@ -122,39 +134,54 @@ std::vector<std::string> execute(Fixture &f,const LP &plan) {
 }
 // Native fixture covers Window/Filter/Sort/Limit only; no WindowGroupLimit
 // runtime or production native predicate promotion is claimed.
-Expr condition(Fixture &f, const std::shared_ptr<const c::Window> &window, int op, int32_t n, bool reverse = false, bool native_types = false) {
+Expr condition(Fixture &f, const PlanningBorrow<const c::Window> &window, int op, int32_t n, bool reverse = false, bool native_types = false) {
     Expr left = window->window_expressions().front()->to_attribute(), right = native_types
-        ? std::make_shared<c::Literal>(d::Value::BIGINT(n)) : number(n);
+        ? make<c::Literal>(d::Value::BIGINT(n)) : number(n);
     if (reverse) std::swap(left,right);
-    std::shared_ptr<const c::BinaryComparison> raw;
-    if (op == 0) raw = std::make_shared<c::EqualTo>(left,right);
-    else if (op == 1) raw = std::make_shared<c::LessThan>(left,right);
-    else if (op == 2) raw = std::make_shared<c::LessThanOrEqual>(left,right);
-    else if (op == 3) raw = std::make_shared<c::GreaterThan>(left,right);
-    else raw = std::make_shared<c::GreaterThanOrEqual>(left,right);
+    PlanningBorrow<const c::BinaryComparison> raw;
+    if (op == 0) raw = make<c::EqualTo>(left,right);
+    else if (op == 1) raw = make<c::LessThan>(left,right);
+    else if (op == 2) raw = make<c::LessThanOrEqual>(left,right);
+    else if (op == 3) raw = make<c::GreaterThan>(left,right);
+    else raw = make<c::GreaterThanOrEqual>(left,right);
     // The fixed-source shape uses IntegerLiteral. Native BIGINT ranking requires
     // BIGINT comparison literals; that type adaptation is a separately recorded gap.
     if (!native_types) return raw;
     return cspark::CatalystExpressionCompiler(*f.connection,c::AttributeSeq(window->output())).bind_comparison(raw);
 }
 class SourceBatch final : public cspark::execution::SparkOptimizer {
-public:
-    explicit SourceBatch(Fixture &fixture, c::InferWindowGroupLimitOptions options = {}, c::OptimizerSettings settings = {})
-        : SparkOptimizer(nullptr,nullptr,std::make_shared<cspark::sql::ExperimentalMethods>(), configure(fixture,options,std::move(settings))) {}
-    std::vector<Batch> default_batches() const override { return {infer_window_group_limit_batch()}; }
-    using c::Optimizer::batches;
-private:
-    static c::OptimizerSettings configure(Fixture &f, c::InferWindowGroupLimitOptions options, c::OptimizerSettings settings) {
-        auto native = std::make_shared<c::OptimizerServices>(); native->window_group_limit = options;
-        native->constant_evaluator = [&f](const Expr &expression) { return f.compiler.evaluate_for_folding(expression); };
-        native->bind_least = [&f](const std::shared_ptr<const c::Least> &least) { return cspark::bind_native_least(*f.connection,least); };
-        settings.services = std::move(native); return settings;
+    struct GCArgs {GCBase base;};friend struct NodeFactory<SourceBatch>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Fixture &fixture,c::InferWindowGroupLimitOptions options={},c::OptimizerSettings settings={}) {
+        auto configured=configure(fixture,options,std::move(settings));
+        return {prepare_optimizer(access,{},{},make<cspark::sql::ExperimentalMethods>(),std::move(configured))};
     }
+    static c::OptimizerSettings configure(Fixture &f,c::InferWindowGroupLimitOptions options,c::OptimizerSettings settings) {
+        c::OptimizerServices::Arguments native;native.window_group_limit=options;
+        using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>,c::AttributePtr>;
+        auto captures=Captures{c::qualify_native(f.lease),f.a};
+        native.constant_evaluator=closure<c::ConstantEvaluator>(captures,[](PlanningOwnerAccess &,const Captures &captures,const Expr &expression) {
+            cspark::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),c::AttributeSeq({std::get<1>(captures)}));return compiler.evaluate_for_folding(expression);
+        });
+        native.bind_least=closure<c::EliminateLimitsOptions::LeastBinder>(captures,[](PlanningOwnerAccess &,const Captures &captures,const PlanningBorrow<const c::Least> &least) {
+            return cspark::bind_native_least(*std::get<0>(captures).get().get(),least);
+        });
+        settings.services=make<c::OptimizerServices>(std::move(native));return settings;
+    }
+public:
+    SourceBatch(PlanningOwnerAccess &access,GCArgs &&args) noexcept : SparkOptimizer(access,std::move(args.base)) {}
+    std::vector<Batch> default_batches() const override {return {infer_window_group_limit_batch()};}
+    using c::Optimizer::batches;
 };
 class SizedFunction final : public c::LeafLike<c::Expression>, public c::SizeBasedWindowFunction, public c::RankLike {
+private:
+    struct GCArgs {PreparedOrigin origin;PreparedChildren children;PreparedPartitionSize size;};friend struct NodeFactory<SizedFunction>;
+    static GCArgs prepare(PlanningOwnerAccess &access,c::AttributePtr n=default_partition_size()) {
+        return {capture_origin(),prepare_children(access,{}),prepare_partition_size(access,n)};
+    }
 public:
-    explicit SizedFunction(c::AttributePtr n = default_partition_size()) : LeafLike(Children{}), SizeBasedWindowFunction(std::move(n)) {}
-    std::shared_ptr<const c::RankLike> with_order(const Children &) const override { return std::make_shared<SizedFunction>(n()); }
+    SizedFunction(PlanningOwnerAccess &access,GCArgs &&args) noexcept : LeafLike(access,std::move(args.origin),std::move(args.children)),SizeBasedWindowFunction(std::move(args.size)) {}
+    void Trace(cppgc::Visitor *v) const override {LeafLike::Trace(v);SizeBasedWindowFunction::Trace(v);RankLike::Trace(v);}
+    PlanningBorrow<const c::RankLike> with_order(const Children &) const override {return make<SizedFunction>(n());}
     d::LogicalType data_type() const override { return d::LogicalType::INTEGER; }
     bool nullable() const override { return false; }
     bool foldable() const override { return false; }
@@ -163,80 +190,80 @@ public:
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Ptr copy_with_children(Children) const override { return std::make_shared<SizedFunction>(n()); }
+    Ptr copy_with_children(Children) const override { return make<SizedFunction>(n()); }
     bool same_parameters(const c::Expression &other) const override { return n()->semantic_equals(*dynamic_cast<const SizedFunction &>(other).n()); }
     size_t parameter_hash() const override { return n()->semantic_hash(); }
 };
 void extraction() {
-    Fixture f; c::InferWindowGroupLimit rule; auto w = f.window(); auto attr=w->window_expressions()[0]->to_attribute();
+    Fixture f; auto rule=make<c::InferWindowGroupLimit>(); auto w = f.window(); auto attr=w->window_expressions()[0]->to_attribute();
     for (const auto &p: std::vector<std::pair<int,bool>>{{0,false},{0,true},{1,false},{3,true},{2,false},{4,true}}) {
-        auto e=condition(f,w,p.first,5,p.second); check(rule.extract_limits(e,attr)==(p.first==1||p.first==3?4:5), "all six source literal-comparison orientations");
+        auto e=condition(f,w,p.first,5,p.second); check(rule->extract_limits(e,attr)==(p.first==1||p.first==3?4:5), "all six source literal-comparison orientations");
     }
-    auto conjunction=std::make_shared<c::And>(condition(f,w,2,4),condition(f,w,0,2));
-    check(rule.extract_limits(conjunction,attr)==2,"minimum across conjuncts");
-    check(!rule.extract_limits(std::make_shared<c::Or>(condition(f,w,0,2),condition(f,w,0,3)),attr),"OR is not conjunctive eligibility");
-    check(!rule.extract_limits(condition(f,w,3,2),attr),"lower bound cannot infer upper bound");
-    check(rule.extract_limits(condition(f,w,1,std::numeric_limits<int32_t>::min()),attr)==std::numeric_limits<int32_t>::max(),"Scala Int decrement wraps without C++ UB");
-    auto impostor=std::make_shared<c::AttributeReference>(attr->name(),attr->data_type());
-    check(!rule.extract_limits(condition(f,w,0,2),impostor),"same display name cannot replace ExprId identity");
-    auto renamed=std::dynamic_pointer_cast<const c::Attribute>(attr->with_name("different_display_name"));
-    check(rule.extract_limits(condition(f,w,0,2),renamed)==2,"semantic attribute identity is not display name");
-    check(!rule.extract_limits(std::make_shared<c::EqualTo>(attr,std::make_shared<c::Literal>(d::Value::BIGINT(2))),attr),"BIGINT is not IntegerLiteral");
+    auto conjunction=make<c::And>(condition(f,w,2,4),condition(f,w,0,2));
+    check(rule->extract_limits(conjunction,attr)==2,"minimum across conjuncts");
+    check(!rule->extract_limits(make<c::Or>(condition(f,w,0,2),condition(f,w,0,3)),attr),"OR is not conjunctive eligibility");
+    check(!rule->extract_limits(condition(f,w,3,2),attr),"lower bound cannot infer upper bound");
+    check(rule->extract_limits(condition(f,w,1,std::numeric_limits<int32_t>::min()),attr)==std::numeric_limits<int32_t>::max(),"Scala Int decrement wraps without C++ UB");
+    auto impostor=make<c::AttributeReference>(attr->name(),attr->data_type());
+    check(!rule->extract_limits(condition(f,w,0,2),impostor),"same display name cannot replace ExprId identity");
+    auto renamed=cast<const c::Attribute>(attr->with_name("different_display_name"));
+    check(rule->extract_limits(condition(f,w,0,2),renamed)==2,"semantic attribute identity is not display name");
+    check(!rule->extract_limits(make<c::EqualTo>(attr,make<c::Literal>(d::Value::BIGINT(2))),attr),"BIGINT is not IntegerLiteral");
 }
 void shapes() {
-    Fixture f; c::InferWindowGroupLimit rule;
+    Fixture f; auto rule=make<c::InferWindowGroupLimit>();
     for(auto kind:{c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank}) {
-        auto window=f.window(kind,{},true); auto input=std::make_shared<c::Filter>(condition(f,window,2,2),window);
-        auto out=std::dynamic_pointer_cast<const c::Filter>(rule.apply(input)); auto rewritten=std::dynamic_pointer_cast<const c::Window>(out->child());
-        auto group=std::dynamic_pointer_cast<const c::WindowGroupLimit>(rewritten->child());
+        auto window=f.window(kind,{},true); auto input=make<c::Filter>(condition(f,window,2,2),window);
+        auto out=cast<const c::Filter>(rule->apply(input)); auto rewritten=cast<const c::Window>(out->child());
+        auto group=cast<const c::WindowGroupLimit>(rewritten->child());
         check(group && group->limit()==2 && group->partition_spec()==window->partition_spec() && group->order_spec()==window->order_spec() && group->child()==window->child(),"source group limit keeps specs and child");
         check(rewritten->window_expressions()==window->window_expressions() && out->condition()==input->condition(),"all outputs and original filter preserved");
-        check(rule.apply(out)==out,"do not duplicate an immediate WindowGroupLimit");
-        check(c::InferWindowGroupLimit({-1,100}).apply(input)==input,"source disabled threshold");
-        check(c::InferWindowGroupLimit({1,100}).apply(input)==input,"group threshold boundary");
-        auto negative=std::make_shared<c::Filter>(condition(f,window,2,0),window);
-        auto empty=std::dynamic_pointer_cast<const c::LocalRelation>(rule.apply(negative));check(empty && empty->same_output(*negative) && empty->max_rows()==0,"nonpositive inferred limit creates original-schema empty relation");
-        auto large=std::make_shared<c::Filter>(condition(f,window,2,6),window);check(rule.apply(large)==large,"child maxRows equal to limit blocks insertion");
+        check(rule->apply(out)==out,"do not duplicate an immediate WindowGroupLimit");
+        check(make<c::InferWindowGroupLimit>(c::InferWindowGroupLimitOptions{-1,100})->apply(input)==input,"source disabled threshold");
+        check(make<c::InferWindowGroupLimit>(c::InferWindowGroupLimitOptions{1,100})->apply(input)==input,"group threshold boundary");
+        auto negative=make<c::Filter>(condition(f,window,2,0),window);
+        auto empty=cast<const c::LocalRelation>(rule->apply(negative));check(empty && empty->same_output(*negative) && empty->max_rows()==0,"nonpositive inferred limit creates original-schema empty relation");
+        auto large=make<c::Filter>(condition(f,window,2,6),window);check(rule->apply(large)==large,"child maxRows equal to limit blocks insertion");
     }
-    auto unknown=f.window(c::RankingWindowKind::Rank,std::make_shared<UnknownRows>(c::LogicalPlan::Attributes{f.a}),true);
-    auto unknown_input=std::make_shared<c::Filter>(condition(f,unknown,2,2),unknown);auto unknown_out=std::dynamic_pointer_cast<const c::Filter>(rule.apply(unknown_input));auto unknown_window=std::dynamic_pointer_cast<const c::Window>(unknown_out->child());check(std::dynamic_pointer_cast<const c::WindowGroupLimit>(unknown_window->child())!=nullptr,"unknown maxRows follows source forall eligibility");
-    auto streaming_leaf=std::make_shared<c::LocalRelation>(f.leaf->output(),f.leaf->data(),true);auto streaming=f.window(c::RankingWindowKind::Rank,streaming_leaf,true);auto streaming_filter=std::make_shared<c::Filter>(condition(f,streaming,2,0),streaming);auto streaming_empty=std::dynamic_pointer_cast<const c::LocalRelation>(rule.apply(streaming_filter));check(streaming_empty && streaming_empty->is_streaming() && streaming_empty->same_output(*streaming_filter),"source empty branch retains streaming/schema metadata only, no streaming runtime claim");
-    auto global=f.window();auto input=std::make_shared<c::Filter>(condition(f,global,2,2),global);
-    auto top=std::dynamic_pointer_cast<const c::Filter>(c::InferWindowGroupLimit({1000,3}).apply(input));check(std::dynamic_pointer_cast<const c::GlobalLimit>(top->child())!=nullptr,"unpartitioned RowNumber uses Limit when strictly below top-K threshold");
-    auto tied=std::dynamic_pointer_cast<const c::Filter>(c::InferWindowGroupLimit({1000,2}).apply(input));auto tw=std::dynamic_pointer_cast<const c::Window>(tied->child());check(tw && std::dynamic_pointer_cast<const c::WindowGroupLimit>(tw->child()),"top-K threshold equality uses group limit");
-    auto rn=f.window(c::RankingWindowKind::RowNumber,{},true), rank=f.window(c::RankingWindowKind::Rank,{},true);auto expressions=rank->window_expressions();expressions.insert(expressions.end(),rn->window_expressions().begin(),rn->window_expressions().end());
-    auto mixed=std::make_shared<c::Window>(expressions,rn->partition_spec(),rn->order_spec(),f.leaf);
-    auto cmp=[&](c::AttributePtr attr,int n){return std::make_shared<c::LessThanOrEqual>(attr,number(n));};
-    auto predicates=std::make_shared<c::And>(cmp(expressions[0]->to_attribute(),1),cmp(expressions[1]->to_attribute(),3));auto filtered=std::make_shared<c::Filter>(predicates,mixed);auto selected=std::dynamic_pointer_cast<const c::Filter>(rule.apply(filtered));auto selected_window=std::dynamic_pointer_cast<const c::Window>(selected->child());auto selected_group=std::dynamic_pointer_cast<const c::WindowGroupLimit>(selected_window->child());
-    check(selected_group && selected_group->limit()==3 && dynamic_cast<const c::RowNumber *>(selected_group->rank_like_function().get()),"prefer RowNumber before smaller Rank limit");
-    auto count_function=cspark::bind_native_count(*f.connection,f.a)->to_aggregate_expression();auto expanding_spec=std::make_shared<c::WindowSpecDefinition>(rn->partition_spec(),rn->order_spec(),std::make_shared<c::SpecifiedWindowFrame>(c::RowFrame,std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>()));auto with_count=rn->window_expressions();with_count.push_back(std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(count_function,expanding_spec),"count"));auto mixed_count=std::make_shared<c::Window>(with_count,rn->partition_spec(),rn->order_spec(),f.leaf);auto count_filter=std::make_shared<c::Filter>(condition(f,rn,2,2),mixed_count);check(rule.apply(count_filter)!=count_filter,"non-size-based expanding aggregate does not disqualify rank candidate");
-    auto sized=std::make_shared<SizedFunction>();auto copied=std::dynamic_pointer_cast<const SizedFunction>(sized->clone());check(dynamic_cast<const c::WindowFunction *>(sized.get()) != nullptr,"RankLike plus SizeBased has one source window-function base");check(copied->n()==sized->n() && !sized->n()->nullable() && sized->n()->name()=="window__partition__size","size-based field captures driver attribute identity across copy");
-    auto spec=std::make_shared<c::WindowSpecDefinition>(rn->partition_spec(),rn->order_spec(),sized->frame());auto with_size=rn->window_expressions();with_size.push_back(std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(sized,spec),"partition_size_fixture"));auto blocked=std::make_shared<c::Window>(with_size,rn->partition_spec(),rn->order_spec(),f.leaf);auto cannot=std::make_shared<c::Filter>(condition(f,rn,2,2),blocked);check(rule.apply(cannot)==cannot,"SPARK-46941 size-based function blocks whole Window");
-    auto no_order=std::make_shared<c::Window>(rn->window_expressions(),rn->partition_spec(),c::SortOrder::Ordering{},f.leaf);auto no_sort=std::make_shared<c::Filter>(condition(f,rn,2,2),no_order);check(rule.apply(no_sort)==no_sort,"nonempty order is mandatory");
-    auto range=std::make_shared<c::SpecifiedWindowFrame>(c::RangeFrame,std::make_shared<c::UnboundedPreceding>(),std::make_shared<c::CurrentRow>());auto func=std::dynamic_pointer_cast<const c::WindowExpression>(std::dynamic_pointer_cast<const c::Alias>(rn->window_expressions()[0])->child())->window_function();auto range_spec=std::make_shared<c::WindowSpecDefinition>(rn->partition_spec(),rn->order_spec(),range);auto bad=std::make_shared<c::Window>(c::Window::WindowExpressions{std::make_shared<c::Alias>(std::make_shared<c::WindowExpression>(func,range_spec),"range")},rn->partition_spec(),rn->order_spec(),f.leaf);auto wrong=std::make_shared<c::Filter>(condition(f,bad,2,2),bad);check(rule.apply(wrong)==wrong,"exact ROWS expanding frame required");
+    auto unknown=f.window(c::RankingWindowKind::Rank,make<UnknownRows>(c::LogicalPlan::Attributes{f.a}),true);
+    auto unknown_input=make<c::Filter>(condition(f,unknown,2,2),unknown);auto unknown_out=cast<const c::Filter>(rule->apply(unknown_input));auto unknown_window=cast<const c::Window>(unknown_out->child());check(cast<const c::WindowGroupLimit>(unknown_window->child())!=nullptr,"unknown maxRows follows source forall eligibility");
+    auto streaming_leaf=make<c::LocalRelation>(f.leaf->output(),f.leaf->data(),true);auto streaming=f.window(c::RankingWindowKind::Rank,streaming_leaf,true);auto streaming_filter=make<c::Filter>(condition(f,streaming,2,0),streaming);auto streaming_empty=cast<const c::LocalRelation>(rule->apply(streaming_filter));check(streaming_empty && streaming_empty->is_streaming() && streaming_empty->same_output(*streaming_filter),"source empty branch retains streaming/schema metadata only, no streaming runtime claim");
+    auto global=f.window();auto input=make<c::Filter>(condition(f,global,2,2),global);
+    auto top=cast<const c::Filter>(make<c::InferWindowGroupLimit>(c::InferWindowGroupLimitOptions{1000,3})->apply(input));check(cast<const c::GlobalLimit>(top->child())!=nullptr,"unpartitioned RowNumber uses Limit when strictly below top-K threshold");
+    auto tied=cast<const c::Filter>(make<c::InferWindowGroupLimit>(c::InferWindowGroupLimitOptions{1000,2})->apply(input));auto tw=cast<const c::Window>(tied->child());check(tw && cast<const c::WindowGroupLimit>(tw->child()),"top-K threshold equality uses group limit");
+    auto rn=f.window(c::RankingWindowKind::RowNumber,{},true), rank=f.window(c::RankingWindowKind::Rank,{},true);auto expressions=rank->window_expressions();const auto rn_expressions=rn->window_expressions();expressions.insert(expressions.end(),rn_expressions.begin(),rn_expressions.end());
+    auto mixed=make<c::Window>(expressions,rn->partition_spec(),rn->order_spec(),f.leaf);
+    auto cmp=[&](c::AttributePtr attr,int n){return make<c::LessThanOrEqual>(attr,number(n));};
+    auto predicates=make<c::And>(cmp(expressions[0]->to_attribute(),1),cmp(expressions[1]->to_attribute(),3));auto filtered=make<c::Filter>(predicates,mixed);auto selected=cast<const c::Filter>(rule->apply(filtered));auto selected_window=cast<const c::Window>(selected->child());auto selected_group=cast<const c::WindowGroupLimit>(selected_window->child());
+    check(selected_group && selected_group->limit()==3 && dynamic_cast<const c::RowNumber *>(selected_group->rank_like_function().operator->()),"prefer RowNumber before smaller Rank limit");
+    auto count_function=cspark::bind_native_count(*f.connection,f.a)->to_aggregate_expression();auto expanding_spec=make<c::WindowSpecDefinition>(rn->partition_spec(),rn->order_spec(),make<c::SpecifiedWindowFrame>(c::RowFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>()));auto with_count=rn->window_expressions();with_count.push_back(make<c::Alias>(make<c::WindowExpression>(count_function,expanding_spec),"count"));auto mixed_count=make<c::Window>(with_count,rn->partition_spec(),rn->order_spec(),f.leaf);auto count_filter=make<c::Filter>(condition(f,rn,2,2),mixed_count);check(rule->apply(count_filter)!=count_filter,"non-size-based expanding aggregate does not disqualify rank candidate");
+    auto sized=make<SizedFunction>();auto copied=cast<const SizedFunction>(sized->clone());check(dynamic_cast<const c::WindowFunction *>(sized.operator->()) != nullptr,"RankLike plus SizeBased has one source window-function base");check(copied->n()==sized->n() && !sized->n()->nullable() && sized->n()->name()=="window__partition__size","size-based field captures driver attribute identity across copy");
+    auto spec=make<c::WindowSpecDefinition>(rn->partition_spec(),rn->order_spec(),sized->frame());auto with_size=rn->window_expressions();with_size.push_back(make<c::Alias>(make<c::WindowExpression>(sized,spec),"partition_size_fixture"));auto blocked=make<c::Window>(with_size,rn->partition_spec(),rn->order_spec(),f.leaf);auto cannot=make<c::Filter>(condition(f,rn,2,2),blocked);check(rule->apply(cannot)==cannot,"SPARK-46941 size-based function blocks whole Window");
+    auto no_order=make<c::Window>(rn->window_expressions(),rn->partition_spec(),c::SortOrder::Ordering{},f.leaf);auto no_sort=make<c::Filter>(condition(f,rn,2,2),no_order);check(rule->apply(no_sort)==no_sort,"nonempty order is mandatory");
+    auto range=make<c::SpecifiedWindowFrame>(c::RangeFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>());auto func=cast<const c::WindowExpression>(cast<const c::Alias>(rn->window_expressions()[0])->child())->window_function();auto range_spec=make<c::WindowSpecDefinition>(rn->partition_spec(),rn->order_spec(),range);auto bad=make<c::Window>(c::Window::WindowExpressions{make<c::Alias>(make<c::WindowExpression>(func,range_spec),"range")},rn->partition_spec(),rn->order_spec(),f.leaf);auto wrong=make<c::Filter>(condition(f,bad,2,2),bad);check(rule->apply(wrong)==wrong,"exact ROWS expanding frame required");
 }
 void native_and_batch() {
-    Fixture f;c::InferWindowGroupLimit rule;
+    Fixture f;auto rule=make<c::InferWindowGroupLimit>();
     for(auto kind:{c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank}) for(bool partitioned:{false,true}) {
-        auto window=f.window(kind,{},partitioned);auto filter=std::make_shared<c::Filter>(condition(f,window,2,2,false,true),window);
-        check(rule.apply(filter)==filter,"native BIGINT predicate conservatively stays outside source IntegerLiteral domain");
+        auto window=f.window(kind,{},partitioned);auto filter=make<c::Filter>(condition(f,window,2,2,false,true),window);
+        check(rule->apply(filter)==filter,"native BIGINT predicate conservatively stays outside source IntegerLiteral domain");
         const std::string function=kind==c::RankingWindowKind::RowNumber?"ROW_NUMBER":kind==c::RankingWindowKind::Rank?"RANK":"DENSE_RANK";
         auto expected=f.connection->Query("SELECT * FROM (SELECT a, "+function+"() OVER ("+(partitioned?std::string("PARTITION BY a "):std::string{})+"ORDER BY a ASC NULLS LAST) AS r FROM ("+f.source+") src) ranked WHERE r <= 2");
         if(expected->HasError())expected->ThrowError();expected->Complete();std::vector<std::string> rows;
         for(d::idx_t i=0;i<expected->RowCount();++i){std::string row;for(size_t j=0;j<expected->GetTypes().size();++j)row+=expected->Collection().GetValue(j,i).ToString()+"|";rows.push_back(row);}std::sort(rows.begin(),rows.end());
         check(execute(f,filter)==rows,"native BIGINT predicate retains independent SQL ranking result bags with NULL and duplicates");
     }
-    c::OptimizerSettings settings;settings.rule_executor.testing=true;SourceBatch batch(f,{},settings);auto list=batch.default_batches();check(list.size()==1 && list[0].name=="Infer window group limit" && list[0].strategy.kind==SourceBatch::Strategy::Kind::Once && list[0].rules.size()==5,"full source SparkOptimizer five-rule Once group");
-    auto window=f.window();auto original=std::make_shared<c::Filter>(condition(f,window,2,2,false,true),window);auto optimized=batch.execute(original);check(execute(f,original)==execute(f,optimized),"complete source batch accepts qualified native BIGINT filter without fabricating inference");
-    auto bounded=c::Limit::apply(number(2),f.window());auto reduced=batch.execute(bounded);
+    c::OptimizerSettings settings;settings.rule_executor.testing=true;auto batch=make<SourceBatch>(f,c::InferWindowGroupLimitOptions{},settings);auto list=batch->default_batches();check(list.size()==1 && list[0].name=="Infer window group limit" && list[0].strategy.kind==SourceBatch::Strategy::Kind::Once && list[0].rules.size()==5,"full source SparkOptimizer five-rule Once group");
+    auto window=f.window();auto original=make<c::Filter>(condition(f,window,2,2,false,true),window);auto optimized=batch->execute(original);check(execute(f,original)==execute(f,optimized),"complete source batch accepts qualified native BIGINT filter without fabricating inference");
+    auto bounded=c::Limit::apply(number(2),f.window());auto reduced=batch->execute(bounded);
     check(!reduced->fast_equals(*bounded) && execute(f,bounded)==execute(f,reduced),"complete source five-rule Once batch executes real limit-through-window native rewrite");
     {
         auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
         cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
-            SourceBatch excluding(f,{},settings);auto effective=excluding.batches();check(effective.size()==1 && effective[0].rules.size()==4 && std::none_of(effective[0].rules.begin(),effective[0].rules.end(),[](const auto &rule){return rule->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}),"actual source batch removes optional inference rule");auto excluded=excluding.execute(original);check(excluded->fast_equals(*original) && execute(f,excluded)==execute(f,original),"optional exclusion keeps legal uninferred native plan");
+            auto excluding=make<SourceBatch>(f,c::InferWindowGroupLimitOptions{},settings);auto effective=excluding->batches();check(effective.size()==1 && effective[0].rules.size()==4 && std::none_of(effective[0].rules.begin(),effective[0].rules.end(),[](const auto &rule){return rule->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}),"actual source batch removes optional inference rule");auto excluded=excluding->execute(original);check(excluded->fast_equals(*original) && execute(f,excluded)==execute(f,original),"optional exclusion keeps legal uninferred native plan");
         });
     }
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{extraction();shapes();native_and_batch();}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){try{cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){cspark::test::initialize_planner_conf();extraction();shapes();native_and_batch();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
