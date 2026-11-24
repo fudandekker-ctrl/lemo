@@ -8,6 +8,7 @@ function(cspark_label_tests label)
   endforeach()
 endfunction()
 cspark_label_tests(ut
+  native_materialization_failure
   catalyst_planning_deferred catalyst_managed_rules catalyst_planning_sql_conf planning_failure_record
   planning_collector planning_heap
   catalyst_remove_redundant_aliases
@@ -588,6 +589,7 @@ cspark_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 cspark_label_tests(plan
+  native_materialization_failure
   catalyst_planning_deferred catalyst_managed_rules catalyst_planning_sql_conf planning_failure_record
   planning_collector planning_heap
   planning_failure_value
