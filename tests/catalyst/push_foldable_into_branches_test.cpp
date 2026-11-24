@@ -16,6 +16,7 @@
 #include "cspark/native_planning/catalyst_case_conversion.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
+#include "cspark/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
 namespace c = cspark::catalyst;
@@ -23,31 +24,35 @@ namespace d = duckdb;
 using Expr = c::Expression::Ptr;
 using LP = c::LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-auto number(int value) { return std::make_shared<c::Literal>(d::Value::INTEGER(value)); }
-auto null_integer() { return std::make_shared<c::Literal>(d::Value(d::LogicalType::INTEGER)); }
+template<class T,class... Args>auto make(Args &&...args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U>auto cast(const c::PlanningBorrow<U> &value){auto access=c::CurrentAccess::get();return access.template cast<T>(value);}
+auto number(int value) { return make<c::Literal>(d::Value::INTEGER(value)); }
+auto null_integer() { return make<c::Literal>(d::Value(d::LogicalType::INTEGER)); }
 struct Fixture {
     d::DuckDB database{nullptr};
-    d::Connection connection{database};
-    c::AttributePtr a = std::make_shared<c::AttributeReference>("a",d::LogicalType::INTEGER);
-    c::AttributePtr b = std::make_shared<c::AttributeReference>("b",d::LogicalType::INTEGER);
-    c::AttributePtr p = std::make_shared<c::AttributeReference>("p",d::LogicalType::BOOLEAN);
-    c::AttributePtr q = std::make_shared<c::AttributeReference>("q",d::LogicalType::BOOLEAN);
+    cspark::NativePlanningConnection lease;
+    d::Connection &connection;
+    c::AttributePtr a = make<c::AttributeReference>("a",d::LogicalType::INTEGER);
+    c::AttributePtr b = make<c::AttributeReference>("b",d::LogicalType::INTEGER);
+    c::AttributePtr p = make<c::AttributeReference>("p",d::LogicalType::BOOLEAN);
+    c::AttributePtr q = make<c::AttributeReference>("q",d::LogicalType::BOOLEAN);
     cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({a,b,p,q})};
-    LP leaf = std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{a,b,p,q});
-    Expr conditional() { return std::make_shared<c::If>(p,number(2),number(3)); }
+    LP leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{a,b,p,q});
+    explicit Fixture(d::DuckDB *retained_database=nullptr):lease(cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(retained_database?*retained_database:database))),connection(*lease.get()){}
+    Expr conditional() { return make<c::If>(p,number(2),number(3)); }
     Expr case_when(bool otherwise) {
-        return std::make_shared<c::CaseWhen>(c::CaseWhen::Branches{{p,number(1)},{q,number(2)}},otherwise?number(3):nullptr);
+        return make<c::CaseWhen>(c::CaseWhen::Branches{{p,number(1)},{q,number(2)}},otherwise?number(3):nullptr);
     }
     Expr equal(Expr left, Expr right, bool safe = false) {
-        return compiler.bind_comparison(safe ? std::shared_ptr<const c::BinaryComparison>(std::make_shared<c::EqualNullSafe>(left,right)) :
-            std::shared_ptr<const c::BinaryComparison>(std::make_shared<c::EqualTo>(left,right)));
+        return compiler.bind_comparison(safe ? c::PlanningBorrow<const c::BinaryComparison>(make<c::EqualNullSafe>(left,right)) :
+            c::PlanningBorrow<const c::BinaryComparison>(make<c::EqualTo>(left,right)));
     }
-    LP project(Expr expression) { return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(expression,"out")},leaf); }
+    LP project(Expr expression) { return make<c::Project>(c::Project::ProjectList{make<c::Alias>(expression,"out")},leaf); }
     static Expr output(const LP &plan) {
-        return std::dynamic_pointer_cast<const c::Alias>(std::dynamic_pointer_cast<const c::Project>(plan)->project_list()[0])->child();
+        return cast<const c::Alias>(cast<const c::Project>(plan)->project_list()[0])->child();
     }
     Expr rewrite(Expr expression) {
-        auto before=project(expression);auto after=c::PushFoldableIntoBranches().apply(before);
+        auto before=project(expression);auto after=make<c::PushFoldableIntoBranches>()->apply(before);
         check(before->same_output(*after),"rewrite preserves outer output ExprId");return output(after);
     }
     void expected(Expr before, Expr after) {
@@ -57,10 +62,10 @@ struct Fixture {
     }
     Expr substitute(const Expr &expression,const d::Value &av,const d::Value &pv,const d::Value &qv) {
         return expression->transform([&](const Expr &node)->std::optional<Expr> {
-            const auto *attribute=dynamic_cast<const c::AttributeReference *>(node.get());if(!attribute)return {};
-            if(attribute->expr_id()==a->expr_id()||attribute->expr_id()==b->expr_id())return std::make_shared<c::Literal>(av);
-            if(attribute->expr_id()==p->expr_id())return std::make_shared<c::Literal>(pv);
-            if(attribute->expr_id()==q->expr_id())return std::make_shared<c::Literal>(qv);
+            const auto *attribute=dynamic_cast<const c::AttributeReference *>(node.operator->());if(!attribute)return {};
+            if(attribute->expr_id()==a->expr_id()||attribute->expr_id()==b->expr_id())return make<c::Literal>(av);
+            if(attribute->expr_id()==p->expr_id())return make<c::Literal>(pv);
+            if(attribute->expr_id()==q->expr_id())return make<c::Literal>(qv);
             return {};
         });
     }
@@ -69,65 +74,72 @@ struct Fixture {
         catch(const d::Exception &) { return {true,{}}; }
     }
 };
-class SourceBatch final : public c::Optimizer {
-public:
-    explicit SourceBatch(Fixture &fixture,c::OptimizerSettings settings = {}) : c::Optimizer(nullptr,std::move(settings)),f_(fixture) {}
-    std::vector<Batch> default_batches() const override {
-        return {{"PushFoldableIntoBranches",fixed_point(50),{
-            std::make_shared<c::BooleanSimplification>(),
-            std::make_shared<c::ConstantFolding>([&](const Expr &e){return f_.compiler.evaluate_for_folding(e);}),
-            std::make_shared<c::SimplifyConditionals>([&](const Expr &a,const Expr &b){return std::dynamic_pointer_cast<const c::EqualNullSafe>(f_.equal(a,b,true));}),
-            std::make_shared<c::PushFoldableIntoBranches>()}}};
+class SourceBatch final:public c::Optimizer {
+    using Equality=c::SimplifyConditionals::EqualityFactory;
+    using StoredEval=typename c::FieldCodec<c::ConstantEvaluator>::Stored;using StoredEquality=typename c::FieldCodec<Equality>::Stored;
+    struct GCArgs{BaseGCArgs base;std::tuple<StoredEval,StoredEquality>fields;};friend struct c::NodeFactory<SourceBatch>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access,Fixture &fixture,c::OptimizerSettings settings={}){
+        using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>,c::LogicalPlan::Attributes>;
+        auto captures=Captures(c::qualify_native(fixture.lease),c::LogicalPlan::Attributes{fixture.a,fixture.b,fixture.p,fixture.q});
+        auto evaluate=c::ConstantEvaluator::make(access,captures,[](c::PlanningOwnerAccess &,const Captures &values,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(),c::AttributeSeq(std::get<1>(values))).evaluate_for_folding(e);});
+        auto equality=Equality::make(access,captures,[](c::PlanningOwnerAccess &access,const Captures &values,const Expr &a,const Expr &b)->c::PlanningBorrow<const c::EqualNullSafe>{
+            cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq(std::get<1>(values)));
+            return access.cast<const c::EqualNullSafe>(compiler.bind_comparison(c::NodeFactory<c::EqualNullSafe>::make(access,a,b)));
+        });
+        return {prepare_base(access,{},std::move(settings)),{c::FieldCodec<c::ConstantEvaluator>::store(access,evaluate),c::FieldCodec<Equality>::store(access,equality)}};
     }
-private:
-    Fixture &f_;
+public:
+    SourceBatch(c::PlanningOwnerAccess &access,GCArgs &&args)noexcept:c::Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{c::Optimizer::Trace(v);fields_.Trace(v);}
+    std::vector<Batch>default_batches()const override{auto access=c::CurrentAccess::get();return {{"PushFoldableIntoBranches",fixed_point(50),{make<c::BooleanSimplification>(),make<c::ConstantFolding>(c::FieldRead<StoredEval>::read(access,fields_.get<0>())),make<c::SimplifyConditionals>(c::FieldRead<StoredEquality>::read(access,fields_.get<1>())),make<c::PushFoldableIntoBranches>()}}};}
+private:c::PlanningFields<StoredEval,StoredEquality>fields_;
 };
 void source_shapes() {
     Fixture f;
     auto if_expression=f.conditional();auto case_expression=f.case_when(true);
     for(const auto &branch : {if_expression,case_expression}) {
         const auto push=[&](const std::function<Expr(const Expr &)> &operation) {
-            if(const auto *node=dynamic_cast<const c::If *>(branch.get()))
-                return Expr(std::make_shared<c::If>(node->predicate(),operation(node->true_value()),operation(node->false_value())));
-            const auto *node=dynamic_cast<const c::CaseWhen *>(branch.get());c::CaseWhen::Branches branches;
+            if(const auto *node=dynamic_cast<const c::If *>(branch.operator->()))
+                return Expr(make<c::If>(node->predicate(),operation(node->true_value()),operation(node->false_value())));
+            const auto *node=dynamic_cast<const c::CaseWhen *>(branch.operator->());c::CaseWhen::Branches branches;
             for(const auto &item:node->branches())branches.push_back({item.first,operation(item.second)});
-            return Expr(std::make_shared<c::CaseWhen>(std::move(branches),operation(node->else_value())));
+            return Expr(make<c::CaseWhen>(std::move(branches),operation(node->else_value())));
         };
         // The six source cases: unary, binary left, binary right on If and CaseWhen.
-        auto is_null=std::make_shared<c::IsNull>(branch);
-        f.expected(is_null,push([](const Expr &value){return std::make_shared<c::IsNull>(value);}));
+        auto is_null=make<c::IsNull>(branch);
+        f.expected(is_null,push([](const Expr &value){return make<c::IsNull>(value);}));
         auto binary=f.equal(branch,number(2));f.expected(binary,push([&](const Expr &value){return binary->with_new_children({value,number(2)});}));
         auto reverse=f.equal(number(2),branch);f.expected(reverse,push([&](const Expr &value){return reverse->with_new_children({number(2),value});}));
     }
     auto missing_else=f.case_when(false);
-    auto unary=f.rewrite(std::make_shared<c::IsNull>(missing_else));auto case_null=std::dynamic_pointer_cast<const c::CaseWhen>(unary);
+    auto unary=f.rewrite(make<c::IsNull>(missing_else));auto case_null=cast<const c::CaseWhen>(unary);
     check(case_null&&case_null->else_value(),"source missing ELSE becomes explicit operation(typed NULL)");
-    const auto *default_is_null=dynamic_cast<const c::IsNull *>(case_null->else_value().get());
-    const auto *literal=default_is_null?dynamic_cast<const c::Literal *>(default_is_null->child().get()):nullptr;
+    const auto *default_is_null=dynamic_cast<const c::IsNull *>(case_null->else_value().operator->());
+    const auto *literal=default_is_null?dynamic_cast<const c::Literal *>(default_is_null->child().operator->()):nullptr;
     check(literal&&literal->value().IsNull()&&literal->data_type()==d::LogicalType::INTEGER,"missing ELSE uses original case type");
-    auto one=std::make_shared<c::If>(f.p,f.a,number(2));auto one_equal=f.equal(one,number(2));
-    check(dynamic_cast<const c::If *>(f.rewrite(one_equal).get()),"one nonfoldable output is allowed");
-    auto two=std::make_shared<c::If>(f.p,f.a,f.b);auto two_equal=f.equal(two,number(2));f.expected(two_equal,two_equal);
-    auto case_two=std::make_shared<c::CaseWhen>(c::CaseWhen::Branches{{f.p,f.a}},f.b);auto case_two_equal=f.equal(case_two,number(2));f.expected(case_two_equal,case_two_equal);
+    auto one=make<c::If>(f.p,f.a,number(2));auto one_equal=f.equal(one,number(2));
+    check(dynamic_cast<const c::If *>(f.rewrite(one_equal).operator->()),"one nonfoldable output is allowed");
+    auto two=make<c::If>(f.p,f.a,f.b);auto two_equal=f.equal(two,number(2));f.expected(two_equal,two_equal);
+    auto case_two=make<c::CaseWhen>(c::CaseWhen::Branches{{f.p,f.a}},f.b);auto case_two_equal=f.equal(case_two,number(2));f.expected(case_two_equal,case_two_equal);
     auto outside=f.equal(if_expression,f.a);f.expected(outside,outside);
-    auto not_expression=std::make_shared<c::Not>(std::make_shared<c::If>(f.p,c::Literal::true_literal(),c::Literal::false_literal()));f.expected(not_expression,not_expression);
-    auto alias=std::make_shared<c::Alias>(if_expression,"inner");f.expected(alias,alias);
-    auto nested=std::make_shared<c::IsNull>(std::make_shared<c::If>(f.p,std::make_shared<c::If>(f.q,number(1),number(2)),number(3)));
-    auto first=f.rewrite(nested);auto second=f.rewrite(first);check(dynamic_cast<const c::If *>(second.get()),"repeated passes descend through newly exposed nested branches");
-    check(!c::SupportedBinaryExpr::unapply(std::make_shared<c::And>(f.p,f.q)),"And is not source SupportedBinaryExpr");
+    auto not_expression=make<c::Not>(make<c::If>(f.p,c::Literal::true_literal(),c::Literal::false_literal()));f.expected(not_expression,not_expression);
+    auto alias=make<c::Alias>(if_expression,"inner");f.expected(alias,alias);
+    auto nested=make<c::IsNull>(make<c::If>(f.p,make<c::If>(f.q,number(1),number(2)),number(3)));
+    auto first=f.rewrite(nested);auto second=f.rewrite(first);check(dynamic_cast<const c::If *>(second.operator->()),"repeated passes descend through newly exposed nested branches");
+    check(!c::SupportedBinaryExpr::unapply(make<c::And>(f.p,f.q)),"And is not source SupportedBinaryExpr");
     auto comparison=f.equal(if_expression,number(2));check(bool(c::SupportedBinaryExpr::unapply(comparison)),"comparison category retained");
-    auto add=cspark::bind_native_binary_arithmetic(f.connection,std::make_shared<c::Add>(if_expression,number(4),c::EvalMode::Ansi));
-    check(bool(c::SupportedBinaryExpr::unapply(add))&&dynamic_cast<const c::If *>(f.rewrite(add).get()),"arithmetic category retained");
-    auto abs=cspark::bind_native_unary_arithmetic(f.connection,std::make_shared<c::Abs>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(abs).get()),"Abs source unary category retained");
-    auto sine=cspark::bind_native_unary_math(f.connection,std::make_shared<c::Sin>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(sine).get()),"UnaryMathExpression category retained");
+    auto add=cspark::bind_native_binary_arithmetic(f.connection,make<c::Add>(if_expression,number(4),c::EvalMode::Ansi));
+    check(bool(c::SupportedBinaryExpr::unapply(add))&&dynamic_cast<const c::If *>(f.rewrite(add).operator->()),"arithmetic category retained");
+    auto abs=cspark::bind_native_unary_arithmetic(f.connection,make<c::Abs>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(abs).operator->()),"Abs source unary category retained");
+    auto sine=cspark::bind_native_unary_math(f.connection,make<c::Sin>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(sine).operator->()),"UnaryMathExpression category retained");
 }
 void native_right_branch_error_domain() {
     Fixture f;
-    auto text=std::make_shared<c::AttributeReference>("text",d::LogicalType::VARCHAR);
+    auto text=make<c::AttributeReference>("text",d::LogicalType::VARCHAR);
     cspark::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({text}));
-    auto condition=compiler.bind_cast(std::make_shared<c::Cast>(text,d::LogicalType::BOOLEAN));
-    auto branch=std::make_shared<c::If>(condition,number(1),number(2));
-    auto before=compiler.bind_comparison(std::make_shared<c::EqualTo>(null_integer(),branch));
+    auto condition=compiler.bind_cast(make<c::Cast>(text,d::LogicalType::BOOLEAN));
+    auto branch=make<c::If>(condition,number(1),number(2));
+    auto before=compiler.bind_comparison(make<c::EqualTo>(null_integer(),branch));
     d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::VARCHAR});
     input.SetValue(0,0,d::Value("invalid_boolean"));input.SetCardinality(1);
     const auto execute=[&](const Expr &expression) {
@@ -141,26 +153,26 @@ void native_right_branch_error_domain() {
     check(execute(after).IsNull(),"rewrite must not introduce invalid conditional CAST error");
 }
 
-void native_results_and_original_batch() {
-    Fixture f;std::vector<Expr> expressions;
-    for(const auto &branch : {f.conditional(),f.case_when(true),f.case_when(false),Expr(std::make_shared<c::If>(f.p,f.a,null_integer()))}) {
-        expressions.push_back(std::make_shared<c::IsNull>(branch));expressions.push_back(std::make_shared<c::IsNotNull>(branch));
+auto native_results_and_original_batch(d::DuckDB &database) {
+    Fixture f(&database);std::vector<Expr> expressions;
+    for(const auto &branch : {f.conditional(),f.case_when(true),f.case_when(false),Expr(make<c::If>(f.p,f.a,null_integer()))}) {
+        expressions.push_back(make<c::IsNull>(branch));expressions.push_back(make<c::IsNotNull>(branch));
         expressions.push_back(f.equal(branch,number(2)));expressions.push_back(f.equal(number(2),branch,true));
-        expressions.push_back(cspark::bind_native_binary_arithmetic(f.connection,std::make_shared<c::Subtract>(number(10),branch,c::EvalMode::Ansi)));
-        expressions.push_back(f.compiler.bind_cast(std::make_shared<c::Cast>(branch,d::LogicalType::VARCHAR)));
+        expressions.push_back(cspark::bind_native_binary_arithmetic(f.connection,make<c::Subtract>(number(10),branch,c::EvalMode::Ansi)));
+        expressions.push_back(f.compiler.bind_cast(make<c::Cast>(branch,d::LogicalType::VARCHAR)));
     }
-    auto strings=std::make_shared<c::If>(f.p,std::make_shared<c::Literal>(d::Value("ab")),std::make_shared<c::Literal>(d::Value("bc")));
-    expressions.push_back(cspark::bind_native_string_unary(f.connection,std::make_shared<c::Length>(strings)));
-    expressions.push_back(cspark::bind_native_string_predicate(f.connection,std::make_shared<c::StartsWith>(strings,std::make_shared<c::Literal>(d::Value("a")))));
+    auto strings=make<c::If>(f.p,make<c::Literal>(d::Value("ab")),make<c::Literal>(d::Value("bc")));
+    expressions.push_back(cspark::bind_native_string_unary(f.connection,make<c::Length>(strings)));
+    expressions.push_back(cspark::bind_native_string_predicate(f.connection,make<c::StartsWith>(strings,make<c::Literal>(d::Value("a")))));
     expressions.push_back(cspark::bind_native_case_conversion(f.connection,c::CaseConversionKind::Upper,strings));
-    expressions.push_back(cspark::bind_native_unary_arithmetic(f.connection,std::make_shared<c::Abs>(f.conditional())));
-    expressions.push_back(cspark::bind_native_unary_math(f.connection,std::make_shared<c::Sin>(f.conditional())));
-    expressions.push_back(cspark::bind_native_binary_math(f.connection,std::make_shared<c::Pow>(f.conditional(),number(2))));
-    expressions.push_back(cspark::bind_native_round(f.connection,std::make_shared<c::Round>(f.conditional(),number(0))));
+    expressions.push_back(cspark::bind_native_unary_arithmetic(f.connection,make<c::Abs>(f.conditional())));
+    expressions.push_back(cspark::bind_native_unary_math(f.connection,make<c::Sin>(f.conditional())));
+    expressions.push_back(cspark::bind_native_binary_math(f.connection,make<c::Pow>(f.conditional(),number(2))));
+    expressions.push_back(cspark::bind_native_round(f.connection,make<c::Round>(f.conditional(),number(0))));
     const auto ordinary_count=expressions.size();
-    auto bad=std::make_shared<c::Literal>(d::Value("bad"));auto good=std::make_shared<c::Literal>(d::Value("12"));
-    expressions.push_back(f.compiler.bind_cast(std::make_shared<c::Cast>(std::make_shared<c::If>(f.p,bad,good),d::LogicalType::INTEGER)));
-    auto invalid_cast=f.compiler.bind_cast(std::make_shared<c::Cast>(bad,d::LogicalType::INTEGER));
+    auto bad=make<c::Literal>(d::Value("bad"));auto good=make<c::Literal>(d::Value("12"));
+    expressions.push_back(f.compiler.bind_cast(make<c::Cast>(make<c::If>(f.p,bad,good),d::LogicalType::INTEGER)));
+    auto invalid_cast=f.compiler.bind_cast(make<c::Cast>(bad,d::LogicalType::INTEGER));
     expressions.push_back(f.equal(f.conditional(),invalid_cast));
     const std::vector<d::Value> numbers{d::Value(d::LogicalType::INTEGER),d::Value::INTEGER(-1),d::Value::INTEGER(2)};
     const std::vector<d::Value> booleans{d::Value(d::LogicalType::BOOLEAN),d::Value::BOOLEAN(false),d::Value::BOOLEAN(true)};
@@ -175,15 +187,15 @@ void native_results_and_original_batch() {
             check(original==rewritten,"native full value/type/NULL/error outcome preserved");
         }
     }
-    c::OptimizerSettings settings;settings.rule_executor.testing=true;SourceBatch batch(f,settings);
-    auto optimized=Fixture::output(batch.execute(f.project(f.equal(f.conditional(),number(4)))));
+    c::OptimizerSettings settings;settings.rule_executor.testing=true;auto batch=make<SourceBatch>(f,settings);
+    auto optimized=Fixture::output(batch->execute(f.project(f.equal(f.conditional(),number(4)))));
     check(optimized->fast_equals(*c::Literal::false_literal()),"original four-rule FixedPoint folds source EqualTo example");
-    auto missing_else=f.case_when(false);auto before=std::make_shared<c::IsNull>(missing_else);
-    auto after=Fixture::output(batch.execute(f.project(before)));
+    auto missing_else=f.case_when(false);auto before=make<c::IsNull>(missing_else);
+    auto after=Fixture::output(batch->execute(f.project(before)));
     for(const auto &p:booleans)for(const auto &q:booleans)
         check(f.outcome(before,numbers[1],p,q)==f.outcome(after,numbers[1],p,q),"source SPARK-37270 missing ELSE remains TRUE for no match");
     auto fallible=expressions[ordinary_count];
-    auto folded_error_branch=Fixture::output(batch.execute(f.project(fallible)));
+    auto folded_error_branch=Fixture::output(batch->execute(f.project(fallible)));
     for(const auto &p:booleans)
         check(f.outcome(fallible,numbers[1],p,booleans[0])==f.outcome(folded_error_branch,numbers[1],p,booleans[0]),"original batch preserves conditional failed-fold error domain");
 
@@ -192,14 +204,15 @@ void native_results_and_original_batch() {
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches");
         Conf::with_existing_conf(excluded_conf, [&] {
-            auto retained=Fixture::output(SourceBatch(f,settings).execute(f.project(f.equal(f.conditional(),number(4)))));
-            check(dynamic_cast<const c::EqualTo *>(retained.get()),"optional exclusion retains legal original operator around If");
+            auto retained=Fixture::output(make<SourceBatch>(f,settings)->execute(f.project(f.equal(f.conditional(),number(4)))));
+            check(dynamic_cast<const c::EqualTo *>(retained.operator->()),"optional exclusion retains legal original operator around If");
         });
     }
+    return batch;
 }
 }
 int main() { cspark::test::initialize_planner_conf();
-    try { source_shapes();native_results_and_original_batch();native_right_branch_error_domain(); }
+    try {d::DuckDB database(nullptr);cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([&](c::PlanningOwnerAccess &){source_shapes();auto batch=native_results_and_original_batch(database);native_right_branch_error_domain();return batch;});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto batch=access.borrow(root);auto expression=make<c::If>(c::Literal::true_literal(),number(2),number(3));auto plan=make<c::Project>(c::Project::ProjectList{make<c::Alias>(expression,"out")},make<c::OneRowRelation>());auto value=cast<const c::Literal>(Fixture::output(batch->execute(plan)));check(value && value->value()==d::Value::INTEGER(2),"Root retains source batch native callbacks and traced captures across frames");});}
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
     return 0;
 }

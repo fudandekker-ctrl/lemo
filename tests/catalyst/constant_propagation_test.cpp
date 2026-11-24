@@ -9,6 +9,7 @@
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_arithmetic.hpp"
 #include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 #include <iostream>
 
 // Expected structure follows Spark 4.0.1 ConstantPropagationSuite, independently
@@ -24,55 +25,73 @@ template<class F> void rejects(F action, const char *fragment) {
     }
     throw std::runtime_error("expected rejection");
 }
-Expr num(int value) { return std::make_shared<Literal>(duckdb::Value::INTEGER(value)); }
-Expr both(Expr a, Expr b) { return std::make_shared<And>(a,b); }
-Expr either(Expr a, Expr b) { return std::make_shared<Or>(a,b); }
-Expr negate(Expr a) { return std::make_shared<Not>(a); }
-Expr condition(const LP &plan) { return std::dynamic_pointer_cast<const Filter>(plan)->condition(); }
+template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
+ConstantEvaluator evaluator(const cspark::NativePlanningConnection &connection,LogicalPlan::Attributes attrs){
+    auto access=CurrentAccess::get();using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,LogicalPlan::Attributes>;
+    return ConstantEvaluator::make(access,Captures(qualify_native(connection),std::move(attrs)),[](PlanningOwnerAccess &,const Captures &captures,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq(std::get<1>(captures))).evaluate_for_folding(e);});
+}
+Expr num(int value) { return make<Literal>(duckdb::Value::INTEGER(value)); }
+Expr both(Expr a, Expr b) { return make<And>(a,b); }
+Expr either(Expr a, Expr b) { return make<Or>(a,b); }
+Expr negate(Expr a) { return make<Not>(a); }
+Expr condition(const LP &plan) { return cast<const Filter>(plan)->condition(); }
 struct Fixture {
-    duckdb::DuckDB database{nullptr}; duckdb::Connection connection{database};
-    AttributePtr a = std::make_shared<AttributeReference>("a",duckdb::LogicalType::INTEGER);
-    AttributePtr b = std::make_shared<AttributeReference>("b",duckdb::LogicalType::INTEGER);
-    AttributePtr d = std::make_shared<AttributeReference>("d",duckdb::LogicalType::INTEGER,false);
+    duckdb::DuckDB database{nullptr};
+    cspark::NativePlanningConnection lease;
+    duckdb::Connection &connection;
+    AttributePtr a = make<AttributeReference>("a",duckdb::LogicalType::INTEGER);
+    AttributePtr b = make<AttributeReference>("b",duckdb::LogicalType::INTEGER);
+    AttributePtr d = make<AttributeReference>("d",duckdb::LogicalType::INTEGER,false);
     cspark::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,b,d})};
-    LP leaf = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a,b,d});
+    LP leaf = make<LocalRelation>(LogicalPlan::Attributes{a,b,d});
+    explicit Fixture(duckdb::DuckDB *retained_database=nullptr):lease(cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(retained_database?*retained_database:database))),connection(*lease.get()){}
     Expr eq(Expr l, Expr r, bool safe=false) {
-        return compiler.bind_comparison(safe ? std::shared_ptr<const BinaryComparison>(std::make_shared<EqualNullSafe>(l,r)) :
-            std::shared_ptr<const BinaryComparison>(std::make_shared<EqualTo>(l,r)));
+        return compiler.bind_comparison(safe ? PlanningBorrow<const BinaryComparison>(make<EqualNullSafe>(l,r)) :
+            PlanningBorrow<const BinaryComparison>(make<EqualTo>(l,r)));
     }
-    Expr gt(Expr l, Expr r) { return compiler.bind_comparison(std::make_shared<GreaterThan>(l,r)); }
-    std::shared_ptr<const BinaryArithmetic> add_template;
+    Expr gt(Expr l, Expr r) { return compiler.bind_comparison(make<GreaterThan>(l,r)); }
+    PlanningBorrow<const BinaryArithmetic> add_template;
     Expr add(Expr l, Expr r) {
         // Bind a generic two-slot native kernel once. Independent expected
         // trees then retain exactly the same definition as immutable rewrites;
         // rebinding literal-specialized kernels would compare different facts.
-        if (!add_template) add_template=cspark::bind_native_binary_arithmetic(connection,std::make_shared<Add>(a,b,EvalMode::Ansi));
+        if (!add_template) add_template=cspark::bind_native_binary_arithmetic(connection,make<Add>(a,b,EvalMode::Ansi));
         return add_template->with_new_children({l,r});
     }
-    LP filter(Expr e) { return std::make_shared<Filter>(e,leaf); }
-    Expr rewrite(Expr e) { return condition(ConstantPropagation().apply(filter(e))); }
+    LP filter(Expr e) { return make<Filter>(e,leaf); }
+    Expr rewrite(Expr e) { return condition(make<ConstantPropagation>()->apply(filter(e))); }
     void expected(Expr before, Expr after, const char *message) { auto actual=rewrite(before); if (!actual->fast_equals(*after)) { std::cerr << "actual " << actual->to_json() << "\nexpected " << after->to_json() << "\n"; } check(actual->fast_equals(*after),message); }
 };
-class Executor final : public RuleExecutor<LogicalPlan> {
+class Executor final:public RuleExecutor<LogicalPlan> {
+    using Stored=typename FieldCodec<ConstantEvaluator>::Stored;
+    struct GCArgs{std::tuple<Stored>fields;};friend struct NodeFactory<Executor>;
+    static GCArgs prepare(PlanningOwnerAccess &access,ConstantEvaluator evaluate){return {{FieldCodec<ConstantEvaluator>::store(access,evaluate)}};}
 public:
-    explicit Executor(ConstantEvaluator evaluate) : evaluate_(std::move(evaluate)) {}
+    Executor(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor<LogicalPlan>(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{RuleExecutor<LogicalPlan>::Trace(v);fields_.Trace(v);}
 protected:
-    std::string name() const override { return "ConstantPropagationSourceBatch"; }
-    std::vector<Batch> batches() const override {
-        return {{"ConstantPropagation",fixed_point(10),{std::make_shared<ConstantPropagation>(),
-            std::make_shared<ConstantFolding>(evaluate_),std::make_shared<BooleanSimplification>()}}};
-    }
-private:
-    ConstantEvaluator evaluate_;
+    std::string name()const override{return "ConstantPropagationSourceBatch";}
+    std::vector<Batch>batches()const override{auto access=CurrentAccess::get();return {{"ConstantPropagation",fixed_point(10),{make<ConstantPropagation>(),make<ConstantFolding>(FieldRead<Stored>::read(access,fields_.get<0>())),make<BooleanSimplification>()}}};}
+private:PlanningFields<Stored>fields_;
 };
-class Exclusion final : public Optimizer {
+class Exclusion final:public Optimizer {
+    struct GCArgs{BaseGCArgs base;std::tuple<>fields;};friend struct NodeFactory<Exclusion>;
+    static GCArgs prepare(PlanningOwnerAccess &access,OptimizerSettings settings={}){return {prepare_base(access,{},std::move(settings)),{}};}
 public:
-    explicit Exclusion(OptimizerSettings settings={}) : Optimizer(nullptr,std::move(settings)) {}
-    std::vector<Batch> default_batches() const override {
-        return {{"ConstantPropagation",fixed_point(10),{std::make_shared<ConstantPropagation>()}}};
-    }
+    Exclusion(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{Optimizer::Trace(v);fields_.Trace(v);}
+    std::vector<Batch>default_batches()const override{return {{"ConstantPropagation",fixed_point(10),{make<ConstantPropagation>()}}};}
+private:PlanningFields<>fields_;
 };
-class Unassembled final : public Optimizer { public: Unassembled() : Optimizer(nullptr) {} };
+class Unassembled final:public Optimizer {
+    struct GCArgs{BaseGCArgs base;std::tuple<>fields;};friend struct NodeFactory<Unassembled>;
+    static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,{}),{}};}
+public:
+    Unassembled(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{Optimizer::Trace(v);fields_.Trace(v);}
+private:PlanningFields<>fields_;
+};
 void source_structure() {
     Fixture f;
     const auto witness=f.eq(f.b,num(10));
@@ -101,7 +120,7 @@ void source_structure() {
     auto twice=negate(negate(both(f.eq(f.a,num(1)),f.gt(f.a,num(0)))));
     f.expected(twice,twice,"double NOT does not reset nullIsFalse");
     for (bool safe : {false,true}) for (bool reverse : {false,true}) {
-        auto literal=std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER));
+        auto literal=make<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER));
         auto evidence=reverse?f.eq(literal,f.a,safe):f.eq(f.a,literal,safe);
         f.expected(both(evidence,f.gt(f.b,f.a)),both(evidence,f.gt(f.b,literal)),"four equality directions and typed NULL");
     }
@@ -109,54 +128,54 @@ void source_structure() {
     auto renamed=f.a->with_name("renamed");
     f.expected(both(f.eq(f.a,num(1)),f.gt(f.b,renamed)),
         both(f.eq(f.a,num(1)),f.gt(f.b,num(1))),"same ExprId cosmetic rename");
-    auto other=std::make_shared<AttributeReference>("a",duckdb::LogicalType::INTEGER);
+    auto other=make<AttributeReference>("a",duckdb::LogicalType::INTEGER);
     auto distinct=both(f.eq(f.a,num(1)),f.gt(f.b,other));
     f.expected(distinct,distinct,"same name distinct ExprId");
-    auto boolean=std::make_shared<AttributeReference>("flag",duckdb::LogicalType::BOOLEAN);
+    auto boolean=make<AttributeReference>("flag",duckdb::LogicalType::BOOLEAN);
     auto boolean_eq=f.eq(boolean,Literal::true_literal());
     rejects([&]{f.rewrite(both(boolean_eq,boolean));},"unqualified");
     auto input=f.filter(both(f.eq(f.a,num(1)),f.gt(f.b,f.a)));
     TreeNodeTag<std::string> tag{"constant-propagation"}; input->set_tag_value(tag,std::string("kept"));
-    auto output=ConstantPropagation().apply(input);
+    auto output=make<ConstantPropagation>()->apply(input);
     check(output->children()[0]==f.leaf && output->same_output(*input) && output->get_tag_value(tag)==input->get_tag_value(tag),"Filter identity and tags");
     check(condition(input)->references().contains(*f.a),"original tree immutable");
-    check(ConstantPropagation().apply(output)->fast_equals(*output),"rule idempotent");
-    auto outer=std::make_shared<Filter>(f.gt(f.b,f.a),input);
-    auto nested=ConstantPropagation().apply(outer);
+    check(make<ConstantPropagation>()->apply(output)->fast_equals(*output),"rule idempotent");
+    auto outer=make<Filter>(f.gt(f.b,f.a),input);
+    auto nested=make<ConstantPropagation>()->apply(outer);
     check(condition(nested)==outer->condition() && nested->children()[0]->fast_equals(*output),"bottom-up Filter traversal, no mapping between filters");
-    auto project=std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(condition(input),"condition")},f.leaf);
-    check(ConstantPropagation().apply(project)==project,"Project is outside rule domain");
-    rejects([&]{ConstantPropagation().apply(nullptr);},"null plan");
+    auto project=make<Project>(Project::ProjectList{make<Alias>(condition(input),"condition")},f.leaf);
+    check(make<ConstantPropagation>()->apply(project)==project,"Project is outside rule domain");
+    rejects([&]{make<ConstantPropagation>()->apply(nullptr);},"null plan");
 }
-void combinations_and_native() {
-    Fixture f;
-    Executor executor([&](const Expr &e){return f.compiler.evaluate_for_folding(e);});
+auto combinations_and_native(duckdb::DuckDB &database) {
+    Fixture f(&database);
+    auto executor=make<Executor>(evaluator(f.lease,{f.a,f.b,f.d}));
     auto input=f.filter(both(f.eq(f.a,f.add(f.b,num(1))),f.eq(f.b,num(10))));
     auto expected=both(f.eq(f.a,num(11)),f.eq(f.b,num(10)));
-    check(condition(executor.execute(input))->fast_equals(*expected),"source FixedPoint + ConstantFolding + BooleanSimplification");
-    auto specialized=cspark::bind_native_binary_arithmetic(f.connection,std::make_shared<Add>(f.b,num(1),EvalMode::Ansi));
+    check(condition(executor->execute(input))->fast_equals(*expected),"source FixedPoint + ConstantFolding + BooleanSimplification");
+    auto specialized=cspark::bind_native_binary_arithmetic(f.connection,make<Add>(f.b,num(1),EvalMode::Ansi));
     auto specialized_input=f.filter(both(f.eq(f.a,specialized),f.eq(f.b,num(10))));
-    auto specialized_output=condition(ConstantPropagation().apply(specialized_input));
-    auto rewritten_add=std::dynamic_pointer_cast<const BinaryArithmetic>(specialized_output->children()[0]->children()[1]);
+    auto specialized_output=condition(make<ConstantPropagation>()->apply(specialized_input));
+    auto rewritten_add=cast<const BinaryArithmetic>(specialized_output->children()[0]->children()[1]);
     check(rewritten_add && rewritten_add->function()==specialized->function() && rewritten_add->binding_matches_input(),
         "literal-specialized native definition retained and still qualified");
-    check(condition(executor.execute(specialized_input))->fast_equals(*expected),"specialized native Add folds to independent source expected 11");
+    check(condition(executor->execute(specialized_input))->fast_equals(*expected),"specialized native Add folds to independent source expected 11");
     auto branches=either(both(f.eq(f.a,num(1)),f.gt(f.b,f.a)),both(f.eq(f.b,num(2)),f.gt(f.a,f.b)));
     f.expected(branches,either(both(f.eq(f.a,num(1)),f.gt(f.b,num(1))),
         both(f.eq(f.b,num(2)),f.gt(f.a,num(2)))),"OR branches optimize independently");
     auto conflict=f.filter(both(f.eq(f.a,num(1)),f.eq(f.a,num(2))));
-    check(condition(executor.execute(conflict))->fast_equals(*Literal::false_literal()),"conflict folds false in source combination");
+    check(condition(executor->execute(conflict))->fast_equals(*Literal::false_literal()),"conflict folds false in source combination");
     auto dup=f.eq(f.a,num(1));
-    check(condition(executor.execute(f.filter(both(dup,f.eq(f.a,num(1))))))->fast_equals(*dup),"duplicate eliminated by later BooleanSimplification");
+    check(condition(executor->execute(f.filter(both(dup,f.eq(f.a,num(1))))))->fast_equals(*dup),"duplicate eliminated by later BooleanSimplification");
     auto original=both(f.eq(f.a,num(1)),either(f.gt(f.b,f.a),negate(f.eq(f.a,f.b))));
     auto rewritten=f.rewrite(original);
     std::vector<duckdb::Value> values{duckdb::Value(duckdb::LogicalType::INTEGER),duckdb::Value::INTEGER(0),duckdb::Value::INTEGER(1),duckdb::Value::INTEGER(2)};
     for(const auto &a:values) for(const auto &b:values) {
         auto eval=[&](const Expr &e){
             auto substituted=e->transform([&](const Expr &node)->std::optional<Expr>{
-                if(const auto *attr=dynamic_cast<const AttributeReference*>(node.get())) {
-                    if(attr->expr_id()==f.a->expr_id()) return std::make_shared<Literal>(a);
-                    if(attr->expr_id()==f.b->expr_id()) return std::make_shared<Literal>(b);
+                if(const auto *attr=dynamic_cast<const AttributeReference*>(node.operator->())) {
+                    if(attr->expr_id()==f.a->expr_id()) return make<Literal>(a);
+                    if(attr->expr_id()==f.b->expr_id()) return make<Literal>(b);
                 }
                 return {};
             });
@@ -165,14 +184,14 @@ void combinations_and_native() {
         };
         check(eval(original)==eval(rewritten),"native Filter TRUE acceptance including NULL");
     }
-    auto null_witness=negate(both(f.eq(f.d,std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER))),f.gt(f.d,num(0))));
+    auto null_witness=negate(both(f.eq(f.d,make<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER))),f.gt(f.d,num(0))));
     // Execute the exact unqualified source rewrite independently. The rule
     // must reject this path rather than return this different Filter condition.
-    auto typed_null=std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER));
+    auto typed_null=make<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER));
     auto propagated_null=negate(both(f.eq(f.d,typed_null),f.gt(typed_null,num(0))));
     auto eval_nonnull_negative=[&](const Expr &e) {
         auto substituted=e->transform([&](const Expr &node)->std::optional<Expr> {
-            if(const auto *attr=dynamic_cast<const AttributeReference*>(node.get()))
+            if(const auto *attr=dynamic_cast<const AttributeReference*>(node.operator->()))
                 if(attr->expr_id()==f.d->expr_id()) return num(-1);
             return {};
         });
@@ -202,23 +221,24 @@ void combinations_and_native() {
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.ConstantPropagation");
         Conf::with_existing_conf(excluded_conf, [&] {
-            check(Exclusion(settings).execute(simple)->fast_equals(*simple),"real Optimizer exclusion");
+            check(make<Exclusion>(settings)->execute(simple)->fast_equals(*simple),"real Optimizer exclusion");
         });
     }
-    check(!Exclusion().execute(simple)->fast_equals(*simple),"real Optimizer configured consumer");
-    rejects([&]{Unassembled().execute(simple);},"unavailable");
-    auto raw=both(std::make_shared<EqualTo>(f.a,num(1)),f.gt(f.b,f.a));
+    check(!make<Exclusion>()->execute(simple)->fast_equals(*simple),"real Optimizer configured consumer");
+    rejects([&]{make<Unassembled>()->execute(simple);},"unavailable");
+    auto raw=both(make<EqualTo>(f.a,num(1)),f.gt(f.b,f.a));
     rejects([&]{f.rewrite(raw);},"unqualified");
-    auto float_a=std::make_shared<AttributeReference>("f",duckdb::LogicalType::DOUBLE);
-    auto fl=std::make_shared<Literal>(duckdb::Value::DOUBLE(0.0));
+    auto float_a=make<AttributeReference>("f",duckdb::LogicalType::DOUBLE);
+    auto fl=make<Literal>(duckdb::Value::DOUBLE(0.0));
     auto float_eq=f.eq(float_a,fl);
     rejects([&]{f.rewrite(both(float_eq,f.eq(float_a,fl)));},"unqualified");
-    auto text=std::make_shared<AttributeReference>("s",duckdb::LogicalType::VARCHAR);
-    auto text_eq=f.eq(text,std::make_shared<Literal>(duckdb::Value("A")));
+    auto text=make<AttributeReference>("s",duckdb::LogicalType::VARCHAR);
+    auto text_eq=f.eq(text,make<Literal>(duckdb::Value("A")));
     rejects([&]{f.rewrite(both(text_eq,text_eq));},"unqualified");
+    return executor;
 }
 }
 int main() { cspark::test::initialize_planner_conf();
-    try { source_structure(); combinations_and_native(); std::cout<<"constant propagation contracts passed\n"; return 0; }
+    try { duckdb::DuckDB database(nullptr);cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){source_structure();return combinations_and_native(database);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=make<Filter>(make<And>(Literal::true_literal(),Literal::false_literal()),make<OneRowRelation>());auto output=access.borrow(root)->execute(plan);check(condition(output)->fast_equals(*Literal::false_literal()),"Root retains actual executor and native closure captures across frames");}); std::cout<<"constant propagation contracts passed\n"; return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n'; return 1; }
 }
