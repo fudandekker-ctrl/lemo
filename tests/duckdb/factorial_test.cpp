@@ -30,41 +30,91 @@
 #include <duckdb/main/client_context.hpp>
 #include <algorithm>
 #include <iostream>
+#include "../planning_fixture.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using Access=e::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
-auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return std::make_shared<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
-auto project(Expr value,Plan child){return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(value,"result")},child);}
-Expr value(Plan plan){return std::dynamic_pointer_cast<const c::Alias>(std::dynamic_pointer_cast<const c::Project>(plan)->project_list()[0])->child();}
+auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
+Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};
+    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    d::Connection &connection=*lease.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
+auto make_folding(Fixture &fixture){
+    auto access=e::CurrentAccess::get();
+    using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>>;
+    auto evaluator=c::ConstantEvaluator::make(access,Captures{c::qualify_native(fixture.lease)},
+        [](Access &,const Captures &values,const Expr &expression)->c::ConstantEvaluation{
+            cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq({}));
+            return compiler.evaluate_for_folding(expression);
+        });
+    return planning_node<c::ConstantFolding>(evaluator);
+}
 class Input final:public e::LeafExecNode{
+    using Stored=typename c::FieldCodec<Attrs>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{GCBase base;Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Input>;
+    static GCArgs prepare(Access &access,Attrs output){
+        auto base=prepare_base(access);
+        auto fields=c::FieldCodec<Attrs>::store(access,output);
+        return {std::move(base),Fields(std::make_tuple(std::move(fields)))};
+    }
 public:
-    explicit Input(Attrs output):output_(std::move(output)){}
-    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    Input(Access &access,GCArgs &&args)noexcept:LeafExecNode(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    Attributes output()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
     std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return planning_node<Input>(output());}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
-    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
-    size_t parameter_hash()const override{return output_.size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
-private:const Attrs output_;
+    bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
+    size_t parameter_hash()const override{return output().size();}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:Fields fields_;
 };
 class Inputs final:public e::SparkStrategy{
+    using Bindings=std::vector<std::pair<Plan,e::SparkPlan::Ptr>>;
+    using Stored=typename c::FieldCodec<Bindings>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Inputs>;
+    static GCArgs prepare(Access &access,Bindings bindings){return {Fields(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};}
 public:
-    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
-    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+    Inputs(Access &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
+    Candidates apply(const Plan &logical)const override{
+        auto access=e::CurrentAccess::get();
+        for(const auto &binding:fields_.get<0>())if(access.same_identity(access.local(binding.first),logical))return {access.local(binding.second)};
+        return {};
+    }
+    void Trace(cppgc::Visitor *visitor)const override{SparkStrategy::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 class Planner final:public e::SparkPlanner{
-public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+    using Strategies=std::vector<StrategyPtr>;
+    using Stored=typename c::FieldCodec<Strategies>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Planner>;
+    static GCArgs prepare(Access &access,Strategies strategies){return {Fields(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};}
+public:
+    Planner(Access &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
+    Strategies strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
@@ -76,8 +126,8 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
-    auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
-    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
+    auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
@@ -89,10 +139,10 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 
 
-auto factorial(Fixture &f,Expr child){return cspark::bind_native_factorial(f.connection,std::make_shared<c::Factorial>(child));}
+auto factorial(Fixture &f,Expr child){return cspark::bind_native_factorial(f.connection,planning_node<c::Factorial>(child));}
 void compare(Fixture &f,const std::string &type,const std::vector<std::string> &inputs){
     std::string values="(VALUES ";for(size_t i=0;i<inputs.size();++i){if(i)values+=',';values+="(CAST("+inputs[i]+" AS "+type+"))";}values+=") t(v)";
-    auto input=f.connection.Query("SELECT v FROM "+values);check(!input->HasError(),"native factorial input fixture");auto v=attr("v",true,input->GetTypes()[0]);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{v});Rows rows;
+    auto input=f.connection.Query("SELECT v FROM "+values);check(!input->HasError(),"native factorial input fixture");auto v=attr("v",true,input->GetTypes()[0]);Plan leaf=planning_node<c::LocalRelation>(Attrs{v});Rows rows;
     for(size_t i=0;i<input->RowCount();++i)rows.push_back({input->Collection().GetValue(0,i)});
     auto expression=factorial(f,v);check(expression->resolved()&&expression->nullable()&&expression->null_intolerant()&&expression->data_type()==d::LogicalType::HUGEINT,"factorial source facts and native HUGEINT type");
     auto expected=f.connection.Query("SELECT factorial(v) FROM "+values);expected->Complete();
@@ -105,24 +155,31 @@ void compare(Fixture &f,const std::string &type,const std::vector<std::string> &
     check(execute_branch(f,project(expression,leaf),leaf,{}).empty(),"native factorial empty Task");
 }
 class Lookalike final:public c::NativeScalarFunction{
+    using Fields=c::PlanningFields<cppgc::Member<const c::NativeScalarFunction>>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Lookalike>;
+    static GCArgs prepare(Access &access,e::PlanningBorrow<const c::NativeScalarFunction> original){return {Fields(std::make_tuple(access.member(original)))};}
+    e::PlanningBorrow<const c::NativeScalarFunction> original()const{auto access=e::CurrentAccess::get();return access.local(fields_.get<0>());}
 public:
-    explicit Lookalike(std::shared_ptr<const c::NativeScalarFunction> original):original_(std::move(original)){}
-    std::vector<c::AnnotatedType> input_types()const override{return original_->input_types();}
-    const c::AnnotatedType &result_type()const override{return original_->result_type();}
-    const std::string &debug_name()const override{return original_->debug_name();}
-    bool deterministic()const override{return original_->deterministic();}bool throwable()const override{return original_->throwable();}
-    bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return original_->hash_code();}
-private:const std::shared_ptr<const c::NativeScalarFunction> original_;
+    Lookalike(Access &access,GCArgs &&args)noexcept:NativeScalarFunction(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{NativeScalarFunction::Trace(visitor);fields_.Trace(visitor);}
+
+    std::vector<c::AnnotatedType> input_types()const override{return original()->input_types();}
+    const c::AnnotatedType &result_type()const override{return original()->result_type();}
+    const std::string &debug_name()const override{return original()->debug_name();}
+    bool deterministic()const override{return original()->deterministic();}bool throwable()const override{return original()->throwable();}
+    bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return original()->hash_code();}
+private:Fields fields_;
 };
 void contracts(Fixture &f){
-    c::Origin origin;origin.line=7;auto raw=c::CurrentOrigin::with_origin(origin,[&]{return std::make_shared<c::Factorial>(number(5));});check(!raw->resolved()&&raw->nullable(),"unbound permanent Factorial descriptor");
+    c::Origin origin;origin.line=7;auto raw=c::CurrentOrigin::with_origin(origin,[&]{return planning_node<c::Factorial>(number(5));});check(!raw->resolved()&&raw->nullable(),"unbound permanent Factorial descriptor");
     const c::TreeNodeTag<std::string> tag{"factorial-test"};raw->set_tag_value(tag,std::string("kept"));auto bound=cspark::bind_native_factorial(f.connection,raw);
     check(bound->origin().line==origin.line&&bound->get_tag_value(tag)==std::optional<std::string>{"kept"},"binding retains source origin and tags");
     check(bound->foldable()&&bound->deterministic()&&bound->throwable()&&bound->pretty_name()=="factorial","Factorial source flags and native error capability");
     check(f.compiler.evaluate_constant(bound)==d::Value::HUGEINT(120),"factorial independent expected value");
-    auto clone=std::dynamic_pointer_cast<const c::Factorial>(bound->clone());check(clone->fast_equals(*bound)&&clone->binding_matches_input(),"factorial clone retains native definition");
-    auto stale=std::dynamic_pointer_cast<const c::Factorial>(bound->with_new_children({literal(d::Value::SMALLINT(5))}));check(!stale->binding_matches_input(),"factorial type change invalidates binding");rejects([&]{f.compiler.compile(stale);},"requires a resolved expression");rejects([&]{cspark::restore_native_factorial(f.connection,*stale);},"valid native definition provider");
-    auto fake=std::make_shared<c::Factorial>(number(5),std::make_shared<Lookalike>(bound->function()));check(fake->binding_matches_input(),"lookalike can imitate metadata");rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
+    auto clone=planning_cast<const c::Factorial>(bound->clone());check(clone->fast_equals(*bound)&&clone->binding_matches_input(),"factorial clone retains native definition");
+    auto stale=planning_cast<const c::Factorial>(bound->with_new_children({literal(d::Value::SMALLINT(5))}));check(!stale->binding_matches_input(),"factorial type change invalidates binding");rejects([&]{f.compiler.compile(stale);},"requires a resolved expression");rejects([&]{cspark::restore_native_factorial(f.connection,*stale);},"valid native definition provider");
+    auto fake=planning_node<c::Factorial>(number(5),planning_node<Lookalike>(bound->function()));check(fake->binding_matches_input(),"lookalike can imitate metadata");rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
     for(auto x:{-1,34,40,std::numeric_limits<int32_t>::max(),std::numeric_limits<int32_t>::min()}){
         auto expression=factorial(f,number(x));auto compiled=f.compiler.compile(expression);check(bool(compiled),"factorial binding/compile never evaluates invalid constant");
         bool failed=false;try{f.compiler.evaluate_constant(expression);}catch(const d::Exception &error){failed=true;check(d::ErrorData(error).Type()==d::ExceptionType::OUT_OF_RANGE,"factorial independent native domain/overflow class");}check(failed,"factorial invalid input errors");
@@ -132,12 +189,12 @@ void contracts(Fixture &f){
     check(f.compiler.evaluate_constant(factorial(f,number(21)))==d::Value("51090942171709440000").DefaultCastAs(d::LogicalType::HUGEINT),"native factorial extends past Spark NULL cutoff");
     for(auto value:{d::Value("text"),d::Value::DOUBLE(2)})rejects([&]{factorial(f,literal(value));},"integral input family");
     rejects([&]{factorial(f,literal(d::Value::BIGINT(5)));},"No function matches");
-    auto variable=attr("v");Plan leaf=std::make_shared<c::LocalRelation>(Attrs{variable});auto nested=factorial(f,std::make_shared<c::If>(c::Literal::true_literal(),variable,number(0)));
+    auto variable=attr("v");Plan leaf=planning_node<c::LocalRelation>(Attrs{variable});auto nested=factorial(f,planning_node<c::If>(c::Literal::true_literal(),variable,number(0)));
     check(execute_branch(f,project(nested,leaf),leaf,Rows{{d::Value::INTEGER(5)},{d::Value(d::LogicalType::INTEGER)}})==std::vector<std::string>{"120","NULL"},"factorial compiles full child and retains NULL");
-    c::ConstantFolding folding([&](const Expr &expression){return f.compiler.evaluate_for_folding(expression);});
-    auto conditional=std::make_shared<c::If>(c::Literal::true_literal(),factorial(f,number(5)),factorial(f,number(-1)));
-    auto original=project(conditional,leaf);auto optimized=folding.apply(original);
-    check(std::dynamic_pointer_cast<const c::Literal>(value(optimized))&&value(optimized)->data_type()==d::LogicalType::HUGEINT,"native Factorial participates in source ConstantFolding");
+    auto folding=make_folding(f);
+    auto conditional=planning_node<c::If>(c::Literal::true_literal(),factorial(f,number(5)),factorial(f,number(-1)));
+    auto original=project(conditional,leaf);auto optimized=folding->apply(original);
+    check(planning_cast<const c::Literal>(value(optimized))&&value(optimized)->data_type()==d::LogicalType::HUGEINT,"native Factorial participates in source ConstantFolding");
     check(execute_branch(f,original,leaf,Rows{{1}})==execute_branch(f,optimized,leaf,Rows{{1}}),"folding preserves inactive factorial error branch");
 }
 void restoration(){
@@ -148,6 +205,6 @@ void restoration(){
     auto dialect=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!dialect->HasError(),"factorial changed dialect");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"binding environment changed");
 }
 } // namespace
-int main(){try{Fixture f;for(auto type:{"TINYINT","SMALLINT","INTEGER"}){
+int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;for(auto type:{"TINYINT","SMALLINT","INTEGER"}){
     std::vector<std::string> inputs;for(int i=0;i<=20;++i)inputs.push_back(std::to_string(i));inputs.insert(inputs.end(),{"21","30","33","NULL","5"});compare(f,type,inputs);for(auto x:{"-1","34","40"})compare(f,type,{x});
-}contracts(f);restoration();std::cout<<"Native Factorial passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+}contracts(f);restoration();});host.close();std::cout<<"Native Factorial passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

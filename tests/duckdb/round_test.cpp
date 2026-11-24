@@ -31,41 +31,91 @@
 #include <duckdb/main/client_context.hpp>
 #include <algorithm>
 #include <iostream>
+#include "../planning_fixture.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using Access=e::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
-auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return std::make_shared<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
-auto project(Expr value,Plan child){return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(value,"result")},child);}
-Expr value(Plan plan){return std::dynamic_pointer_cast<const c::Alias>(std::dynamic_pointer_cast<const c::Project>(plan)->project_list()[0])->child();}
+auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
+Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};
+    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    d::Connection &connection=*lease.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
+auto make_folding(Fixture &fixture){
+    auto access=e::CurrentAccess::get();
+    using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>>;
+    auto evaluator=c::ConstantEvaluator::make(access,Captures{c::qualify_native(fixture.lease)},
+        [](Access &,const Captures &values,const Expr &expression)->c::ConstantEvaluation{
+            cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq({}));
+            return compiler.evaluate_for_folding(expression);
+        });
+    return planning_node<c::ConstantFolding>(evaluator);
+}
 class Input final:public e::LeafExecNode{
+    using Stored=typename c::FieldCodec<Attrs>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{GCBase base;Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Input>;
+    static GCArgs prepare(Access &access,Attrs output){
+        auto base=prepare_base(access);
+        auto fields=c::FieldCodec<Attrs>::store(access,output);
+        return {std::move(base),Fields(std::make_tuple(std::move(fields)))};
+    }
 public:
-    explicit Input(Attrs output):output_(std::move(output)){}
-    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    Input(Access &access,GCArgs &&args)noexcept:LeafExecNode(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    Attributes output()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
     std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return planning_node<Input>(output());}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
-    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
-    size_t parameter_hash()const override{return output_.size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
-private:const Attrs output_;
+    bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
+    size_t parameter_hash()const override{return output().size();}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:Fields fields_;
 };
 class Inputs final:public e::SparkStrategy{
+    using Bindings=std::vector<std::pair<Plan,e::SparkPlan::Ptr>>;
+    using Stored=typename c::FieldCodec<Bindings>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Inputs>;
+    static GCArgs prepare(Access &access,Bindings bindings){return {Fields(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};}
 public:
-    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
-    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+    Inputs(Access &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
+    Candidates apply(const Plan &logical)const override{
+        auto access=e::CurrentAccess::get();
+        for(const auto &binding:fields_.get<0>())if(access.same_identity(access.local(binding.first),logical))return {access.local(binding.second)};
+        return {};
+    }
+    void Trace(cppgc::Visitor *visitor)const override{SparkStrategy::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 class Planner final:public e::SparkPlanner{
-public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+    using Strategies=std::vector<StrategyPtr>;
+    using Stored=typename c::FieldCodec<Strategies>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Planner>;
+    static GCArgs prepare(Access &access,Strategies strategies){return {Fields(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};}
+public:
+    Planner(Access &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
+    Strategies strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
@@ -77,8 +127,8 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
-    auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
-    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
+    auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
@@ -90,17 +140,17 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 
 
-auto factorial(Fixture &f,Expr child){return cspark::bind_native_factorial(f.connection,std::make_shared<c::Factorial>(child));}
+auto factorial(Fixture &f,Expr child){return cspark::bind_native_factorial(f.connection,planning_node<c::Factorial>(child));}
 enum class Kind { Round, BRound };
-auto raw(Kind kind,Expr value,Expr scale,bool ansi=true)->std::shared_ptr<const c::RoundBase>{if(kind==Kind::Round)return std::make_shared<c::Round>(value,scale,ansi);return std::make_shared<c::BRound>(value,scale,ansi);}
+auto raw(Kind kind,Expr value,Expr scale,bool ansi=true)->e::PlanningBorrow<const c::RoundBase>{if(kind==Kind::Round)return planning_node<c::Round>(value,scale,ansi);return planning_node<c::BRound>(value,scale,ansi);}
 auto round(Fixture &f,Kind kind,Expr value,Expr scale,bool ansi=true){return cspark::bind_native_round(f.connection,raw(kind,value,scale,ansi));}
 const char *name(Kind kind){return kind==Kind::Round?"round":"round_even";}
 void compare_impl(Fixture &f,Kind kind,const std::string &type,int precision,const std::vector<std::string> &inputs){
     std::string values="(VALUES ";for(size_t i=0;i<inputs.size();++i){if(i)values+=',';values+="(CAST("+inputs[i]+" AS "+type+"))";}values+=") t(v)";
-    auto input=f.connection.Query("SELECT v FROM "+values);check(!input->HasError(),"native round input fixture");auto v=attr("v",true,input->GetTypes()[0]);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{v});Rows rows;
+    auto input=f.connection.Query("SELECT v FROM "+values);check(!input->HasError(),"native round input fixture");auto v=attr("v",true,input->GetTypes()[0]);Plan leaf=planning_node<c::LocalRelation>(Attrs{v});Rows rows;
     for(size_t i=0;i<input->RowCount();++i)rows.push_back({input->Collection().GetValue(0,i)});
     auto expected=f.connection.Query(std::string("SELECT ")+name(kind)+"(v,"+std::to_string(precision)+") FROM "+values);expected->Complete();
-    std::shared_ptr<const c::RoundBase> expression;
+    e::PlanningBorrow<const c::RoundBase> expression;
     try{expression=round(f,kind,v,number(precision));}catch(const d::Exception &error){check(expected->HasError()&&d::ErrorData(error).Type()==expected->GetErrorType(),"native round overload rejection");return;}
     if(expected->HasError()){
         bool failed=false;try{execute_branch(f,project(expression,leaf),leaf,rows);}catch(const d::Exception &error){failed=true;check(d::ErrorData(error).Type()==expected->GetErrorType(),"native round error class");}check(failed,"round runtime errors retained");
@@ -129,20 +179,27 @@ void matrix(Fixture &f){
 }
 void null_scale(Fixture &f){
     for(auto kind:{Kind::Round,Kind::BRound})for(auto type:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::DOUBLE,d::LogicalType::DECIMAL(4,0)}){
-        auto input=attr("v",true,d::LogicalType::VARCHAR);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{input});
-        auto failing=f.compiler.bind_cast(std::make_shared<c::Cast>(input,type));auto expression=round(f,kind,failing,null());
+        auto input=attr("v",true,d::LogicalType::VARCHAR);Plan leaf=planning_node<c::LocalRelation>(Attrs{input});
+        auto failing=f.compiler.bind_cast(planning_node<c::Cast>(input,type));auto expression=round(f,kind,failing,null());
         check(execute_branch(f,project(expression,leaf),leaf,Rows{{d::Value("not-a-number")}})==std::vector<std::string>{"NULL"},"NULL scale skips failing value child in complete Task");
     }
 }
 class Lookalike final:public c::NativeRoundDefinition{
+    using Fields=c::PlanningFields<cppgc::Member<const c::NativeRoundDefinition>>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Lookalike>;
+    static GCArgs prepare(Access &access,e::PlanningBorrow<const c::NativeRoundDefinition> original){return {Fields(std::make_tuple(access.member(original)))};}
+    e::PlanningBorrow<const c::NativeRoundDefinition> original()const{auto access=e::CurrentAccess::get();return access.local(fields_.get<0>());}
 public:
-    explicit Lookalike(std::shared_ptr<const c::NativeRoundDefinition> original):original_(std::move(original)){}
-    c::RoundKind kind()const override{return original_->kind();}bool ansi_enabled()const override{return original_->ansi_enabled();}bool accepts_scale(const c::Expression &e)const override{return original_->accepts_scale(e);}
-    std::vector<c::AnnotatedType> input_types()const override{return original_->input_types();}
-    const c::AnnotatedType &result_type()const override{return original_->result_type();}const std::string &debug_name()const override{return original_->debug_name();}
-    bool deterministic()const override{return original_->deterministic();}bool throwable()const override{return original_->throwable();}
-    bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return original_->hash_code();}
-private:const std::shared_ptr<const c::NativeRoundDefinition> original_;
+    Lookalike(Access &access,GCArgs &&args)noexcept:NativeRoundDefinition(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{NativeRoundDefinition::Trace(visitor);fields_.Trace(visitor);}
+
+    c::RoundKind kind()const override{return original()->kind();}bool ansi_enabled()const override{return original()->ansi_enabled();}bool accepts_scale(const c::Expression &e)const override{return original()->accepts_scale(e);}
+    std::vector<c::AnnotatedType> input_types()const override{return original()->input_types();}
+    const c::AnnotatedType &result_type()const override{return original()->result_type();}const std::string &debug_name()const override{return original()->debug_name();}
+    bool deterministic()const override{return original()->deterministic();}bool throwable()const override{return original()->throwable();}
+    bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return original()->hash_code();}
+private:Fields fields_;
 };
 void contracts(Fixture &f){
     for(auto kind:{Kind::Round,Kind::BRound}){
@@ -151,12 +208,12 @@ void contracts(Fixture &f){
         check(f.compiler.evaluate_constant(expression)==d::Value::INTEGER(kind==Kind::Round?30:20),"source integer tie example");
         auto numeric=round(f,kind,literal(d::Value::DOUBLE(2.5)),number(0));check(f.compiler.evaluate_constant(numeric)==d::Value::DOUBLE(kind==Kind::Round?3:2),"source floating tie example");
         check(expression->clone()->fast_equals(*expression),"round clone preserves native definition");
-        auto stale=std::dynamic_pointer_cast<const c::RoundBase>(expression->with_new_children({expression->child(),number(0)}));check(!stale->binding_matches_input(),"same-type scale value change invalidates native definition");rejects([&]{cspark::restore_native_round(f.connection,*stale);},"valid native definition provider");
+        auto stale=planning_cast<const c::RoundBase>(expression->with_new_children({expression->child(),number(0)}));check(!stale->binding_matches_input(),"same-type scale value change invalidates native definition");rejects([&]{cspark::restore_native_round(f.connection,*stale);},"valid native definition provider");
         auto nonfold=attr("precision");auto bad=raw(kind,number(1),nonfold);check(bad->check_input_data_types().message=="NON_FOLDABLE_INPUT","source scale nonfoldable diagnostic");rejects([&]{cspark::bind_native_round(f.connection,bad);},"NON_FOLDABLE_INPUT");
-        auto scale=cspark::bind_native_binary_arithmetic(f.connection,std::make_shared<c::Add>(number(1),number(1)));
-        auto composite=round(f,kind,literal(d::Value::DOUBLE(1.005)),scale);auto normalized=std::dynamic_pointer_cast<const c::RoundBase>(composite->with_new_children({composite->child(),number(2)}));check(normalized->binding_matches_input(),"folded scale literal retains identical cached native scale");
+        auto scale=cspark::bind_native_binary_arithmetic(f.connection,planning_node<c::Add>(number(1),number(1)));
+        auto composite=round(f,kind,literal(d::Value::DOUBLE(1.005)),scale);auto normalized=planning_cast<const c::RoundBase>(composite->with_new_children({composite->child(),number(2)}));check(normalized->binding_matches_input(),"folded scale literal retains identical cached native scale");
         check(f.compiler.evaluate_constant(composite)==f.compiler.evaluate_constant(normalized),"normalized scale compiles to same result");
-        auto v=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{v});auto nested=round(f,kind,std::make_shared<c::If>(c::Literal::true_literal(),v,literal(d::Value::DOUBLE(0))),number(0));
+        auto v=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{v});auto nested=round(f,kind,planning_node<c::If>(c::Literal::true_literal(),v,literal(d::Value::DOUBLE(0))),number(0));
         check(execute_branch(f,project(nested,leaf),leaf,Rows{{d::Value::DOUBLE(2.5)}})==std::vector<std::string>{d::Value::DOUBLE(kind==Kind::Round?3:2).ToString()},"round compiles full value child");
         for(bool ansi:{true,false}){
             auto overflow=round(f,kind,literal(d::Value::TINYINT(127)),number(-1),ansi);bool failed=false;try{f.compiler.evaluate_constant(overflow);}catch(const d::Exception &error){failed=true;check(d::ErrorData(error).Type()==d::ExceptionType::OUT_OF_RANGE,"round native overflow class");}check(failed,"native rounding overflow does not use Spark legacy wrap");
@@ -167,8 +224,8 @@ int scale_evaluations=0;
 bool counting_scale_cast(d::Vector &,d::Vector &result,d::idx_t count,d::CastParameters &){++scale_evaluations;result.Reference(d::Value::SMALLINT(2),d::count_t(count));return true;}
 void cached_scale(){
     Fixture f;d::CastFunctionSet::Get(*f.connection.context).RegisterCastFunction(d::LogicalType::INTEGER,d::LogicalType::SMALLINT,d::BoundCastInfo(counting_scale_cast));
-    auto narrow=f.compiler.bind_cast(std::make_shared<c::Cast>(number(2),d::LogicalType::SMALLINT));auto scale=f.compiler.bind_cast(std::make_shared<c::Cast>(narrow,d::LogicalType::INTEGER));
-    auto value=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{value});scale_evaluations=0;
+    auto narrow=f.compiler.bind_cast(planning_node<c::Cast>(number(2),d::LogicalType::SMALLINT));auto scale=f.compiler.bind_cast(planning_node<c::Cast>(narrow,d::LogicalType::INTEGER));
+    auto value=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{value});scale_evaluations=0;
     auto expression=round(f,Kind::Round,value,scale);check(scale_evaluations==1,"round binds cached scale through native evaluator once");
     execute_branch(f,project(expression,leaf),leaf,Rows{{d::Value::DOUBLE(1.005)},{d::Value::DOUBLE(2.555)}});
     execute_branch(f,project(expression,leaf),leaf,Rows{{d::Value::DOUBLE(3.555)}});
@@ -183,19 +240,19 @@ void native_precision_state(Fixture &f){
     }
 }
 void metadata_and_folding(Fixture &f){
-    c::Origin origin;origin.line=11;origin.start_index=0;origin.stop_index=4;origin.sql_text=std::make_shared<const std::u16string>(u"round");
-    auto descriptor=c::CurrentOrigin::with_origin(origin,[&]{return std::make_shared<c::Round>(number(25),number(-1));});
+    c::Origin origin;origin.line=11;origin.start_index=0;origin.stop_index=4;origin.sql_text=planning_node<const std::u16string>(u"round");
+    auto descriptor=c::CurrentOrigin::with_origin(origin,[&]{return planning_node<c::Round>(number(25),number(-1));});
     const c::TreeNodeTag<std::string> tag{"round-test"};descriptor->set_tag_value(tag,std::string("kept"));auto bound=cspark::bind_native_round(f.connection,descriptor);
     check(bound->origin().line==origin.line&&bound->get_tag_value(tag)==std::optional<std::string>{"kept"}&&bound->get_context_or_null()==descriptor->get_context_or_null(),"round binding retains Origin/tags/query context");
     check(bound->get_context_or_null()&&bound->clone()->fast_equals(*bound),"source ANSI context and clone");
     auto legacy=round(f,Kind::Round,number(25),number(-1),false);check(!legacy->get_context_or_null()&&!legacy->fast_equals(*bound),"ANSI captured identity/context independent of native checked arithmetic");
-    auto fake=std::make_shared<c::Round>(bound->child(),bound->scale(),true,std::make_shared<Lookalike>(bound->function()));check(fake->binding_matches_input(),"round lookalike can imitate metadata");rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
-    auto wrong=std::make_shared<c::BRound>(bound->child(),bound->scale(),true,bound->function());check(!wrong->binding_matches_input(),"Round definition cannot be installed on BRound");
-    auto wrong_ansi=std::make_shared<c::Round>(bound->child(),bound->scale(),false,bound->function());check(!wrong_ansi->binding_matches_input(),"round definition cannot cross ANSI identity");
-    auto variable=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{variable});
-    auto scale=cspark::bind_native_binary_arithmetic(f.connection,std::make_shared<c::Add>(number(1),number(1)));auto expression=round(f,Kind::Round,variable,scale);
-    c::ConstantFolding fold([&](const Expr &e){return f.compiler.evaluate_for_folding(e);});auto original=project(expression,leaf);auto optimized=fold.apply(original);
-    auto after=std::dynamic_pointer_cast<const c::RoundBase>(value(optimized));check(after&&after->binding_matches_input()&&std::dynamic_pointer_cast<const c::Literal>(after->scale()),"ConstantFolding keeps cached scale signature after literal replacement");
+    auto fake=planning_node<c::Round>(bound->child(),bound->scale(),true,planning_node<Lookalike>(bound->function()));check(fake->binding_matches_input(),"round lookalike can imitate metadata");rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
+    auto wrong=planning_node<c::BRound>(bound->child(),bound->scale(),true,bound->function());check(!wrong->binding_matches_input(),"Round definition cannot be installed on BRound");
+    auto wrong_ansi=planning_node<c::Round>(bound->child(),bound->scale(),false,bound->function());check(!wrong_ansi->binding_matches_input(),"round definition cannot cross ANSI identity");
+    auto variable=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{variable});
+    auto scale=cspark::bind_native_binary_arithmetic(f.connection,planning_node<c::Add>(number(1),number(1)));auto expression=round(f,Kind::Round,variable,scale);
+    auto fold=make_folding(f);auto original=project(expression,leaf);auto optimized=fold->apply(original);
+    auto after=planning_cast<const c::RoundBase>(value(optimized));check(after&&after->binding_matches_input()&&planning_cast<const c::Literal>(after->scale()),"ConstantFolding keeps cached scale signature after literal replacement");
     check(execute_branch(f,original,leaf,Rows{{d::Value::DOUBLE(1.005)}})==execute_branch(f,optimized,leaf,Rows{{d::Value::DOUBLE(1.005)}}),"scale fold preserves full Task result");
     check(f.compiler.evaluate_constant(round(f,Kind::Round,literal(d::Value::DOUBLE(1.005)),number(2)))==d::Value::DOUBLE(1),"native floating round retains binary scaling result instead of JVM BigDecimal rounding");
     for(auto function:{"round","round_even"}){auto result=f.connection.Query(std::string("SELECT ")+function+"(12.34::DECIMAL(4,2),NULL::INTEGER)");check(!result->HasError()&&result->Collection().GetValue(0,0).IsNull()&&result->GetTypes()[0]==d::LogicalType::DECIMAL(4,0),"native NULL precision has a complete Decimal type");}
@@ -209,4 +266,4 @@ void restoration(){
     }
 }
 } // namespace
-int main(){try{Fixture f;matrix(f);null_scale(f);contracts(f);cached_scale();native_precision_state(f);metadata_and_folding(f);restoration();std::cout<<"Native RoundBase family passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;matrix(f);null_scale(f);contracts(f);cached_scale();native_precision_state(f);metadata_and_folding(f);restoration();});host.close();std::cout<<"Native RoundBase family passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -42,44 +42,101 @@
 #include <duckdb/main/client_context.hpp>
 #include <algorithm>
 #include <iostream>
+#include "../planning_fixture.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using Access=e::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected NullPropagation rejection");}
-auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return std::make_shared<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
-auto project(Expr value,Plan child){return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(value,"result")},child);}
-Expr value(Plan plan){return std::dynamic_pointer_cast<const c::Alias>(std::dynamic_pointer_cast<const c::Project>(plan)->project_list()[0])->child();}
+auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
+Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
-    std::shared_ptr<c::AttributeReference>a=attr("a"),b=attr("b",false);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{a,b});
-    c::CastSupport::CastFactory casts(){return [&](Expr child,d::LogicalType target){return compiler.bind_cast(std::make_shared<c::Cast>(child,target));};}
-    c::NullPropagation::Bindings counts(){return {[](const c::AggregateFunction &function){return cspark::native_count_role(function)==cspark::NativeCountRole::Arguments;},[&](Expr child){return cspark::bind_native_count(connection,child);}};}
-    c::NullPropagation rule(c::NullPropagation::Options options={}){return c::NullPropagation(casts(),counts(),options);}
+    d::DuckDB database{nullptr};
+    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    d::Connection &connection=*lease.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    e::PlanningBorrow<const c::AttributeReference>a=attr("a"),b=attr("b",false);Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
+    using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>>;
+    Captures captures(){return {c::qualify_native(lease)};}
+    c::CastSupport::CastFactory casts(){
+        auto access=e::CurrentAccess::get();
+        return c::CastSupport::CastFactory::make(access,captures(),
+            [](Access &,const Captures &values,Expr child,d::LogicalType target)->e::PlanningBorrow<const c::Cast>{
+                cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq({}));
+                return compiler.bind_cast(planning_node<c::Cast>(child,std::move(target)));
+            });
+    }
+    c::NullPropagation::Bindings counts(){
+        auto access=e::CurrentAccess::get();
+        auto is_count=c::PlanningClosure<bool(const c::AggregateFunction &)>::make(access,std::tuple<>{},
+            [](Access &,const std::tuple<> &,const c::AggregateFunction &function){return cspark::native_count_role(function)==cspark::NativeCountRole::Arguments;});
+        auto count=c::PlanningClosure<e::PlanningBorrow<const c::AggregateFunction>(Expr)>::make(access,captures(),
+            [](Access &,const Captures &values,Expr child)->e::PlanningBorrow<const c::AggregateFunction>{return cspark::bind_native_count(*std::get<0>(values).get().get(),child);});
+        return {is_count,count};
+    }
+    e::PlanningBorrow<const c::NullPropagation> rule(c::NullPropagation::Options options={}){return planning_node<c::NullPropagation>(casts(),counts(),options);}
+
 };
 class Input final:public e::LeafExecNode{
+    using Stored=typename c::FieldCodec<Attrs>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{GCBase base;Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Input>;
+    static GCArgs prepare(Access &access,Attrs output){
+        auto base=prepare_base(access);
+        auto fields=c::FieldCodec<Attrs>::store(access,output);
+        return {std::move(base),Fields(std::make_tuple(std::move(fields)))};
+    }
 public:
-    explicit Input(Attrs output):output_(std::move(output)){}
-    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    Input(Access &access,GCArgs &&args)noexcept:LeafExecNode(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    Attributes output()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
     std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return planning_node<Input>(output());}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
-    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
-    size_t parameter_hash()const override{return output_.size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
-private:const Attrs output_;
+    bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
+    size_t parameter_hash()const override{return output().size();}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:Fields fields_;
 };
 class Inputs final:public e::SparkStrategy{
+    using Bindings=std::vector<std::pair<Plan,e::SparkPlan::Ptr>>;
+    using Stored=typename c::FieldCodec<Bindings>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Inputs>;
+    static GCArgs prepare(Access &access,Bindings bindings){return {Fields(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};}
 public:
-    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
-    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+    Inputs(Access &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
+    Candidates apply(const Plan &logical)const override{
+        auto access=e::CurrentAccess::get();
+        for(const auto &binding:fields_.get<0>())if(access.same_identity(access.local(binding.first),logical))return {access.local(binding.second)};
+        return {};
+    }
+    void Trace(cppgc::Visitor *visitor)const override{SparkStrategy::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 class Planner final:public e::SparkPlanner{
-public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+    using Strategies=std::vector<StrategyPtr>;
+    using Stored=typename c::FieldCodec<Strategies>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Planner>;
+    static GCArgs prepare(Access &access,Strategies strategies){return {Fields(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};}
+public:
+    Planner(Access &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
+    Strategies strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
@@ -91,8 +148,8 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
-    auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
-    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
+    auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
@@ -104,47 +161,78 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 Expr raw_case(Fixture &f,bool upper,Expr child){
     auto function=cspark::bind_native_callable(f.connection,"main",upper?"upper":"lower",{child->data_type(),child->type_annotations()});
-    return std::make_shared<c::ApplyFunctionExpression>(function,c::Expression::Children{child});
+    return planning_node<c::ApplyFunctionExpression>(function,c::Expression::Children{child});
 }
 Expr bound_case(Fixture &f,bool upper,Expr child){return cspark::bind_native_case_conversion(f.connection,upper?c::CaseConversionKind::Upper:c::CaseConversionKind::Lower,std::move(child));}
-c::SimplifyCaseConversionExpressions rule(){return c::SimplifyCaseConversionExpressions(cspark::can_collapse_native_case_conversion);}
+auto rule(){
+    auto access=e::CurrentAccess::get();
+    auto qualification=c::SimplifyCaseConversionExpressions::Qualification::make(access,std::tuple<>{},
+        [](Access &,const std::tuple<> &,const c::CaseConversionExpression &outer,const c::CaseConversionExpression &inner){return cspark::can_collapse_native_case_conversion(outer,inner);});
+    return planning_node<c::SimplifyCaseConversionExpressions>(qualification);
+}
 class SourceExecutor final:public c::RuleExecutor<c::LogicalPlan>{
-protected:std::string name()const override{return "SourceSimplifyStringCaseConversion";}std::vector<Batch>batches()const override{return {{"Simplify CaseConversionExpressions",once,{std::make_shared<c::SimplifyCaseConversionExpressions>(cspark::can_collapse_native_case_conversion)}}};}
+    using Fields=c::PlanningFields<StoredBatches>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<SourceExecutor>;
+    static GCArgs prepare(Access &access){
+        Batch batch{"Simplify CaseConversionExpressions",once,{rule()}};
+        StoredBatches batches;batches.push_back(batch.store(access));
+        return {Fields(std::make_tuple(std::move(batches)))};
+    }
+public:
+    SourceExecutor(Access &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{RuleExecutor::Trace(visitor);fields_.Trace(visitor);}
+protected:
+    std::string name()const override{return "SourceSimplifyStringCaseConversion";}
+    std::vector<Batch>batches()const override{
+        auto access=e::CurrentAccess::get();std::vector<Batch> result;
+        for(const auto &batch:fields_.get<0>())result.push_back(Batch::load(access,batch));
+        return result;
+    }
+private:Fields fields_;
 };
 void source_shapes(Fixture &f){
-    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=std::make_shared<c::LocalRelation>(Attrs{a});
+    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=planning_node<c::LocalRelation>(Attrs{a});
     for(bool outer:{false,true})for(bool inner:{false,true}){
-        auto nested=bound_case(f,outer,bound_case(f,inner,a));auto original=project(nested,leaf);auto actual=value(SourceExecutor().execute(original));
+        auto nested=bound_case(f,outer,bound_case(f,inner,a));auto original=project(nested,leaf);auto actual=value(planning_node<SourceExecutor>()->execute(original));
         if(outer==inner)check(actual->fast_equals(*bound_case(f,outer,a)),"source same-case structure collapses for trusted builtin");
         else check(actual==nested,"unknown Unicode cross-case input retains native composition");
-        for(const auto &literal:c::Expression::Children{std::make_shared<c::Literal>(d::Value("aBc")),std::make_shared<c::Literal>(d::Value(d::LogicalType::VARCHAR))}){
+        for(const auto &literal:c::Expression::Children{planning_node<c::Literal>(d::Value("aBc")),planning_node<c::Literal>(d::Value(d::LogicalType::VARCHAR))}){
             auto constant=bound_case(f,outer,bound_case(f,inner,literal));
-            check(value(SourceExecutor().execute(project(constant,leaf)))->fast_equals(*bound_case(f,outer,literal)),"all four source branches activate with proven ASCII/NULL input");
+            check(value(planning_node<SourceExecutor>()->execute(project(constant,leaf)))->fast_equals(*bound_case(f,outer,literal)),"all four source branches activate with proven ASCII/NULL input");
         }
     }
     auto deep=bound_case(f,true,bound_case(f,true,bound_case(f,true,a)));
-    check(value(rule().apply(project(deep,leaf)))->fast_equals(*bound_case(f,true,a)),"source upward traversal consumes nested same-case chain in one pass");
-    auto lower=std::dynamic_pointer_cast<const c::Lower>(bound_case(f,false,a));lower->set_tag_value(c::Lower::FUNC_ALIAS,std::string("lcase"));check(lower->pretty_name()=="lcase","source Lower diagnostic function alias tag");
-    auto upper=std::dynamic_pointer_cast<const c::Upper>(bound_case(f,true,a));check(upper->null_intolerant()&&upper->nullable()&&upper->deterministic()&&upper->tree_pattern_bits().contains_pattern(c::TreePattern::UPPER_OR_LOWER),"native Upper metadata and source pruning pattern");
+    check(value(rule()->apply(project(deep,leaf)))->fast_equals(*bound_case(f,true,a)),"source upward traversal consumes nested same-case chain in one pass");
+    auto lower=planning_cast<const c::Lower>(bound_case(f,false,a));lower->set_tag_value(c::Lower::FUNC_ALIAS,std::string("lcase"));check(lower->pretty_name()=="lcase","source Lower diagnostic function alias tag");
+    auto upper=planning_cast<const c::Upper>(bound_case(f,true,a));check(upper->null_intolerant()&&upper->nullable()&&upper->deterministic()&&upper->tree_pattern_bits().contains_pattern(c::TreePattern::UPPER_OR_LOWER),"native Upper metadata and source pruning pattern");
     auto nonnull=attr("text",false,d::LogicalType::VARCHAR);check(!bound_case(f,true,nonnull)->nullable(),"builtin case conversion preserves non-NULL input");
-    auto changed=std::dynamic_pointer_cast<const c::Upper>(upper->with_new_children({number(1)}));check(!changed->binding_matches_input()&&!changed->resolved(),"child rewrite invalidates native case signature");
-    rejects([&]{rule().apply(nullptr);},"null SimplifyCaseConversionExpressions");
-    rejects([&]{c::SimplifyCaseConversionExpressions().apply(project(bound_case(f,true,bound_case(f,true,a)),leaf));},"qualification service");
+    auto changed=planning_cast<const c::Upper>(upper->with_new_children({number(1)}));check(!changed->binding_matches_input()&&!changed->resolved(),"child rewrite invalidates native case signature");
+    rejects([&]{rule()->apply(Plan{});},"null SimplifyCaseConversionExpressions");
+    rejects([&]{planning_node<c::SimplifyCaseConversionExpressions>()->apply(project(bound_case(f,true,bound_case(f,true,a)),leaf));},"qualification service");
 }
 class Lookalike final:public c::NativeCaseConversionDefinition{
-public:explicit Lookalike(std::shared_ptr<const c::NativeCaseConversionDefinition> base):base_(std::move(base)){}
-    c::CaseConversionKind kind()const override{return base_->kind();}
-    std::vector<c::AnnotatedType> input_types()const override{return base_->input_types();}
-    const c::AnnotatedType &result_type()const override{return base_->result_type();}
-    const std::string &debug_name()const override{return base_->debug_name();}
-    bool deterministic()const override{return base_->deterministic();}bool throwable()const override{return base_->throwable();}
-    bool null_intolerant()const override{return base_->null_intolerant();}bool preserves_non_null()const override{return base_->preserves_non_null();}
-    bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return base_->hash_code();}
-private:const std::shared_ptr<const c::NativeCaseConversionDefinition> base_;
+    using Fields=c::PlanningFields<cppgc::Member<const c::NativeCaseConversionDefinition>>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Lookalike>;
+    static GCArgs prepare(Access &access,e::PlanningBorrow<const c::NativeCaseConversionDefinition> original){return {Fields(std::make_tuple(access.member(original)))};}
+    e::PlanningBorrow<const c::NativeCaseConversionDefinition> original()const{auto access=e::CurrentAccess::get();return access.local(fields_.get<0>());}
+public:
+    Lookalike(Access &access,GCArgs &&args)noexcept:NativeCaseConversionDefinition(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{NativeCaseConversionDefinition::Trace(visitor);fields_.Trace(visitor);}
+
+    c::CaseConversionKind kind()const override{return original()->kind();}
+    std::vector<c::AnnotatedType> input_types()const override{return original()->input_types();}
+    const c::AnnotatedType &result_type()const override{return original()->result_type();}
+    const std::string &debug_name()const override{return original()->debug_name();}
+    bool deterministic()const override{return original()->deterministic();}bool throwable()const override{return original()->throwable();}
+    bool null_intolerant()const override{return original()->null_intolerant();}bool preserves_non_null()const override{return original()->preserves_non_null();}
+    bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return original()->hash_code();}
+private:Fields fields_;
 };
 void definition_boundaries(Fixture &f){
-    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=std::make_shared<c::LocalRelation>(Attrs{a});auto real=std::dynamic_pointer_cast<const c::Upper>(bound_case(f,true,a));
-    auto fake=std::make_shared<c::Upper>(a,std::make_shared<Lookalike>(real->function()));auto fake_outer=std::make_shared<c::Upper>(fake,real->function());
+    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=planning_node<c::LocalRelation>(Attrs{a});auto real=planning_cast<const c::Upper>(bound_case(f,true,a));
+    auto fake=planning_node<c::Upper>(a,planning_node<Lookalike>(real->function()));auto fake_outer=planning_node<c::Upper>(fake,real->function());
     check(fake->resolved()&&fake->pretty_name()==real->pretty_name(),"lookalike copies all public metadata and source operator name");
     check(!cspark::can_collapse_native_case_conversion(*fake_outer,*fake),"public operator/name/facts cannot forge native builtin provider identity");
     rejects([&]{execute_branch(f,project(fake,leaf),leaf,Rows{{d::Value("abc")}});},"valid native definition provider");
@@ -164,10 +252,10 @@ void definition_boundaries(Fixture &f){
     rejects([&]{cspark::restore_native_case_conversion(consumer.connection,static_cast<const c::CaseConversionExpression &>(*frozen));},"binding environment changed");
 }
 void native_literals(Fixture &f){
-    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=std::make_shared<c::LocalRelation>(Attrs{a});Rows rows{{d::Value("ignored")},{d::Value(d::LogicalType::VARCHAR)}};
+    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=planning_node<c::LocalRelation>(Attrs{a});Rows rows{{d::Value("ignored")},{d::Value(d::LogicalType::VARCHAR)}};
     for(bool outer:{false,true})for(bool inner:{false,true})for(const auto &text:std::vector<d::Value>{d::Value("aBc"),d::Value("İıς"),d::Value(d::LogicalType::VARCHAR)}){
-        auto literal=std::make_shared<c::Literal>(text);auto original=project(bound_case(f,outer,bound_case(f,inner,literal)),leaf);auto actual=SourceExecutor().execute(original);
-        auto converted=std::dynamic_pointer_cast<const c::CaseConversionExpression>(value(actual));
+        auto literal=planning_node<c::Literal>(text);auto original=project(bound_case(f,outer,bound_case(f,inner,literal)),leaf);auto actual=planning_node<SourceExecutor>()->execute(original);
+        auto converted=planning_cast<const c::CaseConversionExpression>(value(actual));
         const bool safe=outer==inner||text.IsNull()||text.ToString()=="aBc";
         check((converted->child()==literal)==safe,"literal matrix distinguishes proven ASCII/NULL and unknown Unicode cross composition");
         check(execute_branch(f,original,leaf,rows)==execute_branch(f,actual,leaf,rows),"all source branches preserve native literal Task results");
@@ -175,16 +263,16 @@ void native_literals(Fixture &f){
 }
 void native_rewrites(Fixture &f){
     for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::VARCHAR,d::LogicalType::VARCHAR_COLLATION("nocase")}){
-        auto a=attr("text",true,type);auto leaf=std::make_shared<c::LocalRelation>(Attrs{a});Rows rows{{d::Value("İ")},{d::Value("ı")},{d::Value("ς")},{d::Value("Σ")},{d::Value("Straße")},{d::Value("aBc")},{d::Value("aBc")},{d::Value(type)}};
+        auto a=attr("text",true,type);auto leaf=planning_node<c::LocalRelation>(Attrs{a});Rows rows{{d::Value("İ")},{d::Value("ı")},{d::Value("ς")},{d::Value("Σ")},{d::Value("Straße")},{d::Value("aBc")},{d::Value("aBc")},{d::Value(type)}};
         for(bool outer:{false,true})for(bool inner:{false,true}){
-            auto original=project(bound_case(f,outer,bound_case(f,inner,a)),leaf);auto optimized=SourceExecutor().execute(original);
-            check((std::dynamic_pointer_cast<const c::CaseConversionExpression>(value(optimized))->child()==a)==(outer==inner),"native Task matrix checks whether the intended rewrite actually occurred");
+            auto original=project(bound_case(f,outer,bound_case(f,inner,a)),leaf);auto optimized=planning_node<SourceExecutor>()->execute(original);
+            check((planning_cast<const c::CaseConversionExpression>(value(optimized))->child()==a)==(outer==inner),"native Task matrix checks whether the intended rewrite actually occurred");
             for(bool empty:{false,true})check(execute_branch(f,original,leaf,empty?Rows{}:rows)==execute_branch(f,optimized,leaf,empty?Rows{}:rows),"native case simplification preserves Unicode/collation/NULL/duplicates/empty Task values");
         }
     }
 }
 void unicode_probe(Fixture &f){
-    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=std::make_shared<c::LocalRelation>(Attrs{a});
+    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=planning_node<c::LocalRelation>(Attrs{a});
     Rows rows{{d::Value("İ")},{d::Value("ı")},{d::Value("ς")},{d::Value("σ")},{d::Value("Σ")},{d::Value("Straße")},{d::Value("Hello")},{d::Value(d::LogicalType::VARCHAR)}};
     for(bool outer:{false,true})for(bool inner:{false,true}){
         auto nested=project(raw_case(f,outer,raw_case(f,inner,a)),leaf),single=project(raw_case(f,outer,a),leaf);
@@ -193,13 +281,13 @@ void unicode_probe(Fixture &f){
     }
 }
 void all_unicode_probe(Fixture &f){
-    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=std::make_shared<c::LocalRelation>(Attrs{a});
+    auto a=attr("text",true,d::LogicalType::VARCHAR);auto leaf=planning_node<c::LocalRelation>(Attrs{a});
     for(bool upper:{false,true}){
         auto nested=bound_case(f,upper,bound_case(f,upper,a)),single=bound_case(f,upper,a);
-        auto equality=f.compiler.bind_equality(std::make_shared<c::EqualNullSafe>(nested,single));
-        auto logical=project(number(1),std::make_shared<c::Filter>(std::make_shared<c::Not>(equality),leaf));
-        auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
-        auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+        auto equality=f.compiler.bind_equality(planning_node<c::EqualNullSafe>(nested,single));
+        auto logical=project(number(1),planning_node<c::Filter>(planning_node<c::Not>(equality),leaf));
+        auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
+        auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
         uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
         cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &connection,const auto &){
             // Engine-generated fixture covers every valid scalar value. Surrogate slots become ASCII space.
@@ -211,4 +299,4 @@ void all_unicode_probe(Fixture &f){
     }
 }
 } // namespace
-int main(){try{Fixture f;unicode_probe(f);all_unicode_probe(f);source_shapes(f);native_rewrites(f);definition_boundaries(f);native_literals(f);std::cout<<"Native Unicode case conversion composition probe passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;unicode_probe(f);all_unicode_probe(f);source_shapes(f);native_rewrites(f);definition_boundaries(f);native_literals(f);});host.close();std::cout<<"Native Unicode case conversion composition probe passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
