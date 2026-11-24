@@ -26,7 +26,7 @@ PartitioningCollection 要求非空且候选数量相同；satisfies 使用任�
 
 ShuffleSpec 的 num_partitions、is_compatible_with、can_create_partitioning、create_partitioning 各自独立。满足单侧分布不等于两个孩子可共分区，也不把兼容关系替换成 C++ 对象相等或 hash 相等。
 
-HashShuffleSpec 惰性建立 canonical clustering key 到全部位置的映射，每个 hash key 获得位置集合；重复 clustering 表达式不能被丢弃。兼容另一 Hash spec 时，依次检查 clustering 数量、分区数、hash key 数量，以及每对 key 位置集合有交集。左右 ExprId 可以不同，必须通过各自 clustering 的位置关系比较，不能直接比较左右键对象。缓存只在全部成功后发布，C++ call_once 保留不可变结果及异常重试机制。
+HashShuffleSpec 惰性建立 canonical clustering key 到全部位置的映射，每个 hash key 获得位置集合；重复 clustering 表达式不能被丢弃。兼容另一 Hash spec 时，依次检查 clustering 数量、分区数、hash key 数量，以及每对 key 位置集合有交集。左右 ExprId 可以不同，必须通过各自 clustering 的位置关系比较，不能直接比较左右键对象。缓存只在全部成功后发布；规划图迁移分支通过单owner访问及受管可选KeyPositionFacts保存不可变结果、失败时保空以供重试，外部并发调用只通过显式Root派发。主分支在全图合入前仍保原call_once版本。
 
 canCreate 默认要求 hash key 序列与全部 clustering 键精确匹配；查询选项关闭后可放宽。createPartitioning 本身按每个位置集合的第一个位置提取新 clustering 的键，保留 hash key 顺序与重复，并沿原分区数创建描述；它不偷偷再检查 canCreate。空位置/越界明确失败，不回退 Gather。
 
@@ -45,6 +45,8 @@ BroadcastMode 的 C++ 比较按动态类型与字段比较，Identity 规范化�
 ## 验证
 
 [catalyst_partitioning](../../tests/catalyst/partitioning_test.cpp)按固定 DistributionSuite/ShuffleSpecSuite 的批处理场景覆盖：未知/单分区/广播差异，必需分区数先行，默认工厂和非法空键，全键/子集/顺序匹配，Range 双向前缀及 NULL/方向，coalesced 的原/新数量与 key 改写，混合集合遍历/复制/过滤候选，Hash 重复键位置与跨输入不兼容反例，查询选项、工厂位置重建、不同 reducer 边界、单分区/Range/spec 集合/空集合的独立方法合同，以及首次并发读取 keyPositions。
+
+规划图迁移分支已适配原catalyst_partitioning注册夹具：真实Distribution/Partitioning/ShuffleSpec与自定义Mode经NodeFactory/Member，原45处check、18处rejects及全部字符串预期保持。原4线程各100次keyPositions首次并发读取通过同一Root向owner派发，只有bool离开owner；不声称并行规划。未改属性满足或Shuffle兼容机制，尚未编译运行，待Expand原消费者同组集中验证，新独立审查未执行。
 
 测试不执行数据路由、Murmur3、原生 hash/Range 采样、广播变换、真实 Shuffle/EnsureRequirements、Task 或 PG SQL。Spark JVM suites 未运行；C++ 源码/单元合同不代替整个物理框架或 AQE 已完成。原生排序的既有独立证据归[表达式模块](catalyst-expressions.md#排序描述与满足关系)。
 
