@@ -71,7 +71,7 @@ void declared_function_and_real_lookup() {
     auto manager = planning_node<CatalogManager>(planning_node<Plugin>(), session);
     auto relations = planning_node<RelationResolution>(manager, PlanningClosure<bool(const std::string &,const std::string &)>::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;}));
     auto functions = planning_node<FunctionResolution>(manager, relations, planning_node<SimpleFunctionRegistry>());
-    auto builder = planning_node<FunctionRegistry::Builder>("DeclaredNativePow", PlanningClosure<E(const Expression::Children &)>::make(access,qualify_native(function),[](PlanningOwnerAccess &,const QualifiedNative<decltype(function)> &capture,const Expression::Children &children)->E{return planning_node<ApplyFunctionExpression>(capture.get(),children);}));
+    auto builder = planning_node<FunctionRegistry::Builder>("DeclaredNativePow", PlanningClosure<E(const Expression::Children &)>::make(access,function,[](PlanningOwnerAccess &,const PlanningBorrow<const NativeScalarFunction> &capture,const Expression::Children &children)->E{return planning_node<ApplyFunctionExpression>(capture,children);}));
     registry->register_function(FunctionIdentifier("declared_pow"), planning_node<ExpressionInfo>("DeclaredNativePow", "declared_pow"), builder);
     auto input = project(planning_node<UnresolvedFunction>(std::vector<std::string>{"declared_pow"}, Expression::Children{number(2), lit(d::Value::SMALLINT(3))}, false));
     auto found = planning_node<ResolveFunctions>(functions)->apply(input);
