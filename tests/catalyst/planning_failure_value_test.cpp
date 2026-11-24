@@ -17,12 +17,14 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/analysis/planning_failure_value.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 
 namespace {
 using namespace cspark::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-void structured_fields_and_detachment() {
+void structured_fields_and_detachment(cspark::execution::PlanningOwnerAccess &access) {
     auto sql = std::make_shared<std::u16string>(u"select missing");
     auto trace = std::make_shared<std::vector<StackTraceElement>>(
         std::vector<StackTraceElement>{{u"method", u"description"}});
@@ -37,8 +39,15 @@ void structured_fields_and_detachment() {
     origin.stack_trace = trace;
     origin.foreign_error_context = std::make_pair(std::u16string(u"python"), std::u16string(u"frame"));
     const std::map<std::string, std::string> expected_parameters{{"objectName", "missing"}};
+    const auto original_cause = std::make_exception_ptr(std::runtime_error("cause"));
     const AnalysisException error("UNRESOLVED_COLUMN", "42703", expected_parameters,
-        origin, "original simple message", std::make_exception_ptr(std::runtime_error("cause")));
+        origin, "original simple message", original_cause);
+    check(bool(error.cause), "raw cause constructor exports its actual failure handle");
+    const auto cause = PlanningFailure::import_handle(access, error.cause);
+    check(cause && cause->matches_native_exception(original_cause), "cause handle retains the original native exception identity");
+    std::exception_ptr replayed_cause;
+    try { error.cause.rethrow(); } catch (...) { replayed_cause = std::current_exception(); }
+    check(replayed_cause == original_cause, "cause facade rethrows the original native exception");
     const auto value = PlanningFailureValue::from_exception(error);
     check(value.has_value(), "AnalysisException must be captured");
     check(value->kind() == PlanningFailureKind::Analysis, "analysis kind");
@@ -58,9 +67,17 @@ void structured_fields_and_detachment() {
     check(o.foreign_error_context == std::make_optional(std::make_pair(
         std::u16string(u"python"), std::u16string(u"frame"))), "foreign context");
 }
-void distinct_kinds_and_simple_message() {
+void distinct_kinds_and_simple_message(cspark::execution::PlanningOwnerAccess &access) {
     const AnalysisException base("INTERNAL_ERROR", "XX000", {}, {}, "same message");
-    const ExtendedAnalysisException extended(base, std::make_shared<OneRowRelation>());
+    const auto plan = NodeFactory<OneRowRelation>::make(access);
+    const auto logical = access.cast<const LogicalPlan>(plan);
+    const ExtendedAnalysisException extended(base, logical);
+    const auto actual_plan = extended.plan();
+    check(actual_plan && access.same_identity(access.borrow(actual_plan), logical),
+        "extended facade retains the same actual checked plan through its explicit Root");
+    const auto record = PlanningFailure::import_handle(access, extended.failure());
+    check(record && access.same_identity(record->actual(), access.cast<const AnyTreeNode>(logical)),
+        "extended failure record traces the original checked plan");
     const CatalystInternalError internal("same message", {});
     const auto a = PlanningFailureValue::from_exception(base);
     const auto e = PlanningFailureValue::from_exception(extended);
@@ -97,7 +114,16 @@ void reject_unknown_types() {
 }
 } // namespace
 int main() {
-    try { structured_fields_and_detachment(); distinct_kinds_and_simple_message(); reject_unknown_types(); }
+    try {
+        cspark::execution::PlanningHeapHost host;
+        host.invoke([](cspark::execution::PlanningOwnerAccess &access) {
+            structured_fields_and_detachment(access);
+            distinct_kinds_and_simple_message(access);
+            reject_unknown_types();
+        });
+        host.collect();
+        host.close();
+    }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }
