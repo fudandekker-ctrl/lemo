@@ -490,3 +490,5 @@ owner执行/统计桥集中里程碑：最终行为源码d0fe6b14，正式prepar
 独立默认Optimizer服务包已收敛：生产settings安装已有bind_native_least，真实默认链测试覆盖Global/Local/完整Limit组合、缺binder反证与关闭EliminateLimits合法路径；固定Optimizer.scala2123–2145/CombiningLimitsSuite56–106，三文件完整提交、未构建/测试/审查。executor捕获包87ae2d58同为待下一里程碑验证。Session诊断恢复与running取消测试独立在推进；物理组已具体定位SortAggregate backend/phase/order公共合同缺口，仅取证待主线程决定，不泛称所有工作等heap。
 
 Session负责人交付完整分析失败诊断恢复包：NativeReadSession::analysis_error在真实query Session/SQLConf作用域通知原diagnostics owner，正常/抛出均恢复外层；新增真实非Boolean Filter→Analyzer/CheckAnalysis→QueryExecution assert_analyzed重复失败消费者，错误条件/SQLSTATE与原query身份不变。三文件代码/测试/owner已收敛，本地提交、未构建/测试/审查。与executor捕获87ae2d58和默认Least be8f0eb8排入同一后续集中里程碑，running取消fixture继续独立准备，不重复逐包验证。
+
+调度负责人完整running取消见证已交付：复用既有publication-cleanup的test-only fragment TU替换，真实非空batch append后精确当前final Task gate，不持Worker锁；观察实际running/占用，取消后先不提前终结，释放gate后核原Cancelled、Worker排空及原Job解绑/listener/最终根退出。root补原target source登记，不改生产Worker/RPC/状态权威；新增独立执行不混原八场景计数。完整包本地提交、未构建/测试/审查；与三个独立前包统一下次里程碑验证。

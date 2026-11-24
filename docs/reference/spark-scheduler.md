@@ -464,3 +464,13 @@ Native Job B恢复运行记录：[17main集中](../../runs/test-runner/20261124-
 RemotePartitions retain失效后继实证：[共享Local/Remote网络及documentation](../../runs/test-runner/20261124-native-job-remote-recovery/report.json)通过。两delivery各独立一次在final completed后删除唯一已选非空文件，Local走原download失效、Remote走原retention失效，均核同Job新round/新generation、精确旧Attempt invalidated/当前Attempt selected、源3map复用与完整袋。Remote还从真实Worker下载最终文件核bytes/SHA/当前schema并释放lease，不以诊断清单代替payload。原矩阵与前述两lifecycle保持，不混合计数。该增量仅测试，Worker运行中取消/完整application宿主仍未验；新增delta待独立复审。
 
 325beb50完整四文件固定快照独立复审确认测试/报告范围成立，未发现可操作测试缺陷；残留Remote未验状态P3已原位修正。该故障是retain准备期源文件不可用，不涵盖发布后lease过期/续租失败；释放接口确认不外推物理回收。
+
+### Native Result Job 在实际 Worker 输出流中的取消见证
+
+新增独立 running-cancel 网络测试已接入源码，**尚未构建、运行或独立审查**，不改变前述已通过报告的范围，也不把它们升级为运行中取消证据。它保留原AQE八场景/重放、generation恢复、两项lifecycle及Local/Remote retain恢复，另增加一次独立执行，不混合原selected计数。
+
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实际核读DAGScheduler.scala:2859–2867/2996–3006及DAGSchedulerSuite.scala:914–925/2273–2311：取消已有Job须终止独立运行Stage，先清理Job/Stage登记再通知失败，不能把等待或运行取消变成成功。项目沿原Coordinator request_cancel、TaskRuntime同Attempt cancellation、DuckDB stop、scheduler detach及NativeJobExecution.close实现，不更改这些权威或错误传播。
+
+[测试专用fragment宿主](../../tests/cli/native_job_running_cancel_fragment.cpp)沿现worker_publication_cleanup_fragment的做法，在该测试可执行文件中编译原fragment_execution.cpp，仅以DuckDBShuffleWriter子类于真实非空batch完成append后暂停；[门闩](../../tests/cli/native_job_running_cancel_fault.hpp)精确匹配本次query/resultStage/task0/attempt0输出路径，不持Worker状态锁，取消或异常路径均释放，20秒超时明确失败。正式Worker库没有测试flag、回调或替代停止算法；CMake仅须将该TU加入原native_aqe_rdd_execution测试target。
+
+实际断言入口在[native_aqe_rdd_execution_test](../../tests/cli/native_aqe_rdd_execution_test.cpp)：先等待真正final计算输出batch，再用原RPC确认唯一Worker Attempt=running、无公开result及执行slot仍占用；request_cancel后门闩未放开时不得提前释放/发布；放开后核真实Cancelled、源Job只失败一次、监听器前active_job/job_ids已解除、无finished输出或receipt、observer close保持原失败对象、Worker槽位/查询收尾以及最后测试根撤销后的Job释放。这是实际Task输出流在途取消，不能扩大为所有IO中断、超长算子内部暂停或完整Task.run移植；完整application/mapJob、指标采集及规划图/AQE控制仍为原待办。

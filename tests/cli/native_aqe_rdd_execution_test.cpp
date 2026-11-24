@@ -1,3 +1,4 @@
+#include "native_job_running_cancel_fault.hpp"
 #include "cspark/common/fingerprint.hpp"
 #include <fstream>
 #include <cstdlib>
@@ -729,6 +730,84 @@ void lifecycle_network(const Directory &directory) {
     std::cout<<"NATIVE_JOB_LIFECYCLE independent_executions=2 publication_listener_failure=1 registered_cancel=1\n";
 }
 
+
+// Independent execution: cancellation starts only after the real final Task
+// has produced an engine batch, not merely after source Job registration.
+void running_job_cancellation(const Directory &directory) {
+    const auto fixed=discover_parquet_table({directory.path/"a.parquet",directory.path/"b.parquet",directory.path/"a.parquet"});
+    auto built=compile(fixed,{});
+    const auto first_root=directory.path/"running-cancel-worker-a",second_root=directory.path/"running-cancel-worker-b";
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",first_root);first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",second_root);second.start();
+    auto attachment=std::make_shared<NativeJobCompilation>(*built.execution.query.native_job);
+    size_t failures=0;std::exception_ptr observed_failure;bool detached_source=false;
+    attachment->make_listener=[&] {
+        auto listener=std::make_shared<LifecycleListener>();
+        listener->success=[](int32_t,const std::any &) { throw std::runtime_error("running-cancel Job published source success"); };
+        listener->failed=[&](std::exception_ptr error) {
+            ++failures;observed_failure=error;
+            const auto &job=built.observed->jobs.front();
+            const auto stage=std::dynamic_pointer_cast<scheduler::ResultStage>(job->final_stage);
+            check(stage && !stage->active_job() && stage->job_ids.empty(),"running-cancel listener preceded source Job unlink");
+            for(const auto &parent:stage->parents)check(parent->job_ids.empty(),"running-cancel retained parent membership");
+            detached_source=true;
+        };
+        return listener;
+    };
+    built.execution.query.native_job=attachment;
+    std::weak_ptr<const scheduler::ActiveJob> released;
+    {
+        test::RegisteredCoordinator coordinator(directory.path/"running-cancel-job",{first.endpoint(),second.endpoint()});
+        const TaskIdentity target{coordinator.query_id(),built.execution.query.result_stage,0,0};
+        const auto gate=std::make_shared<test::native_job_cancel::BatchGate>(target);
+        test::native_job_cancel::GateScope scope(gate);
+        auto execution=std::async(std::launch::async,[&] {
+            auto context=util::ThreadContext::bind_root();
+            try { coordinator.execute(built.execution.query);return false; }
+            catch(const Cancelled &) { return true; }
+        });
+        // Always release before joining the execution on exceptional paths.
+        struct Release {std::shared_ptr<test::native_job_cancel::BatchGate> gate;~Release(){gate->release();}} release{gate};
+        gate->wait();
+        const WorkerServer *owner=nullptr;
+        for(const auto *worker:{&first,&second}) {
+            try {
+                const auto status=NetworkClient(worker->endpoint(),1000).status(worker->incarnation(),target);
+                if(status.state=="running") {
+                    check(!owner && !status.result && !status.failure && status.executions==1,
+                        "running gate has ambiguous owner or published a result");owner=worker;
+                }
+            } catch(const NetworkError &) {} // The other Worker does not own this exact Attempt.
+        }
+        check(owner,"real running final Attempt has no unique actual Worker owner");
+        check(NetworkClient(owner->endpoint(),1000).capacity(owner->incarnation()).running==1,
+            "running Task released its Worker slot before output-stream unwind");
+        check(coordinator.request_cancel(),"running cancellation lost to result publication");
+        const auto active=NetworkClient(owner->endpoint(),1000).status(owner->incarnation(),target);
+        check(active.state=="running" && !active.result &&
+            NetworkClient(owner->endpoint(),1000).capacity(owner->incarnation()).running==1,
+            "cancel released gated execution or exposed candidate output");
+        gate->release();
+        check(execution.get() && !gate->timed_out() && failures==1 && detached_source &&
+            observed_failure && observed_failure==built.observed->close_error,
+            "running cancellation did not reach original failure/detach boundary");
+        const auto &job=built.observed->jobs.front();released=job;
+        check(job->num_finished==0 && job->finished==std::vector<bool>(job->num_partitions,false) &&
+            built.observed->job_receipts.front().empty(),"running cancellation synthesized source finished outputs");
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(const auto *worker:{&first,&second}) {
+            NetworkClient client(worker->endpoint(),1000);
+            while(client.capacity(worker->incarnation()).running || !client.close_query(worker->incarnation(),target.query_id)) {
+                check(std::chrono::steady_clock::now()<deadline,"running-cancel Worker execution did not drain");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+    }
+    built.observed->jobs.clear();
+    check(released.expired(),"running-cancel Job retained after original owners and test roots released");
+    std::cout<<"NATIVE_JOB_RUNNING_CANCEL independent_executions=1 real_batch=1 worker_running=1 source_unlinked=1 drained=1\n";
+}
+
 }
 int main() {
     try {
@@ -736,7 +815,7 @@ int main() {
             return internal::config::EnvProvider{}.get(key);
         }));
         auto root=util::ThreadContext::bind_root();Directory directory;run(directory);
-        generation_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);directory.success=true;
+        generation_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);directory.success=true;
         std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }
