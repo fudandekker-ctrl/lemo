@@ -301,6 +301,8 @@ DistinctKeyVisitor.visitUnion 使用源 default，UNION ALL 不保留分支唯�
 
 Union 的确定性 Project 下推已由正式[PushProjectionThroughUnion](catalyst-rules.md#union-投影下推)规则消费，输出属性身份和分支局部原生执行证据见规则 owner；ResolveUnion/CombineUnions 的默认批次安装及物理执行仍按上述边界待接入。
 
+规划图迁移分支已适配原catalyst_union注册夹具：Source输出/Statistics及边界参数由FieldCodec/Trace保存，读取计数与失败门禁仍按原output/stats/bounds调用产生，结构比较不引入这些读取。原39处check、8处rejects及全部字符串预期保持，包含首分支ExprId/metadata、nullable合并、lazy开关/失败重试、重复输出、变长树、任意精度统计及逐列约束OR；未改产品Union机制，尚未编译运行，待EmptyRelation/Filter同组集中验证，新独立审查未执行。
+
 ## Deduplicate 批处理描述
 
 [basic_logical_operators.hpp](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)及[deduplicate.cpp](../../src/catalyst/plans/logical/deduplicate.cpp)按固定 Spark 4.0.1 basicLogicalOperators.scala 保留 Deduplicate(keys: Seq[Attribute], child) 的 UnaryNode 结构、完整孩子输出、孩子 maxRows 和 DISTINCT_LIKE 标记。keys 是有序 Attribute 表达式字段，参与 references、结构相等/哈希及普通表达式改写；改写成非 Attribute 明确拒绝。空/子集 keys 均为合法节点形状；缺失输入仍由 missingInput 暴露，不能把 resolved 当作 CheckAnalysis 完成。
