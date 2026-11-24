@@ -49,26 +49,12 @@
 #include <iterator>
 #include <sstream>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 
 namespace {
 namespace fs=std::filesystem;
 enum class PlanningEngine { DuckDB, Spark };
-// The initial bound read profile has no Hint producer. Unexpected diagnostics
-// reject that unsupported metadata domain rather than supply a no-op handler.
-class BoundReadHintErrorHandler final : public cspark::catalyst::HintErrorHandler {
-public:
-    void hint_not_recognized(const std::string &, const std::vector<cspark::catalyst::Expression::Ptr> &) override { reject(); }
-    void hint_relations_not_found(const std::string &, const std::vector<std::any> &,
-        const std::set<std::vector<std::string>> &) override { reject(); }
-    void join_not_found_for_join_hint(const cspark::catalyst::HintInfo &) override { reject(); }
-    void join_hint_not_supported(const cspark::catalyst::HintInfo &, const std::string &) override { reject(); }
-    void hint_overridden(const cspark::catalyst::HintInfo &) override { reject(); }
-private:
-    [[noreturn]] static void reject() {
-        throw cspark::ClusterQueryError("0A000", "Spark native bound read does not provide hint resolution");
-    }
-};
 volatile std::sig_atomic_t stopped=0;
 void stop(int) { stopped=1; }
 void wait_for_stop() {
@@ -1056,14 +1042,12 @@ bool run_cluster_cli(int argc,char **argv) {
                                    iceberg_partition_pruning ? selectors : nullptr);
                 },check_cancelled);
             };
-        auto planning_runtime=std::make_shared<cspark::NativePlanningRuntime>(native_optimizer);
+        auto planning_runtime=cspark::NativePlanningRuntime::create_native_safe(native_optimizer);
         std::shared_ptr<cspark::NativeReadPlanningApplication> spark_read_application;
         if (planning_engine == PlanningEngine::Spark) {
-            auto context = std::make_shared<cspark::NativeSparkContext>(cspark::native_read_stack_call_site_capture(),
+            auto context = cspark::NativeSparkContext::create_native_safe(cspark::native_read_stack_call_site_capture(),
                 cspark::NativeShuffleHostOptions(false, cspark::NoExternalDriverRegistration{}, {}));
-            spark_read_application = std::make_shared<cspark::NativeReadPlanningApplication>(planning_runtime, context,
-                cspark::make_bound_native_read_catalog(), std::make_shared<BoundReadHintErrorHandler>(),
-                std::make_shared<cspark::sql::ExperimentalMethods>(), cspark::make_native_read_log_diagnostics());
+            spark_read_application = std::make_shared<cspark::NativeReadPlanningApplication>(planning_runtime, context);
         }
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
         const auto lower_with_scope = [read_manager,planning_runtime,spark_read_application,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const cspark::NativeQuery &plan,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &check_cancelled,
@@ -1110,7 +1094,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     cspark::validate_native_query(plan);
                     require(partitions > 0 && partitions <= 4096,
                         "Spark read partition count must be 1..4096");
-                    auto query_conf = std::make_shared<cspark::sql::internal::SQLConf>();
+                    auto query_conf = cspark::sql::internal::SQLConf::create_native_safe();
                     // Explicit coordinator entry policy for the qualified conservative
                     // native optimizer chain. Neither factory nor fallback mutates it.
                     std::string excluded;
@@ -1120,25 +1104,34 @@ bool run_cluster_cli(int argc,char **argv) {
                         excluded += std::string("org.apache.spark.sql.catalyst.optimizer.") + name;
                     }
                     query_conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
-                    cspark::NativeReadSessionOptions session_options;
                     const auto count = static_cast<int32_t>(partitions);
-                    session_options.planner.join_selection.join_selection.num_shuffle_partitions = count;
-                    session_options.preparations.requirements.num_shuffle_partitions = count;
-                    session_options.preparations.requirements.default_num_shuffle_partitions = count;
-                    session_options.preparations.adaptive_execution = false;
-                    session_options.preparations.exchange_reuse = false;
-                    session_options.preparations.subquery_reuse = false;
                     const auto row_groups = native_options.source_row_group_splitting;
                     const auto packing = native_options.source_small_file_packing;
                     const auto target_bytes = native_options.source_partition_bytes;
                     const auto open_cost = native_options.source_file_open_cost_bytes;
-                    cspark::physical::SourceDomainSplitProvider source_split =
-                        [row_groups, packing, target_bytes, open_cost, partitions](cspark::physical::SourcePartitionDomain domain) {
-                            auto result = row_groups ? cspark::physical::parquet_source_domain_partitions(domain, target_bytes) :
-                                cspark::physical::fixed_source_domain_partitions(domain);
-                            if (packing) result = cspark::physical::pack_source_domain_partitions(domain, std::move(result),
-                                target_bytes, open_cost, partitions);
-                            return result;
+                    cspark::NativeReadPlanningApplication::Configure configure =
+                        [count, row_groups, packing, target_bytes, open_cost, partitions](cspark::execution::PlanningOwnerAccess &access) {
+                            cspark::NativeReadPlanningConfiguration configuration;
+                            auto &options = configuration.session;
+                            options.planner.join_selection.join_selection.num_shuffle_partitions = count;
+                            options.preparations.requirements.num_shuffle_partitions = count;
+                            options.preparations.requirements.default_num_shuffle_partitions = count;
+                            options.preparations.adaptive_execution = false;
+                            options.preparations.exchange_reuse = false;
+                            options.preparations.subquery_reuse = false;
+                            using Captures = std::tuple<bool, bool, uint64_t, uint64_t, uint32_t>;
+                            configuration.split = cspark::NativeFixedSplitProvider::make(access,
+                                Captures(row_groups, packing, target_bytes, open_cost, partitions),
+                                +[](cspark::execution::PlanningOwnerAccess &, const Captures &captures,
+                                        cspark::physical::SourcePartitionDomain domain) {
+                                    auto result = std::get<0>(captures) ?
+                                        cspark::physical::parquet_source_domain_partitions(domain, std::get<2>(captures)) :
+                                        cspark::physical::fixed_source_domain_partitions(domain);
+                                    if (std::get<1>(captures)) result = cspark::physical::pack_source_domain_partitions(domain, std::move(result),
+                                        std::get<2>(captures), std::get<3>(captures), std::get<4>(captures));
+                                    return result;
+                                });
+                            return configuration;
                         };
                     const cspark::physical::PlanIdentity identity{
                         cspark::physical::PlanId(cspark::native_physical::compilation_identity()), 0};
@@ -1146,7 +1139,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     // Keep each fixed TableDefinition, including parquet_read_schema,
                     // intact. Input layout validation remains owned by the native adapter.
                     auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(query_conf),
-                        std::move(session_options), std::move(source_split), identity, session, check_cancelled,
+                        std::move(configure), identity, session, check_cancelled,
                         plan.native_blocks.at(plan.native_root - 1).output_schema);
                     return std::move(lowered.query);
                 }();

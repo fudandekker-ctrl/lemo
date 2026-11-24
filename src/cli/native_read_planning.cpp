@@ -22,6 +22,7 @@
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/rdd/thread_context.hpp"
+#include "cspark/execution/experimental_methods.hpp"
 #include "cspark/catalyst/catalog/catalog_manager.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
@@ -48,88 +49,100 @@ namespace e = execution;
     throw c::UnsupportedMetadataOperation(std::string("bound native read catalog does not provide ") + operation);
 }
 class BoundSessionCatalog final : public c::SessionCatalog {
+    struct GCArgs { BaseGCArgs base; };
+    friend struct c::NodeFactory<BoundSessionCatalog>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access) { return {prepare_base(access)}; }
 public:
+    BoundSessionCatalog(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SessionCatalog(access, std::move(args.base)) {}
     // Null registries are deliberate absence, not an empty builtin registry.
     std::string get_current_database() const override { metadata_unavailable("current database"); }
-    void set_current_database(const std::string &) override { metadata_unavailable("database mutation"); }
+    void set_current_database(const std::string &) const override { metadata_unavailable("database mutation"); }
     void set_current_database_with_name_check(const std::string &,
-            const std::function<void(const std::string &)> &) override { metadata_unavailable("database mutation"); }
+            const std::function<void(const std::string &)> &) const override { metadata_unavailable("database mutation"); }
     c::Expression::Ptr resolve_builtin_or_temp_function(const std::string &, const c::Expression::Children &) const override {
         metadata_unavailable("builtin/temporary function resolution");
     }
     c::Expression::Ptr resolve_persistent_function(const c::FunctionIdentifier &, const c::Expression::Children &) const override {
         metadata_unavailable("persistent function resolution");
     }
-    std::shared_ptr<const c::LogicalPlan> resolve_builtin_or_temp_table_function(const std::string &,
+    e::PlanningBorrow<const c::LogicalPlan> resolve_builtin_or_temp_table_function(const std::string &,
             const c::Expression::Children &) const override { metadata_unavailable("table function resolution"); }
-    std::shared_ptr<const c::ExpressionInfo> lookup_builtin_or_temp_function(const std::string &) const override {
+    e::PlanningBorrow<const c::ExpressionInfo> lookup_builtin_or_temp_function(const std::string &) const override {
         metadata_unavailable("builtin/temporary function metadata");
     }
-    std::shared_ptr<const c::ExpressionInfo> lookup_builtin_or_temp_table_function(const std::string &) const override {
+    e::PlanningBorrow<const c::ExpressionInfo> lookup_builtin_or_temp_table_function(const std::string &) const override {
         metadata_unavailable("table function metadata");
     }
-    std::optional<std::shared_ptr<const c::TemporaryViewRelation>> get_raw_local_or_global_temp_view(
+    std::optional<e::PlanningBorrow<const c::TemporaryViewRelation>> get_raw_local_or_global_temp_view(
             const std::vector<std::string> &) const override { metadata_unavailable("View lookup"); }
     bool is_temp_view(const std::vector<std::string> &) const override { metadata_unavailable("View lookup"); }
 };
 class BoundCatalogPlugin final : public c::CatalogPlugin {
+    struct GCArgs {};
+    friend struct c::NodeFactory<BoundCatalogPlugin>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void initialize(std::string, c::CaseInsensitiveStringMap) override { metadata_unavailable("plugin initialization"); }
+    BoundCatalogPlugin(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : CatalogPlugin(access) {}
+    void initialize(std::string, c::CaseInsensitiveStringMap) const override { metadata_unavailable("plugin initialization"); }
     std::string name() const override { return c::CatalogManager::SESSION_CATALOG_NAME; }
     std::vector<std::string> default_namespace() const override { metadata_unavailable("default namespace"); }
 };
 class BoundCatalogManager final : public c::CatalogManager {
+    struct GCArgs { BaseGCArgs base; };
+    friend struct c::NodeFactory<BoundCatalogManager>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access) {
+        auto plugin = c::NodeFactory<BoundCatalogPlugin>::make(access);
+        auto session = c::NodeFactory<BoundSessionCatalog>::make(access);
+        auto settings = c::NodeFactory<c::CatalogManagerSettings>::make(access);
+        return {prepare_base(access, plugin, session, settings)};
+    }
 public:
-    BoundCatalogManager() : CatalogManager(std::make_shared<BoundCatalogPlugin>(), std::make_shared<BoundSessionCatalog>()) {}
-    std::shared_ptr<c::CatalogPlugin> catalog(const std::string &) override { metadata_unavailable("catalog lookup"); }
-    bool is_catalog_registered(const std::string &) override { metadata_unavailable("catalog registration lookup"); }
-    std::shared_ptr<c::CatalogPlugin> v2_session_catalog() override { metadata_unavailable("V2 session catalog lookup"); }
-    std::shared_ptr<c::CatalogPlugin> current_catalog() override { metadata_unavailable("current catalog"); }
-    std::vector<std::string> current_namespace() override { metadata_unavailable("current namespace"); }
-    void set_current_namespace(std::vector<std::string>) override { metadata_unavailable("namespace mutation"); }
-    void set_current_catalog(const std::string &) override { metadata_unavailable("catalog mutation"); }
+    BoundCatalogManager(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : CatalogManager(access, std::move(args.base)) {}
+    e::PlanningBorrow<const c::CatalogPlugin> catalog(const std::string &) const override { metadata_unavailable("catalog lookup"); }
+    bool is_catalog_registered(const std::string &) const override { metadata_unavailable("catalog registration lookup"); }
+    e::PlanningBorrow<const c::CatalogPlugin> v2_session_catalog() const override { metadata_unavailable("V2 session catalog lookup"); }
+    e::PlanningBorrow<const c::CatalogPlugin> current_catalog() const override { metadata_unavailable("current catalog"); }
+    std::vector<std::string> current_namespace() const override { metadata_unavailable("current namespace"); }
+    void set_current_namespace(std::vector<std::string>) const override { metadata_unavailable("namespace mutation"); }
+    void set_current_catalog(const std::string &) const override { metadata_unavailable("catalog mutation"); }
     std::vector<std::string> list_catalogs(std::optional<std::string>) const override { metadata_unavailable("catalog listing"); }
-    void reset() override { metadata_unavailable("catalog reset"); }
-    c::TempVariableManager &temp_variable_manager() override { metadata_unavailable("SQL variable lookup"); }
+    void reset() const override { metadata_unavailable("catalog reset"); }
+    e::PlanningBorrow<const c::TempVariableManager> temp_variable_manager() const override { metadata_unavailable("SQL variable lookup"); }
+};
+class BoundReadHintErrorHandler final : public c::HintErrorHandler {
+    struct GCArgs {};
+    friend struct c::NodeFactory<BoundReadHintErrorHandler>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    BoundReadHintErrorHandler(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &, const std::vector<c::Expression::Ptr> &) const override { reject(); }
+    void hint_relations_not_found(const std::string &, const std::vector<std::any> &, const std::set<std::vector<std::string>> &) const override { reject(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { reject(); }
+    void join_hint_not_supported(const c::HintInfo &, const std::string &) const override { reject(); }
+    void hint_overridden(const c::HintInfo &) const override { reject(); }
+private:
+    [[noreturn]] static void reject() { throw ClusterQueryError("0A000", "Spark native bound read does not provide hint resolution"); }
 };
 class LogDiagnostics final : public NativeReadAnalysisDiagnostics {
+    struct GCArgs {};
+    friend struct c::NodeFactory<LogDiagnostics>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void analysis_error(const e::QueryExecution &query, std::exception_ptr failure) const override {
-        if (!failure) throw std::invalid_argument("analysis diagnostics requires actual failure");
+    LogDiagnostics(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : NativeReadAnalysisDiagnostics(access) {}
+    void analysis_error(e::QueryExecution::Ptr query, c::PlanningFailure::Ptr failure) const override {
+        if (!query || !failure) throw std::invalid_argument("analysis diagnostics requires actual query and failure");
         capture_log([&] {
+            auto access = e::CurrentAccess::get();
+            auto handle = c::PlanningFailure::export_handle(access, failure);
+            const auto message = handle.formatted_message();
             LogRecord record("master", "native_read", "ERROR", "analysis_failed");
-            // This is QueryExecution's real identity. It is not an invented
-            // coordinator query/request ID and is never used for scheduling.
-            record.field("query_execution_id", query.id());
-            try { std::rethrow_exception(failure); }
-            catch (const c::AnalysisException &error) {
-                record.field("condition", error.condition).field("sqlstate", error.sql_state).field("message", error.what());
-            } catch (const std::exception &error) { record.field("message", error.what()); }
-            catch (...) { record.field("non_standard_exception", uint64_t(1)); }
+            record.field("query_execution_id", query->id());
+            if (const auto &value = failure->value())
+                record.field("condition", value->condition()).field("sqlstate", value->sql_state());
+            record.field("message", message);
             emit_log(std::clog, std::move(record));
         });
     }
-};
-class RuntimeCompileSession final : public NativeRDDCompileSession {
-public:
-    explicit RuntimeCompileSession(std::shared_ptr<NativePlanningRuntime> owner)
-        : owner_(std::move(owner)), connection_(owner_->database()) {}
-    duckdb::Connection &connection() override { return connection_; }
-private:
-    const std::shared_ptr<NativePlanningRuntime> owner_;
-    duckdb::Connection connection_;
-};
-class RuntimePlanningServices final : public NativeRDDPlanningServices {
-public:
-    RuntimePlanningServices(std::shared_ptr<NativePlanningRuntime> runtime, std::shared_ptr<NativeSparkContext> context)
-        : runtime_(std::move(runtime)), context_(std::move(context)) {}
-    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
-    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
-        return std::make_unique<RuntimeCompileSession>(runtime_);
-    }
-private:
-    const std::shared_ptr<NativePlanningRuntime> runtime_;
-    const std::shared_ptr<NativeSparkContext> context_;
 };
 template<class T> std::shared_ptr<T> require_owner(std::shared_ptr<T> owner, const char *role) {
     if (!owner) throw std::invalid_argument(std::string("native read planning requires ") + role);
@@ -160,46 +173,63 @@ util::CallSite capture_native_stack() {
 #endif
 }
 } // namespace
-std::shared_ptr<c::CatalogManager> make_bound_native_read_catalog() { return std::make_shared<BoundCatalogManager>(); }
-std::shared_ptr<const NativeReadAnalysisDiagnostics> make_native_read_log_diagnostics() { return std::make_shared<LogDiagnostics>(); }
+e::PlanningBorrow<const c::CatalogManager> make_bound_native_read_catalog(e::PlanningOwnerAccess &access) { return c::NodeFactory<BoundCatalogManager>::make(access); }
+NativeReadAnalysisDiagnostics::Ptr make_native_read_log_diagnostics(e::PlanningOwnerAccess &access) { return c::NodeFactory<LogDiagnostics>::make(access); }
 NativeSparkContext::NativeCallSiteCapture native_read_stack_call_site_capture() { return &capture_native_stack; }
 NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime> runtime,
-        std::shared_ptr<NativeSparkContext> context, std::shared_ptr<c::CatalogManager> catalog,
-        std::shared_ptr<c::HintErrorHandler> hints, std::shared_ptr<sql::ExperimentalMethods> experimental,
-        std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics)
-    : planning_heap_(std::make_shared<execution::PlanningHeapHost>()),
+        std::shared_ptr<NativeSparkContext> context)
+    : planning_heap_(std::make_shared<e::PlanningHeapHost>()),
       runtime_(require_owner(std::move(runtime), "NativePlanningRuntime")),
       context_(require_owner(std::move(context), "application NativeSparkContext")),
-      catalog_(require_owner(std::move(catalog), "CatalogManager")), hints_(require_owner(std::move(hints), "HintErrorHandler")),
-      experimental_(require_owner(std::move(experimental), "ExperimentalMethods")),
-      diagnostics_(require_owner(std::move(diagnostics), "analysis diagnostics owner")),
-      planning_services_(std::make_shared<RuntimePlanningServices>(runtime_, context_)) {}
+      planning_services_(NativePlanningServicesAttachment::create_runtime(runtime_, context_)) {
+    planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+        roots_.catalog = access.export_root(make_bound_native_read_catalog(access));
+        roots_.hints = access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<BoundReadHintErrorHandler>::make(access)));
+        roots_.experimental = access.export_root(c::NodeFactory<sql::ExperimentalMethods>::make(access));
+        roots_.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
+    });
+}
+NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<NativePlanningRuntime> runtime,
+        std::shared_ptr<NativeSparkContext> context, std::shared_ptr<e::PlanningHeapHost> host, NativeReadPlanningRoots roots)
+    : planning_heap_(require_owner(std::move(host), "application planning heap")),
+      runtime_(require_owner(std::move(runtime), "NativePlanningRuntime")),
+      context_(require_owner(std::move(context), "application NativeSparkContext")),
+      planning_services_(NativePlanningServicesAttachment::create_runtime(runtime_, context_)), roots_(std::move(roots)) {
+    if (!roots_.catalog || !roots_.hints || !roots_.experimental || !roots_.diagnostics)
+        throw std::invalid_argument("native read planning requires all actual collaborator roots");
+    planning_heap_->invoke([&](e::PlanningOwnerAccess &access) {
+        (void)access.borrow(roots_.catalog); (void)access.borrow(roots_.hints);
+        (void)access.borrow(roots_.experimental); (void)access.borrow(roots_.diagnostics);
+    });
+}
 NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &query, TableCatalog fixed,
-        std::shared_ptr<sql::internal::SQLConf> query_conf, NativeReadSessionOptions options,
-        physical::SourceDomainSplitProvider split, physical::PlanIdentity identity, physical::SessionId session,
-        const PlanningCheck &check_cancelled, const std::optional<Schema> &storage_output_schema) const {
-    // There is deliberately no catch/retry path to compile_native_query.
+        std::shared_ptr<sql::internal::SQLConf> query_conf, Configure configure,
+        physical::PlanIdentity identity, physical::SessionId session, const PlanningCheck &check_cancelled,
+        const std::optional<Schema> &storage_output_schema) const {
     try {
-        if (!query_conf || !split || !check_cancelled || !identity.plan || !session)
+        if (!query_conf || !configure || !check_cancelled || !identity.plan || !session)
             throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
         const auto request = PlanningRequestContext::capture(context_, query_conf);
-        return planning_heap_->invoke([&](execution::PlanningOwnerAccess &) {
+        return planning_heap_->invoke([&, fixed = std::move(fixed), configure = std::move(configure)](e::PlanningOwnerAccess &access) mutable {
             try {
                 auto scope = util::ThreadContext::is_bound() ?
                     PlanningRequestContext::activate_current(context_, query_conf) : request.activate();
                 check_cancelled();
-                auto connection = std::make_shared<duckdb::Connection>(runtime_->database());
-                auto logical = build_catalyst_query(*connection, query, make_native_fixed_read_builder(std::move(fixed), std::move(split)));
-                // Exclude unqualified logical families before Session or
-                // catalog consumers run; preserve the actual compiler/proof roles.
-                validate_native_optimizer_read_plan(*connection, logical, c::OptimizerReadPhase::Before);
+                auto configuration = configure(access);
+                auto connection = NativePlanningConnection::create(std::make_unique<duckdb::Connection>(runtime_->database()));
+                auto builder = configuration.split ? make_native_fixed_read_builder(access, std::move(fixed), configuration.split) :
+                    make_native_fixed_read_builder(access, std::move(fixed));
+                auto logical = build_catalyst_query(*connection.get(), query, std::move(builder));
+                validate_native_optimizer_read_plan(*connection.get(), logical, c::OptimizerReadPhase::Before);
                 check_cancelled();
-                auto native_session = NativeReadSession::create(connection, catalog_, hints_, query_conf, experimental_, planning_services_,
-                    diagnostics_, NativeReadCachePolicy::DisabledRegistration, std::move(options));
-                auto execution = native_session->execute_plan(std::move(logical));
+                auto backend = c::NodeFactory<NativeSparkPlanRDDBackend>::make(access, planning_services_);
+                auto native_session = NativeReadSession::create(access, connection, access.borrow(roots_.catalog), access.borrow(roots_.hints),
+                    NativeReadSQLConfAttachment::acquire(query_conf), access.borrow(roots_.experimental), backend,
+                    access.borrow(roots_.diagnostics), NativeReadCachePolicy::DisabledRegistration, std::move(configuration.session));
+                auto execution = native_session->execute_plan(logical);
                 auto rdd = execution->to_rdd();
                 check_cancelled();
-                auto result = lower_native_rdd_execution(rdd, identity, session, storage_output_schema, planning_heap_->dispatcher());
+                auto result = lower_native_rdd_execution(rdd, identity, session, storage_output_schema, access.dispatcher());
                 check_cancelled();
                 return result;
             } catch (const Cancelled &) { throw; }
@@ -211,12 +241,8 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
             catch (const c::UnsupportedScanPath &error) { throw ClusterQueryError("0A000", error.what()); }
             catch (const e::UnsupportedQueryExecutionPath &error) { throw ClusterQueryError("0A000", error.what()); }
             catch (const e::UnsupportedNativePreparation &error) { throw ClusterQueryError("0A000", error.what()); }
-            // This preserves the existing query service planning invalid_argument
-            // mapping while keeping allocation/engine/internal errors distinguishable.
             catch (const std::invalid_argument &error) { throw ClusterQueryError("0A000", error.what()); }
         });
-    } catch (const std::invalid_argument &error) {
-        throw ClusterQueryError("0A000", error.what());
-    }
+    } catch (const std::invalid_argument &error) { throw ClusterQueryError("0A000", error.what()); }
 }
 } // namespace cspark

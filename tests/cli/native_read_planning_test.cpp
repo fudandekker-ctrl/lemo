@@ -35,6 +35,7 @@ namespace {
 using namespace cspark;
 namespace c = catalyst;
 namespace p = physical;
+namespace e = execution;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Error, class F> void rejects(F action) {
     try { action(); } catch (const Error &) { return; }
@@ -49,14 +50,26 @@ void unsupported(const std::function<void()> &action) {
 // Explicit diagnostic fixture only. Fully bound read has no hint producer;
 // these callbacks reject any accidental hint resolution instead of succeeding.
 class Hints final : public c::HintErrorHandler {
+    friend struct c::NodeFactory<Hints>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
 public:
-    void hint_not_recognized(const std::string &, const std::vector<c::Expression::Ptr> &) override { fail(); }
-    void hint_relations_not_found(const std::string &, const std::vector<std::any> &, const std::set<std::vector<std::string>> &) override { fail(); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { fail(); }
-    void join_hint_not_supported(const c::HintInfo &, const std::string &) override { fail(); }
-    void hint_overridden(const c::HintInfo &) override { fail(); }
+    Hints(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : HintErrorHandler(access) {}
+    void hint_not_recognized(const std::string &, const std::vector<c::Expression::Ptr> &) const override { fail(); }
+    void hint_relations_not_found(const std::string &, const std::vector<std::any> &, const std::set<std::vector<std::string>> &) const override { fail(); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { fail(); }
+    void join_hint_not_supported(const c::HintInfo &, const std::string &) const override { fail(); }
+    void hint_overridden(const c::HintInfo &) const override { fail(); }
 private:
     [[noreturn]] static void fail() { throw c::UnsupportedAnalysisPath("entry fixture does not resolve hints"); }
+};
+class SplitCounter final : public e::PlanningHeapObject {
+    friend struct c::NodeFactory<SplitCounter>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    SplitCounter(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
+    mutable int value = 0;
 };
 void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
     std::string exclusions;
@@ -112,61 +125,85 @@ void actual_native_owner_provenance() {
     check(hidden_cleaner_rejected, "a null-looking external cleaner control block is not an empty native callback");
 }
 void application_release_keeps_actual_observer_owner() {
-    auto conf = std::make_shared<sql::internal::SQLConf>(); configure(conf);
-    conf->set_conf_string("spark.sql.shuffle.partitions", "4");
-    conf->set_conf_string("spark.sql.adaptive.enabled", "true");
-    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", "true");
-    conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "true");
-    auto runtime = std::make_shared<NativePlanningRuntime>();
-    auto context = std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
-        NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
-    auto application = std::make_unique<NativeReadPlanningApplication>(runtime, context,
-        make_bound_native_read_catalog(), std::make_shared<Hints>(),
-        std::make_shared<sql::ExperimentalMethods>(), make_native_read_log_diagnostics());
-    Schema schema{{1, "key", {TypeKind::BigInt}, false}, {2, "value", {TypeKind::BigInt}, true}};
-    TableDefinition fixed({"observer-entry-a.parquet", "observer-entry-b.parquet"}, schema);
-    auto query = test::scan_query_fixture("orders", fixed);
-    auto &block = query.native_blocks.front();
-    const auto key = test::query_column(query, 1, "key");
-    block.aggregation = true;
-    block.groups = {key};
-    block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
-    test::query_outputs(query, {{"key", key}, {"rows", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
-    NativeReadSessionOptions options;
-    options.planner.join_selection.join_selection.num_shuffle_partitions = 4;
-    options.preparations.requirements.num_shuffle_partitions = 4;
-    options.preparations.requirements.default_num_shuffle_partitions = 4;
-    auto artifact = application->compile(query, {{"orders", fixed}}, conf, options,
-        [](p::SourcePartitionDomain domain) { return p::fixed_source_domain_partitions(domain); },
-        identity(), session_identity(), [] {}, block.output_schema);
-    check(artifact.query.adaptive && artifact.query.adaptive->materialization_observer,
-        "actual application compile registers its qualified Shuffle observer");
-    auto factory = artifact.query.adaptive->materialization_observer;
-    const auto definition = make_plan_snapshot_from_validation(artifact.query, "native-entry-owner-lease",
-        artifact.query.validation);
-    auto observer = factory(definition);
-    application.reset();
-    // Production artifact replay may create another observer after its original
-    // application facade has gone. Both use the original host Control owner.
-    auto survivor = factory(definition);
-    observer->close({});
-    observer.reset();
-    artifact.query.adaptive.reset();
-    factory = {};
-    survivor->close({});
-    survivor.reset();
+    std::weak_ptr<NativePlanningRuntime> expired_runtime;
+    {
+        auto conf = sql::internal::SQLConf::create_native_safe(); configure(conf);
+        conf->set_conf_string("spark.sql.shuffle.partitions", "4");
+        conf->set_conf_string("spark.sql.adaptive.enabled", "true");
+        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", "true");
+        conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "true");
+        auto runtime = NativePlanningRuntime::create_native_safe();
+        auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false, NoExternalDriverRegistration{}, {}));
+        expired_runtime = runtime;
+        auto application = std::make_unique<NativeReadPlanningApplication>(runtime, context);
+        Schema schema{{1, "key", {TypeKind::BigInt}, false}, {2, "value", {TypeKind::BigInt}, true}};
+        TableDefinition fixed({"observer-entry-a.parquet", "observer-entry-b.parquet"}, schema);
+        auto query = test::scan_query_fixture("orders", fixed);
+        auto &block = query.native_blocks.front();
+        const auto key = test::query_column(query, 1, "key");
+        block.aggregation = true;
+        block.groups = {key};
+        block.aggregates = {{"count_star", {TypeKind::BigInt}, {}}};
+        test::query_outputs(query, {{"key", key}, {"rows", test::aggregate_reference({TypeKind::BigInt}, 1, false)}});
+        NativeReadSessionOptions options;
+        options.planner.join_selection.join_selection.num_shuffle_partitions = 4;
+        options.preparations.requirements.num_shuffle_partitions = 4;
+        options.preparations.requirements.default_num_shuffle_partitions = 4;
+        auto artifact = application->compile(query, {{"orders", fixed}}, conf,
+            [options](e::PlanningOwnerAccess &access) { return NativeReadPlanningConfiguration{options,
+                NativeFixedSplitProvider::make(access, std::tuple<>{},
+                    [](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
+                        return p::fixed_source_domain_partitions(domain); })}; },
+            identity(), session_identity(), [] {}, block.output_schema);
+        check(artifact.query.adaptive && artifact.query.adaptive->materialization_observer,
+            "actual application compile registers its qualified Shuffle observer");
+        auto factory = artifact.query.adaptive->materialization_observer;
+        const auto definition = make_plan_snapshot_from_validation(artifact.query, "native-entry-owner-lease",
+            artifact.query.validation);
+        auto observer = factory(definition);
+        application.reset();
+        runtime.reset();
+        context.reset();
+        check(!expired_runtime.expired(), "in-flight actual observer retains its original native runtime after App release");
+        // Production artifact replay may create another observer after its original
+        // application facade has gone. Both use the original host Control owner.
+        auto survivor = factory(definition);
+        observer->close({});
+        observer.reset();
+        artifact.query.adaptive.reset();
+        factory = {};
+        survivor->close({});
+        survivor.reset();
+    }
+    check(expired_runtime.expired(), "last actual artifact/factory/observer release frees the original runtime");
 }
 void contracts() {
-    auto conf = std::make_shared<sql::internal::SQLConf>(); configure(conf);
-    auto runtime = std::make_shared<NativePlanningRuntime>();
-    auto context = std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture());
-    auto catalog = make_bound_native_read_catalog();
-    auto diagnostics = make_native_read_log_diagnostics();
-    auto extensions = std::make_shared<sql::ExperimentalMethods>();
-    NativeReadPlanningApplication application(runtime, context, catalog, std::make_shared<Hints>(), extensions, diagnostics);
-    rejects<c::UnsupportedMetadataOperation>([&] { catalog->current_namespace(); });
-    rejects<c::UnsupportedMetadataOperation>([&] { catalog->v1_session_catalog->get_current_database(); });
-    rejects<c::UnsupportedMetadataOperation>([&] { catalog->v1_session_catalog->lookup_builtin_or_temp_function("abs"); });
+    auto conf = sql::internal::SQLConf::create_native_safe(); configure(conf);
+    auto runtime = NativePlanningRuntime::create_native_safe();
+    auto context = NativeSparkContext::create_native_safe(native_read_stack_call_site_capture());
+    auto host = std::make_shared<e::PlanningHeapHost>();
+    NativeReadPlanningRoots roots;
+    host->invoke([&](e::PlanningOwnerAccess &access) {
+        roots.catalog = access.export_root(make_bound_native_read_catalog(access));
+        roots.hints = access.export_root(access.cast<const c::HintErrorHandler>(c::NodeFactory<Hints>::make(access)));
+        roots.experimental = access.export_root(c::NodeFactory<sql::ExperimentalMethods>::make(access));
+        roots.diagnostics = access.export_root(make_native_read_log_diagnostics(access));
+        auto catalog = access.borrow(roots.catalog);
+        rejects<c::UnsupportedMetadataOperation>([&] { catalog->current_namespace(); });
+        rejects<c::UnsupportedMetadataOperation>([&] { catalog->v1_session_catalog()->get_current_database(); });
+        rejects<c::UnsupportedMetadataOperation>([&] { catalog->v1_session_catalog()->lookup_builtin_or_temp_function("abs"); });
+    });
+    auto foreign_host = std::make_shared<e::PlanningHeapHost>();
+    NativeReadPlanningRoots foreign_roots{host->retain_root(roots.catalog), host->retain_root(roots.hints),
+        host->retain_root(roots.experimental), host->retain_root(roots.diagnostics)};
+    rejects<std::logic_error>([&] {
+        NativeReadPlanningApplication foreign(runtime, context, foreign_host, std::move(foreign_roots));
+    });
+    foreign_host->close();
+    host->collect();
+    rejects<std::logic_error>([&] { host->close(); });
+    NativeReadPlanningApplication application(runtime, context, host, std::move(roots));
     const auto site = native_read_stack_call_site_capture()();
     check(!site.short_form.empty() && !site.long_form.empty(), "actual native stack is captured without a fabricated label");
     Schema schema{{7,"key",{TypeKind::BigInt},false}, {31,"value",{TypeKind::BigInt},true}};
@@ -175,18 +212,28 @@ void contracts() {
     auto query = test::scan_query_fixture("orders", fixed);
     query.native_blocks[0].filter = comparison_expression(">", test::query_column(query,1,"key"), integer_expression(2));
     auto checks = std::make_shared<std::vector<int>>();
-    int split_count = 0;
-    auto split = [&](p::SourcePartitionDomain domain) { ++split_count; return p::fixed_source_domain_partitions(domain); };
+    auto counter = host->export_root([](e::PlanningOwnerAccess &access) { return c::NodeFactory<SplitCounter>::make(access); });
+    auto split_count = [&] { return host->invoke([&](e::PlanningOwnerAccess &access) { return access.borrow(counter)->value; }); };
     CancellationSource cancellation;
     const auto token = cancellation.token();
     PlanningCheck check_cancelled = [&] {
-        checks->push_back(split_count);
+        checks->push_back(e::CurrentAccess::get().borrow(counter)->value);
         if (token.cancelled()) throw Cancelled();
     };
-    NativeReadSessionOptions options;
+    int configurations = 0;
+    auto configuration = [&](e::PlanningOwnerAccess &access) {
+        ++configurations;
+        using Capture = std::tuple<e::PlanningBorrow<const SplitCounter>>;
+        return NativeReadPlanningConfiguration{{}, NativeFixedSplitProvider::make(access, Capture{access.borrow(counter)},
+            [](e::PlanningOwnerAccess &, const Capture &capture, p::SourcePartitionDomain domain) {
+                ++std::get<0>(capture)->value;
+                return p::fixed_source_domain_partitions(domain);
+            })};
+    };
     check(!util::ThreadContext::is_bound(), "foreign request starts unbound");
-    auto result = application.compile(query, {{"orders",fixed}}, conf, options, split,
+    auto result = application.compile(query, {{"orders",fixed}}, conf, configuration,
         identity(), session_identity(), check_cancelled, query.native_blocks[0].output_schema);
+    check(configurations == 1, "owner configuration executes exactly once per actual compile");
     check(!util::ThreadContext::is_bound() && !NativeReadSession::active_session(),
         "new request restores its foreign thread binding and Session state");
     check(result.query.validation && !result.query.lifecycle && result.public_schema.fields.size() == 2 &&
@@ -194,13 +241,13 @@ void contracts() {
         "entry returns complete EP/public metadata without inventing a read-pin lifecycle");
     check(checks->size() == 4 && checks->at(0) == 0 && checks->at(1) == 0 &&
         checks->at(2) == 1 && checks->at(3) == 1, "fixed source is split only by actual toRDD consumption");
-    auto outside = std::make_shared<sql::internal::SQLConf>();
+    auto outside = sql::internal::SQLConf::create_native_safe();
     {
         auto root = util::ThreadContext::bind_root();
         util::DynamicVariable<int> marker(0); marker.set_value(19);
         sql::internal::SQLConf::ExistingScope previous(outside);
         context->set_local_property("entry-parent", "kept");
-        auto again = application.compile(query, {{"orders",fixed}}, conf, options, split,
+        auto again = application.compile(query, {{"orders",fixed}}, conf, configuration,
             identity(), session_identity(), check_cancelled, query.native_blocks[0].output_schema);
         check(again.query.validation && marker.value() == 19 && util::ThreadContext::is_bound() &&
             sql::internal::SQLConf::get() == outside && context->get_local_property("entry-parent") == "kept",
@@ -210,7 +257,7 @@ void contracts() {
     std::thread foreign([&] {
         try {
             check(!util::ThreadContext::is_bound(), "actual foreign std::thread starts unbound");
-            auto planned = application.compile(query, {{"orders",fixed}}, conf, options, split,
+            auto planned = application.compile(query, {{"orders",fixed}}, conf, configuration,
                 identity(), session_identity(), check_cancelled, query.native_blocks[0].output_schema);
             check(planned.query.validation && !util::ThreadContext::is_bound() && !NativeReadSession::active_session(),
                 "actual foreign request gets scoped bootstrap and restores unbound state");
@@ -233,8 +280,8 @@ void contracts() {
         auto caller_root = util::ThreadContext::bind_root();
         const auto caller_thread = std::this_thread::get_id();
         const auto label = std::string("concurrent-caller-") + std::to_string(ordinal);
-        auto caller_conf = std::make_shared<sql::internal::SQLConf>();
-        auto request_conf = std::make_shared<sql::internal::SQLConf>();
+        auto caller_conf = sql::internal::SQLConf::create_native_safe();
+        auto request_conf = sql::internal::SQLConf::create_native_safe();
         configure(request_conf);
         request_conf->set_conf_string("spark.sql.optimizer.maxIterations", std::to_string(100 + ordinal));
         sql::internal::SQLConf::ExistingScope caller_configuration(caller_conf);
@@ -266,8 +313,11 @@ void contracts() {
                 context->set_local_property("owner-only", label);
                 if (inject_failure) throw ClusterQueryError("42501", "request callback denied");
             };
-            auto planned = application.compile(input, {{"orders", fixed}}, request_conf, options,
-                [](p::SourcePartitionDomain domain) { return p::fixed_source_domain_partitions(domain); },
+            auto planned = application.compile(input, {{"orders", fixed}}, request_conf, [](e::PlanningOwnerAccess &access) {
+                    return NativeReadPlanningConfiguration{{}, NativeFixedSplitProvider::make(access, std::tuple<>{},
+                        [](e::PlanningOwnerAccess &, const std::tuple<> &, p::SourcePartitionDomain domain) {
+                            return p::fixed_source_domain_partitions(domain);
+                        })}; },
                 identity(), session_identity(), observe, input.native_blocks[0].output_schema);
             check(planned.query.validation && !planned.query.stages.empty() && observed_checks == 4,
                 "concurrent real application compilation returns fully validated native artifact");
@@ -326,14 +376,14 @@ void contracts() {
     check(observed_owner && !util::ThreadContext::is_bound(),
         "multiple actual callers finish without leaking a main-thread binding");
     auto bad = query; bad.native_blocks[0].distinct = true;
-    unsupported([&] { application.compile(bad, {{"orders",fixed}}, conf, options, split,
+    unsupported([&] { application.compile(bad, {{"orders",fixed}}, conf, configuration,
         identity(), session_identity(), check_cancelled); });
     check(!util::ThreadContext::is_bound(), "failed unsupported request restores thread binding");
     cancellation.cancel();
-    const auto before = split_count;
-    rejects<Cancelled>([&] { application.compile(query, {{"orders",fixed}}, conf, options, split,
+    const auto before = split_count();
+    rejects<Cancelled>([&] { application.compile(query, {{"orders",fixed}}, conf, configuration,
         identity(), session_identity(), check_cancelled); });
-    check(split_count == before && !util::ThreadContext::is_bound(), "cancellation identity survives without planning or scope leaks");
+    check(split_count() == before && !util::ThreadContext::is_bound(), "cancellation identity survives without planning or scope leaks");
 }
 } // namespace
 int main() {
