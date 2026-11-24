@@ -1,3 +1,4 @@
+#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
 #include "cspark/spark_task/native_rdd_planning_bindings.hpp"
 #include "cspark/spark_task/native_rdd_planning.hpp"
 #include "cspark/spark_task/native_rdd.hpp"

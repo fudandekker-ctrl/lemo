@@ -1,3 +1,4 @@
+#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
 #include "cspark/spark_task/native_rdd_planning.hpp"
 #include "cspark/common/cancelled.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
