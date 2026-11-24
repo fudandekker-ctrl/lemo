@@ -136,13 +136,15 @@ JoinHint 的左右 Option 独立，NONE 两侧均不存在；`Some(HintInfo(None
 
 constraints 是独立惰性值，开启时依次合并 validConstraints、inferAdditionalConstraints(valid)、constructIsNotNullConstraints(valid,output)，最后仅保留非空引用、属于 outputSet 且 deterministic 的表达式。两个推导 helper 都以原 valid 集合作输入，不把前一步新条件投入下一步，也不在 helper 内建立另一个 fixed point。可关闭配置默认 true 来自固定 SQLConf；C++ 接收查询快照，首次成功读取决定缓存。关闭时不计算 validConstraints；后续改选项不重算。
 
-Scala 的 validConstraints lazy val 也有自己的发布/重试状态。C++ 以受保护的惰性 accessor 加 `compute_valid_constraints` 覆盖点实现：若 valid 已成功而后续 constraints 计算失败，重试继续使用已有 valid；若 valid 自己失败，下次重新计算。两个缓存不提供统计式的失效 API；输出和表达式不可变，重写生成新节点时取得新缓存。并发首次读取由 call_once 保证一次成功发布，返回 ExpressionSet 副本不泄漏可变缓存。
+Scala 的 validConstraints lazy val 也有自己的发布/重试状态。C++ 以受保护的惰性 accessor 加 `compute_valid_constraints` 覆盖点实现：若 valid 已成功而后续 constraints 计算失败，重试继续使用已有 valid；若 valid 自己失败，下次重新计算。两个缓存不提供统计式的失效 API；输出和表达式不可变，重写生成新节点时取得新缓存。规划图迁移分支中，首次读取及发布由单owner executor串行访问，两个缓存分别以受管字段保存实际表达式；外部并发调用通过显式Root在owner内借用，不跨线程携带Borrow。返回ExpressionSet的owner局部视图不泄漏可变缓存。主分支尚未合入全图迁移时仍保原call_once版本。
 
 等式替换先排除 IsNotNull。Attribute = Attribute 双向替换；Cast(Attribute) = Attribute 或其反向书写，仅将未转换的那个 Attribute 替换为 Cast 表达式，不生成逆向 cast。每个等式的候选先去掉自身及同一对孩子的 EqualNullSafe，避免产生无用自反条件而破坏 Once 幂等性；使用当前等式的原生类型事实构造等价元描述。替换采用 semanticEquals 的普通下行表达式改写，最终去掉输入中已有的条件。后端未证明 substitution_safe 的域不触发该步骤；当前原生整数已接入，collation 字符串和浮点有实际反例，不能把未知域当作通用值身份。
 
 非空推导对 IsNotNull 根扫描其 child，否则扫描整个条件。Attribute 直接产生对应 IsNotNull；纯 GetStructField/GetArrayStructFields 链保留最外层 ExtractValue，而不擅自强化为父对象非空；其他 nullIntolerant 节点递归孩子。普通 GetArrayItem 不属于 extract-only 链。随后加入 output 的已证明非 nullable 属性，最后减去原约束。EqualNullSafe、双层 IsNotNull 不产生错误的 child 非空证明；Cast 的 nullIntolerant 事实来自原生绑定，UNION 等特殊 NULL 处理不照抄 Spark 的 blanket true。
 
 `catalyst_constraints` 使用测试计划夹具组合实际 trait，验证双向/单向/单轮推导、NULL-safe 自反排除、嵌套字段与数组索引、常量/输出范围/非确定性过滤、开关首次缓存、两层失败重试和并发发布；推导出的条件进入永久表达式编译，在含 NULL/重复/不匹配输入的真实原生批次上验证对所有源条件选中行成立。夹具不是正式 LogicalPlan 或 SQL Filter/Join 节点；其他节点的 validConstraints、跨类型域证明及实际优化规则仍待移植，不以本组通过代替整个约束传播能力完成。
+
+原constraints注册夹具已迁移真实NodeFactory/Trace：输出、valid集合及两层缓存均在同一owner图内，错误计数与fail开关保原行为。原12线程并发检查通过同一Root向owner派发，每次仅返回bool/整数，仍要求12次成功且compute一次；不把串行owner访问声称为并行规划。原36处check、4处rejects与全部字符串预期保持；未改产品约束推导，尚未构建/运行，待同批集中验证，新独立审查未执行。
 
 <a id="logical-plan-main"></a>
 ## 正式 LogicalPlan 主类与节点形状
