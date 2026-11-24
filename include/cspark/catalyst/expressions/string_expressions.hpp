@@ -55,7 +55,6 @@ protected:
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
         auto access = execution::CurrentAccess::get();
-        auto access = execution::CurrentAccess::get();
         if (children.size() != 1) throw std::invalid_argument("Empty2Null arity");
         return NodeFactory<Empty2Null>::make(access, children[0]);
     }
