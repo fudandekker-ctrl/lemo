@@ -890,3 +890,7 @@ r5 CollectLimit/TakeOrdered 实际执行失败已定位 `seal_for_execution`：�
 collector 0663d74e0 的[七项固定源边界报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-direct-source-boundary-r1/report.json)全部构建，直接RDD/Limit/聚合/Union/Window 五项通过；Collect/TopK 两项越过原source_rdd拒绝，停在 export compilation count 夹具，尚未关闭。原夹具假设source_parts==1时为计算阶段额外编译文件源capsule，与该阶段既有 computed-output/Worker-only direct契约冲突；现收紧为 export 不增加任何直接文件源编译，保原断言字符串、调用数和全部后续真实Worker SQL/排序/offset/重放检查。修订待同两项补验，相邻五项产品制品无变化可复用，不额外重跑。
 
 collector a7e429ba0 的[三项集中补验](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-computed-limit-boundaries-r2/report.json)全部构建及运行通过：CollectLimit 17.64s、TakeOrdered 31.23s、physical_layout_contract 2.93s。原真实Worker SQL/offset/排序/输出与重放场景通过，容量夹具实际覆盖400万阈值与401节点首次越界诊断；原七项中的五项相邻执行按未变产品制品复用。关闭这三项已定位触发，不宣称不同快照拼成全424通过；整图生产默认装配、最终集成与审查状态仍开放，未新增独立审查。
+
+### 全图迁移旧拒绝夹具的合同对齐
+
+r5 native_shuffle_host 的 unsupported_without_host 仍要求 cleaner() 抛错，但既有 NativeSparkContext::cleaner 为metadata-only host返回真实缺失值；native_spark_context 原测试已有相同空值合同。现明确 check 空cleaner，其余ID/注册/环境/driver/push拒绝不变。r5 spark_aggregate_exec 仍匹配 SortAggregate 接入前的“complete DuckDB Task backend”，现 do_execute 已调用实际 backend->sort_aggregate，缺backend在统一SparkPlan::rdd_backend处拒绝；夹具保真实execute调用和拒绝检查，匹配该确切错误。两项仅改夹具，不改生产实现/可用能力，不借此宣称完整环境或聚合执行通过；尚未集中重验。

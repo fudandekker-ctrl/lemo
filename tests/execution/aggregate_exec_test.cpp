@@ -214,7 +214,7 @@ void run() {
     rejects([&] { streaming->required_child_distribution(); }, "Expected to set the number");
     auto stateful = make_aggregate(c::Expression::Children{k}, {final}, {k}, {k}, true, 8);
     rejects([&] { stateful->required_child_distribution(); }, "Stateful streaming");
-    rejects([&] { local->execute(); }, "complete DuckDB Task backend");
+    rejects([&] { local->execute(); }, "SparkPlan native RDD backend unavailable");
 }
 }
 int main() { try { cspark::test::physical::owner_run(run); std::cout << "Aggregate planning contracts passed\n"; return 0; }

@@ -134,7 +134,7 @@ void unsupported_without_host() {
     NativeSparkContext context(capture());
     rejects([&] { context.new_shuffle_id(); },"host is not connected");
     rejects([&] { context.shuffle_registration(); },"host is not connected");
-    rejects([&] { context.cleaner(); },"host is not connected");
+    check(!context.cleaner(),"metadata-only native host has no installed cleaner");
     rejects([&] { context.register_shuffle_driver(0); },"host is not connected");
     rejects([&] { context.shuffle_driver_components(); },"host is not connected");
     rejects([&] { context.push_based_shuffle_enabled(); },"host is not connected");
