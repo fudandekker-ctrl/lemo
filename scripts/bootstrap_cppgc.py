@@ -273,9 +273,9 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
     out.mkdir(parents=True, exist_ok=True)
     gn_args = '\n'.join(key + ' = ' + json.dumps(value) for key, value in args.items()) + '\n'
     (out / 'args.gn').write_text(gn_args)
-    run([gn, 'gen', out, '--fail-on-unused-args'], cwd=source, env=environment)
+    run([gn, 'gen', out, '--root-pattern=//:cppgc', '--fail-on-unused-args'], cwd=source, env=environment)
     run([ident['toolchain']['ninja']['path'], '-C', out, '-j', jobs, 'cppgc'], cwd=source, env=environment)
-    graph = json.loads(run([gn, 'desc', out, '*', '--format=json'], cwd=source, capture=True))
+    graph = json.loads(run([gn, 'desc', out, '*', '--root-pattern=//:cppgc', '--format=json'], cwd=source, capture=True))
     top = next((name for name in graph if name.split('(')[0] == '//:cppgc'), None)
     if not top:
         raise RuntimeError('GN did not describe the standalone collector target')
@@ -369,7 +369,8 @@ def _install_locked(root, destination, jobs=4, build_type='Release', offline=Fal
             for license_file in base.glob('LICENSE*'):
                 if license_file.is_file():
                     shutil.copy2(license_file, stage / 'licenses' / (label + '-' + license_file.name))
-        manifest = {'identity': ident, 'gn_args': args, 'targets': sorted(closure),
+        manifest = {'identity': ident, 'gn_args': args, 'gn_root_patterns': ['//:cppgc'],
+                    'targets': sorted(closure),
                     'objects': {str(obj.relative_to(out)): digest(obj) for obj in objects},
                     'defines': public_defines, 'libraries': sorted(libraries), 'frameworks': sorted(frameworks),
                     'gn_binary_sha256': digest(gn), 'gn_commit_description': gn_description,
