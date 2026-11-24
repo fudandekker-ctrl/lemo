@@ -21,14 +21,20 @@
 #include "cspark/catalyst/rules/rule.hpp"
 namespace cspark::catalyst {
 class RewriteCollationJoin final : public Rule<LogicalPlan> {
-public:
-    explicit RewriteCollationJoin(std::shared_ptr<const CollationJoinBackend> backend)
-        : Rule("org.apache.spark.sql.catalyst.analysis.RewriteCollationJoin"),backend_(std::move(backend)) {
-        if(!backend_)throw std::invalid_argument("missing native collation join backend");
+    struct GCArgs { std::string name;std::tuple<cppgc::Member<const CollationJoinBackend>> fields; };
+    friend struct NodeFactory<RewriteCollationJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CollationJoinBackend> backend) {
+        std::string name="org.apache.spark.sql.catalyst.analysis.RewriteCollationJoin";
+        if(!backend)throw std::invalid_argument("missing native collation join backend");
+        return {std::move(name),{access.member(backend)}};
     }
+public:
+    RewriteCollationJoin(PlanningOwnerAccess &access,GCArgs &&args) noexcept:Rule(access,std::move(args.name)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule::Trace(v);fields_.Trace(v); }
     Ptr apply(const Ptr &) const override;
 private:
     Expression::Ptr process(const Expression::Ptr &) const;
-    const std::shared_ptr<const CollationJoinBackend> backend_;
+    PlanningBorrow<const CollationJoinBackend> backend() const {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+    PlanningFields<cppgc::Member<const CollationJoinBackend>> fields_;
 };
 } // namespace cspark::catalyst
