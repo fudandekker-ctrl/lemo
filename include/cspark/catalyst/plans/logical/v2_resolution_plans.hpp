@@ -19,19 +19,33 @@
 #include "cspark/catalyst/analysis/unresolved_plan.hpp"
 #include "cspark/catalyst/catalog/catalog_plugin.hpp"
 #include "cspark/catalyst/catalog/identifier.hpp"
+#include "cspark/catalyst/catalog/planning_native_properties.hpp"
+#include "cspark/catalyst/plans/logical/planning_native_relations.hpp"
 #include <map>
 namespace cspark::catalyst {
 class UnresolvedFunctionName final : public UnresolvedLeafNode {
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<std::vector<std::string>, std::string, bool, std::optional<std::string>, std::optional<std::vector<std::string>>> fields;
+    };
+    friend struct NodeFactory<UnresolvedFunctionName>;
+    static GCArgs prepare(PlanningOwnerAccess &access, std::vector<std::string> identifier, std::string command,
+            bool persistent, std::optional<std::string> mismatch, std::optional<std::vector<std::string>> qualified = {}) {
+        auto origin = capture_origin();
+        auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+        return {std::move(origin), std::move(children), {std::move(identifier), std::move(command), persistent, std::move(mismatch), std::move(qualified)}};
+    }
 public:
-    UnresolvedFunctionName(std::vector<std::string> identifier,std::string command,bool persistent,
-        std::optional<std::string> mismatch_hint,std::optional<std::vector<std::string>> qualified_name={})
-        : identifier_(std::move(identifier)),command_(std::move(command)),persistent_(persistent),
-          mismatch_hint_(std::move(mismatch_hint)),qualified_name_(std::move(qualified_name)) {}
-    const auto &multipart_identifier() const { return identifier_; }
-    const auto &command_name() const { return command_; }
-    bool require_persistent() const { return persistent_; }
-    const auto &func_type_mismatch_hint() const { return mismatch_hint_; }
-    const auto &possible_qualified_name() const { return qualified_name_; }
+    UnresolvedFunctionName(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnresolvedLeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    const std::vector<std::string> &multipart_identifier() const { return fields_.get<0>(); }
+    const std::string &command_name() const { return fields_.get<1>(); }
+    bool require_persistent() const { return fields_.get<2>(); }
+    const std::optional<std::string> &func_type_mismatch_hint() const { return fields_.get<3>(); }
+    const std::optional<std::vector<std::string>> &possible_qualified_name() const { return fields_.get<4>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnresolvedFunctionName"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
@@ -44,18 +58,23 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::UNRESOLVED_FUNC}; }
 private:
-    const std::vector<std::string> identifier_;
-    const std::string command_;
-    const bool persistent_;
-    const std::optional<std::string> mismatch_hint_;
-    const std::optional<std::vector<std::string>> qualified_name_;
+    PlanningFields<std::vector<std::string>, std::string, bool, std::optional<std::string>, std::optional<std::vector<std::string>>> fields_;
 };
 class UnresolvedNamespace final : public UnresolvedLeafNode {
+private:
+    struct GCArgs { PreparedOrigin origin; LeafLike<LogicalPlan>::PreparedChildren children; std::tuple<std::vector<std::string>, bool> fields; };
+    friend struct NodeFactory<UnresolvedNamespace>;
+    static GCArgs prepare(PlanningOwnerAccess &access, std::vector<std::string> names, bool flag = false) {
+        auto origin = capture_origin();
+        auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+        return {std::move(origin), std::move(children), {std::move(names), flag}};
+    }
 public:
-    UnresolvedNamespace(std::vector<std::string> multipart_identifier, bool fetch_metadata = false)
-        : identifier_(std::move(multipart_identifier)), fetch_(fetch_metadata) {}
-    const auto &multipart_identifier() const { return identifier_; }
-    bool fetch_metadata() const { return fetch_; }
+    UnresolvedNamespace(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnresolvedLeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    const std::vector<std::string> &multipart_identifier() const { return fields_.get<0>(); }
+    bool fetch_metadata() const { return fields_.get<1>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnresolvedNamespace"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
@@ -67,15 +86,23 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::vector<std::string> identifier_;
-    const bool fetch_;
+    PlanningFields<std::vector<std::string>, bool> fields_;
 };
 class UnresolvedIdentifier final : public UnresolvedLeafNode {
+private:
+    struct GCArgs { PreparedOrigin origin; LeafLike<LogicalPlan>::PreparedChildren children; std::tuple<std::vector<std::string>, bool> fields; };
+    friend struct NodeFactory<UnresolvedIdentifier>;
+    static GCArgs prepare(PlanningOwnerAccess &access, std::vector<std::string> names, bool flag = false) {
+        auto origin = capture_origin();
+        auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+        return {std::move(origin), std::move(children), {std::move(names), flag}};
+    }
 public:
-    UnresolvedIdentifier(std::vector<std::string> name_parts, bool allow_temp = false)
-        : parts_(std::move(name_parts)), allow_temp_(allow_temp) {}
-    const auto &name_parts() const { return parts_; }
-    bool allow_temp() const { return allow_temp_; }
+    UnresolvedIdentifier(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnresolvedLeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    const std::vector<std::string> &name_parts() const { return fields_.get<0>(); }
+    bool allow_temp() const { return fields_.get<1>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "UnresolvedIdentifier"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
@@ -87,12 +114,20 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::vector<std::string> parts_;
-    const bool allow_temp_;
+    PlanningFields<std::vector<std::string>, bool> fields_;
 };
 class CurrentNamespace final : public UnresolvedLeafNode {
+private:
+    struct GCArgs { PreparedOrigin origin; LeafLike<LogicalPlan>::PreparedChildren children; };
+    friend struct NodeFactory<CurrentNamespace>;
+    static GCArgs prepare(PlanningOwnerAccess &access) {
+        auto origin = capture_origin();
+        return {std::move(origin), LeafLike<LogicalPlan>::prepare_children(access, {})};
+    }
 public:
-    static const std::shared_ptr<const CurrentNamespace> &instance();
+    CurrentNamespace(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnresolvedLeafNode(access, std::move(args.origin), std::move(args.children)) {}
+    static PlanningBorrow<const CurrentNamespace> instance();
     std::string node_name() const override { return "CurrentNamespace"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
@@ -103,20 +138,30 @@ protected:
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const LogicalPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-private:
-    CurrentNamespace() = default;
 };
 class LeafNodeWithoutStats : public LeafNode {
 public:
     Statistics stats(const StatisticsOptions &) const override { return Statistics::dummy(); }
+protected:
+    using LeafNode::LeafNode;
 };
 class ResolvedNamespace final : public LeafNodeWithoutStats {
 public:
     using Properties = std::map<std::string, std::string>;
-    ResolvedNamespace(std::shared_ptr<CatalogPlugin> catalog, std::vector<std::string> name_space, Properties metadata = {});
-    const auto &catalog() const { return catalog_; }
-    const auto &name_space() const { return namespace_; }
-    const Properties &metadata() const { return metadata_; }
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<cppgc::Member<const CatalogPlugin>, std::vector<std::string>, QualifiedNative<Properties>> fields;
+    };
+    friend struct NodeFactory<ResolvedNamespace>;
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const CatalogPlugin>, std::vector<std::string>, Properties = {});
+public:
+    ResolvedNamespace(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningBorrow<const CatalogPlugin> catalog() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    const std::vector<std::string> &name_space() const { return fields_.get<1>(); }
+    const Properties &metadata() const { return fields_.get<2>().get(); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafNodeWithoutStats::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "ResolvedNamespace"; }
     std::string arg_string(size_t) const override;
@@ -129,15 +174,22 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::shared_ptr<CatalogPlugin> catalog_;
-    const std::vector<std::string> namespace_;
-    const Properties metadata_;
+    PlanningFields<cppgc::Member<const CatalogPlugin>, std::vector<std::string>, QualifiedNative<Properties>> fields_;
 };
 class ResolvedIdentifier final : public LeafNodeWithoutStats {
+private:
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<cppgc::Member<const CatalogPlugin>, QualifiedNative<std::shared_ptr<const Identifier>>> fields;
+    };
+    friend struct NodeFactory<ResolvedIdentifier>;
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const CatalogPlugin>, std::shared_ptr<const Identifier>);
 public:
-    ResolvedIdentifier(std::shared_ptr<CatalogPlugin> catalog, std::shared_ptr<const Identifier> identifier);
-    const auto &catalog() const { return catalog_; }
-    const auto &identifier() const { return identifier_; }
+    ResolvedIdentifier(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningBorrow<const CatalogPlugin> catalog() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    const std::shared_ptr<const Identifier> &identifier() const { return fields_.get<1>().get(); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafNodeWithoutStats::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "ResolvedIdentifier"; }
     std::string arg_string(size_t) const override;
@@ -150,16 +202,18 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::shared_ptr<CatalogPlugin> catalog_;
-    const std::shared_ptr<const Identifier> identifier_;
+    PlanningFields<cppgc::Member<const CatalogPlugin>, QualifiedNative<std::shared_ptr<const Identifier>>> fields_;
 };
-// Source placeholder object for temp view names, not an actual system catalog.
+// Per-host placeholder object, not an actual system catalog.
 class FakeSystemCatalog final : public CatalogPlugin {
-public:
-    static const std::shared_ptr<FakeSystemCatalog> &instance();
-    void initialize(std::string, CaseInsensitiveStringMap) override {}
-    std::string name() const override { return "system"; }
 private:
-    FakeSystemCatalog() = default;
+    struct GCArgs {};
+    friend struct NodeFactory<FakeSystemCatalog>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
+public:
+    FakeSystemCatalog(PlanningOwnerAccess &access, GCArgs &&) noexcept : CatalogPlugin(access) {}
+    static PlanningBorrow<const FakeSystemCatalog> instance();
+    void initialize(std::string, CaseInsensitiveStringMap) const override {}
+    std::string name() const override { return "system"; }
 };
 } // namespace cspark::catalyst

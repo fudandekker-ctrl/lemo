@@ -26,70 +26,95 @@ size_t parts_hash(const std::vector<std::string> &parts, size_t seed = 0) {
 }
 void leaf_fields(bool empty) { if (!empty) throw std::invalid_argument("catalog leaf has no children/expressions"); }
 }
-std::string UnresolvedNamespace::arg_string(size_t) const { return parts_json(identifier_) + ", " + (fetch_ ? "true" : "false"); }
+std::string UnresolvedNamespace::arg_string(size_t) const { return parts_json(multipart_identifier()) + ", " + (fetch_metadata() ? "true" : "false"); }
 std::string UnresolvedNamespace::code_arguments() const { return arg_string(25); }
-UnresolvedNamespace::JsonFields UnresolvedNamespace::json_fields() const { return {{"multipartIdentifier", parts_json(identifier_)}, {"fetchMetadata", fetch_ ? "true" : "false"}}; }
-LogicalPlan::Ptr UnresolvedNamespace::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); return std::make_shared<UnresolvedNamespace>(identifier_, fetch_); }
-LogicalPlan::Ptr UnresolvedNamespace::copy_with_children(Children c) const { leaf_fields(c.empty()); return std::make_shared<UnresolvedNamespace>(identifier_, fetch_); }
-bool UnresolvedNamespace::same_parameters(const LogicalPlan &p) const { const auto &other = static_cast<const UnresolvedNamespace &>(p); return identifier_ == other.identifier_ && fetch_ == other.fetch_; }
-size_t UnresolvedNamespace::parameter_hash() const { return parts_hash(identifier_, size_t(fetch_)); }
-std::string UnresolvedIdentifier::arg_string(size_t) const { return parts_json(parts_) + ", " + (allow_temp_ ? "true" : "false"); }
+UnresolvedNamespace::JsonFields UnresolvedNamespace::json_fields() const { return {{"multipartIdentifier", parts_json(multipart_identifier())}, {"fetchMetadata", fetch_metadata() ? "true" : "false"}}; }
+LogicalPlan::Ptr UnresolvedNamespace::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); auto access = CurrentAccess::get();return NodeFactory<UnresolvedNamespace>::make(access, multipart_identifier(), fetch_metadata()); }
+LogicalPlan::Ptr UnresolvedNamespace::copy_with_children(Children c) const { leaf_fields(c.empty()); auto access = CurrentAccess::get();return NodeFactory<UnresolvedNamespace>::make(access, multipart_identifier(), fetch_metadata()); }
+bool UnresolvedNamespace::same_parameters(const LogicalPlan &p) const { const auto &other = static_cast<const UnresolvedNamespace &>(p); return multipart_identifier() == other.multipart_identifier() && fetch_metadata() == other.fetch_metadata(); }
+size_t UnresolvedNamespace::parameter_hash() const { return parts_hash(multipart_identifier(), size_t(fetch_metadata())); }
+std::string UnresolvedIdentifier::arg_string(size_t) const { return parts_json(name_parts()) + ", " + (allow_temp() ? "true" : "false"); }
 std::string UnresolvedIdentifier::code_arguments() const { return arg_string(25); }
-UnresolvedIdentifier::JsonFields UnresolvedIdentifier::json_fields() const { return {{"nameParts", parts_json(parts_)}, {"allowTemp", allow_temp_ ? "true" : "false"}}; }
-LogicalPlan::Ptr UnresolvedIdentifier::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); return std::make_shared<UnresolvedIdentifier>(parts_, allow_temp_); }
-LogicalPlan::Ptr UnresolvedIdentifier::copy_with_children(Children c) const { leaf_fields(c.empty()); return std::make_shared<UnresolvedIdentifier>(parts_, allow_temp_); }
-bool UnresolvedIdentifier::same_parameters(const LogicalPlan &p) const { const auto &other = static_cast<const UnresolvedIdentifier &>(p); return parts_ == other.parts_ && allow_temp_ == other.allow_temp_; }
-size_t UnresolvedIdentifier::parameter_hash() const { return parts_hash(parts_, size_t(allow_temp_)); }
-const std::shared_ptr<const CurrentNamespace> &CurrentNamespace::instance() { static const std::shared_ptr<const CurrentNamespace> value(new CurrentNamespace()); return value; }
+UnresolvedIdentifier::JsonFields UnresolvedIdentifier::json_fields() const { return {{"nameParts", parts_json(name_parts())}, {"allowTemp", allow_temp() ? "true" : "false"}}; }
+LogicalPlan::Ptr UnresolvedIdentifier::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); auto access = CurrentAccess::get();return NodeFactory<UnresolvedIdentifier>::make(access, name_parts(), allow_temp()); }
+LogicalPlan::Ptr UnresolvedIdentifier::copy_with_children(Children c) const { leaf_fields(c.empty()); auto access = CurrentAccess::get();return NodeFactory<UnresolvedIdentifier>::make(access, name_parts(), allow_temp()); }
+bool UnresolvedIdentifier::same_parameters(const LogicalPlan &p) const { const auto &other = static_cast<const UnresolvedIdentifier &>(p); return name_parts() == other.name_parts() && allow_temp() == other.allow_temp(); }
+size_t UnresolvedIdentifier::parameter_hash() const { return parts_hash(name_parts(), size_t(allow_temp())); }
+PlanningBorrow<const CurrentNamespace> CurrentNamespace::instance() {
+    auto access = CurrentAccess::get();
+    return access.host_service<CurrentNamespace>("logical.current_namespace", [](PlanningOwnerAccess &current) {
+        return NodeFactory<CurrentNamespace>::make(current);
+    });
+}
 LogicalPlan::Ptr CurrentNamespace::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); return instance(); }
 LogicalPlan::Ptr CurrentNamespace::copy_with_children(Children c) const { leaf_fields(c.empty()); return instance(); }
-ResolvedNamespace::ResolvedNamespace(std::shared_ptr<CatalogPlugin> catalog, std::vector<std::string> ns, Properties metadata)
-    : catalog_(std::move(catalog)), namespace_(std::move(ns)), metadata_(std::move(metadata)) { if (!catalog_) throw std::invalid_argument("null namespace catalog"); }
-std::string ResolvedNamespace::arg_string(size_t) const { return catalog_->name() + ", " + parts_json(namespace_); }
+ResolvedNamespace::GCArgs ResolvedNamespace::prepare(PlanningOwnerAccess &access,
+        PlanningBorrow<const CatalogPlugin> catalog, std::vector<std::string> name_space, Properties metadata) {
+    auto origin = capture_origin();
+    auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+    if (!catalog) throw std::invalid_argument("null namespace catalog");
+    return {std::move(origin), std::move(children), {access.member(catalog), std::move(name_space), qualify_native(std::move(metadata))}};
+}
+ResolvedNamespace::ResolvedNamespace(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafNodeWithoutStats(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+std::string ResolvedNamespace::arg_string(size_t) const { return catalog()->name() + ", " + parts_json(name_space()); }
 std::string ResolvedNamespace::code_arguments() const { return arg_string(25); }
 ResolvedNamespace::JsonFields ResolvedNamespace::json_fields() const {
-    std::string metadata = "{"; for (const auto &entry : metadata_) { if (metadata.size() > 1) metadata += ','; metadata += quote_json(entry.first) + ':' + quote_json(entry.second); }
-    return {{"catalog", quote_json(catalog_->name())}, {"namespace", parts_json(namespace_)}, {"metadata", metadata + '}'}};
+    std::string metadata_text = "{"; for (const auto &entry : metadata()) { if (metadata_text.size() > 1) metadata_text += ','; metadata_text += quote_json(entry.first) + ':' + quote_json(entry.second); }
+    return {{"catalog", quote_json(catalog()->name())}, {"namespace", parts_json(name_space())}, {"metadata", metadata_text + '}'}};
 }
-LogicalPlan::Ptr ResolvedNamespace::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); return std::make_shared<ResolvedNamespace>(catalog_, namespace_, metadata_); }
-LogicalPlan::Ptr ResolvedNamespace::copy_with_children(Children c) const { leaf_fields(c.empty()); return std::make_shared<ResolvedNamespace>(catalog_, namespace_, metadata_); }
-bool ResolvedNamespace::same_parameters(const LogicalPlan &p) const { const auto &other = static_cast<const ResolvedNamespace &>(p); return catalog_ == other.catalog_ && namespace_ == other.namespace_ && metadata_ == other.metadata_; }
+LogicalPlan::Ptr ResolvedNamespace::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); auto access = CurrentAccess::get();return NodeFactory<ResolvedNamespace>::make(access, catalog(), name_space(), metadata()); }
+LogicalPlan::Ptr ResolvedNamespace::copy_with_children(Children c) const { leaf_fields(c.empty()); auto access = CurrentAccess::get();return NodeFactory<ResolvedNamespace>::make(access, catalog(), name_space(), metadata()); }
+bool ResolvedNamespace::same_parameters(const LogicalPlan &p) const { const auto &other = static_cast<const ResolvedNamespace &>(p); auto access = CurrentAccess::get(); return access.same_identity(catalog(), other.catalog()) && name_space() == other.name_space() && metadata() == other.metadata(); }
 size_t ResolvedNamespace::parameter_hash() const {
-    size_t result = parts_hash(namespace_, std::hash<const CatalogPlugin *>{}(catalog_.get()));
-    for (const auto &entry : metadata_) result ^= std::hash<std::string>{}(entry.first) + std::hash<std::string>{}(entry.second) + (result << 6) + (result >> 2); return result;
+    auto access = CurrentAccess::get();
+    size_t result = parts_hash(name_space(), access.identity_hash(catalog()));
+    for (const auto &entry : metadata()) result ^= std::hash<std::string>{}(entry.first) + std::hash<std::string>{}(entry.second) + (result << 6) + (result >> 2); return result;
 }
-ResolvedIdentifier::ResolvedIdentifier(std::shared_ptr<CatalogPlugin> catalog, std::shared_ptr<const Identifier> identifier)
-    : catalog_(std::move(catalog)), identifier_(std::move(identifier)) { if (!catalog_ || !identifier_) throw std::invalid_argument("null resolved identifier dependency"); }
-std::string ResolvedIdentifier::arg_string(size_t) const { return catalog_->name() + ", " + identifier_->to_string(); }
+ResolvedIdentifier::GCArgs ResolvedIdentifier::prepare(PlanningOwnerAccess &access,
+        PlanningBorrow<const CatalogPlugin> catalog, std::shared_ptr<const Identifier> identifier) {
+    auto origin = capture_origin();
+    auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+    if (!catalog || !identifier) throw std::invalid_argument("null resolved identifier dependency");
+    return {std::move(origin), std::move(children), {access.member(catalog), qualify_native(std::move(identifier))}};
+}
+ResolvedIdentifier::ResolvedIdentifier(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafNodeWithoutStats(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+std::string ResolvedIdentifier::arg_string(size_t) const { return catalog()->name() + ", " + identifier()->to_string(); }
 std::string ResolvedIdentifier::code_arguments() const { return arg_string(25); }
-ResolvedIdentifier::JsonFields ResolvedIdentifier::json_fields() const { return {{"catalog", quote_json(catalog_->name())}, {"identifier", quote_json(identifier_->to_string())}}; }
-LogicalPlan::Ptr ResolvedIdentifier::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); return std::make_shared<ResolvedIdentifier>(catalog_, identifier_); }
-LogicalPlan::Ptr ResolvedIdentifier::copy_with_children(Children c) const { leaf_fields(c.empty()); return std::make_shared<ResolvedIdentifier>(catalog_, identifier_); }
-bool ResolvedIdentifier::same_parameters(const LogicalPlan &p) const { const auto &other = static_cast<const ResolvedIdentifier &>(p); return catalog_ == other.catalog_ && identifier_->equals(*other.identifier_); }
-size_t ResolvedIdentifier::parameter_hash() const { return std::hash<const CatalogPlugin *>{}(catalog_.get()) ^ identifier_->hash_code(); }
-const std::shared_ptr<FakeSystemCatalog> &FakeSystemCatalog::instance() { static const std::shared_ptr<FakeSystemCatalog> value(new FakeSystemCatalog()); return value; }
+ResolvedIdentifier::JsonFields ResolvedIdentifier::json_fields() const { return {{"catalog", quote_json(catalog()->name())}, {"identifier", quote_json(identifier()->to_string())}}; }
+LogicalPlan::Ptr ResolvedIdentifier::copy_with_expressions(Expressions e) const { leaf_fields(e.empty()); auto access = CurrentAccess::get();return NodeFactory<ResolvedIdentifier>::make(access, catalog(), identifier()); }
+LogicalPlan::Ptr ResolvedIdentifier::copy_with_children(Children c) const { leaf_fields(c.empty()); auto access = CurrentAccess::get();return NodeFactory<ResolvedIdentifier>::make(access, catalog(), identifier()); }
+bool ResolvedIdentifier::same_parameters(const LogicalPlan &p) const { const auto &other = static_cast<const ResolvedIdentifier &>(p); auto access = CurrentAccess::get(); return access.same_identity(catalog(), other.catalog()) && identifier()->equals(*other.identifier()); }
+size_t ResolvedIdentifier::parameter_hash() const { auto access = CurrentAccess::get(); return access.identity_hash(catalog()) ^ identifier()->hash_code(); }
+PlanningBorrow<const FakeSystemCatalog> FakeSystemCatalog::instance() {
+    auto access = CurrentAccess::get();
+    return access.host_service<FakeSystemCatalog>("catalog.fake_system", [](PlanningOwnerAccess &current) {
+        return NodeFactory<FakeSystemCatalog>::make(current);
+    });
+}
 std::string UnresolvedFunctionName::arg_string(size_t) const {
-    return parts_json(identifier_)+", "+command_+", "+(persistent_?"true":"false");
+    return parts_json(multipart_identifier())+", "+command_name()+", "+(require_persistent()?"true":"false");
 }
 LogicalPlan::JsonFields UnresolvedFunctionName::json_fields() const {
-    return {{"multipartIdentifier",parts_json(identifier_)},{"commandName",quote_json(command_)},
-        {"requirePersistent",persistent_?"true":"false"},{"funcTypeMismatchHint",mismatch_hint_?quote_json(*mismatch_hint_):"null"},
-        {"possibleQualifiedName",qualified_name_?parts_json(*qualified_name_):"null"}};
+    return {{"multipartIdentifier",parts_json(multipart_identifier())},{"commandName",quote_json(command_name())},
+        {"requirePersistent",require_persistent()?"true":"false"},{"funcTypeMismatchHint",func_type_mismatch_hint()?quote_json(*func_type_mismatch_hint()):"null"},
+        {"possibleQualifiedName",possible_qualified_name()?parts_json(*possible_qualified_name()):"null"}};
 }
 LogicalPlan::Ptr UnresolvedFunctionName::copy_with_expressions(Expressions e) const {
-    leaf_fields(e.empty());return std::make_shared<UnresolvedFunctionName>(identifier_,command_,persistent_,mismatch_hint_,qualified_name_);
+    leaf_fields(e.empty());auto access = CurrentAccess::get();return NodeFactory<UnresolvedFunctionName>::make(access, multipart_identifier(),command_name(),require_persistent(),func_type_mismatch_hint(),possible_qualified_name());
 }
 LogicalPlan::Ptr UnresolvedFunctionName::copy_with_children(Children c) const {
-    leaf_fields(c.empty());return std::make_shared<UnresolvedFunctionName>(identifier_,command_,persistent_,mismatch_hint_,qualified_name_);
+    leaf_fields(c.empty());auto access = CurrentAccess::get();return NodeFactory<UnresolvedFunctionName>::make(access, multipart_identifier(),command_name(),require_persistent(),func_type_mismatch_hint(),possible_qualified_name());
 }
 bool UnresolvedFunctionName::same_parameters(const LogicalPlan &p) const {
     const auto &other=static_cast<const UnresolvedFunctionName &>(p);
-    return identifier_==other.identifier_&&command_==other.command_&&persistent_==other.persistent_&&mismatch_hint_==other.mismatch_hint_&&qualified_name_==other.qualified_name_;
+    return multipart_identifier()==other.multipart_identifier()&&command_name()==other.command_name()&&require_persistent()==other.require_persistent()&&func_type_mismatch_hint()==other.func_type_mismatch_hint()&&possible_qualified_name()==other.possible_qualified_name();
 }
 size_t UnresolvedFunctionName::parameter_hash() const {
-    auto hash=parts_hash(identifier_,std::hash<std::string>{}(command_)^size_t(persistent_));
-    if(mismatch_hint_)hash^=std::hash<std::string>{}(*mismatch_hint_)+1;
-    if(qualified_name_)hash^=parts_hash(*qualified_name_,1);
+    auto hash=parts_hash(multipart_identifier(),std::hash<std::string>{}(command_name())^size_t(require_persistent()));
+    if(func_type_mismatch_hint())hash^=std::hash<std::string>{}(*func_type_mismatch_hint())+1;
+    if(possible_qualified_name())hash^=parts_hash(*possible_qualified_name(),1);
     return hash;
 }
 } // namespace cspark::catalyst
