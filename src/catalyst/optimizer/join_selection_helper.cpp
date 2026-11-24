@@ -42,22 +42,27 @@ bool JoinSelectionHelper::hint_to_not_broadcast_and_replicate(const JoinHint &hi
 bool JoinSelectionHelper::hint_to_sort_merge_join(const JoinHint &hint) { return hint_is(hint.left_hint, SHUFFLE_MERGE) || hint_is(hint.right_hint, SHUFFLE_MERGE); }
 bool JoinSelectionHelper::hint_to_shuffle_replicate_nl(const JoinHint &hint) { return hint_is(hint.left_hint, SHUFFLE_REPLICATE_NL) || hint_is(hint.right_hint, SHUFFLE_REPLICATE_NL); }
 bool JoinSelectionHelper::can_build_broadcast_left(const JoinType::Ptr &t) {
-    return dynamic_cast<const InnerLike *>(t.get()) || dynamic_cast<const RightOuter *>(t.get());
+    const auto *type = t ? &*t : nullptr;
+    return dynamic_cast<const InnerLike *>(type) || dynamic_cast<const RightOuter *>(type);
 }
 bool JoinSelectionHelper::can_build_broadcast_right(const JoinType::Ptr &t) {
-    return dynamic_cast<const InnerLike *>(t.get()) || dynamic_cast<const LeftOuter *>(t.get()) || dynamic_cast<const LeftSingle *>(t.get()) || bool(LeftExistence::unapply(t));
+    const auto *type = t ? &*t : nullptr;
+    return dynamic_cast<const InnerLike *>(type) || dynamic_cast<const LeftOuter *>(type) || dynamic_cast<const LeftSingle *>(type) || bool(LeftExistence::unapply(t));
 }
 bool JoinSelectionHelper::can_build_shuffled_hash_join_left(const JoinType::Ptr &t) {
-    return dynamic_cast<const InnerLike *>(t.get()) || dynamic_cast<const LeftOuter *>(t.get()) || dynamic_cast<const RightOuter *>(t.get()) || dynamic_cast<const FullOuter *>(t.get());
+    const auto *type = t ? &*t : nullptr;
+    return dynamic_cast<const InnerLike *>(type) || dynamic_cast<const LeftOuter *>(type) || dynamic_cast<const RightOuter *>(type) || dynamic_cast<const FullOuter *>(type);
 }
 bool JoinSelectionHelper::can_build_shuffled_hash_join_right(const JoinType::Ptr &t) {
-    return can_build_shuffled_hash_join_left(t) || dynamic_cast<const LeftSingle *>(t.get()) || bool(LeftExistence::unapply(t));
+    return can_build_shuffled_hash_join_left(t) || dynamic_cast<const LeftSingle *>(t ? &*t : nullptr) || bool(LeftExistence::unapply(t));
 }
 bool JoinSelectionHelper::can_prune_left(const JoinType::Ptr &t) {
-    return dynamic_cast<const Inner *>(t.get()) || dynamic_cast<const LeftSemi *>(t.get()) || dynamic_cast<const RightOuter *>(t.get());
+    const auto *type = t ? &*t : nullptr;
+    return dynamic_cast<const Inner *>(type) || dynamic_cast<const LeftSemi *>(type) || dynamic_cast<const RightOuter *>(type);
 }
 bool JoinSelectionHelper::can_prune_right(const JoinType::Ptr &t) {
-    return dynamic_cast<const Inner *>(t.get()) || dynamic_cast<const LeftSemi *>(t.get()) || dynamic_cast<const LeftOuter *>(t.get());
+    const auto *type = t ? &*t : nullptr;
+    return dynamic_cast<const Inner *>(type) || dynamic_cast<const LeftSemi *>(type) || dynamic_cast<const LeftOuter *>(type);
 }
 BuildSide JoinSelectionHelper::get_smaller_side(const LogicalPlan &left, const LogicalPlan &right, const StatisticsOptions &options) {
     const auto right_size = right.stats(options).size_in_bytes;
@@ -98,7 +103,7 @@ std::optional<BuildSide> JoinSelectionHelper::get_shuffle_hash_join_build_side(c
     return get_build_side(can_build_shuffled_hash_join_left(join.join_type()) && l,can_build_shuffled_hash_join_right(join.join_type()) && r,*join.left(),*join.right(),options.statistics);
 }
 std::optional<BuildSide> JoinSelectionHelper::get_broadcast_nested_loop_join_build_side(const JoinHint &hint, const JoinType::Ptr &type) {
-    if (hint_to_not_broadcast_and_replicate_left(hint) || dynamic_cast<const LeftSingle *>(type.get())) return BuildRight;
+    if (hint_to_not_broadcast_and_replicate_left(hint) || dynamic_cast<const LeftSingle *>(type ? &*type : nullptr)) return BuildRight;
     if (hint_to_not_broadcast_and_replicate_right(hint)) return BuildLeft;
     return {};
 }
