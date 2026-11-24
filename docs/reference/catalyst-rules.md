@@ -1012,6 +1012,8 @@ Count 身份及新 Count(1) 由查询级可信原生服务提供，校验新描�
 
 必要 DuckDB 适配：比较/IN 改写要求绑定匹配；IsNull/IsNotNull 丢弃 child、Count(1) 丢弃参数、Count(NULL) 丢弃 FILTER、零 Window 丢弃 spec 时保留可能抛错的原生表达式。它们是保守资格限制，不产生 Gather。通用 nullIntolerant 分支保留源语义，不加全局 throwable 门禁：已核读固定 DuckDB FunctionBinder 的 DEFAULT_NULL_HANDLING/常量 NULL 提前返回路径。类型、函数、转换仍由 DuckDB 提供。
 
+原NullPropagation注册夹具已迁移同owner NodeFactory：Cast/COUNT/evaluator/IN绑定均显式捕获原受控Connection，源IN批次仅保存资格Connection和legacy配置，不保Fixture引用。原43处check、5处rejects文本计数与全部字符串预期保留，含10组scalar Task、12组native aggregate恢复/执行及错误描述拒绝。未改产品规则，尚未构建/运行，待常量/NULL整组验证。
+
 [catalyst_null_propagation](../../tests/duckdb/null_propagation_test.cpp)覆盖原分支、配置矩阵、绑定失败、Count 模式/身份、Window/Assert 错误保护及源 OptimizeInSuite 的 Once 消除别名→FixedPoint(10)[NullPropagation,ConstantFolding,BooleanSimplification,OptimizeIn] 顺序。10 个标量对照场景经 SparkPlanner/EnsureRequirements/完整 NativeTaskRegion，检查原生输出类型和值；12 个聚合场景通过 PhysicalAggregation/真实 aggregate 恢复/原生 LogicalAggregate+Project，对照空/非空、分组/全局、Count(NULL)/Count(v)/CountStar 的类型、基数和结果多重集。聚合夹具不是完整 SparkPlan 聚合 Task 后端；Window/IN 子查询/assertion lowering 仍未执行。完整默认 Optimizer/Analyzer、PG 入口、Stage/Shuffle/AQE 和生产切换未完成。
 
 
