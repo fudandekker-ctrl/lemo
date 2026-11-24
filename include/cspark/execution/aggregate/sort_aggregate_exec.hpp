@@ -21,20 +21,44 @@ namespace cspark::execution::aggregate {
 class SortAggregateExec final : public BaseAggregateExec<PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>> {
 public:
     using Base = BaseAggregateExec<PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>>;
-    SortAggregateExec(std::optional<Expressions> required_child_distribution_expressions,
-        bool is_streaming, std::optional<int32_t> num_shuffle_partitions,
-        NamedList grouping_expressions, AggregateList aggregate_expressions,
-        Attributes aggregate_attributes, int32_t initial_input_buffer_offset,
-        NamedList result_expressions, Ptr child, catalyst::AliasProjectionOptions options = {});
-    const std::optional<Expressions> &required_child_distribution_expressions() const override { return required_; }
-    bool is_streaming() const override { return streaming_; }
-    std::optional<int32_t> num_shuffle_partitions() const override { return partitions_; }
-    const NamedList &grouping_expressions() const override { return groups_; }
-    const AggregateList &aggregate_expressions() const override { return aggregates_; }
-    const Attributes &aggregate_attributes() const override { return attributes_; }
-    int32_t initial_input_buffer_offset() const override { return offset_; }
-    const NamedList &result_expressions() const override { return results_; }
-    std::shared_ptr<const SortAggregateExec> with_aggregate_expressions_and_child(AggregateList, Ptr) const;
+private:
+    using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
+    using StoredNamed = std::vector<cppgc::Member<const catalyst::NamedExpression>>;
+    using StoredAggregates = std::vector<cppgc::Member<const catalyst::AggregateExpression>>;
+    using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
+    using Stored = std::tuple<std::optional<StoredExpressions>, bool, std::optional<int32_t>,
+        StoredNamed, StoredAggregates, StoredAttributes, int32_t, StoredNamed>;
+    struct GCArgs { GCBase base; Stored fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<SortAggregateExec>;
+    static Prepared prepare(PlanningOwnerAccess &, std::optional<Expressions>, bool, std::optional<int32_t>, NamedList, AggregateList, Attributes, int32_t, NamedList, Ptr, catalyst::AliasProjectionOptions = {});
+public:
+    SortAggregateExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }
+    std::optional<Expressions> required_child_distribution_expressions() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<std::optional<StoredExpressions>>::read(access, std::get<0>(fields_.get<0>()));
+    }
+    bool is_streaming() const override { return std::get<1>(fields_.get<0>()); }
+    std::optional<int32_t> num_shuffle_partitions() const override { return std::get<2>(fields_.get<0>()); }
+    NamedList grouping_expressions() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredNamed>::read(access, std::get<3>(fields_.get<0>()));
+    }
+    AggregateList aggregate_expressions() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredAggregates>::read(access, std::get<4>(fields_.get<0>()));
+    }
+    Attributes aggregate_attributes() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredAttributes>::read(access, std::get<5>(fields_.get<0>()));
+    }
+    int32_t initial_input_buffer_offset() const override { return std::get<6>(fields_.get<0>()); }
+    NamedList result_expressions() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredNamed>::read(access, std::get<7>(fields_.get<0>()));
+    }
+    PlanningBorrow<const SortAggregateExec> with_aggregate_expressions_and_child(AggregateList, Ptr) const;
     std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override;
     std::string node_name() const override { return "SortAggregate"; }
     std::string simple_string(size_t max_fields = 25) const override;
@@ -49,15 +73,9 @@ protected:
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const std::optional<Expressions> required_;
-    const bool streaming_;
-    const std::optional<int32_t> partitions_;
-    const NamedList groups_;
-    const AggregateList aggregates_;
-    const Attributes attributes_;
-    const int32_t offset_;
-    const NamedList results_;
+    catalyst::PlanningFields<Stored> fields_;
+
 };
 } // namespace cspark::execution::aggregate

@@ -22,12 +22,12 @@
 namespace cspark::execution::aggregate {
 class SortAggregateExec;
 namespace detail {
-std::shared_ptr<const SortAggregateExec> make_sort_aggregate(
+PlanningBorrow<const SortAggregateExec> make_sort_aggregate(
     std::optional<SparkPlan::Expressions>, bool, std::optional<int32_t>,
-    std::vector<std::shared_ptr<const catalyst::NamedExpression>>,
-    std::vector<std::shared_ptr<const catalyst::AggregateExpression>>,
+    std::vector<PlanningBorrow<const catalyst::NamedExpression>>,
+    std::vector<PlanningBorrow<const catalyst::AggregateExpression>>,
     SparkPlan::Attributes, int32_t,
-    std::vector<std::shared_ptr<const catalyst::NamedExpression>>, SparkPlan::Ptr,
+    std::vector<PlanningBorrow<const catalyst::NamedExpression>>, SparkPlan::Ptr,
     catalyst::AliasProjectionOptions);
 }
 // Scala trait linearization: Sort supplies the ordering-aware unary base;
@@ -39,16 +39,16 @@ public:
     using typename PlanBase::Ptr;
     using typename PlanBase::Attributes;
     using typename PlanBase::Expressions;
-    using NamedList = std::vector<std::shared_ptr<const catalyst::NamedExpression>>;
-    using AggregateList = std::vector<std::shared_ptr<const catalyst::AggregateExpression>>;
-    virtual const std::optional<Expressions> &required_child_distribution_expressions() const = 0;
+    using NamedList = std::vector<PlanningBorrow<const catalyst::NamedExpression>>;
+    using AggregateList = std::vector<PlanningBorrow<const catalyst::AggregateExpression>>;
+    virtual std::optional<Expressions> required_child_distribution_expressions() const = 0;
     virtual bool is_streaming() const = 0;
     virtual std::optional<int32_t> num_shuffle_partitions() const = 0;
-    virtual const NamedList &grouping_expressions() const = 0;
-    virtual const AggregateList &aggregate_expressions() const = 0;
-    virtual const Attributes &aggregate_attributes() const = 0;
+    virtual NamedList grouping_expressions() const = 0;
+    virtual AggregateList aggregate_expressions() const = 0;
+    virtual Attributes aggregate_attributes() const = 0;
     virtual int32_t initial_input_buffer_offset() const = 0;
-    virtual const NamedList &result_expressions() const = 0;
+    virtual NamedList result_expressions() const = 0;
     Attributes output() const override {
         Attributes result;
         for (const auto &expr : result_expressions()) result.push_back(expr->to_attribute());
@@ -74,18 +74,19 @@ public:
         }
         return result;
     }
-    std::vector<std::shared_ptr<const catalyst::Distribution>> required_child_distribution() const override {
-        const auto &expressions = required_child_distribution_expressions();
-        if (!expressions) return {std::make_shared<catalyst::UnspecifiedDistribution>()};
-        if (expressions->empty()) return {std::make_shared<catalyst::AllTuples>()};
+    std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override {
+        auto access = catalyst::CurrentAccess::get();
+        const auto expressions = required_child_distribution_expressions();
+        if (!expressions) return {catalyst::NodeFactory<catalyst::UnspecifiedDistribution>::make(access)};
+        if (expressions->empty()) return {catalyst::NodeFactory<catalyst::AllTuples>::make(access)};
         if (is_streaming()) {
             if (!num_shuffle_partitions()) throw std::logic_error(
                 "Expected to set the number of partitions before constructing required child distribution!");
             throw std::logic_error("Stateful streaming aggregate distribution is outside the batch Task backend");
         }
-        return {std::make_shared<catalyst::ClusteredDistribution>(*expressions)};
+        return {catalyst::NodeFactory<catalyst::ClusteredDistribution>::make(access, *expressions)};
     }
-    std::shared_ptr<const SortAggregateExec> to_sort_aggregate() const {
+    PlanningBorrow<const SortAggregateExec> to_sort_aggregate() const {
         return detail::make_sort_aggregate(required_child_distribution_expressions(), is_streaming(),
             num_shuffle_partitions(), grouping_expressions(), aggregate_expressions(), aggregate_attributes(),
             initial_input_buffer_offset(), result_expressions(), this->child(), this->alias_projection_options());
@@ -98,10 +99,26 @@ public:
             field("Results", as_expressions(result_expressions()), max_fields) + '\n';
     }
 protected:
-    BaseAggregateExec(catalyst::AliasProjectionOptions options, Ptr child) : PlanBase(options, std::move(child)) {}
+    using GCBase = typename PlanBase::GCBase;
+    static GCBase prepare_base(PlanningOwnerAccess &access, catalyst::AliasProjectionOptions options, Ptr child) {
+        return PlanBase::prepare_base(access, options, std::move(child));
+    }
+    BaseAggregateExec(PlanningOwnerAccess &access, GCBase &&base) noexcept
+        : PlanBase(access, std::move(base)), cache_(std::make_tuple(StoredAttributes{}, StoredAttributes{}, false, false)) {}
+    template<class T> static std::vector<cppgc::Member<const T>> store_sequence(PlanningOwnerAccess &access,
+            const std::vector<PlanningBorrow<const T>> &values) {
+        std::vector<cppgc::Member<const T>> stored;
+        stored.reserve(values.size());
+        for (auto value : values) stored.push_back(access.member(value));
+        return stored;
+    }
+public:
+    void Trace(cppgc::Visitor *visitor) const override { PlanBase::Trace(visitor); cache_.Trace(visitor); }
+protected:
     NamedList output_expressions() const override { return result_expressions(); }
     Attributes input_attributes() const {
-        const bool merge = std::any_of(aggregate_expressions().begin(), aggregate_expressions().end(), [](const auto &expr) {
+        const auto aggregates = aggregate_expressions();
+        const bool merge = std::any_of(aggregates.begin(), aggregates.end(), [](const auto &expr) {
             return expr->mode() == catalyst::AggregateMode::Final || expr->mode() == catalyst::AggregateMode::PartialMerge;
         });
         auto attributes = this->child()->output();
@@ -112,14 +129,18 @@ protected:
         }
         return attributes;
     }
-    const Attributes &aggregate_buffer_attributes() const {
-        std::call_once(buffer_once_, [&] {
-            for (const auto &expr : aggregate_expressions()) {
-                const auto attributes = expr->aggregate_function()->agg_buffer_attributes();
-                buffer_.insert(buffer_.end(), attributes.begin(), attributes.end());
+    Attributes aggregate_buffer_attributes() const {
+        auto access = catalyst::CurrentAccess::get();
+        if (!cache_.template get<2>()) {
+            StoredAttributes stored;
+            for (auto expr : aggregate_expressions()) {
+                for (auto attribute : expr->aggregate_function()->agg_buffer_attributes())
+                    stored.push_back(access.member(attribute));
             }
-        });
-        return buffer_;
+            cache_.template get<0>().swap(stored);
+            cache_.template get<2>() = true;
+        }
+        return catalyst::FieldRead<StoredAttributes>::read(access, cache_.template get<0>());
     }
     template<class T> static Expressions as_expressions(const std::vector<T> &values) {
         return {values.begin(), values.end()};
@@ -136,18 +157,22 @@ protected:
         return result + ']';
     }
 private:
-    const Attributes &input_agg_buffer_attributes() const {
-        std::call_once(input_once_, [&] {
-            for (const auto &expr : aggregate_expressions()) {
+    using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
+    Attributes input_agg_buffer_attributes() const {
+        auto access = catalyst::CurrentAccess::get();
+        if (!cache_.template get<3>()) {
+            StoredAttributes stored;
+            for (auto expr : aggregate_expressions()) {
                 if (expr->mode() == catalyst::AggregateMode::Final || expr->mode() == catalyst::AggregateMode::PartialMerge) {
-                    const auto attributes = expr->aggregate_function()->input_agg_buffer_attributes();
-                    input_.insert(input_.end(), attributes.begin(), attributes.end());
+                    for (auto attribute : expr->aggregate_function()->input_agg_buffer_attributes())
+                        stored.push_back(access.member(attribute));
                 }
             }
-        });
-        return input_;
+            cache_.template get<1>().swap(stored);
+            cache_.template get<3>() = true;
+        }
+        return catalyst::FieldRead<StoredAttributes>::read(access, cache_.template get<1>());
     }
-    mutable std::once_flag buffer_once_, input_once_;
-    mutable Attributes buffer_, input_;
+    mutable catalyst::PlanningFields<StoredAttributes, StoredAttributes, bool, bool> cache_;
 };
 } // namespace cspark::execution::aggregate
