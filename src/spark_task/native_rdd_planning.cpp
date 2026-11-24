@@ -264,7 +264,7 @@ NativeBatchPlanningRDD::Ptr NativeCollectLimitPlanningRDD::boundary_rdd() const 
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeCollectLimitPlanningRDD::source_rdd() const {
     throw std::logic_error("Collect phase consumes actual computed output, not a source scan");
 }
-std::vector<NativeRDDTaskInput> NativeCollectLimitPlanningRDD::task_inputs() const { return {{region()->children().at(0), parent()}}; }
+std::vector<NativeRDDTaskInput> NativeCollectLimitPlanningRDD::task_inputs() const { return {{region()->children()[0], parent()}}; }
 
 NativeBatchPlanningRDD::Ptr NativeTakeOrderedPlanningRDD::parent() const { return actual_parent(*this); }
 std::shared_ptr<NativeTakeOrderedRDD> NativeTakeOrderedPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeTakeOrderedRDD>(native_core()); }
@@ -284,7 +284,7 @@ NativeBatchPlanningRDD::Ptr NativeTakeOrderedPlanningRDD::boundary_rdd() const {
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeTakeOrderedPlanningRDD::source_rdd() const {
     throw std::logic_error("TakeOrdered phase consumes actual computed output, not a source scan");
 }
-std::vector<NativeRDDTaskInput> NativeTakeOrderedPlanningRDD::task_inputs() const { return {{region()->children().at(0), parent()}}; }
+std::vector<NativeRDDTaskInput> NativeTakeOrderedPlanningRDD::task_inputs() const { return {{region()->children()[0], parent()}}; }
 } // namespace cspark
 
 namespace cspark {
@@ -325,9 +325,9 @@ std::vector<NativeRDDTaskInput> NativeWindowPlanningRDD::task_inputs() const {
     validate();
     if (window_binding()->hash_binding()) {
         auto sorted = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent());
-        return {{region()->children().at(0)->children().at(0), sorted->parent()}};
+        return {{region()->children()[0]->children()[0], sorted->parent()}};
     }
-    return {{region()->children().at(0), parent()}};
+    return {{region()->children()[0], parent()}};
 }
 } // namespace cspark
 
@@ -528,7 +528,7 @@ void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::
                 "native Union Project/Filter branch lost its actual narrow dependency");
             leaf = narrow->parent();
         }
-        require(execution::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(leaf),
+        require(bool(execution::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(leaf)),
             "native Union supports actual fixed-source Project/Filter branches only");
         const auto attributes=parent->region()->output();
         const auto layout=native_rdd_output_layout(parent);

@@ -47,6 +47,7 @@ private:
 } // namespace cspark
 namespace cspark::catalyst {
 template<> struct NativeQualification<NativeRDDCoreAttachment> {
+    static NativeRDDCoreAttachment prepare(NativeRDDCoreAttachment value) { return value; }
     static void validate(const NativeRDDCoreAttachment &value) {
         if (!value.get()) throw std::invalid_argument("missing native RDD core from its actual planning source");
     }
