@@ -1,4 +1,7 @@
 #include "cspark/catalyst/optimizer/update_fields.hpp"
+#include "cspark/execution/planning_heap.hpp"
+#include "../planning_fixture.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 #include "cspark/catalyst/optimizer/simplify_extract_value_ops.hpp"
 #include "cspark/catalyst/expressions/complex_type_extractors.hpp"
 
@@ -27,39 +30,81 @@
 #include <iostream>
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
-auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return std::make_shared<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
-auto project(Expr value,Plan child){return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(value,"result")},child);}
-Expr value(Plan plan){return std::dynamic_pointer_cast<const c::Alias>(std::dynamic_pointer_cast<const c::Project>(plan)->project_list()[0])->child();}
+auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
+Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};
+    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    d::Connection &connection=*lease.get();
+    cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
+    using Stored = typename c::FieldCodec<Attrs>::Stored;
+    struct GCArgs { GCBase base; c::PlanningFields<Stored> fields; };
+    friend struct c::NodeFactory<Input>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Attrs output) {
+        auto base = prepare_base(access);
+        auto stored = c::FieldCodec<Attrs>::store(access, output);
+        return {std::move(base), c::PlanningFields<Stored>(std::make_tuple(std::move(stored)))};
+    }
 public:
-    explicit Input(Attrs output):output_(std::move(output)){}
-    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    Input(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
+    Attributes output()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
     std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return planning_node<Input>(output());}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
-    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
-    size_t parameter_hash()const override{return output_.size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
-private:const Attrs output_;
+    bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
+    size_t parameter_hash()const override{return output().size();}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:const c::PlanningFields<Stored> fields_;
 };
 class Inputs final:public e::SparkStrategy{
 public:
-    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
-    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+    using Bindings=std::vector<std::pair<Plan,e::SparkPlan::Ptr>>;
+private:
+    using Stored=typename c::FieldCodec<Bindings>::Stored;
+    struct GCArgs { c::PlanningFields<Stored> fields; };
+    friend struct c::NodeFactory<Inputs>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,const Bindings &bindings){
+        return {c::PlanningFields<Stored>(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};
+    }
+public:
+    Inputs(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{SparkStrategy::Trace(visitor);fields_.Trace(visitor);}
+    Candidates apply(const Plan &logical)const override{
+        auto access=e::CurrentAccess::get();
+        for(const auto &binding:c::FieldRead<Stored>::read(access,fields_.get<0>()))if(binding.first==logical)return {binding.second};
+        return {};
+    }
+private:const c::PlanningFields<Stored> fields_;
 };
 class Planner final:public e::SparkPlanner{
-public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+    using Strategies=std::vector<StrategyPtr>;
+    using Stored=typename c::FieldCodec<Strategies>::Stored;
+    struct GCArgs { c::PlanningFields<Stored> fields; };
+    friend struct c::NodeFactory<Planner>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,const Strategies &strategies){
+        return {c::PlanningFields<Stored>(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};
+    }
+public:
+    Planner(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
+    std::vector<StrategyPtr> strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+private:const c::PlanningFields<Stored> fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
@@ -71,8 +116,8 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
-    auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
-    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
+    auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
@@ -85,28 +130,51 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 using Ops = c::UpdateFields::Operations;
 auto with(const std::string &name, Expr expression, bool sensitive = false) {
-    return std::make_shared<c::WithField>(name, std::move(expression), sensitive);
+    return planning_node<c::WithField>(name, std::move(expression), sensitive);
 }
 auto update(Fixture &f, Expr input, Ops ops) {
-    return f.compiler.bind_update_fields(std::make_shared<c::UpdateFields>(std::move(input), std::move(ops)));
+    return f.compiler.bind_update_fields(planning_node<c::UpdateFields>(std::move(input), std::move(ops)));
 }
 auto rule(Fixture &f) {
-    return std::make_shared<c::OptimizeUpdateFields>([&](const auto &expression) { return f.compiler.bind_update_fields(expression); });
+    auto access=e::CurrentAccess::get();
+    using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>>;
+    auto binder=c::OptimizeUpdateFields::Binder::make(access,Captures{c::qualify_native(f.lease)},
+        [](e::PlanningOwnerAccess &,const Captures &captures,const e::PlanningBorrow<const c::UpdateFields> &expression)
+            -> e::PlanningBorrow<const c::UpdateFields> {
+            cspark::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),c::AttributeSeq({}));
+            return compiler.bind_update_fields(expression);
+        });
+    return planning_node<c::OptimizeUpdateFields>(binder);
 }
 class Executor final : public c::RuleExecutor<c::LogicalPlan> {
+    using Fields=c::PlanningFields<StoredBatches>;
+    struct GCArgs{Fields fields;};
+    friend struct c::NodeFactory<Executor>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Fixture &f) {
+        Batch batch{"OptimizeUpdateFields",fixed_point(10),{rule(f),planning_node<c::SimplifyExtractValueOps>()}};
+        StoredBatches batches;batches.push_back(batch.store(access));
+        return {Fields(std::make_tuple(std::move(batches)))};
+    }
 public:
-    explicit Executor(Fixture &f) : f_(f) {}
+    Executor(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{RuleExecutor::Trace(visitor);fields_.Trace(visitor);}
 protected:
     std::string name() const override { return "OptimizeWithFieldsSuite"; }
     std::vector<Batch> batches() const override {
-        return {{"OptimizeUpdateFields", fixed_point(10), {rule(f_), std::make_shared<c::SimplifyExtractValueOps>()}}};
+        auto access=e::CurrentAccess::get();std::vector<Batch> result;
+        for(const auto &stored:fields_.get<0>())result.push_back(Batch::load(access,stored));return result;
     }
-private:
-    Fixture &f_;
+private:const Fields fields_;
 };
 class Volatile final : public c::UnaryExpression {
+    struct GCArgs{PreparedOrigin origin;c::UnaryLike<c::Expression>::PreparedChildren children;};
+    friend struct c::NodeFactory<Volatile>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,Expr child){
+        auto origin=capture_origin();auto children=prepare_children(access,Children{std::move(child)});
+        return {std::move(origin),std::move(children)};
+    }
 public:
-    explicit Volatile(Expr child) : UnaryExpression(std::move(child)) {}
+    Volatile(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)){}
     bool deterministic() const override { return false; }
     d::LogicalType data_type() const override { return child()->data_type(); }
     std::string node_name() const override { return "MetadataVolatileFixture"; }
@@ -116,53 +184,58 @@ public:
 protected:
     bool same_parameters(const c::Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Expr copy_with_children(Children children) const override { return std::make_shared<Volatile>(children.at(0)); }
+    Expr copy_with_children(Children children) const override { return planning_node<Volatile>(children.at(0)); }
 };
 void source_shapes(Fixture &f) {
     const auto type = d::LogicalType::STRUCT({{"a1", d::LogicalType::INTEGER}});
     auto s = attr("s", true, type);
-    Plan leaf = std::make_shared<c::LocalRelation>(Attrs{s});
+    Plan leaf = planning_node<c::LocalRelation>(Attrs{s});
     auto first = update(f, s, {with("b1", number(4))});
     auto second = update(f, first, {with("c1", number(5))});
     auto third = update(f, second, {with("d1", number(6))});
     for (const auto &expression : std::vector<Expr>{second, third}) {
-        auto optimized = Executor(f).execute(project(expression, leaf));
-        auto result = std::dynamic_pointer_cast<const c::UpdateFields>(value(optimized));
+        auto optimized = planning_node<Executor>(f)->execute(project(expression, leaf));
+        auto result = planning_cast<const c::UpdateFields>(value(optimized));
         check(result && result->struct_expr() == s && result->field_ops().size() == (expression == second ? 2 : 3),
             "source two/three adjacent updates combine in order");
     }
     for (bool sensitive : {false, true}) {
-        auto raw = std::make_shared<c::UpdateFields>(s, Ops{with("b1", number(4), sensitive), with("B1", number(5), sensitive)});
+        auto raw = planning_node<c::UpdateFields>(s, Ops{with("b1", number(4), sensitive), with("B1", number(5), sensitive)});
         auto changed = rule(f)->optimize_update_fields(raw);
         check(changed.has_value() == !sensitive, "source case sensitive mode preserves distinct names");
         if (changed) {
-            const auto &ops = std::dynamic_pointer_cast<const c::UpdateFields>(*changed)->field_ops();
-            auto field = std::dynamic_pointer_cast<const c::WithField>(ops.at(0));
+            const auto &ops = planning_cast<const c::UpdateFields>(*changed)->field_ops();
+            auto field = planning_cast<const c::WithField>(ops.at(0));
             check(ops.size() == 1 && field->name() == "B1" && field->val_expr()->semantic_equals(*number(5)), "last spelling/value wins");
         }
-        auto exact = std::make_shared<c::UpdateFields>(s, Ops{with("b1", number(4), sensitive), with("b1", number(5), sensitive)});
+        auto exact = planning_node<c::UpdateFields>(s, Ops{with("b1", number(4), sensitive), with("b1", number(5), sensitive)});
         check(rule(f)->optimize_update_fields(exact).has_value(), "source exact duplicate always combines");
     }
     auto ordered = update(f, s, {with("a1", number(3)), with("b1", number(4)), with("a1", number(5))});
-    auto result = std::dynamic_pointer_cast<const c::UpdateFields>(value(Executor(f).execute(project(ordered, leaf))));
-    check(result->field_ops().size() == 2 && std::dynamic_pointer_cast<const c::WithField>(result->field_ops()[0])->name() == "a1" &&
+    auto result = planning_cast<const c::UpdateFields>(value(planning_node<Executor>(f)->execute(project(ordered, leaf))));
+    check(result->field_ops().size() == 2 && planning_cast<const c::WithField>(result->field_ops()[0])->name() == "a1" &&
         result->new_exprs()[0]->semantic_equals(*number(5)), "SPARK-35213 first position and last value");
     auto nonnull = attr("nonnull", false, type);
-    auto extracted = std::make_shared<c::GetStructField>(update(f, nonnull, {with("b1", number(4))}), 1);
-    check(value(Executor(f).execute(project(extracted, std::make_shared<c::LocalRelation>(Attrs{nonnull}))))->semantic_equals(*number(4)),
+    auto extracted = planning_node<c::GetStructField>(update(f, nonnull, {with("b1", number(4))}), 1);
+    check(value(planning_node<Executor>(f)->execute(project(extracted, planning_node<c::LocalRelation>(Attrs{nonnull}))))->semantic_equals(*number(4)),
         "SPARK-32941 original two-rule batch simplifies updated field extraction");
-    auto mixed = std::make_shared<c::UpdateFields>(s, Ops{with("x", number(1), true), with("X", number(2), false)});
+    auto mixed = planning_node<c::UpdateFields>(s, Ops{with("x", number(1), true), with("X", number(2), false)});
     check(!rule(f)->optimize_update_fields(mixed), "mixed frozen name-resolution modes remain unchanged");
-    auto unicode = std::make_shared<c::UpdateFields>(s, Ops{with("Ä", number(1)), with("ä", number(2))});
+    auto unicode = planning_node<c::UpdateFields>(s, Ops{with("Ä", number(1)), with("ä", number(2))});
     check(!rule(f)->optimize_update_fields(unicode), "native ASCII identifier folding does not merge Unicode distinct names");
-    auto dropping = update(f, s, {with("x", number(1)), std::make_shared<c::DropField>("x"), with("x", number(2))});
+    auto dropping = update(f, s, {with("x", number(1)), planning_node<c::DropField>("x"), with("x", number(2))});
     check(!rule(f)->optimize_update_fields(dropping), "WithField dedup does not cross DropField");
-    rejects([&] { c::OptimizeUpdateFields().apply(project(ordered, leaf)); }, "native binding service");
-    rejects([&] { c::OptimizeUpdateFields().apply({}); }, "null OptimizeUpdateFields");
-    rejects([&] { c::ReplaceUpdateFieldsExpression().apply({}); }, "null ReplaceUpdateFieldsExpression");
-    c::OptimizeUpdateFields invalid([&](const auto &) { return ordered; });
-    rejects([&] { invalid.apply(project(ordered, leaf)); }, "changed the output contract");
-    auto volatile_inner = update(f, s, {with("x", std::make_shared<Volatile>(number(1)))});
+    rejects([&] { planning_node<c::OptimizeUpdateFields>()->apply(project(ordered, leaf)); }, "native binding service");
+    rejects([&] { planning_node<c::OptimizeUpdateFields>()->apply({}); }, "null OptimizeUpdateFields");
+    rejects([&] { planning_node<c::ReplaceUpdateFieldsExpression>()->apply({}); }, "null ReplaceUpdateFieldsExpression");
+    auto access=e::CurrentAccess::get();
+    using InvalidCaptures=std::tuple<e::PlanningBorrow<const c::UpdateFields>>;
+    auto invalid_binder=c::OptimizeUpdateFields::Binder::make(access,InvalidCaptures{ordered},
+        [](e::PlanningOwnerAccess &,const InvalidCaptures &captures,const e::PlanningBorrow<const c::UpdateFields> &)
+            -> e::PlanningBorrow<const c::UpdateFields> { return std::get<0>(captures); });
+    auto invalid=planning_node<c::OptimizeUpdateFields>(invalid_binder);
+    rejects([&] { invalid->apply(project(ordered, leaf)); }, "changed the output contract");
+    auto volatile_inner = update(f, s, {with("x", planning_node<Volatile>(number(1)))});
     auto volatile_outer = update(f, volatile_inner, {with("x", number(0))});
     check(!rule(f)->optimize_update_fields(volatile_outer), "nested non-deterministic evaluation is retained");
     auto analyzed = project(ordered, leaf); analyzed->set_analyzed();
@@ -172,7 +245,7 @@ void task_matrix(Fixture &f) {
     for (bool nullable : {false, true}) {
         const auto type = d::LogicalType::STRUCT({{"a1", d::LogicalType::INTEGER}});
         auto s = attr("s", nullable, type), v = attr("v");
-        Plan leaf = std::make_shared<c::LocalRelation>(Attrs{s,v});
+        Plan leaf = planning_node<c::LocalRelation>(Attrs{s,v});
         auto row = d::Value::STRUCT({{"a1", d::Value::INTEGER(7)}});
         Rows rows{{row,d::Value::INTEGER(9)},{row,d::Value(d::LogicalType::INTEGER)},{row,d::Value::INTEGER(9)}};
         if (nullable) rows.push_back({d::Value(type),d::Value::INTEGER(9)});
@@ -181,12 +254,12 @@ void task_matrix(Fixture &f) {
             update(f, update(f, update(f, s, {with("b1", v)}), {with("c1", number(5))}), {with("d1", number(6))}),
             update(f, s, {with("b1", number(1)), with("B1", v)}),
             update(f, s, {with("a1", number(3)), with("b1", v), with("a1", number(5))}),
-            update(f, update(f, s, {with("b1", v)}), {std::make_shared<c::DropField>("a1"), with("b1", number(5))})};
+            update(f, update(f, s, {with("b1", v)}), {planning_node<c::DropField>("a1"), with("b1", number(5))})};
         for (const auto &expression : expressions) {
             auto original = project(expression, leaf);
-            auto optimized = Executor(f).execute(original);
+            auto optimized = planning_node<Executor>(f)->execute(original);
             check(!value(original)->fast_equals(*value(optimized)), "native Task matrix actually rewrites updates");
-            auto replaced = c::ReplaceUpdateFieldsExpression().apply(optimized);
+            auto replaced = planning_node<c::ReplaceUpdateFieldsExpression>()->apply(optimized);
             check(!value(replaced)->tree_pattern_bits().contains_pattern(c::TreePattern::UPDATE_FIELDS), "replacement removes complete UpdateFields chain");
             for (bool empty : {false,true}) {
                 const auto data = empty ? Rows{} : rows;
@@ -200,24 +273,28 @@ void task_matrix(Fixture &f) {
 void failure_boundary(Fixture &f) {
     const auto type = d::LogicalType::STRUCT({{"a1", d::LogicalType::INTEGER}});
     auto s = attr("s", true, type), text = attr("text", true, d::LogicalType::VARCHAR);
-    Plan leaf = std::make_shared<c::LocalRelation>(Attrs{s,text});
-    auto bad = f.compiler.bind_cast(std::make_shared<c::Cast>(text, d::LogicalType::INTEGER));
+    Plan leaf = planning_node<c::LocalRelation>(Attrs{s,text});
+    auto bad = f.compiler.bind_cast(planning_node<c::Cast>(text, d::LogicalType::INTEGER));
     auto inner = update(f, s, {with("x", bad)});
     auto outer = update(f, inner, {with("x", number(0))});
     auto original = project(outer, leaf);
-    auto optimized = Executor(f).execute(original);
+    auto optimized = planning_node<Executor>(f)->execute(original);
     check(value(optimized) == outer, "nested native errors block chain flattening");
     Rows rows{{d::Value::STRUCT({{"a1", d::Value::INTEGER(7)}}),d::Value("invalid")}};
     rejects([&] { execute_branch(f, original, leaf, rows); }, "Could not convert");
     rejects([&] { execute_branch(f, optimized, leaf, rows); }, "Could not convert");
     // In one update the earlier replacement never reaches native evalExpr.
     auto one = update(f, s, {with("x", bad),with("x", number(0))});
-    auto simplified = Executor(f).execute(project(one, leaf));
-    check(std::dynamic_pointer_cast<const c::UpdateFields>(value(simplified))->field_ops().size() == 1 &&
+    auto simplified = planning_node<Executor>(f)->execute(project(one, leaf));
+    check(planning_cast<const c::UpdateFields>(value(simplified))->field_ops().size() == 1 &&
         execute_branch(f, project(one, leaf), leaf, rows) == execute_branch(f, simplified, leaf, rows), "already overwritten error is not evaluated before or after dedup");
 }
 } // namespace
 int main() {
-    try { Fixture f; source_shapes(f); task_matrix(f); failure_boundary(f); std::cout << "UpdateFields source rules and native Task boundaries passed\n"; }
+    try {
+        e::PlanningHeapHost host;
+        host.invoke([](e::PlanningOwnerAccess &) { Fixture f; source_shapes(f); task_matrix(f); failure_boundary(f); });
+        host.close();
+        std::cout << "UpdateFields source rules and native Task boundaries passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
