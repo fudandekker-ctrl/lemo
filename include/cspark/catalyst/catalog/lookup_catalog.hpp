@@ -56,6 +56,8 @@ public:
     using CatalogIdentifier = std::pair<Catalog, std::shared_ptr<const Identifier>>;
     virtual ~LookupCatalog() = default;
     Catalog current_catalog() const;
+    static std::optional<CatalogIdentifier> catalog_and_identifier(PlanningBorrow<const CatalogManager>,
+        const LookupCatalogSettings &, const std::vector<std::string> &);
     std::optional<CatalogIdentifier> catalog_and_identifier(const std::vector<std::string> &) const;
     std::optional<CatalogIdentifier> session_catalog_and_identifier(const std::vector<std::string> &) const;
     std::optional<CatalogIdentifier> non_session_catalog_and_identifier(const std::vector<std::string> &) const;

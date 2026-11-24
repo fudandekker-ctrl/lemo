@@ -20,15 +20,20 @@
 namespace cspark::catalyst {
 LookupCatalog::Catalog LookupCatalog::current_catalog() const { return catalog_manager()->current_catalog(); }
 std::optional<LookupCatalog::CatalogIdentifier> LookupCatalog::catalog_and_identifier(
-    const std::vector<std::string> &parts) const {
+        const std::vector<std::string> &parts) const {
+    return catalog_and_identifier(catalog_manager(), lookup_catalog_settings(), parts);
+}
+std::optional<LookupCatalog::CatalogIdentifier> LookupCatalog::catalog_and_identifier(
+        PlanningBorrow<const CatalogManager> manager, const LookupCatalogSettings &settings,
+        const std::vector<std::string> &parts) {
     if (parts.empty()) throw std::invalid_argument("empty catalog identifier");
-    if (parts.size() == 1) return CatalogIdentifier{current_catalog(), Identifier::of(catalog_manager()->current_namespace(), parts[0])};
+    if (parts.size() == 1) return CatalogIdentifier{manager->current_catalog(), Identifier::of(manager->current_namespace(), parts[0])};
     Catalog catalog;
     std::vector<std::string> identifier = parts;
-    if (catalog_name_equals_ignore_case(parts[0], lookup_catalog_settings().global_temp_database)) catalog = catalog_manager()->v2_session_catalog();
+    if (catalog_name_equals_ignore_case(parts[0], settings.global_temp_database)) catalog = manager->v2_session_catalog();
     else {
-        try { catalog = catalog_manager()->catalog(parts[0]); identifier.erase(identifier.begin()); }
-        catch (const CatalogNotFoundException &) { catalog = current_catalog(); }
+        try { catalog = manager->catalog(parts[0]); identifier.erase(identifier.begin()); }
+        catch (const CatalogNotFoundException &) { catalog = manager->current_catalog(); }
     }
     auto name = identifier.back(); identifier.pop_back();
     return CatalogIdentifier{catalog, Identifier::of(std::move(identifier), std::move(name))};

@@ -77,7 +77,7 @@ template<> struct FieldRead<JoinSelectionOptionsStored> {
     }
 };
 struct JoinSelectionHelper {
-    using HashKeySupport = std::function<bool(const Expression::Ptr &)>;
+    using HashKeySupport = PlanningClosure<bool(const Expression::Ptr &)>;
     static std::optional<BuildSide> get_broadcast_build_side(const Join &, bool hint_only, const JoinSelectionOptions &);
     static std::optional<BuildSide> get_shuffle_hash_join_build_side(const Join &, bool hint_only, const JoinSelectionOptions &);
     static std::optional<BuildSide> get_broadcast_nested_loop_join_build_side(const JoinHint &, const JoinType::Ptr &);
