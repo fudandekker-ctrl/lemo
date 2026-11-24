@@ -561,3 +561,5 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 collector d4ab814bc 的[三项正式重验报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-worker-resident-lease-shutdown-r2/report.json)全部构建及执行通过：原 native_global_window_dynamic_tails（15.71s）、worker_input_budget（1.69s）、worker_publication_cleanup（3.57s）。本轮关闭已证实的驻留本地租约退出触发；未更改原场景断言，未新增独立审查，不外推为所有 Worker 或整图迁移已验收。
 
 r5 native_fragment_network 的诊断读取夹具在相同 attempt_key 下返回第一条日志；TaskContext listener 附属诊断先于终态，因此读到了 phase=task_context_listeners，而实际后一条 failed 日志已有 engine_phase=prepare、engine_error_code=9（Serialization）、完整身份和原错误。现 diagnostic_line 明确等待同一 attempt 的 attempt_diagnostic 终态 failed/cancelled/succeeded，保原 phase/type、失败重放、取消无engine错误、成功timing/output totals等全部断言，不改Worker日志、错误或wire。两条实际证据取自原失败留存 `cspark-native-network-18043/second/logs/worker.log`；修正未重验。
+
+[终态诊断首轮报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-refusal-terminal-diagnostics-r1/report.json)中 Shuffle host/聚合合同两项通过；远程完整场景已越过 phase/type 检查，末尾唯一终态断言仍把 listener 附属事件计入全部 attempt_key 日志。读取与计数现复用同一 terminal_diagnostic 筛选，仍严格 count==1；不降低事件保留或改变生产诊断，补验待执行。

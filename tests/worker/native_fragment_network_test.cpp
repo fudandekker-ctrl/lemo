@@ -33,17 +33,19 @@ namespace fs=std::filesystem;
 using namespace cspark;
 using namespace std::chrono_literals;
 void require(bool condition,const std::string &message) {if(!condition)throw std::runtime_error(message);}
+bool terminal_diagnostic(const std::string &line) {
+    return line.find("\"event\":\"attempt_diagnostic\"") != std::string::npos &&
+        (line.find("\"state\":\"failed\"") != std::string::npos ||
+         line.find("\"state\":\"cancelled\"") != std::string::npos ||
+         line.find("\"state\":\"succeeded\"") != std::string::npos);
+}
 std::string diagnostic_line(const fs::path &root,const TaskIdentity &identity) {
     const auto needle="\"attempt_key\":\""+remote_task_key(identity)+"\"";
     const auto deadline=std::chrono::steady_clock::now()+5s;
     do {
         std::ifstream input(root/"logs"/"worker.log");std::string line;
         while(std::getline(input,line)) {
-            const bool terminal = line.find("\"state\":\"failed\"") != std::string::npos ||
-                line.find("\"state\":\"cancelled\"") != std::string::npos ||
-                line.find("\"state\":\"succeeded\"") != std::string::npos;
-            if(terminal && line.find("\"event\":\"attempt_diagnostic\"") != std::string::npos &&
-                line.find(needle)!=std::string::npos)return line;
+            if(terminal_diagnostic(line) && line.find(needle)!=std::string::npos)return line;
         }
         std::this_thread::sleep_for(10ms);
     } while(std::chrono::steady_clock::now()<deadline);
@@ -587,7 +589,7 @@ void run(const fs::path &executable,const fs::path &root) {
     {
         std::ifstream log(second.root/"logs"/"worker.log");std::string line;unsigned count=0;
         const auto needle="\"attempt_key\":\""+remote_task_key(conversion.spec.identity)+"\"";
-        while(std::getline(log,line))if(line.find(needle)!=std::string::npos)++count;
+        while(std::getline(log,line))if(terminal_diagnostic(line) && line.find(needle)!=std::string::npos)++count;
         require(count==1,"terminal replay or maintenance duplicated the native error diagnostic");
     }
     const auto closing_deadline=std::chrono::steady_clock::now()+5s;
