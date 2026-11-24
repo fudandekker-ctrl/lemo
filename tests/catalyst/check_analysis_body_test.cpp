@@ -30,8 +30,11 @@
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <iostream>
+#include <utility>
+#include "cspark/native_planning/planning_connection.hpp"
 #include <limits>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace cspark::catalyst;
 using Plan = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
@@ -53,16 +56,15 @@ template<class F> void internal(F action, const std::string &message) {
     }
     throw std::runtime_error("expected internal error: " + message);
 }
-auto integer(int32_t n) { return std::make_shared<Literal>(duckdb::Value::INTEGER(n)); }
-auto alias(Expr e, std::string name = "result") { return std::make_shared<Alias>(std::move(e), std::move(name)); }
-auto attribute(std::string name) { return std::make_shared<AttributeReference>(std::move(name), duckdb::LogicalType::INTEGER); }
-auto row() { return std::make_shared<OneRowRelation>(); }
+auto integer(int32_t n) { return make_node<Literal>(duckdb::Value::INTEGER(n)); }
+auto alias(Expr e, std::string name = "result") { return make_node<Alias>(std::move(e), std::move(name)); }
+auto attribute(std::string name) { return make_node<AttributeReference>(std::move(name), duckdb::LogicalType::INTEGER); }
+auto row() { return make_node<OneRowRelation>(); }
 std::string quoted(const Expression &e) { return AnyTreeNode::quote_json(e.sql()); }
 // Pure metadata aggregate: the validator must never request aggregate buffers or execute it.
 class MetadataAggregate final : public AggregateFunction {
-public:
-    explicit MetadataAggregate(Children children) : children_(std::move(children)) {}
-    const Children &children() const override { return children_; }
+    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const Expression>>> fields;};friend struct cspark::catalyst::NodeFactory<MetadataAggregate>;static GCArgs prepare(PlanningOwnerAccess &access,Children children){auto origin=capture_origin();return {std::move(origin),{FieldCodec<Children>::store(access,std::move(children))}};}
+public:MetadataAggregate(PlanningOwnerAccess &access,GCArgs &&args)noexcept:AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{AggregateFunction::Trace(v);fields_.Trace(v);}PlanningChildrenView<const Expression> children()const override{return member_view(fields_.get<0>());}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
     duckdb::LogicalType agg_buffer_schema() const override { throw std::logic_error("metadata only"); }
@@ -75,16 +77,17 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children c) const override { return std::make_shared<MetadataAggregate>(std::move(c)); }
+    Ptr copy_with_children(Children c) const override { return make_node<MetadataAggregate>(std::move(c)); }
 private:
-    const Children children_;
+    PlanningFields<std::vector<cppgc::Member<const Expression>>> fields_;
 };
 auto aggregate(Expr e, bool distinct = false, std::optional<Expr> filter = {}) {
-    return std::make_shared<AggregateExpression>(std::make_shared<MetadataAggregate>(Expression::Children{e}),
+    return make_node<AggregateExpression>(make_node<MetadataAggregate>(Expression::Children{e}),
         AggregateMode::Complete, distinct, std::move(filter));
 }
-class MetadataRandom final : public NondeterministicExpression<LeafExpression> {
-public:
+class MetadataRandom final:public NondeterministicExpression<LeafExpression> {
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<MetadataRandom>;static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{})};}
+public:MetadataRandom(PlanningOwnerAccess &access,GCArgs &&args)noexcept:NondeterministicExpression<LeafExpression>(access,std::move(args.origin),std::move(args.children)){}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     bool nullable() const override { return false; }
     std::string node_name() const override { return "MetadataRandom"; }
@@ -94,12 +97,12 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children) const override { return std::make_shared<MetadataRandom>(); }
+    Ptr copy_with_children(Children) const override { return make_node<MetadataRandom>(); }
 };
 // Metadata-only scalar shape for GROUP BY ALL inference; no native evaluation.
 class MetadataPair final : public BinaryExpression {
-public:
-    MetadataPair(Ptr a, Ptr b) : BinaryExpression(std::move(a), std::move(b)) {}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<MetadataPair>;static GCArgs prepare(PlanningOwnerAccess &access,Ptr a,Ptr b){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{std::move(a),std::move(b)})};}
+public:MetadataPair(PlanningOwnerAccess &access,GCArgs &&args)noexcept:BinaryExpression(access,std::move(args.origin),std::move(args.children)){}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     std::string node_name() const override { return "MetadataPair"; }
     std::string arg_string(size_t) const override { return {}; }
@@ -108,213 +111,217 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children c) const override { return std::make_shared<MetadataPair>(c.at(0), c.at(1)); }
+    Ptr copy_with_children(Children c) const override { return make_node<MetadataPair>(c.at(0), c.at(1)); }
 };
 // Spark's SupportsNonDeterministicExpressionTestOperator analogue. The resolved
 // override also lets the final gate be reached without inventing an unresolved SQL node.
 class MetadataOperator final : public LeafNode, public SupportsNonDeterministicExpression {
-public:
-    MetadataOperator(Expressions expressions, bool allow, bool resolved = true)
-        : expressions_(std::move(expressions)), allow_(allow), resolved_(resolved) {}
-    bool allow_non_deterministic_expression() const override { return allow_; }
-    bool resolved() const override { return resolved_; }
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const Expression>>,bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<MetadataOperator>;static GCArgs prepare(PlanningOwnerAccess &access,Expressions expressions,bool allow,bool resolved=true){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{FieldCodec<Expressions>::store(access,std::move(expressions)),allow,resolved}};}
+public:MetadataOperator(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
+    bool allow_non_deterministic_expression() const override { return fields_.get<1>(); }
+    bool resolved() const override { return fields_.get<2>(); }
     Attributes output() const override { return {}; }
     std::string node_name() const override { return "MetadataOperator"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Expressions expression_arguments() const override { return expressions_; }
-    Ptr copy_with_expressions(Expressions e) const override { return std::make_shared<MetadataOperator>(std::move(e), allow_, resolved_); }
-    Ptr copy_with_children(Children c) const override { check(c.empty(), "metadata leaf children"); return copy_with_expressions(expressions_); }
+    Expressions expression_arguments() const override { auto access=CurrentAccess::get();return FieldRead<std::vector<cppgc::Member<const Expression>>>::read(access,fields_.get<0>()); }
+    Ptr copy_with_expressions(Expressions e) const override { return make_node<MetadataOperator>(std::move(e), fields_.get<1>(), fields_.get<2>()); }
+    Ptr copy_with_children(Children c) const override { check(c.empty(), "metadata leaf children"); return copy_with_expressions(expression_arguments()); }
     bool same_parameters(const LogicalPlan &p) const override {
-        const auto &o = static_cast<const MetadataOperator &>(p); return allow_ == o.allow_ && resolved_ == o.resolved_;
+        const auto &o = static_cast<const MetadataOperator &>(p); return fields_.get<1>() == o.fields_.get<1>() && fields_.get<2>() == o.fields_.get<2>();
     }
-    size_t parameter_hash() const override { return size_t(allow_) + 2 * size_t(resolved_); }
+    size_t parameter_hash() const override { return size_t(fields_.get<1>()) + 2 * size_t(fields_.get<2>()); }
 private:
-    const Expressions expressions_;
-    const bool allow_, resolved_;
+    PlanningFields<std::vector<cppgc::Member<const Expression>>,bool,bool> fields_;
 };
-class Checker final : public CheckAnalysis {
-public:
-    explicit Checker(CheckAnalysisSettings settings) : CheckAnalysis({}, std::move(settings)) {}
-    std::vector<ExtendedCheck> extended_check_rules() const override { return extended; }
-    std::vector<ExtendedCheck> extended;
+class Checker final:public cspark::execution::PlanningHeapObject,public CheckAnalysis {
+    using StoredChecks=std::vector<FieldCodec<ExtendedCheck>::Stored>;
+    struct GCArgs{GCBase base;std::tuple<StoredChecks> fields;};friend struct cspark::catalyst::NodeFactory<Checker>;static GCArgs prepare(PlanningOwnerAccess &access,CheckAnalysisSettings settings){return {prepare_base(access,SubqueryValidationSettings{},std::move(settings)),{StoredChecks{}}};}
+public:Checker(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),CheckAnalysis(access,std::move(args.base)),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);CheckAnalysis::Trace(v);fields_.Trace(v);}
+    std::vector<ExtendedCheck> extended_check_rules()const override{auto access=CurrentAccess::get();return FieldRead<StoredChecks>::read(access,fields_.get<0>());}void add_extended(ExtendedCheck check)const{auto access=CurrentAccess::get();fields_.get<0>().push_back(FieldCodec<ExtendedCheck>::store(access,std::move(check)));}
     using CheckAnalysis::check_trailing_comma_in_select;
-protected:
-    bool is_view(const std::vector<std::string> &) const override { throw UnsupportedAnalysisPath("no view catalog in fixture"); }
+protected:bool is_view(const std::vector<std::string> &)const override{throw UnsupportedAnalysisPath("no view catalog in fixture");}
+private:mutable PlanningFields<StoredChecks> fields_;
+};
+class Calls final:public cspark::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<Calls>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
+public:Calls(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}void increment()const{++fields_.get<0>();}int value()const{return fields_.get<0>();}
+private:mutable PlanningFields<int> fields_;
 };
 struct Fixture {
     duckdb::DuckDB database{nullptr};
-    duckdb::Connection connection{database};
+    cspark::NativePlanningConnection owner=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));duckdb::Connection &connection=*owner.get();
     cspark::CatalystExpressionCompiler compiler{connection, AttributeSeq({})};
     CheckAnalysisSettings settings() {
         CheckAnalysisSettings s;
-        s.grouping_type_check = [this](const auto &type) { return compiler.check_grouping_type(type); };
-        s.constant_evaluator = [this](const auto &e) { return compiler.evaluate_for_folding(e); };
-        s.name_comparator = [](const std::string &a, const std::string &b) { return duckdb::Identifier(a) == duckdb::Identifier(b); };
+        auto access=CurrentAccess::get();s.grouping_type_check=ExprUtils::GroupingTypeCheck::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &owner,const duckdb::LogicalType &type){cspark::CatalystExpressionCompiler compiler(*owner.get().get(),AttributeSeq({}));return compiler.check_grouping_type(type);});
+        s.constant_evaluator=ConstantEvaluator::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &owner,const Expr &e){cspark::CatalystExpressionCompiler compiler(*owner.get().get(),AttributeSeq({}));return compiler.evaluate_for_folding(e);});
+        s.name_comparator=decltype(s.name_comparator)::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return duckdb::Identifier(a)==duckdb::Identifier(b);});
         // Ordering/set compatibility are deliberately unconfigured in this scope.
         return s;
     }
 };
 void lifecycle_and_operator_checks(Fixture &f) {
-    Checker checker(f.settings());
+    auto checker=make_node<Checker>(f.settings());
     auto child = row();
-    auto good = std::make_shared<Project>(Project::ProjectList{alias(integer(7))}, child);
-    checker.check_analysis0(good);
+    auto good = make_node<Project>(Project::ProjectList{alias(integer(7))}, child);
+    checker->check_analysis0(good);
     check(!good->analyzed() && !child->analyzed(), "body validation alone does not mark analyzed");
-    checker.check_analysis(good);
+    checker->check_analysis(good);
     check(good->analyzed() && child->analyzed(), "real successful body recursively marks analyzed");
-    auto skipped = std::make_shared<MetadataOperator>(LogicalPlan::Expressions{UnresolvedAttribute::quoted("skip")}, false);
+    auto skipped = make_node<MetadataOperator>(LogicalPlan::Expressions{UnresolvedAttribute::quoted("skip")}, false);
     skipped->set_analyzed();
-    checker.check_analysis0(skipped);
+    checker->check_analysis0(skipped);
     Origin origin; origin.line = 17; origin.start_position = 8;
-    auto bad = CurrentOrigin::with_origin(origin, [&] { return std::make_shared<Filter>(integer(7), row()); });
-    const auto failure = error([&] { checker.check_analysis(bad); }, "DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN", "42K09",
+    auto bad = CurrentOrigin::with_origin(origin, [&] { return make_node<Filter>(integer(7), row()); });
+    const auto failure = error([&] { checker->check_analysis(bad); }, "DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN", "42K09",
         {{"sqlExpr", "\"7\""}, {"filter", "\"7\""}, {"type", "\"INTEGER\""}});
     check(failure.origin.line == 17 && failure.origin.start_position == 8, "operator root origin retained");
     check(!bad->analyzed() && !bad->child()->analyzed(), "failure marks no original nodes");
-    error([&] { checker.check_analysis0(std::make_shared<Join>(row(), row(), std::make_shared<Inner>(), Expr(integer(7)))); },
+    error([&] { checker->check_analysis0(make_node<Join>(row(), row(), make_node<Inner>(), Expr(integer(7)))); },
         "JOIN_CONDITION_IS_NOT_BOOLEAN_TYPE", "42K0E", {{"joinCondition", "\"7\""}, {"conditionType", "\"INTEGER\""}});
     bad->set_analyzed();
-    checker.check_analysis0(bad); // Resolved but invalid boolean condition is skipped in ordinary checks.
-    auto unresolved = std::make_shared<MetadataOperator>(LogicalPlan::Expressions{}, false, false);
+    checker->check_analysis0(bad); // Resolved but invalid boolean condition is skipped in ordinary checks.
+    auto unresolved = make_node<MetadataOperator>(LogicalPlan::Expressions{}, false, false);
     unresolved->set_analyzed();
-    internal([&] { checker.check_analysis0(unresolved); }, "Found the unresolved operator");
-    int extended_calls = 0;
-    checker.extended.push_back([&](const Plan &) { ++extended_calls; });
-    internal([&] { checker.check_analysis0(unresolved); }, "Found the unresolved operator");
-    check(extended_calls == 1, "extended checks precede even analyzed final unresolved gate");
-    auto pending = std::make_shared<MetadataOperator>(LogicalPlan::Expressions{}, false, false);
-    checker.extended.push_back([](const Plan &) { throw AnalysisException("EXTENDED_FAILURE", "42601", {}, {}, "extended"); });
-    error([&] { checker.check_analysis(pending); }, "EXTENDED_FAILURE", "42601");
+    internal([&] { checker->check_analysis0(unresolved); }, "Found the unresolved operator");
+    auto extended_calls=make_node<Calls>();auto access=CurrentAccess::get();
+    checker->add_extended(CheckAnalysis::ExtendedCheck::make(access,extended_calls,[](PlanningOwnerAccess &,const PlanningBorrow<const Calls> &calls,const Plan &){calls->increment();}));
+    internal([&] { checker->check_analysis0(unresolved); }, "Found the unresolved operator");
+    check(extended_calls->value() == 1, "extended checks precede even analyzed final unresolved gate");
+    auto pending = make_node<MetadataOperator>(LogicalPlan::Expressions{}, false, false);
+    checker->add_extended(CheckAnalysis::ExtendedCheck::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Plan &){throw AnalysisException("EXTENDED_FAILURE", "42601", {}, {}, "extended");}));
+    error([&] { checker->check_analysis(pending); }, "EXTENDED_FAILURE", "42601");
     check(!pending->analyzed(), "extended failure precedes unresolved gate and prevents acceptance");
 }
 void limits(Fixture &f) {
-    Checker checker(f.settings());
+    auto checker=make_node<Checker>(f.settings());
     for (bool offset : {false, true}) {
         const std::string name = offset ? "offset" : "limit";
-        auto plan = [&](Expr e) -> Plan { return offset ? Plan(std::make_shared<Offset>(e, row())) : Plan(std::make_shared<GlobalLimit>(e, row())); };
-        checker.check_analysis0(plan(integer(0)));
-        checker.check_analysis0(plan(integer(std::numeric_limits<int32_t>::max())));
-        const auto folded = f.compiler.bind_cast(std::make_shared<Cast>(
-            std::make_shared<Literal>(duckdb::Value::BIGINT(2)), duckdb::LogicalType::INTEGER));
-        checker.check_analysis0(plan(folded)); // Native bound nonliteral expression, real folding evaluator.
-        error([&] { checker.check_analysis0(plan(std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER)))); },
+        auto plan = [&](Expr e) -> Plan { return offset ? Plan(make_node<Offset>(e, row())) : Plan(make_node<GlobalLimit>(e, row())); };
+        checker->check_analysis0(plan(integer(0)));
+        checker->check_analysis0(plan(integer(std::numeric_limits<int32_t>::max())));
+        const auto folded = f.compiler.bind_cast(make_node<Cast>(
+            make_node<Literal>(duckdb::Value::BIGINT(2)), duckdb::LogicalType::INTEGER));
+        checker->check_analysis0(plan(folded)); // Native bound nonliteral expression, real folding evaluator.
+        error([&] { checker->check_analysis0(plan(make_node<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER)))); },
             "INVALID_LIMIT_LIKE_EXPRESSION.IS_NULL", "42K0E", {{"name", name}, {"expr", "\"NULL::INTEGER\""}});
-        error([&] { checker.check_analysis0(plan(integer(-1))); }, "INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE", "42K0E",
+        error([&] { checker->check_analysis0(plan(integer(-1))); }, "INVALID_LIMIT_LIKE_EXPRESSION.IS_NEGATIVE", "42K0E",
             {{"name", name}, {"expr", "\"-1\""}, {"v", "-1"}});
-        error([&] { checker.check_analysis0(plan(std::make_shared<Literal>(duckdb::Value::BIGINT(1)))); },
+        error([&] { checker->check_analysis0(plan(make_node<Literal>(duckdb::Value::BIGINT(1)))); },
             "INVALID_LIMIT_LIKE_EXPRESSION.DATA_TYPE", "42K0E", {{"name", name}, {"dataType", "\"BIGINT\""}});
-        error([&] { checker.check_analysis0(plan(attribute("n"))); }, "INVALID_LIMIT_LIKE_EXPRESSION.IS_UNFOLDABLE", "42K0E", {{"name", name}});
+        error([&] { checker->check_analysis0(plan(attribute("n"))); }, "INVALID_LIMIT_LIKE_EXPRESSION.IS_UNFOLDABLE", "42K0E", {{"name", name}});
     }
-    auto offset = std::make_shared<Offset>(integer(2000000000), row());
-    error([&] { checker.check_analysis0(std::make_shared<LocalLimit>(integer(1000000000), offset)); },
+    auto offset = make_node<Offset>(integer(2000000000), row());
+    error([&] { checker->check_analysis0(make_node<LocalLimit>(integer(1000000000), offset)); },
         "SUM_OF_LIMIT_AND_OFFSET_EXCEEDS_MAX_INT", "22003", {{"limit", "1000000000"}, {"offset", "2000000000"}});
-    checker.check_analysis0(std::make_shared<LocalLimit>(integer(1), std::make_shared<Offset>(integer(2147483646), row())));
-    checker.check_analysis0(std::make_shared<Tail>(integer(1), row()));
+    checker->check_analysis0(make_node<LocalLimit>(integer(1), make_node<Offset>(integer(2147483646), row())));
+    checker->check_analysis0(make_node<Tail>(integer(1), row()));
 }
 void dependency_guards(Fixture &f) {
     auto missing = f.settings(); missing.constant_evaluator = {};
-    Checker no_evaluator(missing);
-    try { no_evaluator.check_analysis0(std::make_shared<GlobalLimit>(integer(1), row())); throw std::runtime_error("missing evaluator accepted"); }
+    auto no_evaluator=make_node<Checker>(missing);
+    try { no_evaluator->check_analysis0(make_node<GlobalLimit>(integer(1), row())); throw std::runtime_error("missing evaluator accepted"); }
     catch (const UnsupportedAnalysisPath &) {}
-    auto wrong = f.settings(); wrong.constant_evaluator = [](const Expr &) { return ConstantEvaluation::evaluated(duckdb::Value::BIGINT(1)); };
-    Checker bad_type(wrong);
-    internal([&] { bad_type.check_analysis0(std::make_shared<GlobalLimit>(integer(1), row())); }, "Native constant evaluation type differs");
-    auto failed = f.settings(); failed.constant_evaluator = [](const Expr &) { return ConstantEvaluation::failed(std::make_exception_ptr(std::runtime_error("native failure"))); };
-    Checker failure(failed);
-    try { failure.check_analysis0(std::make_shared<GlobalLimit>(integer(1), row())); throw std::logic_error("evaluation error swallowed"); }
+    auto access=CurrentAccess::get();auto wrong = f.settings();wrong.constant_evaluator=ConstantEvaluator::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &){return ConstantEvaluation::evaluated(duckdb::Value::BIGINT(1));});
+    auto bad_type=make_node<Checker>(wrong);
+    internal([&] { bad_type->check_analysis0(make_node<GlobalLimit>(integer(1), row())); }, "Native constant evaluation type differs");
+    auto failed = f.settings();failed.constant_evaluator=ConstantEvaluator::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &){return ConstantEvaluation::failed(std::make_exception_ptr(std::runtime_error("native failure")));});
+    auto failure=make_node<Checker>(failed);
+    try { failure->check_analysis0(make_node<GlobalLimit>(integer(1), row())); throw std::logic_error("evaluation error swallowed"); }
     catch (const std::runtime_error &e) { check(std::string(e.what()) == "native failure", "native evaluator failure propagates"); }
 }
 void aggregation_and_reference_priority(Fixture &f) {
-    Checker checker(f.settings());
+    auto checker=make_node<Checker>(f.settings());
     auto a = attribute("a"), b = attribute("b");
-    auto source = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a, b});
-    checker.check_analysis0(std::make_shared<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{a, alias(aggregate(b))}, source));
-    error([&] { checker.check_analysis0(std::make_shared<Aggregate>(Expression::Children{}, Aggregate::AggregateList{a}, source)); },
+    auto source = make_node<LocalRelation>(LogicalPlan::Attributes{a, b});
+    checker->check_analysis0(make_node<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{a, alias(aggregate(b))}, source));
+    error([&] { checker->check_analysis0(make_node<Aggregate>(Expression::Children{}, Aggregate::AggregateList{a}, source)); },
         "MISSING_GROUP_BY", "42803");
-    error([&] { checker.check_analysis0(std::make_shared<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{b}, source)); },
+    error([&] { checker->check_analysis0(make_node<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{b}, source)); },
         "MISSING_AGGREGATION", "42803", {{"expression", quoted(*b)}});
     auto agg = aggregate(a);
-    error([&] { checker.check_analysis0(std::make_shared<Aggregate>(Expression::Children{agg}, Aggregate::AggregateList{alias(integer(1))}, source)); },
+    error([&] { checker->check_analysis0(make_node<Aggregate>(Expression::Children{agg}, Aggregate::AggregateList{alias(integer(1))}, source)); },
         "GROUP_BY_AGGREGATE", "42903", {{"sqlExpr", agg->sql()}});
     auto absent = attribute("absent");
-    error([&] { checker.check_analysis0(std::make_shared<Aggregate>(Expression::Children{UnresolvedAttribute::quoted("ALL")},
-        Aggregate::AggregateList{alias(std::make_shared<MetadataPair>(a, aggregate(a)))}, source)); },
+    error([&] { checker->check_analysis0(make_node<Aggregate>(Expression::Children{UnresolvedAttribute::quoted("ALL")},
+        Aggregate::AggregateList{alias(make_node<MetadataPair>(a, aggregate(a)))}, source)); },
         "UNRESOLVED_ALL_IN_GROUP_BY", "42803"); // Inference helper precedes unresolved ALL attribute.
-    error([&] { checker.check_analysis0(std::make_shared<Aggregate>(Expression::Children{}, Aggregate::AggregateList{absent}, source)); },
+    error([&] { checker->check_analysis0(make_node<Aggregate>(Expression::Children{}, Aggregate::AggregateList{absent}, source)); },
         "MISSING_GROUP_BY", "42803"); // Aggregate semantic error precedes generic missingInput.
     Origin location; location.line = 4;
     auto unresolved = CurrentOrigin::with_origin(location, [] { return UnresolvedAttribute::quoted("aa"); });
-    const auto e = error([&] { checker.check_analysis0(std::make_shared<Project>(Project::ProjectList{unresolved}, source)); },
+    const auto e = error([&] { checker->check_analysis0(make_node<Project>(Project::ProjectList{unresolved}, source)); },
         "UNRESOLVED_COLUMN.WITH_SUGGESTION", "42703", {{"objectName", "`aa`"}});
     check(e.origin.line == 4 && e.parameters.at("proposal").find("`a`") != std::string::npos, "unresolved suggestions and expression origin");
-    error([&] { checker.check_analysis0(std::make_shared<Project>(Project::ProjectList{UnresolvedAttribute::quoted("missing")}, row())); },
+    error([&] { checker->check_analysis0(make_node<Project>(Project::ProjectList{UnresolvedAttribute::quoted("missing")}, row())); },
         "UNRESOLVED_COLUMN.WITHOUT_SUGGESTION", "42703");
-    auto grouping = alias(std::make_shared<Grouping>(a));
-    error([&] { checker.check_analysis0(std::make_shared<Project>(Project::ProjectList{grouping, unresolved}, source)); },
+    auto grouping = alias(make_node<Grouping>(a));
+    error([&] { checker->check_analysis0(make_node<Project>(Project::ProjectList{grouping, unresolved}, source)); },
         "UNRESOLVED_COLUMN.WITH_SUGGESTION", "42703");
-    error([&] { checker.check_analysis0(std::make_shared<Project>(Project::ProjectList{grouping}, source)); },
+    error([&] { checker->check_analysis0(make_node<Project>(Project::ProjectList{grouping}, source)); },
         "UNSUPPORTED_GROUPING_EXPRESSION", "42K0E");
-    auto unresolved_child = std::make_shared<Project>(Project::ProjectList{UnresolvedAttribute::quoted("missing")}, row());
-    error([&] { checker.check_analysis0(std::make_shared<Project>(Project::ProjectList{alias(integer(1)), alias(UnresolvedAttribute::quoted("FROM"))}, unresolved_child)); },
+    auto unresolved_child = make_node<Project>(Project::ProjectList{UnresolvedAttribute::quoted("missing")}, row());
+    error([&] { checker->check_analysis0(make_node<Project>(Project::ProjectList{alias(integer(1)), alias(UnresolvedAttribute::quoted("FROM"))}, unresolved_child)); },
         "TRAILING_COMMA_IN_SELECT", "42601"); // Top-down parser diagnostic precedes child failure.
-    const auto single_from = std::make_shared<Project>(Project::ProjectList{alias(UnresolvedAttribute::quoted("FROM"))}, row());
-    checker.check_trailing_comma_in_select(single_from);
-    error([&] { checker.check_trailing_comma_in_select(single_from, true); }, "TRAILING_COMMA_IN_SELECT", "42601");
+    const auto single_from = make_node<Project>(Project::ProjectList{alias(UnresolvedAttribute::quoted("FROM"))}, row());
+    checker->check_trailing_comma_in_select(single_from);
+    error([&] { checker->check_trailing_comma_in_select(single_from, true); }, "TRAILING_COMMA_IN_SELECT", "42601");
     for (const std::string name : {"a", "absent"}) {
         auto missing = attribute(name);
         const auto condition = name == "a" ? "RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION" : "RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT";
-        auto failure = error([&] { checker.check_analysis0(std::make_shared<Project>(Project::ProjectList{missing}, source)); },
+        auto failure = error([&] { checker->check_analysis0(make_node<Project>(Project::ProjectList{missing}, source)); },
             std::string("MISSING_ATTRIBUTES.") + condition, "XX000", {{"missingAttributes", quoted(*missing)}});
         check((failure.parameters.count("operation") != 0) == (name == "a"), "same-name missingInput category and operation field");
     }
-    internal([&] { checker.check_analysis0(std::make_shared<Join>(source, source, std::make_shared<Inner>())); }, "conflicting references in Join");
-    error([&] { checker.check_analysis0(std::make_shared<Unpivot>(Unpivot::NamedList{a}, Unpivot::Values{},
+    internal([&] { checker->check_analysis0(make_node<Join>(source, source, make_node<Inner>())); }, "conflicting references in Join");
+    error([&] { checker->check_analysis0(make_node<Unpivot>(Unpivot::NamedList{a}, Unpivot::Values{},
         std::nullopt, "variable", std::vector<std::string>{"value"}, source)); }, "UNPIVOT_REQUIRES_VALUE_COLUMNS", "42K0A");
-    error([&] { checker.check_analysis0(std::make_shared<Unpivot>(Unpivot::NamedList{a}, Unpivot::Values{{b}},
+    error([&] { checker->check_analysis0(make_node<Unpivot>(Unpivot::NamedList{a}, Unpivot::Values{{b}},
         std::nullopt, "variable", std::vector<std::string>{"first", "second"}, source)); },
         "UNPIVOT_VALUE_SIZE_MISMATCH", "428C4", {{"names", "2"}});
 }
 void metrics_and_nondeterminism(Fixture &f) {
-    Checker checker(f.settings());
+    auto checker=make_node<Checker>(f.settings());
     auto a = attribute("a");
-    auto source = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a});
+    auto source = make_node<LocalRelation>(LogicalPlan::Attributes{a});
     auto metric = [&](std::string name, Expr expression, int64_t id, Plan child) {
-        return std::make_shared<CollectMetrics>(std::move(name), CollectMetrics::Metrics{alias(expression)}, std::move(child), id);
+        return make_node<CollectMetrics>(std::move(name), CollectMetrics::Metrics{alias(expression)}, std::move(child), id);
     };
-    error([&] { checker.check_analysis0(metric("", aggregate(a), 1, source)); }, "INVALID_OBSERVED_METRICS.MISSING_NAME", "42K0E");
-    error([&] { checker.check_analysis0(metric("m", a, 1, source)); }, "INVALID_OBSERVED_METRICS.NON_AGGREGATE_FUNC_ARG_IS_ATTRIBUTE", "42K0E");
-    auto random = std::make_shared<MetadataRandom>();
-    auto frame = std::make_shared<SpecifiedWindowFrame>(RowFrame, std::make_shared<UnboundedPreceding>(), std::make_shared<CurrentRow>());
-    auto spec = std::make_shared<WindowSpecDefinition>(Expression::Children{}, SortOrder::Ordering{}, frame);
-    error([&] { checker.check_analysis0(metric("m", std::make_shared<WindowExpression>(aggregate(a), spec), 1, source)); },
+    error([&] { checker->check_analysis0(metric("", aggregate(a), 1, source)); }, "INVALID_OBSERVED_METRICS.MISSING_NAME", "42K0E");
+    error([&] { checker->check_analysis0(metric("m", a, 1, source)); }, "INVALID_OBSERVED_METRICS.NON_AGGREGATE_FUNC_ARG_IS_ATTRIBUTE", "42K0E");
+    auto random = make_node<MetadataRandom>();
+    auto frame = make_node<SpecifiedWindowFrame>(RowFrame, make_node<UnboundedPreceding>(), make_node<CurrentRow>());
+    auto spec = make_node<WindowSpecDefinition>(Expression::Children{}, SortOrder::Ordering{}, frame);
+    error([&] { checker->check_analysis0(metric("m", make_node<WindowExpression>(aggregate(a), spec), 1, source)); },
         "INVALID_OBSERVED_METRICS.WINDOW_EXPRESSIONS_UNSUPPORTED", "42K0E");
-    error([&] { checker.check_analysis0(metric("m", random, 1, source)); }, "INVALID_OBSERVED_METRICS.NON_AGGREGATE_FUNC_ARG_IS_NON_DETERMINISTIC", "42K0E");
-    checker.check_analysis0(metric("m", aggregate(random), 1, source));
-    error([&] { checker.check_analysis0(metric("m", aggregate(a, true), 1, source)); }, "INVALID_OBSERVED_METRICS.AGGREGATE_EXPRESSION_WITH_DISTINCT_UNSUPPORTED", "42K0E");
-    error([&] { checker.check_analysis0(metric("m", aggregate(a, false, Expr(Literal::true_literal())), 1, source)); }, "INVALID_OBSERVED_METRICS.AGGREGATE_EXPRESSION_WITH_FILTER_UNSUPPORTED", "42K0E");
-    error([&] { checker.check_analysis0(metric("m", aggregate(aggregate(a)), 1, source)); }, "INVALID_OBSERVED_METRICS.NESTED_AGGREGATES_UNSUPPORTED", "42K0E");
-    checker.check_analysis0(metric("m", integer(1), 1, metric("m", integer(2), 1, source)));
-    error([&] { checker.check_analysis0(metric("m", integer(1), 2, metric("m", integer(2), 1, source))); },
+    error([&] { checker->check_analysis0(metric("m", random, 1, source)); }, "INVALID_OBSERVED_METRICS.NON_AGGREGATE_FUNC_ARG_IS_NON_DETERMINISTIC", "42K0E");
+    checker->check_analysis0(metric("m", aggregate(random), 1, source));
+    error([&] { checker->check_analysis0(metric("m", aggregate(a, true), 1, source)); }, "INVALID_OBSERVED_METRICS.AGGREGATE_EXPRESSION_WITH_DISTINCT_UNSUPPORTED", "42K0E");
+    error([&] { checker->check_analysis0(metric("m", aggregate(a, false, Expr(Literal::true_literal())), 1, source)); }, "INVALID_OBSERVED_METRICS.AGGREGATE_EXPRESSION_WITH_FILTER_UNSUPPORTED", "42K0E");
+    error([&] { checker->check_analysis0(metric("m", aggregate(aggregate(a)), 1, source)); }, "INVALID_OBSERVED_METRICS.NESTED_AGGREGATES_UNSUPPORTED", "42K0E");
+    checker->check_analysis0(metric("m", integer(1), 1, metric("m", integer(2), 1, source)));
+    error([&] { checker->check_analysis0(metric("m", integer(1), 2, metric("m", integer(2), 1, source))); },
         "DUPLICATED_METRICS_NAME", "42710", {{"metricName", "m"}});
-    auto subquery = std::make_shared<ScalarSubquery>(metric("m", integer(1), 3, source));
-    auto host = std::make_shared<Project>(Project::ProjectList{alias(subquery)}, metric("m", integer(1), 1, source));
-    error([&] { checker.check_analysis0(host); }, "DUPLICATED_METRICS_NAME", "42710", {{"metricName", "m"}});
-    checker.check_analysis0(std::make_shared<MetadataOperator>(LogicalPlan::Expressions{random}, true));
-    error([&] { checker.check_analysis0(std::make_shared<MetadataOperator>(LogicalPlan::Expressions{random}, false)); },
+    auto subquery = make_node<ScalarSubquery>(metric("m", integer(1), 3, source));
+    auto host = make_node<Project>(Project::ProjectList{alias(subquery)}, metric("m", integer(1), 1, source));
+    error([&] { checker->check_analysis0(host); }, "DUPLICATED_METRICS_NAME", "42710", {{"metricName", "m"}});
+    checker->check_analysis0(make_node<MetadataOperator>(LogicalPlan::Expressions{random}, true));
+    error([&] { checker->check_analysis0(make_node<MetadataOperator>(LogicalPlan::Expressions{random}, false)); },
         "INVALID_NON_DETERMINISTIC_EXPRESSIONS", "42K0E", {{"sqlExprs", quoted(*random)}});
 }
 } // namespace
 int main() {
     try {
-        Fixture fixture;
+        cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){Fixture fixture;
         lifecycle_and_operator_checks(fixture);
         limits(fixture);
         dependency_guards(fixture);
         aggregation_and_reference_priority(fixture);
         metrics_and_nondeterminism(fixture);
+        });
         std::cout << "CheckAnalysis ordered body contracts passed\n";
         return 0;
     } catch (const std::exception &e) {
