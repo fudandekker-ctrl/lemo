@@ -21,8 +21,9 @@ namespace cspark::catalyst {
 class LogicalPlan;
 // Source analysis/MultiInstanceRelation.scala. This is a planning-node trait,
 // not a dependency on the Analyzer rule library.
-class MultiInstanceRelation {
+class MultiInstanceRelation : public cppgc::GarbageCollectedMixin {
 public:
+    void Trace(cppgc::Visitor *) const override {}
     virtual ~MultiInstanceRelation() = default;
     virtual execution::PlanningBorrow<const LogicalPlan> new_instance() const = 0;
 };
