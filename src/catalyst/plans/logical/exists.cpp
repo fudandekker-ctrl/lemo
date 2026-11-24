@@ -20,11 +20,11 @@ namespace cspark::catalyst {
 
 execution::PlanningBorrow<const PlanExpression<LogicalPlan>> Exists::with_new_plan(PlanPtr next) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<Exists>::make(access, std::move(next), outer_attrs(), expr_id(), join_cond(), hint());
+    return NodeFactory<Exists>::make(access, std::move(next), outer_attrs(), expr_id(), join_cond(), owned_hint());
 }
 execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> Exists::with_new_outer_attrs(Expressions next) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<Exists>::make(access, plan(), std::move(next), expr_id(), join_cond(), hint());
+    return NodeFactory<Exists>::make(access, plan(), std::move(next), expr_id(), join_cond(), owned_hint());
 }
 execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> Exists::with_new_hint(std::shared_ptr<const HintInfo> next) const {
     auto access = execution::CurrentAccess::get();
@@ -35,7 +35,7 @@ Expression::Ptr Exists::copy_with_children(Children children) const {
     if (children.size() != outer_attrs().size() + join_cond().size()) throw std::invalid_argument("Exists expression arity");
     Expressions outer(children.begin(), children.begin() + outer_attrs().size());
     Expressions join(children.begin() + outer_attrs().size(), children.end());
-    return NodeFactory<Exists>::make(access, plan(), std::move(outer), expr_id(), std::move(join), hint());
+    return NodeFactory<Exists>::make(access, plan(), std::move(outer), expr_id(), std::move(join), owned_hint());
 }
 Expression::Ptr Exists::compute_canonicalized() const {
     auto access = execution::CurrentAccess::get();

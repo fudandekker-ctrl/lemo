@@ -56,11 +56,11 @@ bool ListQuery::nullable() const {
 }
 execution::PlanningBorrow<const PlanExpression<LogicalPlan>> ListQuery::with_new_plan(PlanPtr next) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<ListQuery>::make(access, std::move(next), outer_attrs(), expr_id(), num_cols(), join_cond(), hint(), legacy_in_subquery_nullability());
+    return NodeFactory<ListQuery>::make(access, std::move(next), outer_attrs(), expr_id(), num_cols(), join_cond(), owned_hint(), legacy_in_subquery_nullability());
 }
 execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> ListQuery::with_new_outer_attrs(Expressions next) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<ListQuery>::make(access, plan(), std::move(next), expr_id(), num_cols(), join_cond(), hint(), legacy_in_subquery_nullability());
+    return NodeFactory<ListQuery>::make(access, plan(), std::move(next), expr_id(), num_cols(), join_cond(), owned_hint(), legacy_in_subquery_nullability());
 }
 execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> ListQuery::with_new_hint(std::shared_ptr<const HintInfo> next) const {
     auto access = execution::CurrentAccess::get();
@@ -71,7 +71,7 @@ Expression::Ptr ListQuery::copy_with_children(Children children) const {
     if (children.size() != outer_attrs().size() + join_cond().size()) throw std::invalid_argument("ListQuery expression arity");
     Expressions outer(children.begin(), children.begin() + outer_attrs().size());
     Expressions join(children.begin() + outer_attrs().size(), children.end());
-    return NodeFactory<ListQuery>::make(access, plan(), std::move(outer), expr_id(), num_cols(), std::move(join), hint(), legacy_in_subquery_nullability());
+    return NodeFactory<ListQuery>::make(access, plan(), std::move(outer), expr_id(), num_cols(), std::move(join), owned_hint(), legacy_in_subquery_nullability());
 }
 Expression::Ptr ListQuery::compute_canonicalized() const {
     auto access = execution::CurrentAccess::get();

@@ -31,6 +31,10 @@ class Exists final : public UnevaluableExpression<Predicate<SubqueryExpression<L
         auto base = prepare_base(access, std::move(plan), std::move(outer), id, std::move(join), std::move(hint));
         return {std::move(base)};
     }
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer, ExprId id, Expressions join, PreparedHint hint) {
+        auto base = prepare_base(access, std::move(plan), std::move(outer), id, std::move(join), std::move(hint));
+        return {std::move(base)};
+    }
 public:
     Exists(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : UnevaluableExpression<Predicate<SubqueryExpression<LogicalPlan>>>(access, std::move(args.base)) {}

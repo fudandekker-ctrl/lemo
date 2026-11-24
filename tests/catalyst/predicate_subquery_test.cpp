@@ -98,6 +98,78 @@ protected:
     bool same_parameters(const c::Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
 };
+using Hint=std::shared_ptr<const c::HintInfo>;
+bool same_hint_owner(const Hint &left,const Hint &right) {
+    return left.get()==right.get() && !left.owner_before(right) && !right.owner_before(left);
+}
+template<class Node> void owned_hint_contract(const cspark::execution::PlanningBorrow<const Node> &node,
+    const c::LogicalPlan::Ptr &next,const Hint &caller_hint) {
+    const Hint owned=node->hint();
+    check(owned && *owned==*caller_hint && owned.get()!=caller_hint.get() && same_hint_owner(node->hint(),owned),
+        "raw subquery hint input is deeply snapshotted and repeated getter retains the exact owned object");
+    auto planned=planning_cast<const Node>(node->with_new_plan(next));
+    auto outer=planning_cast<const Node>(node->with_new_outer_attrs({node->join_cond()[0]}));
+    auto children=planning_cast<const Node>(node->with_new_children({node->join_cond()[0],node->outer_attrs()[0]}));
+    auto cloned=planning_cast<const Node>(node->clone());
+    for(const auto &copy:{planned,outer,children,cloned}) {
+        check(copy && copy!=node && copy->expr_id()==node->expr_id(),
+            "internal subquery copies retain a distinct node and the original ExprId");
+        const Hint copy_hint=copy->hint();
+        check(same_hint_owner(copy_hint,owned) && same_hint_owner(copy->hint(),copy_hint),
+            "internal subquery copies and repeated getters preserve exact owned hint object/control block");
+    }
+    check(planned->plan()==next && outer->outer_attrs()==c::Expression::Children{node->join_cond()[0]} &&
+        outer->join_cond()==node->join_cond() && children->outer_attrs()==outer->outer_attrs() &&
+        children->join_cond()==c::Expression::Children{node->outer_attrs()[0]} && cloned->fast_equals(*node),
+        "hint identity preservation does not change plan, outer/join partitions or clone value contracts");
+    auto external=std::make_shared<const c::HintInfo>(c::HintInfo{c::SHUFFLE_HASH});
+    auto replaced=planning_cast<const Node>(node->with_new_hint(external));
+    check(replaced->hint() && *replaced->hint()==*external && replaced->hint().get()!=external.get() &&
+        replaced->hint().get()!=owned.get() && replaced->plan()==node->plan() && replaced->expr_id()==node->expr_id(),
+        "public withNewHint snapshots a new external input while retaining the original plan and identity");
+    auto resnapshotted=planning_cast<const Node>(node->with_new_hint(owned));
+    check(*resnapshotted->hint()==*owned && resnapshotted->hint().get()!=owned.get(),
+        "public withNewHint cannot turn an exposed shared pointer into a certified internal hint token");
+    auto canonical=planning_cast<const Node>(node->canonicalized());
+    check(canonical && !canonical->hint() && canonical->expr_id()==c::ExprId(0) && canonical->plan()->is_canonicalized_plan(),
+        "source subquery canonicalization drops hints and normalizes identity while canonicalizing the plan");
+}
+struct CallerHintOwner {
+    CallerHintOwner(Hint value,cspark::execution::PlanningRoot<const c::Expression> retained)
+        : hint(std::move(value)),root(std::move(retained)) {}
+    Hint hint;
+    cspark::execution::PlanningRoot<const c::Expression> root;
+};
+void caller_hint_control_block(const c::LogicalPlan::Ptr &plan,const Expr &outer,const Expr &join) {
+    auto access=cspark::execution::CurrentAccess::get();
+    auto retained=planning_node<c::Literal>(d::Value::INTEGER(37));
+    auto source=std::make_shared<const c::HintInfo>(c::HintInfo{c::BROADCAST});
+    auto caller=std::make_shared<CallerHintOwner>(source,access.export_root(Expr(retained)));
+    std::weak_ptr<CallerHintOwner> lifetime=caller;
+    Hint alias(caller,caller->hint.get());
+    auto id=c::ExprId::new_expr_id();
+    auto list=planning_node<c::ListQuery>(plan,c::Expression::Children{outer},id,1,c::Expression::Children{join},alias);
+    auto exists=planning_node<c::Exists>(plan,c::Expression::Children{outer},id,c::Expression::Children{join},alias);
+    auto scalar=planning_node<c::ScalarSubquery>(plan,c::Expression::Children{outer},id,c::Expression::Children{join},alias);
+    auto lateral=planning_node<c::LateralSubquery>(plan,c::Expression::Children{outer},id,c::Expression::Children{join},alias);
+    // The pointee is exact native HintInfo, but its caller control block owns a
+    // real external planning Root. Raw entry must sever that unrelated owner.
+    alias.reset();caller.reset();
+    check(lifetime.expired(),"all four raw hint factories detach an alias control block that owns a real planning Root");
+    for(const Hint &hint:{list->hint(),exists->hint(),scalar->hint(),lateral->hint()})
+        check(hint && *hint==*source && hint.get()!=source.get(),"detached subquery hints retain their original native value");
+    auto update_owner=std::make_shared<CallerHintOwner>(source,access.export_root(Expr(retained)));
+    std::weak_ptr<CallerHintOwner> update_lifetime=update_owner;
+    Hint update_alias(update_owner,update_owner->hint.get());
+    auto list_updated=list->with_new_hint(update_alias);
+    auto exists_updated=exists->with_new_hint(update_alias);
+    auto scalar_updated=scalar->with_new_hint(update_alias);
+    auto lateral_updated=lateral->with_new_hint(update_alias);
+    update_alias.reset();update_owner.reset();
+    check(update_lifetime.expired(),"all four public hint replacement paths detach the caller Root-owning control block");
+    for(const Hint &hint:{list_updated->hint(),exists_updated->hint(),scalar_updated->hint(),lateral_updated->hint()})
+        check(hint && *hint==*source && hint.get()!=source.get(),"replacement snapshots preserve native hint values after caller release");
+}
 void nodes() {
     auto a = planning_node<c::AttributeReference>("a", d::LogicalType::INTEGER, false);
     auto b = planning_node<c::AttributeReference>("b", d::LogicalType::VARCHAR);
@@ -162,6 +234,19 @@ void nodes() {
     auto exists_canonical = planning_cast<const c::Exists>(exists->canonicalized());
     check(exists_canonical->expr_id() == c::ExprId(0) && !exists_canonical->hint() && exists_canonical->plan()->is_canonicalized_plan(), "exists canonicalization");
     check(c::SubqueryExpression<c::LogicalPlan>::has_subquery(*query) && c::SubqueryExpression<c::LogicalPlan>::has_correlated_subquery(*exists), "existing generic subquery companions recognize new nodes");
+    owned_hint_contract(query,next,hint);
+    owned_hint_contract(exists,next,hint);
+    auto scalar_plan=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{a});
+    auto scalar=planning_node<c::ScalarSubquery>(scalar_plan,c::Expression::Children{a},id,c::Expression::Children{b},hint,
+        std::optional<bool>{true},std::optional<bool>{false});
+    auto lateral=planning_node<c::LateralSubquery>(scalar_plan,c::Expression::Children{a},id,c::Expression::Children{b},hint);
+    owned_hint_contract(scalar,next,hint);
+    owned_hint_contract(lateral,next,hint);
+    auto scalar_clone=planning_cast<const c::ScalarSubquery>(scalar->clone());
+    check(scalar_clone->may_have_count_bug()==scalar->may_have_count_bug() && scalar_clone->need_single_join()==scalar->need_single_join(),
+        "scalar hint-preserving clone also retains its original count-bug and single-join flags");
+    check(same_hint_owner(new_plan->hint(),legacy->hint()),"legacy ListQuery withNewPlan also preserves the exact original owned hint");
+    caller_hint_control_block(scalar_plan,a,b);
 }
 void join_gate() {
     auto a = planning_node<c::AttributeReference>("a", d::LogicalType::BOOLEAN);

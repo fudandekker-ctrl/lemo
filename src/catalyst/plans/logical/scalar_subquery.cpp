@@ -34,11 +34,11 @@ duckdb::LogicalType ScalarSubquery::data_type() const {
 }
 execution::PlanningBorrow<const PlanExpression<LogicalPlan>> ScalarSubquery::with_new_plan(PlanPtr next) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<ScalarSubquery>::make(access, std::move(next), outer_attrs(), expr_id(), join_cond(), hint(), may_have_count_bug(), need_single_join());
+    return NodeFactory<ScalarSubquery>::make(access, std::move(next), outer_attrs(), expr_id(), join_cond(), owned_hint(), may_have_count_bug(), need_single_join());
 }
 execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> ScalarSubquery::with_new_outer_attrs(Expressions next) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<ScalarSubquery>::make(access, plan(), std::move(next), expr_id(), join_cond(), hint(), may_have_count_bug(), need_single_join());
+    return NodeFactory<ScalarSubquery>::make(access, plan(), std::move(next), expr_id(), join_cond(), owned_hint(), may_have_count_bug(), need_single_join());
 }
 execution::PlanningBorrow<const SubqueryExpression<LogicalPlan>> ScalarSubquery::with_new_hint(std::shared_ptr<const HintInfo> next) const {
     auto access = execution::CurrentAccess::get();
@@ -49,7 +49,7 @@ Expression::Ptr ScalarSubquery::copy_with_children(Children children) const {
     if (children.size() != outer_attrs().size() + join_cond().size()) throw std::invalid_argument("ScalarSubquery expression arity");
     Expressions outer(children.begin(), children.begin() + outer_attrs().size());
     Expressions join(children.begin() + outer_attrs().size(), children.end());
-    return NodeFactory<ScalarSubquery>::make(access, plan(), std::move(outer), expr_id(), std::move(join), hint(), may_have_count_bug(), need_single_join());
+    return NodeFactory<ScalarSubquery>::make(access, plan(), std::move(outer), expr_id(), std::move(join), owned_hint(), may_have_count_bug(), need_single_join());
 }
 Expression::Ptr ScalarSubquery::compute_canonicalized() const {
     auto access = execution::CurrentAccess::get();

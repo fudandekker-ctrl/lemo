@@ -59,15 +59,21 @@ public:
     }
     virtual execution::PlanningBorrow<const SubqueryExpression> with_new_outer_attrs(Expressions) const = 0;
     const std::shared_ptr<const HintInfo> &hint() const { return fields_.template get<4>().get(); }
+    // A closed native value, not a caller-supplied shared control block. Graph
+    // rewrites can reuse this certified snapshot without re-sealing raw input.
+    QualifiedNative<std::shared_ptr<const HintInfo>> owned_hint() const { return fields_.template get<4>(); }
     virtual execution::PlanningBorrow<const SubqueryExpression> with_new_hint(std::shared_ptr<const HintInfo>) const = 0;
 protected:
     using PreparedOrigin = typename PlanExpression<PlanType>::PreparedOrigin;
+    using PreparedHint = QualifiedNative<std::shared_ptr<const HintInfo>>;
     using Fields = PlanningFields<cppgc::Member<const PlanType>, std::vector<cppgc::Member<const Expression>>, ExprId,
-        std::vector<cppgc::Member<const Expression>>, QualifiedNative<std::shared_ptr<const HintInfo>>,
+        std::vector<cppgc::Member<const Expression>>, PreparedHint,
         std::vector<cppgc::Member<const Expression>>>;
     struct PreparedBase { PreparedOrigin origin; Fields fields; };
-    static PreparedBase prepare_base(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer, ExprId id,
-            Expressions join, std::shared_ptr<const HintInfo> hint) {
+    static PreparedHint seal_hint(std::shared_ptr<const HintInfo> hint) { return qualify_native(std::move(hint)); }
+    static PreparedHint seal_hint(PreparedHint hint) { return hint; }
+    template<class Hint> static PreparedBase prepare_base(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer, ExprId id,
+            Expressions join, Hint hint) {
         auto origin = PlanExpression<PlanType>::capture_origin();
         auto children = outer;
         children.insert(children.end(), join.begin(), join.end());
@@ -79,7 +85,7 @@ protected:
         for (const auto &child : join) join_members.push_back(access.member(child));
         for (const auto &child : children) child_members.push_back(access.member(child));
         auto plan_member = access.member(plan);
-        auto native_hint = qualify_native(std::move(hint));
+        auto native_hint = seal_hint(std::move(hint));
         return {std::move(origin), Fields(std::make_tuple(plan_member, std::move(outer_members), id,
             std::move(join_members), std::move(native_hint), std::move(child_members)))};
     }

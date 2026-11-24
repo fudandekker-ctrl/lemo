@@ -30,6 +30,10 @@ class LateralSubquery final : public UnevaluableExpression<SubqueryExpression<Lo
         auto base = prepare_base(access, std::move(plan), std::move(outer), id, std::move(join), std::move(hint));
         return {std::move(base)};
     }
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanPtr plan, Expressions outer, ExprId id, Expressions join, PreparedHint hint) {
+        auto base = prepare_base(access, std::move(plan), std::move(outer), id, std::move(join), std::move(hint));
+        return {std::move(base)};
+    }
 public:
     LateralSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : UnevaluableExpression<SubqueryExpression<LogicalPlan>>(access, std::move(args.base)) {}
