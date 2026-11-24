@@ -181,7 +181,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("PushDownPredicates", [&] { return std::make_shared<PushDownPredicates>(services().predicate_comparisons); });
     append("PushDownLeftSemiAntiJoin", [&] { return std::make_shared<PushDownLeftSemiAntiJoin>(services().semi_anti_push_down); });
     append("PushLeftSemiLeftAntiThroughJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushLeftSemiLeftAntiThroughJoin>::make(access); }(); });
-    append("OptimizeJoinCondition", [&] { return std::make_shared<OptimizeJoinCondition>(services().join_condition_equality); });
+    append("OptimizeJoinCondition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeJoinCondition>::make(access, services().join_condition_equality); }(); });
     append("LimitPushDown", [&] { return std::make_shared<LimitPushDown>(services().limit_push_down); });
     append("LimitPushDownThroughWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LimitPushDownThroughWindow>::make(access, services().window_group_limit.top_k_sort_fallback_threshold); }(); });
     append("ColumnPruning", [&] { return std::make_shared<ColumnPruning>(services().column_pruning); });
@@ -201,11 +201,11 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("ConstantPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantPropagation>::make(access); }(); });
     append("FoldablePropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<FoldablePropagation>::make(access); }(); });
     append("OptimizeIn", [&] { return std::make_shared<OptimizeIn>(services().in_set_conversion_threshold, services().optimize_in); });
-    append("ConstantFolding", [&] { return std::make_shared<ConstantFolding>(services().constant_evaluator, prevent_constant_folding_for_count_bug()); });
-    append("EliminateAggregateFilter", [&] { return std::make_shared<EliminateAggregateFilter>(services().empty_aggregate); });
+    append("ConstantFolding", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantFolding>::make(access, services().constant_evaluator, prevent_constant_folding_for_count_bug()); }(); });
+    append("EliminateAggregateFilter", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateAggregateFilter>::make(access, services().empty_aggregate); }(); });
     append("LikeSimplification", [&] { return std::make_shared<LikeSimplification>(services().like_simplification); });
     append("BooleanSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access, services().predicate_comparisons); }(); });
-    append("SimplifyConditionals", [&] { return std::make_shared<SimplifyConditionals>(services().collapse_project.null_safe_equality); });
+    append("SimplifyConditionals", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyConditionals>::make(access, services().collapse_project.null_safe_equality); }(); });
     append("SimplifyBinaryComparison", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyBinaryComparison>::make(access); }(); });
     append("ReplaceNullWithFalseInPredicate", [&] { return std::make_shared<ReplaceNullWithFalseInPredicate>(); });
     append("PruneFilters", [&] { return std::make_shared<PruneFilters>(services().prune_filters); });
@@ -216,8 +216,8 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("RemoveRedundantAliases", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, services().exclude_subquery_refs_from_remove_redundant_aliases); }(); });
     append("RemoveRedundantAggregates", [&] { return std::make_shared<RemoveRedundantAggregates>(services().distinct_keys, services().alias_projection); });
     append("RemoveNoopOperators", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }(); });
-    append("OptimizeUpdateFields", [&] { return std::make_shared<OptimizeUpdateFields>(services().update_fields_binder); });
-    append("SimplifyExtractValueOps", [&] { return std::make_shared<SimplifyExtractValueOps>(services().collapse_project.equality, services().collapse_project.map_keys); });
+    append("OptimizeUpdateFields", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, services().update_fields_binder); }(); });
+    append("SimplifyExtractValueOps", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyExtractValueOps>::make(access, services().collapse_project.equality, services().collapse_project.map_keys); }(); });
     append("CombineConcats", [&] { return std::make_shared<CombineConcats>(services().combine_concats); });
     append("PushdownPredicatesAndPruneColumnsForCTEDef", [&] { return std::make_shared<PushdownPredicatesAndPruneColumnsForCTEDef>(services().collapse_project); });
     return result;

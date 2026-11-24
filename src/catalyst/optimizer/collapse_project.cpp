@@ -33,9 +33,9 @@ protected:
     std::string name() const override { return "org.apache.spark.sql.catalyst.optimizer.CollapseProject.SimplifyExtractValueExecutor"; }
     std::vector<Batch> batches() const override {
         return {{"SimplifyExtractValueOps", fixed_point(10), {
-            std::make_shared<SimplifyExtractValueOps>(options_.equality, options_.map_keys),
-            std::make_shared<ConstantFolding>(options_.constant_evaluator),
-            std::make_shared<SimplifyConditionals>(options_.null_safe_equality)}}};
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyExtractValueOps>::make(access, options_.equality, options_.map_keys); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantFolding>::make(access, options_.constant_evaluator); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyConditionals>::make(access, options_.null_safe_equality); }()}}};
     }
 private:
     const CollapseProjectOptions &options_;

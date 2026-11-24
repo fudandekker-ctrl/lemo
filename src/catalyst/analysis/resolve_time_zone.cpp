@@ -20,9 +20,9 @@
 #include "cspark/catalyst/expressions/list_query.hpp"
 namespace cspark::catalyst {
 std::optional<Expression::Ptr> ResolveTimeZone::transform_time_zone_exprs(const Expression::Ptr &e) const {
-    if (const auto aware=dynamic_cast<const TimeZoneAwareExpression *>(e.get()); aware && !aware->time_zone_id())
-        return aware->with_time_zone(zone_());
-    if (const auto list=std::dynamic_pointer_cast<const ListQuery>(e)) return list->with_new_plan(apply(list->plan()));
+    if (const auto aware=dynamic_cast<const TimeZoneAwareExpression *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); aware && !aware->time_zone_id())
+        return aware->with_time_zone(zone_value()());
+    if (const auto list=CurrentAccess::get().cast<const ListQuery>(e)) return list->with_new_plan(apply(list->plan()));
     return {};
 }
 LogicalPlan::Ptr ResolveTimeZone::apply(const Ptr &plan) const {

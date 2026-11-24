@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/rules/rule.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
@@ -25,12 +26,21 @@ class EliminateAggregateFilter final : public Rule<LogicalPlan> {
 public:
     // Source initialize -> evaluate with no updates, delegated to the backend.
     // Query-owned service only; no evaluator or live state is retained in LP.
-    using EmptyEvaluator = std::function<duckdb::Value(const AggregateFunction &)>;
-    explicit EliminateAggregateFilter(EmptyEvaluator evaluate_empty = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.EliminateAggregateFilter"),
-          evaluate_empty_(std::move(evaluate_empty)) {}
+    using EmptyEvaluator = PlanningClosure<duckdb::Value(const AggregateFunction &)>;
+private:
+    struct GCArgs { std::string rule_name; std::tuple<typename FieldCodec<EmptyEvaluator>::Stored> fields; };
+    friend struct NodeFactory<EliminateAggregateFilter>;
+    static GCArgs prepare(PlanningOwnerAccess &access, EmptyEvaluator evaluate_empty = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.EliminateAggregateFilter");
+        return {std::move(rule_name), {FieldCodec<EmptyEvaluator>::store(access, evaluate_empty)}};
+    }
+public:
+    EliminateAggregateFilter(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const EmptyEvaluator evaluate_empty_;
+    EmptyEvaluator evaluate_empty_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<EmptyEvaluator>::Stored>::read(access, fields_.get<0>()); }
+    PlanningFields<typename FieldCodec<EmptyEvaluator>::Stored> fields_;
 };
 } // namespace cspark::catalyst

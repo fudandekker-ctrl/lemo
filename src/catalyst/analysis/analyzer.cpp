@@ -70,7 +70,7 @@ Analyzer::Batch Analyzer::substitution_batch() const {
     cte.legacy_inline_cte_in_commands = configuration_.resolver_guard.legacy_inline_cte_in_commands;
     cte.resolver = configuration_.single_pass_resolver.name_scope.name_comparator;
     return {"Substitution", analyzer_fixed_point(), {
-        std::make_shared<OptimizeUpdateFields>(configuration_.update_fields_binder),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, configuration_.update_fields_binder); }(),
         std::make_shared<CTESubstitution>(std::move(cte)),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowsSubstitution>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateUnions>::make(access); }(),
@@ -230,7 +230,7 @@ Analyzer::Batch Analyzer::resolution_batch() const {
     if (s.inline_table_types) rules.push_back(std::make_shared<ResolveInlineTables>(s.inline_table_types, s.inline_table_evaluator));
     rules.push_back(std::make_shared<ResolveLambdaVariables>(ResolveLambdaVariables::Options{
         configuration_.resolver_guard.case_sensitive_analysis, false}));
-    rules.push_back(std::make_shared<ResolveTimeZone>([] { return sql::internal::SQLConf::get()->session_local_time_zone(); }));
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveTimeZone>::make(access, [] { return sql::internal::SQLConf::get()->session_local_time_zone(); }); }());
     rules.push_back(resolve_random_seed_rule_);
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveBinaryArithmetic>::make(access); }());
     rules.push_back(std::make_shared<ResolveUnion>(ResolveUnion::Options{

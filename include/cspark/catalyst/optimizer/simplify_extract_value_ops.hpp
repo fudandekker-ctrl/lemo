@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/rules/rule.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/expressions/conditional_expressions.hpp"
@@ -26,16 +27,27 @@ class SimplifyExtractValueOps final : public Rule<LogicalPlan> {
 public:
     // Backend proof of map key validation and equality compatibility only.
     // Matching, traversal, discarded-value and repeated-key policy stay here.
-    using MapKeyProof = std::function<bool(const CreateMap &, const Expression::Ptr &)>;
-    explicit SimplifyExtractValueOps(CaseKeyWhen::EqualityFactory equality = {}, MapKeyProof map_keys = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.SimplifyExtractValueOps"),
-          equality_(std::move(equality)), map_keys_(std::move(map_keys)) {}
+    using MapKeyProof = PlanningClosure<bool(const CreateMap &, const Expression::Ptr &)>;
+private:
+    struct GCArgs { std::string rule_name; std::tuple<typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored, typename FieldCodec<MapKeyProof>::Stored> fields; };
+    friend struct NodeFactory<SimplifyExtractValueOps>;
+    static GCArgs prepare(PlanningOwnerAccess &access, CaseKeyWhen::EqualityFactory equality = {}, MapKeyProof map_keys = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.SimplifyExtractValueOps");
+        return {std::move(rule_name), {FieldCodec<CaseKeyWhen::EqualityFactory>::store(access, equality), FieldCodec<MapKeyProof>::store(access, map_keys)}};
+    }
+public:
+    SimplifyExtractValueOps(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     static bool discardable(const Expression::Ptr &);
     static bool others_discardable(const Expression::Children &, std::optional<size_t> keep = {});
     std::optional<Expression::Ptr> simplify(const Expression::Ptr &) const;
-    const CaseKeyWhen::EqualityFactory equality_;
-    const MapKeyProof map_keys_;
+
+private:
+    CaseKeyWhen::EqualityFactory equality_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored>::read(access, fields_.get<0>()); }
+    MapKeyProof map_keys_value() const { auto access = CurrentAccess::get(); return FieldRead<typename FieldCodec<MapKeyProof>::Stored>::read(access, fields_.get<1>()); }
+    PlanningFields<typename FieldCodec<CaseKeyWhen::EqualityFactory>::Stored, typename FieldCodec<MapKeyProof>::Stored> fields_;
 };
 } // namespace cspark::catalyst

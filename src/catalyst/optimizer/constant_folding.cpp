@@ -26,20 +26,20 @@
 
 namespace cspark::catalyst {
 bool ConstantFolding::has_no_side_effect(const Expression::Ptr &expression) {
-    if (dynamic_cast<const Attribute *>(expression.get()) || dynamic_cast<const Literal *>(expression.get())) return true;
-    if (const auto *cast = dynamic_cast<const Cast *>(expression.get())) {
+    if (dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return true;
+    if (const auto *cast = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         // Native CAST does not share Spark's !ansiEnabled => nonthrowing rule.
         return cast->binding_matches_input() && !cast->native_binding()->can_throw &&
             cast->deterministic() && has_no_side_effect(cast->child());
     }
-    if (dynamic_cast<const NoThrow *>(expression.get()) && expression->deterministic()) {
+    if (dynamic_cast<const NoThrow *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && expression->deterministic()) {
         return std::all_of(expression->children().begin(), expression->children().end(), has_no_side_effect);
     }
     return false;
 }
 Expression::Ptr ConstantFolding::try_fold(const Expression::Ptr &expression, bool conditional) const {
-    if (!evaluator_) throw std::logic_error("ConstantFolding requires native constant evaluation");
-    const auto outcome = evaluator_(expression->fresh_copy_if_contains_stateful_expression());
+    if (!evaluator_value()) throw std::logic_error("ConstantFolding requires native constant evaluation");
+    const auto outcome = evaluator_value()(expression->fresh_copy_if_contains_stateful_expression());
     if (const auto error = outcome.error()) {
         if (!conditional) std::rethrow_exception(error);
         expression->set_tag_value(FAILED_TO_EVALUATE, std::monostate{});
@@ -49,36 +49,36 @@ Expression::Ptr ConstantFolding::try_fold(const Expression::Ptr &expression, boo
     if (!value) return expression; // Native capability gate, without a failed-evaluation tag.
     if (!value->type().EqualsIncludingCollation(expression->data_type()))
         throw std::logic_error("ConstantFolding native result type differs from expression");
-    return std::make_shared<Literal>(*value, expression->type_annotations());
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, *value, expression->type_annotations()); }();
 }
 Expression::Ptr ConstantFolding::constant_folding(const Expression::Ptr &expression, bool conditional) const {
     // Preserve the source case order. A nonfoldable conditional marks *all*
     // children conditional, including its predicate, and is not retried here.
-    if (dynamic_cast<const ConditionalExpression *>(expression.get()) && !expression->foldable()) {
+    if (dynamic_cast<const ConditionalExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !expression->foldable()) {
         return expression->map_children([&](const auto &child) { return constant_folding(child, true); });
     }
-    if (dynamic_cast<const Literal *>(expression.get())) return expression;
-    if (const auto *size = dynamic_cast<const Size *>(expression.get())) {
+    if (dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return expression;
+    if (const auto *size = dynamic_cast<const Size *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         const auto &constructor = size->child();
-        const auto *array = dynamic_cast<const CreateArray *>(constructor.get());
-        const auto *map = dynamic_cast<const CreateMap *>(constructor.get());
+        const auto *array = dynamic_cast<const CreateArray *>([&] { const auto planning_checked_borrow = constructor; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+        const auto *map = dynamic_cast<const CreateMap *>([&] { const auto planning_checked_borrow = constructor; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         // Native map() validates NULL/duplicate keys. Source structural length
         // alone cannot prove its execution is removable.
-        if ((array || map) && dynamic_cast<const NoThrow *>(constructor.get()) &&
+        if ((array || map) && dynamic_cast<const NoThrow *>([&] { const auto planning_checked_borrow = constructor; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) &&
             std::all_of(constructor->children().begin(), constructor->children().end(), has_no_side_effect)) {
             const size_t length = constructor->children().size() / (map ? 2 : 1);
             if (length > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
                 throw std::overflow_error("collection length exceeds Size INTEGER result");
-            return std::make_shared<Literal>(duckdb::Value::INTEGER(static_cast<int32_t>(length)));
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(static_cast<int32_t>(length))); }();
         }
     }
     if (expression->get_tag_value(FAILED_TO_EVALUATE)) return expression;
     if (expression->foldable()) return try_fold(expression, conditional);
-    if (const auto *subquery = dynamic_cast<const ScalarSubquery *>(expression.get())) {
-        if (prevent_count_bug_folding_ && subquery->may_have_count_bug().value_or(false)) return expression;
+    if (const auto *subquery = dynamic_cast<const ScalarSubquery *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+        if (prevent_count_bug_folding_value() && subquery->may_have_count_bug().value_or(false)) return expression;
         const auto rows = subquery->plan()->max_rows();
-        if (rows && *rows == 0) return std::make_shared<Literal>(
-            duckdb::Value(subquery->data_type()), subquery->type_annotations());
+        if (rows && *rows == 0) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access,
+            duckdb::Value(subquery->data_type()), subquery->type_annotations()); }();
     }
     auto rewritten = expression->map_children([&](const auto &child) { return constant_folding(child, conditional); });
     return rewritten->foldable() ? try_fold(rewritten, conditional) : rewritten;

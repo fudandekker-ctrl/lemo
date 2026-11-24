@@ -18,27 +18,27 @@
 #include "cspark/catalyst/optimizer/update_fields.hpp"
 #include <unordered_map>
 namespace cspark::catalyst {
-std::shared_ptr<const UpdateFields> OptimizeUpdateFields::prepare(const UpdateFields &original,
+PlanningBorrow<const UpdateFields> OptimizeUpdateFields::prepare(const UpdateFields &original,
     Expression::Ptr input, UpdateFields::Operations ops) const {
-    auto result = std::make_shared<const UpdateFields>(std::move(input), std::move(ops));
+    auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateFields>::make(access, std::move(input), std::move(ops)); }();
     if (!original.native_binding()) return result;
-    if (!binder_) throw std::logic_error("OptimizeUpdateFields requires native binding service");
-    auto bound = binder_(result);
-    if (!bound || bound->children() != result->children() || !bound->binding_matches_input() ||
+    if (!binder_value()) throw std::logic_error("OptimizeUpdateFields requires native binding service");
+    auto bound = binder_value()(result);
+    if (!bound || !std::equal(bound->children().begin(), bound->children().end(), result->children().begin(), result->children().end()) || !bound->binding_matches_input() ||
         !bound->data_type().EqualsIncludingCollation(original.data_type()) ||
         !same_type_annotations(bound->type_annotations(), original.type_annotations()))
         throw std::logic_error("UpdateFields binder changed the output contract");
     return bound;
 }
 std::optional<Expression::Ptr> OptimizeUpdateFields::optimize_update_fields(const Expression::Ptr &expression) const {
-    const auto *update = dynamic_cast<const UpdateFields *>(expression.get());
+    const auto *update = dynamic_cast<const UpdateFields *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!update) return {};
     bool all_with = !update->field_ops().empty();
     std::optional<bool> sensitive;
     std::vector<std::string> names;
-    std::unordered_map<std::string, std::shared_ptr<const WithField>> last;
+    std::unordered_map<std::string, PlanningBorrow<const WithField>> last;
     for (const auto &op : update->field_ops()) {
-        auto field = std::dynamic_pointer_cast<const WithField>(op);
+        auto field = CurrentAccess::get().cast<const WithField>(op);
         if (!field || (sensitive && *sensitive != field->case_sensitive())) { all_with = false; break; }
         sensitive = field->case_sensitive();
         const auto key = field->normalized_name(field->name());
@@ -52,7 +52,7 @@ std::optional<Expression::Ptr> OptimizeUpdateFields::optimize_update_fields(cons
         for (const auto &name : names) ops.push_back(last.at(name));
         return prepare(*update, update->struct_expr(), std::move(ops));
     }
-    if (const auto *inner = dynamic_cast<const UpdateFields *>(update->struct_expr().get())) {
+    if (const auto *inner = dynamic_cast<const UpdateFields *>([&] { const auto planning_checked_borrow = update->struct_expr(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         // Native struct extraction/NULL guards can still execute inner values
         // that an outer update replaces. Preserve their errors and evaluation.
         if (!inner->deterministic() || inner->throwable()) return {};
@@ -73,7 +73,7 @@ LogicalPlan::Ptr ReplaceUpdateFieldsExpression::apply(const Ptr &plan) const {
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::UPDATE_FIELDS);
     }, unknown_rule_id, [](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (const auto *update = dynamic_cast<const UpdateFields *>(expression.get())) return update->eval_expr();
+        if (const auto *update = dynamic_cast<const UpdateFields *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return update->eval_expr();
         return {};
     });
 }
