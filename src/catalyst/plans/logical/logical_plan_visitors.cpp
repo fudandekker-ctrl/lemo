@@ -52,7 +52,7 @@ public:
         return visit_unary_node(plan);
     }
     Statistics visit_distinct(const Distinct &distinct) const override {
-        if(basic_){auto output=distinct.child()->output();auto aggregate=std::make_shared<Aggregate>(LogicalPlan::Expressions(output.begin(),output.end()),Aggregate::AggregateList(output.begin(),output.end()),distinct.child());return visit_aggregate(*aggregate);}
+        if(basic_){auto output=distinct.child()->output();auto access=CurrentAccess::get();auto aggregate=NodeFactory<Aggregate>::make(access,LogicalPlan::Expressions(output.begin(),output.end()),Aggregate::AggregateList(output.begin(),output.end()),distinct.child());return visit_aggregate(*aggregate);}
         return visit_unary_node(distinct);
     }
     Statistics visit_except(const Except &plan) const override { return plan.left()->stats(options_); }
@@ -88,10 +88,10 @@ public:
             return DefaultStatisticsVisitor(options_, false).visit_join(join);
         }
         const auto &type = join.join_type();
-        if (dynamic_cast<const LeftAnti *>(type.get()) || dynamic_cast<const LeftSemi *>(type.get()))
+        if (CurrentAccess::get().cast<const LeftAnti>(type) || CurrentAccess::get().cast<const LeftSemi>(type))
             return join.left()->stats(options_);
-        if (dynamic_cast<const Inner *>(type.get()) || dynamic_cast<const LeftOuter *>(type.get()) ||
-            dynamic_cast<const RightOuter *>(type.get()) || dynamic_cast<const FullOuter *>(type.get())) {
+        if (CurrentAccess::get().cast<const Inner>(type) || CurrentAccess::get().cast<const LeftOuter>(type) ||
+            CurrentAccess::get().cast<const RightOuter>(type) || CurrentAccess::get().cast<const FullOuter>(type)) {
             if (const auto keys = ExtractEquiJoinKeys::unapply(join, options_.distinct_keys.default_literal)) {
                 const auto unique = [&](const LogicalPlan::Ptr &child, const Expression::Children &join_keys) {
                     for (const auto &key : child->distinct_keys(options_.distinct_keys)) {
@@ -153,7 +153,7 @@ public:
     Statistics visit_with_cte(const WithCTE &plan) const override { return plan.plan()->stats(options_); }
 private:
     int32_t evaluate_integer(const Expression::Ptr &expression) const {
-        if (const auto literal = std::dynamic_pointer_cast<const Literal>(expression)) {
+        if (const auto literal = CurrentAccess::get().cast<const Literal>(expression)) {
             if (literal->value().IsNull() || literal->value().type() != duckdb::LogicalType::INTEGER)
                 throw std::invalid_argument("statistics row boundary requires a non-NULL native INTEGER");
             return literal->value().GetValue<int32_t>();
@@ -231,16 +231,16 @@ public:
             for (const auto &key : keys) if (key.difference(join_keys.iterator()).empty()) return true;
             return false;
         };
-        const bool inner = dynamic_cast<const Inner *>(join.join_type().get());
+        const bool inner = bool(CurrentAccess::get().cast<const Inner>(join.join_type()));
         if (inner && unique(left, left_join) && unique(join.right()->distinct_keys(options_), right_join)) {
             auto result = left;
             const auto right = join.right()->distinct_keys(options_);
             result.insert(right.begin(), right.end());
             return result;
         }
-        if ((inner || dynamic_cast<const LeftOuter *>(join.join_type().get())) &&
+        if ((inner || CurrentAccess::get().cast<const LeftOuter>(join.join_type())) &&
             unique(join.right()->distinct_keys(options_), right_join)) return left;
-        if ((inner || dynamic_cast<const RightOuter *>(join.join_type().get())) && unique(left, left_join))
+        if ((inner || CurrentAccess::get().cast<const RightOuter>(join.join_type())) && unique(left, left_join))
             return join.right()->distinct_keys(options_);
         return visit_default(join);
     }

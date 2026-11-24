@@ -84,24 +84,24 @@ public:
     }
 private:
     Probability selectivity(const Expr &condition, bool update) {
-        if (const auto *node = dynamic_cast<const And *>(condition.get())) {
+        if (const auto node = CurrentAccess::get().cast<const And>(condition)) {
             const auto left = selectivity(node->left(), update).value_or(1.0);
             const auto right = selectivity(node->right(), update).value_or(1.0);
             return left * right;
         }
-        if (const auto *node = dynamic_cast<const Or *>(condition.get())) {
+        if (const auto node = CurrentAccess::get().cast<const Or>(condition)) {
             const auto left = selectivity(node->left(), false).value_or(1.0);
             const auto right = selectivity(node->right(), false).value_or(1.0);
             return left + right - left * right;
         }
-        if (const auto *node = dynamic_cast<const Not *>(condition.get())) {
+        if (const auto node = CurrentAccess::get().cast<const Not>(condition)) {
             const auto &child = node->child();
-            if (const auto *conjunction = dynamic_cast<const And *>(child.get()))
-                return selectivity(std::make_shared<Or>(std::make_shared<Not>(conjunction->left()), std::make_shared<Not>(conjunction->right())), false);
-            if (const auto *disjunction = dynamic_cast<const Or *>(child.get()))
-                return selectivity(std::make_shared<And>(std::make_shared<Not>(disjunction->left()), std::make_shared<Not>(disjunction->right())), false);
-            if (const auto *negation = dynamic_cast<const Not *>(child.get())) return selectivity(negation->child(), false);
-            if (const auto *literal = dynamic_cast<const Literal *>(child.get()); literal && literal->value().IsNull())
+            if (const auto conjunction = CurrentAccess::get().cast<const And>(child))
+                return selectivity([&] { auto access = CurrentAccess::get(); return NodeFactory<Or>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, conjunction->left()); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, conjunction->right()); }()); }(), false);
+            if (const auto disjunction = CurrentAccess::get().cast<const Or>(child))
+                return selectivity([&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, disjunction->left()); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, disjunction->right()); }()); }(), false);
+            if (const auto negation = CurrentAccess::get().cast<const Not>(child)) return selectivity(negation->child(), false);
+            if (const auto literal = CurrentAccess::get().cast<const Literal>(child); literal && literal->value().IsNull())
                 return bound_probability(0.0);
             const auto probability = selectivity(child, false);
             return probability ? Probability(1.0 - *probability) : Probability{};
@@ -110,42 +110,42 @@ private:
         return probability ? Probability(bound_probability(*probability)) : Probability{};
     }
     Probability single(const Expr &condition, bool update) {
-        if (const auto *literal = dynamic_cast<const Literal *>(condition.get())) {
+        if (const auto literal = CurrentAccess::get().cast<const Literal>(condition)) {
             if (literal->value().IsNull()) return 0.0;
             if (literal->data_type().id() == duckdb::LogicalTypeId::BOOLEAN) return literal->value().GetValue<bool>() ? 1.0 : 0.0;
             return {};
         }
-        if (const auto *comparison = dynamic_cast<const BinaryComparison *>(condition.get())) {
+        if (const auto comparison = CurrentAccess::get().cast<const BinaryComparison>(condition)) {
             const auto kind = comparison_kind(*comparison);
             if (kind) {
-                const auto left = std::dynamic_pointer_cast<const Attribute>(comparison->left());
-                const auto right = std::dynamic_pointer_cast<const Attribute>(comparison->right());
-                const auto left_literal = std::dynamic_pointer_cast<const Literal>(comparison->left());
-                const auto right_literal = std::dynamic_pointer_cast<const Literal>(comparison->right());
+                const auto left = CurrentAccess::get().cast<const Attribute>(comparison->left());
+                const auto right = CurrentAccess::get().cast<const Attribute>(comparison->right());
+                const auto left_literal = CurrentAccess::get().cast<const Literal>(comparison->left());
+                const auto right_literal = CurrentAccess::get().cast<const Literal>(comparison->right());
                 if (left && right_literal) return equality(*kind) ? equal(left, *right_literal, update) : binary(*kind, left, *right_literal, update);
                 if (right && left_literal) return equality(*kind) ? equal(right, *left_literal, update) : binary(reverse(*kind), right, *left_literal, update);
                 if (left && right) return two_columns(*kind, left, right, update);
             }
         }
-        if (const auto *in = dynamic_cast<const In *>(condition.get())) {
-            auto attribute = std::dynamic_pointer_cast<const Attribute>(in->value());
+        if (const auto in = CurrentAccess::get().cast<const In>(condition)) {
+            auto attribute = CurrentAccess::get().cast<const Attribute>(in->value());
             if (attribute && in->in_set_convertible()) {
                 std::vector<duckdb::Value> values;
                 for (const auto &item : in->list()) values.push_back(static_cast<const Literal &>(*item).value());
                 return in_set(attribute, LiteralValueSet(std::move(values)), update);
             }
         }
-        if (const auto *in = dynamic_cast<const InSet *>(condition.get())) {
-            auto attribute = std::dynamic_pointer_cast<const Attribute>(in->child());
+        if (const auto in = CurrentAccess::get().cast<const InSet>(condition)) {
+            auto attribute = CurrentAccess::get().cast<const Attribute>(in->child());
             if (attribute) return in_set(attribute, in->hset(), update);
         }
-        if (dynamic_cast<const LeafNode *>(filter_.child().get())) {
-            if (const auto *node = dynamic_cast<const IsNull *>(condition.get())) {
-                auto attribute = std::dynamic_pointer_cast<const Attribute>(node->child());
+        if (CurrentAccess::get().cast<const LeafNode>(filter_.child())) {
+            if (const auto node = CurrentAccess::get().cast<const IsNull>(condition)) {
+                auto attribute = CurrentAccess::get().cast<const Attribute>(node->child());
                 if (attribute) return null_check(attribute, true, update);
             }
-            if (const auto *node = dynamic_cast<const IsNotNull *>(condition.get())) {
-                auto attribute = std::dynamic_pointer_cast<const Attribute>(node->child());
+            if (const auto node = CurrentAccess::get().cast<const IsNotNull>(condition)) {
+                auto attribute = CurrentAccess::get().cast<const Attribute>(node->child());
                 if (attribute) return null_check(attribute, false, update);
             }
         }

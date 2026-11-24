@@ -274,9 +274,9 @@ AttributeMap<ColumnStat>::Entries EstimationUtils::get_alias_stats(const Express
         const AttributeMap<ColumnStat> &attribute_stats, const BigInt &rows, const ConstantEvaluator &evaluator) {
     AttributeMap<ColumnStat>::Entries result;
     for (const auto &expression : expressions) {
-        const auto alias = std::dynamic_pointer_cast<const Alias>(expression);
+        const auto alias = CurrentAccess::get().cast<const Alias>(expression);
         if (!alias) continue;
-        const auto attribute = std::dynamic_pointer_cast<const Attribute>(alias->child());
+        const auto attribute = CurrentAccess::get().cast<const Attribute>(alias->child());
         if (attribute && attribute_stats.contains(*attribute)) {
             result.emplace_back(alias->to_attribute(), attribute_stats.get(*attribute).value());
             continue;
@@ -284,7 +284,7 @@ AttributeMap<ColumnStat>::Entries EstimationUtils::get_alias_stats(const Express
         const auto &child = alias->child();
         if (!child->foldable() || !child->deterministic()) continue;
         auto evaluate = [&]() -> duckdb::Value {
-            if (const auto literal = std::dynamic_pointer_cast<const Literal>(child)) return literal->value();
+            if (const auto literal = CurrentAccess::get().cast<const Literal>(child)) return literal->value();
             if (!evaluator) throw std::logic_error("native constant evaluator is required for alias statistics");
             const auto outcome = evaluator(child);
             if (outcome.error()) std::rethrow_exception(outcome.error());

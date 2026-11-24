@@ -22,13 +22,13 @@
 namespace cspark::catalyst {
 bool PredicateHelper::can_evaluate_within_join(const Expression::Ptr &expression) {
     if (!expression->deterministic()) return false;
-    if (dynamic_cast<const ListQuery *>(expression.get()) || dynamic_cast<const Exists *>(expression.get())) return false;
-    if (dynamic_cast<const SubqueryExpression<LogicalPlan> *>(expression.get())) return expression->children().empty();
-    if (dynamic_cast<const AttributeReference *>(expression.get())) return true;
+    if (CurrentAccess::get().cast<const ListQuery>(expression) || CurrentAccess::get().cast<const Exists>(expression)) return false;
+    if (CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(expression)) return expression->children().empty();
+    if (CurrentAccess::get().cast<const AttributeReference>(expression)) return true;
     // Spark's PythonUDF bypass is specific to its separate Python execution
     // operators, which are outside this native backend. DuckDB callables use
     // their native determinism facts and ordinary recursive child checks.
-    if (dynamic_cast<const detail::UnevaluableMarker *>(expression.get())) return false;
+    if (dynamic_cast<const detail::UnevaluableMarker *>(&*expression)) return false;
     for (const auto &child : expression->children()) if (!can_evaluate_within_join(child)) return false;
     return true;
 }

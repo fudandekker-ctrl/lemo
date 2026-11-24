@@ -28,7 +28,7 @@
 namespace cspark::catalyst {
 namespace {
 using Entries = AttributeMap<ColumnStat>::Entries;
-using Key = std::shared_ptr<const AttributeReference>;
+using Key = PlanningBorrow<const AttributeReference>;
 using KeyPairs = std::vector<std::pair<Key, Key>>;
 int64_t average_length(int64_t left, int64_t right) {
     // Scala Long addition wraps before /2; never invoke signed C++ overflow.
@@ -51,10 +51,10 @@ public:
         : join_(join), options_(options), left_(join.left()->stats(options)), right_(join.right()->stats(options)) {}
     std::optional<Statistics> estimate() {
         const auto &type = join_.join_type();
-        if (dynamic_cast<const Inner *>(type.get()) || dynamic_cast<const Cross *>(type.get()) ||
-            dynamic_cast<const LeftOuter *>(type.get()) || dynamic_cast<const RightOuter *>(type.get()) || dynamic_cast<const FullOuter *>(type.get()))
+        if (CurrentAccess::get().cast<const Inner>(type) || CurrentAccess::get().cast<const Cross>(type) ||
+            CurrentAccess::get().cast<const LeftOuter>(type) || CurrentAccess::get().cast<const RightOuter>(type) || CurrentAccess::get().cast<const FullOuter>(type))
             return inner_outer();
-        if (dynamic_cast<const LeftSemi *>(type.get()) || dynamic_cast<const LeftAnti *>(type.get())) {
+        if (CurrentAccess::get().cast<const LeftSemi>(type) || CurrentAccess::get().cast<const LeftAnti>(type)) {
             if (!EstimationUtils::row_counts_exist({join_.left()}, options_)) return {};
             const auto stats = join_.left()->stats(options_);
             return Statistics(EstimationUtils::get_output_size(join_.output(), *stats.row_count, stats.attribute_stats),
@@ -74,8 +74,8 @@ private:
     KeyPairs keys_with_stats(const ExtractEquiJoinKeys::Result &keys) const {
         KeyPairs result;
         for (size_t index = 0; index < std::min(keys.left_keys.size(), keys.right_keys.size()); ++index) {
-            const auto left = std::dynamic_pointer_cast<const AttributeReference>(keys.left_keys[index]);
-            const auto right = std::dynamic_pointer_cast<const AttributeReference>(keys.right_keys[index]);
+            const auto left = CurrentAccess::get().cast<const AttributeReference>(keys.left_keys[index]);
+            const auto right = CurrentAccess::get().cast<const AttributeReference>(keys.right_keys[index]);
             if (!left || !right) continue;
             const auto ls = left_.attribute_stats.get(*left);
             if (!ls || !ls->has_count_stats()) continue;
@@ -132,7 +132,7 @@ private:
             if (estimate.first < card) card = estimate.first;
         }
         Entries entries;
-        for (const auto &entry : updated) entries.emplace_back(std::static_pointer_cast<const Attribute>(entry.first), entry.second);
+        for (const auto &entry : updated) entries.emplace_back(CurrentAccess::get().cast<const Attribute>(entry.first), entry.second);
         return {card, AttributeMap<ColumnStat>(std::move(entries))};
     }
     Entries update_output(const BigInt &rows, const std::vector<AttributePtr> &output,
@@ -163,9 +163,9 @@ private:
         const auto &key_stats = computed.second;
         const auto &type = join_.join_type();
         BigInt rows = inner_rows;
-        if (dynamic_cast<const LeftOuter *>(type.get())) rows = std::max(*left_.row_count, inner_rows);
-        else if (dynamic_cast<const RightOuter *>(type.get())) rows = std::max(*right_.row_count, inner_rows);
-        else if (dynamic_cast<const FullOuter *>(type.get())) rows = std::max(*left_.row_count, inner_rows) + std::max(*right_.row_count, inner_rows) - inner_rows;
+        if (CurrentAccess::get().cast<const LeftOuter>(type)) rows = std::max(*left_.row_count, inner_rows);
+        else if (CurrentAccess::get().cast<const RightOuter>(type)) rows = std::max(*right_.row_count, inner_rows);
+        else if (CurrentAccess::get().cast<const FullOuter>(type)) rows = std::max(*left_.row_count, inner_rows) + std::max(*right_.row_count, inner_rows) - inner_rows;
         const auto input_stats = left_.attribute_stats.concat(right_.attribute_stats);
         const auto output = join_.output();
         std::vector<AttributePtr> with_stats, from_left, from_right;
@@ -185,16 +185,16 @@ private:
         };
         if (rows == 0) {}
         else if (inner_rows == 0) {
-            if (dynamic_cast<const LeftOuter *>(type.get())) { append(originals(from_left)); append(nulls(from_right, *left_.row_count)); }
-            else if (dynamic_cast<const RightOuter *>(type.get())) { append(originals(from_right)); append(nulls(from_left, *right_.row_count)); }
-            else if (dynamic_cast<const FullOuter *>(type.get())) {
+            if (CurrentAccess::get().cast<const LeftOuter>(type)) { append(originals(from_left)); append(nulls(from_right, *left_.row_count)); }
+            else if (CurrentAccess::get().cast<const RightOuter>(type)) { append(originals(from_right)); append(nulls(from_left, *right_.row_count)); }
+            else if (CurrentAccess::get().cast<const FullOuter>(type)) {
                 for (const auto &attribute : from_left) { auto stat = input_stats.get(*attribute).value(); *stat.null_count += *right_.row_count; result.emplace_back(attribute, std::move(stat)); }
                 for (const auto &attribute : from_right) { auto stat = input_stats.get(*attribute).value(); *stat.null_count += *left_.row_count; result.emplace_back(attribute, std::move(stat)); }
             }
         } else if (inner_rows == *left_.row_count * *right_.row_count) result = input_stats.iterator();
-        else if (dynamic_cast<const LeftOuter *>(type.get())) { append(originals(from_left)); append(update_output(rows, from_right, input_stats, key_stats)); }
-        else if (dynamic_cast<const RightOuter *>(type.get())) { append(update_output(rows, from_left, input_stats, key_stats)); append(originals(from_right)); }
-        else if (dynamic_cast<const FullOuter *>(type.get())) result = input_stats.iterator();
+        else if (CurrentAccess::get().cast<const LeftOuter>(type)) { append(originals(from_left)); append(update_output(rows, from_right, input_stats, key_stats)); }
+        else if (CurrentAccess::get().cast<const RightOuter>(type)) { append(update_output(rows, from_left, input_stats, key_stats)); append(originals(from_right)); }
+        else if (CurrentAccess::get().cast<const FullOuter>(type)) result = input_stats.iterator();
         else result = update_output(rows, with_stats, input_stats, key_stats);
         AttributeMap<ColumnStat> columns(std::move(result));
         return Statistics(EstimationUtils::get_output_size(output, rows, columns), rows, columns);
