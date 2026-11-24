@@ -1,3 +1,6 @@
+#include "../planning_fixture.hpp"
+#include "../execution/managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "cspark/spark_task/empty_relation.hpp"
 #include "cspark/spark_task/region.hpp"
 #include "cspark/execution/spark_planner.hpp"
@@ -25,6 +28,8 @@ namespace {
 namespace c = cspark::catalyst;
 namespace e = cspark::execution;
 namespace d = duckdb;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using LP = c::LogicalPlan::Ptr;
 using PP = e::SparkPlan::Ptr;
 using Attrs = c::LogicalPlan::Attributes;
@@ -39,39 +44,54 @@ template<class F> void rejects(F action, const char *text) {
 // Mutable metadata is deliberately confined to this fixture to distinguish the
 // source def output delegation from val outputOrdering/isStreaming snapshots
 // and the physical output frozen at construction. It never reads or computes data.
-struct MetadataState {
-    Attrs output;
-    c::SortOrder::Ordering ordering;
-    bool streaming = false;
-    int output_reads = 0, stats_reads = 0;
+class MetadataState final:public e::PlanningHeapObject {
+    using Output=c::FieldCodec<Attrs>::Stored;
+    using Order=c::FieldCodec<c::SortOrder::Ordering>::Stored;
+    struct GCArgs{std::tuple<Output,Order> fields;};friend struct c::NodeFactory<MetadataState>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access){return {{c::FieldCodec<Attrs>::store(access,{}),c::FieldCodec<c::SortOrder::Ordering>::store(access,{})}};}
+public:
+    MetadataState(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    Attrs output()const{auto access=c::CurrentAccess::get();return c::FieldRead<Output>::read(access,fields_.get<0>());}
+    c::SortOrder::Ordering ordering()const{auto access=c::CurrentAccess::get();return c::FieldRead<Order>::read(access,fields_.get<1>());}
+    void set_output(Attrs values)const{auto access=c::CurrentAccess::get();fields_.get<0>()=c::FieldCodec<Attrs>::store(access,std::move(values));}
+    void set_ordering(c::SortOrder::Ordering values)const{auto access=c::CurrentAccess::get();fields_.get<1>()=c::FieldCodec<c::SortOrder::Ordering>::store(access,std::move(values));}
+    mutable bool streaming=false;
+    mutable int output_reads=0,stats_reads=0;
+    void Trace(cppgc::Visitor *visitor)const override{PlanningHeapObject::Trace(visitor);fields_.Trace(visitor);}
+private:mutable c::PlanningFields<Output,Order> fields_;
 };
 class Original final : public c::LeafNode {
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<cppgc::Member<const MetadataState>,int> fields;};friend struct c::NodeFactory<Original>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,e::PlanningBorrow<const MetadataState> state,int label){return {capture_origin(),prepare_children(access,{}),{access.member(state),label}};}
+    auto state()const{auto access=c::CurrentAccess::get();return access.local(fields_.get<0>());}
+    int label()const{return fields_.get<1>();}
 public:
-    Original(std::shared_ptr<MetadataState> state, int label) : state_(std::move(state)), label_(label) {}
-    Attributes output() const override { ++state_->output_reads; return state_->output; }
-    bool is_streaming() const override { return state_->streaming; }
-    c::SortOrder::Ordering output_ordering() const override { return state_->ordering; }
-    c::Statistics compute_stats(const c::StatisticsOptions &) const override { ++state_->stats_reads; throw std::logic_error("eliminated plan statistics must not be consulted"); }
+    Original(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    Attributes output() const override { ++state()->output_reads; return state()->output(); }
+    bool is_streaming() const override { return state()->streaming; }
+    c::SortOrder::Ordering output_ordering() const override { return state()->ordering(); }
+    c::Statistics compute_stats(const c::StatisticsOptions &) const override { ++state()->stats_reads; throw std::logic_error("eliminated plan statistics must not be consulted"); }
     std::string node_name() const override { return "EliminatedMetadataFixture"; }
-    std::string arg_string(size_t) const override { return std::to_string(label_); }
-    std::string code_arguments() const override { return std::to_string(label_); }
+    std::string arg_string(size_t) const override { return std::to_string(label()); }
+    std::string code_arguments() const override { return std::to_string(label()); }
     JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor)const override{LeafNode::Trace(visitor);fields_.Trace(visitor);}
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override { check(children.empty(), "metadata fixture is a leaf"); return std::make_shared<Original>(state_,label_); }
+    Ptr copy_with_children(Children children) const override { check(children.empty(), "metadata fixture is a leaf"); return planning_node<Original>(state(),label()); }
     Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(), "metadata fixture has no expression fields"); return copy_with_children({}); }
-    bool same_parameters(const LogicalPlan &plan) const override { return label_ == static_cast<const Original &>(plan).label_; }
-    size_t parameter_hash() const override { return std::hash<int>{}(label_); }
-private:
-    const std::shared_ptr<MetadataState> state_;
-    const int label_;
+    bool same_parameters(const LogicalPlan &plan) const override { return label() == static_cast<const Original &>(plan).label(); }
+    size_t parameter_hash() const override { return std::hash<int>{}(label()); }
+private:c::PlanningFields<cppgc::Member<const MetadataState>,int> fields_;
 };
 class Planner final : public e::SparkPlanner {
+    struct GCArgs{};friend struct c::NodeFactory<Planner>;static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
 public:
-    std::vector<StrategyPtr> strategies() const override { return {std::make_shared<e::BasicOperators>()}; }
+    Planner(e::PlanningOwnerAccess &access,GCArgs &&)noexcept:SparkPlanner(access){}
+    std::vector<StrategyPtr> strategies() const override { return {planning_node<e::BasicOperators>()}; }
 };
 auto attribute(const std::string &name, d::LogicalType type = d::LogicalType::INTEGER) {
-    return std::make_shared<c::AttributeReference>(name,type);
+    return planning_node<c::AttributeReference>(name,type);
 }
 auto execute(d::Connection &connection, d::unique_ptr<d::LogicalOperator> plan) {
     plan->ResolveOperatorTypes(); auto result = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));
@@ -79,34 +99,34 @@ auto execute(d::Connection &connection, d::unique_ptr<d::LogicalOperator> plan) 
 }
 void metadata_and_planning() {
     auto a = attribute("a"); auto b = attribute("b",d::LogicalType::VARCHAR);
-    auto state = std::make_shared<MetadataState>(); state->output = {a,b}; state->streaming = true;
-    auto order = std::make_shared<c::SortOrder>(a,c::SortDirection::descending()); state->ordering = {order};
-    auto original = std::make_shared<Original>(state,1);
-    auto logical = std::make_shared<c::EmptyRelation>(original);
+    auto state = planning_node<MetadataState>(); state->set_output({a,b}); state->streaming = true;
+    auto order = planning_node<c::SortOrder>(a,c::SortDirection::descending()); state->set_ordering({order});
+    auto original = planning_node<Original>(state,1);
+    auto logical = planning_node<c::EmptyRelation>(original);
     check(logical->logical() == original && logical->children().empty() && logical->expressions().empty() &&
-        logical->output() == state->output && logical->output_ordering() == state->ordering && logical->is_streaming(), "EmptyRelation keeps provenance outside children/expressions and snapshots ordering/streaming");
+        logical->output() == state->output() && logical->output_ordering() == state->ordering() && logical->is_streaming(), "EmptyRelation keeps provenance outside children/expressions and snapshots ordering/streaming");
     const auto stats = logical->stats({});
     check(stats.size_in_bytes == 0 && stats.row_count == c::BigInt(0) && logical->max_rows() == 0 && logical->max_rows_per_partition() == 0 &&
         state->stats_reads == 0,"empty logical bounds/statistics are exact zero without consulting retained LP");
-    auto planner = std::make_shared<Planner>();
-    check(e::BasicOperators().apply(original).empty(),"original metadata LP deliberately has no planning strategy");
-    auto physical = std::dynamic_pointer_cast<const e::EmptyRelationExec>(planner->plan(logical).next());
+    auto planner = planning_node<Planner>();
+    check(planning_node<e::BasicOperators>()->apply(original).empty(),"original metadata LP deliberately has no planning strategy");
+    auto physical = planning_cast<const e::EmptyRelationExec>(planner->plan(logical).next());
     check(physical && physical->logical() == original && physical->logical_link() == logical && physical->output() == Attrs({a,b}) &&
         physical->children().empty() && physical->expressions().empty(),"real BasicOperators plans EmptyRelation directly without planning provenance");
-    check(dynamic_cast<const c::UnknownPartitioning *>(physical->output_partitioning().get()) && physical->output_partitioning()->num_partitions() == 0 &&
+    check(dynamic_cast<const c::UnknownPartitioning *>(&*physical->output_partitioning()) && physical->output_partitioning()->num_partitions() == 0 &&
         physical->output_ordering().empty() && physical->required_child_distribution().empty() &&
-        e::exchange::EnsureRequirements().apply(physical) == physical && e::exchange::ValidateRequirements::validate(*physical),"physical empty node remains Unknown0 with no sort/Gather promise");
-    auto logical_copy = std::dynamic_pointer_cast<const c::EmptyRelation>(logical->clone());
-    auto copy = std::dynamic_pointer_cast<const e::EmptyRelationExec>(physical->clone());
+        planning_node<e::exchange::EnsureRequirements>()->apply(physical) == physical && e::exchange::ValidateRequirements::validate(*physical),"physical empty node remains Unknown0 with no sort/Gather promise");
+    auto logical_copy = planning_cast<const c::EmptyRelation>(logical->clone());
+    auto copy = planning_cast<const e::EmptyRelationExec>(physical->clone());
     check(logical_copy && logical_copy->logical() == original && logical_copy->fast_equals(*logical) && logical_copy->hash_code() == logical->hash_code(),"logical clone retains non-child provenance");
     check(copy && copy->logical() == original && copy->fast_equals(*physical) && copy->hash_code() == physical->hash_code() && copy->id() != physical->id(),"physical clone retains source fields with a fresh lifecycle");
-    auto other_original = std::make_shared<Original>(state,2); auto other = std::make_shared<e::EmptyRelationExec>(other_original);
+    auto other_original = planning_node<Original>(state,2); auto other = planning_node<e::EmptyRelationExec>(other_original);
     check(!physical->fast_equals(*other) && physical->same_result(*other),"canonical empty identity drops eliminated provenance but retains output schema");
-    auto canonical = std::dynamic_pointer_cast<const e::EmptyRelationExec>(physical->canonicalized());
-    check(canonical && dynamic_cast<const c::LocalRelation *>(canonical->logical().get()),"canonical provenance becomes a normalized empty LocalRelation");
-    auto changed_type = std::make_shared<e::EmptyRelationExec>(std::make_shared<c::LocalRelation>(Attrs{attribute("different",d::LogicalType::BIGINT)}));
+    auto canonical = planning_cast<const e::EmptyRelationExec>(physical->canonicalized());
+    check(canonical && dynamic_cast<const c::LocalRelation *>(&*canonical->logical()),"canonical provenance becomes a normalized empty LocalRelation");
+    auto changed_type = planning_node<e::EmptyRelationExec>(planning_node<c::LocalRelation>(Attrs{attribute("different",d::LogicalType::BIGINT)}));
     check(!physical->same_result(*changed_type),"canonical empty identity retains output width and native types");
-    state->output = {b}; state->ordering.clear(); state->streaming = false;
+    state->set_output({b}); state->set_ordering({}); state->streaming = false;
     check(logical->output() == Attrs{b} && logical->output_ordering() == c::SortOrder::Ordering{order} && logical->is_streaming() &&
         physical->output() == Attrs({a,b}),"logical output delegates dynamically while original ordering/streaming and physical output remain frozen");
     const auto before_reads = state->output_reads;
@@ -120,25 +140,25 @@ void metadata_and_planning() {
 void native_empty_and_failures() {
     d::DuckDB db(nullptr); d::Connection connection(db);
     auto a = attribute("a"); auto v = attribute("v",d::LogicalType::VARCHAR);
-    auto original = std::make_shared<c::LocalRelation>(Attrs{a,v}); auto empty = std::make_shared<c::EmptyRelation>(original);
-    auto planner = std::make_shared<Planner>();
-    auto physical = std::dynamic_pointer_cast<const e::EmptyRelationExec>(planner->plan(empty).next());
+    auto original = planning_node<c::LocalRelation>(Attrs{a,v}); auto empty = planning_node<c::EmptyRelation>(original);
+    auto planner = planning_node<Planner>();
+    auto physical = planning_cast<const e::EmptyRelationExec>(planner->plan(empty).next());
     auto native = cspark::compile_native_empty_relation(*physical,d::TableIndex(51));
     auto *empty_native = dynamic_cast<d::LogicalEmptyResult *>(native.get());
     check(empty_native && empty_native->GetColumnBindings() == d::vector<d::ColumnBinding>{
         {d::TableIndex(51),d::ProjectionIndex(0)},{d::TableIndex(51),d::ProjectionIndex(1)}},"typed native empty columns use supplied Task table index and exact positions");
     auto result = execute(connection,std::move(native));
     check(result->RowCount() == 0 && result->ColumnCount() == 2 && result->GetTypes()[0] == d::LogicalType::INTEGER && result->GetTypes()[1] == d::LogicalType::VARCHAR,"real DuckDB empty source returns typed zero rows");
-    e::EmptyRelationExec zero_columns(std::make_shared<c::LocalRelation>(Attrs{}));
-    auto zero = execute(connection,cspark::compile_native_empty_relation(zero_columns,d::TableIndex(52)));
+    auto zero_columns=planning_node<e::EmptyRelationExec>(planning_node<c::LocalRelation>(Attrs{}));
+    auto zero = execute(connection,cspark::compile_native_empty_relation(*zero_columns,d::TableIndex(52)));
     check(zero->RowCount() == 0 && zero->ColumnCount() == 0,"native empty result supports zero columns without introducing a dummy field or phantom row");
-    auto alias = std::make_shared<c::Alias>(v,"renamed");
-    auto project = std::make_shared<c::Project>(c::Project::ProjectList{alias,a},empty);
-    auto filter = std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(alias->to_attribute()),project);
-    auto limit = std::make_shared<c::LocalLimit>(std::make_shared<c::Literal>(d::Value::INTEGER(3)),filter);
+    auto alias = planning_node<c::Alias>(v,"renamed");
+    auto project = planning_node<c::Project>(c::Project::ProjectList{alias,a},empty);
+    auto filter = planning_node<c::Filter>(planning_node<c::IsNotNull>(alias->to_attribute()),project);
+    auto limit = planning_node<c::LocalLimit>(planning_node<c::Literal>(d::Value::INTEGER(3)),filter);
     auto consumer = planner->plan(limit).next();
-    std::shared_ptr<const e::EmptyRelationExec> boundary;
-    consumer->foreach([&](const PP &node) { if (auto found=std::dynamic_pointer_cast<const e::EmptyRelationExec>(node)) boundary=found; });
+    e::PlanningBorrow<const e::EmptyRelationExec> boundary;
+    consumer->foreach([&](const PP &node) { if (auto found=planning_cast<const e::EmptyRelationExec>(node)) boundary=found; });
     uint64_t index=1000; int builds=0;
     cspark::NativeTaskRegionOptions options; options.allocate_index=[&] { return d::TableIndex(index++); };
     cspark::NativeTaskInputBinding binding{boundary,[&](d::Connection &,const cspark::NativeTaskIndexAllocator &allocate) { ++builds; return cspark::compile_native_empty_relation(*boundary,allocate()); }};
@@ -164,34 +184,34 @@ void native_empty_and_failures() {
     auto collision_options=options;
     collision_options.allocate_index=[] { return d::TableIndex(71); };
     rejects([&] { cspark::compile_native_task_region(connection,physical,{external},collision_options); },"colliding index");
-    auto state = std::make_shared<MetadataState>(); state->output={c::UnresolvedAttribute::quoted("missing")};
-    e::EmptyRelationExec unresolved(std::make_shared<Original>(state,3));
-    rejects([&] { cspark::compile_native_empty_relation(unresolved,d::TableIndex(100)); },"resolved output");
-    state=std::make_shared<MetadataState>();state->output={c::AttributePtr{}};
-    e::EmptyRelationExec null_attribute(std::make_shared<Original>(state,4));
-    rejects([&] { cspark::compile_native_empty_relation(null_attribute,d::TableIndex(100)); },"resolved output");
-    rejects([&] { e::EmptyRelationExec invalid(nullptr); },"eliminated logical plan");
-    rejects([&] { c::EmptyRelation invalid(nullptr); },"logical plan");
+    auto state = planning_node<MetadataState>(); state->set_output({c::UnresolvedAttribute::quoted("missing")});
+    auto unresolved=planning_node<e::EmptyRelationExec>(planning_node<Original>(state,3));
+    rejects([&] { cspark::compile_native_empty_relation(*unresolved,d::TableIndex(100)); },"resolved output");
+    state=planning_node<MetadataState>();state->set_output({c::AttributePtr{}});
+    auto null_attribute=planning_node<e::EmptyRelationExec>(planning_node<Original>(state,4));
+    rejects([&] { cspark::compile_native_empty_relation(*null_attribute,d::TableIndex(100)); },"resolved output");
+    rejects([&] { auto invalid=planning_node<e::EmptyRelationExec>(LP{}); },"eliminated logical plan");
+    rejects([&] { auto invalid=planning_node<c::EmptyRelation>(LP{}); },"logical plan");
 }
 void hidden_stage_guard() {
-    auto a=attribute("a");auto source=std::make_shared<c::LocalRelation>(Attrs{a});
-    auto physical=std::make_shared<e::EmptyRelationExec>(source);
+    auto a=attribute("a");auto source=planning_node<c::LocalRelation>(Attrs{a});
+    auto physical=planning_node<e::EmptyRelationExec>(source);
     physical->set_logical_link(source);
-    auto stage=std::make_shared<e::adaptive::LogicalQueryStage>(source,physical);
-    auto wrapped=std::make_shared<c::EmptyRelation>(std::make_shared<c::EmptyRelation>(stage));
+    auto stage=planning_node<e::adaptive::LogicalQueryStage>(source,physical);
+    auto wrapped=planning_node<c::EmptyRelation>(planning_node<c::EmptyRelation>(stage));
     for (LP candidate : std::vector<LP>{stage,wrapped}) {
         rejects([&] { physical->set_logical_link(candidate); },"AQE query ownership adapter");
         check(physical->logical_link()==source,"guard rejects before modifying logical tags");
     }
-    auto scalar=std::make_shared<c::ScalarSubquery>(wrapped);
-    auto expression_parent=std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(scalar,"hidden")},source);
+    auto scalar=planning_node<c::ScalarSubquery>(wrapped);
+    auto expression_parent=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(scalar,"hidden")},source);
     rejects([&] { physical->set_logical_link(expression_parent); },"AQE query ownership adapter");
     check(physical->logical_link()==source,"stage hidden in scalar subquery and nested EmptyRelation cannot bypass lifecycle guard");
-    auto planner=std::make_shared<Planner>();
+    auto planner=planning_node<Planner>();
     rejects([&] { planner->plan(wrapped).next(); },"AQE query ownership adapter");
 }
 } // namespace
 int main() {
-    try { metadata_and_planning(); native_empty_and_failures(); hidden_stage_guard(); std::cout<<"Native EmptyRelation planning/schema contracts passed\n";return 0; }
+    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{metadata_and_planning(); native_empty_and_failures(); hidden_stage_guard();}); std::cout<<"Native EmptyRelation planning/schema contracts passed\n";return 0; }
     catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }
