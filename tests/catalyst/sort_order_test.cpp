@@ -22,11 +22,16 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
 #include <iostream>
+#include <iterator>
 
 namespace {
 using namespace cspark::catalyst;
 using cspark::test::planning_node;
 using cspark::test::planning_cast;
+template<class View> auto snapshot(const View &view) {
+    using Ptr = typename std::iterator_traits<decltype(view.begin())>::value_type;
+    return std::vector<Ptr>(view.begin(), view.end());
+}
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 void sort_contracts() {
     auto asc = SortDirection::ascending(); auto desc = SortDirection::descending();
@@ -47,11 +52,11 @@ void sort_contracts() {
     check(SortOrder::ordering_satisfies({available, second}, {required}) && SortOrder::ordering_satisfies({available,second},{required,second}), "ordering prefix and corresponding positions");
     check(SortOrder::ordering_satisfies({}, {}) && !SortOrder::ordering_satisfies({}, {plain}) &&
         !SortOrder::ordering_satisfies({plain}, {plain, second}) && !SortOrder::ordering_satisfies({plain,second},{second}), "empty/length/prefix are not an unordered set comparison");
-    check(available->children() == Expression::Children{a,b} && available->same_order_expressions() == Expression::Children{b}, "equivalence expressions remain ordinary rewrite children");
+    check(snapshot(available->children()) == Expression::Children{a,b} && snapshot(available->same_order_expressions()) == Expression::Children{b}, "equivalence expressions remain ordinary rewrite children");
     check(!available->nullable() && available->data_type() == a->data_type() && !available->foldable() &&
         !planning_node<SortOrder>(Literal::true_literal(), asc)->foldable(), "description is Unevaluable and result metadata comes from primary key only");
     auto changed = planning_cast<const SortOrder>(available->with_new_children({c,b}));
-    check(changed && changed->child() == c && changed->same_order_expressions() == Expression::Children{b} && changed->direction() == asc && changed->null_ordering() == first, "tree copy preserves sort properties and equivalence sequence");
+    check(changed && changed->child() == c && snapshot(changed->same_order_expressions()) == Expression::Children{b} && changed->direction() == asc && changed->null_ordering() == first, "tree copy preserves sort properties and equivalence sequence");
     check(available->clone()->fast_equals(*available) && available->clone()->hash_code() == available->hash_code(), "sort clone and structural hash");
     check(!available->fast_equals(*planning_node<SortOrder>(a,asc,Expression::Children{b,b})), "source equivalent expressions preserve sequence multiplicity");
     check(available->sql().find("ASC NULLS FIRST") != std::string::npos && available->sql().find("b") == std::string::npos, "SQL describes executed primary key only");
