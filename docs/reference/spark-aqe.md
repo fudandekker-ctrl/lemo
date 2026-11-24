@@ -634,4 +634,8 @@ Broadcast Stage/完整策略里程碑验证：collector dab273bf3 的[Stage补�
 
 **图寿命与状态。** 规划侧沿受管 Outcome/Member failure 和外部显式生产者句柄结算，native promise 只唤醒；原异常类型、cause、计划身份保留。外部查询 attachment 持显式句柄至 detach 排空；受管节点、qualified native runtime、RDD core 不得反持包含 Root/dispatcher/Control 的 compilation 或闭包。结果 action ready 与 AQE Publication 仍为两层；实际控制器消费 ready 后发布，不能由 native 回调直接宣布 AQE Stage 成功。完整 handler 驱动/控制器集成是关闭条件，单独观察既有执行不等于已实现 handler 提交。
 
+**真实消费者核查与边界。** `include/cspark/master/coordinator.hpp` 的 DeliveredQueryResult 明确携带本地 artifact 或远程 RemoteResultFile 集合及 fingerprint；NetworkCoordinator::execute_result_impl 在 run 完成后才组装该返回值。`src/master/query/query_service.cpp` 的生产路径先 bind_execution，再 execute_result，之后建立远程租约续期、登记本地 server key，必要时 archive_result，最后更新 QueryService 消费状态。因此 Native Result Job 通知只代表既定 native action 边界，不代表后续游标/归档成功；ResultQueryStage 的实际 handler 返回值必须由真实启动方绑定，不能在 published 内捏造一个完整 DeliveredQueryResult 或提前复制转移远程租约所有权。表写入路径另行 execute_table，再由 PreparedClusterWrite::publish 提交及校验 WriteResult，不能用这个观察入口宣称事务已提交。
+
+还须区分两个现有 close：NetworkCoordinator::run 在成功/失败路径先 close_materialization_observer，随后 cleanup 才 detach TaskScheduler 并 NativeJobExecution::close。前者当前不是排空证明，不能借其无错误关闭提前撤 Result graph Root。execute_result 的外层 ReleaseNativeJob/ReleasePlanning 守卫在 run 返回或抛出后释放 external attachment；后继接线必须逐一证明成功、异常和 detach 失败时句柄仍由正确 owner 持有，不以普通 scope-exit 推断 scheduler 已排空。以上为本次静态调用链核查，未修改或运行生产代码。
+
 **替代与验收。** 不扩展接口时只能保留当前缺口；分区计数存在最终 callback 错误竞态，close-only 存在等待释放环，故不采用。实现后集中覆盖真实本地/远程/空行结果发布、最终 listener 抛错、action_failed 抛错、发布前执行失败/取消、未完成关闭、重复与外来来源拒绝、owner 收集及 detach 前根存活；复用原 Native Job 和 native 执行测试，不削弱结果 oracle。先核定具体测试入口再按 runner 列表选择，不预先声称完整生产或端到端通过。该公共完成/失败交接扩展尚待用户确认，普通既定范围工作不因此全部暂停。
