@@ -31,7 +31,7 @@ template<> struct NativeQualification<duckdb::LogicalType> {
         case I::ARRAY:
             if (typeid(info) != typeid(duckdb::ArrayTypeInfo)) break;
             validate(duckdb::ArrayType::GetChildType(type)); return;
-        case I::STRUCT: case I::TUPLE: case I::VARIANT:
+        case I::STRUCT: case I::TUPLE: case I::VARIANT: case I::UNION:
             if (typeid(info) != typeid(duckdb::StructTypeInfo)) break;
             for (const auto &child : duckdb::StructType::GetChildTypes(type)) validate(child.second);
             return;
@@ -65,8 +65,10 @@ template<> struct NativeQualification<duckdb::LogicalType> {
 // Value's auxiliary payload is private to the fixed engine. The admitted
 // builtin scalar constructors own text/scalars; list/struct/array recursively
 // own Values. Fixed TYPE values own private serialized text; VARIANT owns its
-// four-field NestedValueInfo representation. Unknown extensions, POINTER, enum
-// and union remain rejected; the fixed aggregate-state metadata is below.
+// four-field NestedValueInfo representation. UNION uses the same exact struct
+// payload with a hidden UTINYINT tag and typed-null inactive members (fixed
+// types.cpp:1773/value.cpp:902). Unknown extensions, POINTER and enum
+// remain rejected; the fixed aggregate-state metadata is below.
 template<> struct NativeQualification<duckdb::Value> {
     static duckdb::Value prepare(duckdb::Value value) {
         validate(value);
@@ -134,7 +136,7 @@ template<> struct NativeQualification<duckdb::Value> {
         case I::ARRAY:
             for (const auto &child : duckdb::ArrayValue::GetChildren(value)) validate(child);
             return;
-        case I::STRUCT: case I::TUPLE: case I::VARIANT:
+        case I::STRUCT: case I::TUPLE: case I::VARIANT: case I::UNION:
             for (const auto &child : duckdb::StructValue::GetChildren(value)) validate(child);
             return;
         case I::MAP:
