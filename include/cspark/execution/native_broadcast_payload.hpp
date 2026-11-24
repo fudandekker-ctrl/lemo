@@ -38,6 +38,7 @@ private:
 namespace cspark::catalyst {
 template<> struct NativeQualification<execution::NativeBroadcastPayload> {
     // All constructors are closed above: an arbitrary std::any cannot enter.
+    static execution::NativeBroadcastPayload prepare(execution::NativeBroadcastPayload value) { return value; }
     static void validate(const execution::NativeBroadcastPayload &) {}
 };
 } // namespace cspark::catalyst

@@ -103,7 +103,7 @@ std::string ReusedExchangeExec::code_arguments() const {
 }
 SparkPlan::JsonFields ReusedExchangeExec::json_fields() const {
     std::string output = "[";
-    for (size_t i = 0; i < this->output().size(); ++i) { if (i) output += ','; output += output()[i]->to_json(); }
+    for (size_t i = 0; i < this->output().size(); ++i) { if (i) output += ','; output += this->output()[i]->to_json(); }
     return {{"output", output + ']'}, {"child", child()->to_json()}};
 }
 std::string ReusedExchangeExec::verbose_string_with_operator_id(size_t) const {

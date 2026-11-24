@@ -75,11 +75,15 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
         });
     configuration.join_selection.statistics.distinct_keys.default_literal = defaults;
     const auto &options = configuration.join_selection;
-    const HashKeySupport hash_key_support = [provider](const c::Expression::Ptr &key) { return provider->hash_key_supported(key); };
     const auto &type = join->join_type();
     const auto &hint = join->hint();
     const auto &left = join->left(), &right = join->right();
     if (const auto keys = c::ExtractEquiJoinKeys::unapply(*join, defaults)) {
+        using HashCaptures = std::tuple<SparkPlannerBackend::Ptr>;
+        const auto hash_key_support = HashKeySupport::make(access, HashCaptures{provider},
+            +[](PlanningOwnerAccess &, const HashCaptures &captures, const c::Expression::Ptr &key) {
+                return std::get<0>(captures)->hash_key_supported(key);
+            });
         const bool hash_support = hash_join_supported(keys->left_keys, keys->right_keys, hash_key_support);
         auto broadcast_hash = [&](bool hint_only) -> PhysicalPtr {
             if (!hash_support) return {};
