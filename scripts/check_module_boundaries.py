@@ -32,7 +32,7 @@ ALLOWED = {
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
     "master": {"result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
-    "worker": {"result", "worker", "client", "common", "protocol", "storage", "transport", "executor", "native_planning", "duckdb"},
+    "worker": {"result", "worker", "client", "common", "protocol", "storage", "transport", "executor", "native_planning", "duckdb", "rdd"},
     "catalog": {"catalog", "common", "storage", "transport"},
     "table": {"table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
     "transaction": {"transaction", "table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},

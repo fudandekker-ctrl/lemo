@@ -1,3 +1,4 @@
+#include "cspark/rdd/task_context.hpp"
 #include "cspark/storage/s3_result.hpp"
 #include "cspark/common/rpc_trace.hpp"
 #include "cspark/common/query_trace.h"
@@ -1078,348 +1079,366 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         },RpcDispatch::Lifecycle);
     }
 
-    void execute(const std::shared_ptr<AttemptReceipt> &entry, AttemptSummary &summary) {
+    void execute(const std::shared_ptr<AttemptReceipt> &entry, AttemptSummary &summary, TaskExecutionErrors &context_errors) {
         RpcTraceContext trace_context(entry->trace_parent);
         const auto check_cancel = CancellationContext([this,entry] {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled() || stopping) throw Cancelled();
         }).with(entry->cancellation_token());
-        check_cancel();
         const auto key = remote_task_key(entry->identity);
-        const auto folder = session_root / "tasks" / key;
-        fs::create_directories(folder / "inputs");
-        auto spec = entry->execution->request.spec;
-        spec.output_directory = folder / "output";
-        std::set<uint32_t> cached_inputs;
-        std::vector<BroadcastInputLease> broadcast_leases;
-        auto runtime_inputs=std::make_shared<worker_detail::ShuffleTaskInputs>(shuffle_inputs);
-        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> memory_inputs;
-        const std::weak_ptr<worker_detail::ShuffleTaskInputs> weak_inputs=runtime_inputs;
-        const auto check_input=[weak_inputs] {
-            const auto inputs=weak_inputs.lock();if(!inputs)throw Cancelled();inputs->check_stopped();
-        };
-        using SharedRoute = std::pair<uint32_t,ShuffleBlockIdentity>;
-        auto shared_routes = std::make_shared<std::map<uint32_t,SharedRoute>>();
-        std::vector<ShuffleReadRequest> shared_reads;
-        std::map<uint32_t,std::vector<uint64_t>> parquet_parts;
-        uint64_t shared_bytes=0,shared_largest=0;
-        uint64_t physical_input=spec.inputs.size(),resolved_blocks=0;
-        for (const auto &read : entry->execution->request.shuffle_reads) {
-            std::vector<uint32_t> collection;
-            std::vector<ShuffleBlockMetadata> blocks;
-            const uint64_t total=uint64_t(read.map_end-read.map_begin)*(read.bucket_end-read.bucket_begin);
-            require(total<=1000000-resolved_blocks,"shared Shuffle logical block budget exceeded");
-            resolved_blocks+=total;
-            for (uint64_t offset=0;offset<total;) {
-                check_cancel();
-                const auto page=shuffle_metadata_cache.get({spec.identity.query_id,read,offset,128},check_cancel);
-                for (const auto &block : page->blocks) {
-                    if (block.empty) {require(block.sha256==fingerprint_bytes("").sha256,"invalid shared empty-block proof");continue;}
-                    blocks.push_back(block);
+        // The native Context observes the canonical Attempt; it owns no
+        // scheduling, cancellation, metrics or publication authority.
+        const auto token = entry->cancellation_token();
+        auto context = std::make_shared<TaskContextImpl>(
+            NativeExecutionIdentity{entry->identity.query_id, entry->identity.stage_id,
+                entry->identity.task_id, entry->identity.attempt_id},
+            NativeCancellationView{[token] { return token.cancelled(); },
+                [token] { if (token.cancelled()) throw Cancelled(); }});
+        TaskContextScope context_scope(context);
+        TaskSpec publication_spec;
+        ResultManifest publication_result;
+        std::vector<MaterializedShuffleBlock> publication_blocks;
+        context->run_task_with_listeners([&] {
+            check_cancel();
+            const auto folder = session_root / "tasks" / key;
+            fs::create_directories(folder / "inputs");
+            auto spec = entry->execution->request.spec;
+            spec.output_directory = folder / "output";
+            std::set<uint32_t> cached_inputs;
+            std::vector<BroadcastInputLease> broadcast_leases;
+            auto runtime_inputs=std::make_shared<worker_detail::ShuffleTaskInputs>(shuffle_inputs);
+            std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> memory_inputs;
+            const std::weak_ptr<worker_detail::ShuffleTaskInputs> weak_inputs=runtime_inputs;
+            const auto check_input=[weak_inputs] {
+                const auto inputs=weak_inputs.lock();if(!inputs)throw Cancelled();inputs->check_stopped();
+            };
+            using SharedRoute = std::pair<uint32_t,ShuffleBlockIdentity>;
+            auto shared_routes = std::make_shared<std::map<uint32_t,SharedRoute>>();
+            std::vector<ShuffleReadRequest> shared_reads;
+            std::map<uint32_t,std::vector<uint64_t>> parquet_parts;
+            uint64_t shared_bytes=0,shared_largest=0;
+            uint64_t physical_input=spec.inputs.size(),resolved_blocks=0;
+            for (const auto &read : entry->execution->request.shuffle_reads) {
+                std::vector<uint32_t> collection;
+                std::vector<ShuffleBlockMetadata> blocks;
+                const uint64_t total=uint64_t(read.map_end-read.map_begin)*(read.bucket_end-read.bucket_begin);
+                require(total<=1000000-resolved_blocks,"shared Shuffle logical block budget exceeded");
+                resolved_blocks+=total;
+                for (uint64_t offset=0;offset<total;) {
+                    check_cancel();
+                    const auto page=shuffle_metadata_cache.get({spec.identity.query_id,read,offset,128},check_cancel);
+                    for (const auto &block : page->blocks) {
+                        if (block.empty) {require(block.sha256==fingerprint_bytes("").sha256,"invalid shared empty-block proof");continue;}
+                        blocks.push_back(block);
+                    }
+                    offset+=page->blocks.size();
                 }
-                offset+=page->blocks.size();
-            }
-            // Reuse the existing atomic Broadcast object cache at the receiver.
-            // This is a runtime payload view, never a TaskSpec or wire expansion.
-            RemoteTask cache_request;cache_request.spec.identity=spec.identity;
-            BroadcastObject object;object.id=fingerprint_bytes(read.snapshot+" "+std::to_string(read.map_begin)+" "+
-                std::to_string(read.map_end)+" "+std::to_string(read.bucket_begin)+" "+std::to_string(read.bucket_end)).sha256;
-            if(read.broadcast)for(size_t i=0;i<blocks.size();++i) {
-                const auto &block=blocks[i];cache_request.files.push_back(block.file);cache_request.input_sha256.emplace(i,block.sha256);
-                object.blocks.push_back({static_cast<uint32_t>(i),block.identity.producer,block.identity.incarnation,block.identity.port,block.identity.bucket});
-            }
-            std::optional<BroadcastObjectLease> cached;
-            if(read.broadcast && !blocks.empty()) {
-                object.version=broadcast_version(cache_request,object);
-                try {cached=broadcast_cache->acquire(cache_request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
-                    [this](const auto &request,const auto &check) {return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;});}
-                catch(const ShuffleFetchFailure &error) {throw SharedFetchFailure(read.input,blocks.at(error.input).identity,error.what());}
-            }
-            for(size_t ordinal=0;ordinal<blocks.size();++ordinal) {
-                check_cancel();const auto &block=blocks[ordinal];
-                require(physical_input<UINT32_MAX,"shared physical input identity exhausted");
-                const auto index=static_cast<uint32_t>(physical_input++);
-                shared_routes->emplace(index,SharedRoute{read.input,block.identity});collection.push_back(index);
-                if (block.file.format == ShuffleFormat::DuckDB) {
-                    require(block.file.parquet_parts.empty(), "native Shuffle cannot have Parquet parts");
-                    runtime_inputs->native_files.insert(index);
+                // Reuse the existing atomic Broadcast object cache at the receiver.
+                // This is a runtime payload view, never a TaskSpec or wire expansion.
+                RemoteTask cache_request;cache_request.spec.identity=spec.identity;
+                BroadcastObject object;object.id=fingerprint_bytes(read.snapshot+" "+std::to_string(read.map_begin)+" "+
+                    std::to_string(read.map_end)+" "+std::to_string(read.bucket_begin)+" "+std::to_string(read.bucket_end)).sha256;
+                if(read.broadcast)for(size_t i=0;i<blocks.size();++i) {
+                    const auto &block=blocks[i];cache_request.files.push_back(block.file);cache_request.input_sha256.emplace(i,block.sha256);
+                    object.blocks.push_back({static_cast<uint32_t>(i),block.identity.producer,block.identity.incarnation,block.identity.port,block.identity.bucket});
                 }
-                if (!block.file.parquet_parts.empty()) parquet_parts.emplace(index,block.file.parquet_parts);
-                ShuffleReadRequest request{index,block.file,folder/"inputs"/(std::to_string(index)+".parquet"),block.sha256};
-                std::shared_ptr<worker_detail::ShuffleInputBlock> borrowed;
-                if(cached) {
-                    auto &lease=cached->blocks.at(ordinal);const auto backing=lease.local?lease.local:lease.memory;
-                    borrowed=backing?std::make_shared<worker_detail::ShuffleInputBlock>(*backing):std::make_shared<worker_detail::ShuffleInputBlock>();
-                    if(!backing){borrowed->bytes=block.file.bytes;borrowed->local.file=lease.path;borrowed->local.bytes=block.file.bytes;}
-                    borrowed->memory_lease=lease.hold;broadcast_leases.push_back(lease);
-                } else if (local_shuffle_reads) {
-                    try {
-                        borrowed = borrow_local_shuffle_input(transport, request, check_cancel);
-                    } catch (const ShuffleFetchFailure &error) {
-                        throw SharedFetchFailure(read.input, block.identity, error.what());
+                std::optional<BroadcastObjectLease> cached;
+                if(read.broadcast && !blocks.empty()) {
+                    object.version=broadcast_version(cache_request,object);
+                    try {cached=broadcast_cache->acquire(cache_request,object,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
+                        [this](const auto &request,const auto &check) {return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;});}
+                    catch(const ShuffleFetchFailure &error) {throw SharedFetchFailure(read.input,blocks.at(error.input).identity,error.what());}
+                }
+                for(size_t ordinal=0;ordinal<blocks.size();++ordinal) {
+                    check_cancel();const auto &block=blocks[ordinal];
+                    require(physical_input<UINT32_MAX,"shared physical input identity exhausted");
+                    const auto index=static_cast<uint32_t>(physical_input++);
+                    shared_routes->emplace(index,SharedRoute{read.input,block.identity});collection.push_back(index);
+                    if (block.file.format == ShuffleFormat::DuckDB) {
+                        require(block.file.parquet_parts.empty(), "native Shuffle cannot have Parquet parts");
+                        runtime_inputs->native_files.insert(index);
+                    }
+                    if (!block.file.parquet_parts.empty()) parquet_parts.emplace(index,block.file.parquet_parts);
+                    ShuffleReadRequest request{index,block.file,folder/"inputs"/(std::to_string(index)+".parquet"),block.sha256};
+                    std::shared_ptr<worker_detail::ShuffleInputBlock> borrowed;
+                    if(cached) {
+                        auto &lease=cached->blocks.at(ordinal);const auto backing=lease.local?lease.local:lease.memory;
+                        borrowed=backing?std::make_shared<worker_detail::ShuffleInputBlock>(*backing):std::make_shared<worker_detail::ShuffleInputBlock>();
+                        if(!backing){borrowed->bytes=block.file.bytes;borrowed->local.file=lease.path;borrowed->local.bytes=block.file.bytes;}
+                        borrowed->memory_lease=lease.hold;broadcast_leases.push_back(lease);
+                    } else if (local_shuffle_reads) {
+                        try {
+                            borrowed = borrow_local_shuffle_input(transport, request, check_cancel);
+                        } catch (const ShuffleFetchFailure &error) {
+                            throw SharedFetchFailure(read.input, block.identity, error.what());
+                        }
+                    }
+                    if(borrowed) {
+                        borrowed->check_cancelled=check_input;
+                        borrowed->read_failed=[weak_inputs,route=SharedRoute{read.input,block.identity}](const std::string &message) {
+                            if(auto inputs=weak_inputs.lock())inputs->record_failure(route.first,message,route.second);
+                        };
+                        runtime_inputs->add(index,borrowed);
+                    } else {
+                        require(block.file.bytes<=UINT64_MAX-shared_bytes,"shared Shuffle byte count overflow");
+                        shared_bytes+=block.file.bytes;shared_largest=std::max(shared_largest,block.file.bytes);shared_reads.push_back(std::move(request));
                     }
                 }
-                if(borrowed) {
-                    borrowed->check_cancelled=check_input;
-                    borrowed->read_failed=[weak_inputs,route=SharedRoute{read.input,block.identity}](const std::string &message) {
-                        if(auto inputs=weak_inputs.lock())inputs->record_failure(route.first,message,route.second);
-                    };
-                    runtime_inputs->add(index,borrowed);
-                } else {
-                    require(block.file.bytes<=UINT64_MAX-shared_bytes,"shared Shuffle byte count overflow");
-                    shared_bytes+=block.file.bytes;shared_largest=std::max(shared_largest,block.file.bytes);shared_reads.push_back(std::move(request));
-                }
+                runtime_inputs->collection(read.input,std::move(collection));
             }
-            runtime_inputs->collection(read.input,std::move(collection));
-        }
-        // Task-private physical identity includes fallback and digest. Logical
-        // ports, ranges and multiplicity remain in the original TaskSpec.
-        using PhysicalKey=std::tuple<std::string,std::string,uint64_t,std::string,std::string,std::string>;
-        std::map<PhysicalKey,uint32_t> physical_inputs;
-        std::map<uint32_t,uint32_t> aliases;
-        for(uint32_t i=0;i<entry->execution->request.files.size();++i) {
-            const auto &input=spec.inputs[i];const auto &source=entry->execution->request.files[i];
-            if(input.empty || !input.uri.empty() || source.origin!=InputOrigin::ExchangeOutput ||
-                entry->execution->request.broadcast_inputs.count(i))continue;
-            const auto digest=entry->execution->request.input_sha256.at(i);
-            PhysicalKey key{source.owner.str(),source.key,source.bytes,source.fallback.str(),source.fallback_key,digest};
-            const auto inserted=physical_inputs.emplace(std::move(key),i);
-            if(!inserted.second){aliases.emplace(i,inserted.first->second);cached_inputs.insert(i);}
-        }
-        for(size_t i=0;i<entry->execution->request.files.size();++i) {
-            check_cancel();
-            const auto index=static_cast<uint32_t>(i);if(aliases.count(index))continue;const auto &input=spec.inputs[i];
-            const auto &source=entry->execution->request.files[i];
-            if(!input.uri.empty() || input.empty || source.origin!=InputOrigin::ExchangeOutput ||
-                entry->execution->request.broadcast_inputs.count(index))continue;
-            const auto digest=entry->execution->request.input_sha256.find(index);
-            require(digest!=entry->execution->request.input_sha256.end(),"selected Shuffle input lacks digest");
-            if(local_shuffle_reads && source.owner.str()==transport.endpoint().str()) {
-                auto block=borrow_local_shuffle_input(transport,{index,source,{},digest->second},check_cancel);
-                if(block) {
+            // Task-private physical identity includes fallback and digest. Logical
+            // ports, ranges and multiplicity remain in the original TaskSpec.
+            using PhysicalKey=std::tuple<std::string,std::string,uint64_t,std::string,std::string,std::string>;
+            std::map<PhysicalKey,uint32_t> physical_inputs;
+            std::map<uint32_t,uint32_t> aliases;
+            for(uint32_t i=0;i<entry->execution->request.files.size();++i) {
+                const auto &input=spec.inputs[i];const auto &source=entry->execution->request.files[i];
+                if(input.empty || !input.uri.empty() || source.origin!=InputOrigin::ExchangeOutput ||
+                    entry->execution->request.broadcast_inputs.count(i))continue;
+                const auto digest=entry->execution->request.input_sha256.at(i);
+                PhysicalKey key{source.owner.str(),source.key,source.bytes,source.fallback.str(),source.fallback_key,digest};
+                const auto inserted=physical_inputs.emplace(std::move(key),i);
+                if(!inserted.second){aliases.emplace(i,inserted.first->second);cached_inputs.insert(i);}
+            }
+            for(size_t i=0;i<entry->execution->request.files.size();++i) {
+                check_cancel();
+                const auto index=static_cast<uint32_t>(i);if(aliases.count(index))continue;const auto &input=spec.inputs[i];
+                const auto &source=entry->execution->request.files[i];
+                if(!input.uri.empty() || input.empty || source.origin!=InputOrigin::ExchangeOutput ||
+                    entry->execution->request.broadcast_inputs.count(index))continue;
+                const auto digest=entry->execution->request.input_sha256.find(index);
+                require(digest!=entry->execution->request.input_sha256.end(),"selected Shuffle input lacks digest");
+                if(local_shuffle_reads && source.owner.str()==transport.endpoint().str()) {
+                    auto block=borrow_local_shuffle_input(transport,{index,source,{},digest->second},check_cancel);
+                    if(block) {
+                        block->check_cancelled=check_input;
+                        block->read_failed=[weak_inputs,index](const std::string &message) {
+                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                        };
+                        runtime_inputs->add(index,block);cached_inputs.insert(index);continue;
+                    }
+                } else if(source.owner.str()!=transport.endpoint().str()) {
+                    auto block=shuffle_inputs->allocate(source.bytes);if(!block)continue;
                     block->check_cancelled=check_input;
                     block->read_failed=[weak_inputs,index](const std::string &message) {
                         if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
                     };
-                    runtime_inputs->add(index,block);cached_inputs.insert(index);continue;
+                    runtime_inputs->add(index,block);
+                    memory_inputs.emplace(index,std::move(block));cached_inputs.insert(index);
                 }
-            } else if(source.owner.str()!=transport.endpoint().str()) {
-                auto block=shuffle_inputs->allocate(source.bytes);if(!block)continue;
-                block->check_cancelled=check_input;
-                block->read_failed=[weak_inputs,index](const std::string &message) {
+            }
+
+            // These buffers already own their Worker memory reservation. Their
+            // fetches can overlap object preparation without acquiring disk quota.
+            std::vector<ShuffleReadRequest> memory_reads;
+            for(const auto &item:memory_inputs)memory_reads.push_back({item.first,entry->execution->request.files[item.first],{},
+                entry->execution->request.input_sha256.at(item.first),item.second});
+            auto memory_prefetch=std::make_shared<ShufflePrefetch>(std::move(memory_reads),read_budget,check_cancel);
+            for(const auto &item:memory_inputs)item.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(memory_prefetch),index=item.first] {
+                auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
+            };
+            {
+                auto objects=broadcast_cache->acquire_many(entry->execution->request,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
+                    [this](const auto &request,const auto &check) {
+                        return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
+                    });
+                for(size_t object_index=0;object_index<objects.size();++object_index) {
+                    const auto &object=entry->execution->request.broadcasts[object_index];auto &lease=objects[object_index];
+                    if(!lease)continue;
+                    for(size_t i=0;i<object.blocks.size();++i) {
+                        const auto index=object.blocks[i].input;auto &block=lease->blocks[i];
+                        if(block.memory || block.local) {
+                            const auto &backing=block.local?block.local:block.memory;
+                            // Per-task routing/cancellation must never mutate the
+                            // shared payload's callbacks or buffer ownership.
+                            auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
+                            input->physical_identity=backing->physical_identity;
+                            input->bytes=backing->bytes;input->memory=backing->memory;input->local=backing->local;
+                            input->read_at=backing->read_at;
+                            input->memory_lease=block.hold;input->check_cancelled=check_input;
+                            input->read_failed=[weak_inputs,index](const std::string &message) {
+                                if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                            };
+                            runtime_inputs->add(index,std::move(input));
+                        } else {
+                            auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
+                            input->physical_identity=block.physical_identity;
+                            input->bytes=entry->execution->request.files.at(index).bytes;
+                            input->local.file=block.path;input->local.bytes=input->bytes;input->local.hold=block.hold;
+                            input->check_cancelled=check_input;
+                            input->read_failed=[weak_inputs,index](const std::string &message) {
+                                if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
+                            };
+                            runtime_inputs->add(index,std::move(input));
+                        }
+                        cached_inputs.insert(index);broadcast_leases.push_back(std::move(block));
+                    }
+                }
+
+            }
+            uint64_t staging_bytes=shared_bytes,largest_block=shared_largest;
+            for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
+                if (!entry->execution->request.spec.inputs[i].uri.empty() || entry->execution->request.spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
+                require(entry->execution->request.files[i].bytes <= UINT64_MAX - staging_bytes, "Shuffle input size overflow");
+                staging_bytes += entry->execution->request.files[i].bytes;
+                largest_block=std::max(largest_block,entry->execution->request.files[i].bytes);
+            }
+            auto staging=read_budget.reserve_task_staging(staging_bytes,largest_block,fs::space(folder).available,check_cancel);
+            staging_bytes=staging.bytes;
+            auto input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging.hold),entry->log_context);
+            require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
+            std::vector<ShuffleReadRequest> reads=std::move(shared_reads);
+            for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
+                check_cancel();
+                if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
+                const auto digest = entry->execution->request.input_sha256.find(static_cast<uint32_t>(i));
+                if(cached_inputs.count(static_cast<uint32_t>(i)))continue;
+                spec.inputs[i].path = folder / "inputs" / (std::to_string(i) + ".parquet");
+                reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
+                    digest == entry->execution->request.input_sha256.end() ? std::string{} : digest->second});
+            }
+            // Register every selected disk block before binding. Native logical
+            // handles may reopen/seek; physical reads pin a verified cache entry.
+            // The window drains before private files and their quota are reclaimed.
+            std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> pending_inputs;
+            for(const auto &read:reads)if(!read.memory) {
+                auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=read.source.bytes;
+                block->local.file=read.destination;block->check_cancelled=check_input;
+                block->read_failed=[weak_inputs,shared_routes,index=read.input](const std::string &message) {
+                    if(auto inputs=weak_inputs.lock()) {
+                        const auto route=shared_routes->find(index);
+                        if(route==shared_routes->end())inputs->record_failure(index,message);
+                        else inputs->record_failure(route->second.first,message,route->second.second);
+                    }
+                };
+                runtime_inputs->add(read.input,block);pending_inputs.emplace(read.input,std::move(block));
+            }
+            auto window=std::make_shared<worker_detail::ShuffleReadWindow>(std::move(reads),read_budget,staging_bytes,check_cancel);
+            for(const auto &input:pending_inputs) {
+                const auto weak=std::weak_ptr<worker_detail::ShuffleReadWindow>(window);const auto index=input.first;
+                input.second->await_ready=[weak,index,failed=input.second->read_failed] {
+                    auto read=weak.lock();if(!read)throw Cancelled();
+                    try {read->wait(index);} catch (const ShuffleFetchFailure &error) {if(failed)failed(error.what());throw;}
+                };
+                input.second->read_at=[weak,index](void *buffer,int64_t bytes,uint64_t offset) {
+                    auto read=weak.lock();if(!read)throw Cancelled();read->read(index,buffer,bytes,offset);
+                };
+            }
+            for(const auto &alias:aliases) {
+                const auto index=alias.first,physical=alias.second;
+                const auto backing=runtime_inputs->block(physical);
+                auto input=std::make_shared<worker_detail::ShuffleInputBlock>(*backing);
+                input->await_ready=[backing,index,weak_inputs] {
+                    try {if(backing->await_ready)backing->await_ready();}
+                    catch(const ShuffleFetchFailure &error){
+                        if(auto inputs=weak_inputs.lock())inputs->record_failure(index,error.what());
+                        throw ShuffleFetchFailure(index,error.what());
+                    }
+                };
+                if(backing->read_at)input->read_at=[backing,index](void *buffer,int64_t bytes,uint64_t offset) {
+                    try {backing->read_at(buffer,bytes,offset);}
+                    catch(const ShuffleFetchFailure &error){throw ShuffleFetchFailure(index,error.what());}
+                };
+                input->read_failed=[weak_inputs,index](const std::string &message) {
                     if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
                 };
-                runtime_inputs->add(index,block);
-                memory_inputs.emplace(index,std::move(block));cached_inputs.insert(index);
+                runtime_inputs->add(index,input);
             }
-        }
-
-        // These buffers already own their Worker memory reservation. Their
-        // fetches can overlap object preparation without acquiring disk quota.
-        std::vector<ShuffleReadRequest> memory_reads;
-        for(const auto &item:memory_inputs)memory_reads.push_back({item.first,entry->execution->request.files[item.first],{},
-            entry->execution->request.input_sha256.at(item.first),item.second});
-        auto memory_prefetch=std::make_shared<ShufflePrefetch>(std::move(memory_reads),read_budget,check_cancel);
-        for(const auto &item:memory_inputs)item.second->await_ready=[weak=std::weak_ptr<ShufflePrefetch>(memory_prefetch),index=item.first] {
-            auto fetch=weak.lock();if(!fetch)throw Cancelled();fetch->wait(index);
-        };
-        {
-            auto objects=broadcast_cache->acquire_many(entry->execution->request,read_budget,shuffle_inputs,check_cancel,*entry->log_context,
-                [this](const auto &request,const auto &check) {
-                    return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
-                });
-            for(size_t object_index=0;object_index<objects.size();++object_index) {
-                const auto &object=entry->execution->request.broadcasts[object_index];auto &lease=objects[object_index];
-                if(!lease)continue;
-                for(size_t i=0;i<object.blocks.size();++i) {
-                    const auto index=object.blocks[i].input;auto &block=lease->blocks[i];
-                    if(block.memory || block.local) {
-                        const auto &backing=block.local?block.local:block.memory;
-                        // Per-task routing/cancellation must never mutate the
-                        // shared payload's callbacks or buffer ownership.
-                        auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
-                        input->physical_identity=backing->physical_identity;
-                        input->bytes=backing->bytes;input->memory=backing->memory;input->local=backing->local;
-                        input->read_at=backing->read_at;
-                        input->memory_lease=block.hold;input->check_cancelled=check_input;
-                        input->read_failed=[weak_inputs,index](const std::string &message) {
-                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
-                        };
-                        runtime_inputs->add(index,std::move(input));
-                    } else {
-                        auto input=std::make_shared<worker_detail::ShuffleInputBlock>();
-                        input->physical_identity=block.physical_identity;
-                        input->bytes=entry->execution->request.files.at(index).bytes;
-                        input->local.file=block.path;input->local.bytes=input->bytes;input->local.hold=block.hold;
-                        input->check_cancelled=check_input;
-                        input->read_failed=[weak_inputs,index](const std::string &message) {
-                            if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
-                        };
-                        runtime_inputs->add(index,std::move(input));
-                    }
-                    cached_inputs.insert(index);broadcast_leases.push_back(std::move(block));
-                }
+            for (uint32_t index=0; index<entry->execution->request.files.size(); ++index) {
+                if (entry->execution->request.files[index].format == ShuffleFormat::DuckDB) runtime_inputs->native_files.insert(index);
+                const auto &parts=entry->execution->request.files[index].parquet_parts;
+                if (!parts.empty()) parquet_parts.emplace(index,parts);
             }
-
-        }
-        uint64_t staging_bytes=shared_bytes,largest_block=shared_largest;
-        for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
-            if (!entry->execution->request.spec.inputs[i].uri.empty() || entry->execution->request.spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
-            require(entry->execution->request.files[i].bytes <= UINT64_MAX - staging_bytes, "Shuffle input size overflow");
-            staging_bytes += entry->execution->request.files[i].bytes;
-            largest_block=std::max(largest_block,entry->execution->request.files[i].bytes);
-        }
-        auto staging=read_budget.reserve_task_staging(staging_bytes,largest_block,fs::space(folder).available,check_cancel);
-        staging_bytes=staging.bytes;
-        auto input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging.hold),entry->log_context);
-        require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
-        std::vector<ShuffleReadRequest> reads=std::move(shared_reads);
-        for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {
-            check_cancel();
-            if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
-            const auto digest = entry->execution->request.input_sha256.find(static_cast<uint32_t>(i));
-            if(cached_inputs.count(static_cast<uint32_t>(i)))continue;
-            spec.inputs[i].path = folder / "inputs" / (std::to_string(i) + ".parquet");
-            reads.push_back({static_cast<uint32_t>(i), entry->execution->request.files[i], spec.inputs[i].path,
-                digest == entry->execution->request.input_sha256.end() ? std::string{} : digest->second});
-        }
-        // Register every selected disk block before binding. Native logical
-        // handles may reopen/seek; physical reads pin a verified cache entry.
-        // The window drains before private files and their quota are reclaimed.
-        std::map<uint32_t,std::shared_ptr<worker_detail::ShuffleInputBlock>> pending_inputs;
-        for(const auto &read:reads)if(!read.memory) {
-            auto block=std::make_shared<worker_detail::ShuffleInputBlock>();block->bytes=read.source.bytes;
-            block->local.file=read.destination;block->check_cancelled=check_input;
-            block->read_failed=[weak_inputs,shared_routes,index=read.input](const std::string &message) {
-                if(auto inputs=weak_inputs.lock()) {
-                    const auto route=shared_routes->find(index);
-                    if(route==shared_routes->end())inputs->record_failure(index,message);
-                    else inputs->record_failure(route->second.first,message,route->second.second);
-                }
-            };
-            runtime_inputs->add(read.input,block);pending_inputs.emplace(read.input,std::move(block));
-        }
-        auto window=std::make_shared<worker_detail::ShuffleReadWindow>(std::move(reads),read_budget,staging_bytes,check_cancel);
-        for(const auto &input:pending_inputs) {
-            const auto weak=std::weak_ptr<worker_detail::ShuffleReadWindow>(window);const auto index=input.first;
-            input.second->await_ready=[weak,index,failed=input.second->read_failed] {
-                auto read=weak.lock();if(!read)throw Cancelled();
-                try {read->wait(index);} catch (const ShuffleFetchFailure &error) {if(failed)failed(error.what());throw;}
-            };
-            input.second->read_at=[weak,index](void *buffer,int64_t bytes,uint64_t offset) {
-                auto read=weak.lock();if(!read)throw Cancelled();read->read(index,buffer,bytes,offset);
-            };
-        }
-        for(const auto &alias:aliases) {
-            const auto index=alias.first,physical=alias.second;
-            const auto backing=runtime_inputs->block(physical);
-            auto input=std::make_shared<worker_detail::ShuffleInputBlock>(*backing);
-            input->await_ready=[backing,index,weak_inputs] {
-                try {if(backing->await_ready)backing->await_ready();}
-                catch(const ShuffleFetchFailure &error){
-                    if(auto inputs=weak_inputs.lock())inputs->record_failure(index,error.what());
-                    throw ShuffleFetchFailure(index,error.what());
-                }
-            };
-            if(backing->read_at)input->read_at=[backing,index](void *buffer,int64_t bytes,uint64_t offset) {
-                try {backing->read_at(buffer,bytes,offset);}
-                catch(const ShuffleFetchFailure &error){throw ShuffleFetchFailure(index,error.what());}
-            };
-            input->read_failed=[weak_inputs,index](const std::string &message) {
-                if(auto inputs=weak_inputs.lock())inputs->record_failure(index,message);
-            };
-            runtime_inputs->add(index,input);
-        }
-        for (uint32_t index=0; index<entry->execution->request.files.size(); ++index) {
-            if (entry->execution->request.files[index].format == ShuffleFormat::DuckDB) runtime_inputs->native_files.insert(index);
-            const auto &parts=entry->execution->request.files[index].parquet_parts;
-            if (!parts.empty()) parquet_parts.emplace(index,parts);
-        }
-        for (const auto &input : parquet_parts)
-            runtime_inputs->register_parquet_parts(input.first,input.second);
-        const auto finish_inputs = [&] {
-            try {memory_prefetch->finish();window->finish();}
-            catch (const ShuffleFetchFailure &error) {
-                const auto route=shared_routes->find(error.input);
-                if(route!=shared_routes->end())throw SharedFetchFailure(route->second.first,route->second.second,error.what());
-                throw;
-            }
-        };
-        auto executor = node->open_task();
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            attempts.attach_executor_locked(*entry,executor);
-        }
-        // Resource observations are advisory; their failure cannot fail a Task.
-        try {
-            const auto task_resources = executor->resources();
-            std::ofstream resource_record(folder / "resources.txt");
-            resource_record << "resource_revision " << entry->resource_revision << "\nthreads " << task_resources.threads << "\nmemory_bytes "
-                            << task_resources.memory_bytes << "\n";
-            if (task_resources.max_temp_bytes)
-                resource_record << "max_temp_bytes " << *task_resources.max_temp_bytes << "\n";
-            resource_record.close();
-            if(!resource_record)log_error(key,"resource_diagnostics","cannot record task resource settings",*entry->log_context);
-        } catch(const std::exception &e) {log_error(key,"resource_diagnostics",e.what(),*entry->log_context);}
-        catch(...) {log_error(key,"resource_diagnostics","resource observation unavailable",*entry->log_context);}
-        std::vector<std::string> written_hashes;
-        std::vector<MaterializedShuffleBlock> written_blocks;
-        if(!entry->execution->request.scan_keys.empty())
-            worker_detail::prepare_optional_scan_inputs(entry->execution->request,*broadcast_cache,read_budget,
-                runtime_inputs,check_cancel,*entry->log_context,
-                [this](const auto &request,const auto &check) {
-                    return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
-                });
-        {
-            summary.last_phase = "fragment_execution";
-            try {
-                node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
-                    output_mode==MaterializedShuffleMode::Consolidated,&written_blocks,
-                    [&](const ResultManifest &manifest, const std::string &path, uint64_t file_id) {
-                        require(bool(upload_registrar),"managed upload registrar is unavailable");
-                        std::ostringstream identity;
-                        identity<<std::quoted(transport.endpoint().str())<<' '<<std::quoted(session)<<' '
-                                <<std::quoted(entry->registration);
-                        upload_registrar(*spec.table_output,identity.str(),manifest,path,file_id);
-                    });
-            } catch(...) {
-                // A selected-block fetch failure keeps its recovery identity,
-                // even if native binding reported a secondary file error.
-                const auto execution_error=std::current_exception();
-                check_cancel();
-                try {finish_inputs();}
-                catch(const ShuffleFetchFailure &) {
-                    if(const auto failure=runtime_inputs->failure()) {
-                        if(const auto block=runtime_inputs->shuffle_failure())throw SharedFetchFailure(failure->first,*block,failure->second);
-                        throw ShuffleFetchFailure(failure->first,failure->second);
-                    }
+            for (const auto &input : parquet_parts)
+                runtime_inputs->register_parquet_parts(input.first,input.second);
+            const auto finish_inputs = [&] {
+                try {memory_prefetch->finish();window->finish();}
+                catch (const ShuffleFetchFailure &error) {
+                    const auto route=shared_routes->find(error.input);
+                    if(route!=shared_routes->end())throw SharedFetchFailure(route->second.first,route->second.second,error.what());
                     throw;
                 }
-                if (const auto failure=runtime_inputs->failure()) if(const auto block=runtime_inputs->shuffle_failure())
-                    throw SharedFetchFailure(failure->first,*block,failure->second);
-                std::rethrow_exception(execution_error);
+            };
+            auto executor = node->open_task();
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                attempts.attach_executor_locked(*entry,executor);
             }
-            summary.last_phase = "input_drain";
-            finish_inputs();
-        }
-        summary.last_phase = "candidate_publication";
-        auto result=read_result_manifest(spec.output_directory/"manifest.txt");
-        auto blocks = materialize_shuffle_outputs(spec, result, check_cancel, output_mode,
-            written_hashes, written_blocks);
-        summary.output_known = true;
-        summary.output_entries = result.outputs.size();
-        for (const auto &file : result.outputs) {
-            if (file.rows > UINT64_MAX - summary.output_rows || file.bytes > UINT64_MAX - summary.output_bytes) {
-                summary.output_known = false;
-                break;
+            // Resource observations are advisory; their failure cannot fail a Task.
+            try {
+                const auto task_resources = executor->resources();
+                std::ofstream resource_record(folder / "resources.txt");
+                resource_record << "resource_revision " << entry->resource_revision << "\nthreads " << task_resources.threads << "\nmemory_bytes "
+                                << task_resources.memory_bytes << "\n";
+                if (task_resources.max_temp_bytes)
+                    resource_record << "max_temp_bytes " << *task_resources.max_temp_bytes << "\n";
+                resource_record.close();
+                if(!resource_record)log_error(key,"resource_diagnostics","cannot record task resource settings",*entry->log_context);
+            } catch(const std::exception &e) {log_error(key,"resource_diagnostics",e.what(),*entry->log_context);}
+            catch(...) {log_error(key,"resource_diagnostics","resource observation unavailable",*entry->log_context);}
+            std::vector<std::string> written_hashes;
+            std::vector<MaterializedShuffleBlock> written_blocks;
+            if(!entry->execution->request.scan_keys.empty())
+                worker_detail::prepare_optional_scan_inputs(entry->execution->request,*broadcast_cache,read_budget,
+                    runtime_inputs,check_cancel,*entry->log_context,
+                    [this](const auto &request,const auto &check) {
+                        return local_shuffle_reads?borrow_local_shuffle_input(transport,request,check):nullptr;
+                    });
+            {
+                summary.last_phase = "fragment_execution";
+                try {
+                    node->execute(spec, *executor, write_mode, &written_hashes, runtime_inputs,*entry->log_context,
+                        output_mode==MaterializedShuffleMode::Consolidated,&written_blocks,
+                        [&](const ResultManifest &manifest, const std::string &path, uint64_t file_id) {
+                            require(bool(upload_registrar),"managed upload registrar is unavailable");
+                            std::ostringstream identity;
+                            identity<<std::quoted(transport.endpoint().str())<<' '<<std::quoted(session)<<' '
+                                    <<std::quoted(entry->registration);
+                            upload_registrar(*spec.table_output,identity.str(),manifest,path,file_id);
+                        });
+                } catch(...) {
+                    // A selected-block fetch failure keeps its recovery identity,
+                    // even if native binding reported a secondary file error.
+                    const auto execution_error=std::current_exception();
+                    check_cancel();
+                    try {finish_inputs();}
+                    catch(const ShuffleFetchFailure &) {
+                        if(const auto failure=runtime_inputs->failure()) {
+                            if(const auto block=runtime_inputs->shuffle_failure())throw SharedFetchFailure(failure->first,*block,failure->second);
+                            throw ShuffleFetchFailure(failure->first,failure->second);
+                        }
+                        throw;
+                    }
+                    if (const auto failure=runtime_inputs->failure()) if(const auto block=runtime_inputs->shuffle_failure())
+                        throw SharedFetchFailure(failure->first,*block,failure->second);
+                    std::rethrow_exception(execution_error);
+                }
+                summary.last_phase = "input_drain";
+                finish_inputs();
             }
-            summary.output_rows += file.rows;
-            summary.output_bytes += file.bytes;
-        }
+            summary.last_phase = "candidate_publication";
+            auto result=read_result_manifest(spec.output_directory/"manifest.txt");
+            auto blocks = materialize_shuffle_outputs(spec, result, check_cancel, output_mode,
+                written_hashes, written_blocks);
+            summary.output_known = true;
+            summary.output_entries = result.outputs.size();
+            for (const auto &file : result.outputs) {
+                if (file.rows > UINT64_MAX - summary.output_rows || file.bytes > UINT64_MAX - summary.output_bytes) {
+                    summary.output_known = false;
+                    break;
+                }
+                summary.output_rows += file.rows;
+                summary.output_bytes += file.bytes;
+            }
+            publication_spec = std::move(spec);
+            publication_result = std::move(result);
+            publication_blocks = std::move(blocks);
+        }, context_errors);
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled()) throw Cancelled();
-            artifacts->publish_locked(key,entry->artifacts,spec,std::move(result),std::move(blocks),entry->log_context);
+            artifacts->publish_locked(key,entry->artifacts,publication_spec,std::move(publication_result),
+                std::move(publication_blocks),entry->log_context);
             attempts.succeed_locked(*entry);
         }
     }
@@ -1525,8 +1544,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                 }
                 const auto started = std::chrono::steady_clock::now();
                 AttemptSummary summary;
+                TaskExecutionErrors context_errors;
                 summary.input_bindings = entry->execution->request.spec.inputs.size();
-                try { execute(entry,summary); }
+                try { execute(entry,summary,context_errors); }
                 catch (const SharedFetchFailure &error) {
                     std::lock_guard<std::mutex> lock(mutex);
                     TaskFailure failure{TaskFailureCategory::Fetch,error.what(),error.input,{}};
@@ -1553,6 +1573,13 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
                     std::lock_guard<std::mutex> lock(mutex);
                     attempts.fail_locked(*entry,{TaskFailureCategory::Execution,error.what(),{}, {}});
                 }
+                // The Context/TLS scope has exited. Keep its owned exception
+                // attachments through final local diagnostics, after the
+                // original classifiers have decided the Attempt outcome.
+                if (context_errors.primary) capture_log([&] {
+                    log_error(remote_task_key(entry->identity), "task_context_listeners",
+                        format_task_execution_errors(context_errors), *entry->log_context);
+                });
                 // Execution and I/O have unwound. Maintenance owns deletion;
                 // failed deletion retains the artifact owner's staging quota for retry.
                 {

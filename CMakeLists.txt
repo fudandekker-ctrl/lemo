@@ -212,7 +212,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/result_store.cpp sr
   src/worker/server.cpp src/worker/scan_preparation.cpp src/worker/shuffle_inputs.cpp
   src/worker/registration.cpp src/worker/block_store.cpp src/worker/shuffle_io.cpp src/worker/shuffle_window.cpp src/worker/duckdb_shuffle_writer.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_executor
-  PRIVATE cspark_result cspark_storage cspark_duckdb_planning cspark_cluster_client)
+  PRIVATE cspark_result cspark_storage cspark_duckdb_planning cspark_cluster_client cspark_rdd)
 cspark_module(cspark_master_planning src/master/planning/physical_stages.cpp
   src/master/planning/physical_fragment.cpp src/master/planning/physical_regions.cpp src/master/planning/physical_rdd.cpp src/master/planning/physical.cpp
   src/master/planning/physical_adaptive.cpp src/master/planning/adaptive_compilation.cpp src/master/planning/dataset.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)

@@ -19,6 +19,7 @@
 #include "cspark/rdd/task_metrics.hpp"
 #include "cspark/rdd/metrics_system.hpp"
 #include <atomic>
+#include <algorithm>
 #include <sstream>
 
 namespace cspark {
@@ -73,21 +74,92 @@ TaskContextImpl::TaskContextImpl(int32_t stage, int32_t stage_attempt, int32_t p
     std::shared_ptr<memory::TaskMemoryManager> memory, std::shared_ptr<LocalProperties> properties,
     std::shared_ptr<metrics::MetricsSystem> system, std::shared_ptr<executor::TaskMetrics> metrics,
     int32_t cpus, Resources resources)
-    : metrics_system_(std::move(system)), stage_id_(stage), stage_attempt_number_(stage_attempt),
-      partition_id_(partition), task_attempt_id_(task_attempt), attempt_number_(attempt),
-      num_partitions_(partitions), cpus_(cpus), task_memory_manager_(std::move(memory)),
-      local_properties_(std::move(properties)), task_metrics_(std::move(metrics)), resources_(std::move(resources)) {}
+    : metrics_system_(std::move(system)),
+      source_(SourceIdentity{stage, stage_attempt, partition, task_attempt, attempt, partitions, cpus,
+          std::move(memory), std::move(properties), std::move(metrics), std::move(resources)}) {}
+TaskContextImpl::TaskContextImpl(NativeExecutionIdentity identity, NativeCancellationView cancellation)
+    : native_(std::move(identity)), native_cancellation_(std::move(cancellation)) {
+    if (!native_cancellation_.cancelled || !native_cancellation_.check)
+        throw std::invalid_argument("native TaskContext requires its cancellation owner");
+}
+TaskContextDomain TaskContextImpl::domain() const {
+    return native_ ? TaskContextDomain::NativeExecution : TaskContextDomain::SourceTask;
+}
+const NativeExecutionIdentity *TaskContextImpl::native_execution_identity() const {
+    return native_ ? &*native_ : nullptr;
+}
+const TaskContextImpl::SourceIdentity &TaskContextImpl::require_source() const {
+    if (!source_) throw UnsupportedTaskContextPath("native execution has no source Task metadata/provider");
+    return *source_;
+}
+TaskContextScope::TaskContextScope(std::shared_ptr<TaskContext> context)
+    : context_(std::move(context)), previous_(TaskContext::get()) {
+    if (!context_) throw std::invalid_argument("TaskContext scope requires context");
+    TaskContext::set_task_context(context_.get());
+}
+TaskContextScope::~TaskContextScope() { TaskContext::set_task_context(previous_); }
+void TaskContext::run_task_with_listeners(const std::function<void()> &body, TaskExecutionErrors &errors) {
+    errors = {};
+    try {
+        kill_task_if_interrupted();
+        body();
+    } catch (...) {
+        errors.primary = std::current_exception();
+        try { mark_task_failed(errors.primary); }
+        catch (...) { errors.listener_errors.push_back(std::current_exception()); }
+        try { mark_task_completed(errors.primary); }
+        catch (...) { errors.listener_errors.push_back(std::current_exception()); }
+        // The source finally is idempotent after the first markCompleted.
+        mark_task_completed();
+        std::rethrow_exception(errors.primary);
+    }
+    try { mark_task_completed(); }
+    catch (...) { errors.primary = std::current_exception(); throw; }
+}
+namespace {
+void append_error(std::ostringstream &out, std::exception_ptr error, size_t depth,
+    std::vector<std::exception_ptr> &ancestors) {
+    out << std::string(depth * 2, ' ');
+    if (!error) { out << "null exception\n"; return; }
+    if (std::find(ancestors.begin(), ancestors.end(), error) != ancestors.end()) {
+        out << "ancestor exception reference\n"; return;
+    }
+    ancestors.push_back(error);
+    try { std::rethrow_exception(error); }
+    catch (const util::TaskCompletionListenerException &e) {
+        out << "TaskCompletionListenerException\n";
+        for (const auto &listener : e.listener_errors()) {
+            append_error(out, listener.error, depth + 1, ancestors);
+            for (const auto &suppressed : listener.suppressed)
+                append_error(out, suppressed, depth + 2, ancestors);
+        }
+        if (e.previous_error()) append_error(out, e.previous_error(), depth + 1, ancestors);
+    } catch (const std::exception &e) { out << e.what() << '\n'; }
+    catch (...) { out << "non-std exception\n"; }
+    ancestors.pop_back();
+}
+}
+std::string format_task_execution_errors(const TaskExecutionErrors &errors) {
+    std::ostringstream out;
+    std::vector<std::exception_ptr> ancestors;
+    if (errors.primary) append_error(out, errors.primary, 0, ancestors);
+    for (const auto &error : errors.listener_errors) append_error(out, error, 0, ancestors);
+    return out.str();
+}
+
 std::vector<std::shared_ptr<metrics::source::Source>> TaskContextImpl::get_metrics_sources(const std::string &name) const {
+    require_source();
     if (!metrics_system_) throw std::logic_error("TaskContext has no MetricsSystem");
     return metrics_system_->get_sources_by_name(name);
 }
 void TaskContextImpl::register_accumulator(std::shared_ptr<util::AccumulatorV2Node> value) {
+    const auto &task_metrics_ = require_source().task_metrics;
     if (!task_metrics_) throw std::logic_error("TaskContext has no TaskMetrics for accumulator registration");
     task_metrics_->register_accumulator(std::move(value));
 }
 bool TaskContextImpl::is_completed() const { std::lock_guard<std::mutex> guard(lock_); return completed_; }
 bool TaskContextImpl::is_failed() const { std::lock_guard<std::mutex> guard(lock_); return bool(failure_cause_); }
-bool TaskContextImpl::is_interrupted() const { return bool(std::atomic_load(&reason_if_killed_)); }
+bool TaskContextImpl::is_interrupted() const { return native_ ? native_cancellation_.cancelled() : bool(std::atomic_load(&reason_if_killed_)); }
 TaskContext &TaskContextImpl::add_task_completion_listener(std::shared_ptr<util::TaskCompletionListener> listener) {
     bool completed;
     { std::lock_guard<std::mutex> guard(lock_); completion_callbacks_.push_back(std::move(listener)); completed = completed_; }
@@ -152,24 +224,29 @@ void TaskContextImpl::invoke_listeners(ListenerKind kind, std::exception_ptr err
     if (!errors.empty()) throw util::TaskCompletionListenerException(std::move(errors), error);
 }
 std::optional<std::string> TaskContextImpl::get_local_property(const std::string &key) const {
+    const auto &local_properties_ = require_source().local_properties;
     if (!local_properties_) throw std::logic_error("null task localProperties");
     return local_properties_->get_property(key);
 }
 void TaskContextImpl::mark_interrupted(std::string reason) {
+    require_source();
     std::atomic_store(&reason_if_killed_, std::make_shared<const std::string>(std::move(reason)));
 }
 std::optional<std::string> TaskContextImpl::get_kill_reason() const {
+    require_source();
     const auto reason = std::atomic_load(&reason_if_killed_);
     return reason ? std::optional<std::string>(*reason) : std::nullopt;
 }
 void TaskContextImpl::kill_task_if_interrupted() const {
+    if (native_) { native_cancellation_.check(); return; }
     const auto reason = get_kill_reason();
     if (reason) throw TaskKilledException(*reason);
 }
-void TaskContextImpl::set_fetch_failed(std::shared_ptr<shuffle::FetchFailedException> error) { std::atomic_store(&fetch_failed_, std::move(error)); }
-std::shared_ptr<shuffle::FetchFailedException> TaskContextImpl::fetch_failed() const { return std::atomic_load(&fetch_failed_); }
+void TaskContextImpl::set_fetch_failed(std::shared_ptr<shuffle::FetchFailedException> error) { require_source(); std::atomic_store(&fetch_failed_, std::move(error)); }
+std::shared_ptr<shuffle::FetchFailedException> TaskContextImpl::fetch_failed() const { require_source(); return std::atomic_load(&fetch_failed_); }
 bool TaskContextImpl::interruptible() const { std::lock_guard<std::recursive_mutex> guard(interruption_mutex()); return interruptible_; }
 void TaskContextImpl::pending_interrupt(InterruptSignal signal, std::string reason) {
+    require_source();
     std::lock_guard<std::recursive_mutex> guard(interruption_mutex());
     pending_interrupt_ = PendingInterrupt{std::move(signal), std::move(reason)};
 }

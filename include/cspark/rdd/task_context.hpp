@@ -72,6 +72,32 @@ public:
 private:
     const std::string reason_;
 };
+enum class TaskContextDomain { SourceTask, NativeExecution };
+// Value projection of the existing canonical EP identity; never a source Task
+// identity or an independently allocated execution ID.
+struct NativeExecutionIdentity {
+    std::string query_id;
+    uint32_t stage_id, task_id, attempt_id;
+};
+// Observes the original host cancellation owner, with no request authority.
+// check() preserves the host exception type; callback captures must remain valid
+// for the context lifetime and must not retain the context itself.
+struct NativeCancellationView {
+    std::function<bool()> cancelled;
+    std::function<void()> check;
+};
+class UnsupportedTaskContextPath : public std::logic_error {
+public:
+    using std::logic_error::logic_error;
+};
+// Owned per invocation by the host and handed to its outer terminal diagnostics.
+// Retains the original body exception and each actual listener exception; the
+// original exception is rethrown without replacement by this sidecar.
+struct TaskExecutionErrors {
+    std::exception_ptr primary;
+    std::vector<std::exception_ptr> listener_errors;
+};
+std::string format_task_execution_errors(const TaskExecutionErrors &);
 class TaskContext : public std::enable_shared_from_this<TaskContext> {
 public:
     // TaskContext keeps the supplied property object's shared identity.
@@ -82,6 +108,9 @@ public:
     // Native adapter for source Option[Thread].interrupt; no forced C++ thread kill.
     using InterruptSignal = std::function<void()>;
     virtual ~TaskContext() = default;
+    virtual TaskContextDomain domain() const { return TaskContextDomain::SourceTask; }
+    virtual const NativeExecutionIdentity *native_execution_identity() const { return nullptr; }
+    void run_task_with_listeners(const std::function<void()> &, TaskExecutionErrors &);
     static TaskContext *get();
     static int32_t get_partition_id();
     static void set_task_context(TaskContext *);
@@ -144,6 +173,19 @@ protected:
     virtual void end_resource_creation() = 0;
 };
 
+// Thread-local scope: enter and leave on the same thread in stack order. The
+// host keeps any previous context alive until this scope restores its pointer.
+class TaskContextScope {
+public:
+    explicit TaskContextScope(std::shared_ptr<TaskContext>);
+    ~TaskContextScope();
+    TaskContextScope(const TaskContextScope &) = delete;
+    TaskContextScope &operator=(const TaskContextScope &) = delete;
+private:
+    std::shared_ptr<TaskContext> context_;
+    TaskContext *previous_;
+};
+
 // Source lifecycle, TaskMetrics registration and MetricsSystem lookup delegation.
 class TaskContextImpl : public TaskContext {
 public:
@@ -152,6 +194,9 @@ public:
                     std::shared_ptr<memory::TaskMemoryManager>, std::shared_ptr<LocalProperties>,
                     std::shared_ptr<metrics::MetricsSystem>, std::shared_ptr<executor::TaskMetrics>,
                     int32_t cpus, Resources resources = {});
+    TaskContextImpl(NativeExecutionIdentity, NativeCancellationView);
+    TaskContextDomain domain() const override;
+    const NativeExecutionIdentity *native_execution_identity() const override;
     using TaskContext::add_task_completion_listener;
     using TaskContext::add_task_failure_listener;
     bool is_completed() const override;
@@ -159,20 +204,20 @@ public:
     bool is_interrupted() const override;
     TaskContext &add_task_completion_listener(std::shared_ptr<util::TaskCompletionListener>) override;
     TaskContext &add_task_failure_listener(std::shared_ptr<util::TaskFailureListener>) override;
-    int32_t stage_id() const override { return stage_id_; }
-    int32_t stage_attempt_number() const override { return stage_attempt_number_; }
-    int32_t partition_id() const override { return partition_id_; }
-    int32_t num_partitions() const override { return num_partitions_; }
-    int32_t attempt_number() const override { return attempt_number_; }
-    int64_t task_attempt_id() const override { return task_attempt_id_; }
-    int32_t cpus() const override { return cpus_; }
-    const Resources &resources() const override { return resources_; }
+    int32_t stage_id() const override { return require_source().stage_id; }
+    int32_t stage_attempt_number() const override { return require_source().stage_attempt_number; }
+    int32_t partition_id() const override { return require_source().partition_id; }
+    int32_t num_partitions() const override { return require_source().num_partitions; }
+    int32_t attempt_number() const override { return require_source().attempt_number; }
+    int64_t task_attempt_id() const override { return require_source().task_attempt_id; }
+    int32_t cpus() const override { return require_source().cpus; }
+    const Resources &resources() const override { return require_source().resources; }
     std::optional<std::string> get_local_property(const std::string &) const override;
-    std::shared_ptr<LocalProperties> get_local_properties() const override { return local_properties_; }
-    std::shared_ptr<executor::TaskMetrics> task_metrics() const override { return task_metrics_; }
+    std::shared_ptr<LocalProperties> get_local_properties() const override { return require_source().local_properties; }
+    std::shared_ptr<executor::TaskMetrics> task_metrics() const override { return require_source().task_metrics; }
     std::vector<std::shared_ptr<metrics::source::Source>> get_metrics_sources(const std::string &) const override;
     void register_accumulator(std::shared_ptr<util::AccumulatorV2Node>) override;
-    std::shared_ptr<memory::TaskMemoryManager> task_memory_manager() const override { return task_memory_manager_; }
+    std::shared_ptr<memory::TaskMemoryManager> task_memory_manager() const override { return require_source().task_memory_manager; }
     void kill_task_if_interrupted() const override;
     std::optional<std::string> get_kill_reason() const override;
     void mark_interrupted(std::string) override;
@@ -190,13 +235,19 @@ private:
     enum class ListenerKind { Completion, Failure };
     void invoke_listeners(ListenerKind, std::exception_ptr);
     void interrupt_if_required(); // caller holds companion monitor
-    const int32_t stage_id_, stage_attempt_number_, partition_id_;
-    const int64_t task_attempt_id_;
-    const int32_t attempt_number_, num_partitions_, cpus_;
-    const std::shared_ptr<memory::TaskMemoryManager> task_memory_manager_;
-    const std::shared_ptr<LocalProperties> local_properties_;
-    const std::shared_ptr<executor::TaskMetrics> task_metrics_;
-    const Resources resources_;
+    struct SourceIdentity {
+        int32_t stage_id, stage_attempt_number, partition_id;
+        int64_t task_attempt_id;
+        int32_t attempt_number, num_partitions, cpus;
+        std::shared_ptr<memory::TaskMemoryManager> task_memory_manager;
+        std::shared_ptr<LocalProperties> local_properties;
+        std::shared_ptr<executor::TaskMetrics> task_metrics;
+        Resources resources;
+    };
+    const SourceIdentity &require_source() const;
+    const std::optional<SourceIdentity> source_;
+    const std::optional<NativeExecutionIdentity> native_;
+    const NativeCancellationView native_cancellation_;
     mutable std::mutex lock_;
     bool completed_ = false;
     std::exception_ptr failure_cause_;

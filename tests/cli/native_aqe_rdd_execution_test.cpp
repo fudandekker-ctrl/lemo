@@ -738,6 +738,19 @@ void lifecycle_network(const Directory &directory) {
 }
 
 
+void wait_context_diagnostics(const std::filesystem::path &root) {
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+    while (true) {
+        std::ifstream input(root/"logs"/"worker.log");
+        const std::string text((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+        if (text.find("task_context_listeners")!=std::string::npos &&
+            text.find("native-context-failure-attachment")!=std::string::npos &&
+            text.find("native-context-completion-attachment")!=std::string::npos) return;
+        check(std::chrono::steady_clock::now()<deadline,"real Worker lost complete local listener diagnostics");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
 // Independent execution: cancellation starts only after the real final Task
 // has produced an engine batch, not merely after source Job registration.
 void running_job_cancellation(const Directory &directory) {
@@ -766,7 +779,7 @@ void running_job_cancellation(const Directory &directory) {
     {
         test::RegisteredCoordinator coordinator(directory.path/"running-cancel-job",{first.endpoint(),second.endpoint()});
         const TaskIdentity target{coordinator.query_id(),built.execution.query.result_stage,0,0};
-        const auto gate=std::make_shared<test::native_job_cancel::BatchGate>(target);
+        const auto gate=std::make_shared<test::native_job_cancel::BatchGate>(target,true);
         test::native_job_cancel::GateScope scope(gate);
         auto execution=std::async(std::launch::async,[&] {
             auto context=util::ThreadContext::bind_root();
@@ -809,10 +822,80 @@ void running_job_cancellation(const Directory &directory) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         }
+        check(gate->callbacks_finished(true),"cancelled native Context callbacks or lifetime did not finish");
+        wait_context_diagnostics(owner==&first?first_root:second_root);
     }
     built.observed->jobs.clear();
     check(released.expired(),"running-cancel Job retained after original owners and test roots released");
     std::cout<<"NATIVE_JOB_RUNNING_CANCEL independent_executions=1 real_batch=1 worker_running=1 source_unlinked=1 drained=1\n";
+}
+
+// Same real final fragment, independently prove normal completion and the
+// completion-failure fence before Worker artifact publication.
+void native_task_context_lifecycle(const Directory &directory) {
+    for (const bool listener_failure : {false,true}) {
+        const auto fixed=discover_parquet_table({directory.path/"a.parquet",directory.path/"b.parquet"});
+        auto built=compile(fixed,{});
+        const auto suffix=listener_failure?"listener-failure":"listener-success";
+        auto worker=std::make_unique<WorkerServer>(Endpoint{"127.0.0.1",0},"127.0.0.1",directory.path/(std::string("context-worker-")+suffix));
+        worker->start();
+        auto coordinator=std::make_unique<test::RegisteredCoordinator>(
+            directory.path/(std::string("context-job-")+suffix),std::vector<Endpoint>{worker->endpoint()});
+        const TaskIdentity target{coordinator->query_id(),built.execution.query.result_stage,0,0};
+        const auto gate=std::make_shared<test::native_job_cancel::BatchGate>(target,listener_failure);
+        test::native_job_cancel::GateScope scope(gate);
+        auto execution=std::async(std::launch::async,[&] {
+            auto thread_context=util::ThreadContext::bind_root();
+            try {coordinator->execute(built.execution.query);return true;}
+            catch(const std::exception &error) {
+                if(!listener_failure)throw;
+                check(std::string(error.what()).find("native-context-completion-attachment")!=std::string::npos,
+                    "native completion test caught an unrelated failure");
+                return false;
+            }
+        });
+        struct Release {std::shared_ptr<test::native_job_cancel::BatchGate> gate;~Release(){gate->release();}} release{gate};
+        gate->wait();
+        check(!built.observed->jobs.empty() && built.observed->jobs.front()->num_partitions==1,
+            "native Context fixture requires the actual source final domain to have one Task");
+        auto escaped=listener_failure?std::shared_ptr<TaskContext>{}:gate->retain_context();
+        if (!listener_failure)check(bool(escaped),"real Worker Context could not be retained");
+        gate->release();
+        check(execution.get()!=listener_failure,"native completion failure did not fail actual execution");
+        NetworkClient client(worker->endpoint(),1000);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(client.capacity(worker->incarnation()).running || !client.close_query(worker->incarnation(),target.query_id)) {
+            check(std::chrono::steady_clock::now()<deadline,"native Context execution did not drain");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (listener_failure) {
+            wait_context_diagnostics(directory.path/(std::string("context-worker-")+suffix));
+            check(!built.observed->jobs.empty() && built.observed->jobs.front()->num_finished==0 &&
+                !built.observed->job_receipts.empty() && built.observed->job_receipts.front().empty(),
+                "completion-failed final Task produced a selected source receipt");
+        } else {
+            std::ifstream input(directory.path/(std::string("context-worker-")+suffix)/"logs"/"worker.log");
+            const std::string text((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+            check(text.find("task_context_listeners")==std::string::npos,
+                "successful native body emitted a Context error diagnostic");
+            coordinator.reset();
+            worker.reset();
+            const auto *identity=escaped->native_execution_identity();
+            check(identity && identity->query_id==target.query_id && identity->stage_id==target.stage_id &&
+                identity->task_id==target.task_id && identity->attempt_id==target.attempt_id,
+                "escaped native Context lost original identity after Worker destruction");
+            // Successful terminal work need not be cancelled during shutdown.
+            // Its retained token must remain safe after the entire host exits.
+            bool cancelled=false;
+            try {escaped->kill_task_if_interrupted();}
+            catch(const Cancelled &) {cancelled=true;}
+            check(escaped->is_interrupted()==cancelled,
+                "escaped native Context no longer observes its original cancellation token");
+            escaped.reset();
+        }
+        check(gate->callbacks_finished(listener_failure),"native completion/failure callback or Context lifetime mismatch");
+    }
+    std::cout<<"NATIVE_TASK_CONTEXT independent_executions=2 success=1 completion_failure=1\n";
 }
 
 }
@@ -822,7 +905,7 @@ int main() {
             return internal::config::EnvProvider{}.get(key);
         }));
         auto root=util::ThreadContext::bind_root();Directory directory;run(directory);
-        generation_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);directory.success=true;
+        generation_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);native_task_context_lifecycle(directory);directory.success=true;
         std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

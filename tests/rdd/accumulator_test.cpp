@@ -110,6 +110,38 @@ void lifecycle_hooks() {
     auto broken=std::make_shared<BrokenReset>();broken->register_accumulator(context);fails([&] { broken->write_replace(); },"zero value copy");
     u::AccumulatorContext::clear();
 }
+void native_task_registration_contracts() {
+    auto source = std::make_shared<Task>();
+    cspark::TaskContextScope source_scope(source);
+    auto native = std::make_shared<cspark::TaskContextImpl>(
+        cspark::NativeExecutionIdentity{"native-accumulator", 9, 18, 2},
+        cspark::NativeCancellationView{[] { return false; }, [] {}});
+    auto value = std::make_shared<u::LongAccumulator>();
+    const auto original_count = u::AccumulatorContext::num_accums();
+    cspark::TaskExecutionErrors errors;
+    bool completed = false;
+    native->add_task_completion_listener([&](cspark::TaskContext &) { completed = true; });
+    {
+        cspark::TaskContextScope native_scope(native);
+        try {
+            native->run_task_with_listeners([&] { value->read_object(); }, errors);
+            throw std::runtime_error("native Task accumulator unexpectedly installed fake metrics");
+        } catch (const cspark::UnsupportedTaskContextPath &) {
+            check(bool(errors.primary), "automatic accumulator registration refusal is owned by Task error sidecar");
+            try { std::rethrow_exception(errors.primary); }
+            catch (const cspark::UnsupportedTaskContextPath &) {}
+        }
+        check(completed && native->is_failed() && native->is_completed(), "accumulator registration refusal preserves failure/completion lifecycle");
+        check(!value->is_at_driver_side(), "failed readObject preserves the source pre-registration transition");
+        check(u::AccumulatorContext::num_accums() == original_count && source->observed.empty(),
+            "native refusal does not register a fake driver metric or fall through to prior source Context");
+    }
+    check(cspark::TaskContext::get() == source.get(), "native accumulator scope restores prior source Context");
+    auto original = std::make_shared<u::LongAccumulator>();
+    original->read_object();
+    check(source->observed.size() == 1 && source->observed.front() == original,
+        "source automatic accumulator consumer still receives the same object");
+}
 void concurrent_registry() {
     u::AccumulatorContext::clear();std::mutex lock;std::vector<u::AccumulatorV2Node::Ptr> values;std::vector<std::thread> threads;
     for (int i=0;i<8;++i) threads.emplace_back([&] {
@@ -123,6 +155,6 @@ void concurrent_registry() {
 }
 }
 int main() {
-    try { long_values();registration();lifecycle_hooks();concurrent_registry();std::cout<<"Accumulator source contracts passed\n";return 0; }
+    try { long_values();registration();lifecycle_hooks();native_task_registration_contracts();concurrent_registry();std::cout<<"Accumulator source contracts passed\n";return 0; }
     catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

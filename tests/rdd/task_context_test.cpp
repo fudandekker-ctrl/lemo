@@ -175,6 +175,71 @@ void cancellation_and_resources() {
     already_completed.create_resource_uninterruptibly([&] { return std::make_shared<Resource>(closes); });
     check(closes == 3, "late resource listener runs immediately");
 }
+struct NativeCancelled final : std::runtime_error { using std::runtime_error::runtime_error; };
+void native_execution_and_body() {
+    bool cancelled = false;
+    auto context = std::make_shared<TaskContextImpl>(NativeExecutionIdentity{"query-original", 41, 17, 9},
+        NativeCancellationView{[&] { return cancelled; }, [&] { if (cancelled) throw NativeCancelled("actual cancel"); }});
+    check(context->domain() == TaskContextDomain::NativeExecution, "native domain explicit");
+    const auto *identity = context->native_execution_identity();
+    check(identity && identity->query_id == "query-original" && identity->stage_id == 41 &&
+        identity->task_id == 17 && identity->attempt_id == 9, "original execution coordinates");
+    Context source;
+    check(source.domain() == TaskContextDomain::SourceTask && !source.native_execution_identity(), "source not projected to EP");
+    intercept<UnsupportedTaskContextPath>([&] { context->stage_id(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->stage_attempt_number(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->partition_id(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->num_partitions(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->attempt_number(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->task_attempt_id(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->cpus(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->resources(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->get_local_properties(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->get_local_property("x"); });
+    intercept<UnsupportedTaskContextPath>([&] { context->task_metrics(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->task_memory_manager(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->get_metrics_sources("x"); });
+    intercept<UnsupportedTaskContextPath>([&] { context->register_accumulator({}); });
+    intercept<UnsupportedTaskContextPath>([&] { context->get_kill_reason(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->fetch_failed(); });
+    intercept<UnsupportedTaskContextPath>([&] { context->set_fetch_failed({}); });
+    intercept<UnsupportedTaskContextPath>([&] { context->mark_interrupted("second authority"); });
+    intercept<UnsupportedTaskContextPath>([&] { context->pending_interrupt({}, "second authority"); });
+    TaskContext::set_task_context(&source);
+    { TaskContextScope scope(context); check(TaskContext::get() == context.get(), "native scope installed");
+      std::thread other([&] { check(!TaskContext::get(), "native TLS not inherited"); }); other.join(); }
+    check(TaskContext::get() == &source, "prior source scope restored"); TaskContext::unset();
+    TaskExecutionErrors errors;
+    std::vector<int> order;
+    auto primary = std::make_exception_ptr(std::range_error("body-original"));
+    context->add_task_completion_listener([&](TaskContext &) { order.push_back(3); throw std::runtime_error("close failure"); });
+    context->add_task_failure_listener([&](TaskContext &, std::exception_ptr e) { check(e == primary, "body original pointer"); order.push_back(2); throw std::runtime_error("failure listener"); });
+    try { context->run_task_with_listeners([&] { order.push_back(1); std::rethrow_exception(primary); }, errors); }
+    catch (const std::range_error &) { check(std::current_exception() == primary, "body catch identity unchanged"); }
+    check(errors.primary == primary && errors.listener_errors.size() == 2 && order == std::vector<int>({1,2,3}), "all body cleanup retained");
+    context.reset();
+    const auto diagnostic = format_task_execution_errors(errors);
+    check(diagnostic.find("body-original") != std::string::npos && diagnostic.find("failure listener") != std::string::npos && diagnostic.find("close failure") != std::string::npos, "attachments own errors after context release");
+    auto killed = std::make_shared<TaskContextImpl>(NativeExecutionIdentity{"q", 1, 2, 3},
+        NativeCancellationView{[&] { return cancelled; }, [&] { if (cancelled) throw NativeCancelled("actual cancel"); }});
+    cancelled = true; bool body = false; int completed = 0;
+    killed->add_task_completion_listener([&](TaskContext &) { ++completed; });
+    intercept<NativeCancelled>([&] { killed->run_task_with_listeners([&] { body = true; }, errors); });
+    check(!body && completed == 1 && killed->is_interrupted(), "native pre-cancel retains class and completes");
+    cancelled = false;
+    auto resource_context = std::make_shared<TaskContextImpl>(NativeExecutionIdentity{"q", 1, 2, 4},
+        NativeCancellationView{[&] { return cancelled; }, [&] { if (cancelled) throw NativeCancelled("actual cancel"); }});
+    int closed = 0;
+    intercept<NativeCancelled>([&] { resource_context->run_task_with_listeners([&] {
+        resource_context->create_resource_uninterruptibly([&] { cancelled = true; return std::make_shared<Resource>(closed); });
+    }, errors); });
+    check(closed == 1 && resource_context->interruptible(), "native resource registration survives cancellation");
+    Context success;
+    success.add_task_completion_listener([](TaskContext &) { throw std::runtime_error("completion error"); });
+    success.add_task_failure_listener([](TaskContext &, std::exception_ptr) { throw std::runtime_error("nested failure error"); });
+    intercept<util::TaskCompletionListenerException>([&] { success.run_task_with_listeners([] {}, errors); });
+    check(success.is_failed() && errors.primary && format_task_execution_errors(errors).find("nested failure error") != std::string::npos, "successful body completion failure preserves nested diagnostics");
+}
 struct BatchLease { int opaque_identity = 7; };
 class Batches final : public Iterator<BatchLease> {
 public:
@@ -198,7 +263,7 @@ void interruptible_iterator() {
 int main() {
     try {
         identity_and_thread_local(); callbacks(); callback_failures(); callback_concurrency();
-        cancellation_and_resources(); interruptible_iterator();
+        cancellation_and_resources(); interruptible_iterator(); native_execution_and_body();
         std::cout << "TaskContext lifecycle / InterruptibleIterator contracts passed\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

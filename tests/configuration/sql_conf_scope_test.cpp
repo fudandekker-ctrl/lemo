@@ -102,6 +102,39 @@ void task_contracts() {
     SQLConf::with_existing_conf(scoped, [&] { check(SQLConf::get() == scoped, "existing scope does not demand Task ownership when no wrapper is needed"); });
     cspark::TaskContext::unset();
 }
+void native_task_tls_contracts() {
+    auto properties = std::make_shared<cspark::LocalProperties>();
+    properties->set_property("spark.sql.native.source", "original");
+    auto source = std::make_shared<Context>(properties);
+    cspark::TaskContextScope source_scope(source);
+    auto source_conf = SQLConf::get();
+    check(source_conf->get_conf_string("spark.sql.native.source") == "original", "source Task SQLConf keeps real properties");
+    auto native = std::make_shared<cspark::TaskContextImpl>(
+        cspark::NativeExecutionIdentity{"native-sql-conf", 7, 23, 4},
+        cspark::NativeCancellationView{[] { return false; }, [] {}});
+    cspark::TaskExecutionErrors errors;
+    bool completed = false;
+    native->add_task_completion_listener([&](cspark::TaskContext &) { completed = true; });
+    {
+        cspark::TaskContextScope native_scope(native);
+        try {
+            native->run_task_with_listeners([] { SQLConf::get(); }, errors);
+            throw std::runtime_error("native Task SQLConf unexpectedly fabricated properties");
+        } catch (const cspark::UnsupportedTaskContextPath &) {
+            check(bool(errors.primary), "automatic SQLConf refusal remains primary Task error");
+            try { std::rethrow_exception(errors.primary); }
+            catch (const cspark::UnsupportedTaskContextPath &) {}
+        }
+        check(completed && native->is_failed() && native->is_completed(), "automatic SQLConf refusal still drains actual Task completion");
+        auto explicit_conf = std::make_shared<SQLConf>();
+        SQLConf::with_existing_conf(explicit_conf, [&] {
+            check(SQLConf::get() == explicit_conf, "existing SQLConf scope remains authoritative under native TLS");
+        });
+        check(cspark::TaskContext::get() == native.get(), "SQLConf refusal does not replace native TLS");
+    }
+    check(cspark::TaskContext::get() == source.get() && SQLConf::get()->get_conf_string("spark.sql.native.source") == "original",
+        "native scope restores the same source Context and its real property consumer");
+}
 void readonly_batch_monitor() {
     struct Probe {
         std::mutex mutex;
@@ -293,7 +326,7 @@ void helper_contracts() {
 }
 }
 int main() {
-    try { task_contracts(); readonly_batch_monitor(); scope_and_host_contracts(std::make_shared<Runtime>()); ownable_existing_scopes(); helper_contracts(); }
+    try { task_contracts(); native_task_tls_contracts(); readonly_batch_monitor(); scope_and_host_contracts(std::make_shared<Runtime>()); ownable_existing_scopes(); helper_contracts(); }
     catch (const std::exception &error) { cspark::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }
