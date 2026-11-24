@@ -21,15 +21,27 @@
 #include "cspark/catalyst/expressions/window_expressions.hpp"
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args>auto make(Args&&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U>auto as(PlanningBorrow<U> value){auto access=CurrentAccess::get();return access.cast<const T>(value);}
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 // Boolean aggregate metadata only. No state, data or calculation is provided here.
 class Function final:public AggregateFunction {
+private:
+    using Stored=std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs{PreparedOrigin origin;std::tuple<Stored> fields;};
+    friend struct NodeFactory<Function>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Children args){
+        return {capture_origin(),{FieldCodec<Children>::store(access,std::move(args))}};
+    }
 public:
-    explicit Function(Children args):children_(std::move(args)){}
-    const Children &children()const override{return children_;}
+    Function(PlanningOwnerAccess &access,GCArgs &&args)noexcept
+        :AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)){}
+    PlanningChildrenView<const Expression> children()const override{return member_view(fields_.get<0>());}
+    void Trace(cppgc::Visitor *v)const override{AggregateFunction::Trace(v);fields_.Trace(v);}
     duckdb::LogicalType data_type()const override{return duckdb::LogicalType::BOOLEAN;}
     bool nullable()const override{return true;}
     duckdb::LogicalType agg_buffer_schema()const override{throw std::logic_error("analysis requested state");}
@@ -42,65 +54,65 @@ public:
 protected:
     bool same_parameters(const Expression &)const override{return true;}
     size_t parameter_hash()const override{return 0;}
-    Ptr copy_with_children(Children children)const override{return std::make_shared<Function>(std::move(children));}
-private:const Children children_;
+    Ptr copy_with_children(Children children)const override{return make<Function>(std::move(children));}
+private:PlanningFields<Stored> fields_;
 };
 
 auto alias(Expression::Ptr child, const std::string &name) {
-    return std::make_shared<Alias>(std::move(child), name);
+    return make<Alias>(std::move(child), name);
 }
 auto aggregate(Expression::Ptr child, ExprId id = ExprId::new_expr_id()) {
-    return std::make_shared<AggregateExpression>(std::make_shared<Function>(Expression::Children{std::move(child)}),
+    return make<AggregateExpression>(make<Function>(Expression::Children{std::move(child)}),
         AggregateMode::Complete, false, std::nullopt, id);
 }
 auto window(Expression::Ptr child) {
-    auto spec = std::make_shared<WindowSpecDefinition>(Expression::Children{}, SortOrder::Ordering{},
-        std::make_shared<UnspecifiedFrame>());
-    return std::make_shared<WindowExpression>(std::move(child), std::move(spec));
+    auto spec = make<WindowSpecDefinition>(Expression::Children{}, SortOrder::Ordering{},
+        make<UnspecifiedFrame>());
+    return make<WindowExpression>(std::move(child), std::move(spec));
 }
 void ordinary_and_unresolved() {
-    GlobalAggregates rule;
-    auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
-    auto data = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a});
-    auto plain = std::make_shared<Project>(Project::ProjectList{a}, data);
-    check(rule.apply(plain) == plain && !GlobalAggregates::contains_aggregates({a}), "plain Project is unchanged");
+    auto rule=make<GlobalAggregates>();
+    auto a = make<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+    auto data = make<LocalRelation>(LogicalPlan::Attributes{a});
+    auto plain = make<Project>(Project::ProjectList{a}, data);
+    check(rule->apply(plain) == plain && !GlobalAggregates::contains_aggregates({a}), "plain Project is unchanged");
     auto selected = alias(aggregate(a), "total");
     Origin origin; origin.line = 17;
     auto project = CurrentOrigin::with_origin(origin, [&] {
-        return std::make_shared<Project>(Project::ProjectList{selected}, data);
+        return make<Project>(Project::ProjectList{selected}, data);
     });
     const TreeNodeTag<int> tag{"global_aggregates_fixture"};
     project->set_tag_value(tag, 12);
-    auto result = std::dynamic_pointer_cast<const Aggregate>(rule.apply(project));
+    auto result = as<Aggregate>(rule->apply(project));
     check(result && result->grouping_expressions().empty() && result->aggregate_expressions()[0] == selected &&
         result->child() == data, "global Aggregate retains exact select and child");
-    check(rule.apply(result) == result && !result->analyzed(), "rewrite is stable and does not mark analysis complete");
+    check(rule->apply(result) == result && !result->analyzed(), "rewrite is stable and does not mark analysis complete");
     check(result->origin().line == origin.line && result->get_tag_value(tag) == 12,
         "source traversal transfers origin and tags");
-    auto pending = aggregate(std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"pending"}));
-    auto unresolved = std::make_shared<Project>(Project::ProjectList{alias(pending, "pending_sum")}, data);
-    check(!pending->resolved() && std::dynamic_pointer_cast<const Aggregate>(rule.apply(unresolved)),
+    auto pending = aggregate(make<UnresolvedAttribute>(std::vector<std::string>{"pending"}));
+    auto unresolved = make<Project>(Project::ProjectList{alias(pending, "pending_sum")}, data);
+    check(!pending->resolved() && as<Aggregate>(rule->apply(unresolved)),
         "classification does not wait for aggregate arguments to resolve");
-    auto outer = std::make_shared<Project>(Project::ProjectList{selected->to_attribute()}, project);
-    auto outer_result = std::dynamic_pointer_cast<const Project>(rule.apply(outer));
-    check(outer_result && std::dynamic_pointer_cast<const Aggregate>(outer_result->child()) &&
+    auto outer = make<Project>(Project::ProjectList{selected->to_attribute()}, project);
+    auto outer_result = as<Project>(rule->apply(outer));
+    check(outer_result && as<Aggregate>(outer_result->child()) &&
         outer_result->project_list()[0] == outer->project_list()[0], "operator traversal rewrites nested Project child");
-    auto analyzed = std::make_shared<Project>(Project::ProjectList{selected}, data);
+    auto analyzed = make<Project>(Project::ProjectList{selected}, data);
     analyzed->set_analyzed();
-    check(rule.apply(analyzed) == analyzed, "already analyzed plans are skipped");
+    check(rule->apply(analyzed) == analyzed, "already analyzed plans are skipped");
     check(result->output()[0]->expr_id() == selected->expr_id() && !result->hint(), "output identity and empty aggregate hint");
 
 }
 void windows_and_structural_identity() {
-    GlobalAggregates rule;
-    auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
-    auto data = std::make_shared<LocalRelation>(LogicalPlan::Attributes{a});
+    auto rule=make<GlobalAggregates>();
+    auto a = make<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
+    auto data = make<LocalRelation>(LogicalPlan::Attributes{a});
     auto ae = aggregate(a);
     auto resolved_window = window(ae);
-    auto unresolved_window = std::make_shared<UnresolvedWindowExpression>(ae, WindowSpecReference{"w"});
-    auto project = std::make_shared<Project>(Project::ProjectList{a, alias(resolved_window, "w")}, data);
-    auto pending = std::make_shared<Project>(Project::ProjectList{alias(unresolved_window, "w")}, data);
-    check(rule.apply(project) == project && rule.apply(pending) == pending,
+    auto unresolved_window = make<UnresolvedWindowExpression>(ae, WindowSpecReference{"w"});
+    auto project = make<Project>(Project::ProjectList{a, alias(resolved_window, "w")}, data);
+    auto pending = make<Project>(Project::ProjectList{alias(unresolved_window, "w")}, data);
+    check(rule->apply(project) == project && rule->apply(pending) == pending,
         "resolved and unresolved window-only aggregates do not collapse input rows");
     auto other = aggregate(a);
     check(ae->semantic_equals(*other) && !ae->fast_equals(*other), "fixture distinguishes structural and semantic identity");
@@ -114,14 +126,14 @@ void windows_and_structural_identity() {
         "source Set uses structural equality across entire select, not pointer or semantic equality");
     auto nested = window(aggregate(ae));
     check(GlobalAggregates::contains_aggregates({nested}), "inner aggregate under window aggregate remains global");
-    auto nested_project = std::make_shared<Project>(Project::ProjectList{alias(nested, "nested")}, data);
-    check(std::dynamic_pointer_cast<const Aggregate>(rule.apply(nested_project)) != nullptr,
+    auto nested_project = make<Project>(Project::ProjectList{alias(nested, "nested")}, data);
+    check(as<Aggregate>(rule->apply(nested_project)) != nullptr,
         "nested window aggregate promotes Project without asking for aggregate state");
     check(!GlobalAggregates::contains_aggregates({}), "empty expression sequence has no aggregate");
 }
 } // namespace
 int main() {
-    try { ordinary_and_unresolved(); windows_and_structural_identity(); }
+    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_unresolved();windows_and_structural_identity();});host.close(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }
