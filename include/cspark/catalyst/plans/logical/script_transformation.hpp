@@ -30,26 +30,40 @@ struct ScriptInputOutputSchema {
     size_t hash_code() const;
     std::string to_json() const;
 };
+// The exact schema value contains only owned text/property sequences and bool.
+// Class names remain metadata; no loaded class, codec or callback is retained.
+template<> struct NativeQualification<ScriptInputOutputSchema> {
+    static ScriptInputOutputSchema prepare(ScriptInputOutputSchema value) { return value; }
+    static void validate(const ScriptInputOutputSchema &) noexcept {}
+};
 class ScriptTransformation final : public ReferenceAllColumns<UnaryNode> {
+private:
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<std::string, StoredOutput, QualifiedNative<ScriptInputOutputSchema>> fields;
+    };
+    friend struct NodeFactory<ScriptTransformation>;
+    static GCArgs prepare(PlanningOwnerAccess &, std::string, Attributes, Ptr, ScriptInputOutputSchema);
 public:
-    ScriptTransformation(std::string script, Attributes output, Ptr child, ScriptInputOutputSchema ioschema);
-    const std::string &script() const { return script_; }
-    const ScriptInputOutputSchema &ioschema() const { return ioschema_; }
-    Attributes output() const override { return output_; }
+    ScriptTransformation(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    const std::string &script() const { return fields_.get<0>(); }
+    const ScriptInputOutputSchema &ioschema() const { return fields_.get<2>().get(); }
+    Attributes output() const override { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<1>()); }
+    void Trace(cppgc::Visitor *visitor) const override { ReferenceAllColumns<UnaryNode>::Trace(visitor); fields_.Trace(visitor); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_script_transform(*this); }
     std::string node_name() const override { return "ScriptTransformation"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return Expressions(output_.begin(), output_.end()); }
+    Expressions expression_arguments() const override { const auto attrs = output(); return Expressions(attrs.begin(), attrs.end()); }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const std::string script_;
-    const Attributes output_;
-    const ScriptInputOutputSchema ioschema_;
+    PlanningFields<std::string, StoredOutput, QualifiedNative<ScriptInputOutputSchema>> fields_;
 };
 } // namespace cspark::catalyst

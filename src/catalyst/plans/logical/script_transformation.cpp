@@ -47,38 +47,51 @@ std::string ScriptInputOutputSchema::to_json() const {
         ",\"recordReaderClass\":" + optional(record_reader_class) + ",\"recordWriterClass\":" + optional(record_writer_class) +
         ",\"schemaLess\":" + (schema_less ? "true}" : "false}");
 }
-ScriptTransformation::ScriptTransformation(std::string script, Attributes output, Ptr child, ScriptInputOutputSchema ioschema)
-    : ReferenceAllColumns<UnaryNode>(std::move(child)), script_(std::move(script)), output_(std::move(output)), ioschema_(std::move(ioschema)) {
-    for (const auto &attribute : output_) if (!attribute) throw std::invalid_argument("null ScriptTransformation output");
+ScriptTransformation::GCArgs ScriptTransformation::prepare(PlanningOwnerAccess &access,
+        std::string script, Attributes output, Ptr child, ScriptInputOutputSchema ioschema) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    for (const auto &attribute : output) if (!attribute) throw std::invalid_argument("null ScriptTransformation output");
+    StoredOutput stored;
+    stored.reserve(output.size());
+    for (const auto &attribute : output) stored.push_back(access.member(attribute));
+    return {std::move(origin), std::move(children), {std::move(script), std::move(stored), qualify_native(std::move(ioschema))}};
 }
+ScriptTransformation::ScriptTransformation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : ReferenceAllColumns<UnaryNode>(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 LogicalPlan::Ptr ScriptTransformation::copy_with_children(Children children) const {
-    return std::make_shared<ScriptTransformation>(script_, output_, children.at(0), ioschema_);
+    auto access = CurrentAccess::get();
+    return NodeFactory<ScriptTransformation>::make(access, script(), output(), children.at(0), ioschema());
 }
 LogicalPlan::Ptr ScriptTransformation::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != output_.size()) throw std::invalid_argument("ScriptTransformation output arity");
+    auto access = CurrentAccess::get();
+    if (expressions.size() != fields_.get<1>().size()) throw std::invalid_argument("ScriptTransformation output arity");
     Attributes output;
     for (const auto &expression : expressions) {
-        auto attribute = std::dynamic_pointer_cast<const Attribute>(expression);
+        auto attribute = access.cast<const Attribute>(expression);
         if (!attribute) throw std::invalid_argument("ScriptTransformation output requires Attribute");
         output.push_back(std::move(attribute));
     }
-    return std::make_shared<ScriptTransformation>(script_, std::move(output), child(), ioschema_);
+    return NodeFactory<ScriptTransformation>::make(access, script(), std::move(output), child(), ioschema());
 }
 bool ScriptTransformation::same_parameters(const LogicalPlan &node) const {
     const auto &other = static_cast<const ScriptTransformation &>(node);
-    if (script_ != other.script_ || !(ioschema_ == other.ioschema_) || output_.size() != other.output_.size()) return false;
-    for (size_t i = 0; i < output_.size(); ++i) if (!output_[i]->fast_equals(*other.output_[i])) return false;
+    if (script() != other.script() || !(ioschema() == other.ioschema()) || fields_.get<1>().size() != other.fields_.get<1>().size()) return false;
+    const auto attributes = output(), other_attributes = other.output();
+    for (size_t i = 0; i < attributes.size(); ++i) if (!attributes[i]->fast_equals(*other_attributes[i])) return false;
     return true;
 }
 size_t ScriptTransformation::parameter_hash() const {
-    size_t hash = std::hash<std::string>{}(script_) ^ ioschema_.hash_code();
-    for (const auto &attribute : output_) hash ^= attribute->hash_code() + (hash << 6) + (hash >> 2);
+    size_t hash = std::hash<std::string>{}(script()) ^ ioschema().hash_code();
+    for (const auto &attribute : output()) hash ^= attribute->hash_code() + (hash << 6) + (hash >> 2);
     return hash;
 }
-std::string ScriptTransformation::arg_string(size_t) const { return script_ + ", " + ioschema_.to_json(); }
+std::string ScriptTransformation::arg_string(size_t) const { return script() + ", " + ioschema().to_json(); }
 ScriptTransformation::JsonFields ScriptTransformation::json_fields() const {
-    std::string output = "[";
-    for (size_t i = 0; i < output_.size(); ++i) { if (i) output += ','; output += output_[i]->to_json(); }
-    return {{"script", quote_json(script_)}, {"output", output + ']'}, {"ioschema", ioschema_.to_json()}};
+    const auto attributes = output();
+    std::string output_text = "[";
+    for (size_t i = 0; i < attributes.size(); ++i) { if (i) output_text += ','; output_text += attributes[i]->to_json(); }
+    return {{"script", quote_json(script())}, {"output", output_text + ']'}, {"ioschema", ioschema().to_json()}};
 }
 } // namespace cspark::catalyst
