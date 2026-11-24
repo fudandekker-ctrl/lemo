@@ -180,8 +180,14 @@ public:
     mutable int calls = 0;
     mutable int64_t query_id = -1;
     mutable std::exception_ptr error;
+    mutable std::weak_ptr<const NativeReadSession> observed_session;
+    mutable std::weak_ptr<sql::internal::SQLConf> observed_conf;
+    bool fail = false;
     void analysis_error(const e::QueryExecution &query, std::exception_ptr value) const override {
         ++calls; query_id = query.id(); error = std::move(value);
+        observed_session = NativeReadSession::active_session();
+        observed_conf = sql::internal::SQLConf::get();
+        if (fail) throw std::runtime_error("actual diagnostic owner failure");
     }
 };
 void configure(const std::shared_ptr<sql::internal::SQLConf> &conf) {
@@ -306,9 +312,55 @@ void scopes_and_owners(const Directory &directory) {
     auto query = session->execute_plan(std::make_shared<c::OneRowRelation>());
     auto error = std::make_exception_ptr(c::AnalysisException("SESSION_TEST", "42000", {}, {}, "diagnostic probe"));
     session->analysis_error(*query, error);
-    check(owner.diagnostics->calls == 1 && owner.diagnostics->query_id == query->id() && owner.diagnostics->error == error,
-        "required diagnostic owner receives the real QueryExecution identity and exception");
+    check(owner.diagnostics->calls == 1 && owner.diagnostics->query_id == query->id() && owner.diagnostics->error == error &&
+        owner.diagnostics->observed_session.lock() == session && owner.diagnostics->observed_conf.lock() == owner.conf,
+        "diagnostic owner receives actual query identity and exception inside that query Session and SQLConf");
+    check(!NativeReadSession::active_session() && sql::internal::SQLConf::get() == previous_conf,
+        "successful diagnostics restores the caller with no active Session");
+    {
+        auto outer_session = NativeReadSession::create(owner.connection, owner.manager, owner.hints, nested_conf,
+            owner.extensions, owner.tasks, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration, options);
+        auto outer = outer_session->activate();
+        session->analysis_error(*query, error);
+        check(owner.diagnostics->observed_session.lock() == session && owner.diagnostics->observed_conf.lock() == owner.conf &&
+            NativeReadSession::active_session() == outer_session && sql::internal::SQLConf::get() == nested_conf,
+            "diagnostic activation restores a different outer Session and SQLConf after success");
+        owner.diagnostics->fail = true;
+        bool callback_failed = false;
+        try { session->analysis_error(*query, error); }
+        catch (const std::runtime_error &failure) {
+            check(std::string(failure.what()) == "actual diagnostic owner failure", "diagnostic failure identity is preserved");
+            callback_failed = true;
+        }
+        owner.diagnostics->fail = false;
+        check(callback_failed && owner.diagnostics->observed_session.lock() == session &&
+            owner.diagnostics->observed_conf.lock() == owner.conf && NativeReadSession::active_session() == outer_session &&
+            sql::internal::SQLConf::get() == nested_conf,
+            "throwing diagnostic owner restores exact outer Session and configuration without swallowing its error");
+        auto invalid_query = session->execute_plan(std::make_shared<c::Filter>(
+            std::make_shared<c::Literal>(d::Value::INTEGER(1)), std::make_shared<c::OneRowRelation>()));
+        const auto before = owner.diagnostics->calls;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool analysis_failed = false;
+            try { invalid_query->assert_analyzed(); }
+            catch (const c::AnalysisException &failure) {
+                check(failure.condition == "DATATYPE_MISMATCH.FILTER_NOT_BOOLEAN" && failure.sql_state == "42K09",
+                    "real Analyzer retains the original non-Boolean Filter analysis error");
+                analysis_failed = true;
+            }
+            check(analysis_failed && owner.diagnostics->calls == before + attempt + 1 &&
+                owner.diagnostics->query_id == invalid_query->id() && owner.diagnostics->observed_session.lock() == session &&
+                owner.diagnostics->observed_conf.lock() == owner.conf && NativeReadSession::active_session() == outer_session &&
+                sql::internal::SQLConf::get() == nested_conf,
+                "real QueryExecution analysis failure reports per assert with query scope and restores caller");
+        }
+    }
+    check(!NativeReadSession::active_session() && sql::internal::SQLConf::get() == previous_conf,
+        "analysis error reporting leaves no Session or configuration scope behind");
+    const auto calls_before_null = owner.diagnostics->calls;
     rejects<std::invalid_argument>([&] { session->analysis_error(*query, {}); });
+    check(owner.diagnostics->calls == calls_before_null && !NativeReadSession::active_session() &&
+        sql::internal::SQLConf::get() == previous_conf, "null diagnostic failure is rejected before activation or callback");
     rejects<e::UnsupportedQueryExecutionPath>([&] { owner.session(static_cast<NativeReadCachePolicy>(99)); });
     rejects<std::invalid_argument>([&] { NativeReadSession::create(owner.connection, owner.manager, owner.hints, owner.conf,
         owner.extensions, owner.tasks, {}, NativeReadCachePolicy::DisabledRegistration, options); });

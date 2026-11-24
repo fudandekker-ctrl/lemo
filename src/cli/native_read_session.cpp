@@ -212,6 +212,9 @@ NativeReadSession::LogicalPtr NativeReadSession::use_cached_data(const LogicalPt
 }
 void NativeReadSession::analysis_error(const e::QueryExecution &query, std::exception_ptr error) const {
     if (!error) throw std::invalid_argument("native read analysis diagnostics requires the actual exception");
+    // SQLExecution.withNewExecutionIdOnError enters the query's withActive scope
+    // after the failed analysis phase has already restored its caller context.
+    auto active = activate();
     diagnostics_->analysis_error(query, std::move(error));
 }
 } // namespace cspark
