@@ -30,6 +30,7 @@
 namespace cspark::catalyst { class Analyzer; class Optimizer; }
 namespace cspark::sql::internal { class SQLConf; }
 namespace cspark::execution { class UnsupportedQueryExecutionPath; }
+namespace cspark::execution::adaptive { class AdaptiveExecutionContext; }
 namespace cspark::catalyst {
 template<> struct NativeQualification<execution::UnsupportedQueryExecutionPath> {
     static void validate(const execution::UnsupportedQueryExecutionPath &) {}
@@ -121,6 +122,7 @@ protected:
         return tracker()->measure_phase(phase, std::forward<F>(action));
     }
 private:
+    friend class adaptive::AdaptiveExecutionContext;
     class NativeBatchProfile final : public PlanningHeapObject {
     public:
         std::optional<NativeBatchPreparationOptions> options() const;

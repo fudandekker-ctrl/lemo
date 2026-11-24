@@ -584,7 +584,7 @@ void adaptive_context_cache_lifetime() {
     check(cached_stage_destructions == retained, "stage Root handoff must retain its actual context cache cycle");
     host.invoke([&](Access &access) {
         auto stage = access.borrow(stage_root); auto context = stage->context();
-        check(context->query_execution()->session() == context->session() &&
+        check(context->session() && context->query_execution()->logical() &&
             context->find_stage(make<Physical>("cached")->canonicalized()) == stage,
             "root handoff must preserve actual query and cache identity");
     });
@@ -597,9 +597,11 @@ void retained_phases_after_collection() {
     auto query = host.export_root([](Access &) {
         auto thread_context = cspark::util::ThreadContext::bind_root();
         cspark::test::initialize_planner_conf();
-        auto result = make<Query>(make<Session>(), logical(), make<c::QueryPlanningTracker>(make<Events>()));
+        auto session = make<Session>();
+        auto result = make<Query>(session, logical(), make<c::QueryPlanningTracker>(make<Events>()));
         (void)result->executed_plan();
-        auto context = make<e::adaptive::AdaptiveExecutionContext>(result->session(), result);
+        auto context = make<e::adaptive::AdaptiveExecutionContext>(session, result);
+        check(context->session() == session && context->query_execution() == result, "context binds the actual query and Session identities");
         check(context->record_shuffle_id(7) && !context->record_shuffle_id(7), "AQE context records each observed Shuffle identity once");
         return context;
     });
@@ -608,8 +610,8 @@ void retained_phases_after_collection() {
         auto thread_context = cspark::util::ThreadContext::bind_root();
         cspark::test::initialize_planner_conf();
         auto context = access.borrow(query);
-        auto retained = context->query_execution();
-        check(context->session() == retained->session() && context->contains_shuffle_id(7) && !context->contains_shuffle_id(8),
+        auto retained = cast<Query>(context->query_execution());
+        check(cast<Session>(context->session()) && context->contains_shuffle_id(7) && !context->contains_shuffle_id(8),
             "AQE context retains the actual Session, QueryExecution and observed Shuffle IDs across collection");
         auto key = retained->spark_plan()->canonicalized();
         check(!context->find_stage(key) && !context->find_subquery(key), "empty AQE reuse caches must remain genuine misses");

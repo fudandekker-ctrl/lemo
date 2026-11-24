@@ -587,3 +587,5 @@ C++首包新增同名类于原spark-execution owner，真实Session/QE和缓存k
 原QueryExecution保留阶段夹具现从context Root跨帧/GC取得同一QE/session，保全部原阶段缓存/不重算断言，新增shuffle ID去重/存活、空cache miss、非canonical/空值/错Session拒绝。此实现及夹具尚未构建/运行；完整两类cache实际命中、equivalent canonical key、同查询子查询共享、无根QE/context环及控制器接线仍在本owner后续队列，不能据空cache与root保活宣称AQE闭合。下一完整工作包为cache实际消费者与LogicalQueryStageStrategy/回链生命周期，随后集中构建、范围匹配测试与模块边界检查；不以每个提交触发回归。
 
 Context缓存实际对象夹具已补：以原ExchangeQueryStageExec/BaseSubqueryExec派生元数据对象，核不同但fast_equals的canonical键命中、两cache保首次实际对象、独立查询不共享、插入不发布materialization；以Context↔Stage Member环验证跨frame/GC保活、Context Root→Stage Root交接和最后撤根回收。所有对象禁止任务提交/取消及假物化，Stage生命周期计数只用于回收断言。此证明范围是cache环及持有的QE/session，不替代尚未实现的AdaptiveSparkPlanExec→Context→QE实际控制器环。首包与此夹具将集中验证，当前尚未构建/运行。
+
+Context/cache集中首轮在源码编译阶段停止、零测试执行（runner标签environment-failure不作为环境归因）：QE.session为私有访问器，context身份校验现通过限定AdaptiveExecutionContext友元保原封装，未公开通用getter；原保留阶段夹具从Context取回基类QE后显式cast原Query派生类型再读原prepare/planner计数。测试构造时用原Session实参核两者身份，不绕过prepare身份检查；原阶段不重算断言保持。首轮报告 `20261125-aqe-context-cache-lifetime-r1/report.json` 保留，待同组选项重验。
