@@ -18,9 +18,13 @@
 #include "cspark/execution/adaptive/query_stage_exec.hpp"
 #include <chrono>
 namespace cspark::execution::adaptive {
-QueryStageExec::QueryStageExec(int32_t id, Ptr plan, std::string class_name)
-    : stage_id_(id), plan_(std::move(plan)), name_(std::move(class_name) + "-" + std::to_string(id)) {
-    if (!plan_) throw std::invalid_argument("QueryStageExec requires its retained physical plan");
+QueryStageExec::GCBase QueryStageExec::prepare_stage(PlanningOwnerAccess &access, int32_t id,
+        Ptr plan, std::string class_name, NativeQueryStageCells cells) {
+    if (!plan) throw std::invalid_argument("QueryStageExec requires its retained physical plan");
+    auto stored_plan = access.member(plan);
+    auto name = std::move(class_name) + "-" + std::to_string(id);
+    auto native_cells = catalyst::qualify_native(std::move(cells));
+    return {LeafExecNode::prepare_base(access), StageFields{id, stored_plan, std::move(name), std::move(native_cells)}};
 }
 QueryStageExec::MaterializationFuture QueryStageExec::materialize() const {
     // No once flag and no result/error publication here. The source concrete
@@ -38,7 +42,7 @@ std::optional<catalyst::Statistics> QueryStageExec::compute_stats() const {
     return result;
 }
 void QueryStageExec::cleanup_resources() const {
-    plan_->cleanup_resources();
+    plan()->cleanup_resources();
     SparkPlan::cleanup_resources();
 }
 std::string QueryStageExec::simple_string_with_node_id() const {
@@ -51,60 +55,65 @@ SparkPlan::Ptr QueryStageExec::copy_with_expressions(Expressions expressions) co
 }
 bool QueryStageExec::same_parameters(const SparkPlan &other) const {
     const auto &stage = static_cast<const QueryStageExec &>(other);
-    return stage_id_ == stage.stage_id_ && plan_->fast_equals(*stage.plan_);
+    return id() == stage.id() && plan()->fast_equals(*stage.plan());
 }
-size_t QueryStageExec::parameter_hash() const { return std::hash<int32_t>{}(stage_id_) * 31U + plan_->hash_code(); }
-ExchangeQueryStageExec::ExchangeQueryStageExec(int32_t id, Ptr plan, Ptr canonicalized, std::string class_name)
-    : QueryStageExec(id, std::move(plan), std::move(class_name)), canonicalized_(std::move(canonicalized)) {
-    if (!canonicalized_) throw std::invalid_argument("Exchange query stage requires its pre-optimization canonical plan");
+size_t QueryStageExec::parameter_hash() const { return std::hash<int32_t>{}(id()) * 31U + plan()->hash_code(); }
+ExchangeQueryStageExec::GCBase ExchangeQueryStageExec::prepare_exchange(PlanningOwnerAccess &access,
+        int32_t id, Ptr plan, Ptr canonicalized, std::string class_name, NativeQueryStageCells cells) {
+    if (!canonicalized) throw std::invalid_argument("Exchange query stage requires its pre-optimization canonical plan");
+    auto stored = access.member(canonicalized);
+    return {prepare_stage(access, id, plan, std::move(class_name), std::move(cells)), {stored}};
 }
 bool ExchangeQueryStageExec::same_parameters(const SparkPlan &other) const {
-    return QueryStageExec::same_parameters(other) && canonicalized_->fast_equals(*static_cast<const ExchangeQueryStageExec &>(other).canonicalized_);
+    return QueryStageExec::same_parameters(other) && canonicalized_plan()->fast_equals(*static_cast<const ExchangeQueryStageExec &>(other).canonicalized_plan());
 }
-size_t ExchangeQueryStageExec::parameter_hash() const { return QueryStageExec::parameter_hash() * 31U + canonicalized_->hash_code(); }
+size_t ExchangeQueryStageExec::parameter_hash() const { return QueryStageExec::parameter_hash() * 31U + canonicalized_plan()->hash_code(); }
 
 namespace {
 ShuffleExchangeRuntime::ShufflePtr actual_shuffle(const SparkPlan::Ptr &plan) {
-    if (const auto shuffle = std::dynamic_pointer_cast<const exchange::ShuffleExchangeLike>(plan)) return shuffle;
-    if (const auto reused = std::dynamic_pointer_cast<const exchange::ReusedExchangeExec>(plan))
-        if (const auto shuffle = std::dynamic_pointer_cast<const exchange::ShuffleExchangeLike>(reused->child())) return shuffle;
+    if (const auto shuffle = catalyst::CurrentAccess::get().cast<const exchange::ShuffleExchangeLike>(plan)) return shuffle;
+    if (const auto reused = catalyst::CurrentAccess::get().cast<const exchange::ReusedExchangeExec>(plan))
+        if (const auto shuffle = catalyst::CurrentAccess::get().cast<const exchange::ShuffleExchangeLike>(reused->child())) return shuffle;
     throw std::invalid_argument("ShuffleQueryStage requires its actual ShuffleExchangeLike or ReusedExchangeExec");
 }
 void require_shuffle(bool valid, const char *message) {
     if (!valid) throw std::logic_error(message);
 }
 }
-ShuffleQueryStageExec::ShuffleQueryStageExec(int32_t id, Ptr plan, Ptr canonicalized,
-        std::shared_ptr<ShuffleExchangeRuntime> runtime)
-    : ExchangeQueryStageExec(id, plan, std::move(canonicalized), "ShuffleQueryStageExec"),
-      shuffle_(actual_shuffle(plan)), runtime_(std::move(runtime)) {
-    if (!runtime_) throw std::invalid_argument("ShuffleQueryStage requires its execution-local runtime");
+ShuffleQueryStageExec::Prepared ShuffleQueryStageExec::prepare(PlanningOwnerAccess &access, int32_t id,
+        Ptr plan, Ptr canonicalized, NativeShuffleRuntime runtime, NativeQueryStageCells cells) {
+    auto shuffle = access.member(actual_shuffle(plan));
+    auto native_runtime = catalyst::qualify_native(std::move(runtime));
+    return {{prepare_exchange(access, id, plan, canonicalized, "ShuffleQueryStageExec", std::move(cells)),
+        {shuffle, std::move(native_runtime)}}};
 }
+ShuffleQueryStageExec::ShuffleQueryStageExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : ExchangeQueryStageExec(access, std::move(args.base)), fields_(std::move(args.fields)) {}
 QueryStageExec::MaterializationFuture ShuffleQueryStageExec::do_materialize() const {
-    return runtime_->submit_shuffle_job(shuffle_);
+    return runtime()->submit_shuffle_job(shuffle());
 }
 void ShuffleQueryStageExec::do_cancel(const std::string &reason) const {
-    runtime_->cancel_shuffle_job(shuffle_, reason);
+    runtime()->cancel_shuffle_job(shuffle(), reason);
 }
 catalyst::Statistics ShuffleQueryStageExec::get_runtime_statistics() const {
-    return runtime_->runtime_statistics(shuffle_);
+    return runtime()->runtime_statistics(shuffle());
 }
 ShuffleQueryStageExec::MapStatsPtr ShuffleQueryStageExec::map_stats() const {
-    const auto result = result_option_->get();
+    const auto result = result_option()->get();
     require_shuffle(result->has_value(), "ShuffleQueryStage map statistics require published materialization");
     const auto stats = std::any_cast<MapStatsPtr>(&**result);
     require_shuffle(stats != nullptr, "ShuffleQueryStage materialization has an invalid typed payload");
     return *stats;
 }
-std::shared_ptr<const ExchangeQueryStageExec> ShuffleQueryStageExec::new_reuse_instance(int32_t id, Attributes output) const {
-    auto reused = std::make_shared<exchange::ReusedExchangeExec>(std::move(output), shuffle_);
-    auto stage = std::make_shared<ShuffleQueryStageExec>(id, std::move(reused), canonicalized_plan(), runtime_);
-    stage->result_option_ = result_option_; stage->error_ = error_;
-    return stage;
+PlanningBorrow<const ExchangeQueryStageExec> ShuffleQueryStageExec::new_reuse_instance(int32_t id, Attributes output) const {
+    auto access = catalyst::CurrentAccess::get();
+    auto reused = catalyst::NodeFactory<exchange::ReusedExchangeExec>::make(access, std::move(output), shuffle());
+    return catalyst::NodeFactory<ShuffleQueryStageExec>::make(access, id, reused, canonicalized_plan(), native_runtime(), cells());
 }
 SparkPlan::Ptr ShuffleQueryStageExec::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("ShuffleQueryStage remains a physical leaf");
-    return std::make_shared<ShuffleQueryStageExec>(id(), plan(), canonicalized_plan(), runtime_);
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<ShuffleQueryStageExec>::make(access, id(), plan(), canonicalized_plan(), native_runtime());
 }
 void ShuffleQueryStageCompletion::success(const ShuffleQueryStageExec &stage, ShuffleQueryStageExec::MapStatsPtr stats) {
     require_shuffle(!stage.has_failed(), "failed ShuffleQueryStage cannot publish a late success");
@@ -115,22 +124,22 @@ void ShuffleQueryStageCompletion::success(const ShuffleQueryStageExec &stage, Sh
     const auto actual = std::any_cast<ShuffleQueryStageExec::MapStatsPtr>(&payload);
     require_shuffle(actual && *actual == stats,
         "ShuffleQueryStage success differs from its actual runtime submission");
-    const auto previous = stage.result_option_->get();
+    const auto previous = stage.result_option()->get();
     if (previous->has_value()) {
         const auto old = std::any_cast<ShuffleQueryStageExec::MapStatsPtr>(&**previous);
         require_shuffle(old && *old == stats, "ShuffleQueryStage success conflicts with published materialization");
         return;
     }
-    stage.result_option_->set(std::optional<std::any>(std::any(std::move(stats))));
+    stage.result_option()->set(std::optional<std::any>(std::any(std::move(stats))));
 }
 void ShuffleQueryStageCompletion::failure(const ShuffleQueryStageExec &stage, std::exception_ptr error) {
     require_shuffle(bool(error), "ShuffleQueryStage failure requires its actual exception");
     require_shuffle(!stage.is_materialized(), "materialized ShuffleQueryStage cannot accept a late failure");
-    const auto previous = stage.error_->get();
+    const auto previous = stage.error()->get();
     if (previous->has_value()) {
         require_shuffle(**previous == error, "ShuffleQueryStage failure conflicts with its published exception");
         return;
     }
-    stage.error_->set(std::optional<std::exception_ptr>(std::move(error)));
+    stage.error()->set(std::optional<std::exception_ptr>(std::move(error)));
 }
 } // namespace cspark::execution::adaptive
