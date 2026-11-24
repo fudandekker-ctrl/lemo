@@ -93,6 +93,7 @@ void SQLPlanningRDD::Trace(cppgc::Visitor *visitor) const {
 void SQLPlanningRDD::seal_for_execution() const {
     // Reuse the original parent's native core. The wrapper never compiles a
     // plan itself and cannot make Task execution call back into the owner.
+    auto scope = sql_core()->captured_execution_conf_scope();
     seal_native_rdd_compute(sql_rdd());
     (void)sql_core();
 }

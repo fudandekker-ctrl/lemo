@@ -33,7 +33,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         const auto sort_aggregate=execution::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node);
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
         require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
-            (join && dynamic_cast<const c::Inner *>(join->join_type().get()) && !join->is_skew_join()),
+            (join && execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner ShuffledHashJoin regions");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
         for (const auto &child : node->children()) self(self,child);
@@ -472,8 +472,8 @@ void qualify_coalesce_input(const e::CoalesceExec &node,const execution::Plannin
     }
     const auto parts=parent->partitions();
     require(!parts->empty() && parts->size()<=size_t(INT32_MAX),"native Coalesce zero-partition parent is not yet supported");
-    const NativeBatchPlanningRDD *leaf=parent.get();
-    while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(leaf)) {
+    auto leaf = parent;
+    while (const auto narrow = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
         require(bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region())) ||
             bool(execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region())),
             "native Coalesce supports actual fixed-source Project/Filter parents only");
@@ -483,9 +483,9 @@ void qualify_coalesce_input(const e::CoalesceExec &node,const execution::Plannin
         require(deps->size()==1 && bool(std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front())) &&
             deps->front()->rdd_node()==narrow->parent()->native_core() && narrow->services()==services && narrow->context()==context &&
             *narrow->partitions()==*narrow->parent()->partitions(),"native Coalesce Project/Filter lost its actual narrow partition domain");
-        leaf=narrow->parent().get();
+        leaf = narrow->parent();
     }
-    require(dynamic_cast<const NativeDataSourcePlanningRDD *>(leaf) && leaf->services()==services && leaf->context()==context &&
+    require(execution::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(leaf) && leaf->services()==services && leaf->context()==context &&
         *leaf->partitions()==*parts,"native Coalesce supports its actual fixed-source partition domain only");
     for(size_t i=0;i<parts->size();++i) {
         require(parts->at(i) && parts->at(i)->index()==int32_t(i),"native Coalesce requires actual contiguous parent partitions");
@@ -512,8 +512,8 @@ void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::
         require(node.children()[side]->fast_equals(*parent->region()) &&
             same_attributes(node.children()[side]->output(),parent->region()->output()),
             "native Union parent differs from its actual physical child occurrence");
-        const NativeBatchPlanningRDD *leaf=parent.get();
-        while(const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(leaf)) {
+        auto leaf = parent;
+        while (const auto narrow = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
             require(bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region())) ||
                 bool(execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region())),
                 "native Union supports actual fixed-source Project/Filter branches only");
@@ -526,9 +526,9 @@ void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::
                 dependencies->front()->rdd_node()==narrow->parent()->native_core() &&
                 narrow->services()==services && narrow->context()==context,
                 "native Union Project/Filter branch lost its actual narrow dependency");
-            leaf=narrow->parent().get();
+            leaf = narrow->parent();
         }
-        require(dynamic_cast<const NativeDataSourcePlanningRDD *>(leaf),
+        require(execution::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(leaf),
             "native Union supports actual fixed-source Project/Filter branches only");
         const auto attributes=parent->region()->output();
         const auto layout=native_rdd_output_layout(parent);
@@ -561,7 +561,7 @@ void qualify_join(const e::joins::ShuffledHashJoinExec &join,
         const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &left, const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &right) {
     require(left && right && left->context()==right->context() && left->services()==right->services(),
         "native Join requires its actual same-query shuffled parents");
-    require(dynamic_cast<const c::Inner *>(join.join_type().get()) && !join.is_skew_join(),
+    require(execution::CurrentAccess::get().cast<const c::Inner>(join.join_type()) && !join.is_skew_join(),
         "native Join RDD currently requires ordinary Inner ShuffledHashJoin");
     require(join.left()->fast_equals(*left->region()) && join.right()->fast_equals(*right->region()) &&
         same_attributes(join.left()->output(),left->region()->output()) && same_attributes(join.right()->output(),right->region()->output()),

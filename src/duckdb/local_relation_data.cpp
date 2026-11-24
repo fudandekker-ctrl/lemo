@@ -50,6 +50,7 @@ NativeLocalRelationData::NativeLocalRelationData(NativePlanningConnection owner,
     d::vector<d::LogicalType> types, const std::vector<std::reference_wrapper<d::DataChunk>> &chunks)
     : impl_(std::make_shared<Impl>(require_owner(owner.get()), std::move(types), chunks, true)) {}
 bool NativeLocalRelationData::has_controlled_native_owner() const noexcept { return impl_->controlled_owner; }
+bool NativeLocalRelationData::shares_backing(const NativeLocalRelationData &other) const noexcept { return impl_ == other.impl_; }
 const d::vector<d::LogicalType> &NativeLocalRelationData::types() const { return impl_->collection.Types(); }
 d::idx_t NativeLocalRelationData::row_count() const { return impl_->collection.Count(); }
 void NativeLocalRelationData::for_each_chunk(const std::function<void(const d::DataChunk &)> &visit, std::optional<d::idx_t> row_limit) const {

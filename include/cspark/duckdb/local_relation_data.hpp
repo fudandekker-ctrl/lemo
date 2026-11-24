@@ -19,6 +19,7 @@ public:
         duckdb::vector<duckdb::LogicalType> types,
         const std::vector<std::reference_wrapper<duckdb::DataChunk>> &chunks = {});
     bool has_controlled_native_owner() const noexcept;
+    bool shares_backing(const NativeLocalRelationData &) const noexcept;
     const duckdb::vector<duckdb::LogicalType> &types() const;
     duckdb::idx_t row_count() const;
     bool equals(const NativeLocalRelationData &) const;
