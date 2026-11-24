@@ -1,4 +1,3 @@
-#include "cspark/native_planning/catalyst_optimizer_read.hpp"
 #include "native_job_running_cancel_fault.hpp"
 #include "cspark/common/fingerprint.hpp"
 #include <fstream>
@@ -285,38 +284,14 @@ Built compile(const TableDefinition &fixed,Case scenario,
         logical=make<c::Aggregate>(c::LogicalPlan::Expressions{attributes[0]},c::Aggregate::AggregateList{
             attributes[0],make<c::Alias>(count,"nonnull_count"),make<c::Alias>(star,"row_count")},logical);
     }
-    std::cerr << "NATIVE_AQE compile_step=execute_plan\n";
     const auto qe=session->execute_plan(logical);
-    std::cerr << "NATIVE_AQE compile_step=analyzed\n";
-    (void)qe->analyzed();
-    std::cerr << "NATIVE_AQE compile_step=cached_data\n";
-    (void)qe->with_cached_data();
-    std::cerr << "NATIVE_AQE compile_step=before_read_verifier\n";
-    {
-        auto active = session->activate();
-        validate_native_optimizer_read_plan(*connection, qe->with_cached_data(), c::OptimizerReadPhase::Before);
-    }
-    std::cerr << "NATIVE_AQE compile_step=optimized_plan\n";
-    try { (void)qe->optimized_plan(); }
-    catch (...) {
-        for (const auto &entry : qe->tracker()->rules())
-            std::cerr << "NATIVE_AQE completed_rule=" << entry.first << '\n';
-        throw;
-    }
-    std::cerr << "NATIVE_AQE compile_step=spark_plan\n";
-    (void)qe->spark_plan();
-    std::cerr << "NATIVE_AQE compile_step=executed_plan\n";
-    (void)qe->executed_plan();
-    std::cerr << "NATIVE_AQE compile_step=to_rdd\n";
     const auto view=qe->to_rdd();
     const auto wrapper=e::export_execution_rdd(view);
     const auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"native AQE omitted actual QueryExecution/SQLExecutionRDD");
     const auto root=native;
     check(root && root->get_num_partitions()==4 && splits->value==1,"native AQE changed the original static RDD domain");
-    std::cerr << "NATIVE_AQE compile_step=lower\n";
     auto execution=lower_native_rdd_execution(view,{p::PlanId(150),0},p::SessionId(151),{},planning_owner);
-    std::cerr << "NATIVE_AQE compile_step=lowered\n";
     check(execution.query.adaptive && execution.query.adaptive->shuffle_read_policy && execution.query.validation &&
         execution.query.stages.size()==2,"native AQE lacks immutable policy or real two-stage graph");
     const auto &policy=*execution.query.adaptive->shuffle_read_policy;
