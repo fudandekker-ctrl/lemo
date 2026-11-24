@@ -3611,8 +3611,40 @@ void NativePlanningSession::validate_distributed_execution(const p::PreparedPhys
                     return !scalar_input(scalar_input, *child);
                 });
             };
-            if (ordinary_join && has_non_scalar_input())
-                reject(node, "closed evaluation would execute an ordinary JOIN in a single task");
+            if (ordinary_join && has_non_scalar_input()) {
+                // Describe the actual rejected region without serializing SQL,
+                // expressions or VALUES payloads. Bound both traversal and text.
+                const auto describe = [](const d::LogicalOperator &start) {
+                    size_t remaining = 24;
+                    const auto render = [&](const auto &visit, const d::LogicalOperator &entry) -> std::string {
+                        if (!remaining) return "...";
+                        --remaining;
+                        auto text = entry.GetName();
+                        if (text.size() > 64) text.resize(64);
+                        if (entry.type == K::LOGICAL_CTE_REF)
+                            text += "#" + std::to_string(entry.Cast<d::LogicalCTERef>().cte_index.index);
+                        else if (entry.type == K::LOGICAL_MATERIALIZED_CTE)
+                            text += "#" + std::to_string(entry.Cast<d::LogicalMaterializedCTE>().table_index.index);
+                        else if (entry.type == K::LOGICAL_AGGREGATE_AND_GROUP_BY)
+                            text += "[groups=" + std::to_string(entry.Cast<d::LogicalAggregate>().groups.size()) + "]";
+                        if (!entry.children.empty()) {
+                            text += "(";
+                            bool first = true;
+                            for (const auto &child : entry.children) {
+                                if (!first) text += ",";
+                                first = false;
+                                if (!remaining) { text += "..."; break; }
+                                text += visit(visit, *child);
+                            }
+                            text += ")";
+                        }
+                        return text;
+                    };
+                    return render(render, start);
+                };
+                reject(node, "closed evaluation would execute an ordinary JOIN in a single task; join=" +
+                    describe(op) + "; region=" + describe(root));
+            }
             if (op.type == K::LOGICAL_AGGREGATE_AND_GROUP_BY &&
                 !op.Cast<d::LogicalAggregate>().groups.empty() && has_non_scalar_input())
                 reject(node, "closed evaluation would execute GROUP BY in a single task");
