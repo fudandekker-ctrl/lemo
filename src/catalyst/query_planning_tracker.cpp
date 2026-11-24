@@ -27,36 +27,52 @@ int64_t QueryPlanningTracker::time_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 void QueryPlanningTracker::finish_phase(const std::string &phase, int64_t start) const {
-    const auto found = phases_.find(phase);
-    phases_[phase] = {found == phases_.end() ? start : found->second.start_time_ms, time_ms()};
+    auto &phases = fields_.get<1>();
+    const auto found = phases.find(phase);
+    phases[phase] = {found == phases.end() ? start : std::get<0>(found->second), time_ms()};
 }
 void QueryPlanningTracker::record_rule_invocation(const std::string &rule, int64_t time_ns, bool effective) const {
-    auto &summary = rules_[rule];
-    summary.total_time_ns += time_ns;
-    ++summary.num_invocations;
-    summary.num_effective_invocations += effective ? 1 : 0;
+    auto &summary = fields_.get<0>()[rule];
+    std::get<0>(summary) += time_ns;
+    ++std::get<1>(summary);
+    std::get<2>(summary) += effective ? 1 : 0;
 }
 void QueryPlanningTracker::set_analysis_failed(LogicalPtr plan) const {
     auto access = execution::CurrentAccess::get();
-    auto callback = access.local(callback_);
+    auto callback = access.local(fields_.get<3>());
     if (callback) callback->analysis_failed(*this, std::move(plan));
 }
 void QueryPlanningTracker::set_analyzed(LogicalPtr plan) const {
     auto access = execution::CurrentAccess::get();
-    auto callback = access.local(callback_);
+    auto callback = access.local(fields_.get<3>());
     if (callback) callback->analyzed(*this, std::move(plan));
 }
 void QueryPlanningTracker::set_ready_for_execution() const {
-    if (!ready_for_execution_) {
-        ready_for_execution_ = true;
+    if (!fields_.get<2>()) {
+        fields_.get<2>() = true;
         auto access = execution::CurrentAccess::get();
-        auto callback = access.local(callback_);
+        auto callback = access.local(fields_.get<3>());
         if (callback) callback->ready_for_execution(*this);
     }
 }
+std::map<std::string, QueryPlanningTracker::RuleSummary> QueryPlanningTracker::rules() const {
+    std::map<std::string, RuleSummary> result;
+    for (const auto &entry : fields_.get<0>())
+        result.emplace(entry.first, RuleSummary{std::get<0>(entry.second), std::get<1>(entry.second), std::get<2>(entry.second)});
+    return result;
+}
+std::map<std::string, QueryPlanningTracker::PhaseSummary> QueryPlanningTracker::phases() const {
+    std::map<std::string, PhaseSummary> result;
+    for (const auto &entry : fields_.get<1>())
+        result.emplace(entry.first, PhaseSummary{std::get<0>(entry.second), std::get<1>(entry.second)});
+    return result;
+}
 std::vector<std::pair<std::string, QueryPlanningTracker::RuleSummary>> QueryPlanningTracker::top_rules_by_time(int count) const {
     if (count <= 0) return {};
-    std::vector<std::pair<std::string, RuleSummary>> result(rules_.begin(), rules_.end());
+    std::vector<std::pair<std::string, RuleSummary>> result;
+    result.reserve(fields_.get<0>().size());
+    for (const auto &entry : fields_.get<0>())
+        result.emplace_back(entry.first, RuleSummary{std::get<0>(entry.second), std::get<1>(entry.second), std::get<2>(entry.second)});
     const auto limit = std::min(result.size(), static_cast<size_t>(count));
     std::partial_sort(result.begin(), result.begin() + limit, result.end(), [](const auto &a, const auto &b) {
         return a.second.total_time_ns > b.second.total_time_ns;

@@ -28,6 +28,24 @@
 #include <vector>
 
 namespace cspark::catalyst {
+namespace planning_tracker_detail {
+using RuleTimes = std::tuple<int64_t, int64_t, int64_t>;
+using PhaseTimes = std::tuple<int64_t, int64_t>;
+using Rules = std::map<std::string, RuleTimes>;
+using Phases = std::map<std::string, PhaseTimes>;
+}
+// Exact native indexes: standard string ordering/allocation and scalar timing
+// tuples only. This does not admit arbitrary map values or user policies.
+template<> struct PlanningFieldTraits<planning_tracker_detail::Rules> {
+    static constexpr bool allowed = true, graph_free = true;
+    static void trace(cppgc::Visitor *, const planning_tracker_detail::Rules &) noexcept {}
+    static void pin_into(PlanningOwnerAccess &, const planning_tracker_detail::Rules &) noexcept {}
+};
+template<> struct PlanningFieldTraits<planning_tracker_detail::Phases> {
+    static constexpr bool allowed = true, graph_free = true;
+    static void trace(cppgc::Visitor *, const planning_tracker_detail::Phases &) noexcept {}
+    static void pin_into(PlanningOwnerAccess &, const planning_tracker_detail::Phases &) noexcept {}
+};
 class LogicalPlan;
 class QueryPlanningTracker;
 class QueryPlanningTrackerCallback : public execution::PlanningHeapObject {
@@ -86,24 +104,23 @@ public:
     void set_analyzed(LogicalPtr plan) const;
     void set_ready_for_execution() const;
     void record_rule_invocation(const std::string &rule, int64_t time_ns, bool effective) const;
-    void Trace(cppgc::Visitor *visitor) const override { visitor->Trace(callback_); PlanningHeapObject::Trace(visitor); }
-    std::map<std::string, RuleSummary> rules() const { return rules_; }
-    std::map<std::string, PhaseSummary> phases() const { return phases_; }
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+    std::map<std::string, RuleSummary> rules() const;
+    std::map<std::string, PhaseSummary> phases() const;
     std::vector<std::pair<std::string, RuleSummary>> top_rules_by_time(int count) const;
 private:
     static int64_t time_ms();
     void finish_phase(const std::string &, int64_t start) const;
-    mutable std::map<std::string, RuleSummary> rules_;
-    mutable std::map<std::string, PhaseSummary> phases_;
-    mutable bool ready_for_execution_ = false;
-    cppgc::Member<const QueryPlanningTrackerCallback> callback_;
+    using GCArgs = std::tuple<planning_tracker_detail::Rules, planning_tracker_detail::Phases,
+        bool, cppgc::Member<const QueryPlanningTrackerCallback>>;
+    mutable PlanningFields<planning_tracker_detail::Rules, planning_tracker_detail::Phases,
+        bool, cppgc::Member<const QueryPlanningTrackerCallback>> fields_;
     friend struct NodeFactory<QueryPlanningTracker>;
-    using GCArgs = std::tuple<cppgc::Member<const QueryPlanningTrackerCallback>>;
     static GCArgs prepare(execution::PlanningOwnerAccess &access, QueryPlanningTrackerCallback::Ptr callback = {}) {
-        return {access.member(callback)};
+        return {planning_tracker_detail::Rules{}, planning_tracker_detail::Phases{}, false, access.member(callback)};
     }
 public:
     QueryPlanningTracker(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : PlanningHeapObject(access), callback_(std::get<0>(args)) {}
+        : PlanningHeapObject(access), fields_(std::move(args)) {}
 };
 } // namespace cspark::catalyst
