@@ -22,9 +22,16 @@
 namespace cspark::catalyst {
 // Optimizer-only generator description. DuckDB owns actual row replication.
 class ReplicateRows final : public Generator {
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<ReplicateRows>;
+    static Prepared prepare(PlanningOwnerAccess &, Children);
 public:
-    explicit ReplicateRows(Children children);
-    const Children &children() const override { return children_; }
+    ReplicateRows(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Generator(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *v) const override { Generator::Trace(v); fields_.Trace(v); }
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType element_schema() const override;
     TypeAnnotationsPtr element_schema_annotations() const override;
@@ -33,10 +40,10 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override { return {}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return std::make_shared<ReplicateRows>(std::move(children)); }
+    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<ReplicateRows>::make(access, std::move(children)); }
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
 private:
-    const Children children_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

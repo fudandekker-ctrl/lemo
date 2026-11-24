@@ -26,22 +26,36 @@ Expression::Children sort_children(Expression::Ptr child, Expression::Children s
     return same_order;
 }
 }
-SortOrder::SortOrder(Ptr child, SortDirection direction, NullOrdering null_ordering, Children same_order_expressions,std::optional<NativeOrderingBinding> binding)
-    : children_(sort_children(std::move(child), std::move(same_order_expressions))), direction_(direction), null_ordering_(null_ordering),binding_(std::move(binding)) {}
+SortOrder::Prepared SortOrder::prepare(PlanningOwnerAccess &access, Ptr child, SortDirection direction,
+    NullOrdering null_ordering, Children same_order, std::optional<NativeOrderingBinding> binding) {
+    auto origin = capture_origin();
+    auto children = sort_children(std::move(child), std::move(same_order));
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(children.size());
+    for (const auto &expression : children) stored.push_back(access.member(expression));
+    std::optional<QualifiedNative<NativeOrderingBinding>> native;
+    if (binding) native.emplace(qualify_native(std::move(*binding)));
+    return {{std::move(origin), Fields(std::make_tuple(std::move(stored), direction.is_ascending(),
+        null_ordering.is_nulls_first(), std::move(native)))}};
+}
+SortOrder::Prepared SortOrder::prepare(PlanningOwnerAccess &access, Ptr child, SortDirection direction, Children same_order) {
+    return prepare(access, std::move(child), direction, direction.default_null_ordering(), std::move(same_order));
+}
 bool SortOrder::binding_matches_input() const {
-    return child()->resolved() && binding_ && binding_->input_type.EqualsIncludingCollation(data_type());
+    return child()->resolved() && native_binding() && native_binding()->input_type.EqualsIncludingCollation(data_type());
 }
 TypeCheckResult SortOrder::check_input_data_types() const {
     return binding_matches_input() ? TypeCheckResult{} : TypeCheckResult{TypeCheckResult::Kind::Failure,"SortOrder requires native ordering capability binding",{}};
 }
-std::shared_ptr<const SortOrder> SortOrder::with_native_binding(NativeOrderingBinding binding) const {
-    auto result=CurrentOrigin::with_origin(origin(),[&] { return std::make_shared<SortOrder>(child(),direction_,null_ordering_,same_order_expressions(),std::move(binding)); });
+PlanningBorrow<const SortOrder> SortOrder::with_native_binding(NativeOrderingBinding binding) const {
+    auto access = execution::CurrentAccess::get();
+    auto result=CurrentOrigin::with_origin(origin(),[&] { return NodeFactory<SortOrder>::make(access, child(),direction(),null_ordering(),same_order_expressions(),std::move(binding)); });
     result->copy_tags_from(*this);
     return result;
 }
 bool SortOrder::satisfies(const SortOrder &required) const {
-    return std::any_of(children_.begin(), children_.end(), [&](const auto &key) { return required.child()->semantic_equals(*key); }) &&
-        direction_ == required.direction_ && null_ordering_ == required.null_ordering_;
+    return std::any_of(this->children().begin(), this->children().end(), [&](const auto &key) { return required.child()->semantic_equals(*key); }) &&
+        direction() == required.direction() && null_ordering() == required.null_ordering();
 }
 bool SortOrder::ordering_satisfies(const Ordering &ordering, const Ordering &required) {
     if (required.empty()) return true;
@@ -54,23 +68,24 @@ bool SortOrder::ordering_satisfies(const Ordering &ordering, const Ordering &req
 }
 bool SortOrder::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const SortOrder &>(expression);
-    return direction_ == other.direction_ && null_ordering_ == other.null_ordering_ && binding_ == other.binding_;
+    return direction() == other.direction() && null_ordering() == other.null_ordering() && native_binding() == other.native_binding();
 }
-size_t SortOrder::parameter_hash() const { return ((static_cast<size_t>(is_ascending()) << 1) | static_cast<size_t>(null_ordering_.is_nulls_first())) ^ (binding_ ? binding_->input_type.Hash() ^ (binding_->prepared_type.Hash()<<1) ^ 1 : 0); }
+size_t SortOrder::parameter_hash() const { return ((static_cast<size_t>(is_ascending()) << 1) | static_cast<size_t>(null_ordering().is_nulls_first())) ^ (native_binding() ? native_binding()->input_type.Hash() ^ (native_binding()->prepared_type.Hash()<<1) ^ 1 : 0); }
 Expression::Ptr SortOrder::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.empty()) throw std::invalid_argument("SortOrder requires a primary child");
     Children same_order(children.begin() + 1, children.end());
-    return std::make_shared<SortOrder>(children[0], direction_, null_ordering_, std::move(same_order),binding_);
+    return NodeFactory<SortOrder>::make(access, children[0], direction(), null_ordering(), std::move(same_order),native_binding());
 }
-std::string SortOrder::arg_string(size_t fields) const { return child()->simple_string(fields) + ' ' + direction_.sql() + ' ' + null_ordering_.sql(); }
+std::string SortOrder::arg_string(size_t fields) const { return child()->simple_string(fields) + ' ' + direction().sql() + ' ' + null_ordering().sql(); }
 std::string SortOrder::code_arguments() const {
-    std::string result = child()->as_code() + ',' + direction_.sql() + ',' + null_ordering_.sql() + ",[";
-    for (size_t i = 1; i < children_.size(); ++i) { if (i > 1) result += ','; result += children_[i]->as_code(); }
+    std::string result = child()->as_code() + ',' + direction().sql() + ',' + null_ordering().sql() + ",[";
+    for (size_t i = 1; i < this->children().size(); ++i) { if (i > 1) result += ','; result += this->children()[i]->as_code(); }
     return result + ']';
 }
 AnyTreeNode::JsonFields SortOrder::json_fields() const {
     std::string same_order = "[";
-    for (size_t i = 1; i < children_.size(); ++i) { if (i > 1) same_order += ','; same_order += children_[i]->to_json(); }
-    return {{"child", child()->to_json()}, {"direction", quote_json(direction_.sql())}, {"nullOrdering", quote_json(null_ordering_.sql())}, {"sameOrderExpressions", same_order + ']'},{"nativeBound",binding_matches_input()?"true":"false"}};
+    for (size_t i = 1; i < this->children().size(); ++i) { if (i > 1) same_order += ','; same_order += this->children()[i]->to_json(); }
+    return {{"child", child()->to_json()}, {"direction", quote_json(direction().sql())}, {"nullOrdering", quote_json(null_ordering().sql())}, {"sameOrderExpressions", same_order + ']'},{"nativeBound",binding_matches_input()?"true":"false"}};
 }
 } // namespace cspark::catalyst

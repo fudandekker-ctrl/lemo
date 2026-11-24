@@ -135,13 +135,14 @@ template<> struct NativeQualification<StructField> {
     }
 };
 template<> struct NativeQualification<std::vector<duckdb::LogicalType>> {
+    static std::vector<duckdb::LogicalType> prepare(std::vector<duckdb::LogicalType> values) { return values; }
     static void validate(const std::vector<duckdb::LogicalType> &types) {
         for (const auto &type : types) NativeQualification<duckdb::LogicalType>::validate(type);
     }
 };
 // These exact final values own only native integer/byte or text identity.
-template<> struct NativeQualification<ExprId> { static void validate(const ExprId &) noexcept {} };
-template<> struct NativeQualification<duckdb::Identifier> { static void validate(const duckdb::Identifier &) noexcept {} };
+template<> struct NativeQualification<ExprId> { static ExprId prepare(ExprId value) noexcept { return value; } static void validate(const ExprId &) noexcept {} };
+template<> struct NativeQualification<duckdb::Identifier> { static duckdb::Identifier prepare(duckdb::Identifier value) { return value; } static void validate(const duckdb::Identifier &) noexcept {} };
 template<> struct PlanningFieldTraits<ExprId> {
     static constexpr bool allowed = true, graph_free = true;
     static void trace(cppgc::Visitor *, const ExprId &) noexcept {}

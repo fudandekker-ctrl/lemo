@@ -18,10 +18,10 @@
 #include "cspark/catalyst/expressions/arithmetic.hpp"
 namespace cspark::catalyst {
 bool UnaryArithmeticExpression::binding_matches_input() const {
-    return function_ && child()->resolved() && function_->kind() == kind() && function_->fail_on_error() == fail_on_error_ &&
-        function_->input_types() == std::vector<AnnotatedType>{{child()->data_type(), child()->type_annotations()}};
+    return function() && child()->resolved() && function()->kind() == kind() && function()->fail_on_error() == fail_on_error() &&
+        function()->input_types() == std::vector<AnnotatedType>{{child()->data_type(), child()->type_annotations()}};
 }
-std::shared_ptr<const UnaryArithmeticExpression> UnaryArithmeticExpression::with_native_definition(Definition function) const {
+PlanningBorrow<const UnaryArithmeticExpression> UnaryArithmeticExpression::with_native_definition(Definition function) const {
     auto result = rebuild(child(), std::move(function)); result->copy_tags_from(*this); return result;
 }
 TypeCheckResult UnaryArithmeticExpression::check_input_data_types() const {
@@ -30,29 +30,29 @@ TypeCheckResult UnaryArithmeticExpression::check_input_data_types() const {
     if (!binding_matches_input()) return {TypeCheckResult::Kind::Failure, "NATIVE_UNARY_ARITHMETIC_NOT_BOUND", {}};
     return {};
 }
-duckdb::LogicalType UnaryArithmeticExpression::data_type() const { return binding_matches_input() ? function_->result_type().native_type : child()->data_type(); }
-TypeAnnotationsPtr UnaryArithmeticExpression::type_annotations() const { return binding_matches_input() ? function_->result_type().annotations : child()->type_annotations(); }
-bool UnaryArithmeticExpression::nullable() const { return !binding_matches_input() || function_->result_nullable() || child()->nullable(); }
-bool UnaryArithmeticExpression::deterministic() const { return binding_matches_input() && function_->deterministic() && child()->deterministic(); }
+duckdb::LogicalType UnaryArithmeticExpression::data_type() const { return binding_matches_input() ? function()->result_type().native_type : child()->data_type(); }
+TypeAnnotationsPtr UnaryArithmeticExpression::type_annotations() const { return binding_matches_input() ? function()->result_type().annotations : child()->type_annotations(); }
+bool UnaryArithmeticExpression::nullable() const { return !binding_matches_input() || function()->result_nullable() || child()->nullable(); }
+bool UnaryArithmeticExpression::deterministic() const { return binding_matches_input() && function()->deterministic() && child()->deterministic(); }
 bool UnaryArithmeticExpression::foldable() const { return deterministic() && child()->foldable(); }
-bool UnaryArithmeticExpression::throwable() const { return !binding_matches_input() || function_->throwable() || child()->throwable(); }
-bool UnaryArithmeticExpression::null_intolerant() const { return binding_matches_input() && function_->null_intolerant(); }
+bool UnaryArithmeticExpression::throwable() const { return !binding_matches_input() || function()->throwable() || child()->throwable(); }
+bool UnaryArithmeticExpression::null_intolerant() const { return binding_matches_input() && function()->null_intolerant(); }
 bool UnaryArithmeticExpression::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const UnaryArithmeticExpression &>(expression);
-    return fail_on_error_ == other.fail_on_error_ && bool(function_) == bool(other.function_) && (!function_ || function_->equals(*other.function_));
+    return fail_on_error() == other.fail_on_error() && bool(function()) == bool(other.function()) && (!function() || function()->equals(*other.function()));
 }
-size_t UnaryArithmeticExpression::parameter_hash() const { return (function_ ? function_->hash_code() : 0) ^ std::hash<bool>{}(fail_on_error_); }
-std::string UnaryArithmeticExpression::code_arguments() const { return child()->as_code() + (fail_on_error_ ? ",true" : ",false"); }
-AnyTreeNode::JsonFields UnaryArithmeticExpression::json_fields() const { return {{"child",child()->to_json()},{"failOnError",fail_on_error_ ? "true" : "false"},{"nativeBound",binding_matches_input() ? "true" : "false"}}; }
+size_t UnaryArithmeticExpression::parameter_hash() const { return (function() ? function()->hash_code() : 0) ^ std::hash<bool>{}(fail_on_error()); }
+std::string UnaryArithmeticExpression::code_arguments() const { return child()->as_code() + (fail_on_error() ? ",true" : ",false"); }
+AnyTreeNode::JsonFields UnaryArithmeticExpression::json_fields() const { return {{"child",child()->to_json()},{"failOnError",fail_on_error() ? "true" : "false"},{"nativeBound",binding_matches_input() ? "true" : "false"}}; }
 std::string UnaryMinus::sql() const {
     const auto alias = get_tag_value(FUNC_ALIAS).value_or("-");
     return alias == "-" ? "(- " + child()->sql() + ')' : alias + '(' + child()->sql() + ')';
 }
 bool BinaryArithmetic::binding_matches_input() const {
-    return function_ && children_resolved() && function_->kind() == kind() && function_->eval_mode() == eval_mode_ &&
-        function_->input_types() == std::vector<AnnotatedType>{{left()->data_type(), left()->type_annotations()}, {right()->data_type(), right()->type_annotations()}} && function_->accepts_inputs(children());
+    return function() && children_resolved() && function()->kind() == kind() && function()->eval_mode() == eval_mode() &&
+        function()->input_types() == std::vector<AnnotatedType>{{left()->data_type(), left()->type_annotations()}, {right()->data_type(), right()->type_annotations()}} && function()->accepts_inputs(Children(children().begin(), children().end()));
 }
-std::shared_ptr<const BinaryArithmetic> BinaryArithmetic::with_native_definition(Definition definition) const {
+PlanningBorrow<const BinaryArithmetic> BinaryArithmetic::with_native_definition(Definition definition) const {
     auto result = rebuild(left(), right(), std::move(definition)); result->copy_tags_from(*this); return result;
 }
 TypeCheckResult BinaryArithmetic::check_input_data_types() const {
@@ -67,7 +67,7 @@ TypeCheckResult BinaryArithmetic::check_input_data_types() const {
     return {};
 }
 duckdb::LogicalType BinaryArithmetic::data_type() const {
-    if (binding_matches_input()) return function_->result_type().native_type;
+    if (binding_matches_input()) return function()->result_type().native_type;
     // Source BinaryArithmetic.internalDataType is lazy and reads both inputs
     // before returning the left domain. This is an analysis fact only:
     // check_input_data_types/resolved still require a native definition.
@@ -76,33 +76,33 @@ duckdb::LogicalType BinaryArithmetic::data_type() const {
         const auto right_type = right()->data_type();
         if (left_type.id() == duckdb::LogicalTypeId::DECIMAL && right_type.id() == duckdb::LogicalTypeId::DECIMAL)
             throw std::invalid_argument("native binary arithmetic decimal result type requires binding");
-        analysis_type_ = left_type;
+        fields_.get<3>().emplace(qualify_native(left_type));
     });
-    return *analysis_type_;
+    return fields_.get<3>()->get();
 }
-TypeAnnotationsPtr BinaryArithmetic::type_annotations() const { return binding_matches_input() ? function_->result_type().annotations : nullptr; }
-bool BinaryArithmetic::nullable() const { return !binding_matches_input() || function_->result_nullable() || left()->nullable() || right()->nullable(); }
-bool BinaryArithmetic::deterministic() const { return binding_matches_input() && function_->deterministic() && Expression::deterministic(); }
+TypeAnnotationsPtr BinaryArithmetic::type_annotations() const { return binding_matches_input() ? function()->result_type().annotations : nullptr; }
+bool BinaryArithmetic::nullable() const { return !binding_matches_input() || function()->result_nullable() || left()->nullable() || right()->nullable(); }
+bool BinaryArithmetic::deterministic() const { return binding_matches_input() && function()->deterministic() && Expression::deterministic(); }
 bool BinaryArithmetic::foldable() const { return deterministic() && left()->foldable() && right()->foldable(); }
-bool BinaryArithmetic::throwable() const { return !binding_matches_input() || function_->throwable() || Expression::throwable(); }
-bool BinaryArithmetic::null_intolerant() const { return binding_matches_input() && function_->null_intolerant(); }
+bool BinaryArithmetic::throwable() const { return !binding_matches_input() || function()->throwable() || Expression::throwable(); }
+bool BinaryArithmetic::null_intolerant() const { return binding_matches_input() && function()->null_intolerant(); }
 bool BinaryArithmetic::can_commute() const {
-    return binding_matches_input() && function_->can_commute() && deterministic() && !left()->throwable() && !right()->throwable();
+    return binding_matches_input() && function()->can_commute() && deterministic() && !left()->throwable() && !right()->throwable();
 }
 bool BinaryArithmetic::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const BinaryArithmetic &>(expression);
-    return eval_mode_ == other.eval_mode_ && bool(function_) == bool(other.function_) && (!function_ || function_->equals(*other.function_));
+    return eval_mode() == other.eval_mode() && bool(function()) == bool(other.function()) && (!function() || function()->equals(*other.function()));
 }
-size_t BinaryArithmetic::parameter_hash() const { return (function_ ? function_->hash_code() : 0) ^ static_cast<size_t>(eval_mode_); }
-std::string BinaryArithmetic::code_arguments() const { return left()->as_code() + ',' + right()->as_code() + ',' + std::to_string(static_cast<int>(eval_mode_)); }
-AnyTreeNode::JsonFields BinaryArithmetic::json_fields() const { return {{"left",left()->to_json()},{"right",right()->to_json()},{"evalMode",quote_json(eval_mode_ == EvalMode::Ansi ? "ANSI" : eval_mode_ == EvalMode::Try ? "TRY" : "LEGACY")}}; }
+size_t BinaryArithmetic::parameter_hash() const { return (function() ? function()->hash_code() : 0) ^ static_cast<size_t>(eval_mode()); }
+std::string BinaryArithmetic::code_arguments() const { return left()->as_code() + ',' + right()->as_code() + ',' + std::to_string(static_cast<int>(eval_mode())); }
+AnyTreeNode::JsonFields BinaryArithmetic::json_fields() const { return {{"left",left()->to_json()},{"right",right()->to_json()},{"evalMode",quote_json(eval_mode() == EvalMode::Ansi ? "ANSI" : eval_mode() == EvalMode::Try ? "TRY" : "LEGACY")}}; }
 Expression::Ptr Add::compute_canonicalized() const {
     if (!can_commute()) return Expression::compute_canonicalized();
     auto result = build_canonicalized_plan(*this, [&](const Expression &expression) -> std::optional<Children> {
         const auto *node = dynamic_cast<const Add *>(&expression);
         if (!node || node->eval_mode() != eval_mode() || !node->can_commute()) return {};
         if (node != this && !function()->can_reassociate()) return {};
-        return node->children();
+        return Children(node->children().begin(), node->children().end());
     }, [&](Ptr l, Ptr r) { return rebuild(std::move(l), std::move(r), function()); }, commutative_options(), eval_mode());
     // Source Add's SPARK-40903 output-type check remains mandatory.
     return resolved() && result->resolved() && result->data_type().EqualsIncludingCollation(data_type()) ? result : Expression::compute_canonicalized();
@@ -113,7 +113,7 @@ Expression::Ptr Multiply::compute_canonicalized() const {
         const auto *node = dynamic_cast<const Multiply *>(&expression);
         if (!node || node->eval_mode() != eval_mode() || !node->can_commute()) return {};
         if (node != this && !function()->can_reassociate()) return {};
-        return node->children();
+        return Children(node->children().begin(), node->children().end());
     }, [&](Ptr l, Ptr r) { return rebuild(std::move(l), std::move(r), function()); }, commutative_options(), eval_mode());
 }
 } // namespace cspark::catalyst

@@ -27,17 +27,17 @@ void check_order(const Expression::Children &order) {
 }
 }
 bool RankingWindowFunction::binding_matches_input() const {
-    return definition_ && definition_->kind() == kind();
+    return definition() && definition()->kind() == kind();
 }
 duckdb::LogicalType RankingWindowFunction::data_type() const {
     if (!binding_matches_input()) throw std::logic_error("Ranking window function requires native binding");
-    return definition_->result_type();
+    return definition()->result_type();
 }
 bool RankingWindowFunction::deterministic() const {
-    return binding_matches_input() && definition_->deterministic() && Expression::deterministic();
+    return binding_matches_input() && definition()->deterministic() && Expression::deterministic();
 }
 bool RankingWindowFunction::throwable() const {
-    return !binding_matches_input() || definition_->throwable() || Expression::throwable();
+    return !binding_matches_input() || definition()->throwable() || Expression::throwable();
 }
 duckdb::LogicalType RankingWindowFunction::agg_buffer_schema() const { reject_buffer(); }
 AggregateFunction::BufferAttributes RankingWindowFunction::agg_buffer_attributes() const { reject_buffer(); }
@@ -65,16 +65,32 @@ Expression::JsonFields RankingWindowFunction::json_fields() const {
 }
 bool RankingWindowFunction::same_parameters(const Expression &other) const {
     const auto &rank = static_cast<const RankingWindowFunction &>(other);
-    return kind() == rank.kind() && ((!definition_ && !rank.definition_) ||
-        (definition_ && rank.definition_ && definition_->equals(*rank.definition_)));
+    return kind() == rank.kind() && ((!definition() && !rank.definition()) ||
+        (definition() && rank.definition() && definition()->equals(*rank.definition())));
 }
 size_t RankingWindowFunction::parameter_hash() const {
-    return static_cast<size_t>(kind()) ^ (definition_ ? definition_->hash_code() : 0);
+    return static_cast<size_t>(kind()) ^ (definition() ? definition()->hash_code() : 0);
 }
-Rank::Rank(Children order, Definition definition) : RankingWindowFunction(std::move(definition)), order_(std::move(order)) { check_order(order_); }
-std::shared_ptr<const RankLike> Rank::with_order(const Children &order) const { return std::make_shared<Rank>(order,definition()); }
-Expression::Ptr Rank::copy_with_children(Children order) const { return std::make_shared<Rank>(std::move(order),definition()); }
-DenseRank::DenseRank(Children order, Definition definition) : RankingWindowFunction(std::move(definition)), order_(std::move(order)) { check_order(order_); }
-std::shared_ptr<const RankLike> DenseRank::with_order(const Children &order) const { return std::make_shared<DenseRank>(order,definition()); }
-Expression::Ptr DenseRank::copy_with_children(Children order) const { return std::make_shared<DenseRank>(std::move(order),definition()); }
+Rank::Prepared Rank::prepare(PlanningOwnerAccess &access, Children order, Definition definition) {
+    auto origin = capture_origin();
+    auto native = prepare_definition(access, std::move(definition));
+    check_order(order);
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(order.size());
+    for (const auto &child : order) stored.push_back(access.member(child));
+    return {{std::move(origin), std::move(native), Fields(std::make_tuple(std::move(stored)))}};
+}
+PlanningBorrow<const RankLike> Rank::with_order(const Children &order) const { auto access = execution::CurrentAccess::get(); return NodeFactory<Rank>::make(access, order, definition()); }
+Expression::Ptr Rank::copy_with_children(Children order) const { auto access = execution::CurrentAccess::get(); return NodeFactory<Rank>::make(access, std::move(order), definition()); }
+DenseRank::Prepared DenseRank::prepare(PlanningOwnerAccess &access, Children order, Definition definition) {
+    auto origin = capture_origin();
+    auto native = prepare_definition(access, std::move(definition));
+    check_order(order);
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(order.size());
+    for (const auto &child : order) stored.push_back(access.member(child));
+    return {{std::move(origin), std::move(native), Fields(std::make_tuple(std::move(stored)))}};
+}
+PlanningBorrow<const RankLike> DenseRank::with_order(const Children &order) const { auto access = execution::CurrentAccess::get(); return NodeFactory<DenseRank>::make(access, order, definition()); }
+Expression::Ptr DenseRank::copy_with_children(Children order) const { auto access = execution::CurrentAccess::get(); return NodeFactory<DenseRank>::make(access, std::move(order), definition()); }
 } // namespace cspark::catalyst

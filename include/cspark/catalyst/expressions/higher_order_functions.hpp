@@ -23,7 +23,7 @@ namespace cspark::catalyst {
 class HigherOrderFunction : public InputTypesExpression<Expression> {
 public:
     using ArgumentTypes = std::vector<std::pair<AnnotatedType, bool>>;
-    using BindFunction = std::function<std::shared_ptr<const LambdaFunction>(const Ptr &, const ArgumentTypes &)>;
+    using BindFunction = std::function<PlanningBorrow<const LambdaFunction>(const Ptr &, const ArgumentTypes &)>;
     virtual Children arguments() const = 0;
     virtual InputTypes argument_types() const = 0;
     virtual Children functions() const = 0;
@@ -33,30 +33,34 @@ public:
     bool arguments_resolved() const;
     TypeCheckResult check_argument_data_types() const;
     bool resolved() const override;
-    std::shared_ptr<const HigherOrderFunction> bind(const BindFunction &) const;
-    const Children &functions_for_eval() const;
+    PlanningBorrow<const HigherOrderFunction> bind(const BindFunction &) const;
+    PlanningChildrenView<const Expression> functions_for_eval() const;
+    void Trace(cppgc::Visitor *v) const override { InputTypesExpression<Expression>::Trace(v); state_.Trace(v); }
 protected:
-    virtual std::shared_ptr<const HigherOrderFunction> bind_internal(const BindFunction &) const = 0;
+    HigherOrderFunction(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
+        : InputTypesExpression(access, std::move(origin)), state_(std::make_tuple(false, false, std::vector<cppgc::Member<const Expression>>{})) {}
+    virtual PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const = 0;
     Ptr compute_canonicalized() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::HIGH_ORDER_FUNCTION}; }
 private:
     mutable std::once_flag arguments_once_, resolved_once_, functions_once_;
-    mutable bool arguments_ready_ = false, ready_ = false;
-    mutable Children functions_for_eval_;
+    mutable PlanningFields<bool, bool, std::vector<cppgc::Member<const Expression>>> state_;
 };
 class SimpleHigherOrderFunction : public BinaryLike<HigherOrderFunction> {
 public:
-    const Ptr &argument() const { return left(); }
-    const Ptr &function() const { return right(); }
+    Ptr argument() const { return left(); }
+    Ptr function() const { return right(); }
     Children arguments() const override { return {argument()}; }
     Children functions() const override { return {function()}; }
     virtual NativeInputType argument_type() const = 0;
     virtual NativeInputType function_type() const { return NativeInputType::any(); }
     InputTypes argument_types() const override { return {argument_type()}; }
     InputTypes function_types() const override { return {function_type()}; }
-    const Ptr &function_for_eval() const { return functions_for_eval().at(0); }
+    Ptr function_for_eval() const { return functions_for_eval()[0]; }
 protected:
-    SimpleHigherOrderFunction(Ptr argument, Ptr function) : BinaryLike(Children{std::move(argument), std::move(function)}) {}
+    SimpleHigherOrderFunction(PlanningOwnerAccess &access, PreparedOrigin &&origin,
+                             BinaryLike<HigherOrderFunction>::PreparedChildren &&children) noexcept
+        : BinaryLike(access, std::move(origin), std::move(children)) {}
 };
 class ArrayBasedSimpleHigherOrderFunction : public SimpleHigherOrderFunction {
 public:
@@ -72,47 +76,73 @@ protected:
 };
 class ArrayTransform final : public ArrayBasedSimpleHigherOrderFunction {
 public:
-    ArrayTransform(Ptr argument, Ptr function) : ArrayBasedSimpleHigherOrderFunction(std::move(argument), std::move(function)) {}
+private:
+    struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<ArrayTransform>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<HigherOrderFunction>::prepare_children(access, Children{std::move(argument), std::move(function)});
+        return {{std::move(origin), std::move(children)}};
+    }
+public:
+    ArrayTransform(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ArrayBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)),
+          variables_(std::make_tuple(cppgc::Member<const NamedLambdaVariable>{}, cppgc::Member<const NamedLambdaVariable>{})) {}
+    void Trace(cppgc::Visitor *v) const override { ArrayBasedSimpleHigherOrderFunction::Trace(v); variables_.Trace(v); }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::LIST(function()->data_type()); }
     TypeAnnotationsPtr type_annotations() const override {
         return TypeAnnotations::collection(data_type(), function()->nullable(), function()->type_annotations());
     }
-    std::shared_ptr<const NamedLambdaVariable> element_variable() const;
-    std::shared_ptr<const NamedLambdaVariable> index_variable() const;
+    PlanningBorrow<const NamedLambdaVariable> element_variable() const;
+    PlanningBorrow<const NamedLambdaVariable> index_variable() const;
     std::string node_name() const override { return "transform"; }
     std::string arg_string(size_t fields) const override { return argument()->simple_string(fields) + ", " + function()->simple_string(fields); }
     std::string code_arguments() const override { return argument()->as_code() + ", " + function()->as_code(); }
     JsonFields json_fields() const override { return {{"argument", argument()->to_json()}, {"function", function()->to_json()}}; }
 protected:
-    std::shared_ptr<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
 private:
     void initialize_variables() const;
     mutable std::once_flag variables_once_;
-    mutable std::shared_ptr<const NamedLambdaVariable> element_, index_;
+    mutable PlanningFields<cppgc::Member<const NamedLambdaVariable>, cppgc::Member<const NamedLambdaVariable>> variables_;
 };
 // Fixed higherOrderFunctions.scala:974-1009; native evaluation is external.
 class TransformValues final : public MapBasedSimpleHigherOrderFunction {
 public:
-    TransformValues(Ptr argument, Ptr function) : MapBasedSimpleHigherOrderFunction(std::move(argument),std::move(function)) {}
+private:
+    struct GCArgs { PreparedOrigin origin; BinaryLike<HigherOrderFunction>::PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<TransformValues>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr argument, Ptr function) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<HigherOrderFunction>::prepare_children(access, Children{std::move(argument), std::move(function)});
+        return {{std::move(origin), std::move(children)}};
+    }
+public:
+    TransformValues(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : MapBasedSimpleHigherOrderFunction(access, std::move(args.origin), std::move(args.children)),
+          variables_(std::make_tuple(cppgc::Member<const NamedLambdaVariable>{}, cppgc::Member<const NamedLambdaVariable>{})) {}
+    void Trace(cppgc::Visitor *v) const override { MapBasedSimpleHigherOrderFunction::Trace(v); variables_.Trace(v); }
     duckdb::LogicalType data_type() const override;
     TypeAnnotationsPtr type_annotations() const override;
-    std::shared_ptr<const NamedLambdaVariable> key_variable() const;
-    std::shared_ptr<const NamedLambdaVariable> value_variable() const;
+    PlanningBorrow<const NamedLambdaVariable> key_variable() const;
+    PlanningBorrow<const NamedLambdaVariable> value_variable() const;
     std::string node_name() const override { return "transform_values"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    std::shared_ptr<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
+    PlanningBorrow<const HigherOrderFunction> bind_internal(const BindFunction &) const override;
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
 private:
     void initialize_variables() const;
     mutable std::once_flag variables_once_;
-    mutable std::shared_ptr<const NamedLambdaVariable> key_, value_;
+    mutable PlanningFields<cppgc::Member<const NamedLambdaVariable>, cppgc::Member<const NamedLambdaVariable>> variables_;
 };
 } // namespace cspark::catalyst

@@ -34,47 +34,54 @@ duckdb::LogicalType MapKeys::data_type() const { return map_part_type(child(), t
 duckdb::LogicalType MapValues::data_type() const { return map_part_type(child(), false); }
 TypeAnnotationsPtr MapKeys::type_annotations() const { return map_part_annotations(child(), data_type(), 0); }
 TypeAnnotationsPtr MapValues::type_annotations() const { return map_part_annotations(child(), data_type(), 1); }
-Concat::Concat(Children children,Definition function):children_(std::move(children)),function_(std::move(function)) {
-    for(const auto &child:children_)if(!child)throw std::invalid_argument("null Concat child");
+Concat::Prepared Concat::prepare(PlanningOwnerAccess &access, Children children, Definition function) {
+    auto origin = capture_origin();
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(children.size());
+    for (const auto &child : children) {
+        if (!child) throw std::invalid_argument("null Concat child");
+        stored.push_back(access.member(child));
+    }
+    return {{std::move(origin), Fields(std::make_tuple(std::move(stored), access.member(function)))}};
 }
 bool Concat::binding_matches_input() const {
-    if(!function_ || !children_resolved())return false;
-    const auto arguments=function_->input_types();
-    if(arguments.size()!=children_.size())return false;
-    for(size_t i=0;i<children_.size();++i)if(!(arguments[i]==AnnotatedType{children_[i]->data_type(),children_[i]->type_annotations()}))return false;
+    if(!this->function() || !children_resolved())return false;
+    const auto arguments=this->function()->input_types();
+    if(arguments.size()!=children().size())return false;
+    for(size_t i=0;i<children().size();++i)if(!(arguments[i]==AnnotatedType{children()[i]->data_type(),children()[i]->type_annotations()}))return false;
     return true;
 }
 duckdb::LogicalType Concat::data_type() const {
-    if(function_)return function_->result_type().native_type;
-    return children_.empty()?duckdb::LogicalType::VARCHAR:ComplexTypeMergingExpression<>::data_type();
+    if(this->function())return this->function()->result_type().native_type;
+    return children().empty()?duckdb::LogicalType::VARCHAR:ComplexTypeMergingExpression<>::data_type();
 }
 TypeAnnotationsPtr Concat::type_annotations() const {
-    if(function_)return function_->result_type().annotations;
-    return children_.empty()?TypeAnnotationsPtr{}:ComplexTypeMergingExpression<>::type_annotations();
+    if(this->function())return this->function()->result_type().annotations;
+    return children().empty()?TypeAnnotationsPtr{}:ComplexTypeMergingExpression<>::type_annotations();
 }
 TypeCheckResult Concat::check_input_data_types() const {
-    for(size_t i=0;i<children_.size();++i){
-        const auto type=children_[i]->data_type();const auto id=type.id();
+    for(size_t i=0;i<children().size();++i){
+        const auto type=children()[i]->data_type();const auto id=type.id();
         if(id!=duckdb::LogicalTypeId::VARCHAR&&id!=duckdb::LogicalTypeId::BLOB&&id!=duckdb::LogicalTypeId::LIST&&id!=duckdb::LogicalTypeId::ARRAY)
             return {TypeCheckResult::Kind::Failure,"Concat requires string, binary or array input at position "+std::to_string(i+1),{}};
-        if(i&&!type.EqualsIncludingCollation(children_[0]->data_type()))return {TypeCheckResult::Kind::Failure,"Concat requires identically typed prepared inputs",{}};
+        if(i&&!type.EqualsIncludingCollation(children()[0]->data_type()))return {TypeCheckResult::Kind::Failure,"Concat requires identically typed prepared inputs",{}};
     }
     if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"Concat requires native binding for current inputs",{}};
     return {};
 }
 bool Concat::nullable() const {
     if(!binding_matches_input())return true;
-    if(function_->propagates_any_null())return std::any_of(children_.begin(),children_.end(),[](const auto &child){return child->nullable();});
-    return function_->result_nullable();
+    if(this->function()->propagates_any_null())return std::any_of(children().begin(),children().end(),[](const auto &child){return child->nullable();});
+    return this->function()->result_nullable();
 }
-bool Concat::deterministic() const { return binding_matches_input()&&function_->deterministic()&&Expression::deterministic(); }
-bool Concat::foldable() const { return deterministic()&&std::all_of(children_.begin(),children_.end(),[](const auto &child){return child->foldable();}); }
-bool Concat::throwable() const { return !binding_matches_input()||function_->throwable()||Expression::throwable(); }
+bool Concat::deterministic() const { return binding_matches_input()&&this->function()->deterministic()&&Expression::deterministic(); }
+bool Concat::foldable() const { return deterministic()&&std::all_of(children().begin(),children().end(),[](const auto &child){return child->foldable();}); }
+bool Concat::throwable() const { return !binding_matches_input()||this->function()->throwable()||Expression::throwable(); }
 bool Concat::same_parameters(const Expression &other) const {
     const auto &concat=static_cast<const Concat &>(other);
-    return bool(function_)==bool(concat.function_)&&(!function_||function_->equals(*concat.function_));
+    return bool(this->function())==bool(concat.function())&&(!this->function()||this->function()->equals(*concat.function()));
 }
-std::string Concat::arg_string(size_t fields) const {std::string text;for(const auto &child:children_){if(!text.empty())text+=", ";text+=child->simple_string(fields);}return text;}
-std::string Concat::code_arguments() const {std::string text="Seq(";for(size_t i=0;i<children_.size();++i){if(i)text+=',';text+=children_[i]->as_code();}return text+')';}
-AnyTreeNode::JsonFields Concat::json_fields() const {std::string json="[";for(size_t i=0;i<children_.size();++i){if(i)json+=',';json+=children_[i]->to_json();}return {{"children",json+']'},{"nativeBound",binding_matches_input()?"true":"false"}};}
+std::string Concat::arg_string(size_t fields) const {std::string text;for(const auto &child:children()){if(!text.empty())text+=", ";text+=child->simple_string(fields);}return text;}
+std::string Concat::code_arguments() const {std::string text="Seq(";for(size_t i=0;i<children().size();++i){if(i)text+=',';text+=children()[i]->as_code();}return text+')';}
+AnyTreeNode::JsonFields Concat::json_fields() const {std::string json="[";for(size_t i=0;i<children().size();++i){if(i)json+=',';json+=children()[i]->to_json();}return {{"children",json+']'},{"nativeBound",binding_matches_input()?"true":"false"}};}
 } // namespace cspark::catalyst

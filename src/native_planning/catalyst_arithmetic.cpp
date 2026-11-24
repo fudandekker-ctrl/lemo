@@ -5,6 +5,7 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
 #include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "cspark/native_planning/planning_native_snapshot.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
@@ -33,43 +34,64 @@ bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnap
         a.properties.can_throw == b.properties.can_throw;
 }
 class Definition final : public c::NativeUnaryArithmeticDefinition {
+    using Fields = c::PlanningFields<c::UnaryArithmeticKind, c::QualifiedNative<c::AnnotatedType>,
+        c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, bool, std::string>;
+    struct GCArgs {
+        Fields fields;
+        explicit GCArgs(Fields &&f) noexcept : fields(std::move(f)) {}
+        GCArgs(GCArgs &&) noexcept = default;
+        GCArgs(const GCArgs &) = delete;
+    };
+    struct Prepared { GCArgs args; };
+    friend struct c::NodeFactory<Definition>;
+    static Prepared prepare(c::PlanningOwnerAccess &, c::UnaryArithmeticKind kind, c::AnnotatedType argument,
+                            NativeExpressionSnapshot snapshot, bool null_intolerant) {
+        c::AnnotatedType result{snapshot.properties.type,
+            snapshot.properties.type.EqualsIncludingCollation(argument.native_type) ? argument.annotations : nullptr};
+        auto debug_name = name(kind);
+        Fields fields(std::make_tuple(kind, c::qualify_native(std::move(argument)), c::qualify_native(std::move(result)),
+            c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name)));
+        return {GCArgs(std::move(fields))};
+    }
 public:
-    Definition(c::UnaryArithmeticKind kind, c::AnnotatedType argument, NativeExpressionSnapshot snapshot, bool null_intolerant)
-        : kind_(kind), argument_(std::move(argument)), result_{snapshot.properties.type,
-            snapshot.properties.type.EqualsIncludingCollation(argument_.native_type) ? argument_.annotations : nullptr},
-          snapshot_(std::move(snapshot)), null_intolerant_(null_intolerant), name_(name(kind)) {}
-    c::UnaryArithmeticKind kind() const override { return kind_; }
+    Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : c::NativeUnaryArithmeticDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeUnaryArithmeticDefinition::Trace(v); fields_.Trace(v); }
+    c::UnaryArithmeticKind kind() const override { return stored_kind(); }
     bool fail_on_error() const override { return true; }
-    std::vector<c::AnnotatedType> input_types() const override { return {argument_}; }
-    const c::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { return name_; }
+    std::vector<c::AnnotatedType> input_types() const override { return {stored_argument()}; }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
+    const std::string &debug_name() const override { return stored_name(); }
     // Non-null result proof is not inferred from a system-qualified name.
     // Extensions can provide native definitions; retain conservative NULLability.
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
-    bool null_intolerant() const override { return null_intolerant_; }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw; }
+    bool null_intolerant() const override { return stored_null_intolerant(); }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *value = dynamic_cast<const Definition *>(&other);
-        return value && kind_ == value->kind_ && argument_ == value->argument_ && result_ == value->result_ &&
-            null_intolerant_ == value->null_intolerant_ && same_snapshot(snapshot_, value->snapshot_);
+        return value && stored_kind() == value->stored_kind() && stored_argument() == value->stored_argument() && stored_result() == value->stored_result() &&
+            stored_null_intolerant() == value->stored_null_intolerant() && same_snapshot(stored_snapshot(), value->stored_snapshot());
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(snapshot_.payload) ^ static_cast<size_t>(kind_); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
-        auto current = bind_template(connection, kind_, argument_);
-        if (current->PropagatesNullValues() != null_intolerant_ || !same_snapshot(snapshot_native_expression(connection, *current), snapshot_))
+        auto current = bind_template(connection, stored_kind(), stored_argument());
+        if (current->PropagatesNullValues() != stored_null_intolerant() || !same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
             throw std::invalid_argument("Native unary arithmetic binding environment changed; rebind the expression");
-        return restore_native_expression(connection, snapshot_);
+        return restore_native_expression(connection, stored_snapshot());
     }
 private:
-    const c::UnaryArithmeticKind kind_;
-    const c::AnnotatedType argument_, result_;
-    const NativeExpressionSnapshot snapshot_;
-    const bool null_intolerant_;
-    const std::string name_;
+    const Fields fields_;
+    c::UnaryArithmeticKind stored_kind() const { return fields_.get<0>(); }
+    const c::AnnotatedType &stored_argument() const { return fields_.get<1>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.get<2>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<3>().get(); }
+    bool stored_null_intolerant() const { return fields_.get<4>(); }
+    const std::string &stored_name() const { return fields_.get<5>(); }
 };
 }
-std::shared_ptr<const c::UnaryArithmeticExpression> bind_native_unary_arithmetic(d::Connection &connection,
-    const std::shared_ptr<const c::UnaryArithmeticExpression> &expression) {
+c::PlanningBorrow<const c::UnaryArithmeticExpression> bind_native_unary_arithmetic(d::Connection &connection,
+    const c::PlanningBorrow<const c::UnaryArithmeticExpression> &expression) {
+    auto access = execution::CurrentAccess::get();
     if (!expression || !expression->child()->resolved()) throw std::invalid_argument("unary arithmetic requires resolved child");
     if (!expression->fail_on_error()) throw std::invalid_argument("Spark legacy unary overflow mode requires native engine support");
     if (!c::NativeInputType::numeric_or_interval().accepts_type(expression->child()->data_type()))
@@ -79,22 +101,22 @@ std::shared_ptr<const c::UnaryArithmeticExpression> bind_native_unary_arithmetic
     // DuckDB may widen negation of an actual minimum-value integer literal.
     // Publish that preparation as LP Cast, then freeze a value-free slot tree.
     if (expression->kind() == c::UnaryArithmeticKind::Minus) {
-        if (const auto *literal = dynamic_cast<const c::Literal *>(expression->child().get())) {
+        if (const auto *literal = dynamic_cast<const c::Literal *>(expression->child().operator->())) {
             auto probe = bind_template(connection, expression->kind(), argument, literal);
             if (!probe->GetReturnType().EqualsIncludingCollation(argument.native_type)) {
                 CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
-                auto cast = compiler.bind_cast(std::make_shared<c::Cast>(expression->child(), probe->GetReturnType()));
-                prepared = std::dynamic_pointer_cast<const c::UnaryArithmeticExpression>(expression->with_new_children({cast}));
+                auto cast = compiler.bind_cast(c::NodeFactory<c::Cast>::make(access, expression->child(), probe->GetReturnType()));
+                prepared = access.cast<const c::UnaryArithmeticExpression>(expression->with_new_children({cast}));
             }
         }
     }
     const c::AnnotatedType prepared_argument{prepared->child()->data_type(), prepared->child()->type_annotations()};
     auto native = bind_template(connection, prepared->kind(), prepared_argument);
-    auto definition = std::make_shared<Definition>(prepared->kind(), prepared_argument, snapshot_native_expression(connection, *native), native->PropagatesNullValues());
+    auto definition = c::NodeFactory<Definition>::make(access, prepared->kind(), prepared_argument, snapshot_native_expression(connection, *native), native->PropagatesNullValues());
     return prepared->with_native_definition(std::move(definition));
 }
 d::unique_ptr<d::Expression> restore_native_unary_arithmetic(d::Connection &connection, const c::UnaryArithmeticExpression &expression) {
-    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const Definition *>(expression.function().get()) : nullptr;
+    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const Definition *>(expression.function().operator->()) : nullptr;
     if (!definition) throw std::invalid_argument("unary arithmetic requires a valid native definition provider");
     return definition->restore(connection);
 }
@@ -170,60 +192,79 @@ void normalize_binary(d::Expression &expression, const std::vector<c::AnnotatedT
     }
 }
 class BinaryDefinition final : public c::NativeBinaryArithmeticDefinition {
-public:
-    BinaryDefinition(c::BinaryArithmeticKind kind, std::vector<c::AnnotatedType> arguments,
+    using Fields = c::PlanningFields<c::BinaryArithmeticKind, c::QualifiedNative<std::vector<c::AnnotatedType>>,
+        c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<std::vector<std::optional<d::Value>>>,
+        c::QualifiedNative<std::vector<NativeExpressionSnapshot>>, c::QualifiedNative<c::AnnotatedType>,
+        c::QualifiedNative<NativeExpressionSnapshot>, bool, std::string>;
+    struct GCArgs {
+        Fields fields;
+        explicit GCArgs(Fields &&f) noexcept : fields(std::move(f)) {}
+        GCArgs(GCArgs &&) noexcept = default;
+        GCArgs(const GCArgs &) = delete;
+    };
+    struct Prepared { GCArgs args; };
+    friend struct c::NodeFactory<BinaryDefinition>;
+    static Prepared prepare(c::PlanningOwnerAccess &, c::BinaryArithmeticKind kind, std::vector<c::AnnotatedType> arguments,
         std::vector<c::AnnotatedType> original_types, std::vector<std::optional<d::Value>> literals,
-        std::vector<NativeExpressionSnapshot> probes, NativeExpressionSnapshot snapshot, bool null_intolerant)
-        : kind_(kind), arguments_(std::move(arguments)), original_types_(std::move(original_types)), literals_(std::move(literals)),
-          probes_(std::move(probes)), result_(snapshot.properties.type),
-          snapshot_(std::move(snapshot)), null_intolerant_(null_intolerant), name_(binary_name(kind)) {}
-    c::BinaryArithmeticKind kind() const override { return kind_; }
+        std::vector<NativeExpressionSnapshot> probes, NativeExpressionSnapshot snapshot, bool null_intolerant) {
+        c::AnnotatedType result(snapshot.properties.type);
+        auto debug_name = binary_name(kind);
+        Fields fields(std::make_tuple(kind, c::qualify_native(std::move(arguments)), c::qualify_native(std::move(original_types)),
+            c::qualify_native(std::move(literals)), c::qualify_native(std::move(probes)), c::qualify_native(std::move(result)),
+            c::qualify_native(std::move(snapshot)), null_intolerant, std::move(debug_name)));
+        return {GCArgs(std::move(fields))};
+    }
+public:
+    BinaryDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : c::NativeBinaryArithmeticDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeBinaryArithmeticDefinition::Trace(v); fields_.Trace(v); }
+    c::BinaryArithmeticKind kind() const override { return stored_kind(); }
     c::EvalMode eval_mode() const override { return c::EvalMode::Ansi; }
     bool accepts_inputs(const c::Expression::Children &children) const override {
         if (children.size() != 2) return false;
         for (size_t i = 0; i < 2; ++i) {
             auto original = children[i];
-            if (!original_types_[i].native_type.EqualsIncludingCollation(arguments_[i].native_type)) {
-                const auto *cast = dynamic_cast<const c::Cast *>(original.get());
+            if (!stored_original_types()[i].native_type.EqualsIncludingCollation(stored_arguments()[i].native_type)) {
+                const auto *cast = dynamic_cast<const c::Cast *>(original.operator->());
                 if (!cast || cast->is_try_cast() || !cast->binding_matches_input()) return false;
                 original = cast->child();
             }
-            if (!(c::AnnotatedType{original->data_type(), original->type_annotations()} == original_types_[i])) return false;
-            if (literals_[i]) {
-                const auto *literal = dynamic_cast<const c::Literal *>(original.get());
-                if (!literal || !d::Value::NotDistinctFrom(literal->value(), *literals_[i])) return false;
+            if (!(c::AnnotatedType{original->data_type(), original->type_annotations()} == stored_original_types()[i])) return false;
+            if (stored_literals()[i]) {
+                const auto *literal = dynamic_cast<const c::Literal *>(original.operator->());
+                if (!literal || !d::Value::NotDistinctFrom(literal->value(), *stored_literals()[i])) return false;
             }
         }
         return true;
     }
-    std::vector<c::AnnotatedType> input_types() const override { return arguments_; }
-    const c::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { return name_; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
-    bool null_intolerant() const override { return null_intolerant_; }
+    std::vector<c::AnnotatedType> input_types() const override { return stored_arguments(); }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
+    const std::string &debug_name() const override { return stored_name(); }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw; }
+    bool null_intolerant() const override { return stored_null_intolerant(); }
     bool can_commute() const override {
-        const auto &type = arguments_[0].native_type;
-        return (kind_ == c::BinaryArithmeticKind::Add || kind_ == c::BinaryArithmeticKind::Multiply) && arguments_[0] == arguments_[1] && original_types_[0] == original_types_[1] && !type.HasAlias() &&
-            (type.IsIntegral() || type.id() == d::LogicalTypeId::DECIMAL) && !probes_[0].properties.foldable && !probes_[1].properties.foldable;
+        const auto &type = stored_arguments()[0].native_type;
+        return (stored_kind() == c::BinaryArithmeticKind::Add || stored_kind() == c::BinaryArithmeticKind::Multiply) && stored_arguments()[0] == stored_arguments()[1] && stored_original_types()[0] == stored_original_types()[1] && !type.HasAlias() &&
+            (type.IsIntegral() || type.id() == d::LogicalTypeId::DECIMAL) && !stored_probes()[0].properties.foldable && !stored_probes()[1].properties.foldable;
     }
     bool can_reassociate() const override { return false; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *value = dynamic_cast<const BinaryDefinition *>(&other);
-        if (!value || kind_ != value->kind_ || arguments_ != value->arguments_ || original_types_ != value->original_types_ || !(result_ == value->result_) ||
-            null_intolerant_ != value->null_intolerant_ || !same_snapshot(snapshot_, value->snapshot_) || probes_.size() != value->probes_.size()) return false;
-        for (size_t i = 0; i < probes_.size(); ++i) if (!same_snapshot(probes_[i], value->probes_[i])) return false;
+        if (!value || stored_kind() != value->stored_kind() || stored_arguments() != value->stored_arguments() || stored_original_types() != value->stored_original_types() || !(stored_result() == value->stored_result()) ||
+            stored_null_intolerant() != value->stored_null_intolerant() || !same_snapshot(stored_snapshot(), value->stored_snapshot()) || stored_probes().size() != value->stored_probes().size()) return false;
+        for (size_t i = 0; i < stored_probes().size(); ++i) if (!same_snapshot(stored_probes()[i], value->stored_probes()[i])) return false;
         return true;
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(snapshot_.payload) ^ static_cast<size_t>(kind_); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         d::vector<d::unique_ptr<d::Expression>> probes;
-        for (const auto &snapshot : probes_) probes.push_back(restore_native_expression(connection, snapshot));
-        auto current = bind_binary_template(connection, kind_, std::move(probes));
-        normalize_binary(*current, arguments_);
-        if (current->PropagatesNullValues() != null_intolerant_ || !same_snapshot(snapshot_native_expression(connection, *current), snapshot_))
+        for (const auto &snapshot : stored_probes()) probes.push_back(restore_native_expression(connection, snapshot));
+        auto current = bind_binary_template(connection, stored_kind(), std::move(probes));
+        normalize_binary(*current, stored_arguments());
+        if (current->PropagatesNullValues() != stored_null_intolerant() || !same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
             throw std::invalid_argument("Native binary arithmetic binding environment changed; rebind the expression");
-        auto restored = restore_native_expression(connection, snapshot_);
+        auto restored = restore_native_expression(connection, stored_snapshot());
         auto &a = binary_function(*current), &b = binary_function(*restored);
         // Decimal deserialization intentionally clears the statistics callback;
         // check the actual calculation and NULL contracts, not that callback.
@@ -234,14 +275,16 @@ public:
         return restored;
     }
 private:
-    const c::BinaryArithmeticKind kind_;
-    const std::vector<c::AnnotatedType> arguments_, original_types_;
-    const std::vector<std::optional<d::Value>> literals_;
-    const std::vector<NativeExpressionSnapshot> probes_;
-    const c::AnnotatedType result_;
-    const NativeExpressionSnapshot snapshot_;
-    const bool null_intolerant_;
-    const std::string name_;
+    const Fields fields_;
+    c::BinaryArithmeticKind stored_kind() const { return fields_.get<0>(); }
+    const std::vector<c::AnnotatedType> &stored_arguments() const { return fields_.get<1>().get(); }
+    const std::vector<c::AnnotatedType> &stored_original_types() const { return fields_.get<2>().get(); }
+    const std::vector<std::optional<d::Value>> &stored_literals() const { return fields_.get<3>().get(); }
+    const std::vector<NativeExpressionSnapshot> &stored_probes() const { return fields_.get<4>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.get<5>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<6>().get(); }
+    bool stored_null_intolerant() const { return fields_.get<7>(); }
+    const std::string &stored_name() const { return fields_.get<8>(); }
 };
 }
 std::optional<std::vector<c::AnnotatedType>> native_binary_arithmetic_input_types(d::Connection &connection,
@@ -253,8 +296,9 @@ std::optional<std::vector<c::AnnotatedType>> native_binary_arithmetic_input_type
     return std::vector<c::AnnotatedType>{c::AnnotatedType(function.GetChildren()[0]->GetReturnType()),
         c::AnnotatedType(function.GetChildren()[1]->GetReturnType())};
 }
-std::shared_ptr<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Connection &connection,
-    const std::shared_ptr<const c::BinaryArithmetic> &expression) {
+c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Connection &connection,
+    const c::PlanningBorrow<const c::BinaryArithmetic> &expression) {
+    auto access = execution::CurrentAccess::get();
     if (!expression || !expression->children_resolved()) throw std::invalid_argument("binary arithmetic requires resolved inputs");
     if (expression->eval_mode() != c::EvalMode::Ansi) throw std::invalid_argument("Spark legacy/TRY binary arithmetic requires native engine support");
     if (expression->kind() == c::BinaryArithmeticKind::Divide) {
@@ -276,10 +320,10 @@ std::shared_ptr<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Conn
     for (size_t i = 0; i < 2; ++i) {
         const auto &child = expression->children()[i];
         original_types.emplace_back(child->data_type(), child->type_annotations());
-        const auto *constant = dynamic_cast<const c::Literal *>(child.get());
+        const auto *constant = dynamic_cast<const c::Literal *>(child.operator->());
         literals.push_back(constant ? std::optional<d::Value>(constant->value()) : std::nullopt);
         if (!expression->input_type().accepts_type(child->data_type())) throw std::invalid_argument("binary arithmetic requires prepared source input family");
-        if (const auto *literal = dynamic_cast<const c::Literal *>(child.get())) probes.push_back(d::make_uniq<d::BoundConstantExpression>(literal->value()));
+        if (const auto *literal = dynamic_cast<const c::Literal *>(child.operator->())) probes.push_back(d::make_uniq<d::BoundConstantExpression>(literal->value()));
         else probes.push_back(d::make_uniq<d::BoundReferenceExpression>(child->data_type(), i));
         probe_snapshots.push_back(snapshot_native_expression(connection, *probes.back()));
     }
@@ -289,22 +333,22 @@ std::shared_ptr<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Conn
     if (expression->kind() == c::BinaryArithmeticKind::IntegralDivide && native->GetReturnType() != d::LogicalType::BIGINT)
         throw std::invalid_argument("native IntegralDivide result differs from BIGINT contract");
     const auto &function = binary_function(*native);
-    c::Expression::Children children = expression->children();
+    c::Expression::Children children(expression->children().begin(), expression->children().end());
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     std::vector<c::AnnotatedType> arguments;
     for (size_t i = 0; i < 2; ++i) {
         const auto target = function.GetChildren()[i]->GetReturnType();
-        if (!children[i]->data_type().EqualsIncludingCollation(target)) children[i] = compiler.bind_cast(std::make_shared<c::Cast>(children[i], target));
+        if (!children[i]->data_type().EqualsIncludingCollation(target)) children[i] = compiler.bind_cast(c::NodeFactory<c::Cast>::make(access, children[i], target));
         arguments.emplace_back(children[i]->data_type(), children[i]->type_annotations());
     }
     normalize_binary(*native, arguments);
-    auto definition = std::make_shared<BinaryDefinition>(expression->kind(), arguments, std::move(original_types), std::move(literals), std::move(probe_snapshots),
+    auto definition = c::NodeFactory<BinaryDefinition>::make(access, expression->kind(), arguments, std::move(original_types), std::move(literals), std::move(probe_snapshots),
         snapshot_native_expression(connection, *native), native->PropagatesNullValues());
-    auto prepared = std::dynamic_pointer_cast<const c::BinaryArithmetic>(expression->with_new_children(children));
+    auto prepared = access.cast<const c::BinaryArithmetic>(expression->with_new_children(children));
     return prepared->with_native_definition(std::move(definition));
 }
 d::unique_ptr<d::Expression> restore_native_binary_arithmetic(d::Connection &connection, const c::BinaryArithmetic &expression) {
-    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const BinaryDefinition *>(expression.function().get()) : nullptr;
+    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const BinaryDefinition *>(expression.function().operator->()) : nullptr;
     if (!definition) throw std::invalid_argument("binary arithmetic requires a valid native definition provider");
     return definition->restore(connection);
 }

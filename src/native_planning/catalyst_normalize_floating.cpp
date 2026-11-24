@@ -1,3 +1,4 @@
+#include "cspark/native_planning/planning_native_snapshot.hpp"
 #include "cspark/native_planning/catalyst_normalize_floating.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
 #include <functional>
@@ -171,45 +172,58 @@ bool same_kernels(const d::Expression &a, const d::Expression &b) {
 }
 
 class Definition final : public c::NativeNormalizeNaNAndZeroDefinition {
+    using Fields = c::PlanningFields<c::QualifiedNative<Types>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<Definition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &, Types arguments, NativeExpressionSnapshot snapshot) {
+        auto value_0 = c::qualify_native(std::move(arguments));
+        auto value_1 = c::qualify_native(c::AnnotatedType(snapshot.properties.type));
+        auto value_2 = c::qualify_native(std::move(snapshot));
+        auto value_3 = std::string("normalize_nan_and_zero");
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3)))};
+    }
 public:
-    Definition(Types arguments, NativeExpressionSnapshot snapshot)
-        : arguments_(std::move(arguments)), result_(snapshot.properties.type), snapshot_(std::move(snapshot)) {}
-    Types input_types() const override { return arguments_; }
-    const c::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { return name_; }
+    Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeNormalizeNaNAndZeroDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeNormalizeNaNAndZeroDefinition::Trace(v); fields_.Trace(v); }
+    Types input_types() const override { return stored_arguments(); }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
+    const std::string &debug_name() const override { return stored_name(); }
     bool result_nullable() const override { return false; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition = dynamic_cast<const Definition *>(&other);
-        return definition && arguments_ == definition->arguments_ && result_ == definition->result_ && same_snapshot(snapshot_, definition->snapshot_);
+        return definition && stored_arguments() == definition->stored_arguments() && stored_result() == definition->stored_result() && same_snapshot(stored_snapshot(), definition->stored_snapshot());
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(snapshot_.payload); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload); }
     Native restore(d::Connection &connection) const {
-        auto current = native_template(connection, arguments_);
-        if (!same_snapshot(snapshot_, snapshot_native_expression(connection, *current)))
+        auto current = native_template(connection, stored_arguments());
+        if (!same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *current)))
             throw std::invalid_argument("NormalizeNaNAndZero native binding environment changed");
-        auto restored = restore_native_expression(connection, snapshot_);
+        auto restored = restore_native_expression(connection, stored_snapshot());
         if (!same_kernels(*current, *restored)) throw std::invalid_argument("NormalizeNaNAndZero native kernel changed");
         return restored;
     }
 private:
-    const Types arguments_;
-    const c::AnnotatedType result_;
-    const NativeExpressionSnapshot snapshot_;
-    const std::string name_ = "normalize_nan_and_zero";
+    const Fields fields_;
+    const Types &stored_arguments() const { return fields_.get<0>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.get<1>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<2>().get(); }
+    const std::string &stored_name() const { return fields_.get<3>(); }
+
 };
 } // namespace
-std::shared_ptr<const c::NormalizeNaNAndZero> bind_native_normalize_nan_and_zero(d::Connection &connection,
-    const std::shared_ptr<const c::NormalizeNaNAndZero> &expression) {
+execution::PlanningBorrow<const c::NormalizeNaNAndZero> bind_native_normalize_nan_and_zero(d::Connection &connection,
+    const execution::PlanningBorrow<const c::NormalizeNaNAndZero> &expression) {
+    auto access = execution::CurrentAccess::get();
     if (!expression) throw std::invalid_argument("NormalizeNaNAndZero requires nonnull expression");
     auto arguments = input_types(*expression);
     auto native = native_template(connection, arguments);
-    return expression->with_native_definition(std::make_shared<Definition>(
+    return expression->with_native_definition(c::NodeFactory<Definition>::make(access,
         std::move(arguments), snapshot_native_expression(connection, *native)));
 }
 Native restore_native_normalize_nan_and_zero(d::Connection &connection, const c::NormalizeNaNAndZero &expression) {
-    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const Definition *>(expression.function().get()) : nullptr;
+    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const Definition *>(expression.function().operator->()) : nullptr;
     if (!definition) throw std::invalid_argument("NormalizeNaNAndZero requires a valid native definition provider");
     return definition->restore(connection);
 }

@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/expression.hpp"
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include "cspark/catalyst/expressions/struct_field.hpp"
 #include "cspark/catalyst/expressions/expects_input_types.hpp"
 #include "cspark/catalyst/expressions/support_query_context.hpp"
@@ -34,15 +35,26 @@ template<class ExpressionBase> class ExtractValueExpression : public ExpressionB
 public:
     bool null_intolerant() const override { return true; }
 protected:
-    template<class... Args> explicit ExtractValueExpression(Args &&...args) : ExpressionBase(std::forward<Args>(args)...) {}
+    ExtractValueExpression(PlanningOwnerAccess &access, typename ExpressionBase::PreparedOrigin &&origin,
+        typename ExpressionBase::PreparedChildren &&children) noexcept
+        : ExpressionBase(access, std::move(origin), std::move(children)) {}
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::EXTRACT_VALUE}; }
 };
 class GetStructField final : public ExtractValueExpression<UnaryExpression> {
+    using Fields = PlanningFields<int32_t, std::optional<std::string>, std::optional<QualifiedNative<duckdb::LogicalType>>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<GetStructField>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, int32_t ordinal, std::optional<std::string> name = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(ordinal, std::move(name), std::optional<QualifiedNative<duckdb::LogicalType>>{}))}};
+    }
 public:
-    GetStructField(Ptr child, int32_t ordinal, std::optional<std::string> name = {})
-        : ExtractValueExpression(std::move(child)), ordinal_(ordinal), name_(std::move(name)) {}
-    int32_t ordinal() const { return ordinal_; }
-    const std::optional<std::string> &name() const { return name_; }
+    GetStructField(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ExtractValueExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    int32_t ordinal() const { return fields_.get<0>(); }
+    const std::optional<std::string> &name() const { return fields_.get<1>(); }
     duckdb::LogicalType child_schema() const;
     TypeAnnotationsPtr type_annotations() const override;
     Metadata metadata() const;
@@ -63,22 +75,31 @@ protected:
     Ptr compute_canonicalized() const override;
 private:
     bool field_nullable() const;
-    const int32_t ordinal_;
-    const std::optional<std::string> name_;
     mutable std::once_flag schema_once_;
-    mutable std::unique_ptr<duckdb::LogicalType> schema_;
+    mutable Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { ExtractValueExpression<UnaryExpression>::Trace(v); fields_.Trace(v); }
+
 };
 class GetArrayStructFields final : public ExtractValueExpression<UnaryExpression> {
+    using Fields = PlanningFields<QualifiedNative<StructField>, int32_t, int32_t, bool>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<GetArrayStructFields>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, StructField field, int32_t ordinal, int32_t num_fields, bool contains_null) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(qualify_native(std::move(field)), ordinal, num_fields, contains_null))}};
+    }
 public:
-    GetArrayStructFields(Ptr child, StructField field, int32_t ordinal, int32_t num_fields, bool contains_null)
-        : ExtractValueExpression(std::move(child)), field_(std::move(field)), ordinal_(ordinal),
-          num_fields_(num_fields), contains_null_(contains_null) {}
-    const StructField &field() const { return field_; }
-    int32_t ordinal() const { return ordinal_; }
-    int32_t num_fields() const { return num_fields_; }
-    bool contains_null() const { return contains_null_; }
-    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::LIST(field_.data_type); }
-    TypeAnnotationsPtr type_annotations() const override { return TypeAnnotations::collection(data_type(), contains_null_, field_.type_annotations); }
+    GetArrayStructFields(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ExtractValueExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    const StructField &field() const { return fields_.get<0>().get(); }
+    int32_t ordinal() const { return fields_.get<1>(); }
+    int32_t num_fields() const { return fields_.get<2>(); }
+    bool contains_null() const { return fields_.get<3>(); }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::LIST(field().data_type); }
+    TypeAnnotationsPtr type_annotations() const override { return TypeAnnotations::collection(data_type(), contains_null(), field().type_annotations); }
     std::string node_name() const override { return "GetArrayStructFields"; }
     std::string arg_string(size_t fields) const override;
     std::string code_arguments() const override;
@@ -89,20 +110,29 @@ protected:
     size_t parameter_hash() const override;
     Ptr copy_with_children(Children children) const override;
 private:
-    const StructField field_;
-    const int32_t ordinal_, num_fields_;
-    const bool contains_null_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { ExtractValueExpression<UnaryExpression>::Trace(v); fields_.Trace(v); }
+
 };
 // The caller supplies its immutable ANSI policy; the fixed Spark default is true.
 class GetArrayItem final : public SupportQueryContextExpression<ExtractValueExpression<InputTypesExpression<BinaryExpression>>> {
-public:
-    GetArrayItem(Ptr child, Ptr ordinal, bool fail_on_error = true)
-        : SupportQueryContextExpression(std::move(child), std::move(ordinal)), fail_on_error_(fail_on_error) {
-        initialize_query_context();
+    using Fields = PlanningFields<bool>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; PreparedQueryContext context; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<GetArrayItem>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, Ptr ordinal, bool fail_on_error = true) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(child), std::move(ordinal)});
+        auto context = prepare_query_context(fail_on_error);
+        return {{std::move(origin), std::move(children), std::move(context), Fields(std::make_tuple(fail_on_error))}};
     }
-    const Ptr &child() const { return left(); }
-    const Ptr &ordinal() const { return right(); }
-    bool fail_on_error() const { return fail_on_error_; }
+public:
+    GetArrayItem(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SupportQueryContextExpression<ExtractValueExpression<InputTypesExpression<BinaryExpression>>>(access, std::move(args.origin), std::move(args.children), std::move(args.context)), fields_(std::move(args.fields)) {}
+    Ptr child() const { return left(); }
+    Ptr ordinal() const { return right(); }
+    bool fail_on_error() const { return fields_.get<0>(); }
     InputTypes input_types() const override { return {NativeInputType::any(), NativeInputType::integral()}; }
     // Native collection types have no element NOT NULL annotation. Constructor
     // proofs require their corresponding descriptors and native constant binding.
@@ -111,7 +141,7 @@ public:
     duckdb::LogicalType data_type() const override;
     TypeAnnotationsPtr type_annotations() const override;
     std::shared_ptr<const QueryContext> init_query_context() const override {
-        return fail_on_error_ ? origin().context() : nullptr;
+        return fail_on_error() ? origin().context() : nullptr;
     }
     std::string node_name() const override { return "GetArrayItem"; }
     std::string arg_string(size_t fields) const override;
@@ -120,16 +150,28 @@ public:
     std::string sql() const override { return child()->sql() + '[' + ordinal()->sql() + ']'; }
 protected:
     bool same_parameters(const Expression &other) const override;
-    size_t parameter_hash() const override { return static_cast<size_t>(fail_on_error_); }
+    size_t parameter_hash() const override { return static_cast<size_t>(fail_on_error()); }
     Ptr copy_with_children(Children) const override;
 private:
-    const bool fail_on_error_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { SupportQueryContextExpression<ExtractValueExpression<InputTypesExpression<BinaryExpression>>>::Trace(v); fields_.Trace(v); }
+
 };
 class GetMapValue final : public ExtractValueExpression<ImplicitCastInputTypesExpression<BinaryExpression>> {
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<GetMapValue>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, Ptr key) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(child), std::move(key)});
+        return {{std::move(origin), std::move(children)}};
+    }
 public:
-    GetMapValue(Ptr child, Ptr key) : ExtractValueExpression(std::move(child), std::move(key)) {}
-    const Ptr &child() const { return left(); }
-    const Ptr &key() const { return right(); }
+    GetMapValue(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ExtractValueExpression(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr child() const { return left(); }
+    Ptr key() const { return right(); }
     duckdb::LogicalType key_type() const;
     InputTypes input_types() const override { return {NativeInputType::any(), NativeInputType::exact(key_type())}; }
     bool nullable() const override { return true; }

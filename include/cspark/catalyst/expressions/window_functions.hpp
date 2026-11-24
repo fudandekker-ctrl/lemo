@@ -22,51 +22,62 @@ namespace cspark::catalyst {
 // C++ mixins preserve Spark's window-function classification without a second
 // Expression base. Concrete nodes also inherit Expression/AggregateFunction;
 // their types, native callable and calculation state belong to DuckDB.
-class WindowFunction {
+class WindowFunction : public cppgc::GarbageCollectedMixin {
 public:
     virtual ~WindowFunction() = default;
-    virtual std::shared_ptr<const WindowFrame> frame() const { return std::make_shared<UnspecifiedFrame>(); }
+    virtual PlanningBorrow<const WindowFrame> frame() const {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<UnspecifiedFrame>::make(access);
+    }
+    void Trace(cppgc::Visitor *) const override {}
 };
 class OffsetWindowFunction : public virtual WindowFunction {
 public:
-    virtual const Expression::Ptr &input() const = 0;
-    virtual const Expression::Ptr &offset() const = 0;
-    virtual const Expression::Ptr &default_value() const = 0;
+    virtual Expression::Ptr input() const = 0;
+    virtual Expression::Ptr offset() const = 0;
+    virtual Expression::Ptr default_value() const = 0;
     virtual bool ignore_nulls() const = 0;
-    std::shared_ptr<const SpecifiedWindowFrame> fake_frame() const {
-        return std::make_shared<SpecifiedWindowFrame>(RowFrame, offset(), offset());
+    PlanningBorrow<const SpecifiedWindowFrame> fake_frame() const {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<SpecifiedWindowFrame>::make(access, RowFrame, offset(), offset());
     }
 };
 class FrameLessOffsetWindowFunction : public OffsetWindowFunction {
 public:
-    std::shared_ptr<const WindowFrame> frame() const override { return fake_frame(); }
+    PlanningBorrow<const WindowFrame> frame() const override { return fake_frame(); }
 };
 class AggregateWindowFunction : public virtual WindowFunction {
 public:
-    std::shared_ptr<const WindowFrame> frame() const override {
-        return std::make_shared<SpecifiedWindowFrame>(RowFrame, std::make_shared<UnboundedPreceding>(), std::make_shared<CurrentRow>());
+    PlanningBorrow<const WindowFrame> frame() const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<SpecifiedWindowFrame>::make(access, RowFrame,
+            NodeFactory<UnboundedPreceding>::make(access), NodeFactory<CurrentRow>::make(access));
     }
 };
-// windowExpressions.scala:637–647. The driver-created attribute is captured
-// per object, so copies/restored descriptors can preserve the same ExprId.
+// Partition-size identity is per Host, never a cross-heap static managed pointer.
 class SizeBasedWindowFunction : public virtual AggregateWindowFunction {
 public:
-    static const AttributePtr &default_partition_size() {
-        static const AttributePtr value = std::make_shared<AttributeReference>(
-            "window__partition__size", duckdb::LogicalType::INTEGER, false);
-        return value;
+    static AttributePtr default_partition_size() {
+        auto access = execution::CurrentAccess::get();
+        return access.host_service<AttributeReference>("cspark.catalyst.SizeBasedWindowFunction.partition_size", [](PlanningOwnerAccess &owner) {
+            return NodeFactory<AttributeReference>::make(owner, "window__partition__size", duckdb::LogicalType(duckdb::LogicalType::INTEGER), false);
+        });
     }
-    const AttributePtr &n() const { return n_; }
+    AttributePtr n() const { auto access = execution::CurrentAccess::get(); return access.local(size_.get<0>()); }
+    void Trace(cppgc::Visitor *v) const override { size_.Trace(v); }
 protected:
-    explicit SizeBasedWindowFunction(AttributePtr n = default_partition_size()) : n_(std::move(n)) {
-        if (!n_) throw std::invalid_argument("SizeBasedWindowFunction requires partition-size attribute");
+    using PreparedPartitionSize = PlanningFields<cppgc::Member<const Attribute>>;
+    static PreparedPartitionSize prepare_partition_size(PlanningOwnerAccess &access, AttributePtr n = default_partition_size()) {
+        if (!n) throw std::invalid_argument("SizeBasedWindowFunction requires partition-size attribute");
+        return PreparedPartitionSize(std::make_tuple(access.member(n)));
     }
+    explicit SizeBasedWindowFunction(PreparedPartitionSize &&size) noexcept : size_(std::move(size)) {}
 private:
-    const AttributePtr n_;
+    const PreparedPartitionSize size_;
 };
 class RankLike : public virtual AggregateWindowFunction {
 public:
-    virtual std::shared_ptr<const RankLike> with_order(const Expression::Children &) const = 0;
+    virtual PlanningBorrow<const RankLike> with_order(const Expression::Children &) const = 0;
 };
 enum class WindowFunctionType { SQL, Python };
 inline WindowFunctionType window_function_type(const Expression::Ptr &expression) {

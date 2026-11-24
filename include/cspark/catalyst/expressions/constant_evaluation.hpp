@@ -20,7 +20,7 @@
 #include <exception>
 #include <stdexcept>
 #include <variant>
-#include <functional>
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include <memory>
 
 namespace cspark::catalyst {
@@ -46,5 +46,5 @@ private:
     explicit ConstantEvaluation(Result result) : result_(std::move(result)) {}
     const Result result_;
 };
-using ConstantEvaluator = std::function<ConstantEvaluation(const std::shared_ptr<const Expression> &)>;
+using ConstantEvaluator = PlanningClosure<ConstantEvaluation(const PlanningBorrow<const Expression> &)>;
 } // namespace cspark::catalyst

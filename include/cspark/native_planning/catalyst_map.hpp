@@ -19,8 +19,8 @@
 #include "cspark/catalyst/expressions/map_sort.hpp"
 #include <duckdb.hpp>
 namespace cspark {
-std::shared_ptr<const catalyst::MapSort> bind_native_map_sort(duckdb::Connection &, const std::shared_ptr<const catalyst::MapSort> &);
-std::shared_ptr<const catalyst::MapFromArrays> bind_native_map_from_arrays(duckdb::Connection &, const std::shared_ptr<const catalyst::MapFromArrays> &);
+execution::PlanningBorrow<const catalyst::MapSort> bind_native_map_sort(duckdb::Connection &, const execution::PlanningBorrow<const catalyst::MapSort> &);
+execution::PlanningBorrow<const catalyst::MapFromArrays> bind_native_map_from_arrays(duckdb::Connection &, const execution::PlanningBorrow<const catalyst::MapFromArrays> &);
 duckdb::unique_ptr<duckdb::Expression> restore_native_map_function(duckdb::Connection &, const catalyst::NativeMapFunctionDefinition &);
 class NativeMapSortBackend final : public catalyst::MapSortBackend {
 public:

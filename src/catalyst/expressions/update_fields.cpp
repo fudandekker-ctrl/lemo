@@ -44,11 +44,11 @@ bool StructFieldsOperation::name_equal(const std::string &left, const std::strin
     return normalized_name(left) == normalized_name(right);
 }
 StructFieldsOperation::FieldExprs WithField::apply(const FieldExprs &values) const {
-    const std::pair<StructField, Ptr> replacement{{name_, child()->data_type(), child()->nullable(), {}, child()->type_annotations()}, child()};
+    const std::pair<StructField, Ptr> replacement{{name(), child()->data_type(), child()->nullable(), {}, child()->type_annotations()}, child()};
     FieldExprs result;
     bool found = false;
     for (const auto &existing : values) {
-        if (name_equal(existing.first.name, name_)) { found = true; result.push_back(replacement); }
+        if (name_equal(existing.first.name, name())) { found = true; result.push_back(replacement); }
         else result.push_back(existing);
     }
     if (!found) result.push_back(replacement);
@@ -56,21 +56,25 @@ StructFieldsOperation::FieldExprs WithField::apply(const FieldExprs &values) con
 }
 bool WithField::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const WithField &>(expression);
-    return name_ == other.name_ && case_sensitive() == other.case_sensitive();
+    return name() == other.name() && case_sensitive() == other.case_sensitive();
 }
-size_t WithField::parameter_hash() const { size_t hash = std::hash<std::string>{}(name_); combine(hash, case_sensitive()); return hash; }
-Expression::Ptr WithField::copy_with_children(Children children) const { return std::make_shared<WithField>(name_, children.at(0), case_sensitive()); }
+size_t WithField::parameter_hash() const { size_t hash = std::hash<std::string>{}(name()); combine(hash, case_sensitive()); return hash; }
+Expression::Ptr WithField::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
+ return NodeFactory<WithField>::make(access, name(), children.at(0), case_sensitive()); }
 StructFieldsOperation::FieldExprs DropField::apply(const FieldExprs &values) const {
     FieldExprs result;
-    for (const auto &existing : values) if (!name_equal(existing.first.name, name_)) result.push_back(existing);
+    for (const auto &existing : values) if (!name_equal(existing.first.name, name())) result.push_back(existing);
     return result;
 }
 bool DropField::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const DropField &>(expression);
-    return name_ == other.name_ && case_sensitive() == other.case_sensitive();
+    return name() == other.name() && case_sensitive() == other.case_sensitive();
 }
-size_t DropField::parameter_hash() const { size_t hash = std::hash<std::string>{}(name_); combine(hash, case_sensitive()); return hash; }
-Expression::Ptr DropField::copy_with_children(Children) const { return std::make_shared<DropField>(name_, case_sensitive()); }
+size_t DropField::parameter_hash() const { size_t hash = std::hash<std::string>{}(name()); combine(hash, case_sensitive()); return hash; }
+Expression::Ptr DropField::copy_with_children(Children) const {
+    auto access = execution::CurrentAccess::get();
+ return NodeFactory<DropField>::make(access, name(), case_sensitive()); }
 bool NativeUpdateFieldsBinding::operator==(const NativeUpdateFieldsBinding &other) const {
     if (names != other.names || types.size() != other.types.size() || !result_type.EqualsIncludingCollation(other.result_type)) return false;
     for (size_t i = 0; i < types.size(); ++i) if (!types[i].EqualsIncludingCollation(other.types[i])) return false;
@@ -82,30 +86,51 @@ size_t NativeUpdateFieldsBinding::hash_code() const {
     for (const auto &type : types) combine(hash, type.Hash());
     return hash;
 }
-UpdateFields::UpdateFields(Ptr input, Operations ops, std::optional<NativeUpdateFieldsBinding> binding)
-    : struct_expr_(std::move(input)), field_ops_(std::move(ops)), children_(make_children(struct_expr_, field_ops_)), binding_(std::move(binding)) {}
-const StructFieldsOperation::FieldExprs &UpdateFields::new_field_exprs() const {
+UpdateFields::Prepared UpdateFields::prepare(PlanningOwnerAccess &access, Ptr input, Operations ops,
+        std::optional<NativeUpdateFieldsBinding> binding) {
+    auto origin = capture_origin();
+    const auto children = make_children(input, ops);
+    std::vector<cppgc::Member<const StructFieldsOperation>> operations;
+    operations.reserve(ops.size());
+    for (const auto &op : ops) operations.push_back(access.member(op));
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(children.size());
+    for (const auto &child : children) stored.push_back(access.member(child));
+    std::optional<QualifiedNative<NativeUpdateFieldsBinding>> native;
+    if (binding) native.emplace(qualify_native(std::move(*binding)));
+    return {{std::move(origin), Fields(std::make_tuple(access.member(input), std::move(operations), std::move(stored),
+        std::move(native), std::vector<StoredField>{}, cppgc::Member<const Expression>{}))}};
+}
+StructFieldsOperation::FieldExprs UpdateFields::new_field_exprs() const {
+    auto access = execution::CurrentAccess::get();
+
     std::call_once(fields_once_, [&] {
-        const auto type = struct_expr_->data_type();
+
+        const auto type = struct_expr()->data_type();
         if (!duckdb::StructType::IsStruct(type)) throw std::invalid_argument("UpdateFields requires STRUCT/TUPLE input");
-        const auto annotations = struct_expr_->type_annotations();
+        const auto annotations = struct_expr()->type_annotations();
         validate_type_annotations(type, annotations);
         const auto count = duckdb::StructType::GetChildCount(type);
         if (count > static_cast<size_t>(std::numeric_limits<int32_t>::max())) throw std::overflow_error("UpdateFields struct ordinal range");
         StructFieldsOperation::FieldExprs fields;
-        const auto *named = dynamic_cast<const CreateNamedStruct *>(struct_expr_.get());
+        const auto *named = dynamic_cast<const CreateNamedStruct *>(struct_expr().operator->());
         const auto named_values = named ? named->val_exprs() : Children{};
         for (size_t i = 0; i < count; ++i) {
             StructField field = annotations ? annotations->fields().at(i) : StructField{
                 duckdb::StructType::IsUnnamed(type) ? duckdb::TupleType::GetChildName(i) : duckdb::StructType::GetChildName(type, i).GetIdentifierName(),
                 duckdb::StructType::GetChildType(type, i), true, {}, {}};
-            Ptr expression = named ? named_values.at(i) : std::make_shared<GetStructField>(struct_expr_, static_cast<int32_t>(i));
+            Ptr expression = named ? named_values.at(i) : NodeFactory<GetStructField>::make(access, struct_expr(), static_cast<int32_t>(i));
             fields.emplace_back(std::move(field), std::move(expression));
         }
-        for (const auto &op : field_ops_) fields = op->apply(fields);
-        fields_ = std::move(fields);
+        for (const auto &op : field_ops()) fields = op->apply(fields);
+        std::vector<StoredField> prepared;
+        prepared.reserve(fields.size());
+        for (auto &field : fields) prepared.emplace_back(qualify_native(std::move(field.first)), access.member(field.second));
+        fields_.get<4>() = std::move(prepared);
     });
-    return fields_;
+    StructFieldsOperation::FieldExprs result;
+    for (const auto &field : fields_.get<4>()) result.emplace_back(field.first.get(), access.local(field.second));
+    return result;
 }
 std::vector<StructField> UpdateFields::new_fields() const {
     std::vector<StructField> result;
@@ -118,6 +143,7 @@ Expression::Children UpdateFields::new_exprs() const {
     return result;
 }
 bool UpdateFields::binding_matches_input() const {
+    const auto binding_ = native_binding();
     if (!binding_) return false;
     const auto &fields = new_field_exprs();
     if (fields.size() != binding_->names.size() || fields.size() != binding_->types.size()) return false;
@@ -133,14 +159,16 @@ bool UpdateFields::binding_matches_input() const {
     return true;
 }
 TypeCheckResult UpdateFields::check_input_data_types() const {
-    const auto type = struct_expr_->data_type();
+    const auto binding_ = native_binding();
+    const auto type = struct_expr()->data_type();
     if (!duckdb::StructType::IsStruct(type)) return {TypeCheckResult::Kind::DataTypeMismatch, "UNEXPECTED_INPUT_TYPE",
-        {{"paramIndex", "first"}, {"requiredType", "STRUCT"}, {"inputSql", struct_expr_->sql()}, {"inputType", type.ToString()}}};
+        {{"paramIndex", "first"}, {"requiredType", "STRUCT"}, {"inputSql", struct_expr()->sql()}, {"inputType", type.ToString()}}};
     if (new_field_exprs().empty()) return {TypeCheckResult::Kind::DataTypeMismatch, "CANNOT_DROP_ALL_FIELDS", {}};
     if (!binding_matches_input()) return {TypeCheckResult::Kind::Failure, "NATIVE_UPDATE_FIELDS_NOT_BOUND", {}};
     return {};
 }
 duckdb::LogicalType UpdateFields::data_type() const {
+    const auto binding_ = native_binding();
     const auto check = check_input_data_types();
     if (check.is_failure()) throw std::logic_error(check.message);
     return binding_->result_type;
@@ -149,80 +177,93 @@ TypeAnnotationsPtr UpdateFields::type_annotations() const {
     const auto type = data_type();
     // A native schema supplies names/types, but does not establish that absent
     // logical metadata is known-empty. Keep missing input proof conservative.
-    if (!struct_expr_->type_annotations()) return {};
+    if (!struct_expr()->type_annotations()) return {};
     return TypeAnnotations::struct_type(type, new_fields());
 }
-std::shared_ptr<const UpdateFields> UpdateFields::with_native_binding(NativeUpdateFieldsBinding binding) const {
-    auto result = std::make_shared<UpdateFields>(struct_expr_, field_ops_, std::move(binding));
+execution::PlanningBorrow<const UpdateFields> UpdateFields::with_native_binding(NativeUpdateFieldsBinding binding) const {
+    auto access = execution::CurrentAccess::get();
+
+    auto result = NodeFactory<UpdateFields>::make(access, struct_expr(), field_ops(), std::move(binding));
     result->copy_tags_from(*this);
     return result;
 }
 Expression::Ptr UpdateFields::eval_expr() const {
+    auto access = execution::CurrentAccess::get();
+
     std::call_once(eval_once_, [&] {
+
         const auto type = data_type();
         Children children;
         NativeNamedStructBinding binding;
         binding.result_type = type;
         for (const auto &field : new_field_exprs()) {
-            auto name = std::make_shared<Literal>(duckdb::Value(field.first.name));
+            auto name = NodeFactory<Literal>::make(access, duckdb::Value(field.first.name));
             children.push_back(name); children.push_back(field.second);
             binding.name_expressions.push_back(name); binding.names.emplace_back(field.first.name);
             binding.value_types.push_back(field.first.data_type);
         }
-        Ptr constructor = std::make_shared<CreateNamedStruct>(std::move(children), std::move(binding));
-        eval_expr_ = struct_expr_->nullable() ? std::make_shared<If>(std::make_shared<IsNull>(struct_expr_),
-            std::make_shared<Literal>(duckdb::Value(type), type_annotations()), constructor) : constructor;
+        Ptr constructor = NodeFactory<CreateNamedStruct>::make(access, std::move(children), std::move(binding));
+        fields_.get<5>() = access.member( struct_expr()->nullable() ? NodeFactory<If>::make(access, NodeFactory<IsNull>::make(access, struct_expr()),
+            NodeFactory<Literal>::make(access, duckdb::Value(type), type_annotations()), constructor) : constructor);
     });
-    return eval_expr_;
+    return access.local(fields_.get<5>());
 }
 std::string UpdateFields::code_arguments() const {
-    std::string result = struct_expr_->as_code() + ",[";
-    for (size_t i = 0; i < field_ops_.size(); ++i) {
+    std::string result = struct_expr()->as_code() + ",[";
+    for (size_t i = 0; i < field_ops().size(); ++i) {
         if (i) result += ',';
-        result += field_ops_[i]->as_code();
+        result += field_ops()[i]->as_code();
     }
     return result + ']';
 }
 bool UpdateFields::same_parameters(const Expression &expression) const {
-    return binding_ == static_cast<const UpdateFields &>(expression).binding_;
+    const auto binding_ = native_binding();
+    return binding_ == static_cast<const UpdateFields &>(expression).native_binding();
 }
-size_t UpdateFields::parameter_hash() const { return binding_ ? binding_->hash_code() : 0; }
+size_t UpdateFields::parameter_hash() const {
+    const auto binding_ = native_binding(); return binding_ ? binding_->hash_code() : 0; }
 Expression::Ptr UpdateFields::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
+
+    const auto binding_ = native_binding();
     Operations ops;
     for (size_t i = 1; i < children.size(); ++i) {
-        auto op = std::dynamic_pointer_cast<const StructFieldsOperation>(children[i]);
+        auto op = access.cast<const StructFieldsOperation>(children[i]);
         if (!op) throw std::invalid_argument("UpdateFields child must be a StructFieldsOperation");
         ops.push_back(std::move(op));
     }
-    return std::make_shared<UpdateFields>(children.at(0), std::move(ops), binding_);
+    return NodeFactory<UpdateFields>::make(access, children.at(0), std::move(ops), binding_);
 }
 namespace {
-std::shared_ptr<const UpdateFields> update_path(Expression::Ptr input, const std::vector<std::string> &path,
+execution::PlanningBorrow<const UpdateFields> update_path(Expression::Ptr input, const std::vector<std::string> &path,
     size_t position, const Expression::Ptr &value, bool case_sensitive) {
+    auto access = execution::CurrentAccess::get();
+
     if (position == path.size()) throw std::invalid_argument("UpdateFields requires a nonempty decoded field path");
     const auto &name = path[position];
-    std::shared_ptr<const StructFieldsOperation> operation;
+    execution::PlanningBorrow<const StructFieldsOperation> operation;
     if (position + 1 == path.size()) {
-        if (value) operation = std::make_shared<WithField>(name, value, case_sensitive);
-        else operation = std::make_shared<DropField>(name, case_sensitive);
+
+        if (value) operation = NodeFactory<WithField>::make(access, name, value, case_sensitive);
+        else operation = NodeFactory<DropField>::make(access, name, case_sensitive);
     } else {
         Expression::Ptr extracted;
-        auto name_literal = std::make_shared<Literal>(duckdb::Value(name));
+        auto name_literal = NodeFactory<Literal>::make(access, duckdb::Value(name));
         if (input->resolved()) {
             extracted = ExtractValue::apply(input, name_literal, [case_sensitive](const auto &a, const auto &b) {
                 return case_sensitive ? a == b : duckdb::StringUtil::Lower(a) == duckdb::StringUtil::Lower(b);
             });
-        } else extracted = std::make_shared<UnresolvedExtractValue>(input, name_literal);
-        operation = std::make_shared<WithField>(name, update_path(extracted, path, position + 1, value, case_sensitive), case_sensitive);
+        } else extracted = NodeFactory<UnresolvedExtractValue>::make(access, input, name_literal);
+        operation = NodeFactory<WithField>::make(access, name, update_path(extracted, path, position + 1, value, case_sensitive), case_sensitive);
     }
-    return std::make_shared<UpdateFields>(input, UpdateFields::Operations{operation});
+    return NodeFactory<UpdateFields>::make(access, input, UpdateFields::Operations{operation});
 }
 }
-std::shared_ptr<const UpdateFields> UpdateFields::with_field(Ptr input, const std::vector<std::string> &path, Ptr value, bool case_sensitive) {
+execution::PlanningBorrow<const UpdateFields> UpdateFields::with_field(Ptr input, const std::vector<std::string> &path, Ptr value, bool case_sensitive) {
     if (!input || !value) throw std::invalid_argument("null UpdateFields path input/value");
     return update_path(input, path, 0, value, case_sensitive);
 }
-std::shared_ptr<const UpdateFields> UpdateFields::drop_field(Ptr input, const std::vector<std::string> &path, bool case_sensitive) {
+execution::PlanningBorrow<const UpdateFields> UpdateFields::drop_field(Ptr input, const std::vector<std::string> &path, bool case_sensitive) {
     if (!input) throw std::invalid_argument("null UpdateFields path input");
     return update_path(input, path, 0, {}, case_sensitive);
 }

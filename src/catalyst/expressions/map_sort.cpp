@@ -19,8 +19,8 @@
 
 namespace cspark::catalyst {
 namespace {
-bool same_definition(const std::shared_ptr<const NativeMapFunctionDefinition> &left,
-                     const std::shared_ptr<const NativeMapFunctionDefinition> &right) {
+bool same_definition(const execution::PlanningBorrow<const NativeMapFunctionDefinition> &left,
+                     const execution::PlanningBorrow<const NativeMapFunctionDefinition> &right) {
     return bool(left) == bool(right) && (!left || (left->kind() == right->kind() && left->equals(*right)));
 }
 bool list_inputs(const MapFromArrays &expression) {
@@ -29,11 +29,11 @@ bool list_inputs(const MapFromArrays &expression) {
 }
 }
 bool MapSort::binding_matches_input() const {
-    if (!definition_ || definition_->kind() != NativeMapFunctionKind::Sort || !child()->resolved() ||
+    if (!this->definition() || this->definition()->kind() != NativeMapFunctionKind::Sort || !child()->resolved() ||
         child()->data_type().id() != duckdb::LogicalTypeId::MAP) return false;
-    const auto arguments = definition_->input_types();
+    const auto arguments = this->definition()->input_types();
     const AnnotatedType expected(child()->data_type(), child()->type_annotations());
-    return arguments.size() == 1 && arguments[0] == expected && definition_->result_type() == expected;
+    return arguments.size() == 1 && arguments[0] == expected && this->definition()->result_type() == expected;
 }
 TypeCheckResult MapSort::check_input_data_types() const {
     if (child()->data_type().id() != duckdb::LogicalTypeId::MAP)
@@ -43,19 +43,19 @@ TypeCheckResult MapSort::check_input_data_types() const {
     return {};
 }
 bool MapSort::nullable() const {
-    return !binding_matches_input() || definition_->result_nullable() || child()->nullable();
+    return !binding_matches_input() || this->definition()->result_nullable() || child()->nullable();
 }
 bool MapSort::deterministic() const {
-    return binding_matches_input() && definition_->deterministic() && child()->deterministic();
+    return binding_matches_input() && this->definition()->deterministic() && child()->deterministic();
 }
 bool MapSort::foldable() const {
-    return binding_matches_input() && definition_->deterministic() && child()->foldable();
+    return binding_matches_input() && this->definition()->deterministic() && child()->foldable();
 }
 bool MapSort::throwable() const {
-    return !binding_matches_input() || definition_->throwable() || child()->throwable();
+    return !binding_matches_input() || this->definition()->throwable() || child()->throwable();
 }
 bool MapSort::same_parameters(const Expression &other) const {
-    return same_definition(definition_, static_cast<const MapSort &>(other).definition_);
+    return same_definition(this->definition(), static_cast<const MapSort &>(other).definition());
 }
 duckdb::LogicalType MapFromArrays::data_type() const {
     if (!list_inputs(*this)) throw std::invalid_argument("MapFromArrays requires native LIST inputs; fixed ARRAY adaptation is unsupported");
@@ -69,11 +69,11 @@ TypeAnnotationsPtr MapFromArrays::type_annotations() const {
         keys ? keys->children().at(0) : TypeAnnotationsPtr{}, values ? values->children().at(0) : TypeAnnotationsPtr{});
 }
 bool MapFromArrays::binding_matches_input() const {
-    if (!definition_ || definition_->kind() != NativeMapFunctionKind::FromArrays || !children_resolved() || !list_inputs(*this)) return false;
-    const auto arguments = definition_->input_types();
+    if (!this->definition() || this->definition()->kind() != NativeMapFunctionKind::FromArrays || !children_resolved() || !list_inputs(*this)) return false;
+    const auto arguments = this->definition()->input_types();
     return arguments.size() == 2 && arguments[0] == AnnotatedType(left()->data_type(), left()->type_annotations()) &&
         arguments[1] == AnnotatedType(right()->data_type(), right()->type_annotations()) &&
-        definition_->result_type() == AnnotatedType(data_type(), type_annotations());
+        this->definition()->result_type() == AnnotatedType(data_type(), type_annotations());
 }
 TypeCheckResult MapFromArrays::check_input_data_types() const {
     if (!list_inputs(*this))
@@ -83,18 +83,18 @@ TypeCheckResult MapFromArrays::check_input_data_types() const {
     return {};
 }
 bool MapFromArrays::nullable() const {
-    return !binding_matches_input() || definition_->result_nullable() || left()->nullable() || right()->nullable();
+    return !binding_matches_input() || this->definition()->result_nullable() || left()->nullable() || right()->nullable();
 }
 bool MapFromArrays::deterministic() const {
-    return binding_matches_input() && definition_->deterministic() && left()->deterministic() && right()->deterministic();
+    return binding_matches_input() && this->definition()->deterministic() && left()->deterministic() && right()->deterministic();
 }
 bool MapFromArrays::foldable() const {
-    return binding_matches_input() && definition_->deterministic() && left()->foldable() && right()->foldable();
+    return binding_matches_input() && this->definition()->deterministic() && left()->foldable() && right()->foldable();
 }
 bool MapFromArrays::throwable() const {
-    return !binding_matches_input() || definition_->throwable() || left()->throwable() || right()->throwable();
+    return !binding_matches_input() || this->definition()->throwable() || left()->throwable() || right()->throwable();
 }
 bool MapFromArrays::same_parameters(const Expression &other) const {
-    return same_definition(definition_, static_cast<const MapFromArrays &>(other).definition_);
+    return same_definition(this->definition(), static_cast<const MapFromArrays &>(other).definition());
 }
 } // namespace cspark::catalyst

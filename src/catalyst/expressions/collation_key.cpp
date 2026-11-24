@@ -18,10 +18,10 @@
 #include "cspark/catalyst/expressions/collation_key.hpp"
 namespace cspark::catalyst {
 bool CollationKey::binding_matches_input() const {
-    if(!definition_ || !child()->resolved() || child()->data_type().id()!=duckdb::LogicalTypeId::VARCHAR)return false;
-    const auto types=definition_->input_types();
+    if(!this->definition() || !child()->resolved() || child()->data_type().id()!=duckdb::LogicalTypeId::VARCHAR)return false;
+    const auto types=this->definition()->input_types();
     return types.size()==1 && types[0]==AnnotatedType(child()->data_type(),child()->type_annotations()) &&
-        definition_->result_type()==AnnotatedType(duckdb::LogicalType::BLOB);
+        this->definition()->result_type()==AnnotatedType(duckdb::LogicalType::BLOB);
 }
 TypeCheckResult CollationKey::check_input_data_types() const {
     if(binding_matches_input())return {};
@@ -29,6 +29,6 @@ TypeCheckResult CollationKey::check_input_data_types() const {
 }
 bool CollationKey::same_parameters(const Expression &e) const {
     const auto &o=static_cast<const CollationKey &>(e);
-    return bool(definition_)==bool(o.definition_) && (!definition_ || definition_->equals(*o.definition_));
+    return bool(this->definition())==bool(o.definition()) && (!this->definition() || this->definition()->equals(*o.definition()));
 }
 } // namespace cspark::catalyst

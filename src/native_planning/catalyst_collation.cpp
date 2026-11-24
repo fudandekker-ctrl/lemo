@@ -1,3 +1,4 @@
+#include "cspark/native_planning/planning_native_snapshot.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -68,43 +69,57 @@ bool same_snapshot(const NativeExpressionSnapshot &a,const NativeExpressionSnaps
         a.properties.consistent==b.properties.consistent && a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;
 }
 class Definition final : public c::NativeScalarFunction {
+    using Fields = c::PlanningFields<c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, c::QualifiedNative<c::AnnotatedType>, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<Definition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &, c::AnnotatedType input, NativeExpressionSnapshot snapshot) {
+        auto value_0 = c::qualify_native(std::move(input));
+        auto value_1 = c::qualify_native(std::move(snapshot));
+        auto value_2 = c::qualify_native(c::AnnotatedType(d::LogicalType::BLOB));
+        auto value_3 = std::string("native_collation_key");
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3)))};
+    }
 public:
-    Definition(c::AnnotatedType input,NativeExpressionSnapshot snapshot):input_(std::move(input)),snapshot_(std::move(snapshot)),result_(d::LogicalType::BLOB) {}
-    std::vector<c::AnnotatedType> input_types() const override { return {input_}; }
-    const c::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { return name_; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
+    Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeScalarFunction(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeScalarFunction::Trace(v); fields_.Trace(v); }
+    std::vector<c::AnnotatedType> input_types() const override { return {stored_input()}; }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
+    const std::string &debug_name() const override { return stored_name(); }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw; }
     // NULL propagation is proven, but generic native collations need not
     // promise that every non-NULL string yields a non-NULL key.
     bool result_nullable() const override { return true; }
     bool equals(const c::NativeScalarFunction &other) const override {
-        const auto *o=dynamic_cast<const Definition *>(&other);return o && input_==o->input_ && same_snapshot(snapshot_,o->snapshot_);
+        const auto *o=dynamic_cast<const Definition *>(&other);return o && stored_input()==o->stored_input() && same_snapshot(stored_snapshot(),o->stored_snapshot());
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(snapshot_.payload)^input_.native_type.Hash()^c::type_annotations_hash(input_.annotations); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload)^stored_input().native_type.Hash()^c::type_annotations_hash(stored_input().annotations); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
-        auto current=key_template(connection,input_);
-        if(!same_snapshot(snapshot_native_expression(connection,*current),snapshot_))
+        auto current=key_template(connection,stored_input());
+        if(!same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))
             throw std::invalid_argument("Native collation binding environment changed; rebind the planned key");
-        return restore_native_expression(connection,snapshot_);
+        return restore_native_expression(connection,stored_snapshot());
     }
 private:
-    const c::AnnotatedType input_;
-    const NativeExpressionSnapshot snapshot_;
-    const c::AnnotatedType result_;
-    const std::string name_="native_collation_key";
+    const Fields fields_;
+    const c::AnnotatedType &stored_input() const { return fields_.get<0>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<1>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.get<2>().get(); }
+    const std::string &stored_name() const { return fields_.get<3>(); }
+
 };
 }
-std::shared_ptr<const c::CollationKey> bind_native_collation_key(d::Connection &connection,const std::shared_ptr<const c::CollationKey> &e) {
+execution::PlanningBorrow<const c::CollationKey> bind_native_collation_key(d::Connection &connection,const execution::PlanningBorrow<const c::CollationKey> &e) {
+    auto access = execution::CurrentAccess::get();
     if(!e || !e->child()->resolved())throw std::invalid_argument("CollationKey binding requires a resolved string input");
     const c::AnnotatedType input(e->child()->data_type(),e->child()->type_annotations());
     auto key=key_template(connection,input);
-    auto definition=std::make_shared<Definition>(input,snapshot_native_expression(connection,*key));
-    return std::make_shared<c::CollationKey>(e->child(),std::move(definition));
+    auto definition=c::NodeFactory<Definition>::make(access, input,snapshot_native_expression(connection,*key));
+    return c::NodeFactory<c::CollationKey>::make(access, e->child(),std::move(definition));
 }
 d::unique_ptr<d::Expression> restore_native_collation_key(d::Connection &connection,const c::CollationKey &e) {
     if(!e.binding_matches_input())throw std::invalid_argument("CollationKey input requires rebinding");
-    const auto *definition=dynamic_cast<const Definition *>(e.definition().get());
+    const auto *definition=dynamic_cast<const Definition *>(e.definition().operator->());
     if(!definition)throw std::invalid_argument("unported native CollationKey definition provider");
     return definition->restore(connection);
 }
@@ -124,26 +139,29 @@ bool NativeCollationJoinBackend::is_binary_stable(const c::AnnotatedType &input)
     });
 }
 c::Expression::Ptr NativeCollationJoinBackend::collation_key(c::Expression::Ptr e) const {
-    return bind_native_collation_key(*owner_,std::make_shared<c::CollationKey>(std::move(e)));
+    auto access = execution::CurrentAccess::get();
+    return bind_native_collation_key(*owner_,c::NodeFactory<c::CollationKey>::make(access, std::move(e)));
 }
 c::Expression::Ptr NativeCollationJoinBackend::create_struct(c::Expression::Children fields) const {
-    return CatalystExpressionCompiler(*owner_,c::AttributeSeq({})).bind_named_struct(std::make_shared<c::CreateNamedStruct>(std::move(fields)));
+    auto access = execution::CurrentAccess::get();
+    return CatalystExpressionCompiler(*owner_,c::AttributeSeq({})).bind_named_struct(c::NodeFactory<c::CreateNamedStruct>::make(access, std::move(fields)));
 }
-std::shared_ptr<const c::BinaryComparison> NativeCollationJoinBackend::bind_equality(const std::shared_ptr<const c::BinaryComparison> &e) const {
+execution::PlanningBorrow<const c::BinaryComparison> NativeCollationJoinBackend::bind_equality(const execution::PlanningBorrow<const c::BinaryComparison> &e) const {
     return CatalystExpressionCompiler(*owner_,c::AttributeSeq({})).bind_comparison(e);
 }
 c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Connection &connection) {
     return [&connection](const c::Expression::Ptr &expression) -> c::Expression::Ptr {
+        auto access = execution::CurrentAccess::get();
         if (!expression) throw std::invalid_argument("null native collation coercion expression");
         // These are syntax roles that ResolveReferences/ResolveAliases consume
         // after their collation prepass. They carry no executable type yet;
         // keeping them here does not mark them resolved or admit execution.
-        if (dynamic_cast<const c::UnresolvedAttribute *>(expression.get()) ||
-            dynamic_cast<const c::UnresolvedAlias *>(expression.get()) ||
-            dynamic_cast<const c::Star *>(expression.get())) return expression;
+        if (dynamic_cast<const c::UnresolvedAttribute *>(expression.operator->()) ||
+            dynamic_cast<const c::UnresolvedAlias *>(expression.operator->()) ||
+            dynamic_cast<const c::Star *>(expression.operator->())) return expression;
         if (!expression->children_resolved())
             throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires resolved children");
-        const auto check_ranking=[&](const std::shared_ptr<const c::RankingWindowFunction> &function) {
+        const auto check_ranking=[&](const execution::PlanningBorrow<const c::RankingWindowFunction> &function) {
             if(!function || !function->binding_matches_input())
                 throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires a bound native ranking function");
             // Authentication stays with the original provider; use its current
@@ -152,12 +170,12 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
             if(!rebound->definition()->equals(*function->definition()))
                 throw std::invalid_argument("native CollationTypeCasts ranking definition differs from its current environment");
         };
-        if (const auto function=std::dynamic_pointer_cast<const c::RankingWindowFunction>(expression)) {
+        if (const auto function=access.cast<const c::RankingWindowFunction>(expression)) {
             check_ranking(function);
             return expression;
         }
-        if (const auto window=std::dynamic_pointer_cast<const c::WindowExpression>(expression)) {
-            check_ranking(std::dynamic_pointer_cast<const c::RankingWindowFunction>(window->window_function()));
+        if (const auto window=access.cast<const c::WindowExpression>(expression)) {
+            check_ranking(access.cast<const c::RankingWindowFunction>(window->window_function()));
             return expression;
         }
         // CollationTypeCoercion.scala's `case other` keeps these precise
@@ -166,19 +184,19 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
         // itself has no scalar dataType. Do not run their analysis/type checks
         // here or manufacture resolved status. Frame/order resolution and the
         // mandatory read verifiers remain the owners of executable eligibility.
-        if (dynamic_cast<const c::WindowSpecDefinition *>(expression.get()) ||
-            dynamic_cast<const c::SpecifiedWindowFrame *>(expression.get()) ||
-            dynamic_cast<const c::UnspecifiedFrame *>(expression.get()) ||
-            dynamic_cast<const c::UnboundedPreceding *>(expression.get()) ||
-            dynamic_cast<const c::CurrentRow *>(expression.get()) ||
-            dynamic_cast<const c::UnboundedFollowing *>(expression.get())) return expression;
-        if (const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(expression)) {
+        if (dynamic_cast<const c::WindowSpecDefinition *>(expression.operator->()) ||
+            dynamic_cast<const c::SpecifiedWindowFrame *>(expression.operator->()) ||
+            dynamic_cast<const c::UnspecifiedFrame *>(expression.operator->()) ||
+            dynamic_cast<const c::UnboundedPreceding *>(expression.operator->()) ||
+            dynamic_cast<const c::CurrentRow *>(expression.operator->()) ||
+            dynamic_cast<const c::UnboundedFollowing *>(expression.operator->())) return expression;
+        if (const auto function=access.cast<const c::NativeAggregateFunction>(expression)) {
             // Source CollationTypeCoercion's case other retains aggregate
             // wrappers; the native definition must still match this context.
             (void)native_aggregate_definition_identity(connection,*function);
             return expression;
         }
-        if (const auto comparison = std::dynamic_pointer_cast<const c::BinaryComparison>(expression)) {
+        if (const auto comparison = access.cast<const c::BinaryComparison>(expression)) {
             if (!comparison->left()->data_type().EqualsIncludingCollation(comparison->right()->data_type()))
                 throw c::UnsupportedAnalysisPath("native CollationTypeCasts heterogeneous comparison operands require explicit native coercion");
             // Type-slot probes consult actual PushCollation/session defaults and
@@ -188,16 +206,16 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(d::Con
             if (check.is_failure()) throw std::logic_error("native comparison coercion returned invalid binding: " + check.message);
             return result;
         }
-        if (dynamic_cast<const c::AttributeReference *>(expression.get()) ||
-            dynamic_cast<const c::Alias *>(expression.get()) ||
-            dynamic_cast<const c::SortOrder *>(expression.get()) ||
-            dynamic_cast<const c::AggregateExpression *>(expression.get()) ||
-            dynamic_cast<const c::Literal *>(expression.get()) ||
-            dynamic_cast<const c::And *>(expression.get()) ||
-            dynamic_cast<const c::Or *>(expression.get()) ||
-            dynamic_cast<const c::Not *>(expression.get()) ||
-            dynamic_cast<const c::IsNull *>(expression.get()) ||
-            dynamic_cast<const c::IsNotNull *>(expression.get())) {
+        if (dynamic_cast<const c::AttributeReference *>(expression.operator->()) ||
+            dynamic_cast<const c::Alias *>(expression.operator->()) ||
+            dynamic_cast<const c::SortOrder *>(expression.operator->()) ||
+            dynamic_cast<const c::AggregateExpression *>(expression.operator->()) ||
+            dynamic_cast<const c::Literal *>(expression.operator->()) ||
+            dynamic_cast<const c::And *>(expression.operator->()) ||
+            dynamic_cast<const c::Or *>(expression.operator->()) ||
+            dynamic_cast<const c::Not *>(expression.operator->()) ||
+            dynamic_cast<const c::IsNull *>(expression.operator->()) ||
+            dynamic_cast<const c::IsNotNull *>(expression.operator->())) {
             const auto check = expression->check_input_data_types();
             if (check.is_failure())
                 throw c::UnsupportedAnalysisPath("native CollationTypeCasts input types for " + expression->node_name() + ": " + check.message);

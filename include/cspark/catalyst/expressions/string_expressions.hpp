@@ -29,12 +29,22 @@ public:
     duckdb::LogicalType data_type() const override { return this->child()->data_type(); }
     ExpectsInputTypes::InputTypes input_types() const override { return {NativeInputType::string()}; }
 protected:
-    template<class... Args> explicit String2StringExpression(Args &&...args)
-        : ImplicitCastInputTypesExpression<ExpressionBase>(std::forward<Args>(args)...) {}
+    String2StringExpression(PlanningOwnerAccess &access, typename ExpressionBase::PreparedOrigin &&origin,
+        typename ExpressionBase::PreparedChildren &&children) noexcept
+        : ImplicitCastInputTypesExpression<ExpressionBase>(access, std::move(origin), std::move(children)) {}
 };
 class Empty2Null final : public String2StringExpression<UnaryExpression> {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Empty2Null>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children)}};
+    }
 public:
-    explicit Empty2Null(Ptr child) : String2StringExpression(std::move(child)) {}
+    Empty2Null(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : String2StringExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)) {}
     bool nullable() const override { return true; }
     std::string node_name() const override { return "Empty2Null"; }
     std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
@@ -44,12 +54,16 @@ protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
+        auto access = execution::CurrentAccess::get();
         if (children.size() != 1) throw std::invalid_argument("Empty2Null arity");
-        return std::make_shared<Empty2Null>(children[0]);
+        return NodeFactory<Empty2Null>::make(access, children[0]);
     }
 };
 enum class CaseConversionKind { Upper, Lower };
 class NativeCaseConversionDefinition : public NativeScalarFunction {
+protected:
+    explicit NativeCaseConversionDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
 public:
     virtual CaseConversionKind kind() const = 0;
     virtual bool null_intolerant() const = 0;
@@ -58,8 +72,8 @@ public:
 // Shared C++ binding support; Upper/Lower remain the concrete source nodes.
 class CaseConversionExpression : public String2StringExpression<UnaryExpression> {
 public:
-    using Definition = std::shared_ptr<const NativeCaseConversionDefinition>;
-    const Definition &function() const { return function_; }
+    using Definition = execution::PlanningBorrow<const NativeCaseConversionDefinition>;
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
     virtual CaseConversionKind kind() const = 0;
     bool binding_matches_input() const;
     duckdb::LogicalType data_type() const override;
@@ -74,39 +88,65 @@ public:
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
-    CaseConversionExpression(Ptr child,Definition function) : String2StringExpression(std::move(child)),function_(std::move(function)) {}
+    using Fields = PlanningFields<cppgc::Member<const NativeCaseConversionDefinition>>;
+    struct PreparedBase { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    static PreparedBase prepare_base(PlanningOwnerAccess &access, Children children, Definition function) {
+        auto origin = capture_origin();
+        auto prepared_children = UnaryLike<Expression>::prepare_children(access, std::move(children));
+        return {std::move(origin), std::move(prepared_children), Fields(std::make_tuple(access.member(function)))};
+    }
+    CaseConversionExpression(PlanningOwnerAccess &access, PreparedBase &&args) noexcept
+        : String2StringExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return function_?function_->hash_code():0; }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::UPPER_OR_LOWER}; }
 private:
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { String2StringExpression<UnaryExpression>::Trace(v); fields_.Trace(v); }
 };
 class Upper final : public CaseConversionExpression {
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Upper>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, Definition function = {}) {
+        return {{prepare_base(access, Children{std::move(child)}, std::move(function))}};
+    }
 public:
-    explicit Upper(Ptr child,Definition function={}) : CaseConversionExpression(std::move(child),std::move(function)) {}
+    Upper(PlanningOwnerAccess &access, GCArgs &&args) noexcept : CaseConversionExpression(access, std::move(args.base)) {}
     CaseConversionKind kind() const override { return CaseConversionKind::Upper; }
     std::string node_name() const override { return "Upper"; }
 protected:
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if(children.size()!=1)throw std::invalid_argument("Upper arity");
-        return std::make_shared<Upper>(children[0],function());
+        return NodeFactory<Upper>::make(access, children[0],function());
     }
 };
 class Lower final : public CaseConversionExpression {
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Lower>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, Definition function = {}) {
+        return {{prepare_base(access, Children{std::move(child)}, std::move(function))}};
+    }
 public:
     inline static const TreeNodeTag<std::string> FUNC_ALIAS{"functionAliasName"};
-    explicit Lower(Ptr child,Definition function={}) : CaseConversionExpression(std::move(child),std::move(function)) {}
+    Lower(PlanningOwnerAccess &access, GCArgs &&args) noexcept : CaseConversionExpression(access, std::move(args.base)) {}
     CaseConversionKind kind() const override { return CaseConversionKind::Lower; }
     std::string node_name() const override { return "Lower"; }
     std::string pretty_name() const override { return get_tag_value(FUNC_ALIAS).value_or("lower"); }
 protected:
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if(children.size()!=1)throw std::invalid_argument("Lower arity");
-        return std::make_shared<Lower>(children[0],function());
+        return NodeFactory<Lower>::make(access, children[0],function());
     }
 };
 enum class StringPredicateKind { Contains, StartsWith, EndsWith };
 class NativeStringPredicateDefinition : public NativeScalarFunction {
+protected:
+    explicit NativeStringPredicateDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
 public:
     virtual StringPredicateKind kind() const = 0;
     virtual bool null_intolerant() const = 0;
@@ -114,11 +154,11 @@ public:
 class StringPredicate : public ImplicitCastInputTypesExpression<Predicate<BinaryExpression>> {
 public:
     using Base=ImplicitCastInputTypesExpression<Predicate<BinaryExpression>>;
-    using Definition=std::shared_ptr<const NativeStringPredicateDefinition>;
+    using Definition=execution::PlanningBorrow<const NativeStringPredicateDefinition>;
     virtual StringPredicateKind kind() const = 0;
-    const Definition &function() const { return function_; }
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
     bool binding_matches_input() const;
-    std::shared_ptr<const StringPredicate> with_native_definition(Definition) const;
+    execution::PlanningBorrow<const StringPredicate> with_native_definition(Definition) const;
     InputTypes input_types() const override { return {NativeInputType::string(),NativeInputType::string()}; }
     TypeCheckResult check_input_data_types() const override;
     bool nullable() const override;
@@ -130,56 +170,99 @@ public:
     std::string code_arguments() const override { return left()->as_code()+", "+right()->as_code(); }
     JsonFields json_fields() const override { return {{"left",left()->to_json()},{"right",right()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
-    StringPredicate(Ptr left,Ptr right,Definition function) : Base(std::move(left),std::move(right)),function_(std::move(function)) {}
-    virtual std::shared_ptr<const StringPredicate> rebuild(Ptr,Ptr,Definition) const = 0;
-    Ptr copy_with_children(Children children) const final { return rebuild(children.at(0),children.at(1),function_); }
+    using Fields = PlanningFields<cppgc::Member<const NativeStringPredicateDefinition>>;
+    struct PreparedBase { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; Fields fields; };
+    static PreparedBase prepare_base(PlanningOwnerAccess &access, Children children, Definition function) {
+        auto origin = capture_origin();
+        auto prepared_children = BinaryLike<Expression>::prepare_children(access, std::move(children));
+        return {std::move(origin), std::move(prepared_children), Fields(std::make_tuple(access.member(function)))};
+    }
+    StringPredicate(PlanningOwnerAccess &access, PreparedBase &&args) noexcept
+        : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    virtual execution::PlanningBorrow<const StringPredicate> rebuild(Ptr,Ptr,Definition) const = 0;
+    Ptr copy_with_children(Children children) const final { return rebuild(children.at(0),children.at(1),function()); }
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
 private:
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v); fields_.Trace(v); }
 };
 class Contains final : public StringPredicate {
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Contains>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, Definition function = {}) {
+        return {{prepare_base(access, Children{std::move(left), std::move(right)}, std::move(function))}};
+    }
 public:
-    Contains(Ptr left,Ptr right,Definition function={}) : StringPredicate(std::move(left),std::move(right),std::move(function)) {}
+    Contains(PlanningOwnerAccess &access, GCArgs &&args) noexcept : StringPredicate(access, std::move(args.base)) {}
     StringPredicateKind kind() const override { return StringPredicateKind::Contains; }
     std::string node_name() const override { return "Contains"; }
 protected:
-    std::shared_ptr<const StringPredicate> rebuild(Ptr left,Ptr right,Definition function) const override { return std::make_shared<Contains>(std::move(left),std::move(right),std::move(function)); }
+    execution::PlanningBorrow<const StringPredicate> rebuild(Ptr left,Ptr right,Definition function) const override {
+        auto access = execution::CurrentAccess::get(); return NodeFactory<Contains>::make(access, std::move(left),std::move(right),std::move(function)); }
 };
 class StartsWith final : public StringPredicate {
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<StartsWith>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, Definition function = {}) {
+        return {{prepare_base(access, Children{std::move(left), std::move(right)}, std::move(function))}};
+    }
 public:
-    StartsWith(Ptr left,Ptr right,Definition function={}) : StringPredicate(std::move(left),std::move(right),std::move(function)) {}
+    StartsWith(PlanningOwnerAccess &access, GCArgs &&args) noexcept : StringPredicate(access, std::move(args.base)) {}
     StringPredicateKind kind() const override { return StringPredicateKind::StartsWith; }
     std::string node_name() const override { return "StartsWith"; }
     InputTypes input_types() const override { return {NativeInputType::string(),NativeInputType::string(),NativeInputType::string()}; }
 protected:
-    std::shared_ptr<const StringPredicate> rebuild(Ptr left,Ptr right,Definition function) const override { return std::make_shared<StartsWith>(std::move(left),std::move(right),std::move(function)); }
+    execution::PlanningBorrow<const StringPredicate> rebuild(Ptr left,Ptr right,Definition function) const override {
+        auto access = execution::CurrentAccess::get(); return NodeFactory<StartsWith>::make(access, std::move(left),std::move(right),std::move(function)); }
 };
 class EndsWith final : public StringPredicate {
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<EndsWith>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, Definition function = {}) {
+        return {{prepare_base(access, Children{std::move(left), std::move(right)}, std::move(function))}};
+    }
 public:
-    EndsWith(Ptr left,Ptr right,Definition function={}) : StringPredicate(std::move(left),std::move(right),std::move(function)) {}
+    EndsWith(PlanningOwnerAccess &access, GCArgs &&args) noexcept : StringPredicate(access, std::move(args.base)) {}
     StringPredicateKind kind() const override { return StringPredicateKind::EndsWith; }
     std::string node_name() const override { return "EndsWith"; }
     InputTypes input_types() const override { return {NativeInputType::string(),NativeInputType::string(),NativeInputType::string()}; }
 protected:
-    std::shared_ptr<const StringPredicate> rebuild(Ptr left,Ptr right,Definition function) const override { return std::make_shared<EndsWith>(std::move(left),std::move(right),std::move(function)); }
+    execution::PlanningBorrow<const StringPredicate> rebuild(Ptr left,Ptr right,Definition function) const override {
+        auto access = execution::CurrentAccess::get(); return NodeFactory<EndsWith>::make(access, std::move(left),std::move(right),std::move(function)); }
 };
 // Shared native binding facts, not a Spark expression family.
 enum class StringUnaryKind { Length, BitLength, OctetLength, Ascii, Chr };
 class NativeStringUnaryDefinition : public NativeScalarFunction {
+protected:
+    explicit NativeStringUnaryDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
 public:
     virtual StringUnaryKind kind() const = 0;
     virtual bool null_intolerant() const = 0;
 };
 class Length final : public ImplicitCastInputTypesExpression<UnaryExpression> {
+    using Fields = PlanningFields<cppgc::Member<const NativeStringUnaryDefinition>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Length>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, execution::PlanningBorrow<const NativeStringUnaryDefinition> function = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(access.member(function)))}};
+    }
 public:
     using Base = ImplicitCastInputTypesExpression<UnaryExpression>;
-    using Definition = std::shared_ptr<const NativeStringUnaryDefinition>;
-    explicit Length(Ptr child, Definition function = {}) : Base(std::move(child)), function_(std::move(function)) {}
-    const Definition &function() const { return function_; }
+    using Definition = execution::PlanningBorrow<const NativeStringUnaryDefinition>;
+    Length(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
     StringUnaryKind kind() const { return StringUnaryKind::Length; }
     bool binding_matches_input() const;
-    std::shared_ptr<const Length> with_native_definition(Definition) const;
+    execution::PlanningBorrow<const Length> with_native_definition(Definition) const;
     InputTypes input_types() const override;
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
@@ -196,23 +279,36 @@ public:
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if (children.size()!=1) throw std::invalid_argument("Length arity");
-        return std::make_shared<Length>(children[0],function_);
+        return NodeFactory<Length>::make(access, children[0],function());
     }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return function_?function_->hash_code():0; }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
 private:
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v); fields_.Trace(v); }
 };
 class BitLength final : public ImplicitCastInputTypesExpression<UnaryExpression> {
+    using Fields = PlanningFields<cppgc::Member<const NativeStringUnaryDefinition>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<BitLength>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, execution::PlanningBorrow<const NativeStringUnaryDefinition> function = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(access.member(function)))}};
+    }
 public:
     using Base = ImplicitCastInputTypesExpression<UnaryExpression>;
-    using Definition = std::shared_ptr<const NativeStringUnaryDefinition>;
-    explicit BitLength(Ptr child, Definition function = {}) : Base(std::move(child)), function_(std::move(function)) {}
-    const Definition &function() const { return function_; }
+    using Definition = execution::PlanningBorrow<const NativeStringUnaryDefinition>;
+    BitLength(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
     StringUnaryKind kind() const { return StringUnaryKind::BitLength; }
     bool binding_matches_input() const;
-    std::shared_ptr<const BitLength> with_native_definition(Definition) const;
+    execution::PlanningBorrow<const BitLength> with_native_definition(Definition) const;
     InputTypes input_types() const override;
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
@@ -229,23 +325,36 @@ public:
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if (children.size()!=1) throw std::invalid_argument("BitLength arity");
-        return std::make_shared<BitLength>(children[0],function_);
+        return NodeFactory<BitLength>::make(access, children[0],function());
     }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return function_?function_->hash_code():0; }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
 private:
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v); fields_.Trace(v); }
 };
 class OctetLength final : public ImplicitCastInputTypesExpression<UnaryExpression> {
+    using Fields = PlanningFields<cppgc::Member<const NativeStringUnaryDefinition>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<OctetLength>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, execution::PlanningBorrow<const NativeStringUnaryDefinition> function = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(access.member(function)))}};
+    }
 public:
     using Base = ImplicitCastInputTypesExpression<UnaryExpression>;
-    using Definition = std::shared_ptr<const NativeStringUnaryDefinition>;
-    explicit OctetLength(Ptr child, Definition function = {}) : Base(std::move(child)), function_(std::move(function)) {}
-    const Definition &function() const { return function_; }
+    using Definition = execution::PlanningBorrow<const NativeStringUnaryDefinition>;
+    OctetLength(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
     StringUnaryKind kind() const { return StringUnaryKind::OctetLength; }
     bool binding_matches_input() const;
-    std::shared_ptr<const OctetLength> with_native_definition(Definition) const;
+    execution::PlanningBorrow<const OctetLength> with_native_definition(Definition) const;
     InputTypes input_types() const override;
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
@@ -262,23 +371,36 @@ public:
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if (children.size()!=1) throw std::invalid_argument("OctetLength arity");
-        return std::make_shared<OctetLength>(children[0],function_);
+        return NodeFactory<OctetLength>::make(access, children[0],function());
     }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return function_?function_->hash_code():0; }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
 private:
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v); fields_.Trace(v); }
 };
 class Ascii final : public ImplicitCastInputTypesExpression<UnaryExpression> {
+    using Fields = PlanningFields<cppgc::Member<const NativeStringUnaryDefinition>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Ascii>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, execution::PlanningBorrow<const NativeStringUnaryDefinition> function = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(access.member(function)))}};
+    }
 public:
     using Base = ImplicitCastInputTypesExpression<UnaryExpression>;
-    using Definition = std::shared_ptr<const NativeStringUnaryDefinition>;
-    explicit Ascii(Ptr child, Definition function = {}) : Base(std::move(child)), function_(std::move(function)) {}
-    const Definition &function() const { return function_; }
+    using Definition = execution::PlanningBorrow<const NativeStringUnaryDefinition>;
+    Ascii(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
     StringUnaryKind kind() const { return StringUnaryKind::Ascii; }
     bool binding_matches_input() const;
-    std::shared_ptr<const Ascii> with_native_definition(Definition) const;
+    execution::PlanningBorrow<const Ascii> with_native_definition(Definition) const;
     InputTypes input_types() const override;
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
@@ -295,23 +417,36 @@ public:
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if (children.size()!=1) throw std::invalid_argument("Ascii arity");
-        return std::make_shared<Ascii>(children[0],function_);
+        return NodeFactory<Ascii>::make(access, children[0],function());
     }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return function_?function_->hash_code():0; }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
 private:
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v); fields_.Trace(v); }
 };
 class Chr final : public ImplicitCastInputTypesExpression<UnaryExpression>, public DefaultStringProducingExpression {
+    using Fields = PlanningFields<cppgc::Member<const NativeStringUnaryDefinition>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Chr>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, execution::PlanningBorrow<const NativeStringUnaryDefinition> function = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(access.member(function)))}};
+    }
 public:
     using Base = ImplicitCastInputTypesExpression<UnaryExpression>;
-    using Definition = std::shared_ptr<const NativeStringUnaryDefinition>;
-    explicit Chr(Ptr child, Definition function = {}) : Base(std::move(child)), function_(std::move(function)) {}
-    const Definition &function() const { return function_; }
+    using Definition = execution::PlanningBorrow<const NativeStringUnaryDefinition>;
+    Chr(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
     StringUnaryKind kind() const { return StringUnaryKind::Chr; }
     bool binding_matches_input() const;
-    std::shared_ptr<const Chr> with_native_definition(Definition) const;
+    execution::PlanningBorrow<const Chr> with_native_definition(Definition) const;
     InputTypes input_types() const override;
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
@@ -328,12 +463,15 @@ public:
     JsonFields json_fields() const override { return {{"child",child()->to_json()},{"nativeBound",binding_matches_input()?"true":"false"}}; }
 protected:
     Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get();
         if (children.size()!=1) throw std::invalid_argument("Chr arity");
-        return std::make_shared<Chr>(children[0],function_);
+        return NodeFactory<Chr>::make(access, children[0],function());
     }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return function_?function_->hash_code():0; }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
 private:
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v); fields_.Trace(v); }
 };
 } // namespace cspark::catalyst

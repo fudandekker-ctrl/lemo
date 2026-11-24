@@ -18,17 +18,17 @@
 #include "cspark/catalyst/expressions/string_expressions.hpp"
 namespace cspark::catalyst {
 bool CaseConversionExpression::binding_matches_input() const {
-    if(!function_ || !child()->resolved() || function_->kind()!=kind())return false;
-    const auto inputs=function_->input_types();
+    if(!this->function() || !child()->resolved() || this->function()->kind()!=kind())return false;
+    const auto inputs=this->function()->input_types();
     return inputs.size()==1 && inputs[0]==AnnotatedType{child()->data_type(),child()->type_annotations()};
 }
-duckdb::LogicalType CaseConversionExpression::data_type() const { return function_?function_->result_type().native_type:child()->data_type(); }
-TypeAnnotationsPtr CaseConversionExpression::type_annotations() const { return function_?function_->result_type().annotations:child()->type_annotations(); }
-bool CaseConversionExpression::nullable() const { return !binding_matches_input() || !function_->preserves_non_null() || child()->nullable(); }
-bool CaseConversionExpression::null_intolerant() const { return binding_matches_input() && function_->null_intolerant(); }
-bool CaseConversionExpression::deterministic() const { return binding_matches_input() && function_->deterministic() && child()->deterministic(); }
+duckdb::LogicalType CaseConversionExpression::data_type() const { return this->function()?this->function()->result_type().native_type:child()->data_type(); }
+TypeAnnotationsPtr CaseConversionExpression::type_annotations() const { return this->function()?this->function()->result_type().annotations:child()->type_annotations(); }
+bool CaseConversionExpression::nullable() const { return !binding_matches_input() || !this->function()->preserves_non_null() || child()->nullable(); }
+bool CaseConversionExpression::null_intolerant() const { return binding_matches_input() && this->function()->null_intolerant(); }
+bool CaseConversionExpression::deterministic() const { return binding_matches_input() && this->function()->deterministic() && child()->deterministic(); }
 bool CaseConversionExpression::foldable() const { return deterministic() && child()->foldable(); }
-bool CaseConversionExpression::throwable() const { return !binding_matches_input() || function_->throwable() || child()->throwable(); }
+bool CaseConversionExpression::throwable() const { return !binding_matches_input() || this->function()->throwable() || child()->throwable(); }
 TypeCheckResult CaseConversionExpression::check_input_data_types() const {
     const auto check=String2StringExpression<UnaryExpression>::check_input_data_types();
     if(check.is_failure())return check;
@@ -37,14 +37,14 @@ TypeCheckResult CaseConversionExpression::check_input_data_types() const {
 }
 bool CaseConversionExpression::same_parameters(const Expression &other) const {
     const auto &node=static_cast<const CaseConversionExpression &>(other);
-    return bool(function_)==bool(node.function_) && (!function_ || function_->equals(*node.function_));
+    return bool(this->function())==bool(node.function()) && (!this->function() || this->function()->equals(*node.function()));
 }
 bool StringPredicate::binding_matches_input() const {
-    return function_ && children_resolved() && function_->kind()==kind() &&
-        function_->result_type().native_type.EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) &&
-        function_->input_types()==std::vector<AnnotatedType>{{left()->data_type(),left()->type_annotations()},{right()->data_type(),right()->type_annotations()}};
+    return this->function() && children_resolved() && this->function()->kind()==kind() &&
+        this->function()->result_type().native_type.EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) &&
+        this->function()->input_types()==std::vector<AnnotatedType>{{left()->data_type(),left()->type_annotations()},{right()->data_type(),right()->type_annotations()}};
 }
-std::shared_ptr<const StringPredicate> StringPredicate::with_native_definition(Definition function) const {
+execution::PlanningBorrow<const StringPredicate> StringPredicate::with_native_definition(Definition function) const {
     auto result=CurrentOrigin::with_origin(origin(),[&]{return rebuild(left(),right(),std::move(function));});result->copy_tags_from(*this);return result;
 }
 TypeCheckResult StringPredicate::check_input_data_types() const {
@@ -52,22 +52,23 @@ TypeCheckResult StringPredicate::check_input_data_types() const {
     if(!binding_matches_input())return {TypeCheckResult::Kind::Failure,"NATIVE_STRING_PREDICATE_NOT_BOUND",{}};
     return {};
 }
-bool StringPredicate::nullable() const { return !binding_matches_input() || function_->result_nullable() || left()->nullable() || right()->nullable(); }
-bool StringPredicate::null_intolerant() const { return binding_matches_input() && function_->null_intolerant(); }
-bool StringPredicate::deterministic() const { return binding_matches_input() && function_->deterministic() && left()->deterministic() && right()->deterministic(); }
+bool StringPredicate::nullable() const { return !binding_matches_input() || this->function()->result_nullable() || left()->nullable() || right()->nullable(); }
+bool StringPredicate::null_intolerant() const { return binding_matches_input() && this->function()->null_intolerant(); }
+bool StringPredicate::deterministic() const { return binding_matches_input() && this->function()->deterministic() && left()->deterministic() && right()->deterministic(); }
 bool StringPredicate::foldable() const { return deterministic() && left()->foldable() && right()->foldable(); }
-bool StringPredicate::throwable() const { return !binding_matches_input() || function_->throwable() || left()->throwable() || right()->throwable(); }
+bool StringPredicate::throwable() const { return !binding_matches_input() || this->function()->throwable() || left()->throwable() || right()->throwable(); }
 bool StringPredicate::same_parameters(const Expression &expression) const {
     const auto &other=static_cast<const StringPredicate &>(expression);
-    return bool(function_)==bool(other.function_) && (!function_ || function_->equals(*other.function_));
+    return bool(this->function())==bool(other.function()) && (!this->function() || this->function()->equals(*other.function()));
 }
-size_t StringPredicate::parameter_hash() const { return function_?function_->hash_code():0; }
+size_t StringPredicate::parameter_hash() const { return this->function()?this->function()->hash_code():0; }
 bool Length::binding_matches_input() const {
-    return function_ && function_->kind()==kind() && child()->resolved() &&
-        function_->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
+    return this->function() && this->function()->kind()==kind() && child()->resolved() &&
+        this->function()->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
 }
-std::shared_ptr<const Length> Length::with_native_definition(Definition function) const {
-    auto result=CurrentOrigin::with_origin(origin(),[&]{return std::make_shared<Length>(child(),std::move(function));});
+execution::PlanningBorrow<const Length> Length::with_native_definition(Definition function) const {
+    auto access = execution::CurrentAccess::get();
+    auto result=CurrentOrigin::with_origin(origin(),[&]{return NodeFactory<Length>::make(access, child(),std::move(function));});
     result->copy_tags_from(*this);return result;
 }
 Length::InputTypes Length::input_types() const { return {NativeInputType::one_of({NativeInputType::string(),NativeInputType::exact(duckdb::LogicalType::BLOB)})}; }
@@ -78,24 +79,25 @@ TypeCheckResult Length::check_input_data_types() const {
 }
 duckdb::LogicalType Length::data_type() const {
     if(!binding_matches_input())throw std::logic_error("NATIVE_STRING_UNARY_NOT_BOUND");
-    return function_->result_type().native_type;
+    return this->function()->result_type().native_type;
 }
-TypeAnnotationsPtr Length::type_annotations() const { return binding_matches_input()?function_->result_type().annotations:nullptr; }
-bool Length::nullable() const { return !binding_matches_input() || function_->result_nullable() || child()->nullable(); }
-bool Length::null_intolerant() const { return binding_matches_input() && function_->null_intolerant(); }
-bool Length::deterministic() const { return binding_matches_input() && function_->deterministic() && child()->deterministic(); }
+TypeAnnotationsPtr Length::type_annotations() const { return binding_matches_input()?this->function()->result_type().annotations:nullptr; }
+bool Length::nullable() const { return !binding_matches_input() || this->function()->result_nullable() || child()->nullable(); }
+bool Length::null_intolerant() const { return binding_matches_input() && this->function()->null_intolerant(); }
+bool Length::deterministic() const { return binding_matches_input() && this->function()->deterministic() && child()->deterministic(); }
 bool Length::foldable() const { return deterministic() && child()->foldable(); }
-bool Length::throwable() const { return !binding_matches_input() || function_->throwable() || child()->throwable(); }
+bool Length::throwable() const { return !binding_matches_input() || this->function()->throwable() || child()->throwable(); }
 bool Length::same_parameters(const Expression &expression) const {
     const auto &other=static_cast<const Length&>(expression);
-    return bool(function_)==bool(other.function_) && (!function_ || function_->equals(*other.function_));
+    return bool(this->function())==bool(other.function()) && (!this->function() || this->function()->equals(*other.function()));
 }
 bool BitLength::binding_matches_input() const {
-    return function_ && function_->kind()==kind() && child()->resolved() &&
-        function_->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
+    return this->function() && this->function()->kind()==kind() && child()->resolved() &&
+        this->function()->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
 }
-std::shared_ptr<const BitLength> BitLength::with_native_definition(Definition function) const {
-    auto result=CurrentOrigin::with_origin(origin(),[&]{return std::make_shared<BitLength>(child(),std::move(function));});
+execution::PlanningBorrow<const BitLength> BitLength::with_native_definition(Definition function) const {
+    auto access = execution::CurrentAccess::get();
+    auto result=CurrentOrigin::with_origin(origin(),[&]{return NodeFactory<BitLength>::make(access, child(),std::move(function));});
     result->copy_tags_from(*this);return result;
 }
 BitLength::InputTypes BitLength::input_types() const { return {NativeInputType::one_of({NativeInputType::string(),NativeInputType::exact(duckdb::LogicalType::BLOB)})}; }
@@ -106,24 +108,25 @@ TypeCheckResult BitLength::check_input_data_types() const {
 }
 duckdb::LogicalType BitLength::data_type() const {
     if(!binding_matches_input())throw std::logic_error("NATIVE_STRING_UNARY_NOT_BOUND");
-    return function_->result_type().native_type;
+    return this->function()->result_type().native_type;
 }
-TypeAnnotationsPtr BitLength::type_annotations() const { return binding_matches_input()?function_->result_type().annotations:nullptr; }
-bool BitLength::nullable() const { return !binding_matches_input() || function_->result_nullable() || child()->nullable(); }
-bool BitLength::null_intolerant() const { return binding_matches_input() && function_->null_intolerant(); }
-bool BitLength::deterministic() const { return binding_matches_input() && function_->deterministic() && child()->deterministic(); }
+TypeAnnotationsPtr BitLength::type_annotations() const { return binding_matches_input()?this->function()->result_type().annotations:nullptr; }
+bool BitLength::nullable() const { return !binding_matches_input() || this->function()->result_nullable() || child()->nullable(); }
+bool BitLength::null_intolerant() const { return binding_matches_input() && this->function()->null_intolerant(); }
+bool BitLength::deterministic() const { return binding_matches_input() && this->function()->deterministic() && child()->deterministic(); }
 bool BitLength::foldable() const { return deterministic() && child()->foldable(); }
-bool BitLength::throwable() const { return !binding_matches_input() || function_->throwable() || child()->throwable(); }
+bool BitLength::throwable() const { return !binding_matches_input() || this->function()->throwable() || child()->throwable(); }
 bool BitLength::same_parameters(const Expression &expression) const {
     const auto &other=static_cast<const BitLength&>(expression);
-    return bool(function_)==bool(other.function_) && (!function_ || function_->equals(*other.function_));
+    return bool(this->function())==bool(other.function()) && (!this->function() || this->function()->equals(*other.function()));
 }
 bool OctetLength::binding_matches_input() const {
-    return function_ && function_->kind()==kind() && child()->resolved() &&
-        function_->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
+    return this->function() && this->function()->kind()==kind() && child()->resolved() &&
+        this->function()->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
 }
-std::shared_ptr<const OctetLength> OctetLength::with_native_definition(Definition function) const {
-    auto result=CurrentOrigin::with_origin(origin(),[&]{return std::make_shared<OctetLength>(child(),std::move(function));});
+execution::PlanningBorrow<const OctetLength> OctetLength::with_native_definition(Definition function) const {
+    auto access = execution::CurrentAccess::get();
+    auto result=CurrentOrigin::with_origin(origin(),[&]{return NodeFactory<OctetLength>::make(access, child(),std::move(function));});
     result->copy_tags_from(*this);return result;
 }
 OctetLength::InputTypes OctetLength::input_types() const { return {NativeInputType::one_of({NativeInputType::string(),NativeInputType::exact(duckdb::LogicalType::BLOB)})}; }
@@ -134,24 +137,25 @@ TypeCheckResult OctetLength::check_input_data_types() const {
 }
 duckdb::LogicalType OctetLength::data_type() const {
     if(!binding_matches_input())throw std::logic_error("NATIVE_STRING_UNARY_NOT_BOUND");
-    return function_->result_type().native_type;
+    return this->function()->result_type().native_type;
 }
-TypeAnnotationsPtr OctetLength::type_annotations() const { return binding_matches_input()?function_->result_type().annotations:nullptr; }
-bool OctetLength::nullable() const { return !binding_matches_input() || function_->result_nullable() || child()->nullable(); }
-bool OctetLength::null_intolerant() const { return binding_matches_input() && function_->null_intolerant(); }
-bool OctetLength::deterministic() const { return binding_matches_input() && function_->deterministic() && child()->deterministic(); }
+TypeAnnotationsPtr OctetLength::type_annotations() const { return binding_matches_input()?this->function()->result_type().annotations:nullptr; }
+bool OctetLength::nullable() const { return !binding_matches_input() || this->function()->result_nullable() || child()->nullable(); }
+bool OctetLength::null_intolerant() const { return binding_matches_input() && this->function()->null_intolerant(); }
+bool OctetLength::deterministic() const { return binding_matches_input() && this->function()->deterministic() && child()->deterministic(); }
 bool OctetLength::foldable() const { return deterministic() && child()->foldable(); }
-bool OctetLength::throwable() const { return !binding_matches_input() || function_->throwable() || child()->throwable(); }
+bool OctetLength::throwable() const { return !binding_matches_input() || this->function()->throwable() || child()->throwable(); }
 bool OctetLength::same_parameters(const Expression &expression) const {
     const auto &other=static_cast<const OctetLength&>(expression);
-    return bool(function_)==bool(other.function_) && (!function_ || function_->equals(*other.function_));
+    return bool(this->function())==bool(other.function()) && (!this->function() || this->function()->equals(*other.function()));
 }
 bool Ascii::binding_matches_input() const {
-    return function_ && function_->kind()==kind() && child()->resolved() &&
-        function_->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
+    return this->function() && this->function()->kind()==kind() && child()->resolved() &&
+        this->function()->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
 }
-std::shared_ptr<const Ascii> Ascii::with_native_definition(Definition function) const {
-    auto result=CurrentOrigin::with_origin(origin(),[&]{return std::make_shared<Ascii>(child(),std::move(function));});
+execution::PlanningBorrow<const Ascii> Ascii::with_native_definition(Definition function) const {
+    auto access = execution::CurrentAccess::get();
+    auto result=CurrentOrigin::with_origin(origin(),[&]{return NodeFactory<Ascii>::make(access, child(),std::move(function));});
     result->copy_tags_from(*this);return result;
 }
 Ascii::InputTypes Ascii::input_types() const { return {NativeInputType::string()}; }
@@ -162,24 +166,25 @@ TypeCheckResult Ascii::check_input_data_types() const {
 }
 duckdb::LogicalType Ascii::data_type() const {
     if(!binding_matches_input())throw std::logic_error("NATIVE_STRING_UNARY_NOT_BOUND");
-    return function_->result_type().native_type;
+    return this->function()->result_type().native_type;
 }
-TypeAnnotationsPtr Ascii::type_annotations() const { return binding_matches_input()?function_->result_type().annotations:nullptr; }
-bool Ascii::nullable() const { return !binding_matches_input() || function_->result_nullable() || child()->nullable(); }
-bool Ascii::null_intolerant() const { return binding_matches_input() && function_->null_intolerant(); }
-bool Ascii::deterministic() const { return binding_matches_input() && function_->deterministic() && child()->deterministic(); }
+TypeAnnotationsPtr Ascii::type_annotations() const { return binding_matches_input()?this->function()->result_type().annotations:nullptr; }
+bool Ascii::nullable() const { return !binding_matches_input() || this->function()->result_nullable() || child()->nullable(); }
+bool Ascii::null_intolerant() const { return binding_matches_input() && this->function()->null_intolerant(); }
+bool Ascii::deterministic() const { return binding_matches_input() && this->function()->deterministic() && child()->deterministic(); }
 bool Ascii::foldable() const { return deterministic() && child()->foldable(); }
-bool Ascii::throwable() const { return !binding_matches_input() || function_->throwable() || child()->throwable(); }
+bool Ascii::throwable() const { return !binding_matches_input() || this->function()->throwable() || child()->throwable(); }
 bool Ascii::same_parameters(const Expression &expression) const {
     const auto &other=static_cast<const Ascii&>(expression);
-    return bool(function_)==bool(other.function_) && (!function_ || function_->equals(*other.function_));
+    return bool(this->function())==bool(other.function()) && (!this->function() || this->function()->equals(*other.function()));
 }
 bool Chr::binding_matches_input() const {
-    return function_ && function_->kind()==kind() && child()->resolved() &&
-        function_->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
+    return this->function() && this->function()->kind()==kind() && child()->resolved() &&
+        this->function()->input_types()==std::vector<AnnotatedType>{{child()->data_type(),child()->type_annotations()}};
 }
-std::shared_ptr<const Chr> Chr::with_native_definition(Definition function) const {
-    auto result=CurrentOrigin::with_origin(origin(),[&]{return std::make_shared<Chr>(child(),std::move(function));});
+execution::PlanningBorrow<const Chr> Chr::with_native_definition(Definition function) const {
+    auto access = execution::CurrentAccess::get();
+    auto result=CurrentOrigin::with_origin(origin(),[&]{return NodeFactory<Chr>::make(access, child(),std::move(function));});
     result->copy_tags_from(*this);return result;
 }
 Chr::InputTypes Chr::input_types() const { return {NativeInputType::integral()}; }
@@ -190,16 +195,16 @@ TypeCheckResult Chr::check_input_data_types() const {
 }
 duckdb::LogicalType Chr::data_type() const {
     if(!binding_matches_input())throw std::logic_error("NATIVE_STRING_UNARY_NOT_BOUND");
-    return function_->result_type().native_type;
+    return this->function()->result_type().native_type;
 }
-TypeAnnotationsPtr Chr::type_annotations() const { return binding_matches_input()?function_->result_type().annotations:nullptr; }
-bool Chr::nullable() const { return !binding_matches_input() || function_->result_nullable() || child()->nullable(); }
-bool Chr::null_intolerant() const { return binding_matches_input() && function_->null_intolerant(); }
-bool Chr::deterministic() const { return binding_matches_input() && function_->deterministic() && child()->deterministic(); }
+TypeAnnotationsPtr Chr::type_annotations() const { return binding_matches_input()?this->function()->result_type().annotations:nullptr; }
+bool Chr::nullable() const { return !binding_matches_input() || this->function()->result_nullable() || child()->nullable(); }
+bool Chr::null_intolerant() const { return binding_matches_input() && this->function()->null_intolerant(); }
+bool Chr::deterministic() const { return binding_matches_input() && this->function()->deterministic() && child()->deterministic(); }
 bool Chr::foldable() const { return deterministic() && child()->foldable(); }
-bool Chr::throwable() const { return !binding_matches_input() || function_->throwable() || child()->throwable(); }
+bool Chr::throwable() const { return !binding_matches_input() || this->function()->throwable() || child()->throwable(); }
 bool Chr::same_parameters(const Expression &expression) const {
     const auto &other=static_cast<const Chr&>(expression);
-    return bool(function_)==bool(other.function_) && (!function_ || function_->equals(*other.function_));
+    return bool(this->function())==bool(other.function()) && (!this->function() || this->function()->equals(*other.function()));
 }
 } // namespace cspark::catalyst

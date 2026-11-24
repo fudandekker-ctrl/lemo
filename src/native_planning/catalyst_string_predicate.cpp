@@ -1,3 +1,4 @@
+#include "cspark/native_planning/planning_native_snapshot.hpp"
 #include "cspark/native_planning/catalyst_string_predicate.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -38,37 +39,60 @@ bool same_kernels(const d::Expression &a,const d::Expression &b){
     if(left.size()!=right.size())return false;for(size_t i=0;i<left.size();++i)if(!same_kernels(*left[i],*right[i]))return false;return true;
 }
 class Definition final:public c::NativeStringPredicateDefinition{
-public:
-    Definition(c::StringPredicateKind kind,std::vector<c::AnnotatedType> arguments,NativeExpressionSnapshot snapshot,std::string collation,bool nullable,bool null_intolerant)
-        :kind_(kind),arguments_(std::move(arguments)),result_(snapshot.properties.type),snapshot_(std::move(snapshot)),collation_(std::move(collation)),nullable_(nullable),null_intolerant_(null_intolerant),name_(name(kind)){}
-    c::StringPredicateKind kind()const override{return kind_;}
-    std::vector<c::AnnotatedType> input_types()const override{return arguments_;}
-    const c::AnnotatedType &result_type()const override{return result_;}
-    const std::string &debug_name()const override{return name_;}
-    bool result_nullable()const override{return nullable_;}bool null_intolerant()const override{return null_intolerant_;}
-    bool deterministic()const override{return snapshot_.properties.consistent&&!snapshot_.properties.volatile_expression;}bool throwable()const override{return snapshot_.properties.can_throw;}
-    bool equals(const c::NativeScalarFunction &other)const override{
-        const auto *definition=dynamic_cast<const Definition *>(&other);return definition&&kind_==definition->kind_&&arguments_==definition->arguments_&&collation_==definition->collation_&&nullable_==definition->nullable_&&null_intolerant_==definition->null_intolerant_&&same_snapshot(snapshot_,definition->snapshot_);
+    using Fields = c::PlanningFields<c::StringPredicateKind, c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, std::string, bool, bool, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<Definition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &, c::StringPredicateKind kind, std::vector<c::AnnotatedType> arguments, NativeExpressionSnapshot snapshot, std::string collation, bool nullable, bool null_intolerant) {
+        auto value_0 = kind;
+        auto value_1 = c::qualify_native(std::move(arguments));
+        auto value_2 = c::qualify_native(c::AnnotatedType(snapshot.properties.type));
+        auto value_3 = c::qualify_native(std::move(snapshot));
+        auto value_4 = std::move(collation);
+        auto value_5 = nullable;
+        auto value_6 = null_intolerant;
+        auto value_7 = std::string(name(kind));
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6), std::move(value_7)))};
     }
-    size_t hash_code()const override{return std::hash<std::string>{}(snapshot_.payload)^std::hash<std::string>{}(collation_)^(static_cast<size_t>(kind_)<<3);}
+public:
+    Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeStringPredicateDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeStringPredicateDefinition::Trace(v); fields_.Trace(v); }
+    c::StringPredicateKind kind()const override{return stored_kind();}
+    std::vector<c::AnnotatedType> input_types()const override{return stored_arguments();}
+    const c::AnnotatedType &result_type()const override{return stored_result();}
+    const std::string &debug_name()const override{return stored_name();}
+    bool result_nullable()const override{return stored_nullable();}bool null_intolerant()const override{return stored_null_intolerant();}
+    bool deterministic()const override{return stored_snapshot().properties.consistent&&!stored_snapshot().properties.volatile_expression;}bool throwable()const override{return stored_snapshot().properties.can_throw;}
+    bool equals(const c::NativeScalarFunction &other)const override{
+        const auto *definition=dynamic_cast<const Definition *>(&other);return definition&&stored_kind()==definition->stored_kind()&&stored_arguments()==definition->stored_arguments()&&stored_collation()==definition->stored_collation()&&stored_nullable()==definition->stored_nullable()&&stored_null_intolerant()==definition->stored_null_intolerant()&&same_snapshot(stored_snapshot(),definition->stored_snapshot());
+    }
+    size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload)^std::hash<std::string>{}(stored_collation())^(static_cast<size_t>(stored_kind())<<3);}
     d::unique_ptr<d::Expression> restore(d::Connection &connection)const{
-        if(default_collation(connection)!=collation_)throw std::invalid_argument("StringPredicate default collation environment changed");
-        auto current=bind_template(connection,kind_,arguments_);if(introduces_null(*current)!=nullable_ || current->PropagatesNullValues()!=null_intolerant_ || !same_snapshot(snapshot_,snapshot_native_expression(connection,*current)))throw std::invalid_argument("StringPredicate native binding environment changed");
-        auto restored=restore_native_expression(connection,snapshot_);if(!same_kernels(*current,*restored))throw std::invalid_argument("StringPredicate native kernel changed");return restored;
+        if(default_collation(connection)!=stored_collation())throw std::invalid_argument("StringPredicate default collation environment changed");
+        auto current=bind_template(connection,stored_kind(),stored_arguments());if(introduces_null(*current)!=stored_nullable() || current->PropagatesNullValues()!=stored_null_intolerant() || !same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))throw std::invalid_argument("StringPredicate native binding environment changed");
+        auto restored=restore_native_expression(connection,stored_snapshot());if(!same_kernels(*current,*restored))throw std::invalid_argument("StringPredicate native kernel changed");return restored;
     }
 private:
-    const c::StringPredicateKind kind_;const std::vector<c::AnnotatedType> arguments_;const c::AnnotatedType result_;const NativeExpressionSnapshot snapshot_;
-    const std::string collation_;const bool nullable_,null_intolerant_;const std::string name_;
+    const Fields fields_;
+    const c::StringPredicateKind &stored_kind() const { return fields_.get<0>(); }
+    const std::vector<c::AnnotatedType> &stored_arguments() const { return fields_.get<1>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.get<2>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<3>().get(); }
+    const std::string &stored_collation() const { return fields_.get<4>(); }
+    const bool &stored_nullable() const { return fields_.get<5>(); }
+    const bool &stored_null_intolerant() const { return fields_.get<6>(); }
+    const std::string &stored_name() const { return fields_.get<7>(); }
+
 };
 }
-std::shared_ptr<const c::StringPredicate> bind_native_string_predicate(d::Connection &connection,const std::shared_ptr<const c::StringPredicate> &expression){
+execution::PlanningBorrow<const c::StringPredicate> bind_native_string_predicate(d::Connection &connection,const execution::PlanningBorrow<const c::StringPredicate> &expression){
+    auto access = execution::CurrentAccess::get();
     if(!expression || !expression->children_resolved())throw std::invalid_argument("StringPredicate requires resolved children");
-    const auto types=c::ExpectsInputTypes::check_input_data_types(expression->children(),expression->input_types());if(types.is_failure())throw std::invalid_argument(types.message);
+    const auto types=c::ExpectsInputTypes::check_input_data_types(c::Expression::Children(expression->children().begin(), expression->children().end()),expression->input_types());if(types.is_failure())throw std::invalid_argument(types.message);
     std::vector<c::AnnotatedType> arguments;for(const auto &child:expression->children())arguments.push_back({child->data_type(),child->type_annotations()});
     auto native=bind_template(connection,expression->kind(),arguments);if(!native->GetReturnType().EqualsIncludingCollation(d::LogicalType::BOOLEAN))throw std::invalid_argument("StringPredicate native result is not BOOLEAN");
-    return expression->with_native_definition(std::make_shared<Definition>(expression->kind(),arguments,snapshot_native_expression(connection,*native),default_collation(connection),introduces_null(*native),native->PropagatesNullValues()));
+    return expression->with_native_definition(c::NodeFactory<Definition>::make(access, expression->kind(),arguments,snapshot_native_expression(connection,*native),default_collation(connection),introduces_null(*native),native->PropagatesNullValues()));
 }
 d::unique_ptr<d::Expression> restore_native_string_predicate(d::Connection &connection,const c::StringPredicate &expression){
-    const auto *definition=expression.binding_matches_input()?dynamic_cast<const Definition *>(expression.function().get()):nullptr;if(!definition)throw std::invalid_argument("StringPredicate requires a valid native definition provider");return definition->restore(connection);
+    const auto *definition=expression.binding_matches_input()?dynamic_cast<const Definition *>(expression.function().operator->()):nullptr;if(!definition)throw std::invalid_argument("StringPredicate requires a valid native definition provider");return definition->restore(connection);
 }
 } // namespace cspark

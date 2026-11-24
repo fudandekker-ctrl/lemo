@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/expressions/expression.hpp"
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
 #include <functional>
@@ -25,7 +26,7 @@ class Aggregate;
 // Native type capability is supplied by the query's semantic binding context.
 class ExprUtils {
 public:
-    using GroupingTypeCheck = std::function<TypeCheckResult(const duckdb::LogicalType &)>;
+    using GroupingTypeCheck = PlanningClosure<TypeCheckResult(const duckdb::LogicalType &)>;
     static void assert_valid_aggregation(const Aggregate &, const GroupingTypeCheck & = {});
 };
 } // namespace cspark::catalyst

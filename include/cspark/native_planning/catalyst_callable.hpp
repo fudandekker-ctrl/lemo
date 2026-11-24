@@ -9,7 +9,7 @@ catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &, const std
 // Type-only scalar binding for the complete argument sequence, including zero
 // arguments. Constant-dependent binding and logical result annotations need
 // their own qualified provider; this entry never evaluates actual children.
-std::shared_ptr<const catalyst::NativeScalarFunction> bind_native_scalar_function(
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scalar_function(
     duckdb::Connection &, const std::string &schema, const std::string &name,
     std::vector<catalyst::AnnotatedType> arguments);
 // Empty optional means no key transformation is needed. Nonempty definitions

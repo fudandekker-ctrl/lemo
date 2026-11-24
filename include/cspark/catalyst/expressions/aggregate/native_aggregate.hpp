@@ -21,7 +21,7 @@ namespace cspark::catalyst {
 // Backend-owned bound calculation definition. Argument slots are the logical
 // call inputs; native binding may derive additional children from those slots.
 // No connection, function pointer, live state or evaluation API is stored here.
-class NativeAggregateDefinition {
+class NativeAggregateDefinition : public execution::PlanningHeapObject {
 public:
     virtual ~NativeAggregateDefinition() = default;
     virtual const std::vector<AnnotatedType> &argument_types() const = 0;
@@ -29,7 +29,7 @@ public:
     virtual const duckdb::LogicalType &state_type() const = 0;
     virtual const std::string &name() const = 0;
     virtual bool nullable() const { return true; }
-    virtual std::shared_ptr<const Literal> default_result() const { return {}; }
+    virtual PlanningBorrow<const Literal> default_result() const { return {}; }
     virtual bool deterministic() const = 0;
     virtual bool throwable() const = 0;
     virtual bool order_dependent() const = 0;
@@ -39,41 +39,48 @@ public:
     virtual std::vector<TreePattern> node_patterns() const { return {}; }
     virtual bool equals(const NativeAggregateDefinition &) const = 0;
     virtual size_t hash_code() const = 0;
+protected:
+    explicit NativeAggregateDefinition(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
 class NativeAggregateFunction final : public AggregateFunction {
+    using StoredChildren = std::vector<cppgc::Member<const Expression>>;
+    using StoredBuffers = std::vector<cppgc::Member<const AttributeReference>>;
+    using Fields = PlanningFields<StoredChildren, cppgc::Member<const NativeAggregateDefinition>, StoredBuffers, StoredBuffers>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    friend struct NodeFactory<NativeAggregateFunction>;
+    static GCArgs prepare(PlanningOwnerAccess &, Children, PlanningBorrow<const NativeAggregateDefinition>);
 public:
-    NativeAggregateFunction(Children, std::shared_ptr<const NativeAggregateDefinition>);
-    const Children &children() const override { return children_; }
-    const auto &definition() const { return definition_; }
+    NativeAggregateFunction(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    PlanningBorrow<const NativeAggregateDefinition> definition() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    void Trace(cppgc::Visitor *visitor) const override { AggregateFunction::Trace(visitor); fields_.Trace(visitor); }
     bool binding_matches_input() const;
     bool resolved() const override { return binding_matches_input(); }
     TypeCheckResult check_input_data_types() const override;
-    duckdb::LogicalType data_type() const override { return definition_->result_type().native_type; }
-    TypeAnnotationsPtr type_annotations() const override { return definition_->result_type().annotations; }
-    bool nullable() const override { return definition_->nullable(); }
-    std::shared_ptr<const Literal> default_result() const override { return definition_->default_result(); }
-    bool deterministic() const override { return binding_matches_input() && definition_->deterministic() && Expression::deterministic(); }
-    bool throwable() const override { return !binding_matches_input() || definition_->throwable() || Expression::throwable(); }
-    bool order_dependent() const { return definition_->order_dependent(); }
-    bool duplicate_agnostic() const override { return binding_matches_input() && definition_->duplicate_agnostic(); }
-    bool sort_order_irrelevant() const override { return binding_matches_input() && definition_->sort_order_irrelevant(); }
+    duckdb::LogicalType data_type() const override { return definition()->result_type().native_type; }
+    TypeAnnotationsPtr type_annotations() const override { return definition()->result_type().annotations; }
+    bool nullable() const override { return definition()->nullable(); }
+    PlanningBorrow<const Literal> default_result() const override { return definition()->default_result(); }
+    bool deterministic() const override { return binding_matches_input() && definition()->deterministic() && Expression::deterministic(); }
+    bool throwable() const override { return !binding_matches_input() || definition()->throwable() || Expression::throwable(); }
+    bool order_dependent() const { return definition()->order_dependent(); }
+    bool duplicate_agnostic() const override { return binding_matches_input() && definition()->duplicate_agnostic(); }
+    bool sort_order_irrelevant() const override { return binding_matches_input() && definition()->sort_order_irrelevant(); }
     duckdb::LogicalType agg_buffer_schema() const override;
     BufferAttributes agg_buffer_attributes() const override;
     BufferAttributes input_agg_buffer_attributes() const override;
     std::string node_name() const override { return "NativeAggregateFunction"; }
-    std::string pretty_name() const override { return definition_->name(); }
+    std::string pretty_name() const override { return definition()->name(); }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
-    std::vector<TreePattern> node_patterns() const override { return definition_->node_patterns(); }
+    std::vector<TreePattern> node_patterns() const override { return definition()->node_patterns(); }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return definition_->hash_code(); }
+    size_t parameter_hash() const override { return definition()->hash_code(); }
     Ptr copy_with_children(Children) const override;
 private:
     void require_binding() const;
-    const Children children_;
-    const std::shared_ptr<const NativeAggregateDefinition> definition_;
-    const BufferAttributes buffers_, input_buffers_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

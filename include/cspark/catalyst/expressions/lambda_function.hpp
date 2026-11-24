@@ -21,21 +21,27 @@
 
 namespace cspark::catalyst {
 class UnresolvedNamedLambdaVariable final : public LeafLike<NamedExpression>, public LeafExpressionMarker, public detail::UnevaluableMarker {
+private:
+    using Fields = PlanningFields<std::vector<std::string>, std::string>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<NamedExpression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<UnresolvedNamedLambdaVariable>;
+    static Prepared prepare(PlanningOwnerAccess &, std::vector<std::string>);
 public:
-    explicit UnresolvedNamedLambdaVariable(std::vector<std::string> name_parts);
-    const auto &name_parts() const { return parts_; }
-    const std::string &name() const override { return name_; }
+    UnresolvedNamedLambdaVariable(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    const auto &name_parts() const { return fields_.get<0>(); }
+    const std::string &name() const override { return fields_.get<1>(); }
     ExprId expr_id() const override;
     duckdb::LogicalType data_type() const override;
     bool nullable() const override;
     const std::vector<std::string> &qualifier() const override;
     AttributePtr to_attribute() const override;
-    std::shared_ptr<const NamedExpression> new_instance() const override;
+    NamedExpressionPtr new_instance() const override;
     bool resolved() const override { return false; }
     std::string node_name() const override { return "UnresolvedNamedLambdaVariable"; }
-    std::string simple_string(size_t = 25) const override { return "lambda '" + name_; }
-    std::string sql() const override { return name_; }
-    std::string arg_string(size_t) const override { return name_; }
+    std::string simple_string(size_t = 25) const override { return "lambda '" + name(); }
+    std::string sql() const override { return fields_.get<1>(); }
+    std::string arg_string(size_t) const override { return fields_.get<1>(); }
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
     static std::string fresh_var_name(const std::string &);
@@ -45,27 +51,42 @@ protected:
     Ptr copy_with_children(Children) const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::LAMBDA_VARIABLE}; }
 private:
-    const std::vector<std::string> parts_;
-    const std::string name_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { LeafLike<NamedExpression>::Trace(v); fields_.Trace(v); }
 };
 // Source AtomicReference's identity only. Execution values never live here.
-struct LambdaVariableIdentity final {};
+class LambdaVariableIdentity final : public execution::PlanningHeapObject {
+    struct GCArgs {};
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<LambdaVariableIdentity>;
+    static Prepared prepare(PlanningOwnerAccess &) { return {{}}; }
+public:
+    LambdaVariableIdentity(PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
+};
 class NamedLambdaVariable final : public LeafLike<NamedExpression>, public LeafExpressionMarker {
 public:
-    using Identity = std::shared_ptr<const LambdaVariableIdentity>;
-    NamedLambdaVariable(std::string name, duckdb::LogicalType type, bool nullable,
-        ExprId id = ExprId::new_expr_id(), Identity identity = std::make_shared<LambdaVariableIdentity>(),
-        TypeAnnotationsPtr annotations = {});
-    const std::string &name() const override { return name_; }
-    ExprId expr_id() const override { return id_; }
-    duckdb::LogicalType data_type() const override { return type_; }
-    TypeAnnotationsPtr type_annotations() const override { return annotations_; }
-    bool nullable() const override { return nullable_; }
-    const std::vector<std::string> &qualifier() const override { return qualifier_; }
-    const Identity &value_identity() const { return identity_; }
+    using Identity = PlanningBorrow<const LambdaVariableIdentity>;
+private:
+    using Fields = PlanningFields<std::string, QualifiedNative<duckdb::LogicalType>, bool, ExprId,
+        cppgc::Member<const LambdaVariableIdentity>, QualifiedNative<TypeAnnotationsPtr>, std::vector<std::string>>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<NamedExpression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<NamedLambdaVariable>;
+    static Prepared prepare(PlanningOwnerAccess &, std::string, duckdb::LogicalType, bool,
+        ExprId = ExprId::new_expr_id(), std::optional<Identity> = {}, TypeAnnotationsPtr = {});
+public:
+    NamedLambdaVariable(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    const std::string &name() const override { return fields_.get<0>(); }
+    ExprId expr_id() const override { return fields_.get<3>(); }
+    duckdb::LogicalType data_type() const override { return fields_.get<1>().get(); }
+    TypeAnnotationsPtr type_annotations() const override { return fields_.get<5>().get(); }
+    bool nullable() const override { return fields_.get<2>(); }
+    const std::vector<std::string> &qualifier() const override { return fields_.get<6>(); }
+    Identity value_identity() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<4>()); }
     AttributePtr to_attribute() const override;
     AttributeSet references() const override;
-    std::shared_ptr<const NamedExpression> new_instance() const override;
+    NamedExpressionPtr new_instance() const override;
     std::string node_name() const override { return "NamedLambdaVariable"; }
     std::string simple_string(size_t = 25) const override;
     std::string arg_string(size_t fields) const override { return simple_string(fields); }
@@ -76,23 +97,29 @@ protected:
     size_t parameter_hash() const override;
     Ptr copy_with_children(Children) const override;
 private:
-    const std::string name_;
-    const duckdb::LogicalType type_;
-    const bool nullable_;
-    const ExprId id_;
-    const Identity identity_;
-    const TypeAnnotationsPtr annotations_;
-    const std::vector<std::string> qualifier_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { LeafLike<NamedExpression>::Trace(v); fields_.Trace(v); }
+
 };
 class LambdaFunction final : public Expression {
 public:
-    using Arguments = std::vector<std::shared_ptr<const NamedExpression>>;
-    LambdaFunction(Ptr function, Arguments arguments, bool hidden = false);
-    const Ptr &function() const { return children_[0]; }
-    const Arguments &arguments() const { return arguments_; }
-    bool hidden() const { return hidden_; }
+    using Arguments = std::vector<NamedExpressionPtr>;
+private:
+    using Fields = PlanningFields<std::vector<cppgc::Member<const NamedExpression>>, bool,
+        std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<LambdaFunction>;
+    static Prepared prepare(PlanningOwnerAccess &, Ptr, Arguments, bool = false);
+public:
+    LambdaFunction(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Ptr function() const { return children()[0]; }
+    PlanningChildrenView<const NamedExpression> arguments() const { return member_view(fields_.get<0>()); }
+    bool hidden() const { return fields_.get<1>(); }
     bool bound() const;
-    const Children &children() const override { return children_; }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<2>()); }
+    void Trace(cppgc::Visitor *v) const override { Expression::Trace(v); fields_.Trace(v); }
     duckdb::LogicalType data_type() const override { return function()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return function()->type_annotations(); }
     bool nullable() const override { return function()->nullable(); }
@@ -101,15 +128,13 @@ public:
     std::string arg_string(size_t fields) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
-    static const std::shared_ptr<const LambdaFunction> &identity();
+    static PlanningBorrow<const LambdaFunction> identity();
 protected:
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return hidden_; }
+    size_t parameter_hash() const override { return hidden(); }
     Ptr copy_with_children(Children) const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::LAMBDA_FUNCTION}; }
 private:
-    const Arguments arguments_;
-    const bool hidden_;
-    const Children children_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

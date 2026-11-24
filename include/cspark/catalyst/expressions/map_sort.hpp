@@ -22,16 +22,27 @@
 namespace cspark::catalyst {
 enum class NativeMapFunctionKind { Sort, FromArrays };
 class NativeMapFunctionDefinition : public NativeScalarFunction {
+protected:
+    explicit NativeMapFunctionDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
 public:
     virtual NativeMapFunctionKind kind() const = 0;
 };
 class MapSort final : public InputTypesExpression<UnaryExpression> {
+    using Fields = PlanningFields<cppgc::Member<const NativeMapFunctionDefinition>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<MapSort>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr base, execution::PlanningBorrow<const NativeMapFunctionDefinition> definition = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(base)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(access.member(definition)))}};
+    }
 public:
-    using Definition = std::shared_ptr<const NativeMapFunctionDefinition>;
-    explicit MapSort(Ptr base, Definition definition = {})
-        : InputTypesExpression(std::move(base)), definition_(std::move(definition)) {}
-    const Ptr &base() const { return child(); }
-    const Definition &definition() const { return definition_; }
+    using Definition = execution::PlanningBorrow<const NativeMapFunctionDefinition>;
+    MapSort(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InputTypesExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    Ptr base() const { return child(); }
+    execution::PlanningBorrow<const NativeMapFunctionDefinition> definition() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
     InputTypes input_types() const override { return {NativeInputType::map()}; }
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
@@ -49,18 +60,29 @@ public:
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return std::make_shared<MapSort>(children.at(0), definition_); }
+    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<MapSort>::make(access, children.at(0), definition()); }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return definition_ ? definition_->hash_code() : 0; }
+    size_t parameter_hash() const override { return definition() ? definition()->hash_code() : 0; }
 private:
-    const Definition definition_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { InputTypesExpression<UnaryExpression>::Trace(v); fields_.Trace(v); }
 };
 class MapFromArrays final : public InputTypesExpression<BinaryExpression> {
+    using Fields = PlanningFields<cppgc::Member<const NativeMapFunctionDefinition>>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<MapFromArrays>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, execution::PlanningBorrow<const NativeMapFunctionDefinition> definition = {}) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(left), std::move(right)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(access.member(definition)))}};
+    }
 public:
-    using Definition = std::shared_ptr<const NativeMapFunctionDefinition>;
-    MapFromArrays(Ptr left, Ptr right, Definition definition = {})
-        : InputTypesExpression(std::move(left), std::move(right)), definition_(std::move(definition)) {}
-    const Definition &definition() const { return definition_; }
+    using Definition = execution::PlanningBorrow<const NativeMapFunctionDefinition>;
+    MapFromArrays(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InputTypesExpression<BinaryExpression>(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    execution::PlanningBorrow<const NativeMapFunctionDefinition> definition() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
     InputTypes input_types() const override { return {NativeInputType::array(), NativeInputType::array()}; }
     duckdb::LogicalType data_type() const override;
     TypeAnnotationsPtr type_annotations() const override;
@@ -78,11 +100,13 @@ public:
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return std::make_shared<MapFromArrays>(children.at(0), children.at(1), definition_); }
+    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<MapFromArrays>::make(access, children.at(0), children.at(1), definition()); }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return definition_ ? definition_->hash_code() : 0; }
+    size_t parameter_hash() const override { return definition() ? definition()->hash_code() : 0; }
 private:
-    const Definition definition_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { InputTypesExpression<BinaryExpression>::Trace(v); fields_.Trace(v); }
 };
 // Query-owned native type semantics and expression construction. The decision
 // covers the whole annotated type: native ordered MAP must not be normalized

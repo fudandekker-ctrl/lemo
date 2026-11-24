@@ -1,57 +1,68 @@
 #include "cspark/native_planning/catalyst_callable.hpp"
+#include "cspark/native_planning/planning_native_snapshot.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 namespace cspark {
 namespace {
 class NativeExpressionFunction final : public catalyst::NativeScalarFunction {
+    using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>>;
+    struct GCArgs { Fields fields; };
+    friend struct catalyst::NodeFactory<NativeExpressionFunction>;
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name, std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot) {
+        auto identity = catalyst::ExprId::new_expr_id();
+        auto stored_arguments = catalyst::qualify_native(std::move(arguments));
+        auto result = catalyst::qualify_native(catalyst::AnnotatedType(snapshot.properties.type));
+        auto stored_snapshot = catalyst::qualify_native(std::move(snapshot));
+        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_arguments), std::move(result), std::move(stored_snapshot)))};
+    }
 public:
-    NativeExpressionFunction(std::string name, std::vector<catalyst::AnnotatedType> arguments, NativeExpressionSnapshot snapshot)
-        : identity_(catalyst::ExprId::new_expr_id()), name_(std::move(name)), arguments_(std::move(arguments)),
-          result_(snapshot.properties.type), snapshot_(std::move(snapshot)) {}
-    std::vector<catalyst::AnnotatedType> input_types() const override { return arguments_; }
-    const catalyst::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { return name_; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
+    NativeExpressionFunction(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept : catalyst::NativeScalarFunction(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { catalyst::NativeScalarFunction::Trace(visitor); fields_.Trace(visitor); }
+    std::vector<catalyst::AnnotatedType> input_types() const override { return fields_.get<2>().get(); }
+    const catalyst::AnnotatedType &result_type() const override { return fields_.get<3>().get(); }
+    const std::string &debug_name() const override { return fields_.get<1>(); }
+    bool deterministic() const override { return fields_.get<4>().get().properties.consistent && !fields_.get<4>().get().properties.volatile_expression; }
+    bool throwable() const override { return fields_.get<4>().get().properties.can_throw; }
     bool equals(const catalyst::NativeScalarFunction &other) const override {
         const auto *native = dynamic_cast<const NativeExpressionFunction *>(&other);
-        return native && identity_ == native->identity_ && name_ == native->name_ && arguments_ == native->arguments_ && result_ == native->result_ &&
-            snapshot_.version == native->snapshot_.version && snapshot_.dialect_compatibility_mode == native->snapshot_.dialect_compatibility_mode &&
-            snapshot_.build == native->snapshot_.build && snapshot_.payload == native->snapshot_.payload;
+        return native && fields_.get<0>() == native->fields_.get<0>() && fields_.get<1>() == native->fields_.get<1>() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>().get() == native->fields_.get<3>().get() &&
+            fields_.get<4>().get().version == native->fields_.get<4>().get().version && fields_.get<4>().get().dialect_compatibility_mode == native->fields_.get<4>().get().dialect_compatibility_mode &&
+            fields_.get<4>().get().build == native->fields_.get<4>().get().build && fields_.get<4>().get().payload == native->fields_.get<4>().get().payload;
     }
-    size_t hash_code() const override { return identity_.hash_code() ^ std::hash<std::string>{}(snapshot_.payload); }
-    const NativeExpressionSnapshot &snapshot() const { return snapshot_; }
+    size_t hash_code() const override { return fields_.get<0>().hash_code() ^ std::hash<std::string>{}(fields_.get<4>().get().payload); }
+    const NativeExpressionSnapshot &snapshot() const { return fields_.get<4>().get(); }
 private:
-    const catalyst::ExprId identity_;
-    const std::string name_;
-    const std::vector<catalyst::AnnotatedType> arguments_;
-    const catalyst::AnnotatedType result_;
-    const NativeExpressionSnapshot snapshot_;
+    const Fields fields_;
 };
 class NativeExpressionCallable final : public catalyst::NativeScalarCallable {
+    using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>, bool>;
+    struct GCArgs { Fields fields; };
+    friend struct catalyst::NodeFactory<NativeExpressionCallable>;
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &, std::string name, catalyst::AnnotatedType argument, NativeExpressionSnapshot snapshot, bool grouping = false) {
+        auto identity = catalyst::ExprId::new_expr_id();
+        auto stored_argument = catalyst::qualify_native(std::move(argument));
+        auto result = catalyst::qualify_native(catalyst::AnnotatedType(snapshot.properties.type));
+        auto stored_snapshot = catalyst::qualify_native(std::move(snapshot));
+        return {Fields(std::make_tuple(identity, std::move(name), std::move(stored_argument), std::move(result), std::move(stored_snapshot), grouping))};
+    }
 public:
-    NativeExpressionCallable(std::string name, catalyst::AnnotatedType argument, NativeExpressionSnapshot snapshot, bool grouping = false)
-        : identity_(catalyst::ExprId::new_expr_id()), name_(std::move(name)), argument_(std::move(argument)),
-          result_(snapshot.properties.type), snapshot_(std::move(snapshot)), grouping_(grouping) {}
-    catalyst::ExprId identity() const override { return identity_; }
-    const catalyst::AnnotatedType &argument_type() const override { return argument_; }
-    const catalyst::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { return name_; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
+    NativeExpressionCallable(catalyst::PlanningOwnerAccess &access, GCArgs &&args) noexcept : catalyst::NativeScalarCallable(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { catalyst::NativeScalarCallable::Trace(visitor); fields_.Trace(visitor); }
+    catalyst::ExprId identity() const override { return fields_.get<0>(); }
+    const catalyst::AnnotatedType &argument_type() const override { return fields_.get<2>().get(); }
+    const catalyst::AnnotatedType &result_type() const override { return fields_.get<3>().get(); }
+    const std::string &debug_name() const override { return fields_.get<1>(); }
+    bool deterministic() const override { return fields_.get<4>().get().properties.consistent && !fields_.get<4>().get().properties.volatile_expression; }
+    bool throwable() const override { return fields_.get<4>().get().properties.can_throw; }
     bool equals(const catalyst::NativeScalarCallable &other) const override {
         const auto *native = dynamic_cast<const NativeExpressionCallable *>(&other);
-        return native && identity_ == native->identity_ && argument_ == native->argument_ && result_ == native->result_ &&
-            grouping_ == native->grouping_ && snapshot_.version == native->snapshot_.version && snapshot_.dialect_compatibility_mode == native->snapshot_.dialect_compatibility_mode && snapshot_.build == native->snapshot_.build && snapshot_.payload == native->snapshot_.payload;
+        return native && fields_.get<0>() == native->fields_.get<0>() && fields_.get<2>().get() == native->fields_.get<2>().get() && fields_.get<3>().get() == native->fields_.get<3>().get() &&
+            fields_.get<5>() == native->fields_.get<5>() && fields_.get<4>().get().version == native->fields_.get<4>().get().version && fields_.get<4>().get().dialect_compatibility_mode == native->fields_.get<4>().get().dialect_compatibility_mode && fields_.get<4>().get().build == native->fields_.get<4>().get().build && fields_.get<4>().get().payload == native->fields_.get<4>().get().payload;
     }
-    size_t hash_code() const override { return identity_.hash_code() ^ std::hash<std::string>{}(snapshot_.payload); }
-    const NativeExpressionSnapshot &snapshot() const { return snapshot_; }
-    bool grouping() const { return grouping_; }
+    size_t hash_code() const override { return fields_.get<0>().hash_code() ^ std::hash<std::string>{}(fields_.get<4>().get().payload); }
+    const NativeExpressionSnapshot &snapshot() const { return fields_.get<4>().get(); }
+    bool grouping() const { return fields_.get<5>(); }
 private:
-    const catalyst::ExprId identity_;
-    const std::string name_;
-    const catalyst::AnnotatedType argument_, result_;
-    const NativeExpressionSnapshot snapshot_;
-    const bool grouping_;
+    const Fields fields_;
 };
 }
 catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &connection, const std::string &schema,
@@ -61,9 +72,10 @@ catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &connection,
     inputs.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(argument.native_type, 0));
     auto expression = bind_native_scalar(connection, schema, name, std::move(inputs));
     auto snapshot = snapshot_native_expression(connection, *expression);
-    return std::make_shared<NativeExpressionCallable>(schema + "." + name, std::move(argument), std::move(snapshot));
+    auto access = execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeExpressionCallable>::make(access, schema + "." + name, std::move(argument), std::move(snapshot));
 }
-std::shared_ptr<const catalyst::NativeScalarFunction> bind_native_scalar_function(duckdb::Connection &connection,
+catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scalar_function(duckdb::Connection &connection,
     const std::string &schema, const std::string &name, std::vector<catalyst::AnnotatedType> arguments) {
     duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> inputs;
     for (size_t i = 0; i < arguments.size(); ++i) {
@@ -73,14 +85,16 @@ std::shared_ptr<const catalyst::NativeScalarFunction> bind_native_scalar_functio
     }
     auto expression = bind_native_scalar(connection, schema, name, std::move(inputs));
     auto snapshot = snapshot_native_expression(connection, *expression);
-    return std::make_shared<NativeExpressionFunction>(schema + "." + name, std::move(arguments), std::move(snapshot));
+    auto access = execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeExpressionFunction>::make(access, schema + "." + name, std::move(arguments), std::move(snapshot));
 }
 std::optional<catalyst::NativeCallablePtr> bind_native_grouping_callable(duckdb::Connection &connection, catalyst::AnnotatedType argument) {
     auto prepared = prepare_native_grouping_key(connection,
         duckdb::make_uniq<duckdb::BoundReferenceExpression>(argument.native_type,0));
     if (!prepared.requires_representative) return {};
     auto snapshot = snapshot_native_expression(connection,*prepared.key);
-    return std::make_shared<NativeExpressionCallable>("native_grouping_key",std::move(argument),std::move(snapshot),true);
+    auto access = execution::CurrentAccess::get();
+    return catalyst::NodeFactory<NativeExpressionCallable>::make(access, "native_grouping_key",std::move(argument),std::move(snapshot),true);
 }
 bool is_native_grouping_callable(const catalyst::NativeScalarFunction &function) {
     const auto *native = dynamic_cast<const NativeExpressionCallable *>(&function);

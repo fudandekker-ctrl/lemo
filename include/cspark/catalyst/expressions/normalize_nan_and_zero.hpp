@@ -6,14 +6,26 @@
 #include "cspark/catalyst/expressions/native_callable.hpp"
 namespace cspark::catalyst {
 // The native backend owns normalization. This interface has no value evaluator.
-class NativeNormalizeNaNAndZeroDefinition : public NativeScalarFunction {};
+class NativeNormalizeNaNAndZeroDefinition : public NativeScalarFunction {
+protected:
+    explicit NativeNormalizeNaNAndZeroDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
+};
 class NormalizeNaNAndZero final : public InputTypesExpression<UnaryExpression> {
+    using Fields = PlanningFields<cppgc::Member<const NativeNormalizeNaNAndZeroDefinition>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<NormalizeNaNAndZero>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, execution::PlanningBorrow<const NativeNormalizeNaNAndZeroDefinition> function = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(access.member(function)))}};
+    }
 public:
-    using Definition = std::shared_ptr<const NativeNormalizeNaNAndZeroDefinition>;
-    explicit NormalizeNaNAndZero(Ptr child, Definition function = {})
-        : InputTypesExpression(std::move(child)), function_(std::move(function)) {}
-    const Definition &function() const { return function_; }
-    std::shared_ptr<const NormalizeNaNAndZero> with_native_definition(Definition) const;
+    using Definition = execution::PlanningBorrow<const NativeNormalizeNaNAndZeroDefinition>;
+    NormalizeNaNAndZero(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InputTypesExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    execution::PlanningBorrow<const NativeNormalizeNaNAndZeroDefinition> function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    execution::PlanningBorrow<const NormalizeNaNAndZero> with_native_definition(Definition) const;
     bool binding_matches_input() const;
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
@@ -34,8 +46,10 @@ public:
 protected:
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return function_?function_->hash_code():0; }
+    size_t parameter_hash() const override { return function()?function()->hash_code():0; }
 private:
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { InputTypesExpression<UnaryExpression>::Trace(v); fields_.Trace(v); }
 };
 } // namespace cspark::catalyst

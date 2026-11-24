@@ -1,3 +1,4 @@
+#include "cspark/native_planning/planning_native_snapshot.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -75,49 +76,65 @@ d::unique_ptr<d::Expression> program(d::Connection &connection, Kind kind, const
     return builtin(connection, "map_from_entries", std::move(rebuilding));
 }
 class Definition final : public c::NativeMapFunctionDefinition {
+    using Fields = c::PlanningFields<Kind, c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<Definition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &, Kind kind, std::vector<c::AnnotatedType> inputs, c::AnnotatedType result, NativeExpressionSnapshot snapshot) {
+        auto value_0 = kind;
+        auto value_1 = c::qualify_native(std::move(inputs));
+        auto value_2 = c::qualify_native(std::move(result));
+        auto value_3 = c::qualify_native(std::move(snapshot));
+        auto value_4 = std::string("native_map_function");
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4)))};
+    }
 public:
-    Definition(Kind kind, std::vector<c::AnnotatedType> inputs, c::AnnotatedType result, NativeExpressionSnapshot snapshot)
-        : kind_(kind), inputs_(std::move(inputs)), result_(std::move(result)), snapshot_(std::move(snapshot)) {}
-    Kind kind() const override { return kind_; }
-    std::vector<c::AnnotatedType> input_types() const override { return inputs_; }
-    const c::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { return name_; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
+    Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeMapFunctionDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeMapFunctionDefinition::Trace(v); fields_.Trace(v); }
+    Kind kind() const override { return stored_kind(); }
+    std::vector<c::AnnotatedType> input_types() const override { return stored_inputs(); }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
+    const std::string &debug_name() const override { return stored_name(); }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *o = dynamic_cast<const Definition *>(&other);
-        return o && kind_ == o->kind_ && inputs_ == o->inputs_ && result_ == o->result_ && same_snapshot(snapshot_, o->snapshot_);
+        return o && stored_kind() == o->stored_kind() && stored_inputs() == o->stored_inputs() && stored_result() == o->stored_result() && same_snapshot(stored_snapshot(), o->stored_snapshot());
     }
-    size_t hash_code() const override { return static_cast<size_t>(kind_) ^ std::hash<std::string>{}(snapshot_.payload); }
+    size_t hash_code() const override { return static_cast<size_t>(stored_kind()) ^ std::hash<std::string>{}(stored_snapshot().payload); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
-        auto current = program(connection, kind_, inputs_);
-        if (!same_snapshot(snapshot_native_expression(connection, *current), snapshot_))
+        auto current = program(connection, stored_kind(), stored_inputs());
+        if (!same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
             throw std::invalid_argument("Native MAP binding environment changed; rebind expression");
-        return restore_native_expression(connection, snapshot_);
+        return restore_native_expression(connection, stored_snapshot());
     }
 private:
-    const Kind kind_;
-    const std::vector<c::AnnotatedType> inputs_;
-    const c::AnnotatedType result_;
-    const NativeExpressionSnapshot snapshot_;
-    const std::string name_ = "native_map_function";
+    const Fields fields_;
+    const Kind &stored_kind() const { return fields_.get<0>(); }
+    const std::vector<c::AnnotatedType> &stored_inputs() const { return fields_.get<1>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.get<2>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<3>().get(); }
+    const std::string &stored_name() const { return fields_.get<4>(); }
+
 };
-std::shared_ptr<const Definition> definition(d::Connection &connection, Kind kind, std::vector<c::AnnotatedType> types, c::AnnotatedType result) {
+execution::PlanningBorrow<const Definition> definition(d::Connection &connection, Kind kind, std::vector<c::AnnotatedType> types, c::AnnotatedType result) {
+    auto access = execution::CurrentAccess::get();
     auto expression = program(connection, kind, types);
     if (!expression->GetReturnType().EqualsIncludingCollation(result.native_type))
         throw std::invalid_argument("Native MAP function changed planned result type");
-    return std::make_shared<Definition>(kind, std::move(types), std::move(result), snapshot_native_expression(connection, *expression));
+    return c::NodeFactory<Definition>::make(access, kind, std::move(types), std::move(result), snapshot_native_expression(connection, *expression));
 }
 }
-std::shared_ptr<const c::MapSort> bind_native_map_sort(d::Connection &connection, const std::shared_ptr<const c::MapSort> &e) {
+execution::PlanningBorrow<const c::MapSort> bind_native_map_sort(d::Connection &connection, const execution::PlanningBorrow<const c::MapSort> &e) {
+    auto access = execution::CurrentAccess::get();
     if (!e || !e->child()->resolved()) throw std::invalid_argument("MapSort requires resolved native input");
     c::AnnotatedType type(e->child()->data_type(), e->child()->type_annotations());
-    return std::make_shared<c::MapSort>(e->child(), definition(connection, Kind::Sort, {type}, type));
+    return c::NodeFactory<c::MapSort>::make(access, e->child(), definition(connection, Kind::Sort, {type}, type));
 }
-std::shared_ptr<const c::MapFromArrays> bind_native_map_from_arrays(d::Connection &connection, const std::shared_ptr<const c::MapFromArrays> &e) {
+execution::PlanningBorrow<const c::MapFromArrays> bind_native_map_from_arrays(d::Connection &connection, const execution::PlanningBorrow<const c::MapFromArrays> &e) {
+    auto access = execution::CurrentAccess::get();
     if (!e || !e->left()->resolved() || !e->right()->resolved()) throw std::invalid_argument("MapFromArrays requires resolved native inputs");
     std::vector<c::AnnotatedType> inputs{{e->left()->data_type(), e->left()->type_annotations()}, {e->right()->data_type(), e->right()->type_annotations()}};
-    return std::make_shared<c::MapFromArrays>(e->left(), e->right(), definition(connection, Kind::FromArrays, std::move(inputs), {e->data_type(), e->type_annotations()}));
+    return c::NodeFactory<c::MapFromArrays>::make(access, e->left(), e->right(), definition(connection, Kind::FromArrays, std::move(inputs), {e->data_type(), e->type_annotations()}));
 }
 d::unique_ptr<d::Expression> restore_native_map_function(d::Connection &connection, const c::NativeMapFunctionDefinition &function) {
     const auto *native = dynamic_cast<const Definition *>(&function);
@@ -149,12 +166,15 @@ bool NativeMapSortBackend::requires_map_sort(const c::AnnotatedType &input) cons
     return false; // Fixed DuckDB MAP is an ordered LIST; never apply unordered normalization.
 }
 c::Expression::Ptr NativeMapSortBackend::map_sort(c::Expression::Ptr e) const {
-    return bind_native_map_sort(*owner_, std::make_shared<c::MapSort>(std::move(e)));
+    auto access = execution::CurrentAccess::get();
+    return bind_native_map_sort(*owner_, c::NodeFactory<c::MapSort>::make(access, std::move(e)));
 }
 c::Expression::Ptr NativeMapSortBackend::map_from_arrays(c::Expression::Ptr keys, c::Expression::Ptr values) const {
-    return bind_native_map_from_arrays(*owner_, std::make_shared<c::MapFromArrays>(std::move(keys), std::move(values)));
+    auto access = execution::CurrentAccess::get();
+    return bind_native_map_from_arrays(*owner_, c::NodeFactory<c::MapFromArrays>::make(access, std::move(keys), std::move(values)));
 }
 c::Expression::Ptr NativeMapSortBackend::create_struct(c::Expression::Children pairs) const {
-    return CatalystExpressionCompiler(*owner_, c::AttributeSeq({})).bind_named_struct(std::make_shared<c::CreateNamedStruct>(std::move(pairs)));
+    auto access = execution::CurrentAccess::get();
+    return CatalystExpressionCompiler(*owner_, c::AttributeSeq({})).bind_named_struct(c::NodeFactory<c::CreateNamedStruct>::make(access, std::move(pairs)));
 }
 } // namespace cspark

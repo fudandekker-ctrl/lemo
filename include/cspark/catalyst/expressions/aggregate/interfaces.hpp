@@ -28,38 +28,46 @@ class AggregateExpression;
 // DuckDB-owned state; no row buffers or update/merge/eval routines live here.
 class AggregateFunction : public Expression {
 public:
-    using BufferAttributes=std::vector<std::shared_ptr<const AttributeReference>>;
+    using BufferAttributes=std::vector<PlanningBorrow<const AttributeReference>>;
     bool foldable() const final { return false; }
     virtual duckdb::LogicalType agg_buffer_schema() const = 0;
     virtual BufferAttributes agg_buffer_attributes() const = 0;
     virtual BufferAttributes input_agg_buffer_attributes() const = 0;
-    virtual std::shared_ptr<const Literal> default_result() const { return {}; }
+    virtual PlanningBorrow<const Literal> default_result() const { return {}; }
     // Native semantic evidence; unknown functions retain DISTINCT.
     virtual bool duplicate_agnostic() const { return false; }
     // Qualified EliminateSorts fact; unknown aggregate families retain ordering.
     virtual bool sort_order_irrelevant() const { return false; }
-    std::shared_ptr<const AggregateExpression> to_aggregate_expression(bool is_distinct=false,std::optional<Ptr> filter={}) const;
+    PlanningBorrow<const AggregateExpression> to_aggregate_expression(bool is_distinct=false,std::optional<Ptr> filter={}) const;
     using Expression::sql;
     virtual std::string sql(bool is_distinct) const;
     virtual std::string to_agg_string(bool is_distinct) const;
+protected:
+    AggregateFunction(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : Expression(access, std::move(origin)) {}
 };
 class AggregateExpression final : public Expression, public detail::UnevaluableMarker {
+    using Fields = PlanningFields<cppgc::Member<const AggregateFunction>, AggregateMode, bool,
+        std::optional<cppgc::Member<const Expression>>, ExprId, std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    friend struct NodeFactory<AggregateExpression>;
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const AggregateFunction>, AggregateMode, bool,
+        std::optional<Ptr> = {}, ExprId = ExprId::new_expr_id());
 public:
-    AggregateExpression(std::shared_ptr<const AggregateFunction> function,AggregateMode mode,bool is_distinct,
-        std::optional<Ptr> filter={},ExprId result_id=ExprId::new_expr_id());
-    const std::shared_ptr<const AggregateFunction> &aggregate_function() const { return function_; }
-    AggregateMode mode() const { return mode_; }
-    bool is_distinct() const { return distinct_; }
-    const std::optional<Ptr> &filter() const { return filter_; }
-    ExprId result_id() const { return result_id_; }
+    AggregateExpression(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningBorrow<const AggregateFunction> aggregate_function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    AggregateMode mode() const { return fields_.get<1>(); }
+    bool is_distinct() const { return fields_.get<2>(); }
+    std::optional<Ptr> filter() const { auto access = execution::CurrentAccess::get(); return FieldRead<std::optional<cppgc::Member<const Expression>>>::read(access, fields_.get<3>()); }
+    ExprId result_id() const { return fields_.get<4>(); }
     AttributePtr result_attribute() const;
     AttributeSet filter_attributes() const;
     AttributeSet references() const override;
-    const Children &children() const override { return children_; }
-    duckdb::LogicalType data_type() const override { return function_->data_type(); }
-    TypeAnnotationsPtr type_annotations() const override { return function_->type_annotations(); }
-    bool nullable() const override { return function_->nullable(); }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<5>()); }
+    duckdb::LogicalType data_type() const override { return aggregate_function()->data_type(); }
+    TypeAnnotationsPtr type_annotations() const override { return aggregate_function()->type_annotations(); }
+    bool nullable() const override { return aggregate_function()->nullable(); }
     static bool contains_aggregate(const Expression &);
+    void Trace(cppgc::Visitor *visitor) const override { Expression::Trace(visitor); fields_.Trace(visitor); cache_.Trace(visitor); }
     std::string node_name() const override { return "AggregateExpression"; }
     std::string sql() const override;
     std::string arg_string(size_t) const override;
@@ -72,14 +80,9 @@ protected:
     Ptr compute_canonicalized() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::AGGREGATE_EXPRESSION}; }
 private:
-    const std::shared_ptr<const AggregateFunction> function_;
-    const AggregateMode mode_;
-    const bool distinct_;
-    const std::optional<Ptr> filter_;
-    const ExprId result_id_;
-    const Children children_;
-    mutable std::once_flag result_once_,references_once_;
-    mutable AttributePtr result_attribute_;
-    mutable AttributeSet references_;
+    const Fields fields_;
+    mutable std::once_flag result_once_, references_once_;
+    mutable PlanningFields<cppgc::Member<const Attribute>, std::optional<AttributeSetStored>> cache_ {
+        std::tuple<cppgc::Member<const Attribute>, std::optional<AttributeSetStored>>{}};
 };
 } // namespace cspark::catalyst

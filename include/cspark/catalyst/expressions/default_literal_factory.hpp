@@ -16,12 +16,12 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include <functional>
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include <memory>
 namespace cspark::catalyst {
 class Expression;
 class Literal;
 // Type-defined native Literal.default boundary shared by equi-key consumers.
 // This is a planning dependency, never an expression/value evaluator.
-using DefaultLiteralFactory = std::function<std::shared_ptr<const Literal>(const std::shared_ptr<const Expression> &)>;
+using DefaultLiteralFactory = PlanningClosure<PlanningBorrow<const Literal>(const PlanningBorrow<const Expression> &)>;
 } // namespace cspark::catalyst

@@ -24,17 +24,23 @@ namespace cspark::catalyst {
 // Source ScalarFunction metadata is supplied by the native backend; there is
 // no reused InternalRow, produceResult, JVM CodegenFallback or C++ eval kernel.
 class ApplyFunctionExpression final : public Expression, public UserDefinedExpression, public ImplicitCastInputTypes {
+    using Fields = PlanningFields<cppgc::Member<const NativeScalarFunction>, std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<ApplyFunctionExpression>;
+    static Prepared prepare(PlanningOwnerAccess &, execution::PlanningBorrow<const NativeScalarFunction>, Children);
 public:
-    ApplyFunctionExpression(std::shared_ptr<const NativeScalarFunction>, Children);
-    const Children &children() const override { return children_; }
-    const std::shared_ptr<const NativeScalarFunction> &function() const { return function_; }
-    const std::string &name() const override { return function_->debug_name(); }
-    duckdb::LogicalType data_type() const override { return function_->result_type().native_type; }
-    TypeAnnotationsPtr type_annotations() const override { return function_->result_type().annotations; }
-    bool nullable() const override { return function_->result_nullable(); }
+    ApplyFunctionExpression(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Expression(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<1>()); }
+    execution::PlanningBorrow<const NativeScalarFunction> function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    const std::string &name() const override { return function()->debug_name(); }
+    duckdb::LogicalType data_type() const override { return function()->result_type().native_type; }
+    TypeAnnotationsPtr type_annotations() const override { return function()->result_type().annotations; }
+    bool nullable() const override { return function()->result_nullable(); }
     bool deterministic() const override;
     bool foldable() const override;
-    bool throwable() const override { return function_->throwable() || Expression::throwable(); }
+    bool throwable() const override { return function()->throwable() || Expression::throwable(); }
     InputTypes input_types() const override;
     TypeCheckResult check_input_data_types() const override;
     std::string node_name() const override { return "ApplyFunctionExpression"; }
@@ -44,9 +50,10 @@ public:
 protected:
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return function_->hash_code(); }
+    size_t parameter_hash() const override { return function()->hash_code(); }
 private:
-    const std::shared_ptr<const NativeScalarFunction> function_;
-    const Children children_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { Expression::Trace(v); fields_.Trace(v); }
 };
 } // namespace cspark::catalyst

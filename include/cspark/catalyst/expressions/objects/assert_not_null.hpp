@@ -19,10 +19,19 @@
 #include "cspark/catalyst/expressions/non_sql_expression.hpp"
 namespace cspark::catalyst {
 class AssertNotNull final : public NonSQLExpression<UnaryExpression> {
+    using Fields = PlanningFields<std::vector<std::string>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<AssertNotNull>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, std::vector<std::string> path = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(std::move(path)))}};
+    }
 public:
-    explicit AssertNotNull(Ptr child, std::vector<std::string> walked_type_path = {})
-        : NonSQLExpression(std::move(child)), walked_type_path_(std::move(walked_type_path)) {}
-    const std::vector<std::string> &walked_type_path() const { return walked_type_path_; }
+    AssertNotNull(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NonSQLExpression(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    const std::vector<std::string> &walked_type_path() const { return fields_.get<0>(); }
     std::string error_message() const;
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
@@ -40,6 +49,8 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::NULL_CHECK}; }
 private:
-    const std::vector<std::string> walked_type_path_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { NonSQLExpression::Trace(v); fields_.Trace(v); }
 };
 } // namespace cspark::catalyst

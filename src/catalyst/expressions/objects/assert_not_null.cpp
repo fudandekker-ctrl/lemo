@@ -19,23 +19,24 @@
 namespace cspark::catalyst {
 std::string AssertNotNull::error_message() const {
     std::string result = "\n";
-    for (size_t i = 0; i < walked_type_path_.size(); ++i) { if (i) result += '\n'; result += walked_type_path_[i]; }
+    for (size_t i = 0; i < walked_type_path().size(); ++i) { if (i) result += '\n'; result += walked_type_path()[i]; }
     return result + '\n';
 }
 Expression::Ptr AssertNotNull::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("AssertNotNull requires one child");
-    return std::make_shared<AssertNotNull>(children[0], walked_type_path_);
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<AssertNotNull>::make(access, children[0], walked_type_path());
 }
-bool AssertNotNull::same_parameters(const Expression &other) const { return walked_type_path_ == static_cast<const AssertNotNull &>(other).walked_type_path_; }
+bool AssertNotNull::same_parameters(const Expression &other) const { return walked_type_path() == static_cast<const AssertNotNull &>(other).walked_type_path(); }
 size_t AssertNotNull::parameter_hash() const {
-    size_t hash = 0; for (const auto &part : walked_type_path_) hash ^= std::hash<std::string>{}(part) + (hash << 6) + (hash >> 2); return hash;
+    size_t hash = 0; for (const auto &part : walked_type_path()) hash ^= std::hash<std::string>{}(part) + (hash << 6) + (hash >> 2); return hash;
 }
 std::string AssertNotNull::code_arguments() const {
-    std::string path = "["; for (size_t i = 0; i < walked_type_path_.size(); ++i) { if (i) path += ','; path += quote_json(walked_type_path_[i]); }
+    std::string path = "["; for (size_t i = 0; i < walked_type_path().size(); ++i) { if (i) path += ','; path += quote_json(walked_type_path()[i]); }
     return child()->as_code() + "," + path + ']';
 }
 AnyTreeNode::JsonFields AssertNotNull::json_fields() const {
-    std::string path = "["; for (size_t i = 0; i < walked_type_path_.size(); ++i) { if (i) path += ','; path += quote_json(walked_type_path_[i]); }
+    std::string path = "["; for (size_t i = 0; i < walked_type_path().size(); ++i) { if (i) path += ','; path += quote_json(walked_type_path()[i]); }
     return {{"walkedTypePath", path + ']'}};
 }
 } // namespace cspark::catalyst

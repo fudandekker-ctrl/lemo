@@ -25,6 +25,8 @@
 namespace cspark::catalyst {
 enum class UnaryArithmeticKind { Minus, Abs };
 class NativeUnaryArithmeticDefinition : public NativeScalarFunction {
+protected:
+    explicit NativeUnaryArithmeticDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
 public:
     virtual UnaryArithmeticKind kind() const = 0;
     virtual bool fail_on_error() const = 0;
@@ -33,12 +35,12 @@ public:
 class UnaryArithmeticExpression : public ImplicitCastInputTypesExpression<UnaryExpression> {
 public:
     using Base = ImplicitCastInputTypesExpression<UnaryExpression>;
-    using Definition = std::shared_ptr<const NativeUnaryArithmeticDefinition>;
+    using Definition = PlanningBorrow<const NativeUnaryArithmeticDefinition>;
     virtual UnaryArithmeticKind kind() const = 0;
-    bool fail_on_error() const { return fail_on_error_; }
-    const Definition &function() const { return function_; }
+    bool fail_on_error() const { return fields_.get<0>(); }
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
     bool binding_matches_input() const;
-    std::shared_ptr<const UnaryArithmeticExpression> with_native_definition(Definition) const;
+    PlanningBorrow<const UnaryArithmeticExpression> with_native_definition(Definition) const;
     InputTypes input_types() const override { return {NativeInputType::numeric_or_interval()}; }
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
@@ -52,45 +54,71 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    UnaryArithmeticExpression(Ptr child, bool fail_on_error, Definition definition)
-        : Base(std::move(child)), fail_on_error_(fail_on_error), function_(std::move(definition)) {}
-    virtual std::shared_ptr<const UnaryArithmeticExpression> rebuild(Ptr, Definition) const = 0;
+    using Fields = PlanningFields<bool, cppgc::Member<const NativeUnaryArithmeticDefinition>>;
+    struct PreparedBase { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    static PreparedBase prepare_base(PlanningOwnerAccess &access, Ptr child, bool fail, Definition definition) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {std::move(origin), std::move(children), Fields(std::make_tuple(fail,
+            definition ? access.member(definition) : cppgc::Member<const NativeUnaryArithmeticDefinition>{}))};
+    }
+    UnaryArithmeticExpression(PlanningOwnerAccess &access, PreparedBase &&args) noexcept
+        : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    virtual PlanningBorrow<const UnaryArithmeticExpression> rebuild(Ptr, Definition) const = 0;
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
-    Ptr copy_with_children(Children children) const final { return rebuild(children.at(0), function_); }
+    Ptr copy_with_children(Children children) const final { return rebuild(children.at(0), function()); }
 private:
-    const bool fail_on_error_;
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { Base::Trace(v); fields_.Trace(v); }
 };
 class UnaryMinus final : public UnaryArithmeticExpression {
 public:
     inline static const TreeNodeTag<std::string> FUNC_ALIAS{"functionAliasName"};
-    explicit UnaryMinus(Ptr child, bool fail_on_error = true, Definition definition = {})
-        : UnaryArithmeticExpression(std::move(child), fail_on_error, std::move(definition)) {}
+private:
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<UnaryMinus>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, bool fail = true, Definition definition = {}) { return {{prepare_base(access, std::move(child), fail, std::move(definition))}}; }
+public:
+    UnaryMinus(PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnaryArithmeticExpression(access, std::move(args.base)) {}
     UnaryArithmeticKind kind() const override { return UnaryArithmeticKind::Minus; }
     std::string node_name() const override { return "UnaryMinus"; }
     std::string sql() const override;
 protected:
-    std::shared_ptr<const UnaryArithmeticExpression> rebuild(Ptr child, Definition definition) const override {
-        return std::make_shared<UnaryMinus>(std::move(child), fail_on_error(), std::move(definition));
+    PlanningBorrow<const UnaryArithmeticExpression> rebuild(Ptr child, Definition definition) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<UnaryMinus>::make(access, std::move(child), fail_on_error(), std::move(definition));
     }
 };
 class Abs final : public UnaryArithmeticExpression {
+private:
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Abs>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, bool fail = true, Definition definition = {}) { return {{prepare_base(access, std::move(child), fail, std::move(definition))}}; }
 public:
-    explicit Abs(Ptr child, bool fail_on_error = true, Definition definition = {})
-        : UnaryArithmeticExpression(std::move(child), fail_on_error, std::move(definition)) {}
+    Abs(PlanningOwnerAccess &access, GCArgs &&args) noexcept : UnaryArithmeticExpression(access, std::move(args.base)) {}
     UnaryArithmeticKind kind() const override { return UnaryArithmeticKind::Abs; }
     std::string node_name() const override { return "Abs"; }
     std::string pretty_name() const override { return "abs"; }
 protected:
-    std::shared_ptr<const UnaryArithmeticExpression> rebuild(Ptr child, Definition definition) const override {
-        return std::make_shared<Abs>(std::move(child), fail_on_error(), std::move(definition));
+    PlanningBorrow<const UnaryArithmeticExpression> rebuild(Ptr child, Definition definition) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Abs>::make(access, std::move(child), fail_on_error(), std::move(definition));
     }
 };
 class UnaryPositive final : public ImplicitCastInputTypesExpression<UnaryLike<RuntimeReplaceable>> {
 public:
     using Base = ImplicitCastInputTypesExpression<UnaryLike<RuntimeReplaceable>>;
-    explicit UnaryPositive(Ptr child) : Base(Children{std::move(child)}) {}
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<RuntimeReplaceable>::PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<UnaryPositive>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child) { auto origin = capture_origin(); auto children = UnaryLike<RuntimeReplaceable>::prepare_children(access, Children{std::move(child)}); return {{std::move(origin), std::move(children)}}; }
+public:
+    UnaryPositive(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Base(access, std::move(args.origin), std::move(args.children)) {}
     Ptr replacement() const override { return child(); }
     bool foldable() const override { return child()->foldable(); }
     InputTypes input_types() const override { return {NativeInputType::numeric_or_interval()}; }
@@ -103,10 +131,12 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<UnaryPositive>(children.at(0)); }
+    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<UnaryPositive>::make(access, children.at(0)); }
 };
 enum class BinaryArithmeticKind { Add, Subtract, Multiply, IntegralDivide, Divide };
 class NativeBinaryArithmeticDefinition : public NativeScalarFunction {
+protected:
+    explicit NativeBinaryArithmeticDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
 public:
     virtual BinaryArithmeticKind kind() const = 0;
     virtual EvalMode eval_mode() const = 0;
@@ -117,15 +147,15 @@ public:
 };
 class BinaryArithmetic : public SupportQueryContextExpression<BinaryOperator> {
 public:
-    using Definition = std::shared_ptr<const NativeBinaryArithmeticDefinition>;
+    using Definition = PlanningBorrow<const NativeBinaryArithmeticDefinition>;
     virtual BinaryArithmeticKind kind() const = 0;
-    EvalMode eval_mode() const { return eval_mode_; }
-    virtual bool fail_on_error() const { return eval_mode_ != EvalMode::Legacy; }
-    const Definition &function() const { return function_; }
-    const CommutativeOptions &commutative_options() const { return options_; }
+    EvalMode eval_mode() const { return fields_.get<0>(); }
+    virtual bool fail_on_error() const { return eval_mode() != EvalMode::Legacy; }
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    CommutativeOptions commutative_options() const { return {fields_.get<2>()}; }
     virtual bool binding_matches_input() const;
     bool can_commute() const;
-    std::shared_ptr<const BinaryArithmetic> with_native_definition(Definition) const;
+    PlanningBorrow<const BinaryArithmetic> with_native_definition(Definition) const;
     TypeCheckResult check_input_data_types() const override;
     duckdb::LogicalType data_type() const override;
     TypeAnnotationsPtr type_annotations() const override;
@@ -139,19 +169,30 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    BinaryArithmetic(Ptr left, Ptr right, EvalMode mode, Definition definition, CommutativeOptions options)
-        : SupportQueryContextExpression(std::move(left), std::move(right)), eval_mode_(mode), function_(std::move(definition)), options_(options) {}
-    virtual std::shared_ptr<const BinaryArithmetic> rebuild(Ptr, Ptr, Definition) const = 0;
-    Ptr copy_with_children(Children children) const final { return rebuild(children.at(0), children.at(1), function_); }
+    using Fields = PlanningFields<EvalMode, cppgc::Member<const NativeBinaryArithmeticDefinition>, int32_t,
+        std::optional<QualifiedNative<duckdb::LogicalType>>>;
+    struct PreparedBase { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; PreparedQueryContext context; Fields fields; };
+    static PreparedBase prepare_base(PlanningOwnerAccess &access, Ptr left, Ptr right, EvalMode mode,
+                                    Definition definition, CommutativeOptions options, bool fail) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(left), std::move(right)});
+        auto context = prepare_query_context(fail);
+        return {std::move(origin), std::move(children), std::move(context), Fields(std::make_tuple(mode,
+            definition ? access.member(definition) : cppgc::Member<const NativeBinaryArithmeticDefinition>{},
+            options.multi_commutative_op_threshold, std::optional<QualifiedNative<duckdb::LogicalType>>{}))};
+    }
+    BinaryArithmetic(PlanningOwnerAccess &access, PreparedBase &&args) noexcept
+        : SupportQueryContextExpression(access, std::move(args.origin), std::move(args.children), std::move(args.context)), fields_(std::move(args.fields)) {}
+    virtual PlanningBorrow<const BinaryArithmetic> rebuild(Ptr, Ptr, Definition) const = 0;
+    Ptr copy_with_children(Children children) const final { return rebuild(children.at(0), children.at(1), function()); }
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::BINARY_ARITHMETIC}; }
 private:
-    const EvalMode eval_mode_;
-    const Definition function_;
-    const CommutativeOptions options_;
+    mutable Fields fields_;
     mutable std::once_flag analysis_type_once_;
-    mutable std::optional<duckdb::LogicalType> analysis_type_;
+public:
+    void Trace(cppgc::Visitor *v) const override { SupportQueryContextExpression::Trace(v); fields_.Trace(v); }
 };
 // Spark arithmetic.scala DivModLike. Runtime arithmetic and evaluation are
 // supplied by the native engine, never by a C++ row evaluator.
@@ -163,9 +204,15 @@ protected:
     using BinaryArithmetic::BinaryArithmetic;
 };
 class Divide final : public DivModLike {
+private:
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Divide>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {}) {
+        return {{prepare_base(access, std::move(left), std::move(right), mode, std::move(definition), CommutativeOptions{}, mode == EvalMode::Ansi)}};
+    }
 public:
-    Divide(Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {})
-        : DivModLike(std::move(left), std::move(right), mode, std::move(definition), {}) { initialize_query_context(); }
+    Divide(PlanningOwnerAccess &access, GCArgs &&args) noexcept : DivModLike(access, std::move(args.base)) {}
     BinaryArithmeticKind kind() const override { return BinaryArithmeticKind::Divide; }
     bool fail_on_error() const override { return eval_mode() == EvalMode::Ansi; }
     NativeInputType input_type() const override {
@@ -178,14 +225,21 @@ public:
     std::string symbol() const override { return "/"; }
     std::string node_name() const override { return "Divide"; }
 protected:
-    std::shared_ptr<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
-        return std::make_shared<Divide>(std::move(left), std::move(right), eval_mode(), std::move(definition));
+    PlanningBorrow<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Divide>::make(access, std::move(left), std::move(right), eval_mode(), std::move(definition));
     }
 };
 class IntegralDivide final : public DivModLike {
+private:
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<IntegralDivide>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {}) {
+        return {{prepare_base(access, std::move(left), std::move(right), mode, std::move(definition), CommutativeOptions{}, mode != EvalMode::Legacy)}};
+    }
 public:
-    IntegralDivide(Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {})
-        : DivModLike(std::move(left), std::move(right), mode, std::move(definition), {}) { initialize_query_context(); }
+    IntegralDivide(PlanningOwnerAccess &access, GCArgs &&args) noexcept : DivModLike(access, std::move(args.base)) {}
     BinaryArithmeticKind kind() const override { return BinaryArithmeticKind::IntegralDivide; }
     NativeInputType input_type() const override {
         return NativeInputType::one_of({NativeInputType::exact(duckdb::LogicalType::BIGINT),
@@ -205,48 +259,70 @@ public:
     std::string sql_operator() const override { return "div"; }
     std::string node_name() const override { return "IntegralDivide"; }
 protected:
-    std::shared_ptr<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
-        return std::make_shared<IntegralDivide>(std::move(left), std::move(right), eval_mode(), std::move(definition));
+    PlanningBorrow<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<IntegralDivide>::make(access, std::move(left), std::move(right), eval_mode(), std::move(definition));
     }
 };
 class Add final : public BinaryArithmetic, public CommutativeExpression {
+private:
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Add>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {}, CommutativeOptions options = {}) {
+        return {{prepare_base(access, std::move(left), std::move(right), mode, std::move(definition), options, mode != EvalMode::Legacy)}};
+    }
 public:
-    Add(Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {}, CommutativeOptions options = {})
-        : BinaryArithmetic(std::move(left), std::move(right), mode, std::move(definition), options) { initialize_query_context(); }
+    Add(PlanningOwnerAccess &access, GCArgs &&args) noexcept : BinaryArithmetic(access, std::move(args.base)) {}
     BinaryArithmeticKind kind() const override { return BinaryArithmeticKind::Add; }
     NativeInputType input_type() const override { return NativeInputType::numeric_or_interval(); }
     std::string symbol() const override { return "+"; }
     std::string node_name() const override { return "Add"; }
 protected:
-    std::shared_ptr<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
-        return std::make_shared<Add>(std::move(left), std::move(right), eval_mode(), std::move(definition), commutative_options());
+    PlanningBorrow<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Add>::make(access, std::move(left), std::move(right), eval_mode(), std::move(definition), commutative_options());
     }
     Ptr compute_canonicalized() const override;
 };
 class Subtract final : public BinaryArithmetic {
+private:
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Subtract>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {}, CommutativeOptions options = {}) {
+        return {{prepare_base(access, std::move(left), std::move(right), mode, std::move(definition), options, mode != EvalMode::Legacy)}};
+    }
 public:
-    Subtract(Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {}, CommutativeOptions options = {})
-        : BinaryArithmetic(std::move(left), std::move(right), mode, std::move(definition), options) { initialize_query_context(); }
+    Subtract(PlanningOwnerAccess &access, GCArgs &&args) noexcept : BinaryArithmetic(access, std::move(args.base)) {}
     BinaryArithmeticKind kind() const override { return BinaryArithmeticKind::Subtract; }
     NativeInputType input_type() const override { return NativeInputType::numeric_or_interval(); }
     std::string symbol() const override { return "-"; }
     std::string node_name() const override { return "Subtract"; }
 protected:
-    std::shared_ptr<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
-        return std::make_shared<Subtract>(std::move(left), std::move(right), eval_mode(), std::move(definition), commutative_options());
+    PlanningBorrow<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Subtract>::make(access, std::move(left), std::move(right), eval_mode(), std::move(definition), commutative_options());
     }
 };
 class Multiply final : public BinaryArithmetic, public CommutativeExpression {
+private:
+    struct GCArgs { PreparedBase base; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Multiply>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {}, CommutativeOptions options = {}) {
+        return {{prepare_base(access, std::move(left), std::move(right), mode, std::move(definition), options, mode != EvalMode::Legacy)}};
+    }
 public:
-    Multiply(Ptr left, Ptr right, EvalMode mode = EvalMode::Ansi, Definition definition = {}, CommutativeOptions options = {})
-        : BinaryArithmetic(std::move(left), std::move(right), mode, std::move(definition), options) { initialize_query_context(); }
+    Multiply(PlanningOwnerAccess &access, GCArgs &&args) noexcept : BinaryArithmetic(access, std::move(args.base)) {}
     BinaryArithmeticKind kind() const override { return BinaryArithmeticKind::Multiply; }
     NativeInputType input_type() const override { return NativeInputType::numeric(); }
     std::string symbol() const override { return "*"; }
     std::string node_name() const override { return "Multiply"; }
 protected:
-    std::shared_ptr<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
-        return std::make_shared<Multiply>(std::move(left), std::move(right), eval_mode(), std::move(definition), commutative_options());
+    PlanningBorrow<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Multiply>::make(access, std::move(left), std::move(right), eval_mode(), std::move(definition), commutative_options());
     }
     Ptr compute_canonicalized() const override;
 };

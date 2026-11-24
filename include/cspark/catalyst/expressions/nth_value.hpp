@@ -19,7 +19,9 @@
 #include "cspark/catalyst/expressions/window_functions.hpp"
 #include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
 namespace cspark::catalyst {
-class NativeNthValueDefinition {
+class NativeNthValueDefinition : public execution::PlanningHeapObject {
+protected:
+    explicit NativeNthValueDefinition(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~NativeNthValueDefinition() = default;
     virtual const duckdb::LogicalType &input_type() const = 0;
@@ -32,23 +34,32 @@ public:
 class NthValue final : public BinaryLike<AggregateFunction>, public AggregateWindowFunction,
     public OffsetWindowFunction, public ImplicitCastInputTypes {
 public:
-    using Definition = std::shared_ptr<const NativeNthValueDefinition>;
-    NthValue(Ptr input, Ptr offset, bool ignore_nulls = false, Definition = {});
-    const Ptr &input() const override { return left(); }
-    const Ptr &offset() const override { return right(); }
-    const Ptr &default_value() const override;
-    bool ignore_nulls() const override { return ignore_nulls_; }
-    const Definition &definition() const { return definition_; }
+    using Definition = PlanningBorrow<const NativeNthValueDefinition>;
+private:
+    using Fields = PlanningFields<bool, cppgc::Member<const NativeNthValueDefinition>, cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<AggregateFunction>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<NthValue>;
+    static Prepared prepare(PlanningOwnerAccess &, Ptr, Ptr, bool = false, Definition = {});
+public:
+    NthValue(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : BinaryLike(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { BinaryLike<AggregateFunction>::Trace(v); fields_.Trace(v); }
+    Ptr input() const override { return left(); }
+    Ptr offset() const override { return right(); }
+    Ptr default_value() const override;
+    bool ignore_nulls() const override { return fields_.get<0>(); }
+    Definition definition() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
     bool binding_matches_input() const;
     bool resolved() const override { return children_resolved() && check_input_data_types().is_success() && binding_matches_input(); }
     duckdb::LogicalType data_type() const override { return input()->data_type(); }
     TypeAnnotationsPtr type_annotations() const override { return input()->type_annotations(); }
     bool nullable() const override { return true; }
-    bool deterministic() const override { return binding_matches_input() && definition_->deterministic() && Expression::deterministic(); }
+    bool deterministic() const override { return binding_matches_input() && definition()->deterministic() && Expression::deterministic(); }
     bool throwable() const override { return true; }
     InputTypes input_types() const override { return {NativeInputType::any(),NativeInputType::exact(duckdb::LogicalType::INTEGER)}; }
     TypeCheckResult check_input_data_types() const override;
-    std::shared_ptr<const WindowFrame> frame() const override { return std::make_shared<UnspecifiedFrame>(); }
+    PlanningBorrow<const WindowFrame> frame() const override { auto access = execution::CurrentAccess::get(); return NodeFactory<UnspecifiedFrame>::make(access); }
     duckdb::LogicalType agg_buffer_schema() const override;
     BufferAttributes agg_buffer_attributes() const override;
     BufferAttributes input_agg_buffer_attributes() const override;
@@ -64,9 +75,7 @@ protected:
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
 private:
-    const bool ignore_nulls_;
-    const Definition definition_;
+    mutable Fields fields_;
     mutable std::once_flag default_once_;
-    mutable Ptr default_;
 };
 } // namespace cspark::catalyst

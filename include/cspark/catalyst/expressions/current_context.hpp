@@ -21,7 +21,16 @@
 #include "cspark/catalyst/expressions/function_alias.hpp"
 namespace cspark::catalyst {
 class CurrentDatabase final : public UnevaluableExpression<LeafExpression>, public DefaultStringProducingExpression {
+    using Shape = UnevaluableExpression<LeafExpression>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<CurrentDatabase>;
+    static GCArgs prepare(PlanningOwnerAccess &access) {
+        auto origin = capture_origin();
+        auto children = LeafLike<Expression>::prepare_children(access, Children{});
+        return {std::move(origin), std::move(children)};
+    }
 public:
+    CurrentDatabase(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.origin), std::move(args.children)) {}
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
     std::string node_name() const override { return "CurrentDatabase"; }
@@ -35,11 +44,20 @@ protected:
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
         if (!children.empty()) throw std::invalid_argument("CurrentDatabase is a leaf");
-        return std::make_shared<CurrentDatabase>();
+        auto access = execution::CurrentAccess::get(); return NodeFactory<CurrentDatabase>::make(access);
     }
 };
 class CurrentCatalog final : public UnevaluableExpression<LeafExpression>, public DefaultStringProducingExpression {
+    using Shape = UnevaluableExpression<LeafExpression>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<CurrentCatalog>;
+    static GCArgs prepare(PlanningOwnerAccess &access) {
+        auto origin = capture_origin();
+        auto children = LeafLike<Expression>::prepare_children(access, Children{});
+        return {std::move(origin), std::move(children)};
+    }
 public:
+    CurrentCatalog(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.origin), std::move(args.children)) {}
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
     std::string node_name() const override { return "CurrentCatalog"; }
@@ -53,11 +71,20 @@ protected:
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
         if (!children.empty()) throw std::invalid_argument("CurrentCatalog is a leaf");
-        return std::make_shared<CurrentCatalog>();
+        auto access = execution::CurrentAccess::get(); return NodeFactory<CurrentCatalog>::make(access);
     }
 };
 class CurrentUser final : public UnevaluableExpression<LeafExpression>, public DefaultStringProducingExpression {
+    using Shape = UnevaluableExpression<LeafExpression>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<CurrentUser>;
+    static GCArgs prepare(PlanningOwnerAccess &access) {
+        auto origin = capture_origin();
+        auto children = LeafLike<Expression>::prepare_children(access, Children{});
+        return {std::move(origin), std::move(children)};
+    }
 public:
+    CurrentUser(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.origin), std::move(args.children)) {}
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::VARCHAR; }
     std::string node_name() const override { return "CurrentUser"; }
@@ -71,7 +98,7 @@ protected:
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
         if (!children.empty()) throw std::invalid_argument("CurrentUser is a leaf");
-        return std::make_shared<CurrentUser>();
+        auto access = execution::CurrentAccess::get(); return NodeFactory<CurrentUser>::make(access);
     }
 };
 } // namespace cspark::catalyst

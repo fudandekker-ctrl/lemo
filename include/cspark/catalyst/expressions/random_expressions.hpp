@@ -18,6 +18,7 @@
 #pragma once
 #include "cspark/catalyst/expressions/nondeterministic.hpp"
 #include "cspark/catalyst/expressions/expects_input_types.hpp"
+#include "cspark/catalyst/analysis/unresolved_seed.hpp"
 namespace cspark::catalyst {
 // C++ role + shape mixin keeps exactly one Expression base for seeded families.
 class ExpressionWithRandomSeed {
@@ -37,6 +38,8 @@ public:
     bool stateful() const override { return true; }
     bool nullable() const override { return false; }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::DOUBLE; }
+protected:
+    RDG(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : RandomSeedExpression<Expression>(access, std::move(origin)) {}
 };
 class NondeterministicUnaryRDG : public NondeterministicExpression<InputTypesExpression<UnaryLike<RDG>>> {
 public:
@@ -45,46 +48,62 @@ public:
         return {NativeInputType::one_of({NativeInputType::exact(duckdb::LogicalType::INTEGER), NativeInputType::exact(duckdb::LogicalType::BIGINT)})};
     }
 protected:
-    explicit NondeterministicUnaryRDG(Ptr seed)
-        : NondeterministicExpression(Children{std::move(seed)}) {}
+    NondeterministicUnaryRDG(PlanningOwnerAccess &access, PreparedOrigin &&origin, UnaryLike<RDG>::PreparedChildren &&children) noexcept
+        : NondeterministicExpression(access, std::move(origin), std::move(children)) {}
 };
 class Rand final : public NondeterministicUnaryRDG {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<RDG>::PreparedChildren children; PlanningFields<bool> fields; };
+    friend struct NodeFactory<Rand>;
+    static GCArgs prepare(PlanningOwnerAccess &access) { return prepare(access, UnresolvedSeed::instance(), true); }
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr seed, bool hide_seed = false) {
+        Children raw{std::move(seed)}; auto origin = capture_origin();
+        auto children = UnaryLike<RDG>::prepare_children(access, std::move(raw));
+        return {std::move(origin), std::move(children), PlanningFields<bool>(std::make_tuple(hide_seed))};
+    }
 public:
-    Rand();
-    explicit Rand(Ptr seed, bool hide_seed = false) : NondeterministicUnaryRDG(std::move(seed)), hide_seed_(hide_seed) {}
-    static std::shared_ptr<const Rand> from_seed(int64_t);
-    bool hide_seed() const { return hide_seed_; }
+    Rand(PlanningOwnerAccess &access, GCArgs &&args) noexcept : NondeterministicUnaryRDG(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { NondeterministicUnaryRDG::Trace(visitor); fields_.Trace(visitor); }
+    static PlanningBorrow<const Rand> from_seed(int64_t);
+    bool hide_seed() const { return fields_.get<0>(); }
     Ptr with_new_seed(int64_t) const override;
     std::string node_name() const override { return "Rand"; }
     std::string pretty_name() const override { return "rand"; }
-    std::string sql() const override { return "rand(" + (hide_seed_ ? std::string() : child()->sql()) + ')'; }
+    std::string sql() const override { return "rand(" + (fields_.get<0>() ? std::string() : child()->sql()) + ')'; }
     std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
-    std::string code_arguments() const override { return child()->as_code() + ',' + (hide_seed_ ? "true" : "false"); }
-    JsonFields json_fields() const override { return {{"hideSeed", hide_seed_ ? "true" : "false"}}; }
+    std::string code_arguments() const override { return child()->as_code() + ',' + (fields_.get<0>() ? "true" : "false"); }
+    JsonFields json_fields() const override { return {{"hideSeed", fields_.get<0>() ? "true" : "false"}}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Rand>(children.at(0), hide_seed_); }
-    bool same_parameters(const Expression &e) const override { return hide_seed_ == static_cast<const Rand &>(e).hide_seed_; }
-    size_t parameter_hash() const override { return hide_seed_; }
+    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<Rand>::make(access, children.at(0), fields_.get<0>()); }
+    bool same_parameters(const Expression &e) const override { return fields_.get<0>() == static_cast<const Rand &>(e).fields_.get<0>(); }
+    size_t parameter_hash() const override { return fields_.get<0>(); }
 private:
-    const bool hide_seed_;
+    const PlanningFields<bool> fields_;
 };
 class Randn final : public NondeterministicUnaryRDG {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<RDG>::PreparedChildren children; PlanningFields<bool> fields; };
+    friend struct NodeFactory<Randn>;
+    static GCArgs prepare(PlanningOwnerAccess &access) { return prepare(access, UnresolvedSeed::instance(), true); }
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr seed, bool hide_seed = false) {
+        Children raw{std::move(seed)}; auto origin = capture_origin();
+        auto children = UnaryLike<RDG>::prepare_children(access, std::move(raw));
+        return {std::move(origin), std::move(children), PlanningFields<bool>(std::make_tuple(hide_seed))};
+    }
 public:
-    Randn();
-    explicit Randn(Ptr seed, bool hide_seed = false) : NondeterministicUnaryRDG(std::move(seed)), hide_seed_(hide_seed) {}
-    bool hide_seed() const { return hide_seed_; }
+    Randn(PlanningOwnerAccess &access, GCArgs &&args) noexcept : NondeterministicUnaryRDG(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { NondeterministicUnaryRDG::Trace(visitor); fields_.Trace(visitor); }
+    bool hide_seed() const { return fields_.get<0>(); }
     Ptr with_new_seed(int64_t) const override;
     std::string node_name() const override { return "Randn"; }
     std::string pretty_name() const override { return "randn"; }
-    std::string sql() const override { return "randn(" + (hide_seed_ ? std::string() : child()->sql()) + ')'; }
+    std::string sql() const override { return "randn(" + (fields_.get<0>() ? std::string() : child()->sql()) + ')'; }
     std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
-    std::string code_arguments() const override { return child()->as_code() + ',' + (hide_seed_ ? "true" : "false"); }
-    JsonFields json_fields() const override { return {{"hideSeed", hide_seed_ ? "true" : "false"}}; }
+    std::string code_arguments() const override { return child()->as_code() + ',' + (fields_.get<0>() ? "true" : "false"); }
+    JsonFields json_fields() const override { return {{"hideSeed", fields_.get<0>() ? "true" : "false"}}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Randn>(children.at(0), hide_seed_); }
-    bool same_parameters(const Expression &e) const override { return hide_seed_ == static_cast<const Randn &>(e).hide_seed_; }
-    size_t parameter_hash() const override { return hide_seed_; }
+    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<Randn>::make(access, children.at(0), fields_.get<0>()); }
+    bool same_parameters(const Expression &e) const override { return fields_.get<0>() == static_cast<const Randn &>(e).fields_.get<0>(); }
+    size_t parameter_hash() const override { return fields_.get<0>(); }
 private:
-    const bool hide_seed_;
+    const PlanningFields<bool> fields_;
 };
 } // namespace cspark::catalyst

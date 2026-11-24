@@ -45,119 +45,121 @@ std::string patterns_sql(const MultiLikeBase::Patterns &patterns) {
 }
 
 bool Like::binding_matches_input() const {
-    return function_ && children_resolved() && function_->escape_char() == escape_char_ &&
-        function_->result_type().native_type.EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) &&
-        function_->input_types() == std::vector<AnnotatedType>{{left()->data_type(), left()->type_annotations()},
+    return this->function() && children_resolved() && this->function()->escape_char() == this->escape_char() &&
+        this->function()->result_type().native_type.EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) &&
+        this->function()->input_types() == std::vector<AnnotatedType>{{left()->data_type(), left()->type_annotations()},
             {right()->data_type(), right()->type_annotations()}};
 }
-std::shared_ptr<const Like> Like::with_native_definition(Definition function) const {
+execution::PlanningBorrow<const Like> Like::with_native_definition(Definition function) const {
+    auto access = execution::CurrentAccess::get();
     auto result = CurrentOrigin::with_origin(origin(), [&] {
-        return std::make_shared<Like>(left(), right(), escape_char_, std::move(function));
+        return NodeFactory<Like>::make(access, left(), right(), this->escape_char(), std::move(function));
     });
     result->copy_tags_from(*this);
     return result;
 }
 bool Like::nullable() const {
-    return StringRegexExpression::nullable() || (function_ && (!binding_matches_input() || function_->result_nullable()));
+    return StringRegexExpression::nullable() || (this->function() && (!binding_matches_input() || this->function()->result_nullable()));
 }
 bool Like::deterministic() const {
-    return StringRegexExpression::deterministic() && (!function_ || (binding_matches_input() && function_->deterministic()));
+    return StringRegexExpression::deterministic() && (!this->function() || (binding_matches_input() && this->function()->deterministic()));
 }
 bool Like::foldable() const { return deterministic() && left()->foldable() && right()->foldable(); }
 bool Like::throwable() const {
-    return !binding_matches_input() || function_->throwable() || left()->throwable() || right()->throwable();
+    return !binding_matches_input() || this->function()->throwable() || left()->throwable() || right()->throwable();
 }
 size_t Like::parameter_hash() const {
-    return std::hash<char16_t>{}(escape_char_) ^ (function_ ? function_->hash_code() : 0);
+    return std::hash<char16_t>{}(this->escape_char()) ^ (this->function() ? this->function()->hash_code() : 0);
 }
 bool MultiLikeBase::binding_matches_input() const {
-    return function_ && child()->resolved() && function_->patterns() == patterns_ &&
-        function_->matches_all() == bool(dynamic_cast<const LikeAllBase *>(this)) &&
-        function_->is_not_specified() == is_not_specified() &&
-        function_->result_type().native_type.EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) &&
-        function_->input_types() == std::vector<AnnotatedType>{{child()->data_type(), child()->type_annotations()}};
+    return this->function() && child()->resolved() && this->function()->patterns() == this->patterns() &&
+        this->function()->matches_all() == bool(dynamic_cast<const LikeAllBase *>(this)) &&
+        this->function()->is_not_specified() == is_not_specified() &&
+        this->function()->result_type().native_type.EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN) &&
+        this->function()->input_types() == std::vector<AnnotatedType>{{child()->data_type(), child()->type_annotations()}};
 }
-std::shared_ptr<const MultiLikeBase> MultiLikeBase::with_native_definition(Definition function) const {
-    auto result = CurrentOrigin::with_origin(origin(), [&] { return rebuild(child(), patterns_, std::move(function)); });
+execution::PlanningBorrow<const MultiLikeBase> MultiLikeBase::with_native_definition(Definition function) const {
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return rebuild(child(), this->patterns(), std::move(function)); });
     result->copy_tags_from(*this);
     return result;
 }
 bool MultiLikeBase::deterministic() const {
-    return Base::deterministic() && (!function_ || (binding_matches_input() && function_->deterministic()));
+    return Base::deterministic() && (!this->function() || (binding_matches_input() && this->function()->deterministic()));
 }
 bool MultiLikeBase::foldable() const { return deterministic() && child()->foldable(); }
 bool MultiLikeBase::throwable() const {
-    return !binding_matches_input() || function_->throwable() || child()->throwable();
+    return !binding_matches_input() || this->function()->throwable() || child()->throwable();
 }
 
 std::string Like::simple_string(size_t fields) const {
     auto result = left()->simple_string(fields) + " LIKE " + right()->simple_string(fields);
-    if (escape_char_ != u'\\') result += " ESCAPE " + Literal(duckdb::Value(escape_utf8(escape_char_))).sql();
+    if (this->escape_char() != u'\\') result += " ESCAPE " + Literal(duckdb::Value(escape_utf8(this->escape_char()))).sql();
     return result;
 }
 std::string Like::arg_string(size_t fields) const {
     return left()->simple_string(fields) + ", " + right()->simple_string(fields) + ", " +
-        std::to_string(static_cast<uint16_t>(escape_char_));
+        std::to_string(static_cast<uint16_t>(this->escape_char()));
 }
 std::string Like::sql() const {
     auto result = left()->sql() + " LIKE " + right()->sql();
-    if (escape_char_ != u'\\') result += " ESCAPE " + Literal(duckdb::Value(escape_utf8(escape_char_))).sql();
+    if (this->escape_char() != u'\\') result += " ESCAPE " + Literal(duckdb::Value(escape_utf8(this->escape_char()))).sql();
     return result;
 }
 std::string Like::code_arguments() const {
     return left()->as_code() + ", " + right()->as_code() + ", " +
-        std::to_string(static_cast<uint16_t>(escape_char_));
+        std::to_string(static_cast<uint16_t>(this->escape_char()));
 }
 AnyTreeNode::JsonFields Like::json_fields() const {
     return {{"left", left()->to_json()}, {"right", right()->to_json()},
-        {"escapeChar", std::to_string(static_cast<uint16_t>(escape_char_))}};
+        {"escapeChar", std::to_string(static_cast<uint16_t>(this->escape_char()))}};
 }
 Expression::Ptr Like::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 2) throw std::invalid_argument("Like arity");
-    return std::make_shared<Like>(children[0], children[1], escape_char_, function_);
+    return NodeFactory<Like>::make(access, children[0], children[1], this->escape_char(), this->function());
 }
 bool Like::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const Like &>(expression);
-    return escape_char_ == other.escape_char_ && bool(function_) == bool(other.function_) &&
-        (!function_ || function_->equals(*other.function_));
+    return this->escape_char() == other.escape_char() && bool(this->function()) == bool(other.function()) &&
+        (!this->function() || this->function()->equals(*other.function()));
 }
 
-std::shared_ptr<const MultiLikeBase> MultiLikeBase::with_new_patterns(Patterns patterns) const {
-    auto result = CurrentOrigin::with_origin(origin(), [&] { return rebuild(child(), std::move(patterns), function_); });
+execution::PlanningBorrow<const MultiLikeBase> MultiLikeBase::with_new_patterns(Patterns patterns) const {
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return rebuild(child(), std::move(patterns), this->function()); });
     result->copy_tags_from(*this);
     return result;
 }
 std::string MultiLikeBase::arg_string(size_t fields) const {
-    return child()->simple_string(fields) + ", [" + patterns_sql(patterns_) + ']';
+    return child()->simple_string(fields) + ", [" + patterns_sql(this->patterns()) + ']';
 }
 std::string MultiLikeBase::code_arguments() const {
     std::string result = child()->as_code() + ", [";
-    for (size_t i = 0; i < patterns_.size(); ++i) {
+    for (size_t i = 0; i < this->patterns().size(); ++i) {
         if (i) result += ", ";
-        result += patterns_[i] ? quote_json(*patterns_[i]) : "null";
+        result += this->patterns()[i] ? quote_json(*this->patterns()[i]) : "null";
     }
     return result + ']';
 }
 AnyTreeNode::JsonFields MultiLikeBase::json_fields() const {
     std::string patterns = "[";
-    for (size_t i = 0; i < patterns_.size(); ++i) {
+    for (size_t i = 0; i < this->patterns().size(); ++i) {
         if (i) patterns += ',';
-        patterns += patterns_[i] ? quote_json(*patterns_[i]) : "null";
+        patterns += this->patterns()[i] ? quote_json(*this->patterns()[i]) : "null";
     }
     return {{"child", child()->to_json()}, {"patterns", patterns + ']'}};
 }
 Expression::Ptr MultiLikeBase::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("MultiLike arity");
-    return rebuild(children[0], patterns_, function_);
+    return rebuild(children[0], this->patterns(), this->function());
 }
 bool MultiLikeBase::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const MultiLikeBase &>(expression);
-    return patterns_ == other.patterns_ && bool(function_) == bool(other.function_) &&
-        (!function_ || function_->equals(*other.function_));
+    return this->patterns() == other.patterns() && bool(this->function()) == bool(other.function()) &&
+        (!this->function() || this->function()->equals(*other.function()));
 }
 size_t MultiLikeBase::parameter_hash() const {
-    size_t result = patterns_.size() ^ (function_ ? function_->hash_code() : 0);
-    for (const auto &pattern : patterns_) {
+    size_t result = this->patterns().size() ^ (this->function() ? this->function()->hash_code() : 0);
+    for (const auto &pattern : this->patterns()) {
         const auto value = pattern ? std::hash<std::string>{}(*pattern) : size_t{0};
         result ^= value + (result << 6) + (result >> 2);
         result ^= std::hash<bool>{}(pattern.has_value()) + (result << 6) + (result >> 2);

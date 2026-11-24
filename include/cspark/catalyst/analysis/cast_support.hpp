@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_callable.hpp"
 #include "cspark/catalyst/expressions/cast.hpp"
 #include <functional>
 namespace cspark::catalyst {
@@ -23,7 +24,7 @@ namespace cspark::catalyst {
 // computational casting belong to the backend binding factory in C++.
 class CastSupport {
 public:
-    using CastFactory = std::function<std::shared_ptr<const Cast>(Expression::Ptr, duckdb::LogicalType)>;
+    using CastFactory = PlanningClosure<PlanningBorrow<const Cast>(Expression::Ptr, duckdb::LogicalType)>;
 protected:
     explicit CastSupport(CastFactory factory = {}) : cast_factory_(std::move(factory)) {}
     std::shared_ptr<const Cast> cast(Expression::Ptr child, duckdb::LogicalType type) const {

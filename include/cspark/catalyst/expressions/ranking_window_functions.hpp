@@ -22,7 +22,9 @@ namespace cspark::catalyst {
 enum class RankingWindowKind { RowNumber, Rank, DenseRank };
 // Immutable native function metadata. Ranking state belongs to DuckDB's
 // window executor, and is never exposed as mergeable aggregate state.
-class NativeRankingWindowDefinition {
+class NativeRankingWindowDefinition : public execution::PlanningHeapObject {
+protected:
+    explicit NativeRankingWindowDefinition(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~NativeRankingWindowDefinition() = default;
     virtual RankingWindowKind kind() const = 0;
@@ -34,9 +36,10 @@ public:
 };
 class RankingWindowFunction : public AggregateFunction {
 public:
-    using Definition = std::shared_ptr<const NativeRankingWindowDefinition>;
+    using Definition = PlanningBorrow<const NativeRankingWindowDefinition>;
     virtual RankingWindowKind kind() const = 0;
-    const Definition &definition() const { return definition_; }
+    Definition definition() const { auto access = execution::CurrentAccess::get(); return access.local(definition_.get<0>()); }
+    void Trace(cppgc::Visitor *v) const override { AggregateFunction::Trace(v); definition_.Trace(v); }
     bool binding_matches_input() const;
     bool resolved() const override { return binding_matches_input() && children_resolved(); }
     duckdb::LogicalType data_type() const override;
@@ -53,11 +56,16 @@ public:
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
-    explicit RankingWindowFunction(Definition definition) : definition_(std::move(definition)) {}
+    using PreparedDefinition = PlanningFields<cppgc::Member<const NativeRankingWindowDefinition>>;
+    static PreparedDefinition prepare_definition(PlanningOwnerAccess &access, Definition definition) {
+        return PreparedDefinition(std::make_tuple(definition ? access.member(definition) : cppgc::Member<const NativeRankingWindowDefinition>{}));
+    }
+    RankingWindowFunction(PlanningOwnerAccess &access, PreparedOrigin &&origin, PreparedDefinition &&definition) noexcept
+        : AggregateFunction(access, std::move(origin)), definition_(std::move(definition)) {}
     bool same_parameters(const Expression &) const override;
     size_t parameter_hash() const override;
 private:
-    const Definition definition_;
+    const PreparedDefinition definition_;
 };
 class RowNumberLike : public RankingWindowFunction, public virtual AggregateWindowFunction {
 protected:
@@ -65,37 +73,67 @@ protected:
 };
 class RowNumber final : public LeafLike<RowNumberLike> {
 public:
-    explicit RowNumber(Definition definition = {}) : LeafLike(Children{},std::move(definition)) {}
+private:
+    struct GCArgs { PreparedOrigin origin; LeafLike<RowNumberLike>::PreparedChildren children; PreparedDefinition definition; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<RowNumber>;
+    static Prepared prepare(PlanningOwnerAccess &access, Definition definition = {}) {
+        auto origin = capture_origin();
+        auto children = LeafLike<RowNumberLike>::prepare_children(access, Children{});
+        return {{std::move(origin), std::move(children), prepare_definition(access, std::move(definition))}};
+    }
+public:
+    RowNumber(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafLike(access, std::move(args.children), std::move(args.origin), std::move(args.definition)) {}
+    void Trace(cppgc::Visitor *v) const override { LeafLike<RowNumberLike>::Trace(v); }
     RankingWindowKind kind() const override { return RankingWindowKind::RowNumber; }
     std::string node_name() const override { return "RowNumber"; }
 protected:
     Ptr copy_with_children(Children children) const override {
         if (!children.empty()) throw std::invalid_argument("RowNumber expects zero children");
-        return std::make_shared<RowNumber>(definition());
+        auto access = execution::CurrentAccess::get(); return NodeFactory<RowNumber>::make(access, definition());
     }
 };
 class Rank final : public RankingWindowFunction, public RankLike {
 public:
-    explicit Rank(Children order = {}, Definition definition = {});
+private:
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; PreparedDefinition definition; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Rank>;
+    static Prepared prepare(PlanningOwnerAccess &, Children = {}, Definition = {});
+public:
+    Rank(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : RankingWindowFunction(access, std::move(args.origin), std::move(args.definition)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { RankingWindowFunction::Trace(v); fields_.Trace(v); }
     RankingWindowKind kind() const override { return RankingWindowKind::Rank; }
-    const Children &children() const override { return order_; }
-    std::shared_ptr<const RankLike> with_order(const Children &order) const override;
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    PlanningBorrow<const RankLike> with_order(const Children &order) const override;
     std::string node_name() const override { return "Rank"; }
 protected:
     Ptr copy_with_children(Children) const override;
 private:
-    const Children order_;
+    const Fields fields_;
 };
 class DenseRank final : public RankingWindowFunction, public RankLike {
 public:
-    explicit DenseRank(Children order = {}, Definition definition = {});
+private:
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; PreparedDefinition definition; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<DenseRank>;
+    static Prepared prepare(PlanningOwnerAccess &, Children = {}, Definition = {});
+public:
+    DenseRank(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : RankingWindowFunction(access, std::move(args.origin), std::move(args.definition)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { RankingWindowFunction::Trace(v); fields_.Trace(v); }
     RankingWindowKind kind() const override { return RankingWindowKind::DenseRank; }
-    const Children &children() const override { return order_; }
-    std::shared_ptr<const RankLike> with_order(const Children &order) const override;
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    PlanningBorrow<const RankLike> with_order(const Children &order) const override;
     std::string node_name() const override { return "DenseRank"; }
 protected:
     Ptr copy_with_children(Children) const override;
 private:
-    const Children order_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

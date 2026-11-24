@@ -28,7 +28,7 @@ namespace cspark {
 // read-query leaves/boolean wrappers. Other semantics fail explicitly.
 catalyst::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(duckdb::Connection &);
 
-std::shared_ptr<const catalyst::CollationKey> bind_native_collation_key(duckdb::Connection &,const std::shared_ptr<const catalyst::CollationKey> &);
+execution::PlanningBorrow<const catalyst::CollationKey> bind_native_collation_key(duckdb::Connection &,const execution::PlanningBorrow<const catalyst::CollationKey> &);
 duckdb::unique_ptr<duckdb::Expression> restore_native_collation_key(duckdb::Connection &,const catalyst::CollationKey &);
 class NativeCollationJoinBackend final : public catalyst::CollationJoinBackend {
 public:
@@ -38,7 +38,7 @@ public:
     bool is_binary_stable(const catalyst::AnnotatedType &) const override;
     catalyst::Expression::Ptr collation_key(catalyst::Expression::Ptr) const override;
     catalyst::Expression::Ptr create_struct(catalyst::Expression::Children) const override;
-    std::shared_ptr<const catalyst::BinaryComparison> bind_equality(const std::shared_ptr<const catalyst::BinaryComparison> &) const override;
+    execution::PlanningBorrow<const catalyst::BinaryComparison> bind_equality(const execution::PlanningBorrow<const catalyst::BinaryComparison> &) const override;
 private:const std::shared_ptr<duckdb::Connection> owner_;
 };
 } // namespace cspark

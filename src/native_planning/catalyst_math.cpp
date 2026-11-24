@@ -1,5 +1,6 @@
 #include "cspark/native_planning/catalyst_math.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
+#include "cspark/native_planning/planning_native_snapshot.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
@@ -103,44 +104,60 @@ bool math_may_introduce_null(const d::Expression &expression) {
 }
 template<class Interface, class Kind>
 class MathDefinition final : public Interface {
+    using Fields = c::PlanningFields<Kind, c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, bool, bool, bool, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<MathDefinition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, Kind kind, std::vector<c::AnnotatedType> arguments, NativeExpressionSnapshot snapshot, bool ieee, bool nullable, bool natural = false) {
+        auto value_0 = kind;
+        auto value_1 = c::qualify_native(std::move(arguments));
+        auto value_2 = c::qualify_native(c::AnnotatedType(snapshot.properties.type));
+        auto value_3 = c::qualify_native(std::move(snapshot));
+        auto value_4 = ieee;
+        auto value_5 = natural;
+        auto value_6 = nullable;
+        auto value_7 = "native_math_" + std::to_string(static_cast<int>(kind));
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6), std::move(value_7)))};
+    }
 public:
-    MathDefinition(Kind kind, std::vector<c::AnnotatedType> arguments, NativeExpressionSnapshot snapshot,
-        bool ieee, bool nullable, bool natural = false)
-        : kind_(kind), arguments_(std::move(arguments)), result_(snapshot.properties.type), snapshot_(std::move(snapshot)),
-          ieee_(ieee), natural_(natural), nullable_(nullable), name_("native_math_" + std::to_string(static_cast<int>(kind))) {}
-    Kind kind() const override { return kind_; }
-    bool natural_log() const { return natural_; }
+    MathDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Interface(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Interface::Trace(v); fields_.Trace(v); }
+    Kind kind() const override { return stored_kind(); }
+    bool natural_log() const { return stored_natural(); }
     bool null_intolerant() const { return true; }
-    bool result_nullable() const override { return nullable_; }
-    std::vector<c::AnnotatedType> input_types() const override { return arguments_; }
-    const c::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { return name_; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
+    bool result_nullable() const override { return stored_nullable(); }
+    std::vector<c::AnnotatedType> input_types() const override { return stored_arguments(); }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
+    const std::string &debug_name() const override { return stored_name(); }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition = dynamic_cast<const MathDefinition *>(&other);
-        return definition && kind_ == definition->kind_ && arguments_ == definition->arguments_ &&
-            ieee_ == definition->ieee_ && natural_ == definition->natural_ && nullable_ == definition->nullable_ && same_snapshot(snapshot_, definition->snapshot_);
+        return definition && stored_kind() == definition->stored_kind() && stored_arguments() == definition->stored_arguments() &&
+            stored_ieee() == definition->stored_ieee() && stored_natural() == definition->stored_natural() && stored_nullable() == definition->stored_nullable() && same_snapshot(stored_snapshot(), definition->stored_snapshot());
     }
     size_t hash_code() const override {
-        return std::hash<std::string>{}(snapshot_.payload) ^ (static_cast<size_t>(kind_) << 4) ^
-            static_cast<size_t>(ieee_) ^ (static_cast<size_t>(natural_) << 1) ^ (static_cast<size_t>(nullable_) << 2);
+        return std::hash<std::string>{}(stored_snapshot().payload) ^ (static_cast<size_t>(stored_kind()) << 4) ^
+            static_cast<size_t>(stored_ieee()) ^ (static_cast<size_t>(stored_natural()) << 1) ^ (static_cast<size_t>(stored_nullable()) << 2);
     }
     d::unique_ptr<d::Expression> restore(d::Connection &connection, d::unique_ptr<d::Expression> fresh) const {
-        if (ieee_mode(connection) != ieee_) throw std::invalid_argument("math IEEE binding environment changed");
-        if (math_may_introduce_null(*fresh) != nullable_ || !same_snapshot(snapshot_, snapshot_native_expression(connection, *fresh)))
+        if (ieee_mode(connection) != stored_ieee()) throw std::invalid_argument("math IEEE binding environment changed");
+        if (math_may_introduce_null(*fresh) != stored_nullable() || !same_snapshot(stored_snapshot(), snapshot_native_expression(connection, *fresh)))
             throw std::invalid_argument("native math binding environment changed");
-        auto restored = restore_native_expression(connection, snapshot_);
+        auto restored = restore_native_expression(connection, stored_snapshot());
         if (!same_kernels(*restored, *fresh)) throw std::invalid_argument("native math kernel changed");
         return restored;
     }
 private:
-    const Kind kind_;
-    const std::vector<c::AnnotatedType> arguments_;
-    const c::AnnotatedType result_;
-    const NativeExpressionSnapshot snapshot_;
-    const bool ieee_, natural_, nullable_;
-    const std::string name_;
+    const Fields fields_;
+    const Kind &stored_kind() const { return fields_.template get<0>(); }
+    const std::vector<c::AnnotatedType> &stored_arguments() const { return fields_.template get<1>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.template get<2>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.template get<3>().get(); }
+    const bool &stored_ieee() const { return fields_.template get<4>(); }
+    const bool &stored_natural() const { return fields_.template get<5>(); }
+    const bool &stored_nullable() const { return fields_.template get<6>(); }
+    const std::string &stored_name() const { return fields_.template get<7>(); }
+
 };
 using LeafDefinition = MathDefinition<c::NativeLeafMathDefinition, c::LeafMathKind>;
 using BinaryDefinition = MathDefinition<c::NativeBinaryMathDefinition, c::BinaryMathKind>;
@@ -164,49 +181,63 @@ d::unique_ptr<d::Expression> bind_round_template(d::Connection &connection,c::Ro
     return result;
 }
 class RoundDefinition final : public c::NativeRoundDefinition {
-public:
-    RoundDefinition(c::RoundKind kind,bool ansi,std::vector<c::AnnotatedType> arguments,c::Expression::Ptr scale,d::Value scale_value,
-        NativeExpressionSnapshot scale_snapshot,NativeExpressionSnapshot snapshot)
-        : kind_(kind),ansi_(ansi),arguments_(std::move(arguments)),scale_(std::move(scale)),scale_value_(std::move(scale_value)),
-          scale_snapshot_(std::move(scale_snapshot)),result_(snapshot.properties.type),snapshot_(std::move(snapshot)) {}
-    c::RoundKind kind() const override { return kind_; }
-    bool ansi_enabled() const override { return ansi_; }
-    bool accepts_scale(const c::Expression &scale) const override {
-        if (scale.fast_equals(*scale_)) return true;
-        const auto *literal=dynamic_cast<const c::Literal *>(&scale);
-        return literal && literal->data_type()==d::LogicalType::INTEGER && d::Value::NotDistinctFrom(literal->value(),scale_value_);
+    using Fields = c::PlanningFields<c::RoundKind, bool, c::QualifiedNative<std::vector<c::AnnotatedType>>, cppgc::Member<const c::Expression>, c::QualifiedNative<d::Value>, c::QualifiedNative<NativeExpressionSnapshot>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<RoundDefinition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, c::RoundKind kind, bool ansi, std::vector<c::AnnotatedType> arguments, c::Expression::Ptr scale, d::Value scale_value, NativeExpressionSnapshot scale_snapshot, NativeExpressionSnapshot snapshot) {
+        auto value_0 = kind;
+        auto value_1 = ansi;
+        auto value_2 = c::qualify_native(std::move(arguments));
+        auto value_3 = access.member(scale);
+        auto value_4 = c::qualify_native(std::move(scale_value));
+        auto value_5 = c::qualify_native(std::move(scale_snapshot));
+        auto value_6 = c::qualify_native(c::AnnotatedType(snapshot.properties.type));
+        auto value_7 = c::qualify_native(std::move(snapshot));
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6), std::move(value_7)))};
     }
-    std::vector<c::AnnotatedType> input_types() const override { return arguments_; }
-    const c::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { static const std::string round="round",even="round_even";return kind_==c::RoundKind::Round?round:even; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression && scale_snapshot_.properties.consistent && !scale_snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw || scale_snapshot_.properties.can_throw; }
+public:
+    RoundDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeRoundDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeRoundDefinition::Trace(v); fields_.Trace(v); }
+    c::RoundKind kind() const override { return stored_kind(); }
+    bool ansi_enabled() const override { return stored_ansi(); }
+    bool accepts_scale(const c::Expression &scale) const override {
+        if (scale.fast_equals(*stored_scale())) return true;
+        const auto *literal=dynamic_cast<const c::Literal *>(&scale);
+        return literal && literal->data_type()==d::LogicalType::INTEGER && d::Value::NotDistinctFrom(literal->value(),stored_scale_value());
+    }
+    std::vector<c::AnnotatedType> input_types() const override { return stored_arguments(); }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
+    const std::string &debug_name() const override { static const std::string round="round",even="round_even";return stored_kind()==c::RoundKind::Round?round:even; }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression && stored_scale_snapshot().properties.consistent && !stored_scale_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw || stored_scale_snapshot().properties.can_throw; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition=dynamic_cast<const RoundDefinition *>(&other);
-        return definition && kind_==definition->kind_ && ansi_==definition->ansi_ && arguments_==definition->arguments_ &&
-            scale_->fast_equals(*definition->scale_) && d::Value::NotDistinctFrom(scale_value_,definition->scale_value_) &&
-            same_snapshot(scale_snapshot_,definition->scale_snapshot_) && same_snapshot(snapshot_,definition->snapshot_);
+        return definition && stored_kind()==definition->stored_kind() && stored_ansi()==definition->stored_ansi() && stored_arguments()==definition->stored_arguments() &&
+            stored_scale()->fast_equals(*definition->stored_scale()) && d::Value::NotDistinctFrom(stored_scale_value(),definition->stored_scale_value()) &&
+            same_snapshot(stored_scale_snapshot(),definition->stored_scale_snapshot()) && same_snapshot(stored_snapshot(),definition->stored_snapshot());
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(snapshot_.payload) ^ std::hash<std::string>{}(scale_snapshot_.payload) ^ static_cast<size_t>(kind_) ^ (static_cast<size_t>(ansi_)<<1); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ std::hash<std::string>{}(stored_scale_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ (static_cast<size_t>(stored_ansi())<<1); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
         // The scale is query control state already evaluated once. Rebuilding
         // its original expression here could execute constant bind callbacks
         // again; the Task needs only the cached native INTEGER value.
-        auto current=bind_round_template(connection,kind_,arguments_[0],scale_value_);
-        if (!same_snapshot(snapshot_,snapshot_native_expression(connection,*current))) throw std::invalid_argument("native round binding environment changed");
-        auto restored=restore_native_expression(connection,snapshot_);
+        auto current=bind_round_template(connection,stored_kind(),stored_arguments()[0],stored_scale_value());
+        if (!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current))) throw std::invalid_argument("native round binding environment changed");
+        auto restored=restore_native_expression(connection,stored_snapshot());
         if (!same_kernels(*current,*restored)) throw std::invalid_argument("native round kernel changed");
         return restored;
     }
 private:
-    const c::RoundKind kind_;
-    const bool ansi_;
-    const std::vector<c::AnnotatedType> arguments_;
-    const c::Expression::Ptr scale_;
-    const d::Value scale_value_;
-    const NativeExpressionSnapshot scale_snapshot_;
-    const c::AnnotatedType result_;
-    const NativeExpressionSnapshot snapshot_;
+    const Fields fields_;
+    const c::RoundKind &stored_kind() const { return fields_.template get<0>(); }
+    const bool &stored_ansi() const { return fields_.template get<1>(); }
+    const std::vector<c::AnnotatedType> &stored_arguments() const { return fields_.template get<2>().get(); }
+    c::Expression::Ptr stored_scale() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.template get<3>()); }
+    const d::Value &stored_scale_value() const { return fields_.template get<4>().get(); }
+    const NativeExpressionSnapshot &stored_scale_snapshot() const { return fields_.template get<5>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.template get<6>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.template get<7>().get(); }
+
 };
 const char *encoding_name(c::BinHexKind kind) {
     switch (kind) { case c::BinHexKind::Bin:return "bin";case c::BinHexKind::Hex:return "hex"; }
@@ -226,144 +257,192 @@ bool encoding_may_introduce_null(const d::Expression &expression) {
     return !reference || reference->Index()!=0;
 }
 class EncodingDefinition final : public c::NativeBinHexDefinition {
+    using Fields = c::PlanningFields<c::BinHexKind, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, bool, bool>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<EncodingDefinition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, c::BinHexKind kind, c::AnnotatedType argument, NativeExpressionSnapshot snapshot, bool nullable, bool null_intolerant) {
+        auto value_0 = kind;
+        auto value_1 = c::qualify_native(std::move(argument));
+        auto value_2 = c::qualify_native(c::AnnotatedType(snapshot.properties.type));
+        auto value_3 = c::qualify_native(std::move(snapshot));
+        auto value_4 = nullable;
+        auto value_5 = null_intolerant;
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5)))};
+    }
 public:
-    EncodingDefinition(c::BinHexKind kind,c::AnnotatedType argument,NativeExpressionSnapshot snapshot,bool nullable,bool null_intolerant)
-        : kind_(kind),argument_(std::move(argument)),result_(snapshot.properties.type),snapshot_(std::move(snapshot)),nullable_(nullable),null_intolerant_(null_intolerant) {}
-    c::BinHexKind kind() const override { return kind_; }
-    std::vector<c::AnnotatedType> input_types() const override { return {argument_}; }
-    const c::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { static const std::string bin="bin",hex="hex";return kind_==c::BinHexKind::Bin?bin:hex; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
-    bool result_nullable() const override { return nullable_; }
-    bool null_intolerant() const override { return null_intolerant_; }
+    EncodingDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeBinHexDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeBinHexDefinition::Trace(v); fields_.Trace(v); }
+    c::BinHexKind kind() const override { return stored_kind(); }
+    std::vector<c::AnnotatedType> input_types() const override { return {stored_argument()}; }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
+    const std::string &debug_name() const override { static const std::string bin="bin",hex="hex";return stored_kind()==c::BinHexKind::Bin?bin:hex; }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw; }
+    bool result_nullable() const override { return stored_nullable(); }
+    bool null_intolerant() const override { return stored_null_intolerant(); }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition=dynamic_cast<const EncodingDefinition *>(&other);
-        return definition && kind_==definition->kind_ && argument_==definition->argument_ && nullable_==definition->nullable_ &&
-            null_intolerant_==definition->null_intolerant_ && same_snapshot(snapshot_,definition->snapshot_);
+        return definition && stored_kind()==definition->stored_kind() && stored_argument()==definition->stored_argument() && stored_nullable()==definition->stored_nullable() &&
+            stored_null_intolerant()==definition->stored_null_intolerant() && same_snapshot(stored_snapshot(),definition->stored_snapshot());
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(snapshot_.payload) ^ (static_cast<size_t>(kind_)<<3) ^ static_cast<size_t>(nullable_); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ (static_cast<size_t>(stored_kind())<<3) ^ static_cast<size_t>(stored_nullable()); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
-        auto current=bind_encoding_template(connection,kind_,argument_);
-        if (encoding_may_introduce_null(*current)!=nullable_ || current->PropagatesNullValues()!=null_intolerant_ ||
-            !same_snapshot(snapshot_,snapshot_native_expression(connection,*current))) throw std::invalid_argument("native encoding binding environment changed");
-        auto restored=restore_native_expression(connection,snapshot_);
+        auto current=bind_encoding_template(connection,stored_kind(),stored_argument());
+        if (encoding_may_introduce_null(*current)!=stored_nullable() || current->PropagatesNullValues()!=stored_null_intolerant() ||
+            !same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current))) throw std::invalid_argument("native encoding binding environment changed");
+        auto restored=restore_native_expression(connection,stored_snapshot());
         if (!same_kernels(*current,*restored)) throw std::invalid_argument("native encoding kernel changed");
         return restored;
     }
 private:
-    const c::BinHexKind kind_;
-    const c::AnnotatedType argument_,result_;
-    const NativeExpressionSnapshot snapshot_;
-    const bool nullable_,null_intolerant_;
+    const Fields fields_;
+    const c::BinHexKind &stored_kind() const { return fields_.template get<0>(); }
+    const c::AnnotatedType &stored_argument() const { return fields_.template get<1>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.template get<2>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.template get<3>().get(); }
+    const bool &stored_nullable() const { return fields_.template get<4>(); }
+    const bool &stored_null_intolerant() const { return fields_.template get<5>(); }
+
 };
-template<class Node>std::shared_ptr<const Node> bind_encoding(d::Connection &connection,const std::shared_ptr<const Node> &expression,c::BinHexKind kind) {
+template<class Node>execution::PlanningBorrow<const Node> bind_encoding(d::Connection &connection,const execution::PlanningBorrow<const Node> &expression,c::BinHexKind kind) {
+    auto access = execution::CurrentAccess::get();
     if (!expression || !expression->child()->resolved()) throw std::invalid_argument("Bin/Hex requires resolved child");
     if (!expression->input_types()[0].accepts_type(expression->child()->data_type())) throw std::invalid_argument("Bin/Hex requires native numeric/string/blob input family");
     const c::AnnotatedType argument{expression->child()->data_type(),expression->child()->type_annotations()};
     auto native=bind_encoding_template(connection,kind,argument);
-    return expression->with_native_definition(std::make_shared<EncodingDefinition>(kind,argument,snapshot_native_expression(connection,*native),encoding_may_introduce_null(*native),native->PropagatesNullValues()));
+    return expression->with_native_definition(c::NodeFactory<EncodingDefinition>::make(access, kind,argument,snapshot_native_expression(connection,*native),encoding_may_introduce_null(*native),native->PropagatesNullValues()));
 }
 template<class Node>d::unique_ptr<d::Expression> restore_encoding(d::Connection &connection,const Node &expression,c::BinHexKind kind) {
-    const auto *definition=expression.binding_matches_input()?dynamic_cast<const EncodingDefinition *>(expression.function().get()):nullptr;
+    const auto *definition=expression.binding_matches_input()?dynamic_cast<const EncodingDefinition *>(expression.function().operator->()):nullptr;
     if (!definition || definition->kind()!=kind) throw std::invalid_argument("Bin/Hex requires a valid native definition provider");
     return definition->restore(connection);
 }
 class FactorialDefinition final : public c::NativeScalarFunction {
+    using Fields = c::PlanningFields<c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<FactorialDefinition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, c::AnnotatedType argument, NativeExpressionSnapshot snapshot) {
+        auto value_0 = c::qualify_native(std::move(argument));
+        auto value_1 = c::qualify_native(c::AnnotatedType(snapshot.properties.type));
+        auto value_2 = c::qualify_native(std::move(snapshot));
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2)))};
+    }
 public:
-    FactorialDefinition(c::AnnotatedType argument, NativeExpressionSnapshot snapshot)
-        : argument_(std::move(argument)), result_(snapshot.properties.type), snapshot_(std::move(snapshot)) {}
-    std::vector<c::AnnotatedType> input_types() const override { return {argument_}; }
-    const c::AnnotatedType &result_type() const override { return result_; }
+    FactorialDefinition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeScalarFunction(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeScalarFunction::Trace(v); fields_.Trace(v); }
+    std::vector<c::AnnotatedType> input_types() const override { return {stored_argument()}; }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
     const std::string &debug_name() const override { static const std::string name="factorial"; return name; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw; }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *definition=dynamic_cast<const FactorialDefinition *>(&other);
-        return definition && argument_==definition->argument_ && same_snapshot(snapshot_,definition->snapshot_);
+        return definition && stored_argument()==definition->stored_argument() && same_snapshot(stored_snapshot(),definition->stored_snapshot());
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(snapshot_.payload); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
-        auto current=bind_factorial_template(connection,argument_);
-        if (!same_snapshot(snapshot_,snapshot_native_expression(connection,*current))) throw std::invalid_argument("native factorial binding environment changed");
-        auto restored=restore_native_expression(connection,snapshot_);
+        auto current=bind_factorial_template(connection,stored_argument());
+        if (!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current))) throw std::invalid_argument("native factorial binding environment changed");
+        auto restored=restore_native_expression(connection,stored_snapshot());
         if (!same_kernels(*current,*restored)) throw std::invalid_argument("native factorial kernel changed");
         return restored;
     }
 private:
-    const c::AnnotatedType argument_,result_;
-    const NativeExpressionSnapshot snapshot_;
+    const Fields fields_;
+    const c::AnnotatedType &stored_argument() const { return fields_.template get<0>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.template get<1>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.template get<2>().get(); }
+
 };
 class Definition final : public c::NativeUnaryMathDefinition {
+    using Fields = c::PlanningFields<c::UnaryMathKind, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, bool, bool, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<Definition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &access, c::UnaryMathKind kind, c::AnnotatedType argument, NativeExpressionSnapshot snapshot, bool null_intolerant, bool ieee) {
+        auto value_0 = kind;
+        auto value_1 = c::qualify_native(std::move(argument));
+        auto value_2 = c::qualify_native(c::AnnotatedType(snapshot.properties.type));
+        auto value_3 = c::qualify_native(std::move(snapshot));
+        auto value_4 = null_intolerant;
+        auto value_5 = ieee;
+        auto value_6 = function_name(kind);
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5), std::move(value_6)))};
+    }
 public:
-    Definition(c::UnaryMathKind kind, c::AnnotatedType argument, NativeExpressionSnapshot snapshot, bool null_intolerant, bool ieee)
-        : kind_(kind), argument_(std::move(argument)), result_(snapshot.properties.type), snapshot_(std::move(snapshot)),
-          null_intolerant_(null_intolerant), ieee_(ieee), name_(function_name(kind)) {}
-    c::UnaryMathKind kind() const override { return kind_; }
-    std::vector<c::AnnotatedType> input_types() const override { return {argument_}; }
-    const c::AnnotatedType &result_type() const override { return result_; }
-    const std::string &debug_name() const override { return name_; }
-    bool deterministic() const override { return snapshot_.properties.consistent && !snapshot_.properties.volatile_expression; }
-    bool throwable() const override { return snapshot_.properties.can_throw; }
-    bool null_intolerant() const override { return null_intolerant_; }
+    Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeUnaryMathDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeUnaryMathDefinition::Trace(v); fields_.Trace(v); }
+    c::UnaryMathKind kind() const override { return stored_kind(); }
+    std::vector<c::AnnotatedType> input_types() const override { return {stored_argument()}; }
+    const c::AnnotatedType &result_type() const override { return stored_result(); }
+    const std::string &debug_name() const override { return stored_name(); }
+    bool deterministic() const override { return stored_snapshot().properties.consistent && !stored_snapshot().properties.volatile_expression; }
+    bool throwable() const override { return stored_snapshot().properties.can_throw; }
+    bool null_intolerant() const override { return stored_null_intolerant(); }
     bool equals(const c::NativeScalarFunction &other) const override {
         const auto *value = dynamic_cast<const Definition *>(&other);
-        return value && kind_ == value->kind_ && argument_ == value->argument_ && result_ == value->result_ &&
-            null_intolerant_ == value->null_intolerant_ && ieee_ == value->ieee_ && same_snapshot(snapshot_, value->snapshot_);
+        return value && stored_kind() == value->stored_kind() && stored_argument() == value->stored_argument() && stored_result() == value->stored_result() &&
+            stored_null_intolerant() == value->stored_null_intolerant() && stored_ieee() == value->stored_ieee() && same_snapshot(stored_snapshot(), value->stored_snapshot());
     }
-    size_t hash_code() const override { return std::hash<std::string>{}(snapshot_.payload) ^ static_cast<size_t>(kind_) ^ std::hash<bool>{}(ieee_); }
+    size_t hash_code() const override { return std::hash<std::string>{}(stored_snapshot().payload) ^ static_cast<size_t>(stored_kind()) ^ std::hash<bool>{}(stored_ieee()); }
     d::unique_ptr<d::Expression> restore(d::Connection &connection) const {
-        if (ieee_mode(connection) != ieee_) throw std::invalid_argument("Native unary math IEEE binding environment changed; rebind the expression");
-        auto current = bind_template(connection, kind_, argument_);
-        if (current->PropagatesNullValues() != null_intolerant_ || !same_snapshot(snapshot_native_expression(connection, *current), snapshot_))
+        if (ieee_mode(connection) != stored_ieee()) throw std::invalid_argument("Native unary math IEEE binding environment changed; rebind the expression");
+        auto current = bind_template(connection, stored_kind(), stored_argument());
+        if (current->PropagatesNullValues() != stored_null_intolerant() || !same_snapshot(snapshot_native_expression(connection, *current), stored_snapshot()))
             throw std::invalid_argument("Native unary math binding environment changed; rebind the expression");
-        auto restored = restore_native_expression(connection, snapshot_);
+        auto restored = restore_native_expression(connection, stored_snapshot());
         if (!same_kernels(*current, *restored)) throw std::invalid_argument("Native unary math restored calculation differs");
         return restored;
     }
 private:
-    const c::UnaryMathKind kind_;
-    const c::AnnotatedType argument_, result_;
-    const NativeExpressionSnapshot snapshot_;
-    const bool null_intolerant_, ieee_;
-    const std::string name_;
+    const Fields fields_;
+    const c::UnaryMathKind &stored_kind() const { return fields_.template get<0>(); }
+    const c::AnnotatedType &stored_argument() const { return fields_.template get<1>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.template get<2>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.template get<3>().get(); }
+    const bool &stored_null_intolerant() const { return fields_.template get<4>(); }
+    const bool &stored_ieee() const { return fields_.template get<5>(); }
+    const std::string &stored_name() const { return fields_.template get<6>(); }
+
 };
 }
-std::shared_ptr<const c::UnaryMathExpression> bind_native_unary_math(d::Connection &connection,
-    const std::shared_ptr<const c::UnaryMathExpression> &expression) {
+execution::PlanningBorrow<const c::UnaryMathExpression> bind_native_unary_math(d::Connection &connection,
+    const execution::PlanningBorrow<const c::UnaryMathExpression> &expression) {
+    auto access = execution::CurrentAccess::get();
     if (!expression || !expression->child()->resolved()) throw std::invalid_argument("unary math requires resolved child");
     if (!expression->input_types()[0].accepts_type(expression->child()->data_type())) throw std::invalid_argument("unary math requires prepared numeric input family");
     const c::AnnotatedType argument{expression->child()->data_type(), expression->child()->type_annotations()};
     auto native = bind_template(connection, expression->kind(), argument);
-    auto definition = std::make_shared<Definition>(expression->kind(), argument, snapshot_native_expression(connection, *native), native->PropagatesNullValues(), ieee_mode(connection));
+    auto definition = c::NodeFactory<Definition>::make(access, expression->kind(), argument, snapshot_native_expression(connection, *native), native->PropagatesNullValues(), ieee_mode(connection));
     return expression->with_native_definition(std::move(definition));
 }
 d::unique_ptr<d::Expression> restore_native_unary_math(d::Connection &connection, const c::UnaryMathExpression &expression) {
-    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const Definition *>(expression.function().get()) : nullptr;
+    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const Definition *>(expression.function().operator->()) : nullptr;
     if (!definition) throw std::invalid_argument("unary math requires a valid native definition provider");
     return definition->restore(connection);
 }
-std::shared_ptr<const c::LeafMathExpression> bind_native_leaf_math(d::Connection &connection,
-    const std::shared_ptr<const c::LeafMathExpression> &expression) {
+execution::PlanningBorrow<const c::LeafMathExpression> bind_native_leaf_math(d::Connection &connection,
+    const execution::PlanningBorrow<const c::LeafMathExpression> &expression) {
+    auto access = execution::CurrentAccess::get();
     if (!expression) throw std::invalid_argument("leaf math requires expression");
     auto native = bind_leaf_template(connection, expression->kind());
-    return expression->with_native_definition(std::make_shared<LeafDefinition>(expression->kind(),
+    return expression->with_native_definition(c::NodeFactory<LeafDefinition>::make(access, expression->kind(),
         std::vector<c::AnnotatedType>{}, snapshot_native_expression(connection, *native), ieee_mode(connection), math_may_introduce_null(*native)));
 }
 d::unique_ptr<d::Expression> restore_native_leaf_math(d::Connection &connection, const c::LeafMathExpression &expression) {
-    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const LeafDefinition *>(expression.function().get()) : nullptr;
+    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const LeafDefinition *>(expression.function().operator->()) : nullptr;
     if (!definition) throw std::invalid_argument("leaf math requires a valid native definition provider");
     return definition->restore(connection, bind_leaf_template(connection, expression.kind()));
 }
-std::shared_ptr<const c::BinaryMathExpression> bind_native_binary_math(d::Connection &connection,
-    const std::shared_ptr<const c::BinaryMathExpression> &expression) {
+execution::PlanningBorrow<const c::BinaryMathExpression> bind_native_binary_math(d::Connection &connection,
+    const execution::PlanningBorrow<const c::BinaryMathExpression> &expression) {
+    auto access = execution::CurrentAccess::get();
     if (!expression) throw std::invalid_argument("binary math requires expression");
     auto prepared = expression;
     for (size_t i = 0; i < prepared->children().size(); ++i) {
-        auto leaf = std::dynamic_pointer_cast<const c::LeafMathExpression>(prepared->children()[i]);
+        auto leaf = access.cast<const c::LeafMathExpression>(prepared->children()[i]);
         if (leaf && !leaf->resolved()) {
-            auto children = prepared->children(); children[i] = bind_native_leaf_math(connection, leaf);
-            prepared = std::dynamic_pointer_cast<const c::BinaryMathExpression>(prepared->with_new_children(std::move(children)));
+            c::Expression::Children children(prepared->children().begin(), prepared->children().end()); children[i] = bind_native_leaf_math(connection, leaf);
+            prepared = access.cast<const c::BinaryMathExpression>(prepared->with_new_children(std::move(children)));
         }
     }
     if (!prepared->children_resolved()) throw std::invalid_argument("binary math requires resolved children");
@@ -374,42 +453,44 @@ std::shared_ptr<const c::BinaryMathExpression> bind_native_binary_math(d::Connec
         arguments.push_back({child->data_type(), child->type_annotations()});
     }
     auto native = bind_binary_template(connection, prepared->kind(), arguments, prepared->natural_log());
-    return prepared->with_native_definition(std::make_shared<BinaryDefinition>(prepared->kind(), arguments,
+    return prepared->with_native_definition(c::NodeFactory<BinaryDefinition>::make(access, prepared->kind(), arguments,
         snapshot_native_expression(connection, *native), ieee_mode(connection), math_may_introduce_null(*native), prepared->natural_log()));
 }
 d::unique_ptr<d::Expression> restore_native_binary_math(d::Connection &connection, const c::BinaryMathExpression &expression) {
-    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const BinaryDefinition *>(expression.function().get()) : nullptr;
+    const auto *definition = expression.binding_matches_input() ? dynamic_cast<const BinaryDefinition *>(expression.function().operator->()) : nullptr;
     if (!definition) throw std::invalid_argument("binary math requires a valid native definition provider");
     return definition->restore(connection, bind_binary_template(connection, expression.kind(), definition->input_types(), expression.natural_log()));
 }
-std::shared_ptr<const c::Factorial> bind_native_factorial(d::Connection &connection,
-    const std::shared_ptr<const c::Factorial> &expression) {
+execution::PlanningBorrow<const c::Factorial> bind_native_factorial(d::Connection &connection,
+    const execution::PlanningBorrow<const c::Factorial> &expression) {
+    auto access = execution::CurrentAccess::get();
     if (!expression || !expression->child()->resolved()) throw std::invalid_argument("Factorial requires resolved child");
     if (!expression->input_types()[0].accepts_type(expression->child()->data_type())) throw std::invalid_argument("Factorial requires native integral input family");
     c::AnnotatedType argument{expression->child()->data_type(),expression->child()->type_annotations()};
     auto native=bind_factorial_template(connection,argument);
-    return expression->with_native_definition(std::make_shared<FactorialDefinition>(argument,snapshot_native_expression(connection,*native)));
+    return expression->with_native_definition(c::NodeFactory<FactorialDefinition>::make(access, argument,snapshot_native_expression(connection,*native)));
 }
 d::unique_ptr<d::Expression> restore_native_factorial(d::Connection &connection,const c::Factorial &expression) {
-    const auto *definition=expression.binding_matches_input()?dynamic_cast<const FactorialDefinition *>(expression.function().get()):nullptr;
+    const auto *definition=expression.binding_matches_input()?dynamic_cast<const FactorialDefinition *>(expression.function().operator->()):nullptr;
     if (!definition) throw std::invalid_argument("Factorial requires a valid native definition provider");
     return definition->restore(connection);
 }
-std::shared_ptr<const c::Bin> bind_native_bin(d::Connection &connection,const std::shared_ptr<const c::Bin> &expression) {
+execution::PlanningBorrow<const c::Bin> bind_native_bin(d::Connection &connection,const execution::PlanningBorrow<const c::Bin> &expression) {
     return bind_encoding(connection,expression,c::BinHexKind::Bin);
 }
 d::unique_ptr<d::Expression> restore_native_bin(d::Connection &connection,const c::Bin &expression) {
     return restore_encoding(connection,expression,c::BinHexKind::Bin);
 }
-std::shared_ptr<const c::Hex> bind_native_hex(d::Connection &connection,const std::shared_ptr<const c::Hex> &expression) {
+execution::PlanningBorrow<const c::Hex> bind_native_hex(d::Connection &connection,const execution::PlanningBorrow<const c::Hex> &expression) {
     return bind_encoding(connection,expression,c::BinHexKind::Hex);
 }
 d::unique_ptr<d::Expression> restore_native_hex(d::Connection &connection,const c::Hex &expression) {
     return restore_encoding(connection,expression,c::BinHexKind::Hex);
 }
-std::shared_ptr<const c::RoundBase> bind_native_round(d::Connection &connection,const std::shared_ptr<const c::RoundBase> &expression) {
+execution::PlanningBorrow<const c::RoundBase> bind_native_round(d::Connection &connection,const execution::PlanningBorrow<const c::RoundBase> &expression) {
+    auto access = execution::CurrentAccess::get();
     if (!expression || !expression->children_resolved()) throw std::invalid_argument("RoundBase requires resolved children");
-    const auto types=c::ExpectsInputTypes::check_input_data_types(expression->children(),expression->input_types());
+    const auto types=c::ExpectsInputTypes::check_input_data_types(c::Expression::Children(expression->children().begin(), expression->children().end()),expression->input_types());
     if (types.is_failure()) throw std::invalid_argument(types.message);
     if (!expression->scale()->foldable()) throw std::invalid_argument("NON_FOLDABLE_INPUT: scale");
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));auto scale=compiler.compile(expression->scale());
@@ -418,10 +499,10 @@ std::shared_ptr<const c::RoundBase> bind_native_round(d::Connection &connection,
     if (scale_value.type()!=d::LogicalType::INTEGER) throw std::invalid_argument("native round scale must be INTEGER");
     std::vector<c::AnnotatedType> arguments{{expression->child()->data_type(),expression->child()->type_annotations()},{expression->scale()->data_type(),expression->scale()->type_annotations()}};
     auto native=bind_round_template(connection,expression->kind(),arguments[0],scale_value);
-    return expression->with_native_definition(std::make_shared<RoundDefinition>(expression->kind(),expression->ansi_enabled(),arguments,expression->scale(),std::move(scale_value),std::move(scale_snapshot),snapshot_native_expression(connection,*native)));
+    return expression->with_native_definition(c::NodeFactory<RoundDefinition>::make(access, expression->kind(),expression->ansi_enabled(),arguments,expression->scale(),std::move(scale_value),std::move(scale_snapshot),snapshot_native_expression(connection,*native)));
 }
 d::unique_ptr<d::Expression> restore_native_round(d::Connection &connection,const c::RoundBase &expression) {
-    const auto *definition=expression.binding_matches_input()?dynamic_cast<const RoundDefinition *>(expression.function().get()):nullptr;
+    const auto *definition=expression.binding_matches_input()?dynamic_cast<const RoundDefinition *>(expression.function().operator->()):nullptr;
     if (!definition) throw std::invalid_argument("RoundBase requires a valid native definition provider");
     return definition->restore(connection);
 }

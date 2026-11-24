@@ -23,109 +23,131 @@ namespace {
 TypeCheckResult mismatch(std::string condition, std::map<std::string, std::string> parameters = {}) {
     return {TypeCheckResult::Kind::DataTypeMismatch, std::move(condition), std::move(parameters)};
 }
-bool special(const Expression::Ptr &e) { return dynamic_cast<const SpecialFrameBoundary *>(e.get()) != nullptr; }
+bool special(const Expression::Ptr &e) { return dynamic_cast<const SpecialFrameBoundary *>(e.operator->()) != nullptr; }
 std::string sql_expr(const Expression &e) { return AnyTreeNode::quote_json(e.sql()); }
 }
-SpecifiedWindowFrame::SpecifiedWindowFrame(FrameType type, Ptr lower, Ptr upper, std::optional<NativeFrameComparison> comparison)
-    : BinaryLike(Children{std::move(lower), std::move(upper)}), type_(type), comparison_(std::move(comparison)) {}
+SpecifiedWindowFrame::Prepared SpecifiedWindowFrame::prepare(PlanningOwnerAccess &access, FrameType type,
+    Ptr lower, Ptr upper, std::optional<NativeFrameComparison> comparison) {
+    auto origin = capture_origin();
+    auto children = BinaryLike<WindowFrame>::prepare_children(access, Children{std::move(lower), std::move(upper)});
+    std::optional<StoredComparison> stored;
+    if (comparison) stored.emplace(comparison->lower ? access.member(comparison->lower) : cppgc::Member<const Expression>{},
+        comparison->upper ? access.member(comparison->upper) : cppgc::Member<const Expression>{}, comparison->greater);
+    return {{std::move(origin), std::move(children), Fields(std::make_tuple(qualify_native(type), std::move(stored)))}};
+}
 Expression::Children SpecifiedWindowFrame::value_boundary() const {
     Children result; for (const auto &e : children()) if (!special(e)) result.push_back(e); return result;
 }
 bool SpecifiedWindowFrame::is_unbounded() const {
-    return dynamic_cast<const UnboundedPreceding *>(lower().get()) && dynamic_cast<const UnboundedFollowing *>(upper().get());
+    return dynamic_cast<const UnboundedPreceding *>(lower().operator->()) && dynamic_cast<const UnboundedFollowing *>(upper().operator->());
 }
 bool SpecifiedWindowFrame::comparison_matches_input() const {
-    return comparison_ && comparison_->lower && comparison_->upper &&
-        lower()->fast_equals(*comparison_->lower) && upper()->fast_equals(*comparison_->upper);
+    return native_comparison() && native_comparison()->lower && native_comparison()->upper &&
+        lower()->fast_equals(*native_comparison()->lower) && upper()->fast_equals(*native_comparison()->upper);
 }
 TypeCheckResult SpecifiedWindowFrame::check_boundary(const Ptr &e, const std::string &location) const {
     if (special(e)) return {};
     if (!e->foldable()) return mismatch("SPECIFIED_WINDOW_FRAME_WITHOUT_FOLDABLE", {{"location", location}, {"expression", sql_expr(*e)}});
-    if (!type_.input_type().accepts_type(e->data_type())) return mismatch("SPECIFIED_WINDOW_FRAME_UNACCEPTED_TYPE",
-        {{"location", location}, {"exprType", e->data_type().ToString()}, {"expectedType", type_.input_type().sql()}});
+    if (!frame_type().input_type().accepts_type(e->data_type())) return mismatch("SPECIFIED_WINDOW_FRAME_UNACCEPTED_TYPE",
+        {{"location", location}, {"exprType", e->data_type().ToString()}, {"expectedType", frame_type().input_type().sql()}});
     return {};
 }
 TypeCheckResult SpecifiedWindowFrame::check_input_data_types() const {
     auto lower_check = check_boundary(lower(), "lower"); if (lower_check.is_failure()) return lower_check;
     auto upper_check = check_boundary(upper(), "upper"); if (upper_check.is_failure()) return upper_check;
-    if (dynamic_cast<const UnboundedFollowing *>(lower().get()) || dynamic_cast<const UnboundedPreceding *>(upper().get()))
+    if (dynamic_cast<const UnboundedFollowing *>(lower().operator->()) || dynamic_cast<const UnboundedPreceding *>(upper().operator->()))
         return mismatch("SPECIFIED_WINDOW_FRAME_INVALID_BOUND", {{"upper", sql_expr(*upper())}, {"lower", sql_expr(*lower())}});
     if (special(lower()) || special(upper())) return {};
     if (!lower()->data_type().EqualsIncludingCollation(upper()->data_type())) return mismatch("SPECIFIED_WINDOW_FRAME_DIFF_TYPES",
         {{"lower", sql_expr(*lower())}, {"upper", sql_expr(*upper())}, {"lowerType", lower()->data_type().ToString()}, {"upperType", upper()->data_type().ToString()}});
     if (!comparison_matches_input()) return {TypeCheckResult::Kind::Failure, "NATIVE_WINDOW_FRAME_COMPARISON_NOT_BOUND", {}};
-    if (comparison_->greater) return mismatch("SPECIFIED_WINDOW_FRAME_WRONG_COMPARISON", {{"comparison", "less than or equal"}});
+    if (native_comparison()->greater) return mismatch("SPECIFIED_WINDOW_FRAME_WRONG_COMPARISON", {{"comparison", "less than or equal"}});
     return {};
 }
-std::shared_ptr<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_comparison(NativeFrameComparison binding) const {
-    auto result = CurrentOrigin::with_origin(origin(), [&] { return std::make_shared<SpecifiedWindowFrame>(type_, lower(), upper(), std::move(binding)); });
+PlanningBorrow<const SpecifiedWindowFrame> SpecifiedWindowFrame::with_native_comparison(NativeFrameComparison binding) const {
+    auto access = execution::CurrentAccess::get();
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), lower(), upper(), std::move(binding)); });
     result->copy_tags_from(*this); return result;
 }
-Expression::Ptr SpecifiedWindowFrame::copy_with_children(Children c) const { return std::make_shared<SpecifiedWindowFrame>(type_, c.at(0), c.at(1), comparison_); }
+Expression::Ptr SpecifiedWindowFrame::copy_with_children(Children c) const {
+    auto access = execution::CurrentAccess::get(); return NodeFactory<SpecifiedWindowFrame>::make(access, frame_type(), c.at(0), c.at(1), native_comparison()); }
 bool SpecifiedWindowFrame::same_parameters(const Expression &p) const {
-    const auto &other = static_cast<const SpecifiedWindowFrame &>(p); return type_ == other.type_ && comparison_ == other.comparison_;
+    const auto &other = static_cast<const SpecifiedWindowFrame &>(p); return frame_type() == other.frame_type() && native_comparison() == other.native_comparison();
 }
-size_t SpecifiedWindowFrame::parameter_hash() const { return std::hash<std::string>{}(type_.sql()) ^ (comparison_ ? (comparison_->greater ? 2 : 1) : 0); }
+size_t SpecifiedWindowFrame::parameter_hash() const { return std::hash<std::string>{}(frame_type().sql()) ^ (native_comparison() ? (native_comparison()->greater ? 2 : 1) : 0); }
 std::string SpecifiedWindowFrame::sql() const {
     const auto boundary = [](const Ptr &e) { return special(e) ? e->sql() : e->sql() + " FOLLOWING"; };
-    return type_.sql() + " BETWEEN " + boundary(lower()) + " AND " + boundary(upper());
+    return frame_type().sql() + " BETWEEN " + boundary(lower()) + " AND " + boundary(upper());
 }
-WindowSpecDefinition::WindowSpecDefinition(Children partitions, SortOrder::Ordering orders, std::shared_ptr<const WindowFrame> frame,
-    std::optional<NativeRangeFrameBinding> binding)
-    : partitions_(std::move(partitions)), orders_(std::move(orders)), frame_(std::move(frame)), binding_(std::move(binding)), children_(partitions_) {
-    if (!frame_) throw std::invalid_argument("null window frame");
-    for (const auto &e : partitions_) if (!e) throw std::invalid_argument("null window partition expression");
-    for (const auto &e : orders_) { if (!e) throw std::invalid_argument("null window order"); children_.push_back(e); }
-    children_.push_back(frame_);
+WindowSpecDefinition::Prepared WindowSpecDefinition::prepare(PlanningOwnerAccess &access, Children partitions,
+    SortOrder::Ordering orders, PlanningBorrow<const WindowFrame> frame, std::optional<NativeRangeFrameBinding> binding) {
+    auto origin = capture_origin();
+    Children children = partitions;
+    if (!frame) throw std::invalid_argument("null window frame");
+    for (const auto &e : partitions) if (!e) throw std::invalid_argument("null window partition expression");
+    for (const auto &e : orders) { if (!e) throw std::invalid_argument("null window order"); children.push_back(e); }
+    children.push_back(frame);
+    std::vector<cppgc::Member<const Expression>> stored_partitions, stored_children;
+    std::vector<cppgc::Member<const SortOrder>> stored_orders;
+    stored_partitions.reserve(partitions.size()); stored_children.reserve(children.size()); stored_orders.reserve(orders.size());
+    for (const auto &e : partitions) stored_partitions.push_back(access.member(e));
+    for (const auto &e : children) stored_children.push_back(access.member(e));
+    for (const auto &e : orders) stored_orders.push_back(access.member(e));
+    std::optional<QualifiedNative<NativeRangeFrameBinding>> native;
+    if (binding) native.emplace(qualify_native(std::move(*binding)));
+    return {{std::move(origin), Fields(std::make_tuple(std::move(stored_partitions), std::move(stored_orders),
+        access.member(frame), std::move(native), std::move(stored_children), false))}};
 }
 bool WindowSpecDefinition::resolved() const {
-    std::call_once(resolved_once_, [&] { resolved_ = children_resolved() &&
-        dynamic_cast<const SpecifiedWindowFrame *>(frame_.get()) && check_input_data_types().is_success(); });
-    return resolved_;
+    std::call_once(resolved_once_, [&] { fields_.get<5>() = children_resolved() &&
+        dynamic_cast<const SpecifiedWindowFrame *>(frame_specification().operator->()) && check_input_data_types().is_success(); });
+    return fields_.get<5>();
 }
 bool WindowSpecDefinition::binding_matches_input() const {
-    const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>(frame_.get());
-    if (!frame || orders_.size() != 1 || !frame->is_value_bound() || !binding_) return false;
+    const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>(frame_specification().operator->());
+    if (!frame || order_spec().size() != 1 || !frame->is_value_bound() || !native_binding()) return false;
     const auto values = frame->value_boundary();
-    return orders_[0]->child()->resolved() && values[0]->resolved() &&
-        orders_[0]->data_type().EqualsIncludingCollation(binding_->order_type) && values[0]->data_type().EqualsIncludingCollation(binding_->offset_type);
+    return order_spec()[0]->child()->resolved() && values[0]->resolved() &&
+        order_spec()[0]->data_type().EqualsIncludingCollation(native_binding()->order_type) && values[0]->data_type().EqualsIncludingCollation(native_binding()->offset_type);
 }
 TypeCheckResult WindowSpecDefinition::check_input_data_types() const {
-    if (dynamic_cast<const UnspecifiedFrame *>(frame_.get())) throw std::logic_error("Cannot use an UnspecifiedFrame. This should have been converted during analysis.");
-    const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>(frame_.get());
+    if (dynamic_cast<const UnspecifiedFrame *>(frame_specification().operator->())) throw std::logic_error("Cannot use an UnspecifiedFrame. This should have been converted during analysis.");
+    const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>(frame_specification().operator->());
     if (!frame || !(frame->frame_type() == RangeFrame)) return {};
-    if (!frame->is_unbounded() && orders_.empty()) return mismatch("RANGE_FRAME_WITHOUT_ORDER");
-    if (frame->is_value_bound() && orders_.size() > 1) {
-        std::string orders; for (const auto &e : orders_) { if (!orders.empty()) orders += ','; orders += e->simple_string(); }
+    if (!frame->is_unbounded() && order_spec().empty()) return mismatch("RANGE_FRAME_WITHOUT_ORDER");
+    if (frame->is_value_bound() && order_spec().size() > 1) {
+        std::string orders; for (const auto &e : order_spec()) { if (!orders.empty()) orders += ','; orders += e->simple_string(); }
         return mismatch("RANGE_FRAME_MULTI_ORDER", {{"orderSpec", orders}});
     }
     if (frame->is_value_bound()) {
         if (!binding_matches_input()) return {TypeCheckResult::Kind::Failure, "NATIVE_RANGE_FRAME_NOT_BOUND", {}};
-        if (!binding_->accepted) return mismatch("RANGE_FRAME_INVALID_TYPE", {{"orderSpecType", orders_[0]->data_type().ToString()},
+        if (!native_binding()->accepted) return mismatch("RANGE_FRAME_INVALID_TYPE", {{"orderSpecType", order_spec()[0]->data_type().ToString()},
             {"valueBoundaryType", frame->value_boundary()[0]->data_type().ToString()}});
     }
     return {};
 }
-std::shared_ptr<const WindowSpecDefinition> WindowSpecDefinition::with_native_binding(NativeRangeFrameBinding binding) const {
-    auto result = CurrentOrigin::with_origin(origin(), [&] { return std::make_shared<WindowSpecDefinition>(partitions_, orders_, frame_, std::move(binding)); });
+PlanningBorrow<const WindowSpecDefinition> WindowSpecDefinition::with_native_binding(NativeRangeFrameBinding binding) const {
+    auto access = execution::CurrentAccess::get();
+    auto result = CurrentOrigin::with_origin(origin(), [&] { return NodeFactory<WindowSpecDefinition>::make(access, Children(partition_spec().begin(), partition_spec().end()), SortOrder::Ordering(order_spec().begin(), order_spec().end()), frame_specification(), std::move(binding)); });
     result->copy_tags_from(*this); return result;
 }
 Expression::Ptr WindowSpecDefinition::copy_with_children(Children c) const {
-    if (c.size() != children_.size()) throw std::invalid_argument("WindowSpecDefinition child arity");
-    Children partitions(c.begin(), c.begin() + partitions_.size()); SortOrder::Ordering orders;
-    for (size_t i = partitions_.size(); i + 1 < c.size(); ++i) {
-        auto order = std::dynamic_pointer_cast<const SortOrder>(c[i]); if (!order) throw std::invalid_argument("window spec requires SortOrder"); orders.push_back(std::move(order));
+    auto access = execution::CurrentAccess::get();
+    if (c.size() != this->children().size()) throw std::invalid_argument("WindowSpecDefinition child arity");
+    Children partitions(c.begin(), c.begin() + partition_spec().size()); SortOrder::Ordering orders;
+    for (size_t i = partition_spec().size(); i + 1 < c.size(); ++i) {
+        auto order = access.cast<const SortOrder>(c[i]); if (!order) throw std::invalid_argument("window spec requires SortOrder"); orders.push_back(std::move(order));
     }
-    auto frame = std::dynamic_pointer_cast<const WindowFrame>(c.back()); if (!frame) throw std::invalid_argument("window spec requires WindowFrame");
-    return std::make_shared<WindowSpecDefinition>(std::move(partitions), std::move(orders), std::move(frame), binding_);
+    auto frame = access.cast<const WindowFrame>(c.back()); if (!frame) throw std::invalid_argument("window spec requires WindowFrame");
+    return NodeFactory<WindowSpecDefinition>::make(access, std::move(partitions), std::move(orders), std::move(frame), native_binding());
 }
 bool WindowSpecDefinition::same_parameters(const Expression &p) const {
     const auto &other = static_cast<const WindowSpecDefinition &>(p);
-    return partitions_.size() == other.partitions_.size() && orders_.size() == other.orders_.size() && binding_ == other.binding_;
+    return partition_spec().size() == other.partition_spec().size() && order_spec().size() == other.order_spec().size() && native_binding() == other.native_binding();
 }
 size_t WindowSpecDefinition::parameter_hash() const {
-    size_t hash = partitions_.size() ^ (orders_.size() << 4);
-    if (binding_) hash ^= size_t(binding_->order_type.Hash()) ^ size_t(binding_->offset_type.Hash()) ^ size_t(binding_->accepted);
+    size_t hash = partition_spec().size() ^ (order_spec().size() << 4);
+    if (native_binding()) hash ^= size_t(native_binding()->order_type.Hash()) ^ size_t(native_binding()->offset_type.Hash()) ^ size_t(native_binding()->accepted);
     return hash;
 }
 std::string WindowSpecDefinition::sql() const {
@@ -136,11 +158,11 @@ std::string WindowSpecDefinition::sql() const {
         text += prefix;
         for (size_t i = 0; i < expressions.size(); ++i) { if (i) text += ", "; text += expressions[i]->sql(); }
     };
-    append(partitions_, "PARTITION BY "); append(orders_, "ORDER BY ");
-    if (text.size() > 1) text += ' '; return text + frame_->sql() + ')';
+    append(partition_spec(), "PARTITION BY "); append(order_spec(), "ORDER BY ");
+    if (text.size() > 1) text += ' '; return text + frame_specification()->sql() + ')';
 }
 bool WindowExpression::has_window_expression(const Expression &e) {
-    return e.exists([](const Ptr &p) { return dynamic_cast<const WindowExpression *>(p.get()) != nullptr; });
+    return e.exists([](const Ptr &p) { return dynamic_cast<const WindowExpression *>(p.operator->()) != nullptr; });
 }
 bool WindowExpression::expression_to_ignore_nulls(const Expression &e, const std::string &source) {
     if (e.fast_equals(*Literal::true_literal())) return true;
@@ -148,8 +170,9 @@ bool WindowExpression::expression_to_ignore_nulls(const Expression &e, const std
     throw WindowDescriptionError("INVALID_PARAMETER_VALUE.BOOLEAN", {{"functionName", quote_resolution_name({source})}, {"parameter", "`ignoreNulls`"}, {"invalidValue", sql_expr(e)}});
 }
 Expression::Ptr WindowExpression::copy_with_children(Children c) const {
-    auto spec = std::dynamic_pointer_cast<const WindowSpecDefinition>(c.at(1));
+    auto access = execution::CurrentAccess::get();
+    auto spec = access.cast<const WindowSpecDefinition>(c.at(1));
     if (!spec) throw std::invalid_argument("WindowExpression requires WindowSpecDefinition");
-    return std::make_shared<WindowExpression>(c.at(0), std::move(spec));
+    return NodeFactory<WindowExpression>::make(access, c.at(0), std::move(spec));
 }
 } // namespace cspark::catalyst

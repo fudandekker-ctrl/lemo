@@ -31,9 +31,9 @@ bool HigherOrderFunction::nullable() const {
 bool HigherOrderFunction::arguments_resolved() const {
     std::call_once(arguments_once_, [&] {
         const auto values = arguments();
-        arguments_ready_ = std::all_of(values.begin(), values.end(), [](const Ptr &value) { return value->resolved(); });
+        state_.get<0>() = std::all_of(values.begin(), values.end(), [](const Ptr &value) { return value->resolved(); });
     });
-    return arguments_ready_;
+    return state_.get<0>();
 }
 TypeCheckResult HigherOrderFunction::check_argument_data_types() const {
     return ExpectsInputTypes::check_input_data_types(arguments(), argument_types());
@@ -42,51 +42,56 @@ bool HigherOrderFunction::resolved() const {
     std::call_once(resolved_once_, [&] {
         if (!arguments_resolved()) return;
         const auto values = functions();
-        ready_ = std::all_of(values.begin(), values.end(), [](const Ptr &value) {
-            const auto *lambda = dynamic_cast<const LambdaFunction *>(value.get());
+        state_.get<1>() = std::all_of(values.begin(), values.end(), [](const Ptr &value) {
+            const auto *lambda = dynamic_cast<const LambdaFunction *>(value.operator->());
             return lambda && lambda->resolved();
         });
     });
-    return ready_;
+    return state_.get<1>();
 }
-std::shared_ptr<const HigherOrderFunction> HigherOrderFunction::bind(const BindFunction &function) const {
+PlanningBorrow<const HigherOrderFunction> HigherOrderFunction::bind(const BindFunction &function) const {
     if (!function) throw std::invalid_argument("missing higher-order lambda binder");
     auto result = CurrentOrigin::with_origin(origin(), [&] { return bind_internal(function); });
     if (!result) throw std::logic_error("higher-order binder returned null");
     result->copy_tags_from(*this);
     return result;
 }
-const Expression::Children &HigherOrderFunction::functions_for_eval() const {
+PlanningChildrenView<const Expression> HigherOrderFunction::functions_for_eval() const {
+    auto access = execution::CurrentAccess::get();
     std::call_once(functions_once_, [&] {
         Children result;
         for (const auto &expression : functions()) {
-            const auto *lambda = dynamic_cast<const LambdaFunction *>(expression.get());
+            const auto *lambda = dynamic_cast<const LambdaFunction *>(expression.operator->());
             if (!lambda) throw std::logic_error("higher-order function requires LambdaFunction for evaluation binding");
             std::unordered_map<ExprId, Ptr, ExprIdHash> arguments;
             for (const auto &argument : lambda->arguments()) arguments.insert_or_assign(argument->expr_id(), argument);
             result.push_back(lambda->function()->transform_up([&](const Ptr &e) -> std::optional<Ptr> {
-                if (const auto *variable = dynamic_cast<const NamedLambdaVariable *>(e.get())) {
+                if (const auto *variable = dynamic_cast<const NamedLambdaVariable *>(e.operator->())) {
                     const auto found = arguments.find(variable->expr_id());
                     if (found != arguments.end()) return found->second;
                 }
                 return {};
             }));
         }
-        functions_for_eval_ = std::move(result);
+        std::vector<cppgc::Member<const Expression>> stored;
+        stored.reserve(result.size());
+        for (const auto &value : result) stored.push_back(access.member(value));
+        state_.get<2>() = std::move(stored);
     });
-    return functions_for_eval_;
+    return member_view(state_.get<2>());
 }
 Expression::Ptr HigherOrderFunction::compute_canonicalized() const {
+    auto access = execution::CurrentAccess::get();
     int64_t next = -1;
     std::unordered_map<ExprId, int64_t, ExprIdHash> arguments;
     for (const auto &function : functions()) function->foreach([&](const Ptr &e) {
-        if (const auto *variable = dynamic_cast<const NamedLambdaVariable *>(e.get()))
+        if (const auto *variable = dynamic_cast<const NamedLambdaVariable *>(e.operator->()))
             arguments.insert_or_assign(variable->expr_id(), ++next);
     });
     const auto cleaned = transform_up([&](const Ptr &e) -> std::optional<Ptr> {
-        if (const auto *variable = dynamic_cast<const NamedLambdaVariable *>(e.get())) {
+        if (const auto *variable = dynamic_cast<const NamedLambdaVariable *>(e.operator->())) {
             const auto found = arguments.find(variable->expr_id());
-            if (found != arguments.end()) return std::make_shared<NamedLambdaVariable>("none", variable->data_type(), variable->nullable(),
+            if (found != arguments.end()) return NodeFactory<NamedLambdaVariable>::make(access, "none", variable->data_type(), variable->nullable(),
                 ExprId(found->second), NamedLambdaVariable::Identity{}, variable->type_annotations());
         }
         return {};
@@ -95,7 +100,8 @@ Expression::Ptr HigherOrderFunction::compute_canonicalized() const {
     for (const auto &child : cleaned->children()) children.push_back(child->canonicalized());
     return with_new_children(std::move(children));
 }
-std::shared_ptr<const HigherOrderFunction> ArrayTransform::bind_internal(const BindFunction &binder) const {
+PlanningBorrow<const HigherOrderFunction> ArrayTransform::bind_internal(const BindFunction &binder) const {
+    auto access = execution::CurrentAccess::get();
     const auto type = argument()->data_type();
     const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) :
         type.id() == duckdb::LogicalTypeId::ARRAY ? duckdb::ArrayType::GetChildType(type) :
@@ -105,31 +111,33 @@ std::shared_ptr<const HigherOrderFunction> ArrayTransform::bind_internal(const B
     const auto nested = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
     const bool contains_null = !facts || facts->contains_null().value_or(true);
     ArgumentTypes arguments{{AnnotatedType(element, nested), contains_null}};
-    const auto *lambda = dynamic_cast<const LambdaFunction *>(function().get());
+    const auto *lambda = dynamic_cast<const LambdaFunction *>(function().operator->());
     if (lambda && lambda->arguments().size() == 2) arguments.emplace_back(AnnotatedType(duckdb::LogicalType::INTEGER), false);
     auto bound = binder(function(), arguments);
     if (!bound) throw std::logic_error("native lambda binder returned null");
-    return std::make_shared<ArrayTransform>(argument(), std::move(bound));
+    return NodeFactory<ArrayTransform>::make(access, argument(), std::move(bound));
 }
 void ArrayTransform::initialize_variables() const {
+    auto access = execution::CurrentAccess::get();
     std::call_once(variables_once_, [&] {
-        const auto *lambda = dynamic_cast<const LambdaFunction *>(function().get());
+        const auto *lambda = dynamic_cast<const LambdaFunction *>(function().operator->());
         if (!lambda) throw std::logic_error("ArrayTransform variable binding requires LambdaFunction");
-        auto element = std::dynamic_pointer_cast<const NamedLambdaVariable>(lambda->arguments().at(0));
+        auto element = access.cast<const NamedLambdaVariable>(lambda->arguments()[0]);
         if (!element) throw std::logic_error("ArrayTransform element binding requires NamedLambdaVariable");
-        std::shared_ptr<const NamedLambdaVariable> index;
+        PlanningBorrow<const NamedLambdaVariable> index;
         if (lambda->arguments().size() > 1) {
-            index = std::dynamic_pointer_cast<const NamedLambdaVariable>(lambda->arguments()[1]);
+            index = access.cast<const NamedLambdaVariable>(lambda->arguments()[1]);
             if (!index) throw std::logic_error("ArrayTransform index binding requires NamedLambdaVariable");
         }
-        element_ = std::move(element);
-        index_ = std::move(index);
+        variables_.get<0>() = element ? access.member(element) : cppgc::Member<const NamedLambdaVariable>();
+        variables_.get<1>() = index ? access.member(index) : cppgc::Member<const NamedLambdaVariable>();
     });
 }
-std::shared_ptr<const NamedLambdaVariable> ArrayTransform::element_variable() const { initialize_variables(); return element_; }
-std::shared_ptr<const NamedLambdaVariable> ArrayTransform::index_variable() const { initialize_variables(); return index_; }
+PlanningBorrow<const NamedLambdaVariable> ArrayTransform::element_variable() const { initialize_variables(); auto access = execution::CurrentAccess::get(); return access.local(variables_.get<0>()); }
+PlanningBorrow<const NamedLambdaVariable> ArrayTransform::index_variable() const { initialize_variables(); auto access = execution::CurrentAccess::get(); return access.local(variables_.get<1>()); }
 Expression::Ptr ArrayTransform::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 2) throw std::invalid_argument("ArrayTransform child arity");
-    return std::make_shared<ArrayTransform>(children[0], children[1]);
+    return NodeFactory<ArrayTransform>::make(access, children[0], children[1]);
 }
 } // namespace cspark::catalyst

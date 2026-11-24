@@ -45,15 +45,16 @@ int32_t find_field(const duckdb::LogicalType &type, const std::string &name, con
 }
 }
 Expression::Ptr ExtractValue::apply(const Expression::Ptr &child, const Expression::Ptr &extraction, const Resolver &resolver, bool array_fail_on_error, TypeAnnotationsPtr array_element_annotations) {
+    auto access = execution::CurrentAccess::get();
     if (!child || !extraction || !resolver) throw std::invalid_argument("missing ExtractValue input/resolver");
     const auto type = child->data_type();
-    const auto literal = std::dynamic_pointer_cast<const Literal>(extraction);
+    const auto literal = access.cast<const Literal>(extraction);
     const bool string_literal = literal && !literal->nullable() && literal->data_type().id() == duckdb::LogicalTypeId::VARCHAR;
     if (duckdb::StructType::IsStruct(type)) {
         if (!string_literal) throw NameResolutionError("INVALID_EXTRACT_FIELD_TYPE", "42000", {{"extraction", extraction->sql()}});
         auto name = literal->value().GetValue<std::string>();
         const auto ordinal = find_field(type, name, resolver, child->type_annotations());
-        return std::make_shared<GetStructField>(child, ordinal, std::move(name));
+        return NodeFactory<GetStructField>::make(access, child, ordinal, std::move(name));
     }
     if (type.id() == duckdb::LogicalTypeId::LIST || type.id() == duckdb::LogicalTypeId::ARRAY) {
         const auto element = type.id() == duckdb::LogicalTypeId::LIST ? duckdb::ListType::GetChildType(type) : duckdb::ArrayType::GetChildType(type);
@@ -70,43 +71,43 @@ Expression::Ptr ExtractValue::apply(const Expression::Ptr &child, const Expressi
             const auto ordinal = find_field(element, name, resolver, element_annotations);
             auto field = element_annotations->fields().at(static_cast<size_t>(ordinal));
             const bool contains_null = (!annotations || annotations->contains_null().value_or(true)) || field.nullable;
-            return std::make_shared<GetArrayStructFields>(child, std::move(field), ordinal,
+            return NodeFactory<GetArrayStructFields>::make(access, child, std::move(field), ordinal,
                 static_cast<int32_t>(duckdb::StructType::GetChildCount(element)), contains_null);
         }
-        return std::make_shared<GetArrayItem>(child, extraction, array_fail_on_error);
+        return NodeFactory<GetArrayItem>::make(access, child, extraction, array_fail_on_error);
     }
-    if (type.id() == duckdb::LogicalTypeId::MAP) return std::make_shared<GetMapValue>(child, extraction);
+    if (type.id() == duckdb::LogicalTypeId::MAP) return NodeFactory<GetMapValue>::make(access, child, extraction);
     throw NameResolutionError("INVALID_EXTRACT_BASE_FIELD_TYPE", "42000", {{"base", child->sql()}, {"other", type.ToString()}});
 }
 duckdb::LogicalType GetStructField::child_schema() const {
     std::call_once(schema_once_, [&] {
         auto type = child()->data_type();
         if (!duckdb::StructType::IsStruct(type)) throw std::invalid_argument("GetStructField requires a native STRUCT/TUPLE child");
-        schema_ = std::make_unique<duckdb::LogicalType>(std::move(type));
+        fields_.get<2>().emplace(qualify_native(std::move(type)));
     });
-    return *schema_;
+    return fields_.get<2>()->get();
 }
 duckdb::LogicalType GetStructField::data_type() const {
     auto type = child_schema();
-    if (ordinal_ < 0 || static_cast<duckdb::idx_t>(ordinal_) >= duckdb::StructType::GetChildCount(type))
+    if (this->ordinal() < 0 || static_cast<duckdb::idx_t>(this->ordinal()) >= duckdb::StructType::GetChildCount(type))
         throw std::out_of_range("GetStructField ordinal outside child schema");
-    return duckdb::StructType::GetChildType(type, static_cast<duckdb::idx_t>(ordinal_));
+    return duckdb::StructType::GetChildType(type, static_cast<duckdb::idx_t>(this->ordinal()));
 }
 TypeAnnotationsPtr GetStructField::type_annotations() const {
     data_type(); const auto annotations = child()->type_annotations();
     validate_type_annotations(child_schema(), annotations);
-    return annotations ? annotations->fields().at(static_cast<size_t>(ordinal_)).type_annotations : TypeAnnotationsPtr{};
+    return annotations ? annotations->fields().at(static_cast<size_t>(this->ordinal())).type_annotations : TypeAnnotationsPtr{};
 }
 Metadata GetStructField::metadata() const {
     data_type(); const auto annotations = child()->type_annotations();
     validate_type_annotations(child_schema(), annotations);
     if (!annotations) throw std::logic_error("struct field metadata is unknown");
-    return annotations->fields().at(static_cast<size_t>(ordinal_)).metadata;
+    return annotations->fields().at(static_cast<size_t>(this->ordinal())).metadata;
 }
 bool GetStructField::field_nullable() const {
     data_type(); const auto annotations = child()->type_annotations();
     validate_type_annotations(child_schema(), annotations);
-    return !annotations || annotations->fields().at(static_cast<size_t>(ordinal_)).nullable;
+    return !annotations || annotations->fields().at(static_cast<size_t>(this->ordinal())).nullable;
 }
 TypeAnnotationsPtr GetArrayItem::type_annotations() const {
     data_type(); const auto annotations = child()->type_annotations(); validate_type_annotations(child()->data_type(), annotations);
@@ -117,40 +118,42 @@ TypeAnnotationsPtr GetMapValue::type_annotations() const {
     return annotations ? annotations->children().at(1) : TypeAnnotationsPtr{};
 }
 std::string GetStructField::extract_field_name() const {
-    if (name_) return *name_;
+    if (this->name()) return *this->name();
     data_type();
     auto schema = child_schema();
     const auto annotations = child()->type_annotations();
     validate_type_annotations(schema, annotations);
-    if (annotations) return annotations->fields().at(static_cast<size_t>(ordinal_)).name;
-    const auto ordinal = static_cast<duckdb::idx_t>(ordinal_);
+    if (annotations) return annotations->fields().at(static_cast<size_t>(this->ordinal())).name;
+    const auto ordinal = static_cast<duckdb::idx_t>(this->ordinal());
     return duckdb::StructType::IsUnnamed(schema) ? duckdb::TupleType::GetChildName(ordinal) :
         duckdb::StructType::GetChildName(schema, ordinal).GetIdentifierName();
 }
 bool GetStructField::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const GetStructField &>(expression);
-    return ordinal_ == other.ordinal_ && name_ == other.name_;
+    return this->ordinal() == other.ordinal() && this->name() == other.name();
 }
 size_t GetStructField::parameter_hash() const {
-    auto hash = std::hash<int32_t>{}(ordinal_);
-    return hash ^ ((name_ ? std::hash<std::string>{}(*name_) : 0) << 1) ^ static_cast<size_t>(name_.has_value());
+    auto hash = std::hash<int32_t>{}(this->ordinal());
+    return hash ^ ((this->name() ? std::hash<std::string>{}(*this->name()) : 0) << 1) ^ static_cast<size_t>(this->name().has_value());
 }
 Expression::Ptr GetStructField::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("GetStructField arity");
-    return std::make_shared<GetStructField>(children[0], ordinal_, name_);
+    return NodeFactory<GetStructField>::make(access, children[0], this->ordinal(), this->name());
 }
 Expression::Ptr GetStructField::compute_canonicalized() const {
-    return std::make_shared<GetStructField>(child()->canonicalized(), ordinal_);
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<GetStructField>::make(access, child()->canonicalized(), this->ordinal());
 }
 std::string GetStructField::arg_string(size_t fields) const {
-    const auto field = name_ ? *name_ : resolved() ? extract_field_name() : "_" + std::to_string(ordinal_);
+    const auto field = this->name() ? *this->name() : resolved() ? extract_field_name() : "_" + std::to_string(this->ordinal());
     return child()->simple_string(fields) + '.' + field;
 }
 std::string GetStructField::code_arguments() const {
-    return child()->as_code() + ',' + std::to_string(ordinal_) + ',' + (name_ ? quote_json(*name_) : "None");
+    return child()->as_code() + ',' + std::to_string(this->ordinal()) + ',' + (this->name() ? quote_json(*this->name()) : "None");
 }
 AnyTreeNode::JsonFields GetStructField::json_fields() const {
-    return {{"child", child()->to_json()}, {"ordinal", std::to_string(ordinal_)}, {"name", name_ ? quote_json(*name_) : "null"}};
+    return {{"child", child()->to_json()}, {"ordinal", std::to_string(this->ordinal())}, {"name", this->name() ? quote_json(*this->name()) : "null"}};
 }
 std::string GetStructField::sql() const {
     std::string field = "`";
@@ -159,31 +162,32 @@ std::string GetStructField::sql() const {
 }
 bool GetArrayStructFields::same_parameters(const Expression &expression) const {
     const auto &other = static_cast<const GetArrayStructFields &>(expression);
-    return field_ == other.field_ && ordinal_ == other.ordinal_ && num_fields_ == other.num_fields_ && contains_null_ == other.contains_null_;
+    return this->field() == other.field() && this->ordinal() == other.ordinal() && this->num_fields() == other.num_fields() && this->contains_null() == other.contains_null();
 }
 size_t GetArrayStructFields::parameter_hash() const {
-    auto hash = field_.hash_code();
+    auto hash = this->field().hash_code();
     const auto combine = [&](size_t value) { hash ^= value + 0x9e3779b9 + (hash << 6) + (hash >> 2); };
-    combine(std::hash<int32_t>{}(ordinal_)); combine(std::hash<int32_t>{}(num_fields_)); combine(static_cast<size_t>(contains_null_));
+    combine(std::hash<int32_t>{}(this->ordinal())); combine(std::hash<int32_t>{}(this->num_fields())); combine(static_cast<size_t>(this->contains_null()));
     return hash;
 }
 Expression::Ptr GetArrayStructFields::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("GetArrayStructFields arity");
-    return std::make_shared<GetArrayStructFields>(children[0], field_, ordinal_, num_fields_, contains_null_);
+    return NodeFactory<GetArrayStructFields>::make(access, children[0], this->field(), this->ordinal(), this->num_fields(), this->contains_null());
 }
-std::string GetArrayStructFields::arg_string(size_t fields) const { return child()->simple_string(fields) + '.' + field_.name; }
+std::string GetArrayStructFields::arg_string(size_t fields) const { return child()->simple_string(fields) + '.' + this->field().name; }
 std::string GetArrayStructFields::code_arguments() const {
-    return child()->as_code() + ',' + quote_json(field_.name) + ',' + quote_json(field_.data_type.ToString()) + ',' +
-        std::to_string(ordinal_) + ',' + std::to_string(num_fields_) + ',' + (contains_null_ ? "true" : "false");
+    return child()->as_code() + ',' + quote_json(this->field().name) + ',' + quote_json(this->field().data_type.ToString()) + ',' +
+        std::to_string(this->ordinal()) + ',' + std::to_string(this->num_fields()) + ',' + (this->contains_null() ? "true" : "false");
 }
 AnyTreeNode::JsonFields GetArrayStructFields::json_fields() const {
-    return {{"child", child()->to_json()}, {"fieldName", quote_json(field_.name)}, {"fieldType", quote_json(field_.data_type.ToString())},
-        {"fieldNullable", field_.nullable ? "true" : "false"}, {"ordinal", std::to_string(ordinal_)},
-        {"numFields", std::to_string(num_fields_)}, {"containsNull", contains_null_ ? "true" : "false"}};
+    return {{"child", child()->to_json()}, {"fieldName", quote_json(this->field().name)}, {"fieldType", quote_json(this->field().data_type.ToString())},
+        {"fieldNullable", this->field().nullable ? "true" : "false"}, {"ordinal", std::to_string(this->ordinal())},
+        {"numFields", std::to_string(this->num_fields())}, {"containsNull", this->contains_null() ? "true" : "false"}};
 }
 std::string GetArrayStructFields::sql() const {
     std::string field = "`";
-    for (char c : field_.name) { field += c; if (c == '`') field += c; }
+    for (char c : this->field().name) { field += c; if (c == '`') field += c; }
     return child()->sql() + '.' + field + '`';
 }
 duckdb::LogicalType GetArrayItem::data_type() const {
@@ -193,18 +197,19 @@ duckdb::LogicalType GetArrayItem::data_type() const {
     throw std::invalid_argument("GetArrayItem requires a native LIST/ARRAY child");
 }
 bool GetArrayItem::same_parameters(const Expression &other) const {
-    return fail_on_error_ == static_cast<const GetArrayItem &>(other).fail_on_error_;
+    return this->fail_on_error() == static_cast<const GetArrayItem &>(other).fail_on_error();
 }
 Expression::Ptr GetArrayItem::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 2) throw std::invalid_argument("GetArrayItem arity");
-    return std::make_shared<GetArrayItem>(children[0], children[1], fail_on_error_);
+    return NodeFactory<GetArrayItem>::make(access, children[0], children[1], this->fail_on_error());
 }
-std::string GetArrayItem::arg_string(size_t fields) const { return child()->simple_string(fields) + '[' + ordinal()->simple_string(fields) + ']'; }
+std::string GetArrayItem::arg_string(size_t fields) const { return child()->simple_string(fields) + '[' + this->ordinal()->simple_string(fields) + ']'; }
 std::string GetArrayItem::code_arguments() const {
-    return child()->as_code() + ',' + ordinal()->as_code() + ',' + (fail_on_error_ ? "true" : "false");
+    return child()->as_code() + ',' + this->ordinal()->as_code() + ',' + (this->fail_on_error() ? "true" : "false");
 }
 AnyTreeNode::JsonFields GetArrayItem::json_fields() const {
-    return {{"child", child()->to_json()}, {"ordinal", ordinal()->to_json()}, {"failOnError", fail_on_error_ ? "true" : "false"}};
+    return {{"child", child()->to_json()}, {"ordinal", this->ordinal()->to_json()}, {"failOnError", this->fail_on_error() ? "true" : "false"}};
 }
 duckdb::LogicalType GetMapValue::key_type() const {
     const auto type = child()->data_type();
@@ -216,8 +221,9 @@ duckdb::LogicalType GetMapValue::data_type() const {
     return duckdb::MapType::ValueType(child()->data_type());
 }
 Expression::Ptr GetMapValue::copy_with_children(Children children) const {
+    auto access = execution::CurrentAccess::get();
     if (children.size() != 2) throw std::invalid_argument("GetMapValue arity");
-    return std::make_shared<GetMapValue>(children[0], children[1]);
+    return NodeFactory<GetMapValue>::make(access, children[0], children[1]);
 }
 std::string GetMapValue::arg_string(size_t fields) const { return child()->simple_string(fields) + '[' + key()->simple_string(fields) + ']'; }
 std::string GetMapValue::code_arguments() const { return child()->as_code() + ',' + key()->as_code(); }

@@ -65,50 +65,59 @@ TypeAnnotationsPtr Inline::element_schema_annotations() const {
     auto element = annotations->children().at(0); if (!element) element = TypeAnnotations::native_empty(type);
     return annotations->contains_null().value_or(true) ? element->as_nullable() : element;
 }
-Stack::Stack(Children children, std::optional<NativeStackBinding> binding) : children_(std::move(children)), binding_(std::move(binding)) {
-    if (children_.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) throw std::overflow_error("Stack expression count exceeds source Seq Int domain");
-    for (const auto &child : children_) if (!child) throw std::invalid_argument("null Stack child");
+Stack::Prepared Stack::prepare(PlanningOwnerAccess &access, Children children, std::optional<NativeStackBinding> binding) {
+    auto origin = capture_origin();
+    if (children.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) throw std::overflow_error("Stack expression count exceeds source Seq Int domain");
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(children.size());
+    for (const auto &child : children) {
+        if (!child) throw std::invalid_argument("null Stack child");
+        stored.push_back(access.member(child));
+    }
+    std::optional<StoredBinding> native;
+    if (binding) native.emplace(binding->row_expression ? access.member(binding->row_expression) : cppgc::Member<const Expression>{}, binding->num_rows);
+    return {{std::move(origin), Fields(std::make_tuple(std::move(stored), std::move(native)))}};
 }
-bool Stack::has_foldable_num_rows() const { return !children_.empty() && children_[0]->data_type() == d::LogicalType::INTEGER && children_[0]->foldable(); }
-bool Stack::binding_matches_input() const { return binding_ && binding_->row_expression && has_foldable_num_rows() && children_[0]->fast_equals(*binding_->row_expression); }
-int32_t Stack::num_rows() const { if (!binding_matches_input()) throw std::logic_error("native Stack numRows is not bound"); return binding_->num_rows; }
+bool Stack::has_foldable_num_rows() const { return !this->children().empty() && this->children()[0]->data_type() == d::LogicalType::INTEGER && this->children()[0]->foldable(); }
+bool Stack::binding_matches_input() const { return native_binding() && native_binding()->row_expression && has_foldable_num_rows() && this->children()[0]->fast_equals(*native_binding()->row_expression); }
+int32_t Stack::num_rows() const { if (!binding_matches_input()) throw std::logic_error("native Stack numRows is not bound"); return native_binding()->num_rows; }
 int32_t Stack::num_fields() const {
     const auto rows = num_rows(); if (rows < 1) throw std::logic_error("Stack numRows must be positive before schema access");
-    return static_cast<int32_t>((static_cast<int64_t>(children_.size()) - 1 + rows - 1) / rows);
+    return static_cast<int32_t>((static_cast<int64_t>(this->children().size()) - 1 + rows - 1) / rows);
 }
 AnnotatedType Stack::find_data_type(size_t index) const {
-    const auto fields = num_fields(); if (index < 1 || index >= children_.size() || fields < 1) throw std::invalid_argument("Stack findDataType index outside value arguments");
+    const auto fields = num_fields(); if (index < 1 || index >= this->children().size() || fields < 1) throw std::invalid_argument("Stack findDataType index outside value arguments");
     const size_t first = ((index - 1) % fields) + 1;
-    for (size_t i = first; i < children_.size(); i += fields) if (children_[i]->data_type().id() != d::LogicalTypeId::SQLNULL) return AnnotatedType(children_[i]->data_type(), children_[i]->type_annotations());
+    for (size_t i = first; i < this->children().size(); i += fields) if (this->children()[i]->data_type().id() != d::LogicalTypeId::SQLNULL) return AnnotatedType(this->children()[i]->data_type(), this->children()[i]->type_annotations());
     return AnnotatedType(d::LogicalType::SQLNULL);
 }
 TypeCheckResult Stack::check_input_data_types() const {
-    if (children_.size() <= 1) throw AnalysisException("WRONG_NUM_ARGS.WITHOUT_SUGGESTION", "42605", {{"functionName", "`stack`"}, {"expectedNum", "> 1"}, {"actualNum", std::to_string(children_.size())}}, origin(), "stack requires more than one argument");
-    if (children_[0]->data_type() != d::LogicalType::INTEGER) return mismatch(children_[0], "INTEGER");
-    if (!children_[0]->foldable()) return {TypeCheckResult::Kind::DataTypeMismatch, "NON_FOLDABLE_INPUT", {{"inputName", "`n`"}, {"inputType", "INTEGER"}, {"inputExpr", children_[0]->sql()}}};
+    if (this->children().size() <= 1) throw AnalysisException("WRONG_NUM_ARGS.WITHOUT_SUGGESTION", "42605", {{"functionName", "`stack`"}, {"expectedNum", "> 1"}, {"actualNum", std::to_string(this->children().size())}}, origin(), "stack requires more than one argument");
+    if (this->children()[0]->data_type() != d::LogicalType::INTEGER) return mismatch(this->children()[0], "INTEGER");
+    if (!this->children()[0]->foldable()) return {TypeCheckResult::Kind::DataTypeMismatch, "NON_FOLDABLE_INPUT", {{"inputName", "`n`"}, {"inputType", "INTEGER"}, {"inputExpr", this->children()[0]->sql()}}};
     if (!binding_matches_input()) return {TypeCheckResult::Kind::Failure, "NATIVE_STACK_NUM_ROWS_NOT_BOUND", {}};
     if (num_rows() < 1) return {TypeCheckResult::Kind::DataTypeMismatch, "VALUE_OUT_OF_RANGE", {{"exprName", "`n`"}, {"valueRange", "(0, 2147483647]"}, {"currentValue", std::to_string(num_rows())}}};
     const auto fields = element_schema_annotations()->fields();
-    for (size_t i = 1; i < children_.size(); ++i) {
+    for (size_t i = 1; i < this->children().size(); ++i) {
         const auto column = (i - 1) % fields.size(); const auto &field = fields[column];
-        if (!(AnnotatedType(children_[i]->data_type(), children_[i]->type_annotations()) == AnnotatedType(field.data_type, field.type_annotations)))
-            return {TypeCheckResult::Kind::DataTypeMismatch, "STACK_COLUMN_DIFF_TYPES", {{"columnIndex", std::to_string(column)}, {"leftParamIndex", std::to_string(column + 1)}, {"leftType", field.data_type.ToString()}, {"rightParamIndex", std::to_string(i)}, {"rightType", children_[i]->data_type().ToString()}}};
+        if (!(AnnotatedType(this->children()[i]->data_type(), this->children()[i]->type_annotations()) == AnnotatedType(field.data_type, field.type_annotations)))
+            return {TypeCheckResult::Kind::DataTypeMismatch, "STACK_COLUMN_DIFF_TYPES", {{"columnIndex", std::to_string(column)}, {"leftParamIndex", std::to_string(column + 1)}, {"leftType", field.data_type.ToString()}, {"rightParamIndex", std::to_string(i)}, {"rightType", this->children()[i]->data_type().ToString()}}};
     }
     return {};
 }
 TypeAnnotationsPtr Stack::element_schema_annotations() const {
     const auto fields = num_fields(); std::vector<StructField> schema;
-    for (int32_t i = 0; i < fields && static_cast<size_t>(i + 1) < children_.size(); ++i) { const auto &e = children_[i + 1]; schema.push_back({"col" + std::to_string(i), e->data_type(), true, {}, e->type_annotations()}); }
+    for (int32_t i = 0; i < fields && static_cast<size_t>(i + 1) < this->children().size(); ++i) { const auto &e = this->children()[i + 1]; schema.push_back({"col" + std::to_string(i), e->data_type(), true, {}, e->type_annotations()}); }
     return fields_schema(std::move(schema));
 }
 d::LogicalType Stack::element_schema() const { return element_schema_annotations()->data_type(); }
-std::shared_ptr<const Stack> Stack::with_native_binding(NativeStackBinding binding) const { auto result = std::make_shared<Stack>(children_, std::move(binding)); result->copy_tags_from(*this); return result; }
-Expression::Ptr Stack::copy_with_children(Children children) const { return std::make_shared<Stack>(std::move(children), binding_); }
+PlanningBorrow<const Stack> Stack::with_native_binding(NativeStackBinding binding) const { auto access = execution::CurrentAccess::get(); auto result = NodeFactory<Stack>::make(access, Children(this->children().begin(), this->children().end()), std::move(binding)); result->copy_tags_from(*this); return result; }
+Expression::Ptr Stack::copy_with_children(Children children) const { auto access = execution::CurrentAccess::get(); return NodeFactory<Stack>::make(access, std::move(children), native_binding()); }
 bool Stack::same_parameters(const Expression &expression) const {
-    const auto &other = static_cast<const Stack &>(expression); if (bool(binding_) != bool(other.binding_)) return false;
-    return !binding_ || (binding_->num_rows == other.binding_->num_rows && bool(binding_->row_expression) == bool(other.binding_->row_expression) && (!binding_->row_expression || binding_->row_expression->fast_equals(*other.binding_->row_expression)));
+    const auto &other = static_cast<const Stack &>(expression); if (bool(native_binding()) != bool(other.native_binding())) return false;
+    return !native_binding() || (native_binding()->num_rows == other.native_binding()->num_rows && bool(native_binding()->row_expression) == bool(other.native_binding()->row_expression) && (!native_binding()->row_expression || native_binding()->row_expression->fast_equals(*other.native_binding()->row_expression)));
 }
-size_t Stack::parameter_hash() const { return binding_ ? std::hash<int32_t>{}(binding_->num_rows) ^ (binding_->row_expression ? binding_->row_expression->hash_code() : 0) ^ 1 : 0; }
-std::string Stack::arg_string(size_t max_fields) const { std::string result; for (size_t i = 0; i < children_.size() && i < max_fields; ++i) { if (i) result += ", "; result += children_[i]->simple_string(max_fields); } return result; }
-Stack::JsonFields Stack::json_fields() const { return {{"nativeNumRows", binding_ ? std::to_string(binding_->num_rows) : "null"}}; }
+size_t Stack::parameter_hash() const { return native_binding() ? std::hash<int32_t>{}(native_binding()->num_rows) ^ (native_binding()->row_expression ? native_binding()->row_expression->hash_code() : 0) ^ 1 : 0; }
+std::string Stack::arg_string(size_t max_fields) const { std::string result; for (size_t i = 0; i < this->children().size() && i < max_fields; ++i) { if (i) result += ", "; result += this->children()[i]->simple_string(max_fields); } return result; }
+Stack::JsonFields Stack::json_fields() const { return {{"nativeNumRows", native_binding() ? std::to_string(native_binding()->num_rows) : "null"}}; }
 } // namespace cspark::catalyst

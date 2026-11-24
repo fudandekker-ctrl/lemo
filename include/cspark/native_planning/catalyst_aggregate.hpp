@@ -12,12 +12,12 @@ std::string native_aggregate_definition_identity(
 // Count bindings evaluate a native empty-input plan: borrow an exclusive idle
 // connection, outside an active query or ClientContext transaction callback.
 // Native MinBy preserves NULL value arguments while ignoring NULL ordering.
-std::shared_ptr<const catalyst::NativeAggregateFunction> bind_native_min_by(duckdb::Connection &, catalyst::Expression::Ptr value, catalyst::Expression::Ptr ordering);
-std::shared_ptr<const catalyst::NativeAggregateFunction> bind_native_max(duckdb::Connection &, catalyst::Expression::Ptr);
-std::shared_ptr<const catalyst::NativeAggregateFunction> bind_native_first(duckdb::Connection &, catalyst::Expression::Ptr, bool ignore_nulls);
-std::shared_ptr<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &, catalyst::Expression::Ptr);
-std::shared_ptr<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &);
-std::shared_ptr<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &, catalyst::Expression::Ptr);
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_min_by(duckdb::Connection &, catalyst::Expression::Ptr value, catalyst::Expression::Ptr ordering);
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_max(duckdb::Connection &, catalyst::Expression::Ptr);
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_first(duckdb::Connection &, catalyst::Expression::Ptr, bool ignore_nulls);
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &, catalyst::Expression::Ptr);
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &);
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &, catalyst::Expression::Ptr);
 // A backend-owned identity, not a match on a display name or child count.
 // Arguments is the unary builtin Count; Star is never Spark legacy Count(empty).
 enum class NativeCountRole { None, Arguments, Star };
@@ -33,8 +33,8 @@ duckdb::Value evaluate_native_aggregate_empty_result(
 // Native BindSelectNode grouping adaptation, after analysis and before physical
 // aggregation extraction. Ordinary Aggregate only; grouping-set lowering must
 // implement its own missing-key/null representative handling.
-std::shared_ptr<const catalyst::Aggregate> prepare_native_aggregate_grouping(
-    duckdb::Connection &, const std::shared_ptr<const catalyst::Aggregate> &);
+catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_grouping(
+    duckdb::Connection &, const catalyst::PlanningBorrow<const catalyst::Aggregate> &);
 // Restores a slot-based native function definition, not an executable Task.
 // The Task backend must project/fix the call inputs and rebase its slots.
 duckdb::unique_ptr<duckdb::BoundAggregateExpression> restore_native_aggregate_function(

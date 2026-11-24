@@ -19,8 +19,16 @@
 #include "cspark/catalyst/expressions/unevaluable.hpp"
 namespace cspark::catalyst {
 class UnresolvedSeed final : public UnevaluableExpression<LeafExpression> {
+    using Shape = UnevaluableExpression<LeafExpression>;
+    struct GCArgs { PreparedOrigin origin; LeafLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<UnresolvedSeed>;
+    static GCArgs prepare(PlanningOwnerAccess &access) {
+        auto origin = capture_origin(); auto children = LeafLike<Expression>::prepare_children(access, Children{});
+        return {std::move(origin), std::move(children)};
+    }
 public:
-    static const std::shared_ptr<const UnresolvedSeed> &instance();
+    UnresolvedSeed(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    static PlanningBorrow<const UnresolvedSeed> instance();
     bool resolved() const override { return false; }
     bool nullable() const override { throw std::logic_error("UnresolvedSeed nullable unavailable"); }
     duckdb::LogicalType data_type() const override { throw std::logic_error("UnresolvedSeed dataType unavailable"); }
@@ -32,7 +40,5 @@ protected:
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-private:
-    UnresolvedSeed() = default;
 };
 } // namespace cspark::catalyst

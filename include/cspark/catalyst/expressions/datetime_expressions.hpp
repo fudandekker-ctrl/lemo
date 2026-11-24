@@ -19,12 +19,18 @@
 #include "cspark/catalyst/expressions/expects_input_types.hpp"
 namespace cspark::catalyst {
 class DateAdd final : public InputTypesExpression<BinaryExpression> {
-public:
-    DateAdd(Ptr start_date, Ptr days) : InputTypesExpression(std::move(start_date), std::move(days)) {
-        if (!left() || !right()) throw std::invalid_argument("null DateAdd child");
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<DateAdd>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr start_date, Ptr days) {
+        Children input{std::move(start_date), std::move(days)};
+        auto origin = capture_origin(); auto children = BinaryLike<Expression>::prepare_children(access, std::move(input));
+        return {std::move(origin), std::move(children)};
     }
-    const Ptr &start_date() const { return left(); }
-    const Ptr &days() const { return right(); }
+public:
+    DateAdd(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr start_date() const { return left(); }
+    Ptr days() const { return right(); }
     InputTypes input_types() const override;
     std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
@@ -39,16 +45,22 @@ protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<DateAdd>(children[0], children[1]);
+        auto access = execution::CurrentAccess::get(); return NodeFactory<DateAdd>::make(access, children[0], children[1]);
     }
 };
 class DateSub final : public InputTypesExpression<BinaryExpression> {
-public:
-    DateSub(Ptr start_date, Ptr days) : InputTypesExpression(std::move(start_date), std::move(days)) {
-        if (!left() || !right()) throw std::invalid_argument("null DateSub child");
+    using Shape = InputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<DateSub>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr start_date, Ptr days) {
+        Children input{std::move(start_date), std::move(days)};
+        auto origin = capture_origin(); auto children = BinaryLike<Expression>::prepare_children(access, std::move(input));
+        return {std::move(origin), std::move(children)};
     }
-    const Ptr &start_date() const { return left(); }
-    const Ptr &days() const { return right(); }
+public:
+    DateSub(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr start_date() const { return left(); }
+    Ptr days() const { return right(); }
     InputTypes input_types() const override;
     std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
     std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
@@ -63,7 +75,7 @@ protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<DateSub>(children[0], children[1]);
+        auto access = execution::CurrentAccess::get(); return NodeFactory<DateSub>::make(access, children[0], children[1]);
     }
 };
 } // namespace cspark::catalyst

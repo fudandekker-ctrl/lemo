@@ -19,17 +19,27 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/analysis/unresolved_seed.hpp"
 namespace cspark::catalyst {
-const std::shared_ptr<const UnresolvedSeed> &UnresolvedSeed::instance() {
-    static const std::shared_ptr<const UnresolvedSeed> value(new UnresolvedSeed());
-    return value;
+PlanningBorrow<const UnresolvedSeed> UnresolvedSeed::instance() {
+    auto access = execution::CurrentAccess::get();
+    return access.host_service<UnresolvedSeed>("instance", [](PlanningOwnerAccess &owner) { return NodeFactory<UnresolvedSeed>::make(owner); });
 }
 Expression::Ptr UnresolvedSeed::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("UnresolvedSeed has no children");
     return instance();
 }
-Rand::Rand() : Rand(UnresolvedSeed::instance(), true) {}
-std::shared_ptr<const Rand> Rand::from_seed(int64_t seed) { return std::make_shared<Rand>(std::make_shared<Literal>(duckdb::Value::BIGINT(seed))); }
-Expression::Ptr Rand::with_new_seed(int64_t seed) const { return std::make_shared<Rand>(std::make_shared<Literal>(duckdb::Value::BIGINT(seed)), hide_seed_); }
-Randn::Randn() : Randn(UnresolvedSeed::instance(), true) {}
-Expression::Ptr Randn::with_new_seed(int64_t seed) const { return std::make_shared<Randn>(std::make_shared<Literal>(duckdb::Value::BIGINT(seed)), hide_seed_); }
+PlanningBorrow<const Rand> Rand::from_seed(int64_t seed) {
+    auto access = execution::CurrentAccess::get();
+    auto literal = NodeFactory<Literal>::make(access, duckdb::Value::BIGINT(seed));
+    return NodeFactory<Rand>::make(access, literal);
+}
+Expression::Ptr Rand::with_new_seed(int64_t seed) const {
+    auto access = execution::CurrentAccess::get();
+    auto literal = NodeFactory<Literal>::make(access, duckdb::Value::BIGINT(seed));
+    return NodeFactory<Rand>::make(access, literal, hide_seed());
+}
+Expression::Ptr Randn::with_new_seed(int64_t seed) const {
+    auto access = execution::CurrentAccess::get();
+    auto literal = NodeFactory<Literal>::make(access, duckdb::Value::BIGINT(seed));
+    return NodeFactory<Randn>::make(access, literal, hide_seed());
+}
 } // namespace cspark::catalyst

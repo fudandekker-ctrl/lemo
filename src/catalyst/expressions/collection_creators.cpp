@@ -21,18 +21,18 @@
 namespace cspark::catalyst {
 namespace {
 using Children = Expression::Children;
-bool same_types(const Children &children) {
+template<class Values> bool same_types(const Values &children) {
     if (children.empty()) return true;
     const auto first = children.front()->data_type();
     return std::all_of(children.begin(), children.end(), [&](const auto &child) {
         return first.EqualsIncludingCollation(child->data_type());
     });
 }
-duckdb::LogicalType element_type(const Children &children, bool string_when_empty) {
+template<class Values> duckdb::LogicalType element_type(const Values &children, bool string_when_empty) {
     if (!children.empty() && same_types(children)) return children.front()->data_type();
     return string_when_empty ? duckdb::LogicalType::VARCHAR : duckdb::LogicalType::SQLNULL;
 }
-TypeCheckResult mismatch(const Children &children, const std::string &function, const std::string &error) {
+template<class Values> TypeCheckResult mismatch(const Values &children, const std::string &function, const std::string &error) {
     std::string names = "[";
     for (size_t i = 0; i < children.size(); ++i) {
         if (i) names += ", ";
@@ -40,21 +40,21 @@ TypeCheckResult mismatch(const Children &children, const std::string &function, 
     }
     return {TypeCheckResult::Kind::DataTypeMismatch, error, {{"functionName", function}, {"dataType", names + ']'}}};
 }
-TypeAnnotationsPtr element_annotations(const duckdb::LogicalType &type, const Children &children) {
+template<class Values> TypeAnnotationsPtr element_annotations(const duckdb::LogicalType &type, const Values &children) {
     std::vector<AnnotatedType> inputs;
     for (const auto &child : children) inputs.emplace_back(child->data_type(), child->type_annotations());
     return merge_common_type_annotations(type, inputs);
 }
-bool contains_null(const Children &children) {
+template<class Values> bool contains_null(const Values &children) {
     return std::any_of(children.begin(), children.end(), [](const auto &child) { return child->nullable(); });
 }
-bool foldable_children(const Children &children) {
+template<class Values> bool foldable_children(const Values &children) {
     return std::all_of(children.begin(), children.end(), [](const auto &child) { return child->foldable(); });
 }
 void require_children(const Children &children) {
     for (const auto &child : children) if (!child) throw std::invalid_argument("null collection constructor child");
 }
-std::string arguments(const Children &children, size_t max_fields) {
+template<class Values> std::string arguments(const Values &children, size_t max_fields) {
     std::string result;
     for (size_t i = 0; i < std::min(children.size(), max_fields); ++i) {
         if (i) result += ", ";
@@ -64,46 +64,59 @@ std::string arguments(const Children &children, size_t max_fields) {
     return result;
 }
 }
-CreateArray::CreateArray(Children children, bool use_string_type_when_empty)
-    : children_(std::move(children)), use_string_type_when_empty_(use_string_type_when_empty) { require_children(children_); }
-bool CreateArray::foldable() const { return foldable_children(children_); }
+CreateArray::Prepared CreateArray::prepare(PlanningOwnerAccess &access, Children children, bool use_string_type_when_empty) {
+    auto origin = capture_origin();
+    require_children(children);
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(children.size());
+    for (const auto &child : children) stored.push_back(access.member(child));
+    return {{std::move(origin), Fields(std::make_tuple(std::move(stored), use_string_type_when_empty))}};
+}
+bool CreateArray::foldable() const { return foldable_children(children()); }
 duckdb::LogicalType CreateArray::data_type() const {
-    return duckdb::LogicalType::LIST(element_type(children_, use_string_type_when_empty_));
+    return duckdb::LogicalType::LIST(element_type(children(), use_string_type_when_empty()));
 }
 TypeAnnotationsPtr CreateArray::type_annotations() const {
     const auto type = data_type();
-    return TypeAnnotations::collection(type, contains_null(children_),
-        element_annotations(duckdb::ListType::GetChildType(type), children_));
+    return TypeAnnotations::collection(type, contains_null(children()),
+        element_annotations(duckdb::ListType::GetChildType(type), children()));
 }
 TypeCheckResult CreateArray::check_input_data_types() const {
-    return same_types(children_) ? TypeCheckResult{} : mismatch(children_, pretty_name(), "DATA_DIFF_TYPES");
+    return same_types(children()) ? TypeCheckResult{} : mismatch(children(), pretty_name(), "DATA_DIFF_TYPES");
 }
 bool CreateArray::same_parameters(const Expression &other) const {
-    return use_string_type_when_empty_ == static_cast<const CreateArray &>(other).use_string_type_when_empty_;
+    return use_string_type_when_empty() == static_cast<const CreateArray &>(other).use_string_type_when_empty();
 }
 Expression::Ptr CreateArray::copy_with_children(Children children) const {
-    return std::make_shared<CreateArray>(std::move(children), use_string_type_when_empty_);
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<CreateArray>::make(access, std::move(children), use_string_type_when_empty());
 }
-std::string CreateArray::arg_string(size_t max_fields) const { return arguments(children_, max_fields); }
-CreateMap::CreateMap(Children children, bool use_string_type_when_empty)
-    : children_(std::move(children)), use_string_type_when_empty_(use_string_type_when_empty) { require_children(children_); }
+std::string CreateArray::arg_string(size_t max_fields) const { return arguments(children(), max_fields); }
+CreateMap::Prepared CreateMap::prepare(PlanningOwnerAccess &access, Children children, bool use_string_type_when_empty) {
+    auto origin = capture_origin();
+    require_children(children);
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(children.size());
+    for (const auto &child : children) stored.push_back(access.member(child));
+    return {{std::move(origin), Fields(std::make_tuple(std::move(stored), use_string_type_when_empty, std::optional<QualifiedNative<duckdb::LogicalType>>{}))}};
+}
 Expression::Children CreateMap::keys() const {
     Children result;
-    for (size_t i = 0; i < children_.size(); i += 2) result.push_back(children_[i]);
+    for (size_t i = 0; i < children().size(); i += 2) result.push_back(children()[i]);
     return result;
 }
 Expression::Children CreateMap::values() const {
     Children result;
-    for (size_t i = 1; i < children_.size(); i += 2) result.push_back(children_[i]);
+    for (size_t i = 1; i < children().size(); i += 2) result.push_back(children()[i]);
     return result;
 }
-bool CreateMap::foldable() const { return foldable_children(children_); }
+bool CreateMap::foldable() const { return foldable_children(children()); }
 duckdb::LogicalType CreateMap::data_type() const {
     std::call_once(type_once_, [&] {
-        type_ = std::make_unique<duckdb::LogicalType>(duckdb::LogicalType::MAP(
-            element_type(keys(), use_string_type_when_empty_), element_type(values(), use_string_type_when_empty_)));
+        fields_.get<2>().emplace(qualify_native(duckdb::LogicalType::MAP(
+            element_type(keys(), use_string_type_when_empty()), element_type(values(), use_string_type_when_empty()))));
     });
-    return *type_;
+    return fields_.get<2>()->get();
 }
 TypeAnnotationsPtr CreateMap::type_annotations() const {
     const auto type = data_type();
@@ -112,8 +125,8 @@ TypeAnnotationsPtr CreateMap::type_annotations() const {
         element_annotations(duckdb::MapType::ValueType(type), values()));
 }
 TypeCheckResult CreateMap::check_input_data_types() const {
-    if (children_.size() % 2) throw AnalysisException("WRONG_NUM_ARGS.WITHOUT_SUGGESTION", "42605",
-        {{"functionName", "map"}, {"expectedNum", "2n (n > 0)"}, {"actualNum", std::to_string(children_.size())}}, origin(), "map requires key/value pairs");
+    if (children().size() % 2) throw AnalysisException("WRONG_NUM_ARGS.WITHOUT_SUGGESTION", "42605",
+        {{"functionName", "map"}, {"expectedNum", "2n (n > 0)"}, {"actualNum", std::to_string(children().size())}}, origin(), "map requires key/value pairs");
     const auto key_exprs = keys(), value_exprs = values();
     if (!same_types(key_exprs)) return mismatch(key_exprs, pretty_name(), "CREATE_MAP_KEY_DIFF_TYPES");
     if (!same_types(value_exprs)) return mismatch(value_exprs, pretty_name(), "CREATE_MAP_VALUE_DIFF_TYPES");
@@ -121,10 +134,11 @@ TypeCheckResult CreateMap::check_input_data_types() const {
     return {};
 }
 bool CreateMap::same_parameters(const Expression &other) const {
-    return use_string_type_when_empty_ == static_cast<const CreateMap &>(other).use_string_type_when_empty_;
+    return use_string_type_when_empty() == static_cast<const CreateMap &>(other).use_string_type_when_empty();
 }
 Expression::Ptr CreateMap::copy_with_children(Children children) const {
-    return std::make_shared<CreateMap>(std::move(children), use_string_type_when_empty_);
+    auto access = execution::CurrentAccess::get();
+    return NodeFactory<CreateMap>::make(access, std::move(children), use_string_type_when_empty());
 }
-std::string CreateMap::arg_string(size_t max_fields) const { return arguments(children_, max_fields); }
+std::string CreateMap::arg_string(size_t max_fields) const { return arguments(children(), max_fields); }
 } // namespace cspark::catalyst

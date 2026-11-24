@@ -25,6 +25,12 @@ namespace cspark::catalyst {
 // Only these two fixed final context implementations own native text/Origin.
 // An arbitrary QueryContext subclass is not a qualified native attachment.
 template<> struct NativeQualification<std::shared_ptr<const QueryContext>> {
+    static std::shared_ptr<const QueryContext> prepare(std::shared_ptr<const QueryContext> context) {
+        if (!context) return {};
+        if (typeid(*context) == typeid(SQLQueryContext)) return std::make_shared<const SQLQueryContext>(static_cast<const SQLQueryContext &>(*context));
+        if (typeid(*context) == typeid(DataFrameQueryContext)) return std::make_shared<const DataFrameQueryContext>(static_cast<const DataFrameQueryContext &>(*context));
+        throw std::invalid_argument("unqualified planning query context");
+    }
     static void validate(const std::shared_ptr<const QueryContext> &context) {
         if (context && typeid(*context) != typeid(SQLQueryContext) && typeid(*context) != typeid(DataFrameQueryContext))
             throw std::invalid_argument("unqualified planning query context");

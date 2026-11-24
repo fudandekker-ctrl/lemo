@@ -1,3 +1,4 @@
+#include "cspark/native_planning/planning_native_snapshot.hpp"
 #include "cspark/native_planning/catalyst_concat.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
@@ -64,35 +65,55 @@ c::TypeAnnotationsPtr result_annotations(const d::LogicalType &result,const std:
     return c::merge_common_type_annotations(result,normalized);
 }
 class Definition final:public c::NativeConcatDefinition{
+    using Fields = c::PlanningFields<c::NativeConcatKind, c::QualifiedNative<std::vector<c::AnnotatedType>>, c::QualifiedNative<c::AnnotatedType>, c::QualifiedNative<NativeExpressionSnapshot>, bool, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct c::NodeFactory<Definition>;
+    static GCArgs prepare(c::PlanningOwnerAccess &, c::NativeConcatKind kind, std::vector<c::AnnotatedType> arguments, NativeExpressionSnapshot snapshot, bool plain) {
+        auto value_0 = kind;
+        auto value_1 = c::qualify_native(std::move(arguments));
+        auto value_2 = c::qualify_native(c::AnnotatedType{snapshot.properties.type, result_annotations(snapshot.properties.type, value_1.get())});
+        auto value_3 = c::qualify_native(std::move(snapshot));
+        auto value_4 = plain;
+        auto value_5 = std::string(kind == c::NativeConcatKind::Operator ? "||" : "concat");
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), std::move(value_4), std::move(value_5)))};
+    }
 public:
-    Definition(c::NativeConcatKind kind,std::vector<c::AnnotatedType> arguments,NativeExpressionSnapshot snapshot,bool plain)
-        :kind_(kind),arguments_(std::move(arguments)),result_{snapshot.properties.type,result_annotations(snapshot.properties.type,arguments_)},snapshot_(std::move(snapshot)),plain_(plain),name_(kind==c::NativeConcatKind::Operator?"||":"concat"){}
-    c::NativeConcatKind kind()const override{return kind_;}
-    std::vector<c::AnnotatedType> input_types()const override{return arguments_;}
-    const c::AnnotatedType &result_type()const override{return result_;}
-    const std::string &debug_name()const override{return name_;}
-    bool result_nullable()const override{return kind_==c::NativeConcatKind::Operator;}
-    bool propagates_any_null()const override{return kind_==c::NativeConcatKind::Operator;}
-    bool deterministic()const override{return snapshot_.properties.consistent&&!snapshot_.properties.volatile_expression;}
-    bool throwable()const override{return snapshot_.properties.can_throw;}
-    bool plain()const{return plain_;}
-    const std::vector<c::AnnotatedType> &arguments()const{return arguments_;}
-    bool equals(const c::NativeScalarFunction &other)const override{const auto *node=dynamic_cast<const Definition *>(&other);return node&&kind_==node->kind_&&arguments_==node->arguments_&&result_==node->result_&&plain_==node->plain_&&same_snapshot(snapshot_,node->snapshot_);}
-    size_t hash_code()const override{return std::hash<std::string>{}(snapshot_.payload)^static_cast<size_t>(kind_);}
+    Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeConcatDefinition(access), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { c::NativeConcatDefinition::Trace(v); fields_.Trace(v); }
+    c::NativeConcatKind kind()const override{return stored_kind();}
+    std::vector<c::AnnotatedType> input_types()const override{return stored_arguments();}
+    const c::AnnotatedType &result_type()const override{return stored_result();}
+    const std::string &debug_name()const override{return stored_name();}
+    bool result_nullable()const override{return stored_kind()==c::NativeConcatKind::Operator;}
+    bool propagates_any_null()const override{return stored_kind()==c::NativeConcatKind::Operator;}
+    bool deterministic()const override{return stored_snapshot().properties.consistent&&!stored_snapshot().properties.volatile_expression;}
+    bool throwable()const override{return stored_snapshot().properties.can_throw;}
+    bool plain()const{return stored_plain();}
+    const std::vector<c::AnnotatedType> &arguments()const{return stored_arguments();}
+    bool equals(const c::NativeScalarFunction &other)const override{const auto *node=dynamic_cast<const Definition *>(&other);return node&&stored_kind()==node->stored_kind()&&stored_arguments()==node->stored_arguments()&&stored_result()==node->stored_result()&&stored_plain()==node->stored_plain()&&same_snapshot(stored_snapshot(),node->stored_snapshot());}
+    size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload)^static_cast<size_t>(stored_kind());}
     d::unique_ptr<d::Expression> restore(d::Connection &connection)const{
-        auto current=bind_template(connection,kind_,arguments_);
-        if(plain_tree(*current,kind_,arguments_)!=plain_||!same_snapshot(snapshot_native_expression(connection,*current),snapshot_))throw std::invalid_argument("Native Concat binding environment changed; rebind the expression");
-        auto restored=restore_native_expression(connection,snapshot_);
-        if(plain_&&!plain_tree(*restored,kind_,arguments_))throw std::invalid_argument("Native Concat restored kernel differs from fixed builtin");
+        auto current=bind_template(connection,stored_kind(),stored_arguments());
+        if(plain_tree(*current,stored_kind(),stored_arguments())!=stored_plain()||!same_snapshot(snapshot_native_expression(connection,*current),stored_snapshot()))throw std::invalid_argument("Native Concat binding environment changed; rebind the expression");
+        auto restored=restore_native_expression(connection,stored_snapshot());
+        if(stored_plain()&&!plain_tree(*restored,stored_kind(),stored_arguments()))throw std::invalid_argument("Native Concat restored kernel differs from fixed builtin");
         return restored;
     }
 private:
-    const c::NativeConcatKind kind_;const std::vector<c::AnnotatedType> arguments_;const c::AnnotatedType result_;const NativeExpressionSnapshot snapshot_;const bool plain_;const std::string name_;
+    const Fields fields_;
+    const c::NativeConcatKind &stored_kind() const { return fields_.get<0>(); }
+    const std::vector<c::AnnotatedType> &stored_arguments() const { return fields_.get<1>().get(); }
+    const c::AnnotatedType &stored_result() const { return fields_.get<2>().get(); }
+    const NativeExpressionSnapshot &stored_snapshot() const { return fields_.get<3>().get(); }
+    const bool &stored_plain() const { return fields_.get<4>(); }
+    const std::string &stored_name() const { return fields_.get<5>(); }
+
 };
-const Definition *definition(const c::Concat &expression){return expression.binding_matches_input()?dynamic_cast<const Definition *>(expression.function().get()):nullptr;}
+const Definition *definition(const c::Concat &expression){return expression.binding_matches_input()?dynamic_cast<const Definition *>(expression.function().operator->()):nullptr;}
 bool homogeneous_result(const Definition &value){for(const auto &argument:value.arguments())if(!argument.native_type.EqualsIncludingCollation(value.result_type().native_type))return false;return true;}
 }
-std::shared_ptr<const c::Concat> bind_native_concat(d::Connection &connection,c::Expression::Children children,c::NativeConcatKind kind){
+execution::PlanningBorrow<const c::Concat> bind_native_concat(d::Connection &connection,c::Expression::Children children,c::NativeConcatKind kind){
+    auto access = execution::CurrentAccess::get();
     if(kind!=c::NativeConcatKind::Operator&&kind!=c::NativeConcatKind::Function)throw std::invalid_argument("invalid native Concat kind");
     std::vector<c::AnnotatedType> arguments;
     for(const auto &child:children){
@@ -113,12 +134,12 @@ std::shared_ptr<const c::Concat> bind_native_concat(d::Connection &connection,c:
                 bool original=false;connection.context->RunFunctionInTransaction([&]{original=!d::CastFunctionSet::Get(*connection.context).CanOverrideDefaultCast(source,target);});
                 if(original)annotations=result_annotations(target,{arguments[i]});
             }
-            children[i]=compiler.bind_cast(std::make_shared<c::Cast>(children[i],target,c::CastMode::Native,std::nullopt,annotations));
+            children[i]=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access, children[i],target,c::CastMode::Native,std::nullopt,annotations));
         }
         arguments.clear();for(const auto &child:children)arguments.emplace_back(child->data_type(),child->type_annotations());
     }
-    auto native=bind_template(connection,kind,arguments);auto value=std::make_shared<Definition>(kind,arguments,snapshot_native_expression(connection,*native),plain_tree(*native,kind,arguments));
-    return std::make_shared<c::Concat>(std::move(children),std::move(value));
+    auto native=bind_template(connection,kind,arguments);auto value=c::NodeFactory<Definition>::make(access, kind,arguments,snapshot_native_expression(connection,*native),plain_tree(*native,kind,arguments));
+    return c::NodeFactory<c::Concat>::make(access, std::move(children),std::move(value));
 }
 d::unique_ptr<d::Expression> restore_native_concat(d::Connection &connection,const c::Concat &expression){const auto *value=definition(expression);if(!value)throw std::invalid_argument("Concat requires a valid native definition provider");return value->restore(connection);}
 bool can_flatten_native_concat(const c::Concat &outer,const c::Concat &inner){

@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 #include "cspark/catalyst/expressions/unevaluable.hpp"
 
 namespace cspark::catalyst {
@@ -48,29 +49,45 @@ struct NativeOrderingBinding {
         return input_type.EqualsIncludingCollation(other.input_type) && prepared_type.EqualsIncludingCollation(other.prepared_type);
     }
 };
+template<> struct NativeQualification<NativeOrderingBinding> {
+    static NativeOrderingBinding prepare(NativeOrderingBinding value) { validate(value); return value; }
+    static void validate(const NativeOrderingBinding &binding) {
+        NativeQualification<duckdb::LogicalType>::validate(binding.input_type);
+        NativeQualification<duckdb::LogicalType>::validate(binding.prepared_type);
+    }
+};
 class SortOrder final : public Unevaluable {
 public:
-    using Ordering = std::vector<std::shared_ptr<const SortOrder>>;
-    SortOrder(Ptr child, SortDirection direction, NullOrdering null_ordering, Children same_order_expressions = {},std::optional<NativeOrderingBinding> binding = {});
-    SortOrder(Ptr child, SortDirection direction, Children same_order_expressions = {})
-        : SortOrder(std::move(child), direction, direction.default_null_ordering(), std::move(same_order_expressions)) {}
-    const Ptr &child() const { return children_.front(); }
-    SortDirection direction() const { return direction_; }
-    NullOrdering null_ordering() const { return null_ordering_; }
-    Children same_order_expressions() const { return {children_.begin() + 1, children_.end()}; }
-    const Children &children() const override { return children_; }
+    using Ordering = std::vector<PlanningBorrow<const SortOrder>>;
+private:
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>, bool, bool,
+        std::optional<QualifiedNative<NativeOrderingBinding>>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<SortOrder>;
+    static Prepared prepare(PlanningOwnerAccess &, Ptr, SortDirection, NullOrdering, Children = {}, std::optional<NativeOrderingBinding> = {});
+    static Prepared prepare(PlanningOwnerAccess &, Ptr, SortDirection, Children = {});
+public:
+    SortOrder(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Unevaluable(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    Ptr child() const { return children().front(); }
+    SortDirection direction() const { return fields_.get<1>() ? SortDirection::ascending() : SortDirection::descending(); }
+    NullOrdering null_ordering() const { return fields_.get<2>() ? NullOrdering::nulls_first() : NullOrdering::nulls_last(); }
+    Children same_order_expressions() const { auto view = children(); return Children(std::next(view.begin()), view.end()); }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *v) const override { Unevaluable::Trace(v); fields_.Trace(v); }
     // A sort description is Unevaluable, even when its key is a literal.
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
     bool nullable() const override { return child()->nullable(); }
-    const std::optional<NativeOrderingBinding> &native_binding() const { return binding_; }
+    std::optional<NativeOrderingBinding> native_binding() const { const auto &b = fields_.get<3>(); return b ? std::optional<NativeOrderingBinding>(b->get()) : std::nullopt; }
     bool binding_matches_input() const;
-    std::shared_ptr<const SortOrder> with_native_binding(NativeOrderingBinding) const;
+    PlanningBorrow<const SortOrder> with_native_binding(NativeOrderingBinding) const;
     TypeCheckResult check_input_data_types() const override;
-    bool is_ascending() const { return direction_.is_ascending(); }
+    bool is_ascending() const { return direction().is_ascending(); }
     bool satisfies(const SortOrder &required) const;
     static bool ordering_satisfies(const Ordering &ordering, const Ordering &required);
     std::string node_name() const override { return "SortOrder"; }
-    std::string sql() const override { return child()->sql() + ' ' + direction_.sql() + ' ' + null_ordering_.sql(); }
+    std::string sql() const override { return child()->sql() + ' ' + direction().sql() + ' ' + null_ordering_.sql(); }
     std::string arg_string(size_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
@@ -79,9 +96,6 @@ protected:
     size_t parameter_hash() const override;
     Ptr copy_with_children(Children) const override;
 private:
-    const Children children_;
-    const SortDirection direction_;
-    const NullOrdering null_ordering_;
-    const std::optional<NativeOrderingBinding> binding_;
+    const Fields fields_;
 };
 } // namespace cspark::catalyst

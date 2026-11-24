@@ -23,8 +23,17 @@
 
 namespace cspark::catalyst {
 class MapKeys final : public InputTypesExpression<UnaryExpression> {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<MapKeys>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children)}};
+    }
 public:
-    explicit MapKeys(Ptr child) : InputTypesExpression(std::move(child)) {}
+    MapKeys(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InputTypesExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)) {}
     InputTypes input_types() const override { return {NativeInputType::map()}; }
     bool null_intolerant() const override { return true; }
     // Both fixed native functions are SetFallible; no NoThrow claim.
@@ -39,11 +48,21 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<MapKeys>(children.at(0)); }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get(); return NodeFactory<MapKeys>::make(access, children.at(0)); }
 };
 class MapValues final : public InputTypesExpression<UnaryExpression> {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<MapValues>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children)}};
+    }
 public:
-    explicit MapValues(Ptr child) : InputTypesExpression(std::move(child)) {}
+    MapValues(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InputTypesExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)) {}
     InputTypes input_types() const override { return {NativeInputType::map()}; }
     bool null_intolerant() const override { return true; }
     // Both fixed native functions are SetFallible; no NoThrow claim.
@@ -58,47 +77,68 @@ public:
 protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    Ptr copy_with_children(Children children) const override { return std::make_shared<MapValues>(children.at(0)); }
+    Ptr copy_with_children(Children children) const override {
+        auto access = execution::CurrentAccess::get(); return NodeFactory<MapValues>::make(access, children.at(0)); }
 };
 class Size final : public InputTypesExpression<UnaryExpression> {
+    using Fields = PlanningFields<bool>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Size>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr child, bool legacy = false) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {{std::move(origin), std::move(children), Fields(std::make_tuple(legacy))}};
+    }
 public:
-    explicit Size(Ptr child, bool legacy_size_of_null = false)
-        : InputTypesExpression(std::move(child)), legacy_size_of_null_(legacy_size_of_null) {}
-    bool legacy_size_of_null() const { return legacy_size_of_null_; }
+    Size(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : InputTypesExpression(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    bool legacy_size_of_null() const { return fields_.get<0>(); }
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     InputTypes input_types() const override {
         return {NativeInputType::one_of({NativeInputType::array(), NativeInputType::map()})};
     }
-    bool nullable() const override { return !legacy_size_of_null_ && child()->nullable(); }
+    bool nullable() const override { return !legacy_size_of_null() && child()->nullable(); }
     // Native cardinality -> INTEGER may overflow; never assert NoThrow.
     bool throwable() const override { return true; }
     std::string node_name() const override { return "Size"; }
     std::string arg_string(size_t max_fields) const override { return child()->simple_string(max_fields); }
-    std::string code_arguments() const override { return child()->as_code() + (legacy_size_of_null_ ? ",true" : ",false"); }
-    JsonFields json_fields() const override { return {{"legacySizeOfNull", legacy_size_of_null_ ? "true" : "false"}}; }
+    std::string code_arguments() const override { return child()->as_code() + (legacy_size_of_null() ? ",true" : ",false"); }
+    JsonFields json_fields() const override { return {{"legacySizeOfNull", legacy_size_of_null() ? "true" : "false"}}; }
 protected:
     bool same_parameters(const Expression &other) const override {
-        return legacy_size_of_null_ == static_cast<const Size &>(other).legacy_size_of_null_;
+        return legacy_size_of_null() == static_cast<const Size &>(other).legacy_size_of_null();
     }
-    size_t parameter_hash() const override { return legacy_size_of_null_; }
+    size_t parameter_hash() const override { return fields_.get<0>(); }
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<Size>(children.at(0), legacy_size_of_null_);
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<Size>::make(access, children.at(0), legacy_size_of_null());
     }
 private:
-    const bool legacy_size_of_null_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { InputTypesExpression::Trace(v); fields_.Trace(v); }
 };
 enum class NativeConcatKind { Operator, Function };
 class NativeConcatDefinition : public NativeScalarFunction {
+protected:
+    explicit NativeConcatDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
 public:
     virtual NativeConcatKind kind() const = 0;
     virtual bool propagates_any_null() const = 0;
 };
 class Concat final : public ComplexTypeMergingExpression<> {
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>, cppgc::Member<const NativeConcatDefinition>>;
+    struct GCArgs { PreparedOrigin origin; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<Concat>;
+    static Prepared prepare(PlanningOwnerAccess &, Children, execution::PlanningBorrow<const NativeConcatDefinition> = {});
 public:
-    using Definition = std::shared_ptr<const NativeConcatDefinition>;
-    explicit Concat(Children children, Definition function = {});
-    const Children &children() const override { return children_; }
-    const Definition &function() const { return function_; }
+    using Definition = execution::PlanningBorrow<const NativeConcatDefinition>;
+    Concat(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ComplexTypeMergingExpression(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    Definition function() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
     bool binding_matches_input() const;
     duckdb::LogicalType data_type() const override;
     TypeAnnotationsPtr type_annotations() const override;
@@ -112,12 +152,13 @@ public:
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Concat>(std::move(children),function_); }
+    Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<Concat>::make(access, std::move(children),function()); }
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return function_ ? function_->hash_code() : 0; }
+    size_t parameter_hash() const override { return function() ? function()->hash_code() : 0; }
     std::vector<TreePattern> node_patterns() const override { return {TreePattern::CONCAT}; }
 private:
-    const Children children_;
-    const Definition function_;
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *v) const override { ComplexTypeMergingExpression::Trace(v); fields_.Trace(v); }
 };
 } // namespace cspark::catalyst
