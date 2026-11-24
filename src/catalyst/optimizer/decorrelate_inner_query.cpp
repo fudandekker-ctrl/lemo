@@ -30,8 +30,8 @@ bool DecorrelateInnerQuery::can_pull_up_over_agg(const Expression::Ptr &expressi
         if (CurrentAccess::get().cast<const Attribute>(e)) return true;
         if (const auto cast = CurrentAccess::get().cast<const Cast>(e); cast && CurrentAccess::get().cast<const Attribute>(cast->child())) {
             if (!cast->binding_matches_input()) throw UnsupportedAnalysisPath("DecorrelateInnerQuery Cast requires current native invertibility binding");
-            const auto &facts = *cast->native_binding();
-            return facts.consistent && !facts.volatile_expression && (facts.identity || facts.safe_numeric_widening);
+            const auto facts = cast->native_binding();
+            return facts->consistent && !facts->volatile_expression && (facts->identity || facts->safe_numeric_widening);
         }
         return false;
     };
