@@ -474,6 +474,116 @@ void current_frames_and_mixin_views() {
     outsider.reset(); foreign.close();
 }
 
+static_assert(std::is_copy_constructible_v<PlanningObjectIdentity>);
+static_assert(std::is_nothrow_move_constructible_v<PlanningObjectIdentity>);
+static_assert(!PlanningOwnerResultTraits<PlanningObjectIdentity>::value);
+static_assert(!PlanningOwnerResultTraits<std::vector<PlanningObjectIdentity>>::value);
+void opaque_object_identity_keys() {
+    PlanningHeapHost host, foreign;
+    auto first_facts = std::make_shared<Facts>();
+    auto second_facts = std::make_shared<Facts>();
+    auto foreign_facts = std::make_shared<Facts>();
+    auto first = host.make_root<MixinNode>(first_facts, 801);
+    auto second = host.make_root<MixinNode>(second_facts, 801);
+    auto outsider = foreign.make_root<MixinNode>(foreign_facts, 801);
+    PlanningObjectIdentity key, mixin_key, foreign_key;
+    std::unique_ptr<PlanningOwnerAccess> escaped_access;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto object = access.borrow(first);
+        auto mixin = access.cast<const MixinView>(object);
+        key = access.identity_key(object);
+        mixin_key = access.identity_key(mixin);
+        check(access.matches_identity(key, mixin) && access.matches_identity(mixin_key, object),
+            "identity keys use canonical allocation identity across offset and const views");
+        check(!access.matches_identity(key, access.borrow(second)),
+            "equal values in different allocations must not share an exact identity key");
+        check(!access.matches_identity(PlanningObjectIdentity{}, object) &&
+            !access.matches_identity(key, PlanningBorrow<MixinNode>{}) &&
+            !access.matches_identity(PlanningObjectIdentity{}, PlanningBorrow<MixinNode>{}),
+            "empty keys and borrows are false only after validating the current frame");
+        rejects([&] { (void)access.identity_key(PlanningBorrow<MixinNode>{}); });
+        // C++17 guaranteed elision permits an intentionally escaped facade even
+        // though Access is neither copyable nor movable. It must still expire.
+        escaped_access.reset(new PlanningOwnerAccess(CurrentAccess::get()));
+    });
+    rejects([&] { (void)escaped_access->matches_identity(PlanningObjectIdentity{}, PlanningBorrow<MixinNode>{}); });
+    rejects([&] { (void)escaped_access->identity_key(PlanningBorrow<MixinNode>{}); });
+    escaped_access.reset();
+    foreign.invoke([&](PlanningOwnerAccess &access) { foreign_key = access.identity_key(access.borrow(outsider)); });
+    host.collect();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto object = access.borrow(first);
+        check(access.matches_identity(key, object) && access.matches_identity(mixin_key, access.cast<MixinView>(object)),
+            "a fresh frame can match the same live allocation after full collection");
+        check(!access.matches_identity(foreign_key, object), "a live foreign-host key is not this allocation's identity");
+    });
+
+    // Hold an actually live foreign Borrow on its owner. Matching must reject
+    // that facade before reading its managed view, even with an empty key.
+    std::promise<void> ready, release;
+    auto entered = ready.get_future();
+    auto released = release.get_future().share();
+    std::unique_ptr<PlanningBorrow<MixinView>> foreign_borrow;
+    auto pending = std::async(std::launch::async, [&] {
+        try {
+            foreign.invoke([&](PlanningOwnerAccess &access) {
+                foreign_borrow = std::make_unique<PlanningBorrow<MixinView>>(access.cast<MixinView>(access.borrow(outsider)));
+                ready.set_value();
+                released.wait();
+                foreign_borrow.reset();
+            });
+        } catch (...) {
+            try { ready.set_exception(std::current_exception()); } catch (const std::future_error &) {}
+            throw;
+        }
+    });
+    struct ReleaseForeign {
+        std::promise<void> &release;
+        bool done = false;
+        void signal() { if (!done) { release.set_value(); done = true; } }
+        ~ReleaseForeign() { if (!done) release.set_value(); }
+    } release_foreign{release};
+    entered.get();
+    host.invoke([&](PlanningOwnerAccess &access) {
+        rejects([&] { (void)access.matches_identity(key, *foreign_borrow); });
+        rejects([&] { (void)access.matches_identity(PlanningObjectIdentity{}, *foreign_borrow); });
+    });
+    release_foreign.signal();
+    pending.get();
+
+    first.reset();
+    host.collect();
+    check(first_facts->destroyed == 1, "escaped identity keys must not keep the allocation alive");
+    auto replacement_facts = std::make_shared<Facts>();
+    auto replacement = host.make_root<MixinNode>(replacement_facts, 801);
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto current = access.borrow(replacement);
+        auto new_key = access.identity_key(current);
+        check(access.matches_identity(new_key, current) && !access.matches_identity(key, current) &&
+            !access.matches_identity(mixin_key, access.borrow(second)),
+            "retired identity control blocks must not match a newly identified allocation, regardless of address reuse");
+    });
+    replacement.reset(); second.reset(); outsider.reset();
+    host.close(); foreign.close();
+    std::thread retire_keys([old = std::move(key), old_view = std::move(mixin_key), other = std::move(foreign_key)]() mutable {
+        old = {}; old_view = {}; other = {};
+    });
+    retire_keys.join();
+
+    PlanningObjectIdentity service_free_key;
+    auto facade_facts = std::make_shared<Facts>();
+    {
+        PlanningHeapHost facade;
+        facade.invoke([&](PlanningOwnerAccess &access) {
+            auto only_local = access.make_local<MixinNode>(facade_facts, 802);
+            service_free_key = access.identity_key(only_local);
+        });
+    }
+    check(facade_facts->destroyed == 1, "an escaped identity key must not retain the heap Control or its last facade");
+    std::thread retire_last_key([key = std::move(service_free_key)]() mutable { key = {}; });
+    retire_last_key.join();
+}
+
 void host_service_roots() {
     PlanningHeapHost host, other;
     auto facts = std::make_shared<Facts>();
@@ -871,7 +981,7 @@ void dispatcher_cleanup_queues_after_collection() {
 }
 } // namespace
 int main() {
-    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); managed_allocation_layout_gate(); current_frames_and_mixin_views(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
+    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); managed_allocation_layout_gate(); current_frames_and_mixin_views(); opaque_object_identity_keys(); host_service_roots(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

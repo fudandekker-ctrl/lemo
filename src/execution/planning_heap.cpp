@@ -15,6 +15,8 @@
 
 
 namespace cspark::execution::heap_detail {
+// Native-only marker: deliberately no payload or back-reference.
+struct IdentityCell {};
 namespace {
 struct ProcessRuntime {
     ProcessRuntime() {
@@ -39,6 +41,7 @@ struct ObjectRecord {
     HeapState *state;
     PlanningHeapObject *object = nullptr;
     bool completed = false; // Set only after cppgc completion and the public GC-base layout gate.
+    std::shared_ptr<IdentityCell> identity; // Only this record strongly owns its marker.
     ObjectRecord *previous = nullptr, *next = nullptr;
     explicit ObjectRecord(HeapState *owner) noexcept : state(owner) {}
 };
@@ -440,6 +443,31 @@ PlanningHeapObject *pin_object(const std::shared_ptr<AccessFrame> &frame, const 
     check_pin_in(frame, pin);
     if (!pin) return nullptr;
     return frame->state->roots.at(pin->token).object.Get();
+}
+std::weak_ptr<IdentityCell> object_identity(const std::shared_ptr<AccessFrame> &frame, PlanningHeapObject *object) {
+    check_frame(frame);
+    if (!object) throw std::invalid_argument("cannot issue planning object identity for a null object");
+    for (auto *record = frame->state->objects; record; record = record->next) {
+        if (record->object != object || !record->completed) continue;
+        // This is outside placement construction. Failure leaves the record
+        // unchanged and never introduces another graph/root registry.
+        if (!record->identity) record->identity = std::make_shared<IdentityCell>();
+        return record->identity;
+    }
+    throw std::logic_error("planning object identity requires a completed same-heap object");
+}
+bool matches_object_identity(const std::shared_ptr<AccessFrame> &frame, const std::weak_ptr<IdentityCell> &key,
+                             PlanningHeapObject *object) {
+    check_frame(frame);
+    if (!object) return false;
+    for (auto *record = frame->state->objects; record; record = record->next) {
+        if (record->object != object || !record->completed) continue;
+        if (key.expired() || !record->identity) return false;
+        // Compare control-block identity, never allocation or record addresses.
+        // No allocation, cell lock or strong reference escapes this operation.
+        return !key.owner_before(record->identity) && !record->identity.owner_before(key);
+    }
+    throw std::logic_error("planning identity match requires a completed same-heap object");
 }
 void object_completed(void *opaque, PlanningHeapObject *object) noexcept {
     auto *record = static_cast<ObjectRecord *>(opaque);

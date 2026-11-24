@@ -22,6 +22,7 @@ class PlanningHeapObject;
 class CurrentAccess;
 class PlanningFrameStamp;
 class PlanningDispatcher;
+class PlanningObjectIdentity;
 template<class> class PlanningMemberView;
 template<class T> class PlanningRoot;
 template<class T> class PlanningBorrow;
@@ -30,6 +31,7 @@ class Control;
 class DispatcherLease;
 struct AccessFrame;
 struct BorrowPin;
+struct IdentityCell;
 std::shared_ptr<Control> create_control();
 void check_call(const std::shared_ptr<Control> &);
 void run(const std::shared_ptr<Control> &, std::function<void(PlanningOwnerAccess &)>);
@@ -56,6 +58,8 @@ PlanningHeapObject *canonical(const std::shared_ptr<AccessFrame> &, const void *
     bool (*matches)(PlanningHeapObject *, const void *));
 PlanningHeapObject *pin_object(const std::shared_ptr<AccessFrame> &, const std::shared_ptr<BorrowPin> &);
 void object_completed(void *, PlanningHeapObject *) noexcept;
+std::weak_ptr<IdentityCell> object_identity(const std::shared_ptr<AccessFrame> &, PlanningHeapObject *);
+bool matches_object_identity(const std::shared_ptr<AccessFrame> &, const std::weak_ptr<IdentityCell> &, PlanningHeapObject *);
 // The native key map owns no Persistent or Control. Published service tokens
 // refer to the same canonical root registry as external roots and frame pins.
 class ServiceScope final {
@@ -110,6 +114,21 @@ protected:
 private:
     friend class PlanningOwnerAccess;
     void *const heap_record_;
+};
+
+// Opaque non-owning exact-object marker. It carries no graph address, frame,
+// owner or lookup capability; a retired object's control block prevents ABA.
+class PlanningObjectIdentity final {
+public:
+    PlanningObjectIdentity() = default;
+    PlanningObjectIdentity(const PlanningObjectIdentity &) noexcept = default;
+    PlanningObjectIdentity(PlanningObjectIdentity &&) noexcept = default;
+    PlanningObjectIdentity &operator=(const PlanningObjectIdentity &) noexcept = default;
+    PlanningObjectIdentity &operator=(PlanningObjectIdentity &&) noexcept = default;
+private:
+    friend class PlanningOwnerAccess;
+    explicit PlanningObjectIdentity(std::weak_ptr<heap_detail::IdentityCell> cell) noexcept : cell_(std::move(cell)) {}
+    std::weak_ptr<heap_detail::IdentityCell> cell_;
 };
 
 // External native token only. No managed pointer, dereference or cppgc handle
@@ -301,6 +320,17 @@ public:
         if (!value.pin_) return {};
         auto *object = dynamic_cast<U *>(value.pointer_);
         return object ? PlanningBorrow<U>(value.pin_, object) : PlanningBorrow<U>();
+    }
+    template<class T> PlanningObjectIdentity identity_key(const PlanningBorrow<T> &value) {
+        heap_detail::check_frame(frame_);
+        heap_detail::check_pin_in(frame_, value.pin_);
+        if (!value.pin_) throw std::invalid_argument("cannot issue planning object identity for an empty borrow");
+        return PlanningObjectIdentity(heap_detail::object_identity(frame_, heap_detail::pin_object(frame_, value.pin_)));
+    }
+    template<class T> bool matches_identity(const PlanningObjectIdentity &key, const PlanningBorrow<T> &value) {
+        heap_detail::check_frame(frame_);
+        heap_detail::check_pin_in(frame_, value.pin_);
+        return heap_detail::matches_object_identity(frame_, key.cell_, heap_detail::pin_object(frame_, value.pin_));
     }
     template<class T> size_t identity_hash(const PlanningBorrow<T> &value) {
         heap_detail::check_pin_in(frame_, value.pin_);
