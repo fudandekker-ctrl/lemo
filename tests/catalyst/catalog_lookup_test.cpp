@@ -17,7 +17,11 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/catalog/lookup_catalog.hpp"
 #include "cspark/catalyst/catalog/supports_namespaces.hpp"
+#include "cspark/catalyst/analysis/planning_failure.hpp"
+#include "cspark/catalyst/extended_analysis_exception.hpp"
+#include <atomic>
 #include <future>
+#include <typeinfo>
 #include <iostream>
 namespace {
 using namespace cspark::catalyst;
@@ -110,7 +114,8 @@ public:
 private:mutable PlanningFields<cppgc::Member<const Namespaces>,cppgc::Member<const Session>,cppgc::Member<const CatalogManagerSettings>,cppgc::Member<const CatalogManager>,cppgc::Member<const Counter>,cppgc::Member<const CatalogPlugin>,size_t> fields_;
 };
 void source_manager_states() {
-    auto fixture=NodeFactory<Fixture>::make(CurrentAccess::get());
+    auto access=CurrentAccess::get();
+    auto fixture=NodeFactory<Fixture>::make(access);
     auto other = fixture->add("other"), third = fixture->add("third");
     check(fixture->manager()->current_catalog() == fixture->builtin() &&
           fixture->manager()->current_namespace() == std::vector<std::string>{"default"}, "initial session catalog uses V1 current database");
@@ -142,9 +147,10 @@ void source_manager_states() {
     check(fixture->session()->database() == "default", "switching catalog resets V1 database");
 }
 void source_lookup_rules() {
-    auto fixture=NodeFactory<Fixture>::make(CurrentAccess::get());
+    auto access=CurrentAccess::get();
+    auto fixture=NodeFactory<Fixture>::make(access);
     auto prod = fixture->add("prod"), reserved = fixture->add("global_temp");
-    auto lookup=NodeFactory<Lookup>::make(CurrentAccess::get(),fixture->manager());
+    auto lookup=NodeFactory<Lookup>::make(access,fixture->manager());
     auto one = lookup->catalog_and_identifier({"prod"});
     check(one->first == fixture->builtin() && one->second->name() == "prod" && prod->initializations() == 0,
           "one-part object name wins over registered catalog name");
@@ -174,11 +180,12 @@ void source_lookup_rules() {
           "identifier retains component identity, equal hash and quoteIfNeeded rendering");
 }
 void session_catalog_classification() {
-    auto plugin=NodeFactory<Namespaces>::make(CurrentAccess::get());
+    auto access=CurrentAccess::get();
+    auto plugin=NodeFactory<Namespaces>::make(access);
     plugin->initialize("SPARK_CATALOG", CaseInsensitiveStringMap{});
-    auto session=NodeFactory<Session>::make(CurrentAccess::get());
-    auto manager=NodeFactory<CatalogManager>::make(CurrentAccess::get(),plugin,session);
-    auto lookup=NodeFactory<Lookup>::make(CurrentAccess::get(),manager);
+    auto session=NodeFactory<Session>::make(access);
+    auto manager=NodeFactory<CatalogManager>::make(access,plugin,session);
+    auto lookup=NodeFactory<Lookup>::make(access,manager);
     check(lookup->session_catalog_and_identifier({"object"}).has_value() &&
           !lookup->non_session_catalog_and_identifier({"object"}),
           "source isSessionCatalog classifies plugin names case-insensitively");
@@ -219,9 +226,212 @@ void failure_and_cache_boundaries(cspark::execution::PlanningHeapHost &host){
     });
 }
 
+Origin catalog_failure_origin(){
+    Origin origin;origin.line=17;origin.start_position=3;origin.start_index=2;origin.stop_index=8;
+    origin.sql_text=std::make_shared<const std::u16string>(u"SELECT 缺失");
+    origin.object_type=u"TABLE";origin.object_name=u"catalog.object";
+    origin.stack_trace=std::make_shared<const std::vector<StackTraceElement>>(
+        std::vector<StackTraceElement>{{u"catalog.lookup",u"actual producer"}});
+    origin.foreign_error_context=std::make_pair(std::u16string(u"query"),std::u16string(u"catalog"));
+    return origin;
+}
+void same_failure_origin(const Origin &actual,const Origin &expected){
+    check(actual.line==expected.line && actual.start_position==expected.start_position &&
+        actual.start_index==expected.start_index && actual.stop_index==expected.stop_index &&
+        actual.object_type==expected.object_type && actual.object_name==expected.object_name &&
+        actual.foreign_error_context==expected.foreign_error_context && bool(actual.sql_text)==bool(expected.sql_text) &&
+        bool(actual.stack_trace)==bool(expected.stack_trace),"catalog failure preserves every optional Origin field");
+    if(expected.sql_text)check(*actual.sql_text==*expected.sql_text,"catalog failure preserves UTF-16 SQL context");
+    if(expected.stack_trace){
+        check(actual.stack_trace->size()==expected.stack_trace->size(),"catalog failure preserves stack size");
+        for(size_t i=0;i<expected.stack_trace->size();++i)
+            check((*actual.stack_trace)[i].method_name==(*expected.stack_trace)[i].method_name &&
+                (*actual.stack_trace)[i].description==(*expected.stack_trace)[i].description,
+                "catalog failure preserves native stack fields");
+    }
+}
+void native_catalog_failure_record(){
+    using namespace cspark::execution;
+    static_assert(!std::is_base_of_v<AnalysisException,CatalogNotFoundException>);
+    static_assert(std::is_convertible_v<CatalogNotFoundException *,PlanningNativeErrorSource *>);
+    PlanningHeapHost host;
+    auto original=std::make_exception_ptr(CatalogNotFoundException("missing.catalog"));
+    uint64_t identity=0;PlanningFailureHandle external;
+    auto root=host.export_root([&](PlanningOwnerAccess &access){
+        auto record=PlanningFailure::capture(access,original);identity=record->identity();
+        check(record->kind()==PlanningFailureKind::Native && !record->value() && !record->actual() && !record->cause(),
+            "CatalogNotFound stays an exact native leaf without fabricated structured graph fields");
+        external=PlanningFailure::export_handle(access,record);return record;
+    });
+    host.collect();std::exception_ptr received;
+    try{external.rethrow();}catch(const NameResolutionError &error){
+        check(typeid(error)==typeid(CatalogNotFoundException) && error.condition=="CATALOG_NOT_FOUND" &&
+            error.sql_state=="42P08" && error.parameters==std::map<std::string,std::string>{{"catalogName","`missing`.`catalog`"},{"config","\"spark.sql.catalog.missing.catalog\""}} &&
+            std::string(error.what())=="CATALOG_NOT_FOUND",
+            "CatalogNotFound native replay preserves exact type fields and original parent catch");
+        received=std::current_exception();
+    }
+    check(received==original,"CatalogNotFound record rethrows the actual original native exception allocation");
+    host.invoke([&](PlanningOwnerAccess &access){
+        check(access.borrow(root)->identity()==identity && external.identity()==identity &&
+            access.same_identity(access.borrow(root),PlanningFailure::import_handle(access,external)),
+            "native catalog failure export and replay retain the same actual record across frames");
+    });
+    root.reset();external={};received={};original={};host.collect();host.close();
+}
+template<class Leaf>void structured_catalog_failure_record(Leaf producer,const std::string &condition,
+        const std::string &state,const std::map<std::string,std::string> &parameters){
+    using namespace cspark::execution;
+    static_assert(std::is_convertible_v<Leaf *,PlanningFailureSource *>);
+    check(typeid(producer)==typeid(Leaf) && producer.condition==condition && producer.sql_state==state &&
+        producer.parameters==parameters,"actual catalog leaf producer preserves its independent source fields");
+    PlanningHeapHost host;const auto origin=catalog_failure_origin();
+    uint64_t identity=0,native_cause_identity=0;PlanningFailureHandle external;
+    auto root=host.export_root([&](PlanningOwnerAccess &access){
+        PlanningFailure::Ptr record;
+        if constexpr(std::is_same_v<Leaf,NoSuchNamespaceException>){
+            // Namespace's actual public producer has no Origin/cause arguments.
+            record=PlanningFailure::capture(access,std::make_exception_ptr(producer));
+        }else{
+            auto cause=PlanningFailure::capture(access,std::make_exception_ptr(std::runtime_error("catalog native cause")));
+            native_cause_identity=cause->identity();
+            Leaf contextual(producer.condition,producer.sql_state,producer.parameters,origin,producer.get_simple_message(),
+                PlanningFailure::export_handle(access,cause));
+            record=PlanningFailure::capture(access,std::make_exception_ptr(contextual));
+        }
+        identity=record->identity();external=PlanningFailure::export_handle(access,record);return record;
+    });
+    host.collect();
+    for(int attempt=0;attempt<2;++attempt){
+        bool caught=false;
+        try{external.rethrow();}catch(const AnalysisException &error){
+            caught=true;
+            check(typeid(error)==typeid(Leaf) && error.condition==condition && error.sql_state==state &&
+                error.parameters==parameters && error.get_simple_message()==producer.get_simple_message() &&
+                error.failure().identity()==identity,
+                "catalog structured replay preserves exact leaf parent catch fields and record identity");
+            if constexpr(std::is_same_v<Leaf,NoSuchNamespaceException>){
+                same_failure_origin(error.origin,producer.origin);
+                check(!error.cause,"namespace's actual source constructor does not invent a cause");
+            }else{
+                same_failure_origin(error.origin,origin);
+                check(error.origin.sql_text!=origin.sql_text && error.origin.stack_trace!=origin.stack_trace &&
+                    error.cause.identity()==native_cause_identity,"catalog replay detaches Origin ownership and retains its original cause record");
+                bool cause_seen=false;
+                try{error.cause.rethrow();}catch(const std::runtime_error &cause){
+                    cause_seen=true;check(typeid(cause)==typeid(std::runtime_error) && std::string(cause.what())=="catalog native cause",
+                        "catalog leaf retains the original native cause type and message");
+                }
+                check(cause_seen,"catalog leaf cause must rethrow");
+            }
+            host.invoke([&](PlanningOwnerAccess &access){
+                const auto &exact=dynamic_cast<const Leaf &>(error);
+                auto imported=PlanningFailure::capture(access,std::make_exception_ptr(exact));
+                check(imported->identity()==identity && access.same_identity(imported,access.borrow(root)),
+                    "recapturing an exact catalog facade imports its original record without slicing");
+            });
+        }
+        check(caught,"catalog structured leaf must replay through AnalysisException");
+    }
+    if constexpr(std::is_base_of_v<NoSuchDatabaseException,Leaf>){
+        bool caught=false;try{external.rethrow();}catch(const NoSuchDatabaseException &error){
+            caught=true;check(typeid(error)==typeid(Leaf) && error.failure().identity()==identity,
+                "namespace retains its actual intermediate NoSuchDatabaseException catch hierarchy");
+        }check(caught,"catalog database parent catch must match");
+    }
+    auto actual=host.export_root([](PlanningOwnerAccess &access){return NodeFactory<OneRowRelation>::make(access);});
+    uint64_t annotated_identity=0;PlanningFailureHandle annotated;
+    auto annotation_root=host.export_root([&](PlanningOwnerAccess &access){
+        AnalysisException context("CATALOG_CONTEXT","42000",{{"leaf",condition}},origin,"catalog lookup context",external);
+        auto source=PlanningFailure::capture(access,std::make_exception_ptr(context));
+        auto record=ExtendedAnalysisException::annotate(access,source,access.borrow(actual));
+        annotated_identity=record->identity();
+        check(ExtendedAnalysisException::annotate(access,record,access.borrow(actual))->identity()==annotated_identity,
+            "annotating the same actual plan preserves the existing extended record");
+        annotated=PlanningFailure::export_handle(access,record);return record;
+    });
+    host.collect();auto visible_plan=annotated.plan();bool caught=false;
+    try{annotated.rethrow();}catch(const ExtendedAnalysisException &error){
+        caught=true;check(typeid(error)==typeid(ExtendedAnalysisException) && error.failure().identity()==annotated_identity &&
+            error.cause.identity()==identity && error.condition=="CATALOG_CONTEXT" && error.sql_state=="42000" &&
+            error.parameters==std::map<std::string,std::string>{{"leaf",condition}} && error.get_simple_message()=="catalog lookup context",
+            "Extended annotation preserves its own exact facade and the actual catalog leaf cause identity");
+        same_failure_origin(error.origin,origin);
+        bool leaf_seen=false;try{error.cause.rethrow();}catch(const Leaf &leaf){
+            leaf_seen=true;check(typeid(leaf)==typeid(Leaf) && leaf.failure().identity()==identity &&
+                leaf.condition==condition && leaf.sql_state==state && leaf.parameters==parameters,
+                "annotation retains the typed catalog cause without slicing it to AnalysisException");
+        }check(leaf_seen,"annotated catalog cause must rethrow its actual leaf");
+        host.invoke([&](PlanningOwnerAccess &access){
+            auto same=PlanningFailure::capture(access,std::make_exception_ptr(error));
+            check(same->identity()==annotated_identity && same->cause()->identity()==identity &&
+                access.same_identity(access.borrow(actual),access.borrow(visible_plan)) &&
+                access.same_identity(same->actual(),access.cast<const AnyTreeNode>(access.borrow(actual))),
+                "annotation recapture preserves exact record cause and original LogicalPlan object identity");
+        });
+    }check(caught,"catalog annotation must replay as ExtendedAnalysisException");
+    actual.reset();visible_plan.reset();annotation_root.reset();annotated={};root.reset();external={};host.collect();host.close();
+}
+std::atomic<int> released_catalog_payloads{0};
+class CatalogExceptionPayload final:public cspark::execution::PlanningHeapObject{
+    struct GCArgs{std::tuple<int>fields;};friend struct cspark::catalyst::NodeFactory<CatalogExceptionPayload>;
+    static GCArgs prepare(PlanningOwnerAccess &){return {std::tuple<int>(73)};}
+public:
+    CatalogExceptionPayload(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    ~CatalogExceptionPayload()noexcept override{++released_catalog_payloads;}
+    int value()const{return fields_.get<0>();}
+    void Trace(cppgc::Visitor *visitor)const override{PlanningHeapObject::Trace(visitor);fields_.Trace(visitor);}
+private:PlanningFields<int>fields_;
+};
+template<class Base>class UnknownCatalogPayload final:public Base{
+public:
+    using Root=cspark::execution::PlanningRoot<const CatalogExceptionPayload>;
+    UnknownCatalogPayload(Base base,Root payload):Base(std::move(base)),payload_(std::move(payload)){}
+    UnknownCatalogPayload(UnknownCatalogPayload &&)=default;
+    UnknownCatalogPayload(const UnknownCatalogPayload &)=delete;
+    const Root &payload()const{return payload_;}
+private:Root payload_;
+};
+template<class Base>void unknown_catalog_payload_is_not_admitted(Base producer){
+    using namespace cspark::execution;
+    PlanningHeapHost host;const auto before=released_catalog_payloads.load();
+    std::exception_ptr original,received;bool admitted=false;
+    host.invoke([&](PlanningOwnerAccess &access){
+        auto payload=NodeFactory<CatalogExceptionPayload>::make(access);
+        try{throw UnknownCatalogPayload<Base>(producer,access.export_root(payload));}
+        catch(...){original=std::current_exception();}
+    });
+    host.collect();check(released_catalog_payloads==before,"native unknown catalog error retains its actual opaque Root payload");
+    bool caught=false;
+    try{host.invoke([&](PlanningOwnerAccess &access){auto record=PlanningFailure::capture(access,original);admitted=bool(record);});}
+    catch(const Base &error){
+        caught=true;check(typeid(error)==typeid(UnknownCatalogPayload<Base>),"unknown derived catalog payload is not sliced during rejection");
+        received=std::current_exception();const auto &exact=dynamic_cast<const UnknownCatalogPayload<Base> &>(error);
+        host.invoke([&](PlanningOwnerAccess &access){check(access.borrow(exact.payload())->value()==73,
+            "unknown catalog rejection preserves the same actual graph payload");});
+    }
+    check(caught && !admitted && received==original,"unknown catalog-derived payload bypasses the record unchanged through its original parent catch");
+    host.collect();check(released_catalog_payloads==before,"rejected native exception keeps payload alive until its last native reference is released");
+    original={};received={};host.collect();
+    check(released_catalog_payloads==before+1,"releasing the actual rejected native exception allows its original Root payload to be collected");
+    host.close();
+}
+void catalog_failure_leaf_contracts(){
+    native_catalog_failure_record();
+    structured_catalog_failure_record(NoSuchTableException(std::vector<std::string>{"db","table"}),"TABLE_OR_VIEW_NOT_FOUND","42P01",{{"relationName","`db`.`table`"}});
+    structured_catalog_failure_record(NoSuchFunctionException("db","function"),"ROUTINE_NOT_FOUND","42883",{{"routineName","`db`.`function`"}});
+    structured_catalog_failure_record(NoSuchDatabaseException("DATABASE_TEST","42704",{{"database","db"}},Origin{},"database failure"),"DATABASE_TEST","42704",{{"database","db"}});
+    structured_catalog_failure_record(NoSuchNamespaceException(std::vector<std::string>{"db","namespace"}),"SCHEMA_NOT_FOUND","42704",{{"schemaName","`db`.`namespace`"}});
+    unknown_catalog_payload_is_not_admitted(CatalogNotFoundException("missing.catalog"));
+    unknown_catalog_payload_is_not_admitted(NoSuchTableException(std::vector<std::string>{"db","table"}));
+    unknown_catalog_payload_is_not_admitted(NoSuchFunctionException("db","function"));
+    unknown_catalog_payload_is_not_admitted(NoSuchDatabaseException("DATABASE_TEST","42704",{{"database","db"}},Origin{},"database failure"));
+    unknown_catalog_payload_is_not_admitted(NoSuchNamespaceException(std::vector<std::string>{"db","namespace"}));
+}
+
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_manager_states();source_lookup_rules();session_catalog_classification();});failure_and_cache_boundaries(host);
+    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_manager_states();source_lookup_rules();session_catalog_classification();});failure_and_cache_boundaries(host);catalog_failure_leaf_contracts();
           std::cout << "Catalog lookup contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -27,7 +27,7 @@ CatalogRegistration/CatalogManagerSettings是JVM反射/SQLConf的C++适配：目
 
 ## 验证边界与现有待办
 
-已全文核读固定CatalogManagerSuite.scala、LookupCatalogSuite.scala（包括WithDefaultSuite），覆盖动态default、显式选择、切换namespace、session database、global temp和多部标识符。新[catalyst_catalog_lookup](../../tests/catalyst/catalog_lookup_test.cpp)验证这些状态、已加载列表/reset、初始化options、Identifier结构/转义、加载错误传播、初始化失败不缓存及稳定配置下8个并发lookup只创建一次插件。Session/Plugin为明确的元信息测试夹具，不调用引擎或业务表；没有运行上游JVM或PG SQL。该catalog lookup测试不覆盖DDL、实际目录插件、View与函数目录；metadata provider/bridge的独立范围见下节。
+已全文核读固定CatalogManagerSuite.scala、LookupCatalogSuite.scala（包括WithDefaultSuite），覆盖动态default、显式选择、切换namespace、session database、global temp和多部标识符。新[catalyst_catalog_lookup](../../tests/catalyst/catalog_lookup_test.cpp)验证这些状态、已加载列表/reset、初始化options、Identifier结构/转义、加载错误传播、初始化失败不缓存及稳定配置下8个并发lookup只创建一次插件。Session/Plugin为明确的元信息测试夹具，不调用引擎或业务表；没有运行上游JVM或PG SQL。该catalog lookup测试不覆盖DDL、实际目录插件、View与函数目录；metadata provider/bridge的独立范围见下节。 同一原fixture新增五类目录错误的失败record断言：CatalogNotFound保留原native异常分配与NameResolutionError父catch；四类NoSuch leaf保留精确动态类型、结构字段、Origin和cause，并经Root跨帧collection后重放、recapture核同一record；Extended注解核真实LogicalPlan与leaf cause身份。五类各自的未知derived携唯一opaque Root payload时必须原样拒绝，原native异常最后释放后再collection观察该payload析构，不借父类资格纳入record。新增断言尚未构建或运行，不沿用历史报告认证。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
