@@ -23,8 +23,10 @@
 #include "cspark/catalyst/expressions/coalesce.hpp"
 #include <functional>
 #include <iostream>
+#include <utility>
 
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace cspark::catalyst;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
@@ -35,12 +37,13 @@ struct ChildrenHelper : ResolvesExpressionChildren {
 struct SubtreeHelper : ProducesUnresolvedSubtree {
     using ProducesUnresolvedSubtree::with_resolved_subtree;
 };
-class HardCodedResolver : public TreeNodeResolver<Expression, Expression> {
+class HardCodedResolver final:public cspark::execution::PlanningHeapObject,public TreeNodeResolver<Expression,Expression> {
+    struct GCArgs{std::tuple<cppgc::Member<const Expression>> fields;};friend struct cspark::catalyst::NodeFactory<HardCodedResolver>;static GCArgs prepare(PlanningOwnerAccess &access,Expression::Ptr result){return {{access.member(result)}};}
 public:
-    explicit HardCodedResolver(Expression::Ptr result) : result_(std::move(result)) {}
-    Expression::Ptr resolve(const Expression::Ptr &) override { return result_; }
-private:
-    Expression::Ptr result_;
+    HardCodedResolver(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);TreeNodeResolver<Expression,Expression>::Trace(v);fields_.Trace(v);}
+    Expression::Ptr resolve(const Expression::Ptr &)const override{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+private:PlanningFields<cppgc::Member<const Expression>> fields_;
 };
 void result_contracts() {
     ExpressionResolutionContext context;
@@ -56,9 +59,9 @@ void result_contracts() {
           context.has_lateral_column_alias, "merge accumulates independent subtree facts");
     check(!aggregate.has_attribute_in_a_subtree && !attribute.has_lateral_column_alias,
           "merge does not mutate child contexts");
-    auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER);
+    auto a = make_node<AttributeReference>("a", duckdb::LogicalType::INTEGER);
     ResolvedProjectList first({a}, true, false, true);
-    ResolvedProjectList equal({std::dynamic_pointer_cast<const NamedExpression>(a->clone())},
+    ResolvedProjectList equal({CurrentAccess::get().cast<const NamedExpression>(a->clone())},
                               true, false, true);
     check(first == equal, "project result compares structural expressions and all flags");
     equal.has_attributes = true;
@@ -66,18 +69,18 @@ void result_contracts() {
 }
 void child_resolution() {
     ChildrenHelper helper;
-    auto one = std::make_shared<const Literal>(duckdb::Value::INTEGER(1));
-    auto two = std::make_shared<const Literal>(duckdb::Value::INTEGER(2));
-    auto root = std::make_shared<const Alias>(one, "result");
-    HardCodedResolver resolver(two);
+    auto one = make_node<Literal>(duckdb::Value::INTEGER(1));
+    auto two = make_node<Literal>(duckdb::Value::INTEGER(2));
+    auto root = make_node<Alias>(one, "result");
+    auto resolver=make_node<HardCodedResolver>(two);
     auto replaced = helper.with_resolved_children(root, [&](const Expression::Ptr &child) {
         check(child == one, "callback receives original child");
-        return resolver.resolve(child);
+        return resolver->resolve(child);
     });
     check(replaced->child() == two && replaced->name() == root->name() &&
           replaced->expr_id() == root->expr_id() && root->child() == one,
           "typed child copy preserves node parameters and immutable original");
-    auto ordered = std::make_shared<const Coalesce>(Expression::Children{one, two, one});
+    auto ordered = make_node<Coalesce>(Expression::Children{one, two, one});
     std::vector<Expression::Ptr> seen;
     const auto copied = helper.with_resolved_children(ordered, [&](const Expression::Ptr &child) {
         seen.push_back(child);
@@ -101,8 +104,8 @@ void subtree_boundaries() {
     using namespace expression_resolver_tags;
     ChildrenHelper children;
     SubtreeHelper helper;
-    auto old_child = std::make_shared<Literal>(duckdb::Value::INTEGER(1));
-    Expression::Ptr original = std::make_shared<Alias>(old_child, "old");
+    auto old_child = make_node<Literal>(duckdb::Value::INTEGER(1));
+    Expression::Ptr original = make_node<Alias>(old_child, "old");
     Expression::Ptr generated_child;
     Expression::Ptr generated_root;
     size_t resolved_old = 0, resolved_new = 0;
@@ -121,8 +124,8 @@ void subtree_boundaries() {
         check(old_child->get_tag_value(SINGLE_PASS_SUBTREE_BOUNDARY).has_value(),
               "boundary is installed before replacement body");
         old_child->set_tag_value(SINGLE_PASS_IS_LCA, std::monostate{});
-        generated_child = std::make_shared<Alias>(old_child, "new_child");
-        generated_root = std::make_shared<Alias>(generated_child, "new_root");
+        generated_child = make_node<Alias>(old_child, "new_child");
+        generated_root = make_node<Alias>(generated_child, "new_root");
         return generated_root;
     });
     check(result == generated_root && resolved_old == 0 && resolved_new == 1,
@@ -130,8 +133,8 @@ void subtree_boundaries() {
     check(!old_child->get_tag_value(SINGLE_PASS_SUBTREE_BOUNDARY) &&
           old_child->get_tag_value(SINGLE_PASS_IS_LCA).has_value(),
           "boundary is consumed without clearing unrelated resolution tags");
-    auto discarded = std::make_shared<Literal>(duckdb::Value::INTEGER(9));
-    Expression::Ptr failing_source = std::make_shared<Alias>(discarded, "failed");
+    auto discarded = make_node<Literal>(duckdb::Value::INTEGER(9));
+    Expression::Ptr failing_source = make_node<Alias>(discarded, "failed");
     try {
         helper.with_resolved_subtree(failing_source, resolve, []() -> Expression::Ptr {
             throw std::domain_error("replacement failure");
@@ -144,9 +147,11 @@ void subtree_boundaries() {
 }
 int main() {
     try {
+        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
         result_contracts();
         child_resolution();
         subtree_boundaries();
+        });
         std::cout << "Expression resolution support contracts passed\n";
         return 0;
     } catch (const std::exception &error) {
