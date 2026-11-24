@@ -22,7 +22,8 @@ namespace cspark::catalyst {
 namespace {
 template<class Nodes> CollapseProject::NamedList named_fields(const Nodes &nodes) { return {nodes.begin(), nodes.end()}; }
 bool all_output_keys(const Deduplicate &dedup, const Union &u) {
-    return AttributeSet::from_expressions(Expression::Children(dedup.keys().begin(), dedup.keys().end())) == u.output_set();
+    const auto keys = dedup.keys();
+    return AttributeSet::from_expressions(Expression::Children(keys.begin(), keys.end())) == u.output_set();
 }
 bool deterministic(const Project &project) { return std::all_of(project.project_list().begin(), project.project_list().end(), [](const auto &e) { return e->deterministic(); }); }
 bool correlated(const Project &project) { return std::any_of(project.project_list().begin(), project.project_list().end(), [](const auto &e) { return SubqueryExpression<LogicalPlan>::has_correlated_subquery(*e); }); }

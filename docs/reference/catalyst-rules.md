@@ -912,6 +912,8 @@ apply 保留 UNION/DISTINCT_LIKE 模式、固定 ruleId 和向下遍历。flatte
 
 C++ 适配只涉及不可变树复制、原生投影配置及批处理节点域：Union 改变孩子数时重建并保留配置；Project 合并保留下层配置，下推保留原配置，并清除旧 empty-to-null 语义证明。原生 Cast 仍由 DuckDB 绑定和执行；本规则不选类型、不求值、不插入 Gather 或单 task。类型统一、规则展平和物理分布准备分别由各自模块负责，不能据此断言所有类型组合或分布式 Union 已完成。
 
+本轮集中验证中CombineUnions报`vector`异常：`all_output_keys`原先用两次按值`Deduplicate::keys()`返回的vector分别取begin/end，迭代区间不属于同一容器。现仅在同frame保存一次键快照，保原完整键集合比较及全部flattenDistinct/byName/allowMissingCol/空分支门禁；重新核读固定Spark `29434ea` Optimizer.scala的CombineUnions中`AttributeSet(keys) == u.outputSet`，上游同一集合身份语义不变。修复尚未复验，原完整/部分Deduplicate与空分支反例保留，不改expected来接受实际异常。
+
 原CombineUnions注册夹具已迁移：实际LP/Expr和子策略使用NodeFactory/Member，原Once→FixedPoint(5)批次使用受管RuleExecutor，Planner保存真实LP/PP绑定，逐分支Task仍走原native region。view仅在原子序列比较处显式快照，不建立另一图；保所有原顺序/重复/Distinct与Deduplicate屏障、decimal转换/相关子查询/关闭规则/逐分支SQL对照。未改产品规则，尚未构建或运行，待Union/列域集中验证。
 
 实际核读 CombineUnions、PushProjectionThroughUnion helper 全文及 SetOperationSuite 的嵌套顺序、投影、Distinct 作用域、非确定性、标志屏障及 SPARK-37915 类型转换案例。[catalyst_combine_unions](../../tests/duckdb/combine_unions_test.cpp)直接验证上述规则合同、部分键保护、相关子查询/重复消费保护、Alias 身份与配置；原生绑定的多层 decimal Cast 分别验证 Union ALL、Distinct 和 Deduplicate 下的分析后形状，转换保留在每个叶子投影，不代表完整 Analyzer 运行。真实测试现按源 SetOperationSuite 先运行 Once(EliminateSubqueryAliases)，再运行 FixedPoint(5)(CombineUnions→PushProjectionThroughUnion→PushPredicateThroughNonJoin→[PruneFilters](#prune-filters))，补别名清理、true/false 下推及空分支验证；这是该具名测试批次的组合证据，不表示完整默认 Optimizer 或 SetOperationSuite 全部案例已执行。
