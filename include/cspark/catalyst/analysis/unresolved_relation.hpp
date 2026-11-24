@@ -20,20 +20,33 @@
 #include "cspark/catalyst/analysis/unresolved_plan.hpp"
 #include "cspark/catalyst/analysis/named_relation.hpp"
 #include "cspark/catalyst/util/case_insensitive_string_map.hpp"
+#include "cspark/catalyst/plans/logical/planning_native_relations.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
 namespace cspark::catalyst {
 class UnresolvedRelation final : public UnresolvedLeafNode, public NamedRelation {
+private:
+    using NativeOptions = QualifiedNative<std::unique_ptr<const CaseInsensitiveStringMap>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<std::vector<std::string>, NativeOptions, bool> fields;
+    };
+    friend struct NodeFactory<UnresolvedRelation>;
+    static GCArgs prepare(PlanningOwnerAccess &, std::vector<std::string>,
+        CaseInsensitiveStringMap = CaseInsensitiveStringMap{}, bool = false);
 public:
     inline static constexpr const char *required_write_privileges="__required_write_privileges__";
-    explicit UnresolvedRelation(std::vector<std::string> multipart_identifier, CaseInsensitiveStringMap options = CaseInsensitiveStringMap{}, bool is_streaming = false);
-    const std::vector<std::string> &multipart_identifier() const { return identifier_; }
-    const CaseInsensitiveStringMap &options() const { return options_; }
-    bool is_streaming() const override { return streaming_; }
+    UnresolvedRelation(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const { UnresolvedLeafNode::Trace(visitor); fields_.Trace(visitor); }
+    const std::vector<std::string> &multipart_identifier() const { return fields_.get<0>(); }
+    const CaseInsensitiveStringMap &options() const { return *fields_.get<1>().get(); }
+    bool is_streaming() const override { return fields_.get<2>(); }
     std::string table_name() const;
     std::string name() const override { return table_name(); }
-    std::shared_ptr<const UnresolvedRelation> require_write_privileges(const std::vector<TableWritePrivilege> &) const;
-    std::shared_ptr<const UnresolvedRelation> clear_write_privileges() const;
+    PlanningBorrow<const UnresolvedRelation> require_write_privileges(const std::vector<TableWritePrivilege> &) const;
+    PlanningBorrow<const UnresolvedRelation> clear_write_privileges() const;
     std::string node_name() const override { return "UnresolvedRelation"; }
-    std::string arg_string(size_t) const override { return table_name() + (streaming_?", streaming=true":""); }
+    std::string arg_string(size_t) const override { return table_name() + (is_streaming()?", streaming=true":""); }
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
@@ -44,8 +57,6 @@ protected:
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::UNRESOLVED_RELATION}; }
 private:
-    const std::vector<std::string> identifier_;
-    const CaseInsensitiveStringMap options_;
-    const bool streaming_;
+    PlanningFields<std::vector<std::string>, NativeOptions, bool> fields_;
 };
 } // namespace cspark::catalyst
