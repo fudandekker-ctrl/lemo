@@ -25,184 +25,190 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
 using namespace cspark::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Plugin final : public CatalogPlugin {
+    struct GCArgs{std::tuple<std::string> fields;};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {{std::string{}}};}
 public:
-    void initialize(std::string name, CaseInsensitiveStringMap) override { name_ = std::move(name); }
-    std::string name() const override { return name_; }
-private:
-    std::string name_;
+    Plugin(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CatalogPlugin(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{CatalogPlugin::Trace(v);fields_.Trace(v);}
+    void initialize(std::string name,CaseInsensitiveStringMap)const override{fields_.get<0>()=std::move(name);}
+    std::string name()const override{return fields_.get<0>();}
+private:mutable PlanningFields<std::string> fields_;
 };
 class Session final : public SessionCatalog {
+    struct GCArgs{BaseGCArgs base;std::tuple<std::string> fields;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{std::string("default")}};}
 public:
-    std::string get_current_database() const override { return database; }
-    void set_current_database(const std::string &name) override { database = name; }
-    void set_current_database_with_name_check(const std::string &name,
-        const std::function<void(const std::string &)> &check_name) override { check_name(name); database = name; }
-    std::string database = "default";
+    Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{SessionCatalog::Trace(v);fields_.Trace(v);}
+    std::string get_current_database()const override{return fields_.get<0>();}
+    void set_current_database(const std::string &name)const override{fields_.get<0>()=name;}
+    void set_current_database_with_name_check(const std::string &name,const std::function<void(const std::string &)> &check_name)const override{check_name(name);fields_.get<0>()=name;}
+private:mutable PlanningFields<std::string> fields_;
 };
 struct Fixture {
-    std::shared_ptr<Plugin> plugin = std::make_shared<Plugin>();
-    std::shared_ptr<Session> session = std::make_shared<Session>();
-    std::shared_ptr<CatalogManagerSettings> settings = std::make_shared<CatalogManagerSettings>();
-    std::shared_ptr<CatalogManager> catalog;
-    Fixture() {
-        plugin->initialize("spark_catalog", CaseInsensitiveStringMap{});
-        settings->registrations.emplace("prod", CatalogRegistration{[] { return std::make_shared<Plugin>(); }, CaseInsensitiveStringMap{}});
-        catalog = std::make_shared<CatalogManager>(plugin, session, settings);
+    PlanningBorrow<const Plugin> plugin=make_node<Plugin>();
+    PlanningBorrow<const Session> session=make_node<Session>();
+    PlanningBorrow<const CatalogManagerSettings> settings=make_node<CatalogManagerSettings>();
+    PlanningBorrow<const CatalogManager> catalog;
+    Fixture(){
+        plugin->initialize("spark_catalog",CaseInsensitiveStringMap{});
+        settings->register_catalog("prod",CatalogRegistration{make_closure<CatalogFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &)->PlanningBorrow<const CatalogPlugin>{return make_node<Plugin>();}),CaseInsensitiveStringMap{}});
+        catalog=make_node<CatalogManager>(plugin,session,settings);
     }
 };
 auto comparator() { return NameScopeSettings{}.name_comparator; }
 auto relation(std::vector<std::string> parts, std::string option = "one", bool streaming = false) {
-    return std::make_shared<UnresolvedRelation>(std::move(parts), CaseInsensitiveStringMap{{{"OPT", std::move(option)}}}, streaming);
+    return make_node<UnresolvedRelation>(std::move(parts), CaseInsensitiveStringMap{{{"OPT", std::move(option)}}}, streaming);
 }
 class LookupFixture final : public RelationResolution {
+    struct GCArgs{BaseGCArgs base;std::tuple<std::vector<std::string>,std::optional<cppgc::Member<const LogicalPlan>>,bool> fields;};friend struct cspark::catalyst::NodeFactory<LookupFixture>;
+    static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog){return {prepare_base(access,catalog,comparator()),{std::vector<std::string>{},std::nullopt,false}};}
 public:
-    explicit LookupFixture(std::shared_ptr<CatalogManager> catalog) : RelationResolution(std::move(catalog), comparator()) {}
-    std::optional<Plan> resolve_relation(const std::shared_ptr<const UnresolvedRelation> &input,
-                                        std::optional<TimeTravelSpec>) override {
-        calls.push_back(input->table_name());
-        if (throw_error) throw std::domain_error("native metadata lookup failed");
-        return result;
+    LookupFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RelationResolution(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{RelationResolution::Trace(v);fields_.Trace(v);}
+    std::optional<Plan> resolve_relation(const PlanningBorrow<const UnresolvedRelation> &input,std::optional<TimeTravelSpec>)const override{
+        fields_.get<0>().push_back(input->table_name());if(fields_.get<2>())throw std::domain_error("native metadata lookup failed");
+        auto access=CurrentAccess::get();return FieldRead<std::optional<cppgc::Member<const LogicalPlan>>>::read(access,fields_.get<1>());
     }
-    std::vector<std::string> calls;
-    std::optional<Plan> result;
-    bool throw_error = false;
+    const std::vector<std::string> &calls()const{return fields_.get<0>();}void clear_calls()const{fields_.get<0>().clear();}
+    void result(Plan value)const{auto access=CurrentAccess::get();fields_.get<1>()=access.member(value);}
+    void throw_error(bool value)const{fields_.get<2>()=value;}
+private:mutable PlanningFields<std::vector<std::string>,std::optional<cppgc::Member<const LogicalPlan>>,bool> fields_;
 };
 class Extension final : public ResolverExtension {
+    struct GCArgs{std::tuple<bool,size_t> fields;};friend struct cspark::catalyst::NodeFactory<Extension>;static GCArgs prepare(PlanningOwnerAccess &,bool use_resolver=false){return {{use_resolver,0}};}
 public:
-    explicit Extension(bool use_resolver = false) : use_resolver_(use_resolver) {}
-    std::string name() const override { return "metadata-fixture"; }
-    std::optional<Plan> resolve_operator(const Plan &input, LogicalPlanResolver &resolver) const override {
-        ++calls;
-        if (use_resolver_) return resolver.resolve(input);
-        return std::make_shared<OneRowRelation>();
-    }
-    mutable size_t calls = 0;
-private:
-    const bool use_resolver_;
+    Extension(PlanningOwnerAccess &access,GCArgs &&args)noexcept:ResolverExtension(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{ResolverExtension::Trace(v);fields_.Trace(v);}
+    std::string name()const override{return "metadata-fixture";}
+    std::optional<Plan> resolve_operator(const Plan &input,const LogicalPlanResolver &resolver)const override{++fields_.get<1>();if(fields_.get<0>())return resolver.resolve(input);return make_node<OneRowRelation>();}
+    size_t calls()const{return fields_.get<1>();}
+private:mutable PlanningFields<bool,size_t> fields_;
 };
 void bridge_identity_and_refresh() {
     Fixture fixture;
-    RelationResolution resolution(fixture.catalog, comparator());
+    auto resolution=make_node<RelationResolution>(fixture.catalog, comparator());
     auto input = relation({"t"});
-    auto bridge = std::make_shared<AnalyzerBridgeState>();
-    Plan metadata = std::make_shared<OneRowRelation>();
-    bridge->relations_with_resolved_metadata.emplace(input, metadata);
-    BridgedRelationMetadataProvider provider(fixture.catalog, resolution, bridge);
-    auto qualified = std::make_shared<UnresolvedRelation>(std::vector<std::string>{"spark_catalog", "default", "t"},
+    auto bridge = make_node<AnalyzerBridgeState>();
+    Plan metadata = make_node<OneRowRelation>();
+    bridge->insert_or_assign(input, metadata);
+    auto provider=make_node<BridgedRelationMetadataProvider>(fixture.catalog, resolution, bridge);
+    auto qualified = make_node<UnresolvedRelation>(std::vector<std::string>{"spark_catalog", "default", "t"},
         CaseInsensitiveStringMap{{{"opt", "one"}}});
-    auto id = provider.relation_id_from_unresolved_relation(input);
+    auto id = provider->relation_id_from_unresolved_relation(input);
     check(id.multipart_identifier == std::vector<std::string>{"spark_catalog", "default", "t"} &&
-          id == provider.relation_id_from_unresolved_relation(qualified) &&
-          id.hash_code() == provider.relation_id_from_unresolved_relation(qualified).hash_code(),
+          id == provider->relation_id_from_unresolved_relation(qualified) &&
+          id.hash_code() == provider->relation_id_from_unresolved_relation(qualified).hash_code(),
           "relation ID canonicalizes catalog/namespace/name while retaining normalized options");
-    check(provider.get_relation_with_resolved_metadata(qualified) == metadata,
+    check(provider->get_relation_with_resolved_metadata(qualified) == metadata,
           "bridge lookup uses canonical relation identity rather than raw LP spelling");
-    check(!provider.get_relation_with_resolved_metadata(relation({"t"}, "two")) &&
-          !provider.get_relation_with_resolved_metadata(relation({"t"}, "one", true)),
+    check(!provider->get_relation_with_resolved_metadata(relation({"t"}, "two")) &&
+          !provider->get_relation_with_resolved_metadata(relation({"t"}, "one", true)),
           "options and streaming mismatches never reuse bridge entry");
     AnalysisContext::ViewMetadata view;
     view.catalog_and_namespace = {"prod", "view_db"};
     AnalysisContext::with_analysis_context(view, 10, [&] {
-        check(!provider.get_relation_with_resolved_metadata(input), "new view identity is absent before bridge refresh");
-        provider.resolve(input);
-        check(provider.get_relation_with_resolved_metadata(input) == metadata &&
-              provider.relation_id_from_unresolved_relation(input).multipart_identifier ==
+        check(!provider->get_relation_with_resolved_metadata(input), "new view identity is absent before bridge refresh");
+        provider->resolve(input);
+        check(provider->get_relation_with_resolved_metadata(input) == metadata &&
+              provider->relation_id_from_unresolved_relation(input).multipart_identifier ==
                   std::vector<std::string>{"prod", "view_db", "t"}, "resolve refreshes expanded bridge identity in current context");
-        check(resolution.expand_identifier({"other_db", "t"}) == std::vector<std::string>{"prod", "other_db", "t"} &&
-              resolution.expand_identifier({"prod", "explicit_db", "t"}) == std::vector<std::string>{"prod", "explicit_db", "t"},
+        check(resolution->expand_identifier({"other_db", "t"}) == std::vector<std::string>{"prod", "other_db", "t"} &&
+              resolution->expand_identifier({"prod", "explicit_db", "t"}) == std::vector<std::string>{"prod", "explicit_db", "t"},
               "view expansion prepends saved catalog only when first part is not a registered catalog");
         auto temp = view; temp.referred_temp_view_names = {{"TEMP"}};
         AnalysisContext::with_analysis_context(temp, 10, [&] {
-            check(resolution.expand_identifier({"temp"}) == std::vector<std::string>{"temp"},
+            check(resolution->expand_identifier({"temp"}) == std::vector<std::string>{"temp"},
                   "recorded temporary view name bypasses saved catalog prefix");
         });
     });
-    check(provider.get_relation_with_resolved_metadata(input) == metadata,
+    check(provider->get_relation_with_resolved_metadata(input) == metadata,
           "refresh does not clear previously expanded IDs and original context is restored");
-    bridge->relations_with_resolved_metadata.insert_or_assign(relation({"null_value"}), Plan{});
-    provider.resolve(input);
-    check(!provider.get_relation_with_resolved_metadata(relation({"null_value"})), "source Option(null) is a miss");
+    bridge->insert_or_assign(relation({"null_value"}), Plan{});
+    provider->resolve(input);
+    check(!provider->get_relation_with_resolved_metadata(relation({"null_value"})), "source Option(null) is a miss");
 }
 void traversal_and_optional_fallback() {
     Fixture fixture;
-    LookupFixture native(fixture.catalog);
-    native.result = std::make_shared<OneRowRelation>();
-    MetadataResolver provider(fixture.catalog, native);
-    auto inside_with = std::make_shared<UnresolvedWith>(relation({"body"}),
-        UnresolvedWith::Relations{{"d", std::make_shared<SubqueryAlias>("d", relation({"definition"}))}});
-    auto filter = std::make_shared<Filter>(std::make_shared<Exists>(relation({"inside_expr"})), relation({"right"}));
-    provider.resolve(std::make_shared<Union>(LogicalPlan::Children{relation({"left"}), inside_with, filter}));
-    check(native.calls == std::vector<std::string>{"inside_expr", "right", "definition", "body", "left"},
+    auto native=make_node<LookupFixture>(fixture.catalog);
+    native->result(make_node<OneRowRelation>());
+    auto provider=make_node<MetadataResolver>(fixture.catalog, native);
+    auto inside_with = make_node<UnresolvedWith>(relation({"body"}),
+        UnresolvedWith::Relations{{"d", make_node<SubqueryAlias>("d", relation({"definition"}))}});
+    auto filter = make_node<Filter>(make_node<Exists>(relation({"inside_expr"})), relation({"right"}));
+    provider->resolve(make_node<Union>(LogicalPlan::Children{relation({"left"}), inside_with, filter}));
+    check(native->calls() == std::vector<std::string>{"inside_expr", "right", "definition", "body", "left"},
           "source LIFO traversal visits expressions, inner CTE definitions and ordinary children in exact push order");
     auto repeated = relation({"once"});
-    native.calls.clear();
-    provider.resolve(std::make_shared<Union>(LogicalPlan::Children{repeated, relation({"spark_catalog", "default", "once"})}));
-    check(native.calls.size() == 1, "successful metadata caches by canonical ID across spelling variants");
-    LookupFixture missing(fixture.catalog);
-    MetadataResolver miss(fixture.catalog, missing);
-    miss.resolve(std::make_shared<Union>(LogicalPlan::Children{repeated, repeated}));
-    check(missing.calls.size() == 2 && !miss.get_relation_with_resolved_metadata(repeated), "unresolved misses are not negatively cached");
-    auto extension = std::make_shared<Extension>();
-    MetadataResolver extended(fixture.catalog, missing, {extension});
-    extended.resolve(repeated);
-    check(extension->calls == 1 && extended.get_relation_with_resolved_metadata(repeated).has_value(),
+    native->clear_calls();
+    provider->resolve(make_node<Union>(LogicalPlan::Children{repeated, relation({"spark_catalog", "default", "once"})}));
+    check(native->calls().size() == 1, "successful metadata caches by canonical ID across spelling variants");
+    auto missing=make_node<LookupFixture>(fixture.catalog);
+    auto miss=make_node<MetadataResolver>(fixture.catalog, missing);
+    miss->resolve(make_node<Union>(LogicalPlan::Children{repeated, repeated}));
+    check(missing->calls().size() == 2 && !miss->get_relation_with_resolved_metadata(repeated), "unresolved misses are not negatively cached");
+    auto extension = make_node<Extension>();
+    auto extended=make_node<MetadataResolver>(fixture.catalog, missing, Resolver::Extensions{extension});
+    extended->resolve(repeated);
+    check(extension->calls() == 1 && extended->get_relation_with_resolved_metadata(repeated).has_value(),
           "only actual None result permits metadata extension fallback");
-    auto prohibited = std::make_shared<Extension>(true);
-    MetadataResolver forbidden(fixture.catalog, missing, {prohibited});
-    try { forbidden.resolve(repeated); throw std::runtime_error("extension invoked ordinary analysis during metadata traversal"); }
+    auto prohibited = make_node<Extension>(true);
+    auto forbidden=make_node<MetadataResolver>(fixture.catalog, missing, Resolver::Extensions{prohibited});
+    try { forbidden->resolve(repeated); throw std::runtime_error("extension invoked ordinary analysis during metadata traversal"); }
     catch (const CatalystInternalError &error) { check(error.condition == "INTERNAL_ERROR", "ProhibitedResolver rejects traversal reentry"); }
-    LookupFixture failing(fixture.catalog); failing.throw_error = true;
-    auto fallback = std::make_shared<Extension>();
-    MetadataResolver failure(fixture.catalog, failing, {fallback});
-    try { failure.resolve(repeated); throw std::runtime_error("real metadata failure was hidden"); }
+    auto failing=make_node<LookupFixture>(fixture.catalog); failing->throw_error(true);
+    auto fallback = make_node<Extension>();
+    auto failure=make_node<MetadataResolver>(fixture.catalog, failing, Resolver::Extensions{fallback});
+    try { failure->resolve(repeated); throw std::runtime_error("real metadata failure was hidden"); }
     catch (const std::domain_error &) {}
-    check(fallback->calls == 0, "lookup exceptions never become extension-not-applicable");
+    check(fallback->calls() == 0, "lookup exceptions never become extension-not-applicable");
 }
 void resolver_entry() {
     Fixture fixture;
-    auto attribute = std::make_shared<AttributeReference>("x", duckdb::LogicalType::INTEGER);
-    Plan metadata = std::make_shared<SubqueryAlias>("t", std::make_shared<LocalRelation>(LogicalPlan::Attributes{attribute}));
+    auto attribute = make_node<AttributeReference>("x", duckdb::LogicalType::INTEGER);
+    Plan metadata = make_node<SubqueryAlias>("t", make_node<LocalRelation>(LogicalPlan::Attributes{attribute}));
     auto input = relation({"t"});
-    auto bridge = std::make_shared<AnalyzerBridgeState>();
-    bridge->relations_with_resolved_metadata.emplace(input, metadata);
-    auto name = std::make_shared<UnresolvedAttribute>(std::vector<std::string>{"t", "x"});
-    auto plan = std::make_shared<Project>(Project::ProjectList{name}, input);
-    Resolver resolver(fixture.catalog);
-    auto resolved = resolver.lookup_metadata_and_resolve(plan, bridge);
+    auto bridge = make_node<AnalyzerBridgeState>();
+    bridge->insert_or_assign(input, metadata);
+    auto name = make_node<UnresolvedAttribute>(std::vector<std::string>{"t", "x"});
+    auto plan = make_node<Project>(Project::ProjectList{name}, input);
+    auto resolver=make_node<Resolver>(fixture.catalog);
+    auto resolved = resolver->lookup_metadata_and_resolve(plan, bridge);
     check(resolved->resolved() && resolved->output()[0]->expr_id() == attribute->expr_id(),
           "actual metadata entry installs bridge then resolves operator and attribute identities");
-    ResolutionValidator{}.validate_plan(resolved);
-    auto local_definition = std::make_shared<SubqueryAlias>("t", std::make_shared<Project>(Project::ProjectList{
-        std::make_shared<Alias>(std::make_shared<Literal>(duckdb::Value::INTEGER(7)), "x")}, std::make_shared<OneRowRelation>()));
-    auto with = std::make_shared<UnresolvedWith>(plan, UnresolvedWith::Relations{{"t", local_definition}});
-    Resolver cte_first(fixture.catalog);
-    auto with_result = std::dynamic_pointer_cast<const WithCTE>(cte_first.lookup_metadata_and_resolve(with, bridge));
-    auto with_project = std::dynamic_pointer_cast<const Project>(with_result->plan());
-    auto with_alias = std::dynamic_pointer_cast<const SubqueryAlias>(with_project->child());
-    auto reference = std::dynamic_pointer_cast<const CTERelationRef>(with_alias->child());
+    make_node<ResolutionValidator>()->validate_plan(resolved);
+    auto local_definition = make_node<SubqueryAlias>("t", make_node<Project>(Project::ProjectList{
+        make_node<Alias>(make_node<Literal>(duckdb::Value::INTEGER(7)), "x")}, make_node<OneRowRelation>()));
+    auto with = make_node<UnresolvedWith>(plan, UnresolvedWith::Relations{{"t", local_definition}});
+    auto cte_first=make_node<Resolver>(fixture.catalog);
+    auto with_result = CurrentAccess::get().cast<const WithCTE>(cte_first->lookup_metadata_and_resolve(with, bridge));
+    auto with_project = CurrentAccess::get().cast<const Project>(with_result->plan());
+    auto with_alias = CurrentAccess::get().cast<const SubqueryAlias>(with_project->child());
+    auto reference = CurrentAccess::get().cast<const CTERelationRef>(with_alias->child());
     check(reference && reference->cte_id() == with_result->cte_defs()[0]->id() &&
           with_result->output()[0]->expr_id() != attribute->expr_id(),
           "visible CTE takes precedence over an available bridge relation with the same name");
-    ResolutionValidator{}.validate_plan(with_result);
-    Resolver empty_bridge(fixture.catalog);
-    try { empty_bridge.lookup_metadata_and_resolve(plan, std::make_shared<AnalyzerBridgeState>());
+    make_node<ResolutionValidator>()->validate_plan(with_result);
+    auto empty_bridge=make_node<Resolver>(fixture.catalog);
+    try { empty_bridge->lookup_metadata_and_resolve(plan, make_node<AnalyzerBridgeState>());
           throw std::runtime_error("missing bridge relation was accepted"); }
     catch (const AnalysisException &error) { check(error.condition == "TABLE_OR_VIEW_NOT_FOUND" && error.sql_state == "42P01", "bridge miss does not fall back to native catalog lookup"); }
-    Resolver default_empty(fixture.catalog);
-    check(default_empty.lookup_metadata_and_resolve(std::make_shared<OneRowRelation>())->resolved(),
+    auto default_empty=make_node<Resolver>(fixture.catalog);
+    check(default_empty->lookup_metadata_and_resolve(make_node<OneRowRelation>())->resolved(),
           "default metadata traversal handles relation-free plan before ordinary resolution");
-    Resolver default_relation(fixture.catalog);
-    try { default_relation.lookup_metadata_and_resolve(plan); throw std::runtime_error("unported native relation lookup accepted"); }
+    auto default_relation=make_node<Resolver>(fixture.catalog);
+    try { default_relation->lookup_metadata_and_resolve(plan); throw std::runtime_error("unported native relation lookup accepted"); }
     catch (const UnsupportedAnalysisPath &) {}
 }
 }
 int main() {
-    try { AnalysisContext::with_new_analysis_context([] { bridge_identity_and_refresh(); traversal_and_optional_fallback(); resolver_entry(); });
+    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){AnalysisContext::with_new_analysis_context([] { bridge_identity_and_refresh(); traversal_and_optional_fallback(); resolver_entry(); });});
           std::cout << "Relation metadata contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
