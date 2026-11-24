@@ -574,6 +574,8 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 
 <a id="special-limits"></a>
+规划图迁移分支已完整适配原spark_native_limit注册夹具：输入、UnknownUnary、Relation策略及Planner走NodeFactory/Member，真实BasicOperators、EnsureRequirements与InsertSort规则同owner执行，native区域仍消费原显式边界。原52处check、14处rejects及全部字符串预期保持，包含offset-only、溢出/负bound、组合回退、排序补偿/白名单、alias/tag/逻辑link与NULL/重复切片。未改产品Limit或顶层支持域，尚未构建/运行，待Unary/Limit/Scan组齐集中验证，新独立审查未执行。
+
 ## SpecialLimits顶层选择与收尾节点
 
 按固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`SparkStrategies.scala:85–137`迁入[SpecialLimits](../../include/cspark/execution/spark_strategies.hpp)/[实现](../../src/execution/spark_strategies.cpp)，并按`limit.scala:48–177,310–411`在既有[Limit节点](../../include/cspark/execution/limit.hpp)/[实现](../../src/execution/limit.cpp)加入CollectLimitExec、CollectTailExec和TakeOrderedAndProjectExec。本节的原选择机制保持；CollectLimit的固定源首域已接入[真实RDD/EP](rdd-core.md#native-collect-limit-rdd)并经限定验证/独立审查。TopK首域的[实际Candidate/Final RDD与EP](rdd-core.md#native-take-ordered-rdd)已接入，[最终产品构建](../../runs/dev-prepare/20261124-native-take-ordered-direct-gather/report.json)及限定网络补验已通过，实际范围与历史失败/修订归[RDD证据](rdd-core.md#native-take-ordered-rdd)，bb60c433固定快照独立审查未发现可操作问题；实际Final上方P/F的[后继交接](rdd-core.md#native-topk-final-consumers)已接入并通过限定构建/运行、0eab9ebc完整7文件独立固定快照审查未发现可操作问题，不扩大Candidate或其它上方算子域；CollectTail及完整顶层域仍未接通。
