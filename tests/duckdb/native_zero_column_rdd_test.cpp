@@ -1,3 +1,4 @@
+#include "native_rdd_fixture.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/spark_task/input.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
@@ -30,94 +31,113 @@ template<class F>void rejects(F action,const std::string &text){
 }
 class Compile final : public NativeRDDCompileSession {
 public:
-    explicit Compile(bool nocase=false) : database_(nullptr), connection_(database_) {
+    explicit Compile(bool nocase=false) : database_(nullptr), owner_(NativePlanningConnection::create(std::make_unique<d::Connection>(database_))) {
         if(nocase) {
-            auto result=connection_.Query("SET default_collation = 'nocase'");
+            auto result=owner_.get()->Query("SET default_collation = 'nocase'");
             if(result->HasError())result->ThrowError();
         }
     }
-    d::Connection &connection() override { return connection_; }
-private: d::DuckDB database_; d::Connection connection_;
+    d::Connection &connection() override { return *owner_.get(); }
+    NativePlanningConnection owner() const { return owner_; }
+private: d::DuckDB database_; NativePlanningConnection owner_;
 };
 class Services final : public NativeRDDPlanningServices {
 public:
-    explicit Services(std::shared_ptr<SparkContext> context) : context_(std::move(context)) {}
+    static std::shared_ptr<Services> create() {
+        auto value=std::shared_ptr<Services>(new Services);value->owner_=value;return value;
+    }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if(!value)throw std::invalid_argument("missing zero-column services");
+        auto owner=value->owner_.lock();
+        if(!owner || owner.get()!=value.get() || owner.owner_before(value) || value.owner_before(owner))throw std::invalid_argument("foreign zero-column services");
+    }
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
         ++compilations; return std::make_unique<Compile>(nocase);
     }
     mutable int compilations = 0;
     bool nocase=false;
-private: const std::shared_ptr<SparkContext> context_;
+private:
+    Services():context_(NativeSparkContext::create_native_safe(&call_site,NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}))){}
+    static util::CallSite call_site(){return {"zero-column fixture","actual empty Project metadata"};}
+    const std::shared_ptr<NativeSparkContext> context_;
+    std::weak_ptr<Services> owner_;
 };
-std::shared_ptr<e::datasources::v2::BatchScanExec> physical_scan(const TableDefinition &fixed,
-        const std::shared_ptr<std::atomic<int>> &splits) {
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::Services>> {
+    static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value){validate(value);return value;}
+    static void validate(const std::shared_ptr<::Services> &value){::Services::validate(value);}
+};
+}
+namespace {
+using Counter=test::native_rdd::Counter;
+e::PlanningBorrow<const e::datasources::v2::BatchScanExec> physical_scan(const TableDefinition &fixed,
+        Counter splits) {
     BoundRelation relation{9,"orders","o",fixed};
     relation.definition.files.clear(); relation.definition.object_uris.clear();
     relation.definition.file_statistics.clear(); relation.definition.file_row_groups.clear();
-    auto table = std::make_shared<NativeQueryTable>(relation,make_native_fixed_read_builder({{"orders",fixed}},
-        [splits](physical::SourcePartitionDomain domain) {
-            ++*splits; return physical::fixed_source_domain_partitions(domain);
-        }));
+    auto access=e::CurrentAccess::get();
+    using Capture=std::tuple<c::QualifiedNative<Counter>>;
+    auto split=NativeFixedSplitProvider::make(access,Capture{c::qualify_native(splits)},
+        [](e::PlanningOwnerAccess &,const Capture &capture,physical::SourcePartitionDomain domain){
+            std::get<0>(capture).get().increment();return physical::fixed_source_domain_partitions(domain);
+        });
+    auto table=test::native_rdd::make<NativeQueryTable>(relation,make_native_fixed_read_builder(access,{{"orders",fixed}},split));
     auto logical = c::DataSourceV2Relation::create(table);
-    auto optimized = e::datasources::v2::V2ScanRelationPushDown().apply(logical);
-    auto scan = std::dynamic_pointer_cast<const c::DataSourceV2ScanRelation>(optimized);
+    auto optimized = test::native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(logical);
+    auto scan = test::native_rdd::cast<c::DataSourceV2ScanRelation>(optimized);
     check(bool(scan), "actual V2 builder did not produce ScanRelation");
-    return std::make_shared<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
+    return test::native_rdd::make<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
         e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
 }
 
 void rdd_layout(const TableDefinition &fixed) {
-    auto host=std::make_shared<NativeSparkContext>([]{return util::CallSite{"zero-column fixture","actual empty Project metadata"};},
-        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
-    auto services=std::make_shared<Services>(host);auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
-    auto splits=std::make_shared<std::atomic<int>>(0);auto scan=physical_scan(fixed,splits);
-    auto source=std::dynamic_pointer_cast<NativeDataSourceRDD>(backend->data_source(scan));
-    auto project=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{},scan);
-    auto zero=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(project,source));
-    const auto layout=native_rdd_output_layout(*zero);
-    check(layout.owner()==zero && layout.business_attributes().empty() && layout.business_to_storage().empty() &&
-        layout.row_carrier_ordinal()==std::optional<uint32_t>{0} && layout.storage_schema().size()==1,
+    auto services=Services::create();auto backend=test::native_rdd::backend(services);
+    auto splits=Counter::create();auto scan=physical_scan(fixed,splits);
+    auto source=test::native_rdd::cast<NativeDataSourcePlanningRDD>(backend->data_source(scan));
+    auto project=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},scan);
+    auto zero=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(project,source));
+    const auto layout=native_rdd_output_layout(zero);
+    check(layout->owner()==zero && layout->business_attributes().empty() && layout->business_to_storage().empty() &&
+        layout->row_carrier_ordinal()==std::optional<uint32_t>{0} && layout->storage_schema().size()==1,
         "zero-column RDD has no actual-owner/private row-domain layout");
-    layout.validate(*zero,layout.storage_schema());
-    check(layout.storage_schema()[0].type.kind==TypeKind::BigInt && !layout.storage_schema()[0].nullable,
+    layout->validate(*zero,layout->storage_schema());
+    check(layout->storage_schema()[0].type.kind==TypeKind::BigInt && !layout->storage_schema()[0].nullable,
         "row-domain storage must be a private canonical non-NULL BIGINT carrier");
     check(zero->region()->output().empty() && zero->parent()==source && zero->partitions()->at(0)==source->partitions()->at(0),
         "row carrier leaked a Catalyst attribute or changed actual narrow parent/partition");
-    auto other=std::dynamic_pointer_cast<NativeNarrowRDD>(backend->project(project,source));
-    rejects([&]{layout.validate(*other,layout.storage_schema());},"actual RDD owner/physical schema");
-    auto invalid=layout.storage_schema();invalid[0].nullable=true;
-    rejects([&]{native_rdd_output_layout(*zero,invalid);},"canonical row carrier");
-    invalid=layout.storage_schema();invalid[0].type={TypeKind::Integer};
-    rejects([&]{native_rdd_output_layout(*zero,invalid);},"canonical row carrier");
-    invalid=layout.storage_schema();invalid[0].id=2;
-    rejects([&]{native_rdd_output_layout(*zero,invalid);},"canonical row carrier");
-    rejects([&]{native_rdd_output_layout(*source,layout.storage_schema());},"width differs");
+    auto other=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(project,source));
+    rejects([&]{layout->validate(*other,layout->storage_schema());},"actual RDD owner/physical schema");
+    auto invalid=layout->storage_schema();invalid[0].nullable=true;
+    rejects([&]{native_rdd_output_layout(zero,invalid);},"canonical row carrier");
+    invalid=layout->storage_schema();invalid[0].type={TypeKind::Integer};
+    rejects([&]{native_rdd_output_layout(zero,invalid);},"canonical row carrier");
+    invalid=layout->storage_schema();invalid[0].id=2;
+    rejects([&]{native_rdd_output_layout(zero,invalid);},"canonical row carrier");
+    rejects([&]{native_rdd_output_layout(source,layout->storage_schema());},"width differs");
     auto code=compile_native_rdd_region(*zero);
-    check(code.output_layout && code.output_layout->owner()==zero && code.computation->fragment().output_schema==layout.storage_schema() &&
-        *splits==1,"zero-column output was not genuinely compiled/sealed without re-splitting Source");
+    check(code.output_layout && code.output_layout->owner()==zero && code.computation->fragment().output_schema==layout->storage_schema() &&
+        splits.value()==1,"zero-column output was not genuinely compiled/sealed without re-splitting Source");
     auto metadata=services->open_compile_session();
     auto star=bind_native_count_star(metadata->connection())->to_aggregate_expression();
-    a::AggUtils utils([&](a::AggregateExecRequest request){
-        return std::make_shared<a::HashAggregateExec>(request.required_child_distribution_expressions,request.is_streaming,
-            request.num_shuffle_partitions,request.grouping_expressions,request.aggregate_expressions,request.aggregate_attributes,
-            request.initial_input_buffer_offset,request.result_expressions,request.child,qualify_native_hash_aggregate(metadata->connection(),request));
-    });
-    auto final=utils.plan_aggregate_without_distinct({}, {star},{std::make_shared<c::Alias>(star->result_attribute(),"n")},project).front();
-    auto partial_node=std::dynamic_pointer_cast<const a::HashAggregateExec>(final->children()[0]);
-    auto partial=std::dynamic_pointer_cast<NativeAggregateRDD>(backend->hash_aggregate(partial_node,zero));
+    auto &actual_metadata=dynamic_cast<Compile &>(*metadata);
+    a::AggUtils utils(test::native_rdd::make<test::native_rdd::PlannerBackend>(actual_metadata.owner()));
+    auto final=utils.plan_aggregate_without_distinct({}, {star},{test::native_rdd::make<c::Alias>(star->result_attribute(),"n")},project).front();
+    auto partial_node=test::native_rdd::cast<a::HashAggregateExec>(final->children()[0]);
+    auto partial=test::native_rdd::cast<NativeAggregatePlanningRDD>(backend->hash_aggregate(partial_node,zero));
     check(partial->phase_binding()->input_layout()->owner()==zero && partial->phase_binding()->input_layout()->row_carrier_ordinal() &&
         partial->phase_binding()->request().child->output().empty(),"COUNTSTAR lost its actual empty Project input owner/business layout");
     // Whole-region and genuine immediate-parent-cutoff compile both preserve
     // the zero-field semantic input; the latter consumes its private carrier.
     auto inline_code=compile_native_rdd_region(*partial);
     auto cutoff=partial->region()->children()[0];
-    auto boundary_code=compile_native_rdd_region(NativeRDDRegionSelection{partial,{{cutoff,zero,layout.storage_schema()}}});
-    check(inline_code.computation && boundary_code.computation && *splits==1,"COUNTSTAR native code or actual cutoff changed source occurrence");
+    auto boundary_code=compile_native_rdd_region(NativeRDDRegionSelection{partial,{{cutoff,zero,layout->storage_schema()}}});
+    check(inline_code.computation && boundary_code.computation && splits.value()==1,"COUNTSTAR native code or actual cutoff changed source occurrence");
     auto signature=native_fragment_layout(metadata->connection(),boundary_code.computation->fragment().payload);
     check(signature.sources.size()==1 && signature.sources[0].types.size()==1 && signature.sources[0].types[0]==d::LogicalType::BIGINT,
         "cross-Task zero-column input must consume exactly the sealed private carrier layout");
-    auto witness_input=NativeTaskSource{19,"actual-zero-output",layout.storage_schema()};
+    auto witness_input=NativeTaskSource{19,"actual-zero-output",layout->storage_schema()};
     auto binder=d::Binder::CreateBinder(*metadata->connection().context);
     rejects([&]{compile_native_boundary_input(metadata->connection(),{},witness_input,*binder,NativeInputProjection::identity());},"complete physical schema");
 }
@@ -169,15 +189,15 @@ void native_rows(size_t n) {
     auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(zero)));
     result->Complete();if(result->HasError())result->ThrowError();
     check(result->RowCount()==n,"explicit zero-field projection/carrier changed original row multiplicity");
-    auto key=std::make_shared<c::AttributeReference>("raw",d::LogicalType::BIGINT);
+    auto key=test::native_rdd::make<c::AttributeReference>("raw",d::LogicalType::BIGINT);
     rejects([&]{compile_native_boundary_input(connection,{key},source,*binder,NativeInputProjection::columns({9}));},"outside its schema");
     check(bool(compile_native_boundary_input(connection,{key,key},source,*binder,NativeInputProjection::columns({0,0}))),"ordinary duplicate mapping regressed");
     auto empty=compile_native_boundary_input(connection,{},source,*binder,NativeInputProjection::columns({}));
-    auto semantic_child=std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{},
-        std::make_shared<e::PlanLater>(std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{key})));
+    auto semantic_child=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},
+        test::native_rdd::make<e::PlanLater>(test::native_rdd::make<c::LocalRelation>(c::LogicalPlan::Attributes{key})));
     auto star=bind_native_count_star(connection)->to_aggregate_expression();
     a::AggregateExecRequest request;request.child=semantic_child;request.aggregate_expressions={star};request.aggregate_attributes={star->result_attribute()};
-    request.result_expressions={std::make_shared<c::Alias>(star->result_attribute(),"n")};
+    request.result_expressions={test::native_rdd::make<c::Alias>(star->result_attribute(),"n")};
     auto count=compile_native_aggregate_phase(connection,request,std::move(empty),
         {binder->GenerateTableIndex(),binder->GenerateTableIndex(),binder->GenerateTableIndex(),binder->GenerateTableIndex()},
         NativeAggregateDistinctInput::NoDistinct);
@@ -190,11 +210,17 @@ void native_rows(size_t n) {
 }
 int main(){
     try{
-        auto root=util::ThreadContext::bind_root();for(size_t n:{size_t(0),size_t(1),size_t(17)})native_rows(n);
+        e::PlanningHeapHost heap;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto root=util::ThreadContext::bind_root();for(size_t n:{size_t(0),size_t(1),size_t(17)})native_rows(n);
+        });
+        heap.collect();
         std::string pattern=(fs::temp_directory_path()/"cspark-zero-column-XXXXXX").string();if(!mkdtemp(pattern.data()))throw std::runtime_error("fixture directory");
         const fs::path directory=pattern;DuckDBExecutor writer((directory/"writer").string());const auto file=directory/"rows.parquet";
         writer.query("COPY (SELECT i::BIGINT k,i::BIGINT v FROM range(17)t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
-        rdd_layout(discover_parquet_table({file}));std::error_code error;fs::remove_all(directory,error);
+        auto fixed=discover_parquet_table({file});
+        heap.invoke([&](e::PlanningOwnerAccess &) {auto root=util::ThreadContext::bind_root();rdd_layout(fixed);});
+        heap.collect();heap.close();std::error_code error;fs::remove_all(directory,error);
         std::cout<<"Native zero-column output layout/typed projection/COUNTSTAR contracts passed\n";
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

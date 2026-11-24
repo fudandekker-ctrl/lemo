@@ -1,3 +1,4 @@
+#include "native_rdd_fixture.hpp"
 #include "../rdd/context_fixture.hpp"
 #include "cspark/rdd/task_context.hpp"
 #include "cspark/rdd/metrics_source.hpp"
@@ -39,18 +40,31 @@ class Compile final : public NativeRDDCompileSession {
 public:d::Connection &connection() override{return connection_;}
 private:d::DuckDB database_{nullptr};d::Connection connection_{database_};
 };
-class Planning : public NativeRDDPlanningServices {
+class Planning final : public NativeRDDPlanningServices {
 public:
+    static std::shared_ptr<Planning> create() { auto value=std::shared_ptr<Planning>(new Planning); value->owner_=value; return value; }
+    static void validate(const std::shared_ptr<Planning> &value) {
+        if(!value)throw std::invalid_argument("missing Local planning services");
+        auto owner=value->owner_.lock();
+        if(!owner || owner.get()!=value.get() || owner.owner_before(value) || value.owner_before(owner))
+            throw std::invalid_argument("foreign Local planning services backing");
+    }
     std::shared_ptr<SparkContext> spark_context() const override{return host_;}
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override{return std::make_unique<Compile>();}
-private:const std::shared_ptr<Host> host_=std::make_shared<Host>();
+private: Planning()=default;std::weak_ptr<Planning> owner_;const std::shared_ptr<Host> host_=std::make_shared<Host>();
 };
 class Services final : public NativeRDDTaskServices {
 public:
-    explicit Services(fs::path root):root_(std::move(root)){}
+    static std::shared_ptr<Services> create(fs::path root) { auto value=std::shared_ptr<Services>(new Services(std::move(root)));value->owner_=value;return value; }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if(!value)throw std::invalid_argument("missing Local Task services");
+        auto owner=value->owner_.lock();
+        if(!owner || owner.get()!=value.get() || owner.owner_before(value) || value.owner_before(owner))
+            throw std::invalid_argument("foreign Local Task services backing");
+    }
     std::shared_ptr<SparkContext> spark_context() const override{return host_;}
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override{
-        if(fail_compile)throw std::runtime_error("compile owner failure");return std::make_unique<Compile>();
+        ++compilations; if(fail_compile)throw std::runtime_error("compile owner failure");return std::make_unique<Compile>();
     }
     std::unique_ptr<DuckDBExecutor> create_executor(TaskContext &) const override{
         if(fail_executor)throw std::runtime_error("executor owner failure");
@@ -59,18 +73,31 @@ public:
     std::unique_ptr<NativeRDDInputLease> open_input_lease(const std::vector<std::string> &,std::shared_ptr<DuckDBExecutor>) const override{
         ++leases;throw std::logic_error("inline collection must never request an input lease");
     }
-    mutable int executors=0,leases=0;
+    mutable int executors=0,leases=0,compilations=0;
     bool fail_compile=false,fail_executor=false;
-private:const fs::path root_;const std::shared_ptr<Host> host_=std::make_shared<Host>();
+private: explicit Services(fs::path root):root_(std::move(root)){}
+    std::weak_ptr<Services> owner_;const fs::path root_;const std::shared_ptr<Host> host_=std::make_shared<Host>();
 };
-std::shared_ptr<const c::LocalRelationData> snapshot(const std::shared_ptr<d::Connection> &connection,const std::string &sql){
-    auto result=connection->Query(sql);if(result->HasError())result->ThrowError();
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::Services>> {
+    static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value){validate(value);return value;}
+    static void validate(const std::shared_ptr<::Services>&value){::Services::validate(value);}
+};
+template<> struct NativeQualification<std::shared_ptr<::Planning>> {
+    static std::shared_ptr<::Planning> prepare(std::shared_ptr<::Planning> value){validate(value);return value;}
+    static void validate(const std::shared_ptr<::Planning>&value){::Planning::validate(value);}
+};
+}
+namespace {
+e::PlanningBorrow<const c::LocalRelationData> snapshot(const NativePlanningConnection &connection,const std::string &sql){
+    auto result=connection.get()->Query(sql);if(result->HasError())result->ThrowError();
     std::vector<d::unique_ptr<d::DataChunk>> chunks;while(auto chunk=result->Fetch())chunks.push_back(std::move(chunk));
     std::vector<std::reference_wrapper<d::DataChunk>> refs;for(auto &chunk:chunks)refs.emplace_back(*chunk);
     return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(connection,result->GetTypes(),refs));
 }
-c::LogicalPlan::Attributes attrs(){return {std::make_shared<c::AttributeReference>("k",d::LogicalType::INTEGER,true),
-    std::make_shared<c::AttributeReference>("v",d::LogicalType::VARCHAR,true)};}
+c::LogicalPlan::Attributes attrs(){return {test::native_rdd::make<c::AttributeReference>("k",d::LogicalType::INTEGER,true),
+    test::native_rdd::make<c::AttributeReference>("v",d::LogicalType::VARCHAR,true)};}
 using Rows=std::vector<std::vector<std::string>>;
 Rows drain(const std::shared_ptr<Iterator<d::DataChunk>> &iterator){
     Rows result;while(iterator->has_next()){const auto chunk=iterator->next();for(d::idx_t i=0;i<chunk->size();++i){
@@ -78,90 +105,125 @@ Rows drain(const std::shared_ptr<Iterator<d::DataChunk>> &iterator){
     return result;
 }
 class Foreign final : public c::LocalRelationData {
-public:uint64_t row_count() const override{return 1;}
+    friend struct c::NodeFactory<Foreign>;
+    using GCArgs=d::vector<d::LogicalType>;
+    static GCArgs prepare(e::PlanningOwnerAccess &){return {d::LogicalType::INTEGER,d::LogicalType::VARCHAR};}
+public:
+    Foreign(e::PlanningOwnerAccess &access,GCArgs &&types) noexcept:LocalRelationData(access),types_(std::move(types)){}
+    uint64_t row_count() const override{return 1;}
     const d::vector<d::LogicalType> &types() const override{return types_;}
     bool equals(const LocalRelationData &other) const override{return this==&other;}
-private:const d::vector<d::LogicalType> types_{d::LogicalType::INTEGER,d::LogicalType::VARCHAR};
+private:const d::vector<d::LogicalType> types_;
 };
 void exercise(const fs::path &root){
-    d::DuckDB database(nullptr);auto owner=std::make_shared<d::Connection>(database);
-    const auto output=attrs();const auto one=snapshot(owner,"SELECT 7::INTEGER k,NULL::VARCHAR v");
-    const auto three=snapshot(owner,"SELECT * FROM (VALUES (1::INTEGER,'x'::VARCHAR),(NULL,NULL),(1,'x')) t(k,v)");
-    auto services=std::make_shared<Services>(root);auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
-    for(const auto &item:std::vector<std::pair<std::shared_ptr<const c::LocalRelationData>,int32_t>>{{one,3},{three,1}}){
-        auto logical=std::make_shared<c::LocalRelation>(output,item.first);
-        const auto candidates=e::BasicOperators(item.second).apply(logical);
-        auto scan=std::dynamic_pointer_cast<const e::LocalTableScanExec>(candidates.at(0));
-        check(scan && scan->leaf_node_default_parallelism()==item.second &&
-            std::dynamic_pointer_cast<const c::UnknownPartitioning>(scan->output_partitioning()),
-            "BasicOperators must carry actual leaf parallelism without changing Spark UnknownPartitioning");
-        auto copied=std::dynamic_pointer_cast<const e::LocalTableScanExec>(scan->clone());
-        check(copied->leaf_node_default_parallelism()==item.second && copied->rows()==item.first,"clone lost query setting/data owner");
-        scan->bind_rdd_backend(backend);
-        auto rdd=std::dynamic_pointer_cast<NativeLocalTableRDD>(scan->execute());
-        check(rdd && rdd->dependencies()->empty() && rdd->get_num_partitions()==1 && rdd->slice_offset()==0 &&
-            rdd->slice_count()==item.first->row_count() && rdd->native_data()==native_local_relation_data(*item.first) &&
-            rdd->task_inputs().empty(),"actual LocalRDD changed original collection slice or fabricated external inputs");
-        rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{rdd,{{rdd->region(),rdd,{}}}});},"declared cutoffs");
-        auto compiled=compile_native_rdd_region(*rdd);
-        check(compiled.source_port==0 && compiled.ports.empty() && compiled.computation->fragment().sources.empty() &&
-            compiled.output_layout->business_attributes().size()==2,"inline local compilation fabricated a source proxy");
-        auto task=std::make_shared<Context>();auto iterator=rdd->iterator(*rdd->partitions()->front(),*task);
-        const Rows expected=item.second==3?Rows{{"7","NULL"}}:Rows{{"1","x"},{"NULL","NULL"},{"1","x"}};
-        check(drain(iterator)==expected,"actual native LocalRDD lost NULLs/duplicates/cardinality");
-        task->mark_task_completed();iterator.reset();check(services->leases==0,"LocalRDD requested a fake input lease");
-        NativeLocalTableRDDPartition foreign(rdd->slice_count());auto wrong=std::make_shared<Context>();
-        rejects([&]{rdd->compute(foreign,*wrong);},"foreign partition");wrong->mark_task_completed();
-        auto wrong_context=std::make_shared<Context>(1);
-        rejects([&]{rdd->compute(*rdd->partitions()->front(),*wrong_context);},"foreign partition");wrong_context->mark_task_completed();
-        auto cancelled=std::make_shared<Context>();cancelled->mark_interrupted("cancel inline collection");
-        rejects([&]{rdd->compute(*rdd->partitions()->front(),*cancelled);},"cancel inline collection");cancelled->mark_task_completed();
-        auto failed=std::make_shared<Context>();services->fail_compile=true;
-        rejects([&]{rdd->compute(*rdd->partitions()->front(),*failed);},"compile owner failure");
-        services->fail_compile=false;failed->mark_task_completed();
-        failed=std::make_shared<Context>();services->fail_executor=true;
-        rejects([&]{rdd->compute(*rdd->partitions()->front(),*failed);},"executor owner failure");
-        services->fail_executor=false;failed->mark_task_completed();
-    }
-    auto make_scan=[&](std::shared_ptr<const c::LocalRelationData> data,std::optional<int32_t> p){
-        return std::make_shared<e::LocalTableScanExec>(output,std::move(data),nullptr,p);
-    };
-    rejects([&]{backend->local_table_scan(make_scan(one,{}));},"leafNodeDefaultParallelism");
-    rejects([&]{make_scan(one,0);},"must be positive");
-    rejects([&]{backend->local_table_scan(make_scan(three,3));},"multiple slices");
-    rejects([&]{backend->local_table_scan(make_scan({},3));},"empty/zero-partition");
-    rejects([&]{backend->local_table_scan(make_scan(std::make_shared<Foreign>(),3));},"unported LocalRelation");
-    rejects([&]{backend->local_table_scan(std::make_shared<e::LocalTableScanExec>(c::LogicalPlan::Attributes{},nullptr,nullptr,3));},"zero-column");
-    auto strict_output=output;strict_output[0]=output[0]->with_nullability(false);
-    auto strict_scan=std::make_shared<e::LocalTableScanExec>(strict_output,one,nullptr,3);
-    check(bool(backend->local_table_scan(strict_scan)),"native validity proof rejected actual non-NULL data");
-    rejects([&]{backend->local_table_scan(std::make_shared<e::LocalTableScanExec>(strict_output,three,nullptr,1));},"non-null output declaration");
-    auto scalar_annotations=output;
-    scalar_annotations[0]=std::dynamic_pointer_cast<const c::AttributeReference>(output[0])->with_type_annotations(c::TypeAnnotations::native_empty(d::LogicalType::INTEGER));
-    check(bool(backend->local_table_scan(std::make_shared<e::LocalTableScanExec>(scalar_annotations,one,nullptr,3))),
-        "native empty annotations must retain their exact type contract");
-    auto nested=snapshot(owner,"SELECT {'n':1::INTEGER} AS record");
-    const auto nested_type=native_local_relation_data(*nested)->types()[0];
-    const auto annotations=c::TypeAnnotations::struct_type(nested_type,{{"n",d::LogicalType::INTEGER,false,{},{}}});
-    auto nested_attribute=std::make_shared<c::AttributeReference>("record",nested_type,true);
-    const c::LogicalPlan::Attributes nested_output{nested_attribute->with_type_annotations(annotations)};
-    rejects([&]{backend->local_table_scan(std::make_shared<e::LocalTableScanExec>(nested_output,nested,nullptr,3));},"nested annotations");
-    auto oversized=snapshot(owner,"SELECT i::INTEGER k,'x'::VARCHAR v FROM range(5001) t(i)");
-    rejects([&]{backend->local_table_scan(make_scan(oversized,1));},"fragment cell budget");
-    auto planning=std::make_shared<Planning>();NativeSparkPlanRDDBackend metadata(planning);
-    auto local=std::dynamic_pointer_cast<NativeLocalTableRDD>(metadata.local_table_scan(make_scan(one,3)));
-    check(compile_native_rdd_region(*local).ports.empty(),"planning-only services cannot compile native collection");
-    auto context=std::make_shared<Context>();rejects([&]{local->compute(*local->partitions()->front(),*context);},"task-local execution services");context->mark_task_completed();
+    e::PlanningHeapHost heap;
+    auto services=Services::create(root);
+    std::vector<std::function<void()>> native_actions;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        d::DuckDB database(nullptr);auto owner=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        const auto output=attrs();const auto one=snapshot(owner,"SELECT 7::INTEGER k,NULL::VARCHAR v");
+        const auto three=snapshot(owner,"SELECT * FROM (VALUES (1::INTEGER,'x'::VARCHAR),(NULL,NULL),(1,'x')) t(k,v)");
+        auto backend=test::native_rdd::backend(services);
+        for(const auto &item:std::vector<std::pair<e::PlanningBorrow<const c::LocalRelationData>,int32_t>>{{one,3},{three,1}}){
+            auto logical=test::native_rdd::make<c::LocalRelation>(output,item.first);
+            const auto candidates=test::native_rdd::make<e::BasicOperators>(item.second)->apply(logical);
+            auto scan=test::native_rdd::cast<e::LocalTableScanExec>(candidates.at(0));
+            check(scan && scan->leaf_node_default_parallelism()==item.second &&
+                test::native_rdd::cast<c::UnknownPartitioning>(scan->output_partitioning()),
+                "BasicOperators must carry actual leaf parallelism without changing Spark UnknownPartitioning");
+            auto copied=test::native_rdd::cast<e::LocalTableScanExec>(scan->clone());
+            check(copied->leaf_node_default_parallelism()==item.second && copied->rows()==item.first,"clone lost query setting/data owner");
+            scan->bind_rdd_backend(backend);
+            auto rdd=test::native_rdd::cast<NativeLocalTablePlanningRDD>(scan->execute());
+            check(rdd && rdd->dependencies()->empty() && rdd->get_num_partitions()==1 && rdd->slice_offset()==0 &&
+                rdd->slice_count()==item.first->row_count() && rdd->native_data()==native_local_relation_data(*item.first) &&
+                rdd->task_inputs().empty(),"actual LocalRDD changed original collection slice or fabricated external inputs");
+            rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{rdd,{{rdd->region(),rdd,{}}}});},"declared cutoffs");
+            auto compiled=compile_native_rdd_region(*rdd);
+            check(compiled.source_port==0 && compiled.ports.empty() && compiled.computation->fragment().sources.empty() &&
+                compiled.output_layout->business_attributes().size()==2,"inline local compilation fabricated a source proxy");
+            const auto before_compile=services->compilations;
+            auto core=test::native_rdd::export_core<NativeLocalTableRDD>(rdd);
+            check(services->compilations==before_compile+1,"Local direct computation was not sealed once on owner");
+            test::native_rdd::export_core<NativeLocalTableRDD>(rdd);
+            check(services->compilations==before_compile+1,"Local repeated export recompiled");
+            services->fail_compile=true;
+            rejects([&]{test::native_rdd::export_core<NativeLocalTableRDD>(backend->local_table_scan(scan));},"compile owner failure");
+            services->fail_compile=false;
+            const Rows expected=item.second==3?Rows{{"7","NULL"}}:Rows{{"1","x"},{"NULL","NULL"},{"1","x"}};
+            native_actions.push_back([core,services,expected] {
+                const auto compiled_count=services->compilations;
+                auto task=std::make_shared<Context>();auto iterator=core->iterator(*core->partitions()->front(),*task);
+                check(drain(iterator)==expected,"actual native LocalRDD lost NULLs/duplicates/cardinality");
+                task->mark_task_completed();iterator.reset();check(services->leases==0,"LocalRDD requested a fake input lease");
+                NativeLocalTableRDDPartition foreign(core->slice_count());auto wrong=std::make_shared<Context>();
+                rejects([&]{core->compute(foreign,*wrong);},"foreign partition");wrong->mark_task_completed();
+                auto wrong_context=std::make_shared<Context>(1);
+                rejects([&]{core->compute(*core->partitions()->front(),*wrong_context);},"foreign partition");wrong_context->mark_task_completed();
+                auto cancelled=std::make_shared<Context>();cancelled->mark_interrupted("cancel inline collection");
+                rejects([&]{core->compute(*core->partitions()->front(),*cancelled);},"cancel inline collection");cancelled->mark_task_completed();
+                auto failed=std::make_shared<Context>();services->fail_executor=true;
+                rejects([&]{core->compute(*core->partitions()->front(),*failed);},"executor owner failure");
+                services->fail_executor=false;failed->mark_task_completed();
+                check(services->compilations==compiled_count,"Local Task entered planning compiler");
+            });
+        }
+        auto make_scan=[&](e::PlanningBorrow<const c::LocalRelationData> data,std::optional<int32_t> p){
+            return test::native_rdd::make<e::LocalTableScanExec>(output,std::move(data),e::PlanningBorrow<const c::SparkDataStream>{},p);
+        };
+        rejects([&]{backend->local_table_scan(make_scan(one,{}));},"leafNodeDefaultParallelism");
+        rejects([&]{make_scan(one,0);},"must be positive");
+        rejects([&]{backend->local_table_scan(make_scan(three,3));},"multiple slices");
+        rejects([&]{backend->local_table_scan(make_scan({},3));},"empty/zero-partition");
+        rejects([&]{backend->local_table_scan(make_scan(test::native_rdd::make<Foreign>(),3));},"unported LocalRelation");
+        rejects([&]{backend->local_table_scan(test::native_rdd::make<e::LocalTableScanExec>(c::LogicalPlan::Attributes{},e::PlanningBorrow<const c::LocalRelationData>{},e::PlanningBorrow<const c::SparkDataStream>{},3));},"zero-column");
+        auto strict_output=output;strict_output[0]=output[0]->with_nullability(false);
+        auto strict_scan=test::native_rdd::make<e::LocalTableScanExec>(strict_output,one,e::PlanningBorrow<const c::SparkDataStream>{},3);
+        check(bool(backend->local_table_scan(strict_scan)),"native validity proof rejected actual non-NULL data");
+        rejects([&]{backend->local_table_scan(test::native_rdd::make<e::LocalTableScanExec>(strict_output,three,e::PlanningBorrow<const c::SparkDataStream>{},1));},"non-null output declaration");
+        auto scalar_annotations=output;
+        scalar_annotations[0]=test::native_rdd::cast<c::AttributeReference>(output[0])->with_type_annotations(c::TypeAnnotations::native_empty(d::LogicalType::INTEGER));
+        check(bool(backend->local_table_scan(test::native_rdd::make<e::LocalTableScanExec>(scalar_annotations,one,e::PlanningBorrow<const c::SparkDataStream>{},3))),
+            "native empty annotations must retain their exact type contract");
+        auto nested=snapshot(owner,"SELECT {'n':1::INTEGER} AS record");
+        const auto nested_type=native_local_relation_data(*nested)->types()[0];
+        const auto annotations=c::TypeAnnotations::struct_type(nested_type,{{"n",d::LogicalType::INTEGER,false,{},{}}});
+        auto nested_attribute=test::native_rdd::make<c::AttributeReference>("record",nested_type,true);
+        const c::LogicalPlan::Attributes nested_output{nested_attribute->with_type_annotations(annotations)};
+        rejects([&]{backend->local_table_scan(test::native_rdd::make<e::LocalTableScanExec>(nested_output,nested,e::PlanningBorrow<const c::SparkDataStream>{},3));},"nested annotations");
+        auto oversized=snapshot(owner,"SELECT i::INTEGER k,'x'::VARCHAR v FROM range(5001) t(i)");
+        rejects([&]{backend->local_table_scan(make_scan(oversized,1));},"fragment cell budget");
+        auto planning=Planning::create();auto metadata=test::native_rdd::backend(planning);
+        auto local=test::native_rdd::cast<NativeLocalTablePlanningRDD>(metadata->local_table_scan(make_scan(one,3)));
+        check(compile_native_rdd_region(*local).ports.empty(),"planning-only services cannot compile native collection");
+        auto local_core=test::native_rdd::export_core<NativeLocalTableRDD>(local);
+        native_actions.push_back([local_core] {
+            auto context=std::make_shared<Context>();
+            rejects([&]{local_core->compute(*local_core->partitions()->front(),*context);},"task-local execution services");
+            context->mark_task_completed();
+    });
     check(services->leases==0,"failure paths requested a fake input lease");
+    });
+    heap.collect();
+    for(auto &action:native_actions)action();
+    native_actions.clear();
     std::shared_ptr<const TaskComputationBase> frozen;
     std::weak_ptr<d::Connection> original_connection;
     {
-        d::DuckDB source_database(nullptr);auto source_owner=std::make_shared<d::Connection>(source_database);
-        original_connection=source_owner;
-        auto data=snapshot(source_owner,"SELECT 19::INTEGER k,'detached'::VARCHAR v");
-        auto physical=std::make_shared<e::LocalTableScanExec>(output,data,nullptr,3);
-        auto actual=std::dynamic_pointer_cast<NativeLocalTableRDD>(backend->local_table_scan(physical));
-        frozen=compile_native_rdd_region(*actual).computation;
+        d::DuckDB source_database(nullptr);
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto thread_root=util::ThreadContext::bind_root();
+            auto source_owner=NativePlanningConnection::create(std::make_unique<d::Connection>(source_database));
+            auto backend=test::native_rdd::backend(services);
+            auto output=attrs();
+            original_connection=source_owner.get();
+            auto data=snapshot(source_owner,"SELECT 19::INTEGER k,'detached'::VARCHAR v");
+            auto physical=test::native_rdd::make<e::LocalTableScanExec>(output,data,e::PlanningBorrow<const c::SparkDataStream>{},3);
+            auto actual=test::native_rdd::cast<NativeLocalTablePlanningRDD>(backend->local_table_scan(physical));
+            frozen=compile_native_rdd_region(*actual).computation;
+        });
+        heap.collect();
     }
     check(original_connection.expired(),"serialized local computation retained the source collection connection");
     d::DuckDB detached_database(nullptr);d::Connection detached(detached_database);
@@ -170,6 +232,7 @@ void exercise(const fs::path &root){
     check(restored->RowCount()==1 && restored->Collection().GetValue(0,0).GetValue<int32_t>()==19 &&
         restored->Collection().GetValue(1,0).GetValue<std::string>()=="detached",
         "original DuckDB collection payload did not restore across connection/database lifetime");
+    heap.close();
 }
 }
 int main(){

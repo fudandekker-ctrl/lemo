@@ -1,3 +1,4 @@
+#include "native_rdd_fixture.hpp"
 #include <cstdlib>
 #include <unistd.h>
 #include "../rdd/context_fixture.hpp"
@@ -68,81 +69,36 @@ public:
     }
 private: int registered_ = 0;
 };
-struct Trace {
-    std::atomic<int> compilations{0}, executors{0}, leases{0}, live_leases{0}, resolutions{0};
-    std::atomic<bool> lease_closed_while_active{false}, fail_compile{false}, fail_lease{false};
-    std::mutex mutex;
-    std::vector<std::weak_ptr<DuckDBExecutor>> engines;
-};
-class CompileSession final : public NativeRDDCompileSession {
-public:
-    CompileSession() : database_(nullptr), connection_(database_) {}
-    d::Connection &connection() override { return connection_; }
-private: d::DuckDB database_; d::Connection connection_;
-};
-class Lease final : public NativeRDDInputLease {
-public:
-    Lease(std::vector<std::string> uris, std::shared_ptr<DuckDBExecutor> executor, std::shared_ptr<Trace> trace)
-        : uris_(std::move(uris)), executor_(std::move(executor)), trace_(std::move(trace)), storage_(*executor_, uris_) {
-        ++trace_->leases; ++trace_->live_leases;
-    }
-    ~Lease() {
-        // This real engine query fails if the preceding native stream is still
-        // active. The lease must be released only after inner iterator closure.
-        try { executor_->query("SELECT 1"); } catch (...) { trace_->lease_closed_while_active = true; }
-        --trace_->live_leases;
-    }
-    std::string resolve_selected_uri(const std::string &uri) override {
-        check(std::find(uris_.begin(),uris_.end(),uri) != uris_.end(), "lease received an unselected URI");
-        ++trace_->resolutions; return storage_.location(uri);
-    }
-private:
-    const std::vector<std::string> uris_;
-    const std::shared_ptr<DuckDBExecutor> executor_;
-    const std::shared_ptr<Trace> trace_;
-    StorageScanSession storage_;
-};
-class Services final : public NativeRDDTaskServices {
-public:
-    Services(fs::path root, std::shared_ptr<Trace> trace)
-        : root_(std::move(root)), trace_(std::move(trace)), context_(std::make_shared<SparkHost>()) {}
-    std::shared_ptr<SparkContext> spark_context() const override { return context_; }
-    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
-        ++trace_->compilations;
-        if (trace_->fail_compile.exchange(false)) throw std::runtime_error("actual compile service failure");
-        return std::make_unique<CompileSession>();
-    }
-    std::unique_ptr<DuckDBExecutor> create_executor(TaskContext &context) const override {
-        check(context.partition_id() >= 0, "executor requires its actual attempt context");
-        return std::make_unique<DuckDBExecutor>((root_/std::to_string(trace_->executors++)).string());
-    }
-    std::unique_ptr<NativeRDDInputLease> open_input_lease(const std::vector<std::string> &uris,
-            std::shared_ptr<DuckDBExecutor> executor) const override {
-        if (trace_->fail_lease.exchange(false)) throw std::runtime_error("actual input lease failure");
-        { std::lock_guard<std::mutex> lock(trace_->mutex); trace_->engines.push_back(executor); }
-        return std::make_unique<Lease>(uris,std::move(executor),trace_);
-    }
-private:
-    const fs::path root_;
-    const std::shared_ptr<Trace> trace_;
-    const std::shared_ptr<SparkHost> context_;
-};
+using Trace=test::native_query::Trace;
+using Services=test::native_query::Services;
+using CompileSession=test::native_query::CompileSession;
+using Counter=test::native_rdd::Counter;
 class ForwardedFixedScan final : public c::Scan {
+    friend struct c::NodeFactory<ForwardedFixedScan>;
+    using GCArgs=std::tuple<c::QualifiedNative<c::PlanSchema>,cppgc::Member<const c::Batch>,c::QualifiedNative<Counter>>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,c::PlanSchema schema,c::Batch::Ptr other,Counter calls) {
+        return {c::qualify_native(std::move(schema)),access.member(other),c::qualify_native(calls)};
+    }
 public:
-    ForwardedFixedScan(c::PlanSchema schema, c::Batch::Ptr other, std::shared_ptr<std::atomic<int>> calls)
-        : schema_(std::move(schema)), other_(std::move(other)), calls_(std::move(calls)) {}
-    c::PlanSchema read_schema() const override { return schema_; }
-    std::string description() const override { return "NativeFixedScan"; }
-    c::Batch::Ptr to_batch() const override { ++*calls_; return other_; }
-private:
-    const c::PlanSchema schema_;
-    const c::Batch::Ptr other_;
-    const std::shared_ptr<std::atomic<int>> calls_;
+    ForwardedFixedScan(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept:Scan(access),fields_(std::move(args)){}
+    c::PlanSchema read_schema() const override{return fields_.get<0>().get();}
+    std::string description() const override{return "NativeFixedScan";}
+    c::Batch::Ptr to_batch() const override{fields_.get<2>().get().increment();auto access=e::CurrentAccess::get();return access.local(fields_.get<1>());}
+    void Trace(cppgc::Visitor *visitor) const override{Scan::Trace(visitor);fields_.Trace(visitor);}
+private:c::PlanningFields<c::QualifiedNative<c::PlanSchema>,cppgc::Member<const c::Batch>,c::QualifiedNative<Counter>> fields_;
 };
 // A Master-side owner has real planning capability and no task-local engine.
 class PlanningServices final : public NativeRDDPlanningServices {
 public:
-    explicit PlanningServices(std::shared_ptr<SparkContext> context) : context_(std::move(context)) {}
+    static std::shared_ptr<PlanningServices> create(std::shared_ptr<Services> services) {
+        Services::validate(services);auto value=std::shared_ptr<PlanningServices>(new PlanningServices(std::move(services)));value->owner_=value;return value;
+    }
+    static void validate(const std::shared_ptr<PlanningServices> &value) {
+        if(!value)throw std::invalid_argument("missing Narrow planning services");
+        auto owner=value->owner_.lock();
+        if(!owner || owner.get()!=value.get() || owner.owner_before(value) || value.owner_before(owner))throw std::invalid_argument("foreign Narrow planning services");
+        Services::validate(value->services_);
+    }
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
     std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override {
         ++compilations;
@@ -150,40 +106,57 @@ public:
     }
     mutable int compilations = 0;
 private:
+    explicit PlanningServices(std::shared_ptr<Services> services):services_(std::move(services)),context_(services_->spark_context()){}
+    const std::shared_ptr<Services> services_;
     const std::shared_ptr<SparkContext> context_;
+    std::weak_ptr<PlanningServices> owner_;
 };
-class Hints final : public c::HintErrorHandler {
-public:
-    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) override { throw std::logic_error("unexpected hint"); }
-    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) override { throw std::logic_error("unexpected hint"); }
-    void join_not_found_for_join_hint(const c::HintInfo &) override { throw std::logic_error("unexpected hint"); }
-    void join_hint_not_supported(const c::HintInfo &,const std::string &) override { throw std::logic_error("unexpected hint"); }
-    void hint_overridden(const c::HintInfo &) override { throw std::logic_error("unexpected hint"); }
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::PlanningServices>> {
+    static std::shared_ptr<::PlanningServices> prepare(std::shared_ptr<::PlanningServices> value){validate(value);return value;}
+    static void validate(const std::shared_ptr<::PlanningServices> &value){::PlanningServices::validate(value);}
 };
-e::SparkPlannerBackend planner_backend() {
-    e::SparkPlannerBackend backend;
-    backend.hint_error_handler = std::make_shared<Hints>(); return backend;
 }
-e::SparkPlan::Ptr planned(const TableDefinition &fixed, const std::shared_ptr<std::atomic<int>> &splits) {
+namespace {
+class Hints final : public c::HintErrorHandler {
+    friend struct c::NodeFactory<Hints>;
+    using GCArgs=std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
+public:
+    Hints(e::PlanningOwnerAccess &access,GCArgs &&) noexcept:HintErrorHandler(access){}
+    void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &) const override { throw std::logic_error("unexpected hint"); }
+    void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &) const override { throw std::logic_error("unexpected hint"); }
+    void join_not_found_for_join_hint(const c::HintInfo &) const override { throw std::logic_error("unexpected hint"); }
+    void join_hint_not_supported(const c::HintInfo &,const std::string &) const override { throw std::logic_error("unexpected hint"); }
+    void hint_overridden(const c::HintInfo &) const override { throw std::logic_error("unexpected hint"); }
+};
+e::SparkPlannerBackend::Ptr planner_backend() {
+    return test::native_rdd::make<test::native_rdd::PlannerBackend>(NativePlanningConnection{},test::native_rdd::make<Hints>());
+}
+e::SparkPlan::Ptr planned(const TableDefinition &fixed, Counter splits) {
     BoundRelation descriptor{9,"orders","o",fixed};
     descriptor.definition.files.clear(); descriptor.definition.object_uris.clear();
     descriptor.definition.file_statistics.clear(); descriptor.definition.file_row_groups.clear();
-    auto provider = make_native_fixed_read_builder({{"orders",fixed}}, [splits](physical::SourcePartitionDomain domain) {
-        ++*splits; auto result = physical::fixed_source_domain_partitions(domain);
-        // Source split IDs are independent of Spark's contiguous RDD indices.
-        for (auto &split : result) split.id = 70 + split.id*9;
-        return result;
-    });
-    auto table = std::make_shared<NativeQueryTable>(descriptor,provider);
+    auto access=e::CurrentAccess::get();
+    using Capture=std::tuple<c::QualifiedNative<Counter>>;
+    auto split=NativeFixedSplitProvider::make(access,Capture{c::qualify_native(splits)},
+        [](e::PlanningOwnerAccess &,const Capture &capture,physical::SourcePartitionDomain domain) {
+            std::get<0>(capture).get().increment();auto result=physical::fixed_source_domain_partitions(domain);
+            for(auto &split:result)split.id=70+split.id*9;
+            return result;
+        });
+    auto provider=make_native_fixed_read_builder(access,{{"orders",fixed}},split);
+    auto table = test::native_rdd::make<NativeQueryTable>(descriptor,provider);
     auto relation = c::DataSourceV2Relation::create(table);
     auto columns = relation->output();
-    auto filter = std::make_shared<c::Filter>(std::make_shared<c::IsNotNull>(columns[0]),relation);
-    auto logical = std::make_shared<c::Project>(c::Project::ProjectList{
-        std::make_shared<c::Alias>(columns[1],"duplicate"), std::make_shared<c::Alias>(columns[0],"duplicate"),
-        std::make_shared<c::Alias>(columns[0],"duplicate")},filter);
-    auto optimized = e::datasources::v2::V2ScanRelationPushDown().apply(logical);
+    auto filter = test::native_rdd::make<c::Filter>(test::native_rdd::make<c::IsNotNull>(columns[0]),relation);
+    auto logical = test::native_rdd::make<c::Project>(c::Project::ProjectList{
+        test::native_rdd::make<c::Alias>(columns[1],"duplicate"), test::native_rdd::make<c::Alias>(columns[0],"duplicate"),
+        test::native_rdd::make<c::Alias>(columns[0],"duplicate")},filter);
+    auto optimized = test::native_rdd::make<e::datasources::v2::V2ScanRelationPushDown>()->apply(logical);
     e::SparkPlannerSettings settings; settings.join_selection.join_selection.num_shuffle_partitions = 2;
-    auto planner = std::make_shared<e::SparkPlanner>(settings,planner_backend(),std::make_shared<sql::ExperimentalMethods>());
+    auto planner = test::native_rdd::make<e::SparkPlanner>(settings,planner_backend(),test::native_rdd::make<sql::ExperimentalMethods>());
     auto physical = e::QueryExecution::create_spark_plan(*planner,optimized);
     return e::prepare_native_batch_plan(physical->clone());
 }
@@ -213,33 +186,51 @@ void actual_lineage(const Directory &directory) {
             sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
     auto fixed=discover_parquet_table({a,b,a});
     fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-    auto splits=std::make_shared<std::atomic<int>>(0);
-    auto trace=std::make_shared<Trace>(); auto services=std::make_shared<Services>(directory.path/"tasks",trace);
-    auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services);
-    auto physical=planned(fixed,splits);
-    check(*splits==0,"planning/preparations split fixed input eagerly");
-    physical->bind_rdd_backend(backend); physical->bind_rdd_backend(backend);
-    auto rdd=std::dynamic_pointer_cast<NativeNarrowRDD>(physical->execute());
-    check(bool(rdd) && physical->execute()==rdd && *splits==1,"SparkPlan did not cache its real RDD or split once");
-    check(rdd->region().get()!=physical.get() && rdd->region()->output().size()==3 &&
-        rdd->region()->output()[0]->name()=="duplicate" && rdd->region()->output()[1]->name()=="duplicate",
-        "detached physical region lost duplicate public output ordinals");
-    auto deps=rdd->dependencies();
-    check(deps->size()==1 && bool(std::dynamic_pointer_cast<cspark::rdd::OneToOneDependency<d::DataChunk>>(deps->at(0))) &&
-        std::dynamic_pointer_cast<cspark::rdd::NarrowDependencyNode>(deps->at(0))->get_parents(2)==std::vector<int32_t>({2}),
-        "native narrow lineage lacks its actual one-to-one dependency");
-    const auto &source=rdd->source_rdd();
-    check(source.dependencies()->empty() && source.get_num_partitions()==3,"source RDD dependency/domain changed");
-    const auto parts=rdd->partitions();
-    for (size_t i=0;i<parts->size();++i) {
-        const auto part=std::dynamic_pointer_cast<const NativeSourceRDDPartition>(parts->at(i));
-        check(part && part->index()==int32_t(i) && part->input()->partition().id==70+i*9,
-            "source split IDs were incorrectly used as Spark partition indices");
-    }
+    auto splits=Counter::create();
+    auto services=Services::create(directory.path/"tasks");auto trace=services->trace();
+    e::PlanningHeapHost heap;
+    std::shared_ptr<NativeNarrowRDD> core;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto backend=test::native_rdd::backend(services);
+        auto physical=planned(fixed,splits);
+        check(splits.value()==0,"planning/preparations split fixed input eagerly");
+        physical->bind_rdd_backend(backend); physical->bind_rdd_backend(backend);
+        auto rdd=test::native_rdd::cast<NativeNarrowPlanningRDD>(physical->execute());
+        check(bool(rdd) && physical->execute()==rdd && splits.value()==1,"SparkPlan did not cache its real RDD or split once");
+        check(rdd->region()!=physical && rdd->region()->output().size()==3 &&
+            rdd->region()->output()[0]->name()=="duplicate" && rdd->region()->output()[1]->name()=="duplicate",
+            "detached physical region lost duplicate public output ordinals");
+        auto deps=rdd->dependencies();
+        check(deps->size()==1 && bool(std::dynamic_pointer_cast<cspark::rdd::OneToOneDependency<d::DataChunk>>(deps->at(0))) &&
+            std::dynamic_pointer_cast<cspark::rdd::NarrowDependencyNode>(deps->at(0))->get_parents(2)==std::vector<int32_t>({2}),
+            "native narrow lineage lacks its actual one-to-one dependency");
+        auto source=rdd->source_rdd();
+        check(source->dependencies()->empty() && source->get_num_partitions()==3,"source RDD dependency/domain changed");
+        const auto parts=rdd->partitions();
+        for (size_t i=0;i<parts->size();++i) {
+            const auto part=std::dynamic_pointer_cast<const NativeSourceRDDPartition>(parts->at(i));
+            check(part && part->index()==int32_t(i) && source->source_partitions()[i]->partition().id==70+i*9,
+                "source split IDs were incorrectly used as Spark partition indices");
+        }
+        rejects([&]{physical->bind_rdd_backend(backend);},"execution started");
+        const auto before=trace->compilations.load();
+        core=test::native_rdd::export_core<NativeNarrowRDD>(rdd);
+        check(trace->compilations==before+1,"owner seals Narrow direct computation once");
+        test::native_rdd::export_core<NativeNarrowRDD>(rdd);
+        check(trace->compilations==before+1,"repeated Narrow export recompiles");
+        auto failed_plan=planned(fixed,Counter::create());failed_plan->bind_rdd_backend(backend);
+        auto failed_rdd=test::native_rdd::cast<NativeNarrowPlanningRDD>(failed_plan->execute());
+        trace->fail_compile=true;
+        rejects([&]{test::native_rdd::export_core<NativeNarrowRDD>(failed_rdd);},"actual compile service failure");
+    });
+    heap.collect();heap.close();
+    const auto compiled_count=trace->compilations.load();
+    const auto parts=core->partitions();
     Rows rows;
     for (int32_t i=0;i<3;++i) {
         auto context=std::make_shared<Context>(i,3);
-        auto iterator=rdd->iterator(*parts->at(i),*context);
+        auto iterator=core->iterator(*parts->at(i),*context);
         auto values=drain(iterator); rows.insert(rows.end(),values.begin(),values.end());
         check(trace->live_leases==1,"typed input lease did not survive native EOF");
         context->mark_task_completed(); check(trace->live_leases==1,"Task completion released a still-owned input lease");
@@ -253,30 +244,26 @@ void actual_lineage(const Directory &directory) {
         expected.push_back((i%3?std::to_string(i*10):"NULL")+"|"+key+"|"+key);
     }
     std::sort(rows.begin(),rows.end());std::sort(expected.begin(),expected.end());
-    check(rows==expected && *splits==1 && trace->compilations==3 && trace->executors==3 && !trace->lease_closed_while_active,
+    check(rows==expected && splits.value()==1 && trace->compilations==compiled_count && trace->executors==3 && !trace->lease_closed_while_active,
         "whole-region native RDD execution changed NULLs/duplicates/projection/filter, split policy or lease closure order");
-    // Compilation failures and location failures are attempt-local, not EOF or
-    // cached execution failures. The already built RDD and partition stay fixed.
-    trace->fail_compile=true;
-    auto failed=std::make_shared<Context>(0,3);
-    rejects([&]{rdd->compute(*parts->at(0),*failed);},"actual compile service failure");
-    failed->mark_task_failed(std::make_exception_ptr(std::runtime_error("compile")));failed->mark_task_completed();
+    // Location failure stays attempt-local; compile failure was already
+    // exercised at owner export before any Task could receive the core.
     trace->fail_lease=true;
     auto failed_lease=std::make_shared<Context>(0,3);
-    rejects([&]{rdd->compute(*parts->at(0),*failed_lease);},"actual input lease failure");
+    rejects([&]{core->compute(*parts->at(0),*failed_lease);},"actual input lease failure");
     failed_lease->mark_task_completed();
-    auto context=std::make_shared<Context>(0,3);auto iterator=rdd->compute(*parts->at(0),*context);
-    check(drain(iterator).size()==expected.size()/3 && *splits==1,"attempt retry re-split or lost fixed partition contents");
+    auto context=std::make_shared<Context>(0,3);auto iterator=core->compute(*parts->at(0),*context);
+    check(drain(iterator).size()==expected.size()/3 && splits.value()==1,"attempt retry re-split or lost fixed partition contents");
     context->mark_task_completed();iterator.reset();
     // Each simultaneous attempt receives an independent executor/session.
     auto parallel=[&](int i) {
-        auto task=std::make_shared<Context>(i,3);auto result=rdd->compute(*parts->at(i),*task);
+        auto task=std::make_shared<Context>(i,3);auto result=core->compute(*parts->at(i),*task);
         auto count=drain(result).size();task->mark_task_completed();result.reset();return count;
     };
     auto first=std::async(std::launch::async,parallel,0), second=std::async(std::launch::async,parallel,1);
     check(first.get()+second.get()==2*(expected.size()/3) && !trace->lease_closed_while_active,"parallel attempts shared an executor or lost native results");
     auto during_open=std::make_shared<InterruptOnRegistration>();
-    rejects([&]{rdd->compute(*parts->at(0),*during_open);},"resource creation cancelled");
+    rejects([&]{core->compute(*parts->at(0),*during_open);},"resource creation cancelled");
     check(trace->live_leases==1,"failed NativeTaskIterator open dropped a still-active State input lease");
     during_open->mark_task_completed();
     std::weak_ptr<InterruptOnRegistration> interrupted_lifetime=during_open;during_open.reset();
@@ -284,18 +271,16 @@ void actual_lineage(const Directory &directory) {
     check(trace->live_leases==0 && !trace->lease_closed_while_active,
         "resource-creation interruption closed the lease before Task completion closed State");
     Context borrowed(0,3);
-    rejects([&]{rdd->compute(*parts->at(0),borrowed);},"shared TaskContext");
+    rejects([&]{core->compute(*parts->at(0),borrowed);},"shared TaskContext");
     auto wrong=std::make_shared<Context>(1,3);
-    rejects([&]{rdd->compute(*parts->at(0),*wrong);},"differs from its TaskContext");
+    rejects([&]{core->compute(*parts->at(0),*wrong);},"differs from its TaskContext");
     auto foreign=std::make_shared<NativeSourceRDDPartition>(0,
-        std::dynamic_pointer_cast<const NativeSourceRDDPartition>(parts->at(0))->input());
-    rejects([&]{rdd->compute(*foreign,*std::make_shared<Context>(0,3));},"foreign source partition");
-    rejects([&]{physical->bind_rdd_backend(backend);},"execution started");
-    std::weak_ptr<const e::SparkPlan> original=physical;physical.reset();
-    check(original.expired(),"SparkPlan LazyTry and native RDD region form an ownership cycle");
+        std::dynamic_pointer_cast<const NativeSourceRDDPartition>(parts->at(0))->input(),std::vector<std::string>{});
+    rejects([&]{core->compute(*foreign,*std::make_shared<Context>(0,3));},"foreign source partition");
+    check(trace->compilations==compiled_count,"parallel native attempts entered planning compiler");
     // Cancellation and early completion use the existing NativeTaskIterator
     // lifetime, keeping the selected URI lease until after its stream closes.
-    auto cancel_context=std::make_shared<Context>(0,3);auto cancel=rdd->compute(*parts->at(0),*cancel_context);
+    auto cancel_context=std::make_shared<Context>(0,3);auto cancel=core->compute(*parts->at(0),*cancel_context);
     check(cancel->has_next(),"cancellation fixture lacks a real native batch");
     cancel_context->mark_interrupted("stop narrow Task");
     rejects([&]{cancel->has_next();},"stop narrow Task");
@@ -305,58 +290,69 @@ void actual_lineage(const Directory &directory) {
     check(trace->live_leases==0 && !trace->lease_closed_while_active,"cancelled native region released its lease before engine cleanup");
 }
 void binding_and_empty(const Directory &directory) {
-    auto trace=std::make_shared<Trace>();auto services=std::make_shared<Services>(directory.path/"empty",trace);
-    auto backend=std::make_shared<NativeSparkPlanRDDBackend>(services), other=std::make_shared<NativeSparkPlanRDDBackend>(services);
-    TableDefinition empty({},{{7,"key",{},true},{9,"value",{},true}});empty.empty_source=true;
-    auto splits=std::make_shared<std::atomic<int>>(0);
-    auto missing=planned(empty,splits);
-    rejects([&]{missing->execute();},"RDD backend unavailable");
-    rejects([&]{missing->bind_rdd_backend(backend);},"execution started");
-    auto physical=planned(empty,splits);
-    auto leaf=physical;
-    while (!leaf->children().empty()) leaf=leaf->children()[0];
-    auto actual_scan = std::dynamic_pointer_cast<const e::datasources::v2::BatchScanExec>(leaf);
-    check(bool(actual_scan), "fixture leaf is the actual fixed Scan");
-    auto foreign = empty;
-    foreign.empty_source = false;
-    foreign.files = {directory.path / "must-not-read-foreign.parquet"};
-    BoundRelation foreign_relation{91, "other_orders", "foreign", foreign};
-    auto foreign_builder = make_native_fixed_read_builder({{"other_orders", foreign}})(
-        foreign_relation, c::CaseInsensitiveStringMap{});
-    auto foreign_batch = foreign_builder->build()->to_batch();
-    auto forwarded_calls = std::make_shared<std::atomic<int>>(0);
-    auto forwarded = std::make_shared<ForwardedFixedScan>(actual_scan->scan()->read_schema(), foreign_batch, forwarded_calls);
-    auto forged = std::make_shared<e::datasources::v2::BatchScanExec>(actual_scan->output(), forwarded,
-        e::SparkPlan::Expressions{}, std::nullopt, actual_scan->table());
-    forged->bind_rdd_backend(backend);
-    rejects([&] { forged->execute(); }, "actual fixed-source Scan");
-    check(*forwarded_calls == 0, "foreign source reached Batch before native identity verification");
-    leaf->bind_rdd_backend(backend);
-    rejects([&]{physical->bind_rdd_backend(other);},"conflicting RDD backend");
-    // Failed whole-tree binding did not install `other` on the root.
-    physical->bind_rdd_backend(backend);
-    auto rdd=std::dynamic_pointer_cast<NativeBatchRDD>(physical->execute());
-    check(rdd && rdd->get_num_partitions()==1,"fixed typed empty lost its one-partition RDD contract");
-    auto context=std::make_shared<Context>(0,1);auto iterator=rdd->compute(*rdd->partitions()->at(0),*context);
+    auto services=Services::create(directory.path/"empty");auto trace=services->trace();
+    e::PlanningHeapHost heap;
+    std::shared_ptr<NativeBatchRDD> core,planning_core;
+    std::shared_ptr<PlanningServices> planning;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto backend=test::native_rdd::backend(services),other=test::native_rdd::backend(services);
+        TableDefinition empty({},{{7,"key",{},true},{9,"value",{},true}});empty.empty_source=true;
+        auto splits=Counter::create();
+        auto missing=planned(empty,splits);
+        rejects([&]{missing->execute();},"RDD backend unavailable");
+        rejects([&]{missing->bind_rdd_backend(backend);},"execution started");
+        auto physical=planned(empty,splits);
+        auto leaf=physical;
+        while (!leaf->children().empty()) leaf=leaf->children()[0];
+        auto actual_scan = test::native_rdd::cast<e::datasources::v2::BatchScanExec>(leaf);
+        check(bool(actual_scan), "fixture leaf is the actual fixed Scan");
+        auto foreign = empty;
+        foreign.empty_source = false;
+        foreign.files = {directory.path / "must-not-read-foreign.parquet"};
+        BoundRelation foreign_relation{91, "other_orders", "foreign", foreign};
+        auto foreign_builder = make_native_fixed_read_builder(access,{{"other_orders", foreign}})(
+            foreign_relation, c::CaseInsensitiveStringMap{});
+        auto foreign_batch = foreign_builder->build()->to_batch();
+        auto forwarded_calls = Counter::create();
+        auto forwarded = test::native_rdd::make<ForwardedFixedScan>(actual_scan->scan()->read_schema(), foreign_batch, forwarded_calls);
+        auto forged = test::native_rdd::make<e::datasources::v2::BatchScanExec>(actual_scan->output(), forwarded,
+            e::SparkPlan::Expressions{}, std::nullopt, actual_scan->table());
+        forged->bind_rdd_backend(backend);
+        rejects([&] { forged->execute(); }, "actual fixed-source Scan");
+        check(forwarded_calls.value() == 0, "foreign source reached Batch before native identity verification");
+        leaf->bind_rdd_backend(backend);
+        rejects([&]{physical->bind_rdd_backend(other);},"conflicting RDD backend");
+        // Failed whole-tree binding did not install `other` on the root.
+        physical->bind_rdd_backend(backend);
+        auto rdd=test::native_rdd::cast<NativeBatchPlanningRDD>(physical->execute());
+        check(rdd && rdd->get_num_partitions()==1,"fixed typed empty lost its one-partition RDD contract");
+        auto typed=std::dynamic_pointer_cast<const NativeSourceRDDPartition>(rdd->partitions()->at(0));
+        auto uris=typed->input();
+        rejects([&]{uris.resolve_locations({});},"location resolver");
+        check(uris.selected_uris().empty(),"typed empty phase wrapper invented a selected URI");
+        core=test::native_rdd::export_core<NativeBatchRDD>(rdd);
+        planning=PlanningServices::create(services);
+        auto planning_backend = test::native_rdd::backend(planning);
+        auto planning_plan = planned(empty, Counter::create());
+        planning_plan->bind_rdd_backend(planning_backend);
+        auto planning_rdd = test::native_rdd::cast<NativeBatchPlanningRDD>(planning_plan->execute());
+        check(planning_rdd && planning_rdd->get_num_partitions() == 1,
+            "Master planning capability must construct the actual lineage without task-local services");
+        const auto before_planning=planning->compilations;
+        planning_core=test::native_rdd::export_core<NativeBatchRDD>(planning_rdd);
+        check(planning->compilations==before_planning+1,"Master planning seals its original lineage before Task export");
+        rejects([&]{test::native_rdd::backend(std::shared_ptr<Services>{});},"missing native query test services");
+    });
+    heap.collect();heap.close();
+    auto context=std::make_shared<Context>(0,1);auto iterator=core->compute(*core->partitions()->at(0),*context);
     check(!iterator->has_next() && trace->resolutions==0,"typed empty located a URI or produced phantom data");
     context->mark_task_completed();iterator.reset();
-    auto typed=std::dynamic_pointer_cast<const NativeSourceRDDPartition>(rdd->partitions()->at(0));
-    auto uris=native_fixed_uri_input(*typed->input(),1);
-    rejects([&]{uris.resolve_locations({});},"location resolver");
-    check(uris.selected_uris().empty(),"typed empty phase wrapper invented a selected URI");
-    auto planning = std::make_shared<PlanningServices>(services->spark_context());
-    auto planning_backend = std::make_shared<NativeSparkPlanRDDBackend>(planning);
-    auto planning_plan = planned(empty, std::make_shared<std::atomic<int>>(0));
-    planning_plan->bind_rdd_backend(planning_backend);
-    auto planning_rdd = std::dynamic_pointer_cast<NativeBatchRDD>(planning_plan->execute());
-    check(planning_rdd && planning_rdd->get_num_partitions() == 1,
-        "Master planning capability must construct the actual lineage without task-local services");
-    auto missing_task_services = std::make_shared<Context>(0, 1);
-    rejects([&] { planning_rdd->compute(*planning_rdd->partitions()->at(0), *missing_task_services); },
-        "actual task-local execution services");
-    check(planning->compilations == 0, "compute must refuse absent execution capability before compilation");
+    const auto compiled_count=planning->compilations;
+    auto missing_task_services=std::make_shared<Context>(0,1);
+    rejects([&]{planning_core->compute(*planning_core->partitions()->at(0),*missing_task_services);},"actual task-local execution services");
+    check(planning->compilations==compiled_count,"compute must refuse absent execution capability without compilation");
     missing_task_services->mark_task_completed();
-    rejects([&]{std::make_shared<NativeSparkPlanRDDBackend>(nullptr);},"real planning services");
 }
 }
 int main() {

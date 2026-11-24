@@ -1,3 +1,4 @@
+#include "native_rdd_fixture.hpp"
 #include "../rdd/context_fixture.hpp"
 #include "cspark/spark_task/native_rdd.hpp"
 #include "cspark/executor/executor.hpp"
@@ -35,9 +36,17 @@ private: d::DuckDB database_;d::Connection connection_;
 };
 class Services final : public NativeRDDTaskServices {
 public:
-    explicit Services(std::filesystem::path root) : root_(std::move(root)),context_(std::make_shared<Host>()) {}
+    static std::shared_ptr<Services> create(std::filesystem::path root) {
+        auto value = std::shared_ptr<Services>(new Services(std::move(root))); value->owner_ = value; return value;
+    }
+    static void validate(const std::shared_ptr<Services> &value) {
+        if (!value) throw std::invalid_argument("missing Range services");
+        auto owner = value->owner_.lock();
+        if (!owner || owner.get()!=value.get() || owner.owner_before(value) || value.owner_before(owner))
+            throw std::invalid_argument("foreign Range services control block");
+    }
     std::shared_ptr<SparkContext> spark_context() const override { return context_; }
-    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override { return std::make_unique<Compile>(); }
+    std::unique_ptr<NativeRDDCompileSession> open_compile_session() const override { ++compilations; compilation_thread=std::this_thread::get_id(); return std::make_unique<Compile>(); }
     std::unique_ptr<DuckDBExecutor> create_executor(TaskContext &) const override {
         ++executors;return std::make_unique<DuckDBExecutor>((root_/std::to_string(executors)).string());
     }
@@ -45,9 +54,21 @@ public:
         std::shared_ptr<DuckDBExecutor>) const override {
         ++leases;throw std::runtime_error("Range attempted a file lease");
     }
-    mutable int executors=0,leases=0;
-private: const std::filesystem::path root_;const std::shared_ptr<Host> context_;
+    mutable int executors=0,leases=0,compilations=0;
+    mutable std::thread::id compilation_thread;
+private:
+    explicit Services(std::filesystem::path root) : root_(std::move(root)),context_(std::make_shared<Host>()) {}
+    const std::filesystem::path root_;const std::shared_ptr<Host> context_;
+    std::weak_ptr<Services> owner_;
 };
+} // namespace
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<::Services>> {
+    static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value) { validate(value); return value; }
+    static void validate(const std::shared_ptr<::Services> &value) { ::Services::validate(value); }
+};
+}
+namespace {
 class Context final : public TaskContextImpl {
 public:
     explicit Context(int32_t partition=0) : TaskContextImpl(1,0,partition,1,0,1,{},std::make_shared<LocalProperties>(),{},{},1) {}
@@ -56,31 +77,44 @@ public:
     }
     void register_accumulator(std::shared_ptr<util::AccumulatorV2Node>) override { throw std::logic_error("fixture has no accumulators"); }
 };
-std::shared_ptr<NativeRangeRDD> make_range(const std::shared_ptr<Services> &services,int64_t start,int64_t end,int64_t step,
+e::PlanningBorrow<const NativeRangePlanningRDD> make_range(const std::shared_ptr<Services> &services,int64_t start,int64_t end,int64_t step,
         std::optional<int32_t> slices=1,bool streaming=false) {
-    auto plan=std::make_shared<e::RangeExec>(std::make_shared<c::Range>(start,end,step,slices,c::Range::get_output_attrs(),streaming),1);
-    plan->bind_rdd_backend(std::make_shared<NativeSparkPlanRDDBackend>(services));
-    return std::dynamic_pointer_cast<NativeRangeRDD>(plan->execute());
+    auto plan=test::native_rdd::make<e::RangeExec>(test::native_rdd::make<c::Range>(start,end,step,slices,c::Range::get_output_attrs(),streaming),1);
+    plan->bind_rdd_backend(test::native_rdd::backend(services));
+    return test::native_rdd::cast<NativeRangePlanningRDD>(plan->execute());
 }
-void run(const std::shared_ptr<Services> &services,int64_t start,int64_t end,int64_t step,const std::vector<int64_t> &expected) {
-    auto rdd=make_range(services,start,end,step);
-    check(bool(rdd) && rdd->dependencies()->empty() && rdd->task_inputs().empty(),"Range owns no external RDD inputs");
-    const auto parts=rdd->partitions();
-    check(parts->size()==1 && std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->front()),"Range has its actual single slice");
-    check(rdd->range()->output_partitioning()->num_partitions()==1 && !rdd->range()->output_ordering().empty(),"Range retains PP partition/order metadata");
-    auto compilation=services->open_compile_session();
-    auto native=compile_native_range(compilation->connection(),*rdd->range(),0,
-        {d::TableIndex(900),d::TableIndex(901),d::TableIndex(902)});
-    auto &get=native->children.at(0)->Cast<d::LogicalGet>();
-    check(native_generator_output_nonnull(get,0),"fixed exclusive Range identity did not prove native output");
-    get.function.in_out_function=nullptr;
-    check(!native_generator_output_nonnull(get,0),"Range name alone supplied a native output proof");
-    NativeLogicalPlan forged;forged.root=std::move(native);
-    rejects([&]{(void)serialize_native_fragment(compilation->connection(),forged);},"registered source proxies or builtin generator");
-    auto checked=compile_native_rdd_region(*rdd);
-    check(checked.ports.empty() && checked.source_port==0 && checked.computation->fragment().sources.empty() &&
-        checked.computation->fragment().generators,"Range seals an actual inputless generator");
-    auto context=std::make_shared<Context>();auto iterator=rdd->iterator(*parts->front(),*context);
+void run(e::PlanningHeapHost &heap,const std::shared_ptr<Services> &services,int64_t start,int64_t end,int64_t step,const std::vector<int64_t> &expected) {
+    std::shared_ptr<NativeRangeRDD> core;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto rdd=make_range(services,start,end,step);
+        check(bool(rdd) && rdd->dependencies()->empty() && rdd->task_inputs().empty(),"Range owns no external RDD inputs");
+        const auto parts=rdd->partitions();
+        check(parts->size()==1 && std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->front()),"Range has its actual single slice");
+        check(rdd->range()->output_partitioning()->num_partitions()==1 && !rdd->range()->output_ordering().empty(),"Range retains PP partition/order metadata");
+        auto compilation=services->open_compile_session();
+        auto native=compile_native_range(compilation->connection(),*rdd->range(),0,
+            {d::TableIndex(900),d::TableIndex(901),d::TableIndex(902)});
+        auto &get=native->children.at(0)->Cast<d::LogicalGet>();
+        check(native_generator_output_nonnull(get,0),"fixed exclusive Range identity did not prove native output");
+        get.function.in_out_function=nullptr;
+        check(!native_generator_output_nonnull(get,0),"Range name alone supplied a native output proof");
+        NativeLogicalPlan forged;forged.root=std::move(native);
+        rejects([&]{(void)serialize_native_fragment(compilation->connection(),forged);},"registered source proxies or builtin generator");
+        auto checked=compile_native_rdd_region(*rdd);
+        check(checked.ports.empty() && checked.source_port==0 && checked.computation->fragment().sources.empty() &&
+            checked.computation->fragment().generators,"Range seals an actual inputless generator");
+        const auto before=services->compilations;
+        core=test::native_rdd::export_core<NativeRangeRDD>(rdd);
+        check(services->compilations==before+1 && services->compilation_thread==std::this_thread::get_id(),
+            "Range direct computation is sealed once on owner");
+        test::native_rdd::export_core<NativeRangeRDD>(rdd);
+        check(services->compilations==before+1,"repeated Range export recompiled its direct computation");
+    });
+    heap.collect();
+    const auto compiled_count=services->compilations;
+    const auto parts=core->partitions();
+    auto context=std::make_shared<Context>();auto iterator=core->iterator(*parts->front(),*context);
     std::vector<int64_t> actual;
     while(iterator->has_next()) {
         auto chunk=iterator->next();
@@ -88,30 +122,36 @@ void run(const std::shared_ptr<Services> &services,int64_t start,int64_t end,int
     }
     check(actual==expected,"Range native values/order differ");context->mark_task_completed();iterator.reset();
     auto wrong=std::make_shared<Context>(1);
-    rejects([&]{rdd->compute(*parts->front(),*wrong);},"foreign partition/TaskContext");wrong->mark_task_completed();
+    rejects([&]{core->compute(*parts->front(),*wrong);},"foreign partition/TaskContext");wrong->mark_task_completed();
     auto foreign=std::make_shared<Context>();NativeRangeRDDPartition unowned;
-    rejects([&]{rdd->compute(unowned,*foreign);},"foreign partition/TaskContext");foreign->mark_task_completed();
+    rejects([&]{core->compute(unowned,*foreign);},"foreign partition/TaskContext");foreign->mark_task_completed();
     auto cancelled=std::make_shared<Context>();cancelled->mark_interrupted("Range fixture cancellation");
     const int before=services->executors;
-    rejects([&]{rdd->compute(*parts->front(),*cancelled);},"Range fixture cancellation");
+    rejects([&]{core->compute(*parts->front(),*cancelled);},"Range fixture cancellation");
     check(before==services->executors,"pre-cancelled Range opened an executor");cancelled->mark_task_completed();
+    check(services->compilations==compiled_count,"Range Task entered planning compilation");
 }
 }
 int main() {
     auto pattern=(std::filesystem::temp_directory_path()/"cspark-native-range-rdd-XXXXXX").string();
     if(!mkdtemp(pattern.data()))return 1;
     try {
-        auto services=std::make_shared<Services>(pattern);
-        run(services,-3,-8,-2,{-3,-5,-7});run(services,-8,-4,2,{-8,-6});
+        auto services=Services::create(pattern);
+        e::PlanningHeapHost heap;
+        run(heap,services,-3,-8,-2,{-3,-5,-7});run(heap,services,-8,-4,2,{-8,-6});
         const auto low=std::numeric_limits<int64_t>::min(),high=std::numeric_limits<int64_t>::max();
-        run(services,high-2,high,3,{high-2});run(services,low+2,low,-3,{low+2});
-        run(services,low,high,high,{low,-1,high-1});run(services,high,low,low,{high,-1});
-        rejects([&]{make_range(services,0,3,1,2);},"explicit numSlices=1");
-        rejects([&]{make_range(services,0,3,1,std::nullopt);},"explicit numSlices=1");
-        rejects([&]{make_range(services,0,0,1);},"empty/zero-partition");
-        rejects([&]{make_range(services,0,3,1,1,true);},"batch leaf");
-        rejects([&]{make_range(services,0,3,1,0);},"explicit numSlices=1");
-        check(services->leases==0,"Range requested a file lease");
+        run(heap,services,high-2,high,3,{high-2});run(heap,services,low+2,low,-3,{low+2});
+        run(heap,services,low,high,high,{low,-1,high-1});run(heap,services,high,low,low,{high,-1});
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto thread_root=util::ThreadContext::bind_root();
+            rejects([&]{make_range(services,0,3,1,2);},"explicit numSlices=1");
+            rejects([&]{make_range(services,0,3,1,std::nullopt);},"explicit numSlices=1");
+            rejects([&]{make_range(services,0,0,1);},"empty/zero-partition");
+            rejects([&]{make_range(services,0,3,1,1,true);},"batch leaf");
+            rejects([&]{make_range(services,0,3,1,0);},"explicit numSlices=1");
+            check(services->leases==0,"Range requested a file lease");
+        });
+        heap.collect(); heap.close();
         services.reset();std::filesystem::remove_all(pattern);return 0;
     } catch(const std::exception &error) {
         std::cerr<<error.what()<<"; fixture retained: "<<pattern<<'\n';return 1;
