@@ -914,9 +914,9 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 首EP域为global/单group普通Partial/Final；复合Final当前codec资格尚未证明，保vector接口且明确拒绝；公开HUGEINT等需要private carrier恢复的结果在最终输出资格处拒绝，不能把UUID交用户或偷偷cast SUM。[最终聚合两项](../../runs/test-runner/20261123-native-aggregate-lineage-r5/report.json)通过：global/单group、空/非空及projection/bare共8种组合另加同EP重放，COUNT(v)/COUNTSTAR独立DuckDB行袋相符；global固定2Stage/3map+1reducer，grouped固定2Stage/3map+4reducers（含空桶），共48 selected Tasks，编译session/runtime已释放；HUGEINT SUM必须命中实际public-result资格拒绝，不用泛化Unsupported吞掉其它失败。原container format26的flag不是输出state能力，验证须按native_output_fragment的权威output port取真实输出；legacy format3隐含state能力，后继codec用explicit flag。复用[首轮十项中的八项](../../runs/test-runner/20261123-native-aggregate-lineage/report.json)及[QueryExecution补验](../../runs/test-runner/20261123-native-aggregate-lineage-r2/report.json)；[Source输出角色的三项](../../runs/test-runner/20261123-native-aggregate-lineage-r4/report.json)通过，最终聚合两项覆盖后续Partial编码修订，未把所有历史通过项称最终全量重跑。旧source-free错误文字及container/format3 flag夹具按原协议修正；[flag诊断](../../runs/test-runner/20261123-native-aggregate-binding-diagnostic/report.json)、真实Source输出schema交接及Hash lineage错误保留报告。普通本地Partial并未继承桶布局，已移除误用的aggregate_lineage/format56承诺，保持原PartialAggregate capability；真实后续Hash writer按所选键重新分桶，不放松typed validation。b7babb54固定快照独立静态审查未发现可操作问题（未自行运行测试）。PG Aggregate、复合Final、其它phase、SortAggregate、source-free与取消/恢复未验，不升级整个Aggregate/Session模块。
 
 <a id="sort-aggregate-native-handoff-proposal"></a>
-### 待确认：SortAggregate 的原生生产交接
+### 已批准、待实现：SortAggregate 的原生生产交接
 
-**状态：具体实施提案，尚未批准公共 backend/phase-binding 扩展，未实现或运行验证。** 本节承接上述真实聚合交接及[现有 RDD phase 合同](rdd-core.md#native-aggregate-rdd)，不把 Task 内局部编译能力登记为生产能力。当前 `ReplaceHashWithSortAgg` 可在 `native_preparations.cpp` 的真实准备链产出 SortAggregate，且输出 requirements 校验允许它；但 `QueryExecution` 的 native-ready、`SparkPlanRDDBackend`、`NativeAggregatePhaseBinding` 和 RDD→EP encoder 只接 HashAggregate Partial/Final，`SortAggregateExec::do_execute` 仍拒绝。因此只扩大 ready 白名单不能闭合该开关。
+**状态：用户已明确批准公共 backend/phase-binding 扩展及本节最小范围；独立工作区开始实现，尚未构建或运行验证。** 本节承接上述真实聚合交接及[现有 RDD phase 合同](rdd-core.md#native-aggregate-rdd)，不把 Task 内局部编译能力登记为生产能力。当前 `ReplaceHashWithSortAgg` 可在 `native_preparations.cpp` 的真实准备链产出 SortAggregate，且输出 requirements 校验允许它；但 `QueryExecution` 的 native-ready、`SparkPlanRDDBackend`、`NativeAggregatePhaseBinding` 和 RDD→EP encoder 只接 HashAggregate Partial/Final，`SortAggregateExec::do_execute` 仍拒绝。因此只扩大 ready 白名单不能闭合该开关。
 
 #### 已核读的固定机制
 
@@ -951,7 +951,7 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 
 #### 接受与关闭条件
 
-公共 backend/phase-binding 扩展讨论确认前不实施。实现后须以实际默认准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；最终范围匹配的验证与独立审查完成前，现 SortAggregate 生产拒绝保持。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。
+公共 backend/phase-binding 扩展已获用户确认，按本节范围实施。实现后须以实际默认准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；最终范围匹配的验证与独立审查完成前，现 SortAggregate 生产拒绝保持。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。
 
 <a id="ordered-hash-join-codec-decision"></a>
 ### 待确认：SMJ 的显式 ordered Hash Join codec
