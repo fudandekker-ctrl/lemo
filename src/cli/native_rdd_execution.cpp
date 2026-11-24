@@ -505,7 +505,8 @@ std::vector<p::PhysicalSourcePartition> coalesced_source_splits(
 }
 } // namespace
 NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &wrapped,
-        p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema) {
+        p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
+        std::shared_ptr<execution::PlanningOwnerExecutor> planning_owner) {
     require(bool(identity.plan) && bool(session), "native RDD EP requires its compilation identities");
     const auto sql = std::dynamic_pointer_cast<e::SQLExecutionRDD>(wrapped);
     require(sql && typeid(*sql) == typeid(e::SQLExecutionRDD), "native RDD EP requires the true SQLExecutionRDD wrapper");
@@ -1583,7 +1584,8 @@ NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<BatchRDD> &w
     auto adaptive=std::make_shared<AdaptivePhysicalPlan>();
     adaptive->shuffle_read_policy=std::move(read_policy);
     if(!observer_bindings.empty())adaptive->materialization_observer=
-        make_native_shuffle_query_stage_observer(std::move(observer_bindings));
+        planning_owner ? make_native_shuffle_query_stage_observer(std::move(observer_bindings), planning_owner) :
+            make_native_shuffle_query_stage_observer(std::move(observer_bindings));
     validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
     query.adaptive=std::move(adaptive);
     query.native_job=capture_native_job_compilation(sql,query,job_shuffles);

@@ -5,6 +5,7 @@
 #include "cspark/rdd/rdd.hpp"
 namespace duckdb { class DataChunk; }
 namespace cspark {
+namespace execution { class PlanningOwnerExecutor; }
 // Compiler/frontend metadata only. Storage Schema keeps unique slot labels;
 // public names, ExprIds and repeated ordinals remain independent of that wire.
 struct NativeRDDExecution {
@@ -18,5 +19,6 @@ struct NativeRDDExecution {
 // or expression IDs. The caller retains/attaches the existing query read scope;
 // this function neither resolves latest nor acquires a new pin or Task lease.
 NativeRDDExecution lower_native_rdd_execution(const std::shared_ptr<rdd::RDD<duckdb::DataChunk>> &,
-    physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &storage_output_schema = {});
+    physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &storage_output_schema = {},
+    std::shared_ptr<execution::PlanningOwnerExecutor> planning_owner = {});
 } // namespace cspark

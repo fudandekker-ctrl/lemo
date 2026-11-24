@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/cli/native_read_session.hpp"
+#include "cspark/execution/planning_owner_executor.hpp"
 #include "cspark/cli/native_rdd_execution.hpp"
 #include "cspark/native_planning/catalyst_query.hpp"
 #include "cspark/plan/source_partitions.hpp"
@@ -52,6 +53,7 @@ public:
         physical::SourceDomainSplitProvider, physical::PlanIdentity, physical::SessionId,
         const PlanningCheck &, const std::optional<Schema> &storage_output_schema = {}) const;
 private:
+    const std::shared_ptr<execution::PlanningOwnerExecutor> planning_owner_;
     const std::shared_ptr<NativePlanningRuntime> runtime_;
     const std::shared_ptr<NativeSparkContext> context_;
     const std::shared_ptr<catalyst::CatalogManager> catalog_;

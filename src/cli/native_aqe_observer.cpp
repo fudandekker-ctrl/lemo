@@ -1,5 +1,6 @@
 #include "cspark/cli/native_aqe_observer.hpp"
 #include "cspark/execution/adaptive/query_stage_exec.hpp"
+#include "cspark/execution/planning_owner_executor.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -193,6 +194,75 @@ private:
     int32_t next_stage_ = 0;
     bool closed_ = false;
 };
+// Private owner-only storage, deliberately not a general planning heap. Thread
+// exit destroys all remaining entries on that same owner after executor close.
+struct OwnerEntries {
+    uint64_t next = 0;
+    std::map<uint64_t, std::vector<NativeShuffleQueryStageBinding>> factories;
+    std::map<uint64_t, std::unique_ptr<AdaptiveMaterializationObserver>> observers;
+    uint64_t allocate() {
+        if (next == std::numeric_limits<uint64_t>::max())
+            throw std::overflow_error("native AQE owner token capacity exceeded");
+        return ++next;
+    }
+};
+OwnerEntries &owner_entries() {
+    thread_local OwnerEntries entries;
+    return entries;
+}
+struct OwnerToken final {
+    std::shared_ptr<execution::PlanningOwnerExecutor> owner;
+    uint64_t id;
+    bool factory;
+    OwnerToken(std::shared_ptr<execution::PlanningOwnerExecutor> value, uint64_t token, bool is_factory)
+        : owner(std::move(value)), id(token), factory(is_factory) {}
+    ~OwnerToken() noexcept {
+        try {
+            owner->invoke([this] {
+                owner->assert_owner_thread();
+                auto &entries = owner_entries();
+                if (factory) entries.factories.erase(id);
+                else entries.observers.erase(id);
+            });
+        } catch (...) {
+            // A closed executor rejects dispatch; its owner thread's TLS owns
+            // the remaining state. Never retrieve or destroy that state here.
+        }
+    }
+};
+class OwnerObserver final : public AdaptiveMaterializationObserver {
+public:
+    explicit OwnerObserver(std::shared_ptr<OwnerToken> token) : token_(std::move(token)) {}
+    void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
+        token_->owner->invoke([&] { actual().completed(stage, std::move(source)); });
+    }
+    void invalidated(const TaskIdentity &identity, const std::string &reason) override {
+        token_->owner->invoke([&] { actual().invalidated(identity, reason); });
+    }
+    std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
+            std::shared_ptr<const Materialization> current, uint32_t port) override {
+        std::optional<AdaptiveShuffleStatistics> result;
+        token_->owner->invoke([&] {
+            auto statistics = actual().shuffle_statistics(std::move(current), port);
+            if (statistics) {
+                // Cross only immutable runtime identity and copied counters,
+                // never an alias into a planning object or its completion cell.
+                result = AdaptiveShuffleStatistics{statistics->source, statistics->port,
+                    std::make_shared<const std::vector<uint64_t>>(*statistics->bucket_bytes)};
+            }
+        });
+        return result;
+    }
+    void close(std::exception_ptr error) override {
+        token_->owner->invoke([&] { actual().close(error); });
+    }
+private:
+    AdaptiveMaterializationObserver &actual() const {
+        token_->owner->assert_owner_thread();
+        return *owner_entries().observers.at(token_->id);
+    }
+    const std::shared_ptr<OwnerToken> token_;
+};
 } // namespace
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(std::vector<NativeShuffleQueryStageBinding> bindings) {
     require(!bindings.empty(), "native AQE empty actual Exchange mapping");
@@ -208,6 +278,32 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(st
     auto frozen = std::make_shared<const std::vector<NativeShuffleQueryStageBinding>>(std::move(bindings));
     return [frozen](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
         return std::make_unique<Observer>(frozen, std::move(definition));
+    };
+}
+NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
+        std::vector<NativeShuffleQueryStageBinding> bindings,
+        std::shared_ptr<execution::PlanningOwnerExecutor> owner) {
+    require(bool(owner), "native AQE requires planning owner");
+    owner->assert_owner_thread();
+    // Reuse the original actual-Exchange qualification before registering.
+    (void)make_native_shuffle_query_stage_observer(bindings);
+    auto &entries = owner_entries();
+    const auto id = entries.allocate();
+    auto token = std::make_shared<OwnerToken>(owner, id, true);
+    entries.factories.emplace(id, std::move(bindings));
+    return [token](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
+        auto observer_token = std::make_shared<OwnerToken>(token->owner, 0, false);
+        const auto observer_id = token->owner->invoke([&] {
+            token->owner->assert_owner_thread();
+            auto &entries = owner_entries();
+            auto factory = make_native_shuffle_query_stage_observer(entries.factories.at(token->id));
+            auto actual = factory(std::move(definition));
+            const auto id = entries.allocate();
+            entries.observers.emplace(id, std::move(actual));
+            return id;
+        });
+        observer_token->id = observer_id;
+        return std::make_unique<OwnerObserver>(std::move(observer_token));
     };
 }
 } // namespace cspark

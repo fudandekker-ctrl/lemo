@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/cli/native_read_planning.hpp"
+#include "cspark/cli/planning_request_context.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/native_planning/fixed_scan.hpp"
 #include "cspark/native_planning/catalyst_optimizer_read.hpp"
@@ -34,6 +35,12 @@
 #include <dlfcn.h>
 #endif
 namespace cspark {
+namespace execution {
+// This entry returns protocol computations and owner-proxied AQE attachments.
+// Other arbitrary NativeRDDExecution producers do not gain an escape guarantee.
+template<> struct PlanningOwnerResultTraits<NativeRDDExecution> : std::true_type {};
+}
+
 namespace {
 namespace c = catalyst;
 namespace e = execution;
@@ -94,12 +101,12 @@ public:
             // This is QueryExecution's real identity. It is not an invented
             // coordinator query/request ID and is never used for scheduling.
             record.field("query_execution_id", query.id());
-            try { std::rethrow_exception(failure); }
-            catch (const c::AnalysisException &error) {
-                record.field("condition", error.condition).field("sqlstate", error.sql_state).field("message", error.what());
-            } catch (const std::exception &error) { record.field("message", error.what()); }
-            catch (...) { record.field("non_standard_exception", uint64_t(1)); }
-            emit_log(std::clog, std::move(record));
+              try {
+                catch (const c::AnalysisException &error) {
+                    record.field("condition", error.condition).field("sqlstate", error.sql_state).field("message", error.what());
+                } catch (const std::exception &error) { record.field("message", error.what()); }
+                catch (...) { record.field("non_standard_exception", uint64_t(1)); }
+                emit_log(std::clog, std::move(record));
         });
     }
 };
@@ -127,11 +134,6 @@ private:
 template<class T> std::shared_ptr<T> require_owner(std::shared_ptr<T> owner, const char *role) {
     if (!owner) throw std::invalid_argument(std::string("native read planning requires ") + role);
     return owner;
-}
-template<class F> auto with_request_context(F &&action) -> decltype(action()) {
-    if (util::ThreadContext::is_bound()) return action();
-    auto root = util::ThreadContext::bind_root();
-    return action();
 }
 util::CallSite capture_native_stack() {
 #if defined(__unix__) || defined(__APPLE__)
@@ -165,7 +167,8 @@ NativeReadPlanningApplication::NativeReadPlanningApplication(std::shared_ptr<Nat
         std::shared_ptr<NativeSparkContext> context, std::shared_ptr<c::CatalogManager> catalog,
         std::shared_ptr<c::HintErrorHandler> hints, std::shared_ptr<sql::ExperimentalMethods> experimental,
         std::shared_ptr<const NativeReadAnalysisDiagnostics> diagnostics)
-    : runtime_(require_owner(std::move(runtime), "NativePlanningRuntime")),
+    : planning_owner_(std::make_shared<execution::PlanningOwnerExecutor>()),
+      runtime_(require_owner(std::move(runtime), "NativePlanningRuntime")),
       context_(require_owner(std::move(context), "application NativeSparkContext")),
       catalog_(require_owner(std::move(catalog), "CatalogManager")), hints_(require_owner(std::move(hints), "HintErrorHandler")),
       experimental_(require_owner(std::move(experimental), "ExperimentalMethods")),
@@ -179,35 +182,41 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
     try {
         if (!query_conf || !split || !check_cancelled || !identity.plan || !session)
             throw std::invalid_argument("native read compilation requires actual configuration, source policy, identities and cancellation check");
-        return with_request_context([&] {
-            sql::internal::SQLConf::ExistingScope configuration(query_conf);
-            check_cancelled();
-            auto connection = std::make_shared<duckdb::Connection>(runtime_->database());
-            auto logical = build_catalyst_query(*connection, query, make_native_fixed_read_builder(std::move(fixed), std::move(split)));
-            // Exclude unqualified logical families before Session or
-            // catalog consumers run; preserve the actual compiler/proof roles.
-            validate_native_optimizer_read_plan(*connection, logical, c::OptimizerReadPhase::Before);
-            check_cancelled();
-            auto native_session = NativeReadSession::create(connection, catalog_, hints_, query_conf, experimental_, planning_services_,
+        const auto request = PlanningRequestContext::capture(context_, query_conf);
+        return planning_owner_->invoke([&] {
+            try {
+                auto scope = util::ThreadContext::is_bound() ?
+                PlanningRequestContext::activate_current(context_, query_conf) : request.activate();
+                check_cancelled();
+                auto connection = std::make_shared<duckdb::Connection>(runtime_->database());
+                auto logical = build_catalyst_query(*connection, query, make_native_fixed_read_builder(std::move(fixed), std::move(split)));
+                // Exclude unqualified logical families before Session or
+                // catalog consumers run; preserve the actual compiler/proof roles.
+                validate_native_optimizer_read_plan(*connection, logical, c::OptimizerReadPhase::Before);
+                check_cancelled();
+                auto native_session = NativeReadSession::create(connection, catalog_, hints_, query_conf, experimental_, planning_services_,
                 diagnostics_, NativeReadCachePolicy::DisabledRegistration, std::move(options));
-            auto execution = native_session->execute_plan(std::move(logical));
-            auto rdd = execution->to_rdd();
-            check_cancelled();
-            auto result = lower_native_rdd_execution(rdd, identity, session, storage_output_schema);
-            check_cancelled();
-            return result;
+                auto execution = native_session->execute_plan(std::move(logical));
+                auto rdd = execution->to_rdd();
+                check_cancelled();
+                auto result = lower_native_rdd_execution(rdd, identity, session, storage_output_schema, planning_owner_);
+                check_cancelled();
+                return result;
+            } catch (const Cancelled &) { throw; }
+            catch (const ClusterQueryError &) { throw; }
+            catch (const c::AnalysisException &error) { throw ClusterQueryError(error.sql_state, error.what()); }
+            catch (const c::UnsupportedAnalysisPath &error) { throw ClusterQueryError("0A000", error.what()); }
+            catch (const c::UnsupportedOptimizerPath &error) { throw ClusterQueryError("0A000", error.what()); }
+            catch (const c::UnsupportedMetadataOperation &error) { throw ClusterQueryError("0A000", error.what()); }
+            catch (const c::UnsupportedScanPath &error) { throw ClusterQueryError("0A000", error.what()); }
+            catch (const e::UnsupportedQueryExecutionPath &error) { throw ClusterQueryError("0A000", error.what()); }
+            catch (const e::UnsupportedNativePreparation &error) { throw ClusterQueryError("0A000", error.what()); }
+            // This preserves the existing query service planning invalid_argument
+            // mapping while keeping allocation/engine/internal errors distinguishable.
+            catch (const std::invalid_argument &error) { throw ClusterQueryError("0A000", error.what()); }
         });
-    } catch (const Cancelled &) { throw; }
-    catch (const ClusterQueryError &) { throw; }
-    catch (const c::AnalysisException &error) { throw ClusterQueryError(error.sql_state, error.what()); }
-    catch (const c::UnsupportedAnalysisPath &error) { throw ClusterQueryError("0A000", error.what()); }
-    catch (const c::UnsupportedOptimizerPath &error) { throw ClusterQueryError("0A000", error.what()); }
-    catch (const c::UnsupportedMetadataOperation &error) { throw ClusterQueryError("0A000", error.what()); }
-    catch (const c::UnsupportedScanPath &error) { throw ClusterQueryError("0A000", error.what()); }
-    catch (const e::UnsupportedQueryExecutionPath &error) { throw ClusterQueryError("0A000", error.what()); }
-    catch (const e::UnsupportedNativePreparation &error) { throw ClusterQueryError("0A000", error.what()); }
-    // This preserves the existing query service planning invalid_argument
-    // mapping while keeping allocation/engine/internal errors distinguishable.
-    catch (const std::invalid_argument &error) { throw ClusterQueryError("0A000", error.what()); }
+    } catch (const std::invalid_argument &error) {
+        throw ClusterQueryError("0A000", error.what());
+    }
 }
 } // namespace cspark

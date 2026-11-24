@@ -5,6 +5,8 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "cspark/cli/native_read_planning.hpp"
+#include "cspark/cli/native_aqe_observer.hpp"
+#include "cspark/execution/planning_owner_executor.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
@@ -239,7 +241,16 @@ struct Built {
     Case scenario;
     std::shared_ptr<Observation> observed;
 };
-Built compile(const TableDefinition &fixed,Case scenario) {
+Built compile(const TableDefinition &fixed,Case scenario,
+        std::shared_ptr<e::PlanningOwnerExecutor> planning_owner = {}) {
+    if (planning_owner && !planning_owner->is_owner_thread()) {
+        std::optional<Built> result;
+        planning_owner->invoke([&] {
+            auto context = util::ThreadContext::bind_root();
+            result.emplace(compile(fixed, scenario, planning_owner));
+        });
+        return std::move(*result);
+    }
     auto runtime=std::make_shared<NativePlanningRuntime>();
     auto context=std::make_shared<NativeSparkContext>(native_read_stack_call_site_capture(),
         NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -279,7 +290,7 @@ Built compile(const TableDefinition &fixed,Case scenario) {
     check(bool(wrapper),"native AQE omitted actual QueryExecution/SQLExecutionRDD");
     const auto root=std::dynamic_pointer_cast<NativeBatchRDD>(wrapper->sql_rdd);
     check(root && root->get_num_partitions()==4 && *splits==1,"native AQE changed the original static RDD domain");
-    auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(150),0},p::SessionId(151));
+    auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(150),0},p::SessionId(151),{},planning_owner);
     check(execution.query.adaptive && execution.query.adaptive->shuffle_read_policy && execution.query.validation &&
         execution.query.stages.size()==2,"native AQE lacks immutable policy or real two-stage graph");
     const auto &policy=*execution.query.adaptive->shuffle_read_policy;
@@ -472,6 +483,8 @@ void generation_recovery(const Directory &directory) {
 #include "native_job_final_recovery.hpp"
 
 void run(const Directory &directory) {
+    auto planning_owner = std::make_shared<e::PlanningOwnerExecutor>();
+    rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(1,NULL),(2,NULL),(2,NULL))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
@@ -482,7 +495,7 @@ void run(const Directory &directory) {
         {true,true,true,true,true},{true,true,true,true,false,true},{true,true,true,true,false,false,false}};
     std::vector<Built> plans;
     for(const auto &scenario:cases) {
-        plans.push_back(compile(fixed,scenario));
+        plans.push_back(compile(fixed,scenario,planning_owner));
         const bool retained=bool(plans.back().execution.query.adaptive->materialization_observer);
         check(plans.back().session.expired(),"native AQE retained a planning Session");
         check(plans.back().runtime.expired() && plans.back().source.expired()==!retained,
@@ -557,6 +570,7 @@ void run(const Directory &directory) {
     rejects([&]{pending->completed(selected_source->statistics.stage_id,selected_source);});
     rejects([&]{pending->shuffle_statistics(selected_source,port);});
     pending.reset();
+    auto survivor = factory(observed->definitions.front());
     // Factory local is a deliberate final PP root until it leaves this scope.
     std::vector<std::weak_ptr<const NativeFixedInput>> inputs;
     std::vector<std::weak_ptr<NativePlanningRuntime>> runtimes;
@@ -566,7 +580,19 @@ void run(const Directory &directory) {
     // all other artifacts must release their retained metadata/runtime roots.
     for(size_t i=1;i<inputs.size();++i)check(inputs[i].expired() && runtimes[i].expired(),"released native artifact leaked PP/runtime/input");
     factory={};
-    check(inputs.front().expired() && runtimes.front().expired(),"last query/factory root leaked actual PP/runtime/input");
+    check(!inputs.front().expired(),"factory destruction released an independent observer's PP");
+    survivor->completed(selected_source->statistics.stage_id,selected_source);
+    const auto survived=survivor->shuffle_statistics(selected_source,port);
+    check(survived && *survived->bucket_bytes==*observed->consumed.front().bucket_bytes,
+        "observer lost its actual Exchange after all factories were released");
+    survivor->close({});
+    // Explicit shutdown reclaims owner-only registry entries even while an
+    // external opaque proxy survives. That proxy must reject further access.
+    planning_owner->close();
+    check(inputs.front().expired() && runtimes.front().expired(),"owner shutdown leaked actual PP/runtime/input");
+    rejects([&] { survivor->shuffle_statistics(selected_source,port); });
+    rejects([&] { survivor->close({}); });
+    survivor.reset(); // noexcept opaque cleanup after owner shutdown
 }
 // Two independent lifecycle executions. Neither contributes to the original
 // eight-case/replay selected count or changes the selected-block-loss fixture.

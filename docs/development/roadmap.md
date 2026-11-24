@@ -458,3 +458,5 @@ owner-executor一次范围已收敛并向用户询问：compile同步门面可�
 2026-11-24 分层委派接续：主线程统一公共合同、CMake登记与唯一进度；executor负责人交付串行准入/排空/事务内重入，请求上下文负责人交付快照与严格激活/即时inline恢复，两个完整前置包已纳入本地提交，均未构建、测试或独立审查。AQE负责人拥有native_aqe_observer头/实现与原网络测试，正在将真实PP bindings、observer创建/调用/最终释放留在owner线程，外部仅host和opaque token；主线程负责compile和lower接线。统计/CBO负责人独立核固定Scan→Statistics→原CBO消费者，未证明来源口径和失效合同前不擅自写入统计。无第二台账。
 
 近期就绪队列：先集成上述两个包，再集成observer代理和完整compile切片；统计桥在接口证据齐后另作完整包。当前真正阻塞是返回制品中的observer PP逃逸，不是DuckDB Task computation（后者已核当前工厂仅协议片段）。下一集中验证关闭条件：compile及observer全生命周期owner访问、请求上下文并发隔离/异常恢复/重入、返回制品无已知外线程规划访问、Task执行并发与原AQE恢复行为保留。成熟collector、完整Root/Member及实际失败记录仍为后续必要主干，当前不计完整寿命迁移完成。粗略仍为2–4轮集成、4–7个完整包；collector构建和公共Ptr迁移不确定性大，不换算日期。
+
+owner执行切片接线已纳入下一完整提交：native application同步owner编译、owner内分析错误映射、lower的可选owner及真实AQE observer opaque代理；原八场景/重放与独立生命周期测试源已适配，尚未构建/测试/审查。新增生产entry并发测试由请求上下文负责人继续准备；统计桥负责人已拆分生产/测试独立包，采用fixed snapshot已知rows、未知bytes，不改默认CBO政策。集中验证仍等待本切片测试准备收敛；无测试运行报告，不复用旧绿色结果证明新线程合同。
