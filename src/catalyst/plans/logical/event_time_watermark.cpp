@@ -44,7 +44,8 @@ std::string interval_string(const duckdb::interval_t &value) {
 }
 AttributePtr attribute(const LogicalPlan::Expressions &expressions) {
     if(expressions.size()!=1)throw std::invalid_argument("watermark requires one event-time attribute");
-    auto result=std::dynamic_pointer_cast<const Attribute>(expressions[0]);
+    auto access = CurrentAccess::get();
+    auto result=access.cast<const Attribute>(expressions[0]);
     if(!result)throw std::invalid_argument("watermark event time must remain an Attribute");
     return result;
 }
@@ -69,29 +70,48 @@ LogicalPlan::Attributes EventTimeWatermark::update_event_time_column(const Attri
     }
     return result;
 }
-EventTimeWatermark::EventTimeWatermark(NodeId node_id,AttributePtr event_time,duckdb::interval_t delay,Ptr child)
-    : UnaryNode(std::move(child)),node_id_(node_id),event_time_(std::move(event_time)),delay_(delay),
-      output_(this->child()?update_event_time_column(this->child()->output(),get_delay_ms(delay_),event_time_):throw std::invalid_argument("null watermark child")) {}
-std::string EventTimeWatermark::arg_string(size_t fields) const { return event_time_->simple_string(fields)+", "+interval_string(delay_); }
+EventTimeWatermark::GCArgs EventTimeWatermark::prepare(PlanningOwnerAccess &access, NodeId node_id,
+        AttributePtr event_time, duckdb::interval_t delay, Ptr child) {
+    Children raw_children{child};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    const auto output = update_event_time_column(child->output(), get_delay_ms(delay), event_time);
+    StoredOutput stored;
+    stored.reserve(output.size());
+    for (const auto &attribute : output) stored.push_back(access.member(attribute));
+    return {std::move(origin), std::move(children), {qualify_native(node_id), access.member(event_time),
+        qualify_native(delay), std::move(stored)}};
+}
+EventTimeWatermark::EventTimeWatermark(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+std::string EventTimeWatermark::arg_string(size_t fields) const { return event_time()->simple_string(fields)+", "+interval_string(delay()); }
 LogicalPlan::JsonFields EventTimeWatermark::json_fields() const {
-    std::ostringstream id;id<<std::hex<<std::setfill('0');for(auto byte:node_id_)id<<std::setw(2)<<unsigned(byte);
-    return {{"nodeId",quote_json(id.str())},{"eventTime",event_time_->to_json()},{"delay",quote_json(interval_string(delay_))}};
+    std::ostringstream id;id<<std::hex<<std::setfill('0');for(auto byte:node_id())id<<std::setw(2)<<unsigned(byte);
+    return {{"nodeId",quote_json(id.str())},{"eventTime",event_time()->to_json()},{"delay",quote_json(interval_string(delay()))}};
 }
-LogicalPlan::Ptr EventTimeWatermark::copy_with_expressions(Expressions expressions) const { return std::make_shared<EventTimeWatermark>(node_id_,attribute(expressions),delay_,child()); }
-LogicalPlan::Ptr EventTimeWatermark::copy_with_children(Children children) const { return std::make_shared<EventTimeWatermark>(node_id_,event_time_,delay_,children.at(0)); }
-bool EventTimeWatermark::same_parameters(const LogicalPlan &other) const { const auto &node=static_cast<const EventTimeWatermark &>(other);return node_id_==node.node_id_&&event_time_->fast_equals(*node.event_time_)&&same_interval(delay_,node.delay_); }
-size_t EventTimeWatermark::parameter_hash() const { size_t hash=interval_hash(delay_)^event_time_->hash_code();for(auto byte:node_id_)hash=hash*31+byte;return hash; }
-UpdateEventTimeWatermarkColumn::UpdateEventTimeWatermarkColumn(AttributePtr event_time,std::optional<duckdb::interval_t> delay,Ptr child)
-    : UnaryNode(std::move(child)),event_time_(std::move(event_time)),delay_(delay) {
-    if(!event_time_||!this->child())throw std::invalid_argument("null watermark event time or child");
+LogicalPlan::Ptr EventTimeWatermark::copy_with_expressions(Expressions expressions) const { auto access = CurrentAccess::get();return NodeFactory<EventTimeWatermark>::make(access, node_id(),attribute(expressions),delay(),child()); }
+LogicalPlan::Ptr EventTimeWatermark::copy_with_children(Children children) const { auto access = CurrentAccess::get();return NodeFactory<EventTimeWatermark>::make(access, node_id(),event_time(),delay(),children.at(0)); }
+bool EventTimeWatermark::same_parameters(const LogicalPlan &other) const { const auto &node=static_cast<const EventTimeWatermark &>(other);return node_id()==node.node_id()&&event_time()->fast_equals(*node.event_time())&&same_interval(delay(),node.delay()); }
+size_t EventTimeWatermark::parameter_hash() const { size_t hash=interval_hash(delay())^event_time()->hash_code();for(auto byte:node_id())hash=hash*31+byte;return hash; }
+UpdateEventTimeWatermarkColumn::GCArgs UpdateEventTimeWatermarkColumn::prepare(PlanningOwnerAccess &access,
+        AttributePtr event_time, std::optional<duckdb::interval_t> delay, Ptr child) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (!event_time) throw std::invalid_argument("null watermark event time or child");
+    std::optional<QualifiedNative<duckdb::interval_t>> stored_delay;
+    if (delay) stored_delay.emplace(qualify_native(*delay));
+    return {std::move(origin), std::move(children), {access.member(event_time), std::move(stored_delay)}};
 }
+UpdateEventTimeWatermarkColumn::UpdateEventTimeWatermarkColumn(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 LogicalPlan::Attributes UpdateEventTimeWatermarkColumn::output() const {
-    return delay_?EventTimeWatermark::update_event_time_column(child()->output(),EventTimeWatermark::get_delay_ms(*delay_),event_time_):child()->output();
+    return delay()?EventTimeWatermark::update_event_time_column(child()->output(),EventTimeWatermark::get_delay_ms(*delay()),event_time()):child()->output();
 }
-std::string UpdateEventTimeWatermarkColumn::arg_string(size_t fields) const { return event_time_->simple_string(fields)+", "+(delay_?interval_string(*delay_):"None"); }
-LogicalPlan::JsonFields UpdateEventTimeWatermarkColumn::json_fields() const { return {{"eventTime",event_time_->to_json()},{"delay",delay_?quote_json(interval_string(*delay_)):"null"}}; }
-LogicalPlan::Ptr UpdateEventTimeWatermarkColumn::copy_with_expressions(Expressions expressions) const { return std::make_shared<UpdateEventTimeWatermarkColumn>(attribute(expressions),delay_,child()); }
-LogicalPlan::Ptr UpdateEventTimeWatermarkColumn::copy_with_children(Children children) const { return std::make_shared<UpdateEventTimeWatermarkColumn>(event_time_,delay_,children.at(0)); }
-bool UpdateEventTimeWatermarkColumn::same_parameters(const LogicalPlan &other) const { const auto &node=static_cast<const UpdateEventTimeWatermarkColumn &>(other);return event_time_->fast_equals(*node.event_time_)&&bool(delay_)==bool(node.delay_)&&(!delay_||same_interval(*delay_,*node.delay_)); }
-size_t UpdateEventTimeWatermarkColumn::parameter_hash() const { return event_time_->hash_code()^(delay_?interval_hash(*delay_)^1:0); }
+std::string UpdateEventTimeWatermarkColumn::arg_string(size_t fields) const { return event_time()->simple_string(fields)+", "+(delay()?interval_string(*delay()):"None"); }
+LogicalPlan::JsonFields UpdateEventTimeWatermarkColumn::json_fields() const { return {{"eventTime",event_time()->to_json()},{"delay",delay()?quote_json(interval_string(*delay())):"null"}}; }
+LogicalPlan::Ptr UpdateEventTimeWatermarkColumn::copy_with_expressions(Expressions expressions) const { auto access = CurrentAccess::get();return NodeFactory<UpdateEventTimeWatermarkColumn>::make(access, attribute(expressions),delay(),child()); }
+LogicalPlan::Ptr UpdateEventTimeWatermarkColumn::copy_with_children(Children children) const { auto access = CurrentAccess::get();return NodeFactory<UpdateEventTimeWatermarkColumn>::make(access, event_time(),delay(),children.at(0)); }
+bool UpdateEventTimeWatermarkColumn::same_parameters(const LogicalPlan &other) const { const auto &node=static_cast<const UpdateEventTimeWatermarkColumn &>(other);return event_time()->fast_equals(*node.event_time())&&bool(delay())==bool(node.delay())&&(!delay()||same_interval(*delay(),*node.delay())); }
+size_t UpdateEventTimeWatermarkColumn::parameter_hash() const { return event_time()->hash_code()^(delay()?interval_hash(*delay())^1:0); }
 } // namespace cspark::catalyst
