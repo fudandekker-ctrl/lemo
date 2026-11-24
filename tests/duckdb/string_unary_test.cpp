@@ -32,41 +32,91 @@
 #include <duckdb/main/client_context.hpp>
 #include <algorithm>
 #include <iostream>
+#include "../planning_fixture.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using Access=e::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected StringUnary rejection");}
-auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return std::make_shared<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
-auto project(Expr value,Plan child){return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(value,"result")},child);}
-Expr value(Plan plan){return std::dynamic_pointer_cast<const c::Alias>(std::dynamic_pointer_cast<const c::Project>(plan)->project_list()[0])->child();}
+auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
+Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};
+    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    d::Connection &connection=*lease.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
+auto folding(Fixture &fixture){
+    auto access=e::CurrentAccess::get();
+    using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>>;
+    auto evaluator=c::ConstantEvaluator::make(access,Captures{c::qualify_native(fixture.lease)},
+        [](Access &,const Captures &values,const Expr &expression)->c::ConstantEvaluation{
+            cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq({}));
+            return compiler.evaluate_for_folding(expression);
+        });
+    return planning_node<c::ConstantFolding>(evaluator);
+}
 class Input final:public e::LeafExecNode{
+    using Stored=typename c::FieldCodec<Attrs>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{GCBase base;Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Input>;
+    static GCArgs prepare(Access &access,Attrs output){
+        auto base=prepare_base(access);
+        auto fields=c::FieldCodec<Attrs>::store(access,output);
+        return {std::move(base),Fields(std::make_tuple(std::move(fields)))};
+    }
 public:
-    explicit Input(Attrs output):output_(std::move(output)){}
-    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    Input(Access &access,GCArgs &&args)noexcept:LeafExecNode(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    Attributes output()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
     std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return planning_node<Input>(output());}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
-    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
-    size_t parameter_hash()const override{return output_.size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
-private:const Attrs output_;
+    bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
+    size_t parameter_hash()const override{return output().size();}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:Fields fields_;
 };
 class Inputs final:public e::SparkStrategy{
+    using Bindings=std::vector<std::pair<Plan,e::SparkPlan::Ptr>>;
+    using Stored=typename c::FieldCodec<Bindings>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Inputs>;
+    static GCArgs prepare(Access &access,Bindings bindings){return {Fields(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};}
 public:
-    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
-    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+    Inputs(Access &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
+    Candidates apply(const Plan &logical)const override{
+        auto access=e::CurrentAccess::get();
+        for(const auto &binding:fields_.get<0>())if(access.same_identity(access.local(binding.first),logical))return {access.local(binding.second)};
+        return {};
+    }
+    void Trace(cppgc::Visitor *visitor)const override{SparkStrategy::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 class Planner final:public e::SparkPlanner{
-public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+    using Strategies=std::vector<StrategyPtr>;
+    using Stored=typename c::FieldCodec<Strategies>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Planner>;
+    static GCArgs prepare(Access &access,Strategies strategies){return {Fields(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};}
+public:
+    Planner(Access &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
+    Strategies strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
@@ -78,8 +128,8 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
-    auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
-    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
+    auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
@@ -96,18 +146,18 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 
 using Kind=c::StringUnaryKind;
-Expr raw(Kind kind,Expr child){switch(kind){case Kind::Length:return std::make_shared<c::Length>(child);case Kind::BitLength:return std::make_shared<c::BitLength>(child);case Kind::OctetLength:return std::make_shared<c::OctetLength>(child);case Kind::Ascii:return std::make_shared<c::Ascii>(child);case Kind::Chr:return std::make_shared<c::Chr>(child);}throw std::invalid_argument("kind");}
+Expr raw(Kind kind,Expr child){switch(kind){case Kind::Length:return planning_node<c::Length>(child);case Kind::BitLength:return planning_node<c::BitLength>(child);case Kind::OctetLength:return planning_node<c::OctetLength>(child);case Kind::Ascii:return planning_node<c::Ascii>(child);case Kind::Chr:return planning_node<c::Chr>(child);}throw std::invalid_argument("kind");}
 Expr bind_expression(Fixture &f,Kind kind,Expr child){auto node=raw(kind,child);switch(kind){
-case Kind::Length:return cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::Length>(node));
-case Kind::BitLength:return cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::BitLength>(node));
-case Kind::OctetLength:return cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::OctetLength>(node));
-case Kind::Ascii:return cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::Ascii>(node));
-case Kind::Chr:return cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::Chr>(node));
+case Kind::Length:return cspark::bind_native_string_unary(f.connection,planning_cast<const c::Length>(node));
+case Kind::BitLength:return cspark::bind_native_string_unary(f.connection,planning_cast<const c::BitLength>(node));
+case Kind::OctetLength:return cspark::bind_native_string_unary(f.connection,planning_cast<const c::OctetLength>(node));
+case Kind::Ascii:return cspark::bind_native_string_unary(f.connection,planning_cast<const c::Ascii>(node));
+case Kind::Chr:return cspark::bind_native_string_unary(f.connection,planning_cast<const c::Chr>(node));
 }throw std::invalid_argument("kind");}
 const char *sql_function(Kind kind,const d::LogicalType &type){switch(kind){case Kind::Length:return type.id()==d::LogicalTypeId::BLOB?"octet_length":"length";case Kind::BitLength:return "bit_length";case Kind::OctetLength:return type.id()==d::LogicalTypeId::VARCHAR?"strlen":"octet_length";case Kind::Ascii:return "ascii";case Kind::Chr:return "chr";}throw std::invalid_argument("kind");}
 void compare(Fixture &f,Kind kind,const std::string &source){
     auto input=f.connection.Query("SELECT v FROM "+source);check(!input->HasError(),"string unary input fixture");
-    auto a=attr("v",true,input->GetTypes()[0]);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{a});Rows rows;for(size_t i=0;i<input->RowCount();++i)rows.push_back({input->Collection().GetValue(0,i)});
+    auto a=attr("v",true,input->GetTypes()[0]);Plan leaf=planning_node<c::LocalRelation>(Attrs{a});Rows rows;for(size_t i=0;i<input->RowCount();++i)rows.push_back({input->Collection().GetValue(0,i)});
     auto expression=bind_expression(f,kind,a);auto expected=f.connection.Query(std::string("SELECT ")+sql_function(kind,a->data_type())+"(v) FROM "+source);expected->Complete();check(!expected->HasError(),"string unary SQL oracle");
     check(expression->data_type().EqualsIncludingCollation(expected->GetTypes()[0]),"native string unary result type");std::vector<std::string> values;for(size_t i=0;i<expected->RowCount();++i)values.push_back(expected->Collection().GetValue(0,i).ToString());
     check(execute_branch(f,project(expression,leaf),leaf,rows)==values,"string unary full serialized Task values/NULL/duplicates");
@@ -133,16 +183,23 @@ void source_examples(Fixture &f){
     for(int code:{-9,55296,1114112}){
         auto expression=bind_expression(f,Kind::Chr,number(code));check(expression->throwable(),"native Chr is fallible");rejects([&]{f.compiler.evaluate_constant(expression);},"Invalid UTF8 Codepoint");
         auto sql=f.connection.Query("SELECT chr("+std::to_string(code)+")");check(sql->HasError(),"native SQL rejects invalid Unicode codepoint");
-        auto a=attr("v",false);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{a});rejects([&]{execute_branch(f,project(bind_expression(f,Kind::Chr,a),leaf),leaf,Rows{{d::Value::INTEGER(code)}});},"Invalid UTF8 Codepoint");
+        auto a=attr("v",false);Plan leaf=planning_node<c::LocalRelation>(Attrs{a});rejects([&]{execute_branch(f,project(bind_expression(f,Kind::Chr,a),leaf),leaf,Rows{{d::Value::INTEGER(code)}});},"Invalid UTF8 Codepoint");
     }
 }
 class Lookalike final:public c::NativeStringUnaryDefinition{
-public:explicit Lookalike(std::shared_ptr<const c::NativeStringUnaryDefinition> original):original_(std::move(original)){}
-    Kind kind()const override{return original_->kind();}bool null_intolerant()const override{return original_->null_intolerant();}bool result_nullable()const override{return original_->result_nullable();}
-    std::vector<c::AnnotatedType> input_types()const override{return original_->input_types();}const c::AnnotatedType &result_type()const override{return original_->result_type();}const std::string &debug_name()const override{return original_->debug_name();}
-    bool deterministic()const override{return original_->deterministic();}bool throwable()const override{return original_->throwable();}
-    bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return original_->hash_code();}
-private:const std::shared_ptr<const c::NativeStringUnaryDefinition> original_;
+    using Fields=c::PlanningFields<cppgc::Member<const c::NativeStringUnaryDefinition>>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Lookalike>;
+    static GCArgs prepare(Access &access,e::PlanningBorrow<const c::NativeStringUnaryDefinition> original){return {Fields(std::make_tuple(access.member(original)))};}
+    e::PlanningBorrow<const c::NativeStringUnaryDefinition> original()const{auto access=e::CurrentAccess::get();return access.local(fields_.get<0>());}
+public:
+    Lookalike(Access &access,GCArgs &&args)noexcept:NativeStringUnaryDefinition(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{NativeStringUnaryDefinition::Trace(visitor);fields_.Trace(visitor);}
+    Kind kind()const override{return original()->kind();}bool null_intolerant()const override{return original()->null_intolerant();}bool result_nullable()const override{return original()->result_nullable();}
+    std::vector<c::AnnotatedType> input_types()const override{return original()->input_types();}const c::AnnotatedType &result_type()const override{return original()->result_type();}const std::string &debug_name()const override{return original()->debug_name();}
+    bool deterministic()const override{return original()->deterministic();}bool throwable()const override{return original()->throwable();}
+    bool equals(const c::NativeScalarFunction &other)const override{return this==&other;}size_t hash_code()const override{return original()->hash_code();}
+private:Fields fields_;
 };
 void contracts(Fixture &f){
     for(auto kind:{Kind::Length,Kind::BitLength,Kind::OctetLength,Kind::Ascii,Kind::Chr}){
@@ -152,44 +209,44 @@ void contracts(Fixture &f){
         c::Origin origin;origin.line=23;auto source=c::CurrentOrigin::with_origin(origin,[&]{return raw(kind,input);});const c::TreeNodeTag<std::string> tag{"string-unary"};source->set_tag_value(tag,std::string("kept"));
         Expr bound;
         switch(kind){
-case Kind::Length:bound=cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::Length>(source));break;
-case Kind::BitLength:bound=cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::BitLength>(source));break;
-case Kind::OctetLength:bound=cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::OctetLength>(source));break;
-case Kind::Ascii:bound=cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::Ascii>(source));break;
-case Kind::Chr:bound=cspark::bind_native_string_unary(f.connection,std::dynamic_pointer_cast<const c::Chr>(source));break;
+case Kind::Length:bound=cspark::bind_native_string_unary(f.connection,planning_cast<const c::Length>(source));break;
+case Kind::BitLength:bound=cspark::bind_native_string_unary(f.connection,planning_cast<const c::BitLength>(source));break;
+case Kind::OctetLength:bound=cspark::bind_native_string_unary(f.connection,planning_cast<const c::OctetLength>(source));break;
+case Kind::Ascii:bound=cspark::bind_native_string_unary(f.connection,planning_cast<const c::Ascii>(source));break;
+case Kind::Chr:bound=cspark::bind_native_string_unary(f.connection,planning_cast<const c::Chr>(source));break;
         }
         check(bound->origin().line==23&&bound->get_tag_value(tag)==std::optional<std::string>{"kept"},"native string unary binding preserves Origin/tag");
-        auto a=attr("v",true,kind==Kind::Chr?d::LogicalType::INTEGER:d::LogicalType::VARCHAR);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{a});auto nested=bind_expression(f,kind,std::make_shared<c::If>(c::Literal::true_literal(),a,input));
+        auto a=attr("v",true,kind==Kind::Chr?d::LogicalType::INTEGER:d::LogicalType::VARCHAR);Plan leaf=planning_node<c::LocalRelation>(Attrs{a});auto nested=bind_expression(f,kind,planning_node<c::If>(c::Literal::true_literal(),a,input));
         auto expected=f.compiler.evaluate_constant(expression).ToString();check(execute_branch(f,project(nested,leaf),leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}})==std::vector<std::string>{expected},"string unary compiles full child expression");
-        auto fail=f.compiler.bind_cast(std::make_shared<c::Cast>(literal(d::Value("bad")),d::LogicalType::INTEGER));Expr inactive_input=kind==Kind::Chr?fail:f.compiler.bind_cast(std::make_shared<c::Cast>(fail,d::LogicalType::VARCHAR));
-        auto branch=std::make_shared<c::If>(c::Literal::true_literal(),expression,bind_expression(f,kind,inactive_input));auto original=project(branch,leaf);c::ConstantFolding fold([&](const Expr &v){return f.compiler.evaluate_for_folding(v);});auto optimized=fold.apply(original);
-        check(bool(std::dynamic_pointer_cast<const c::Literal>(value(optimized))),"source ConstantFolding consumes native unary string expression");check(execute_branch(f,original,leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}})==execute_branch(f,optimized,leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}}),"string unary folding preserves unselected error");
+        auto fail=f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")),d::LogicalType::INTEGER));Expr inactive_input=kind==Kind::Chr?fail:f.compiler.bind_cast(planning_node<c::Cast>(fail,d::LogicalType::VARCHAR));
+        auto branch=planning_node<c::If>(c::Literal::true_literal(),expression,bind_expression(f,kind,inactive_input));auto original=project(branch,leaf);auto fold=folding(f);auto optimized=fold->apply(original);
+        check(bool(planning_cast<const c::Literal>(value(optimized))),"source ConstantFolding consumes native unary string expression");check(execute_branch(f,original,leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}})==execute_branch(f,optimized,leaf,Rows{{kind==Kind::Chr?d::Value::INTEGER(65):d::Value("abc")}}),"string unary folding preserves unselected error");
     }
-    auto length=std::dynamic_pointer_cast<const c::Length>(bind_expression(f,Kind::Length,literal(d::Value("abc"))));auto fake=std::make_shared<c::Length>(length->child(),std::make_shared<Lookalike>(length->function()));check(fake->resolved(),"fake unary provider can copy type facts");rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
-    auto wrong=std::make_shared<c::BitLength>(length->child(),length->function());check(!wrong->resolved(),"independent source node kinds cannot share binding");
+    auto length=planning_cast<const c::Length>(bind_expression(f,Kind::Length,literal(d::Value("abc"))));auto fake=planning_node<c::Length>(length->child(),planning_node<Lookalike>(length->function()));check(fake->resolved(),"fake unary provider can copy type facts");rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
+    auto wrong=planning_node<c::BitLength>(length->child(),length->function());check(!wrong->resolved(),"independent source node kinds cannot share binding");
     for(auto kind:{Kind::Length,Kind::BitLength,Kind::OctetLength,Kind::Ascii}){
         rejects([&]{bind_expression(f,kind,number(1));},"UNEXPECTED_INPUT_TYPE");rejects([&]{bind_expression(f,kind,literal(d::Value::LIST(d::LogicalType::INTEGER,{d::Value::INTEGER(1)})));},"UNEXPECTED_INPUT_TYPE");
     }
     rejects([&]{bind_expression(f,Kind::Ascii,literal(d::Value::BLOB("x")));},"UNEXPECTED_INPUT_TYPE");rejects([&]{bind_expression(f,Kind::Chr,literal(d::Value::DOUBLE(65)));},"UNEXPECTED_INPUT_TYPE");
     rejects([&]{bind_expression(f,Kind::Chr,literal(d::Value::BIGINT(65)));},"No function matches");
-    auto chr=bind_expression(f,Kind::Chr,number(65));check(dynamic_cast<const c::DefaultStringProducingExpression *>(chr.get())!=nullptr,"Chr preserves source string-producing trait");
+    auto chr=bind_expression(f,Kind::Chr,number(65));check(dynamic_cast<const c::DefaultStringProducingExpression *>(chr.operator->())!=nullptr,"Chr preserves source string-producing trait");
 }
 bool null_cast(d::Vector &,d::Vector &result,d::idx_t count,d::CastParameters &){result.Reference(d::Value(result.GetType()),d::count_t(count));return true;}
 void custom_cast(){
     Fixture f;d::CastFunctionSet::Get(*f.connection.context).RegisterCastFunction(d::LogicalType::SMALLINT,d::LogicalType::INTEGER,d::BoundCastInfo(null_cast),1);
-    auto a=attr("v",false,d::LogicalType::SMALLINT);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{a});auto expression=bind_expression(f,Kind::Chr,a);
+    auto a=attr("v",false,d::LogicalType::SMALLINT);Plan leaf=planning_node<c::LocalRelation>(Attrs{a});auto expression=bind_expression(f,Kind::Chr,a);
     check(expression->nullable(),"native implicit cast can introduce NULL into Chr");
-    check(execute_branch(f,project(std::make_shared<c::IsNull>(expression),leaf),leaf,Rows{{d::Value::SMALLINT(65)}})==std::vector<std::string>{"true"},"native cast NULL remains observable through complete string Task");
+    check(execute_branch(f,project(planning_node<c::IsNull>(expression),leaf),leaf,Rows{{d::Value::SMALLINT(65)}})==std::vector<std::string>{"true"},"native cast NULL remains observable through complete string Task");
 }
 void restoration(){
     for(auto kind:{Kind::Length,Kind::BitLength,Kind::OctetLength,Kind::Ascii,Kind::Chr}){
         Expr frozen;{Fixture producer;frozen=bind_expression(producer,kind,kind==Kind::Chr?number(937):literal(d::Value("a花花c")));}
         Fixture consumer;auto expected=consumer.connection.Query(std::string("SELECT ")+sql_function(kind,kind==Kind::Chr?d::LogicalType::INTEGER:d::LogicalType::VARCHAR)+(kind==Kind::Chr?"(937)":"('a花花c')"));check(!expected->HasError(),"new instance native string unary oracle");
         check(consumer.compiler.evaluate_constant(frozen)==expected->Collection().GetValue(0,0),"string unary restores and executes after producer destruction");
-        auto a=attr("v");Plan leaf=std::make_shared<c::LocalRelation>(Attrs{a});check(execute_branch(consumer,project(frozen,leaf),leaf,Rows{{1}})==std::vector<std::string>{expected->Collection().GetValue(0,0).ToString()},"new instance complete string unary Task plan restoration");
+        auto a=attr("v");Plan leaf=planning_node<c::LocalRelation>(Attrs{a});check(execute_branch(consumer,project(frozen,leaf),leaf,Rows{{1}})==std::vector<std::string>{expected->Collection().GetValue(0,0).ToString()},"new instance complete string unary Task plan restoration");
         auto set=consumer.connection.Query("SET default_collation='nocase'");check(!set->HasError(),"change unary string collation environment");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"default collation environment changed");
         set=consumer.connection.Query("SET default_collation=''");check(!set->HasError(),"reset unary string collation");set=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!set->HasError(),"change unary string dialect");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"binding environment changed");
     }
 }
 } // namespace
-int main(){try{Fixture f;matrix(f);source_examples(f);contracts(f);custom_cast();restoration();std::cout<<"Native unary string expressions passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{e::PlanningHeapHost host;host.invoke([](Access &){Fixture f;matrix(f);source_examples(f);contracts(f);custom_cast();restoration();});host.close();std::cout<<"Native unary string expressions passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
