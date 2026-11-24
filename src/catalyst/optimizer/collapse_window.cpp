@@ -36,19 +36,21 @@ LogicalPlan::Ptr CollapseWindow::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null CollapseWindow plan");
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::WINDOW); },
         rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        const auto outer = std::dynamic_pointer_cast<const Window>(node);
+        const auto outer = CurrentAccess::get().cast<const Window>(node);
         if (!outer) return {};
-        const auto project = std::dynamic_pointer_cast<const Project>(outer->child());
-        const auto inner = std::dynamic_pointer_cast<const Window>(project ? project->child() : outer->child());
+        const auto project = CurrentAccess::get().cast<const Project>(outer->child());
+        const auto inner = CurrentAccess::get().cast<const Window>(project ? project->child() : outer->child());
         if (!inner || !windows_compatible(*outer, *inner)) return {};
         if (project && !outer->references().subset_of(inner->child()->output_set())) return {};
         auto expressions = inner->window_expressions();
-        expressions.insert(expressions.end(), outer->window_expressions().begin(), outer->window_expressions().end());
-        auto merged = std::make_shared<Window>(expressions, outer->partition_spec(), outer->order_spec(), inner->child(), outer->hint());
+        const auto outer_expressions = outer->window_expressions();
+        expressions.insert(expressions.end(), outer_expressions.begin(), outer_expressions.end());
+        auto merged = [&] { auto access = CurrentAccess::get(); return NodeFactory<Window>::make(access, expressions, outer->partition_spec(), outer->order_spec(), inner->child(), outer->hint()); }();
         if (!project) return merged;
-        auto projects = project->project_list();
+        const auto projects_view = project->project_list();
+        Project::ProjectList projects(projects_view.begin(), projects_view.end());
         for (const auto &attribute : outer->window_output_set().to_seq()) projects.push_back(attribute);
-        return std::make_shared<Project>(projects, merged, project->projection_options());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, projects, merged, project->projection_options()); }();
     });
 }
 } // namespace cspark::catalyst

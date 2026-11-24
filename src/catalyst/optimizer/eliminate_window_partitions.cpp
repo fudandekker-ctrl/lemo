@@ -32,30 +32,30 @@ LogicalPlan::Ptr EliminateWindowPartitions::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null EliminateWindowPartitions plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::WINDOW); },
         rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        const auto window = std::dynamic_pointer_cast<const Window>(node);
+        const auto window = CurrentAccess::get().cast<const Window>(node);
         if (!window || !has_foldable(window->partition_spec())) return {};
         Window::WindowExpressions expressions;
         for (const auto &expression : window->window_expressions()) {
             const auto rewritten = expression->transform_down_with_pruning(
                 [](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::WINDOW_EXPRESSION); },
                 unknown_rule_id, [](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
-                const auto window_expression = std::dynamic_pointer_cast<const WindowExpression>(node);
+                const auto window_expression = CurrentAccess::get().cast<const WindowExpression>(node);
                 if (!window_expression) return {};
                 const auto spec = window_expression->window_spec();
-                if (!has_foldable(spec->partition_spec())) return {};
+                if (!has_foldable(spec->partition_spec().to_vector())) return {};
                 auto replacement = CurrentOrigin::with_origin(spec->origin(), [&] {
-                    return std::make_shared<WindowSpecDefinition>(without_foldable(spec->partition_spec()),
-                        spec->order_spec(), spec->frame_specification(), spec->native_binding());
+                    return [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowSpecDefinition>::make(access, without_foldable(spec->partition_spec().to_vector()),
+                        spec->order_spec().to_vector(), spec->frame_specification(), spec->native_binding()); }();
                 });
                 replacement->copy_tags_from(*spec);
                 return window_expression->with_new_children({window_expression->window_function(), replacement});
             });
-            const auto named = std::dynamic_pointer_cast<const NamedExpression>(rewritten);
+            const auto named = CurrentAccess::get().cast<const NamedExpression>(rewritten);
             if (!named) throw std::logic_error("EliminateWindowPartitions must preserve named window output");
             expressions.push_back(named);
         }
-        return std::make_shared<Window>(expressions, without_foldable(window->partition_spec()), window->order_spec(),
-                                        window->child(), window->hint());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Window>::make(access, expressions, without_foldable(window->partition_spec()), window->order_spec(),
+                                        window->child(), window->hint()); }();
     });
 }
 } // namespace cspark::catalyst

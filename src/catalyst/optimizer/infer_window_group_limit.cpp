@@ -40,7 +40,7 @@ std::optional<int32_t> InferWindowGroupLimit::extract_limits(const Expression::P
     if (!condition || !attr) throw std::invalid_argument("InferWindowGroupLimit extract_limits requires condition and attribute");
     std::optional<int32_t> result;
     for (const auto &predicate : split_conjunctive_predicates(condition)) {
-        const auto *comparison = dynamic_cast<const BinaryComparison *>(predicate.get());
+        const auto *comparison = dynamic_cast<const BinaryComparison *>([&] { const auto planning_checked_borrow = predicate; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!comparison) continue;
         const bool equal = dynamic_cast<const EqualTo *>(comparison);
         const bool less = dynamic_cast<const LessThan *>(comparison);
@@ -61,16 +61,16 @@ std::optional<int32_t> InferWindowGroupLimit::extract_limits(const Expression::P
     return result;
 }
 bool InferWindowGroupLimit::is_expanding_window(const NamedExpression::Ptr &named) {
-    const auto *alias = dynamic_cast<const Alias *>(named.get());
-    const auto *window = alias ? dynamic_cast<const WindowExpression *>(alias->child().get()) : nullptr;
-    if (!window || dynamic_cast<const SizeBasedWindowFunction *>(window->window_function().get())) return false;
-    const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>(window->window_spec()->frame_specification().get());
-    return frame && frame->frame_type() == RowFrame && dynamic_cast<const UnboundedPreceding *>(frame->lower().get()) &&
-        dynamic_cast<const CurrentRow *>(frame->upper().get());
+    const auto *alias = dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = named; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+    const auto *window = alias ? dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = alias->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) : nullptr;
+    if (!window || dynamic_cast<const SizeBasedWindowFunction *>([&] { const auto planning_checked_borrow = window->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
+    const auto *frame = dynamic_cast<const SpecifiedWindowFrame *>([&] { const auto planning_checked_borrow = window->window_spec()->frame_specification(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+    return frame && frame->frame_type() == RowFrame && dynamic_cast<const UnboundedPreceding *>([&] { const auto planning_checked_borrow = frame->lower(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) &&
+        dynamic_cast<const CurrentRow *>([&] { const auto planning_checked_borrow = frame->upper(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
 }
 bool InferWindowGroupLimit::supports(const Expression::Ptr &function) {
-    return dynamic_cast<const RowNumber *>(function.get()) || dynamic_cast<const Rank *>(function.get()) ||
-        dynamic_cast<const DenseRank *>(function.get());
+    return dynamic_cast<const RowNumber *>([&] { const auto planning_checked_borrow = function; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Rank *>([&] { const auto planning_checked_borrow = function; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const DenseRank *>([&] { const auto planning_checked_borrow = function; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
 }
 LogicalPlan::Ptr InferWindowGroupLimit::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null InferWindowGroupLimit plan");
@@ -78,18 +78,18 @@ LogicalPlan::Ptr InferWindowGroupLimit::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_all_patterns({TreePattern::FILTER, TreePattern::WINDOW});
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto *filter = dynamic_cast<const Filter *>(node.get());
-        const auto *window = filter ? dynamic_cast<const Window *>(filter->child().get()) : nullptr;
-        if (!window || dynamic_cast<const WindowGroupLimit *>(window->child().get()) || window->order_spec().empty() ||
-            !std::all_of(window->window_expressions().begin(), window->window_expressions().end(), is_expanding_window)) return {};
+        const auto *filter = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+        const auto *window = filter ? dynamic_cast<const Window *>([&] { const auto planning_checked_borrow = filter->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) : nullptr;
+        if (!window || dynamic_cast<const WindowGroupLimit *>([&] { const auto planning_checked_borrow = window->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || window->order_spec().empty() ||
+            ![&] { const auto planning_range_0 = window->window_expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(), is_expanding_window); }()) return {};
         using Candidate = std::pair<int32_t, Expression::Ptr>;
         std::vector<Candidate> row_numbers, others;
         for (const auto &named : window->window_expressions()) {
-            const auto *alias = dynamic_cast<const Alias *>(named.get());
-            const auto *expression = dynamic_cast<const WindowExpression *>(alias->child().get());
+            const auto *alias = dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = named; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+            const auto *expression = dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = alias->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
             if (!supports(expression->window_function())) continue;
             const auto limit = extract_limits(filter->condition(), alias->to_attribute());
-            if (limit) (dynamic_cast<const RowNumber *>(expression->window_function().get()) ? row_numbers : others)
+            if (limit) (dynamic_cast<const RowNumber *>([&] { const auto planning_checked_borrow = expression->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ? row_numbers : others)
                 .emplace_back(*limit, expression->window_function());
         }
         const auto &candidates = row_numbers.empty() ? others : row_numbers;
@@ -100,13 +100,13 @@ LogicalPlan::Ptr InferWindowGroupLimit::apply(const Ptr &plan) const {
         const int32_t limit = selected.first;
         const auto maximum = window->child()->max_rows();
         if (limit > options_value().threshold || (maximum && *maximum <= limit)) return {};
-        if (limit <= 0) return std::make_shared<LocalRelation>(filter->output(), nullptr, filter->is_streaming());
+        if (limit <= 0) return [&] { auto access = CurrentAccess::get(); return NodeFactory<LocalRelation>::make(access, filter->output(), nullptr, filter->is_streaming()); }();
         Ptr replacement;
-        if (dynamic_cast<const RowNumber *>(selected.second.get()) && window->partition_spec().empty() &&
+        if (dynamic_cast<const RowNumber *>([&] { const auto planning_checked_borrow = selected.second; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && window->partition_spec().empty() &&
             limit < options_value().top_k_sort_fallback_threshold) {
-            replacement = Limit::apply(std::make_shared<Literal>(duckdb::Value::INTEGER(limit)), filter->child());
+            replacement = Limit::apply([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(limit)); }(), filter->child());
         } else {
-            auto bounded = std::make_shared<WindowGroupLimit>(window->partition_spec(), window->order_spec(), selected.second, limit, window->child());
+            auto bounded = [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowGroupLimit>::make(access, window->partition_spec(), window->order_spec(), selected.second, limit, window->child()); }();
             replacement = window->with_new_children({bounded});
         }
         return filter->with_new_children({replacement});
