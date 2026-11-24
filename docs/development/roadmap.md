@@ -142,10 +142,10 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 |---|---|---|---|
 | trees、expressions-core、query-plan及图寿命 / planning_heap_contract | 固定collector构建闭包、Root/Member真实消费者；并行核身份/输出映射独立缺口 | collector安装与图节点迁移等待新增依赖/终结合同确认；普通身份消费者取证不等待 | 成熟依赖选择、Root/Member/Borrow公共合同 |
 | 规划运行基础、请求作用域 / planning_owner_executor_impl | callable真实捕获在owner销毁且早于future完成，代码/测试已交；下一owner startup/teardown提案 | heap lifecycle hook等待heap公共关闭顺序；当前捕获修复独立可提交 | executor公共hook及进程/heap寿命 |
-| Session、Analyzer、resolver/catalog、QueryExecution入口 / planning_compile_context | 已验证生产并发入口；正在补真实QE分析失败诊断的Session活动上下文恢复，准备句柄首片签名 | 图Ptr迁移依赖成熟heap；不存在的ConcreteSubqueryExec不列迁移任务 | 跨模块句柄与Session服务边界 |
-| 规则执行、默认Optimizer、statistics/CBO / aqe_next_control_evidence | fixed rows桥已验证；立即接已有native bind_least到生产settings并补默认Limit链测试 | Reorder/Rand/Object原资格仍归原owner待决，不扩大支持政策 | 新资格/公共服务改变；普通既有binder接线负责人决定 |
+| Session、Analyzer、resolver/catalog、QueryExecution入口 / planning_compile_context | 生产并发入口及失败诊断scope已验证；准备句柄首片签名，暂无第二个不扩域的代码ready包 | 图Ptr迁移依赖成熟heap；不存在的ConcreteSubqueryExec不列迁移任务 | 跨模块句柄与Session服务边界 |
+| 规则执行、默认Optimizer、statistics/CBO / aqe_next_control_evidence | fixed rows/Least/mixed空聚合已按所选证据验证；独立worktree接六CBO配置与同一统计快照 | Reorder/Rand/Object原资格仍归原owner待决，不扩大支持政策 | 新资格/公共服务改变；普通既有binder接线负责人决定 |
 | Planner、物理属性/preparations、RDD→Task / cppgc_runtime_evidence | owner observer代理已验证；Task冻结/必要准备核查无新确定缺陷；提前取证SortAggregate真实backend/phase/order合同 | SMJ codec、zero-domain、Expand原公共待决；具体包另按真实接口说明 | 跨模块协议、执行阶段、分布权威 |
-| 运行RDD/Stage/Task、调度、Shuffle恢复/AQE交接 / aqe_graph_lifetime_evidence | 准备真实Worker running后Native Result Job取消/排空/解绑见证，先核稳定fixture gate | 规划回链依赖heap；运行取消/终态等只按实际依赖判断，不整体暂停 | 状态权威、恢复语义与发布合同 |
+| 运行RDD/Stage/Task、调度、Shuffle恢复/AQE交接 / aqe_graph_lifetime_evidence | 真实running取消/排空/解绑见证已验证；完整Task.run依赖metrics恢复与异常附属信息合同 | 规划回链依赖heap；运行取消/终态等只按实际依赖判断，不整体暂停 | 状态权威、恢复语义与发布合同 |
 
 各负责人持续维护本组ready/提前取证/具体blocked队列，模块内可按总16额度分派实现/测试准备/独立取证并先收敛调用方、测试和原owner文档；交付后主动安排下一ready项，不等待主线程逐项续派。根统一CMake、公共接口、唯一进度与最终提交/制品资源，禁止互改归属文件或建立平行权威。完整包先本地提交标未验证，集中里程碑再验证；受验快照固定后下一实现必须隔离。当前不启动新回归，已验证切片与本次新捕获修复分开记录。
 
@@ -504,3 +504,5 @@ Optimizer负责人第三完整包交付：为Before已支持mixed Aggregate接�
 网络身份失败已由精确诊断核清：同名ingress Project Alias(key#232)#234被原RemoveRedundantAliases合法消除，父Aggregate经原AttributeMap重写为#232。fixture现从优化前真实Alias.child独立提取expected并验证原可剥资格，严格核grouping/output源ExprId与所有类型/注解；其它聚合Alias保原身份，不泛化允许ID变。产品未改，接续仅network+doc补验。基础负责人同时修原QueryPlan owner中过期canonical执行门禁结论，源码已有门禁，未扩大验证声明。
 
 五包主干里程碑已具范围匹配证据：executor捕获/Session诊断/running-cancel AQE/模块边界用[集中r2](../../runs/test-runner/20261124-module-rollup-r2/report.json)四项通过；Least及mixed默认Optimizer用[r3](../../runs/test-runner/20261124-module-rollup-aggregate-r3/report.json)通过；mixed网络完整袋/类型/四场景逐个重放用[r4](../../runs/test-runner/20261124-module-aggregate-identity-r4/report.json)通过。documentation各报告分别标实际结果。最终行为18dffeab，隔离review复审通过无剩余可操作问题；初始fixture编译、DOUBLE SUM资格、group Alias expected错误均留原失败，未改产品guard/映射以适配测试。未重新运行PG，旧PG只作旧制品证据，不宣称本轮正式入口全覆盖。模块不升级整体闭合，下一关键路径仍collector/Root-Member/实际失败链；独立CBO配置供给和SortAggregate现RegionIR接缝提案继续收敛。
+
+下一滚动批次实际安排：Optimizer负责人在独立worktree /Users/dekker/.codex/worktrees/spark-lp-ep-optimizer/cspark（codex/spark-cbo-config，base c995d340）实现六固定CBO配置getter/typed entries、同query StatisticsOptions快照与现漂移guard、默认三fixedScan真实消费；默认off不变，代码/测试/owner模块内收敛后交完整commit。主线程已确定query级冻结兼容现ANSI/case合同，不新增全局provider。粗估1–2轮实现整合，是否需额外原生比较资格由真实测试决定，不折算日期。物理负责人并行把现RegionIR core→local Sort完整提案归原spark-plan owner，backend/phase证书公共扩展需具体讨论；collector新增依赖确认仍pending，首次build/ABI闭包仍不确定，Root/Member未实施。主线程无活动runner，不将只读提案记代码完成。
