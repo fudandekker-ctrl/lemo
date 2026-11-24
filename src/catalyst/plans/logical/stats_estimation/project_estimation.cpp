@@ -22,7 +22,7 @@ std::optional<Statistics> ProjectEstimation::estimate(const Project &project, co
     if (!EstimationUtils::row_counts_exist({project.child()}, options)) return {};
     const auto child = project.child()->stats(options);
     const auto rows = child.row_count.value();
-    const auto aliases = EstimationUtils::get_alias_stats(project.expressions(), child.attribute_stats, rows, options.constant_evaluator);
+    const auto aliases = EstimationUtils::get_alias_stats(project.expressions().to_vector(), child.attribute_stats, rows, options.constant_evaluator);
     auto entries = child.attribute_stats.iterator();
     entries.insert(entries.end(), aliases.begin(), aliases.end());
     const auto output_stats = EstimationUtils::get_output_map(AttributeMap<ColumnStat>(std::move(entries)), project.output());

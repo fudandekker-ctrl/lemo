@@ -187,7 +187,12 @@ private:
             if (ndv.convert_to<double>() == 0 || !column.min || !column.max) return 0.0;
             const auto interval = ValueInterval::create(column.min, column.max, attribute->data_type());
             std::vector<const duckdb::Value *> valid;
-            for (const auto &value : values) if (!value.IsNull() && interval->contains(Literal(value))) valid.push_back(&value);
+            for (const auto &value : values) {
+                if (value.IsNull()) continue;
+                auto access = CurrentAccess::get();
+                const auto literal = NodeFactory<Literal>::make(access, value);
+                if (interval->contains(*literal)) valid.push_back(&value);
+            }
             if (valid.empty()) return 0.0;
             auto minimum = valid.front(), maximum = valid.front();
             double maximum_key = EstimationUtils::to_double(*maximum, attribute->data_type());

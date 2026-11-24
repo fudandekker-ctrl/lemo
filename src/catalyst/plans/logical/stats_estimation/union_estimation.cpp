@@ -116,7 +116,7 @@ std::optional<Statistics> UnionEstimation::estimate(const Union &plan, const Sta
     BigInt bytes = 0;
     for (const auto &child : plan.children()) bytes += child->stats(options).size_in_bytes;
     std::optional<BigInt> rows;
-    if (EstimationUtils::row_counts_exist(plan.children(), options)) {
+    if (EstimationUtils::row_counts_exist(plan.children().to_vector(), options)) {
         rows = 0;
         for (const auto &child : plan.children()) *rows += child->stats(options).row_count.value();
     }

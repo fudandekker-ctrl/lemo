@@ -38,7 +38,7 @@ std::optional<Statistics> AggregateEstimation::estimate(const Aggregate &aggrega
     }
     if (aggregate.grouping_expressions().empty()) rows = 1;
     else if (child.row_count.value() < rows) rows = child.row_count.value();
-    const auto aliases = EstimationUtils::get_alias_stats(aggregate.expressions(), child.attribute_stats, rows, options.constant_evaluator);
+    const auto aliases = EstimationUtils::get_alias_stats(aggregate.expressions().to_vector(), child.attribute_stats, rows, options.constant_evaluator);
     auto entries = child.attribute_stats.iterator();
     entries.insert(entries.end(), aliases.begin(), aliases.end());
     const auto output_stats = EstimationUtils::get_output_map(AttributeMap<ColumnStat>(std::move(entries)), aggregate.output());
