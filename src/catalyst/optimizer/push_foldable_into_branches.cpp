@@ -57,39 +57,39 @@ Expr push_case(const CaseWhen &branch, const Push &push) {
     CaseWhen::Branches branches;
     for (const auto &item : branch.branches()) branches.emplace_back(item.first,push(item.second));
     auto fallback = branch.else_value();
-    if (!fallback) fallback = std::make_shared<Literal>(duckdb::Value(branch.data_type()),branch.type_annotations());
-    return std::make_shared<CaseWhen>(std::move(branches),push(fallback));
+    if (!fallback) fallback = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(branch.data_type()),branch.type_annotations()); }();
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhen>::make(access, std::move(branches),push(fallback)); }();
 }
 std::optional<Expr> rewrite(const Expr &expression) {
-    if (const auto *unary = dynamic_cast<const UnaryExpression *>(expression.get());
+    if (const auto *unary = dynamic_cast<const UnaryExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         unary && supported_unary_expression(*unary)) {
         const auto push = [&](const Expr &value) { return expression->with_new_children({value}); };
-        if (const auto *branch = dynamic_cast<const If *>(unary->child().get()); branch && at_most_one_unfoldable(*branch))
+        if (const auto *branch = dynamic_cast<const If *>([&] { const auto planning_checked_borrow = unary->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); branch && at_most_one_unfoldable(*branch))
             return push_if(*branch,push);
-        if (const auto *branch = dynamic_cast<const CaseWhen *>(unary->child().get()); branch && at_most_one_unfoldable(*branch))
+        if (const auto *branch = dynamic_cast<const CaseWhen *>([&] { const auto planning_checked_borrow = unary->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); branch && at_most_one_unfoldable(*branch))
             return push_case(*branch,push);
     }
     const auto binary = SupportedBinaryExpr::unapply(expression);
     if (!binary) return {};
     const auto push_left = [&](const Expr &value) { return expression->with_new_children({value,binary->right}); };
     const auto push_right = [&](const Expr &value) { return expression->with_new_children({binary->left,value}); };
-    if (const auto *branch = dynamic_cast<const If *>(binary->left.get());
+    if (const auto *branch = dynamic_cast<const If *>([&] { const auto planning_checked_borrow = binary->left; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         branch && binary->right->foldable() && at_most_one_unfoldable(*branch)) return push_if(*branch,push_left);
-    if (const auto *branch = dynamic_cast<const If *>(binary->right.get());
+    if (const auto *branch = dynamic_cast<const If *>([&] { const auto planning_checked_borrow = binary->right; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         branch && binary->left->foldable() && at_most_one_unfoldable(*branch)) return push_if(*branch,push_right);
-    if (const auto *branch = dynamic_cast<const CaseWhen *>(binary->left.get());
+    if (const auto *branch = dynamic_cast<const CaseWhen *>([&] { const auto planning_checked_borrow = binary->left; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         branch && binary->right->foldable() && at_most_one_unfoldable(*branch)) return push_case(*branch,push_left);
-    if (const auto *branch = dynamic_cast<const CaseWhen *>(binary->right.get());
+    if (const auto *branch = dynamic_cast<const CaseWhen *>([&] { const auto planning_checked_borrow = binary->right; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         branch && binary->left->foldable() && at_most_one_unfoldable(*branch)) return push_case(*branch,push_right);
     return {};
 }
 }
 std::optional<SupportedBinaryExpr::Match> SupportedBinaryExpr::unapply(const Expression::Ptr &expression) {
     if (!expression) return {};
-    if (dynamic_cast<const BinaryComparison *>(expression.get()) || dynamic_cast<const StringPredicate *>(expression.get()) ||
-        dynamic_cast<const BinaryArithmetic *>(expression.get()) || dynamic_cast<const BinaryMathExpression *>(expression.get()) ||
-        dynamic_cast<const RoundBase *>(expression.get())) {
-        return Match{expression,expression->children().at(0),expression->children().at(1)};
+    if (dynamic_cast<const BinaryComparison *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const StringPredicate *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const BinaryArithmetic *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const BinaryMathExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+        dynamic_cast<const RoundBase *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
+        return Match{expression,expression->children()[0],expression->children()[1]};
     }
     // Source StringRegexExpression, date/time, FindInSet and StaticInvoke
     // BinaryPredicate families await their permanent nodes/native adapters.

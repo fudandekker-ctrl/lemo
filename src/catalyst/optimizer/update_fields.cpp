@@ -24,7 +24,7 @@ PlanningBorrow<const UpdateFields> OptimizeUpdateFields::prepare(const UpdateFie
     if (!original.native_binding()) return result;
     if (!binder_value()) throw std::logic_error("OptimizeUpdateFields requires native binding service");
     auto bound = binder_value()(result);
-    if (!bound || !std::equal(bound->children().begin(), bound->children().end(), result->children().begin(), result->children().end()) || !bound->binding_matches_input() ||
+    if (!bound || ![&] { const auto planning_range_0 = bound->children(); const auto planning_range_1 = result->children(); return std::equal(planning_range_0.begin(), planning_range_0.end(), planning_range_1.begin(), planning_range_1.end()); }() || !bound->binding_matches_input() ||
         !bound->data_type().EqualsIncludingCollation(original.data_type()) ||
         !same_type_annotations(bound->type_annotations(), original.type_annotations()))
         throw std::logic_error("UpdateFields binder changed the output contract");
@@ -57,7 +57,8 @@ std::optional<Expression::Ptr> OptimizeUpdateFields::optimize_update_fields(cons
         // that an outer update replaces. Preserve their errors and evaluation.
         if (!inner->deterministic() || inner->throwable()) return {};
         auto ops = inner->field_ops();
-        ops.insert(ops.end(), update->field_ops().begin(), update->field_ops().end());
+        const auto field_ops = update->field_ops();
+        ops.insert(ops.end(), field_ops.begin(), field_ops.end());
         return prepare(*update, inner->struct_expr(), std::move(ops));
     }
     return {};

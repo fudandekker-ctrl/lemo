@@ -22,13 +22,13 @@ LogicalPlan::Ptr RemoveLiteralFromGroupExpressions::apply(const Ptr &plan) const
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::AGGREGATE);
     }, rule_id(), [](const Ptr &p) -> std::optional<Ptr> {
-        const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(p);
+        const auto aggregate = CurrentAccess::get().cast<const Aggregate>(p);
         if (!aggregate || aggregate->grouping_expressions().empty()) return {};
         Expression::Children groups;
         for (const auto &e : aggregate->grouping_expressions()) if (!e->foldable()) groups.push_back(e);
         // Empty-input grouped aggregation must stay grouped (SPARK-17114).
-        if (groups.empty()) groups.push_back(std::make_shared<Literal>(duckdb::Value::INTEGER(0)));
-        return std::make_shared<Aggregate>(std::move(groups), aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint());
+        if (groups.empty()) groups.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(0)); }());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, std::move(groups), aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint()); }();
     });
 }
 } // namespace cspark::catalyst

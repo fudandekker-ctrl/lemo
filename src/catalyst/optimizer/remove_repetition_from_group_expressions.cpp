@@ -23,11 +23,11 @@ LogicalPlan::Ptr RemoveRepetitionFromGroupExpressions::apply(const Ptr &plan) co
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::AGGREGATE);
     }, rule_id(), [](const Ptr &p) -> std::optional<Ptr> {
-        const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(p);
+        const auto aggregate = CurrentAccess::get().cast<const Aggregate>(p);
         if (!aggregate || aggregate->grouping_expressions().size() <= 1) return {};
         const auto groups = ExpressionSet(aggregate->grouping_expressions()).iterator();
         if (groups.size() == aggregate->grouping_expressions().size()) return p;
-        return std::make_shared<Aggregate>(groups, aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, groups, aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint()); }();
     });
 }
 } // namespace cspark::catalyst
