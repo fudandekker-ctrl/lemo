@@ -21,10 +21,10 @@
 namespace cspark::catalyst {
 class AliasResolution {
 public:
-    using NamedList = std::vector<std::shared_ptr<const NamedExpression>>;
+    using NamedList = std::vector<PlanningBorrow<const NamedExpression>>;
     static bool has_unresolved_alias(const NamedList &);
     static NamedList assign_aliases(const NamedList &);
-    static Expression::Ptr resolve(const std::shared_ptr<const UnresolvedAlias> &);
+    static Expression::Ptr resolve(const PlanningBorrow<const UnresolvedAlias> &);
 private:
     static bool extract_only(const Expression::Ptr &);
 };
