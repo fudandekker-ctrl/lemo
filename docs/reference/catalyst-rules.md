@@ -1030,6 +1030,8 @@ DuckDB 资格适配有两个独立条件：binary 比较不可抛错，避免 FI
 
 反向非 NULL 事实由原生 compiler 生成，默认 false，参与 NativeComparisonBinding 身份/hash。只对已核原生 physical dispatch 且递归无 alias/UNION/显式 collation 的类型取候选，并核验实际所有 family 绑定的原始 operands 仍为0/1直接 BoundReference；session default collation 等隐式转换由实际树检查排除。尚未证明的包装/扩展类型保留原比较，不报能力缺失、不改成 Gather。原生转换 NULL 性质的更多证明可扩展此资格，不需要改关系规则。
 
+原NullDownPropagation注册夹具已迁移：非确定child、输入策略/Planner和真实六规则FixedPoint均用NodeFactory/Member；批次只保存实际受控Connection并构造显式native回调，原Fixture引用已移除。原58处check、3处rejects文本计数与全部字符串预期保留，含18组native Task、16组FILTER及UNION/嵌套NULL/错误保护；未改产品规则，尚未构建/运行，待常量/NULL整组验证。
+
 [catalyst_null_down_propagation](../../tests/duckdb/null_down_propagation_test.cpp)验证四类比较/Not、嵌套遍历、排除类别、非确定性、throwable 和缺事实保护，以及源 Once EliminateSubqueryAliases→FixedPoint(50)[NullPropagation,NullDownPropagation,ConstantFolding,SimplifyConditionals,BooleanSimplification,PruneFilters] 顺序。18 个 INTEGER/DOUBLE/Boolean 原生标量 Task 场景覆盖 NULL、重复、NaN、无穷和 signed zero；比较另有16个真实 FILTER 基数对照；STRUCT/LIST 内成员 NULL 与显式 nocase 经原生 Task 对照，隐式 default collation 只验证绑定事实与结构门禁；另以 Task 验证 UNION 反例及保持、失败转换 FILTER 前后均报错。标量结果检查类型和值，FILTER 检查选中行数；未覆盖任意扩展 callback/全部原生类型、PG SQL、多分区或恢复。默认完整 Optimizer 及生产入口尚未接通。
 
 
