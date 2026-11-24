@@ -497,7 +497,9 @@ void run(const Directory &directory) {
         {true,true,true,true,true},{true,true,true,true,false,true},{true,true,true,true,false,false,false}};
     std::vector<Built> plans;
     for(const auto &scenario:cases) {
+        std::cerr << "NATIVE_AQE phase=compile case=" << plans.size() << '\n';
         plans.push_back(compile(fixed,scenario,planning_owner));
+        std::cerr << "NATIVE_AQE phase=compiled case=" << plans.size()-1 << '\n';
         const bool retained=bool(plans.back().execution.query.adaptive->materialization_observer);
         planning_heap->collect();
         check(!retained || !plans.back().runtime.expired(),

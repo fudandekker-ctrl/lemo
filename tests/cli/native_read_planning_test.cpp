@@ -391,7 +391,9 @@ int main() {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }));
-        actual_native_owner_provenance(); contracts(); application_release_keeps_actual_observer_owner(); std::cout << "Actual native read entry composition contracts passed\n";
+        std::cerr << "NATIVE_READ phase=provenance\n"; actual_native_owner_provenance();
+        std::cerr << "NATIVE_READ phase=contracts\n"; contracts();
+        std::cerr << "NATIVE_READ phase=observer_owner_release\n"; application_release_keeps_actual_observer_owner(); std::cout << "Actual native read entry composition contracts passed\n";
     }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
