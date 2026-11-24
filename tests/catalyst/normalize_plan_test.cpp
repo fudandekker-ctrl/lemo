@@ -26,85 +26,90 @@
 #include "cspark/catalyst/expressions/lambda_function.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include <iostream>
+#include <utility>
 namespace {
 using namespace cspark::catalyst;
 namespace d = duckdb;
 using Plan = LogicalPlan::Ptr;
 using Names = Project::ProjectList;
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=CurrentAccess::get();
+    return NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
 void check(bool v,const char *message) { if (!v) throw std::runtime_error(message); }
-auto attr(const char *name="a") { return NodeFactory<AttributeReference>::make(CurrentAccess::get(),name,d::LogicalType::INTEGER); }
-auto input(AttributePtr a) { return NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{a}); }
+auto attr(const char *name="a") { return make_node<AttributeReference>(name,d::LogicalType::INTEGER); }
+auto input(AttributePtr a) { return make_node<LocalRelation>(LogicalPlan::Attributes{a}); }
 Plan normalize(Plan p) { return NormalizePlan::apply(p); }
 void identity_and_replacement() {
     auto a=attr(), b=attr();
-    auto p=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),a,"result")},input(a));
-    auto q=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),b,"result")},input(b));
+    auto p=make_node<Project>(Names{make_node<Alias>(a,"result")},input(a));
+    auto q=make_node<Project>(Names{make_node<Alias>(b,"result")},input(b));
     check(!p->fast_equals(*q) && normalize(p)->fast_equals(*normalize(q)), "distinct ExprIds normalize to equal source descriptions");
     check(p->output()[0]->expr_id()!=ExprId(0), "normalization never mutates input identity");
-    auto literal=NodeFactory<Literal>::make(CurrentAccess::get(),d::Value(1));
-    auto nested=NodeFactory<UnaryPositive>::make(CurrentAccess::get(),NodeFactory<UnaryPositive>::make(CurrentAccess::get(),literal));
-    auto runtime=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),nested,"v")},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
-    auto replaced=CurrentAccess::get().cast<const Project>(NodeFactory<ReplaceExpressions>::make(CurrentAccess::get())->apply(runtime));
+    auto literal=make_node<Literal>(d::Value(1));
+    auto nested=make_node<UnaryPositive>(make_node<UnaryPositive>(literal));
+    auto runtime=make_node<Project>(Names{make_node<Alias>(nested,"v")},make_node<OneRowRelation>());
+    auto replaced=CurrentAccess::get().cast<const Project>(make_node<ReplaceExpressions>()->apply(runtime));
     auto alias=CurrentAccess::get().cast<const Alias>(replaced->project_list()[0]);
     check(alias->child()==literal, "ReplaceExpressions recursively lowers replacement rather than using canonicalized");
-    auto plain=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),literal,"v")},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    auto plain=make_node<Project>(Names{make_node<Alias>(literal,"v")},make_node<OneRowRelation>());
     check(normalize(runtime)->fast_equals(*normalize(plain)), "replacement precedes identity normalization");
-    auto variable=NodeFactory<NamedLambdaVariable>::make(CurrentAccess::get(),"x",d::LogicalType::INTEGER,false);
-    auto lambda=NodeFactory<Project>::make(CurrentAccess::get(),Names{variable},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    auto variable=make_node<NamedLambdaVariable>("x",d::LogicalType::INTEGER,false);
+    auto lambda=make_node<Project>(Names{variable},make_node<OneRowRelation>());
     auto normalized=CurrentAccess::get().cast<const Project>(normalize(lambda));
     auto v=CurrentAccess::get().cast<const NamedLambdaVariable>(normalized->project_list()[0]);
     check(v && v->expr_id()==ExprId(0) && !v->value_identity() && variable->value_identity(), "lambda clears value identity only in normalized copy");
     auto type=d::LogicalType::STRUCT({{"n",d::LogicalType::INTEGER}});
     auto facts=TypeAnnotations::struct_type(type,{{"n",d::LogicalType::INTEGER,false,MetadataBuilder().put("nested",true).build(),{}}});
-    auto annotated=NodeFactory<AttributeReference>::make(CurrentAccess::get(),"s",type,false,MetadataBuilder().put("root",true).build(),ExprId::new_expr_id(),std::vector<std::string>{"q"},facts);
+    auto annotated=make_node<AttributeReference>("s",type,false,MetadataBuilder().put("root",true).build(),ExprId::new_expr_id(),std::vector<std::string>{"q"},facts);
     auto result=normalize(input(annotated))->output()[0];
     check(result->metadata().empty() && result->qualifier().empty() && same_type_annotations(result->type_annotations(),facts), "source removes root metadata/qualifier but retains nested dataType facts");
 }
 void predicates_and_sample() {
     auto a=attr("a"), b=attr("b");
-    auto relation=NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{a,b});
-    auto equal=NodeFactory<EqualTo>::make(CurrentAccess::get(),a,b);
-    auto safe=NodeFactory<EqualNullSafe>::make(CurrentAccess::get(),a,b);
-    auto one=NodeFactory<Filter>::make(CurrentAccess::get(),NodeFactory<And>::make(CurrentAccess::get(),equal,safe),relation);
-    auto two=NodeFactory<Filter>::make(CurrentAccess::get(),NodeFactory<And>::make(CurrentAccess::get(),NodeFactory<EqualNullSafe>::make(CurrentAccess::get(),b,a),NodeFactory<EqualTo>::make(CurrentAccess::get(),b,a)),relation);
+    auto relation=make_node<LocalRelation>(LogicalPlan::Attributes{a,b});
+    auto equal=make_node<EqualTo>(a,b);
+    auto safe=make_node<EqualNullSafe>(a,b);
+    auto one=make_node<Filter>(make_node<And>(equal,safe),relation);
+    auto two=make_node<Filter>(make_node<And>(make_node<EqualNullSafe>(b,a),make_node<EqualTo>(b,a)),relation);
     check(normalize(one)->fast_equals(*normalize(two)), "conjunction ordering and symmetric comparisons normalize");
-    auto less=NodeFactory<Filter>::make(CurrentAccess::get(),NodeFactory<LessThan>::make(CurrentAccess::get(),a,b),relation);
-    auto greater=NodeFactory<Filter>::make(CurrentAccess::get(),NodeFactory<GreaterThan>::make(CurrentAccess::get(),b,a),relation);
+    auto less=make_node<Filter>(make_node<LessThan>(a,b),relation);
+    auto greater=make_node<Filter>(make_node<GreaterThan>(b,a),relation);
     check(normalize(less)->fast_equals(*normalize(greater)), "reversing inequality operands reverses comparison kind");
     check(!normalize(less)->fast_equals(*normalize(one)), "unequal predicate meaning remains unequal");
-    auto first=NodeFactory<Sample>::make(CurrentAccess::get(),0.0,0.5,false,42,relation);
-    auto second=NodeFactory<Sample>::make(CurrentAccess::get(),0.0,0.5,false,99,relation);
+    auto first=make_node<Sample>(0.0,0.5,false,42,relation);
+    auto second=make_node<Sample>(0.0,0.5,false,99,relation);
     check(normalize(first)->fast_equals(*normalize(second)) && first->seed()==42, "Sample seed normalizes without mutating original");
-    auto join1=NodeFactory<Join>::make(CurrentAccess::get(),relation,relation,JoinType::parse("inner"),equal);
-    auto join2=NodeFactory<Join>::make(CurrentAccess::get(),relation,relation,JoinType::parse("inner"),NodeFactory<EqualTo>::make(CurrentAccess::get(),b,a));
+    auto join1=make_node<Join>(relation,relation,JoinType::parse("inner"),equal);
+    auto join2=make_node<Join>(relation,relation,JoinType::parse("inner"),make_node<EqualTo>(b,a));
     check(normalize(join1)->fast_equals(*normalize(join2)), "Join condition uses same normalization");
-    auto exists1=NodeFactory<ExistenceJoin>::make(CurrentAccess::get(),attr("exists"));
-    auto exists2=NodeFactory<ExistenceJoin>::make(CurrentAccess::get(),attr("exists"));
-    check(normalize(NodeFactory<Join>::make(CurrentAccess::get(),relation,relation,exists1,equal))->fast_equals(*normalize(NodeFactory<Join>::make(CurrentAccess::get(),relation,relation,exists2,equal))), "condition-bearing ExistenceJoin normalizes output identity");
+    auto exists1=make_node<ExistenceJoin>(attr("exists"));
+    auto exists2=make_node<ExistenceJoin>(attr("exists"));
+    check(normalize(make_node<Join>(relation,relation,exists1,equal))->fast_equals(*normalize(make_node<Join>(relation,relation,exists2,equal))), "condition-bearing ExistenceJoin normalizes output identity");
 }
 void subqueries_and_cte() {
     auto a=attr(); auto relation=input(a);
-    auto scalar=NodeFactory<ScalarSubquery>::make(CurrentAccess::get(),relation,Expression::Children{},ExprId::new_expr_id(),Expression::Children{},nullptr,true,false);
-    auto list=NodeFactory<ListQuery>::make(CurrentAccess::get(),relation,Expression::Children{},ExprId::new_expr_id(),1,Expression::Children{},nullptr,true);
-    auto lateral=NodeFactory<LateralSubquery>::make(CurrentAccess::get(),relation);
-    auto exists=NodeFactory<Exists>::make(CurrentAccess::get(),relation);
+    auto scalar=make_node<ScalarSubquery>(relation,Expression::Children{},ExprId::new_expr_id(),Expression::Children{},nullptr,true,false);
+    auto list=make_node<ListQuery>(relation,Expression::Children{},ExprId::new_expr_id(),1,Expression::Children{},nullptr,true);
+    auto lateral=make_node<LateralSubquery>(relation);
+    auto exists=make_node<Exists>(relation);
     for (const Expression::Ptr &e : Expression::Children{scalar,list,lateral,exists}) {
-        auto project=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<Alias>::make(CurrentAccess::get(),e,"sub")},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+        auto project=make_node<Project>(Names{make_node<Alias>(e,"sub")},make_node<OneRowRelation>());
         auto result=CurrentAccess::get().cast<const Project>(NormalizePlan::normalize_expr_ids(project));
         auto alias=CurrentAccess::get().cast<const Alias>(result->project_list()[0]);
         auto sub=CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(alias->child());
         check(sub && sub->expr_id()==ExprId(0) && sub->plan()->output()[0]->expr_id()==ExprId(0), "concrete subquery identity and embedded plan normalize");
     }
-    auto outer=NodeFactory<Project>::make(CurrentAccess::get(),Names{NodeFactory<OuterReference>::make(CurrentAccess::get(),a)},NodeFactory<OneRowRelation>::make(CurrentAccess::get()));
+    auto outer=make_node<Project>(Names{make_node<OuterReference>(a)},make_node<OneRowRelation>());
     check(normalize(outer)->output()[0]->expr_id()==ExprId(0), "leaf OuterReference wrapper normalizes nested attribute");
     const auto make_cte=[&](int64_t id) -> Plan {
-        auto def=NodeFactory<CTERelationDef>::make(CurrentAccess::get(),relation,id);
-        auto ref=NodeFactory<CTERelationRef>::make(CurrentAccess::get(),id,true,def->output(),false);
-        return NodeFactory<WithCTE>::make(CurrentAccess::get(),ref,WithCTE::Definitions{def});
+        auto def=make_node<CTERelationDef>(relation,id);
+        auto ref=make_node<CTERelationRef>(id,true,def->output(),false);
+        return make_node<WithCTE>(ref,WithCTE::Definitions{def});
     };
     check(normalize(make_cte(100))->fast_equals(*normalize(make_cte(200))), "CTE ids normalize in definition-before-reference order");
     CteIdNormalizer normalizer;
-    auto orphan=NodeFactory<CTERelationRef>::make(CurrentAccess::get(),900,true,LogicalPlan::Attributes{a},false);
+    auto orphan=make_node<CTERelationRef>(900,true,LogicalPlan::Attributes{a},false);
     check(normalizer.normalize_ref(orphan)==orphan, "unknown CTE id retains source identity");
 }
 class NativeDataFixture final : public LocalRelationData {
@@ -120,7 +125,7 @@ public:
     bool equals(const LocalRelationData &other)const override{return this==&other;}
 };
 void unsupported_data() {
-    auto relation=NodeFactory<LocalRelation>::make(CurrentAccess::get(),LogicalPlan::Attributes{attr()},NodeFactory<NativeDataFixture>::make(CurrentAccess::get()));
+    auto relation=make_node<LocalRelation>(LogicalPlan::Attributes{attr()},make_node<NativeDataFixture>());
     try { normalize(relation); } catch (const UnsupportedPlanNormalization &) { return; }
     throw std::runtime_error("nonempty native data must not silently compare as normalized rows");
 }
