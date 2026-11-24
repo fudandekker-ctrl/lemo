@@ -175,7 +175,7 @@ void ordering_rule(d::Connection &con) {
     auto widened = planning_cast<const e::ProjectExec>(new_shuffle->child());
     check(widened && widened->project_list().size() == 2 && widened->project_list()[0] == alias &&
         widened->output()[1]->expr_id() == k->expr_id(), "ordering column propagates through Project alongside original alias");
-    auto expected = planning_node<e::ProjectExec>(widened->project_list().to_vector(), local, alias_options);
+    auto expected = planning_node<e::ProjectExec>(widened->project_list(), local, alias_options);
     check(widened->fast_equals(*expected) && widened->hash_code() == expected->hash_code(), "widening preserves nondefault alias projection options");
     check(widened->get_tag_value(tag) == std::optional<std::string>("project-origin") && widened->logical_link() == logical,
         "widened original Project retains tag and logical link");

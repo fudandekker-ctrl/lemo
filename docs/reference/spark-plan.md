@@ -574,7 +574,7 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 
 
 <a id="special-limits"></a>
-规划图迁移分支已完整适配原spark_native_limit注册夹具：输入、UnknownUnary、Relation策略及Planner走NodeFactory/Member，真实BasicOperators、EnsureRequirements与InsertSort规则同owner执行，native区域仍消费原显式边界。原52处check、14处rejects及全部字符串预期保持，包含offset-only、溢出/负bound、组合回退、排序补偿/白名单、alias/tag/逻辑link与NULL/重复切片。未改产品Limit或顶层支持域，尚未构建/运行，待Unary/Limit/Scan组齐集中验证，新独立审查未执行。
+规划图迁移分支已完整适配原spark_native_limit注册夹具：输入、UnknownUnary、Relation策略及Planner走NodeFactory/Member，真实BasicOperators、EnsureRequirements与InsertSort规则同owner执行，native区域仍消费原显式边界。原52处check、14处rejects及全部字符串预期保持，包含offset-only、溢出/负bound、组合回退、排序补偿/白名单、alias/tag/逻辑link与NULL/重复切片。未改产品Limit或顶层支持域；首轮整组构建仅Limit夹具对物理Project vector误加to_vector失败，已去除多余转换，零测试执行，待整组复验，新独立审查未执行。
 
 ## SpecialLimits顶层选择与收尾节点
 
