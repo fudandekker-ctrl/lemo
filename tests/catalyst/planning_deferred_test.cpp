@@ -92,7 +92,7 @@ void deferred_contracts() {
         using Elements=std::tuple<Sequence>;
         auto provider=Provider::make(a,Elements(Sequence::from_values(a,{one,two})),
             [](PlanningOwnerAccess &,const Elements &data){return std::get<0>(data);});
-        const auto product=generate_cartesian_product<Item>(a,{provider,provider}).take(4);
+        const auto product=generate_planning_cartesian_product<Item>(a,{provider,provider}).take(4);
         check(product.size()==4 && product[0][0]->value==1 && product[1][0]->value==2 &&
             product[2][0]->value==1 && product[2][1]->value==2,"Cartesian tail must be outer loop");
     });

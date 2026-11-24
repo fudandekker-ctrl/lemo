@@ -264,12 +264,12 @@ template<class T> struct FieldRead<PlanningSequenceField<T>> {
     using Local=PlanningSequence<T>;
     static Local read(PlanningOwnerAccess &a,const PlanningSequenceField<T> &x) { return Local(a.local(x.state)); }
 };
-template<class T> PlanningSequence<std::vector<T>> generate_cartesian_product(PlanningOwnerAccess &a,
+template<class T> PlanningSequence<std::vector<T>> generate_planning_cartesian_product(PlanningOwnerAccess &a,
         std::vector<PlanningClosure<PlanningSequence<T>()>> providers) {
     if(providers.empty())return PlanningSequence<std::vector<T>>::singleton(a,{});
     auto head=providers.front();providers.erase(providers.begin());
     using Head=std::tuple<PlanningClosure<PlanningSequence<T>()>>;
-    return generate_cartesian_product<T>(a,std::move(providers)).template flat_map<std::vector<T>>(a,Head(head),
+    return generate_planning_cartesian_product<T>(a,std::move(providers)).template flat_map<std::vector<T>>(a,Head(head),
         [](PlanningOwnerAccess &access,const Head &provider,const std::vector<T> &tail) {
             using Tail=std::tuple<std::vector<T>>;
             return std::get<0>(provider)().template map<std::vector<T>>(access,Tail(tail),
