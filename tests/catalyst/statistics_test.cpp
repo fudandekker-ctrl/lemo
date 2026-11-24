@@ -16,11 +16,13 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/plans/logical/statistics.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 #include <limits>
 
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 void check(bool value, const std::string &message) { if (!value) throw std::runtime_error(message); }
 void statistics_contracts() {
     const BigInt huge = BigInt(1) << 256;
@@ -83,8 +85,8 @@ void column_contracts() {
     check(!(equal == null_bound), "absent versus defined native NULL");
 }
 void output_and_histogram_contracts() {
-    auto a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER);
-    auto b = std::make_shared<AttributeReference>("b", duckdb::LogicalType::INTEGER);
+    auto a = make<AttributeReference>("a", duckdb::LogicalType::INTEGER);
+    auto b = make<AttributeReference>("b", duckdb::LogicalType::INTEGER);
     auto renamed = a->with_name("renamed")->with_nullability(false);
     ColumnStat stat; stat.distinct_count = 3; stat.null_count = 0;
     AttributeMap<ColumnStat> input({{a, stat}});
@@ -104,6 +106,6 @@ void output_and_histogram_contracts() {
 }
 }
 int main() {
-    try { statistics_contracts(); column_contracts(); output_and_histogram_contracts(); std::cout << "Catalyst statistics contracts passed\n"; return 0; }
+    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){statistics_contracts(); column_contracts(); output_and_histogram_contracts();}); std::cout << "Catalyst statistics contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }
