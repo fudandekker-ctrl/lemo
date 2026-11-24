@@ -171,9 +171,11 @@ private:
 
 namespace cspark::catalyst {
 template<> struct NativeQualification<execution::adaptive::NativeMaterializationSignal> {
+    static execution::adaptive::NativeMaterializationSignal prepare(execution::adaptive::NativeMaterializationSignal value) { return value; }
     static void validate(const execution::adaptive::NativeMaterializationSignal &);
 };
 template<> struct NativeQualification<execution::adaptive::NativeMaterializationResult> {
+    static execution::adaptive::NativeMaterializationResult prepare(execution::adaptive::NativeMaterializationResult value) { return value; }
     static void validate(const execution::adaptive::NativeMaterializationResult &value) {
         if (!value.valid()) throw std::invalid_argument("invalid native materialization result");
     }

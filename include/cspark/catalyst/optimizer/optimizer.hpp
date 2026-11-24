@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/analysis/planning_native_error.hpp"
+#include "cspark/catalyst/catalog/catalog_manager.hpp"
 #include "cspark/catalyst/rules/rule_executor.hpp"
 #include "cspark/catalyst/rules/planning_rules_settings.hpp"
 #include "cspark/catalyst/optimizer/optimizer_services.hpp"
