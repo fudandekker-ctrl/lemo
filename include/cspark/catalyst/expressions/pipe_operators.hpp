@@ -23,8 +23,15 @@ namespace cspark::catalyst {
 // Analysis boundary only. Like Spark UnaryNode, this does not promise ordering
 // or a max-row bound, and it has no task-local execution implementation.
 class PipeOperator final : public UnaryNode {
+private:
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children; };
+    friend struct NodeFactory<PipeOperator>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Ptr child) {
+        Children children{std::move(child)};auto origin=capture_origin();
+        return {std::move(origin),UnaryLike<LogicalPlan>::prepare_children(access,std::move(children))};
+    }
 public:
-    explicit PipeOperator(Ptr child) : UnaryNode(std::move(child)) {}
+    PipeOperator(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryNode(access,std::move(args.origin),std::move(args.children)) {}
     Attributes output() const override { return child()->output(); }
     std::string node_name() const override { return "PipeOperator"; }
     std::string arg_string(size_t) const override { return {}; }
@@ -34,18 +41,22 @@ protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_expressions(Expressions expressions) const override {
         if (!expressions.empty()) throw std::invalid_argument("PipeOperator has no expressions");
-        return std::make_shared<PipeOperator>(child());
+        return NodeFactory<PipeOperator>::make(CurrentAccess::get(),child());
     }
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<PipeOperator>(children.at(0));
+        return NodeFactory<PipeOperator>::make(CurrentAccess::get(),children.at(0));
     }
     bool same_parameters(const LogicalPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::PIPE_OPERATOR}; }
 };
 class EliminatePipeOperators final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string name; };
+    friend struct NodeFactory<EliminatePipeOperators>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.expressions.EliminatePipeOperators"}; }
 public:
-    EliminatePipeOperators() : Rule("org.apache.spark.sql.catalyst.expressions.EliminatePipeOperators") {}
+    EliminatePipeOperators(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Rule(access,std::move(args.name)) {}
     Ptr apply(const Ptr &) const override;
 };
 } // namespace cspark::catalyst

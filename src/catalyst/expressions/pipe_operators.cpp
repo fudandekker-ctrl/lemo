@@ -22,7 +22,7 @@ LogicalPlan::Ptr EliminatePipeOperators::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::PIPE_OPERATOR);
     }, rule_id(), [](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto pipe = std::dynamic_pointer_cast<const PipeOperator>(node)) return pipe->child();
+        if (const auto pipe = CurrentAccess::get().cast<const PipeOperator>(node)) return pipe->child();
         return {};
     });
 }
