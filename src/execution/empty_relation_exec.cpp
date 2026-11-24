@@ -18,25 +18,34 @@
 #include "cspark/execution/empty_relation_exec.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 namespace cspark::execution {
-EmptyRelationExec::EmptyRelationExec(catalyst::LogicalPlan::Ptr logical)
-    : logical_(std::move(logical)), output_(logical_ ? logical_->output() : Attributes{}) {
-    if (!logical_) throw std::invalid_argument("EmptyRelationExec requires the eliminated logical plan");
+EmptyRelationExec::Prepared EmptyRelationExec::prepare(PlanningOwnerAccess &access,
+        catalyst::LogicalPlan::Ptr logical) {
+    if (!logical) throw std::invalid_argument("EmptyRelationExec requires the eliminated logical plan");
+    std::vector<cppgc::Member<const catalyst::Attribute>> output;
+    for (auto attribute : logical->output()) output.push_back(access.member(attribute));
+    return {{prepare_base(access), {access.member(logical), std::move(output)}}};
 }
+EmptyRelationExec::EmptyRelationExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
 SparkPlan::Ptr EmptyRelationExec::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("EmptyRelationExec is a leaf");
-    return std::make_shared<EmptyRelationExec>(logical_);
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<EmptyRelationExec>::make(access, logical());
 }
 SparkPlan::Ptr EmptyRelationExec::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("EmptyRelationExec has no ordinary expression fields");
-    return std::make_shared<EmptyRelationExec>(logical_);
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<EmptyRelationExec>::make(access, logical());
 }
 SparkPlan::Ptr EmptyRelationExec::do_canonicalize() const {
-    return std::make_shared<EmptyRelationExec>(std::make_shared<catalyst::LocalRelation>(output_)->canonicalized());
+    auto access = catalyst::CurrentAccess::get();
+    auto empty = catalyst::NodeFactory<catalyst::LocalRelation>::make(access, output());
+    return catalyst::NodeFactory<EmptyRelationExec>::make(access, empty->canonicalized());
 }
-SparkPlan::BatchRDDPtr EmptyRelationExec::do_execute() const {
+PlanningRDD::Ptr EmptyRelationExec::do_execute() const {
     throw std::logic_error("EmptyRelation requires the distributed empty RDD backend");
 }
-SparkPlan::BatchRDDPtr EmptyRelationExec::do_execute_columnar() const {
+PlanningRDD::Ptr EmptyRelationExec::do_execute_columnar() const {
     throw std::logic_error("EmptyRelation requires the distributed empty RDD backend");
 }
 } // namespace cspark::execution

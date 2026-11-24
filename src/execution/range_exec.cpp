@@ -20,7 +20,7 @@
 #include "cspark/execution/spark_plan_rdd_backend.hpp"
 namespace cspark::execution {
 namespace {
-std::shared_ptr<const catalyst::Range> require_range(std::shared_ptr<const catalyst::Range> range) {
+RangeExec::LogicalRangePtr require_range(RangeExec::LogicalRangePtr range) {
     if (!range) throw std::invalid_argument("RangeExec requires logical Range");
     return range;
 }
@@ -35,40 +35,49 @@ int64_t safe_margin(const catalyst::BigInt &value) {
     return value.convert_to<int64_t>();
 }
 }
-RangeExec::RangeExec(std::shared_ptr<const catalyst::Range> range, std::optional<int32_t> default_parallelism)
-    : range_(require_range(std::move(range))), default_parallelism_(default_parallelism),
-      slices_(slices(*range_, default_parallelism_)) {}
+RangeExec::Prepared RangeExec::prepare(PlanningOwnerAccess &access, LogicalRangePtr range,
+        std::optional<int32_t> default_parallelism) {
+    range = require_range(std::move(range));
+    const auto count = slices(*range, default_parallelism);
+    return {{prepare_base(access), {access.member(range), default_parallelism, count}}};
+}
+RangeExec::RangeExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
 catalyst::PartitioningPtr RangeExec::output_partitioning() const {
-    if (num_elements() <= 0) return std::make_shared<catalyst::UnknownPartitioning>(0);
-    if (slices_ == 1) return catalyst::SinglePartition::instance();
-    return std::make_shared<catalyst::RangePartitioning>(output_ordering(), slices_);
+    auto access = catalyst::CurrentAccess::get();
+    if (num_elements() <= 0) return catalyst::NodeFactory<catalyst::UnknownPartitioning>::make(access, 0);
+    if (num_slices() == 1) return catalyst::SinglePartition::instance();
+    return catalyst::NodeFactory<catalyst::RangePartitioning>::make(access, output_ordering(), num_slices());
 }
 RangePartitionBounds RangeExec::partition_bounds(int32_t partition) const {
-    if (slices_ < 1) throw std::invalid_argument("Range partition slicing requires a positive numSlices");
-    if (partition < 0 || partition >= slices_) throw std::invalid_argument("Range partition index is outside numSlices");
+    if (num_slices() < 1) throw std::invalid_argument("Range partition slicing requires a positive numSlices");
+    if (partition < 0 || partition >= num_slices()) throw std::invalid_argument("Range partition index is outside numSlices");
     if (is_empty_range()) throw std::invalid_argument("Empty Range has no Task partitions");
-    const catalyst::BigInt begin = (catalyst::BigInt(partition) * num_elements()) / slices_ * step() + start();
-    const catalyst::BigInt end = ((catalyst::BigInt(partition) + 1) * num_elements()) / slices_ * step() + start();
+    const catalyst::BigInt begin = (catalyst::BigInt(partition) * num_elements()) / num_slices() * step() + start();
+    const catalyst::BigInt end = ((catalyst::BigInt(partition) + 1) * num_elements()) / num_slices() * step() + start();
     return {safe_margin(begin), safe_margin(end), step()};
 }
 std::string RangeExec::arg_string(size_t) const {
-    return std::to_string(start()) + ", " + std::to_string(end()) + ", step=" + std::to_string(step()) + ", splits=" + std::to_string(slices_);
+    return std::to_string(start()) + ", " + std::to_string(end()) + ", step=" + std::to_string(step()) + ", splits=" + std::to_string(num_slices());
 }
 SparkPlan::Ptr RangeExec::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("RangeExec is a leaf");
-    return std::make_shared<RangeExec>(range_, default_parallelism_);
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<RangeExec>::make(access, range(), default_parallelism());
 }
 SparkPlan::Ptr RangeExec::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("RangeExec range field is not an ordinary expression");
-    return std::make_shared<RangeExec>(range_, default_parallelism_);
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<RangeExec>::make(access, range(), default_parallelism());
 }
 SparkPlan::Ptr RangeExec::do_canonicalize() const {
-    auto normalized = std::dynamic_pointer_cast<const catalyst::Range>(range_->canonicalized());
+    auto access = catalyst::CurrentAccess::get();
+    auto normalized = access.cast<const catalyst::Range>(range()->canonicalized());
     if (!normalized) throw std::logic_error("RangeExec canonicalization lost logical Range");
-    return std::make_shared<RangeExec>(normalized, default_parallelism_);
+    return catalyst::NodeFactory<RangeExec>::make(access, normalized, default_parallelism());
 }
-SparkPlan::BatchRDDPtr RangeExec::do_execute() const {
-    auto result=rdd_backend()->range(std::dynamic_pointer_cast<const RangeExec>(self()));
+PlanningRDD::Ptr RangeExec::do_execute() const {
+    auto result=rdd_backend()->range(catalyst::CurrentAccess::get().cast<const RangeExec>(self()));
     if (!result) throw std::logic_error("Range backend returned no actual RDD");
     return result;
 }

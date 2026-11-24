@@ -16,27 +16,33 @@
  */
 // Fixed Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include <memory>
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include <vector>
 namespace cspark::catalyst { class LogicalPlan; template<class> class Rule; }
 namespace cspark::execution { class SparkStrategy; }
 namespace cspark::sql {
 // Source sql.ExperimentalMethods; owned by the SQL execution composition layer,
 // not the lower-level sql/internal configuration module.
-class ExperimentalMethods {
+class ExperimentalMethods final : public execution::PlanningHeapObject {
+    using StoredStrategies = std::vector<cppgc::Member<const execution::SparkStrategy>>;
+    using StoredOptimizations = std::vector<cppgc::Member<const catalyst::Rule<catalyst::LogicalPlan>>>;
+    struct GCArgs { std::tuple<StoredStrategies, StoredOptimizations> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<ExperimentalMethods>;
+    static Prepared prepare(execution::PlanningOwnerAccess &) { return {{{{}, {}}}}; }
 public:
-    using Strategies = std::vector<std::shared_ptr<const execution::SparkStrategy>>;
-    using Optimizations = std::vector<std::shared_ptr<const catalyst::Rule<catalyst::LogicalPlan>>>;
-    ExperimentalMethods() = default;
-    ExperimentalMethods(const ExperimentalMethods &) = delete;
-    ExperimentalMethods &operator=(const ExperimentalMethods &) = delete;
+    using Ptr = execution::PlanningBorrow<const ExperimentalMethods>;
+    using Strategies = std::vector<execution::PlanningBorrow<const execution::SparkStrategy>>;
+    using Optimizations = std::vector<execution::PlanningBorrow<const catalyst::Rule<catalyst::LogicalPlan>>>;
+    ExperimentalMethods(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
     Strategies extra_strategies() const;
-    void set_extra_strategies(Strategies);
+    void set_extra_strategies(Strategies) const;
     Optimizations extra_optimizations() const;
-    void set_extra_optimizations(Optimizations);
-    std::shared_ptr<ExperimentalMethods> clone() const;
+    void set_extra_optimizations(Optimizations) const;
+    Ptr clone() const;
+    void Trace(cppgc::Visitor *) const override;
 private:
-    std::shared_ptr<const Strategies> strategies_ = std::make_shared<const Strategies>();
-    std::shared_ptr<const Optimizations> optimizations_ = std::make_shared<const Optimizations>();
+    mutable catalyst::PlanningFields<StoredStrategies, StoredOptimizations> fields_;
 };
 } // namespace cspark::sql

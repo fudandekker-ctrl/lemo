@@ -17,23 +17,27 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/reused_subquery_exec.hpp"
 namespace cspark::execution {
-ReusedSubqueryExec::ReusedSubqueryExec(std::shared_ptr<const BaseSubqueryExec> child)
-    : LeafLike(Children{}), child_(std::move(child)) {
-    if (!child_) throw std::invalid_argument("ReusedSubqueryExec requires a subquery");
+ReusedSubqueryExec::Prepared ReusedSubqueryExec::prepare(PlanningOwnerAccess &access,
+        PlanningBorrow<const BaseSubqueryExec> child) {
+    if (!child) throw std::invalid_argument("ReusedSubqueryExec requires a subquery");
+    return {{capture_origin(), prepare_children(access, {}), {access.member(child)}}};
 }
+ReusedSubqueryExec::ReusedSubqueryExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 const std::string &ReusedSubqueryExec::name() const {
-    return static_cast<const BaseSubqueryExec &>(*child_).name();
+    return static_cast<const BaseSubqueryExec &>(*child()).name();
 }
 SparkPlan::Ptr ReusedSubqueryExec::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("ReusedSubqueryExec is a leaf");
-    return std::make_shared<ReusedSubqueryExec>(std::static_pointer_cast<const BaseSubqueryExec>(child_));
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<ReusedSubqueryExec>::make(access, access.cast<const BaseSubqueryExec>(child()));
 }
 SparkPlan::Ptr ReusedSubqueryExec::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("ReusedSubqueryExec has no ordinary expressions");
     return copy_with_children({});
 }
 bool ReusedSubqueryExec::same_parameters(const SparkPlan &plan) const {
-    return child_->fast_equals(*static_cast<const ReusedSubqueryExec &>(plan).child_);
+    return child()->fast_equals(*static_cast<const ReusedSubqueryExec &>(plan).child());
 }
 std::string ReusedSubqueryExec::verbose_string_with_operator_id(size_t fields) const {
     const auto arguments = arg_string(fields);

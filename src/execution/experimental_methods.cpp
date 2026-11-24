@@ -16,23 +16,42 @@
  */
 // Fixed Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/experimental_methods.hpp"
+#include "cspark/execution/spark_strategies.hpp"
+#include "cspark/catalyst/rules/rule.hpp"
 namespace cspark::sql {
 ExperimentalMethods::Strategies ExperimentalMethods::extra_strategies() const {
-    return *std::atomic_load(&strategies_);
+    auto access = execution::CurrentAccess::get();
+    return catalyst::FieldRead<StoredStrategies>::read(access, fields_.get<0>());
 }
-void ExperimentalMethods::set_extra_strategies(Strategies values) {
-    auto retired = std::atomic_exchange(&strategies_, std::make_shared<const Strategies>(std::move(values)));
-} // Release old native captures after the atomic publication operation.
+void ExperimentalMethods::set_extra_strategies(Strategies values) const {
+    auto access = execution::CurrentAccess::get();
+    StoredStrategies stored;
+    stored.reserve(values.size());
+    for (auto strategy : values) {
+        stored.push_back(access.member(strategy));
+    }
+    // All validation/allocation precedes the owner-serialized publication.
+    fields_.get<0>().swap(stored);
+}
 ExperimentalMethods::Optimizations ExperimentalMethods::extra_optimizations() const {
-    return *std::atomic_load(&optimizations_);
+    auto access = execution::CurrentAccess::get();
+    return catalyst::FieldRead<StoredOptimizations>::read(access, fields_.get<1>());
 }
-void ExperimentalMethods::set_extra_optimizations(Optimizations values) {
-    auto retired = std::atomic_exchange(&optimizations_, std::make_shared<const Optimizations>(std::move(values)));
+void ExperimentalMethods::set_extra_optimizations(Optimizations values) const {
+    auto access = execution::CurrentAccess::get();
+    StoredOptimizations stored;
+    stored.reserve(values.size());
+    for (auto rule : values) {
+        stored.push_back(access.member(rule));
+    }
+    fields_.get<1>().swap(stored);
 }
-std::shared_ptr<ExperimentalMethods> ExperimentalMethods::clone() const {
-    auto result = std::make_shared<ExperimentalMethods>();
+ExperimentalMethods::Ptr ExperimentalMethods::clone() const {
+    auto access = execution::CurrentAccess::get();
+    auto result = catalyst::NodeFactory<ExperimentalMethods>::make(access);
     result->set_extra_strategies(extra_strategies());
     result->set_extra_optimizations(extra_optimizations());
     return result;
 }
+void ExperimentalMethods::Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
 } // namespace cspark::sql

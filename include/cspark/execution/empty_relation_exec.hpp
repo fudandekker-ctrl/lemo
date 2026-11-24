@@ -20,25 +20,39 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::execution {
 class EmptyRelationExec final : public LeafExecNode {
+    using Stored = std::tuple<cppgc::Member<const catalyst::LogicalPlan>,
+        std::vector<cppgc::Member<const catalyst::Attribute>>>;
+    struct GCArgs { GCBase base; Stored fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<EmptyRelationExec>;
+    static Prepared prepare(PlanningOwnerAccess &, catalyst::LogicalPlan::Ptr);
 public:
-    explicit EmptyRelationExec(catalyst::LogicalPlan::Ptr logical);
-    const catalyst::LogicalPlan::Ptr &logical() const { return logical_; }
-    Attributes output() const override { return output_; }
+    EmptyRelationExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    catalyst::LogicalPlan::Ptr logical() const {
+        return catalyst::CurrentAccess::get().local(fields_.get<0>());
+    }
+    Attributes output() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<std::tuple_element_t<1, Stored>>::read(access, fields_.get<1>());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "EmptyRelation"; }
     std::string arg_string(size_t) const override { return "[plan_id=" + std::to_string(id()) + ']'; }
-    std::string code_arguments() const override { return logical_->as_code(); }
-    JsonFields json_fields() const override { return {{"logical", logical_->to_json()}}; }
+    std::string code_arguments() const override { return logical()->as_code(); }
+    JsonFields json_fields() const override { return {{"logical", logical()->to_json()}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
-    bool same_parameters(const SparkPlan &other) const override { return logical_->fast_equals(*static_cast<const EmptyRelationExec &>(other).logical_); }
-    size_t parameter_hash() const override { return logical_->hash_code(); }
+    bool same_parameters(const SparkPlan &other) const override {
+        return logical()->fast_equals(*static_cast<const EmptyRelationExec &>(other).logical());
+    }
+    size_t parameter_hash() const override { return logical()->hash_code(); }
     Ptr do_canonicalize() const override;
-    BatchRDDPtr do_execute() const override;
-    BatchRDDPtr do_execute_columnar() const override;
+    PlanningRDD::Ptr do_execute() const override;
+    PlanningRDD::Ptr do_execute_columnar() const override;
 private:
-    const catalyst::LogicalPlan::Ptr logical_;
-    const Attributes output_; // frozen before the transient logical field leaves the driver
+    catalyst::PlanningFields<cppgc::Member<const catalyst::LogicalPlan>,
+        std::vector<cppgc::Member<const catalyst::Attribute>>> fields_;
 };
 } // namespace cspark::execution

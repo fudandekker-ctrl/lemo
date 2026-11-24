@@ -24,33 +24,41 @@ struct RangePartitionBounds {
 };
 class RangeExec final : public LeafExecNode {
 public:
-    explicit RangeExec(std::shared_ptr<const catalyst::Range>, std::optional<int32_t> leaf_node_default_parallelism = {});
-    const std::shared_ptr<const catalyst::Range> &range() const { return range_; }
-    int64_t start() const { return range_->start(); }
-    int64_t end() const { return range_->end(); }
-    int64_t step() const { return range_->step(); }
-    int32_t num_slices() const { return slices_; }
-    const catalyst::BigInt &num_elements() const { return range_->num_elements(); }
+    using LogicalRangePtr = PlanningBorrow<const catalyst::Range>;
+private:
+    using Stored = std::tuple<cppgc::Member<const catalyst::Range>, std::optional<int32_t>, int32_t>;
+    struct GCArgs { GCBase base; Stored fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<RangeExec>;
+    static Prepared prepare(PlanningOwnerAccess &, LogicalRangePtr, std::optional<int32_t> = {});
+public:
+    RangeExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
+    LogicalRangePtr range() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
+    int64_t start() const { return range()->start(); }
+    int64_t end() const { return range()->end(); }
+    int64_t step() const { return range()->step(); }
+    int32_t num_slices() const { return fields_.get<2>(); }
+    const catalyst::BigInt &num_elements() const { return range()->num_elements(); }
     bool is_empty_range() const { return start() == end() || ((start() < end()) != (step() > 0)); }
-    Attributes output() const override { return range_->output(); }
-    catalyst::SortOrder::Ordering output_ordering() const override { return range_->output_ordering(); }
+    Attributes output() const override { return range()->output(); }
+    catalyst::SortOrder::Ordering output_ordering() const override { return range()->output_ordering(); }
     catalyst::PartitioningPtr output_partitioning() const override;
     RangePartitionBounds partition_bounds(int32_t partition) const;
     std::string node_name() const override { return "Range"; }
     std::string arg_string(size_t) const override;
-    std::string code_arguments() const override { return range_->as_code(); }
-    JsonFields json_fields() const override { return {{"range", range_->to_json()}, {"numSlices", std::to_string(slices_)}}; }
+    std::string code_arguments() const override { return range()->as_code(); }
+    JsonFields json_fields() const override { return {{"range", range()->to_json()}, {"numSlices", std::to_string(num_slices())}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
-    bool same_parameters(const SparkPlan &other) const override { return range_->fast_equals(*static_cast<const RangeExec &>(other).range_); }
-    size_t parameter_hash() const override { return range_->hash_code(); }
+    bool same_parameters(const SparkPlan &other) const override { return range()->fast_equals(*static_cast<const RangeExec &>(other).range()); }
+    size_t parameter_hash() const override { return range()->hash_code(); }
     Ptr do_canonicalize() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const std::shared_ptr<const catalyst::Range> range_;
-    const std::optional<int32_t> default_parallelism_;
-    const int32_t slices_;
+    std::optional<int32_t> default_parallelism() const { return fields_.get<1>(); }
+    catalyst::PlanningFields<cppgc::Member<const catalyst::Range>, std::optional<int32_t>, int32_t> fields_;
 };
 } // namespace cspark::execution

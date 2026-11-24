@@ -18,40 +18,62 @@
 #include "cspark/execution/expand_exec.hpp"
 #include "cspark/catalyst/plans/expression_fields.hpp"
 namespace cspark::execution {
-ExpandExec::ExpandExec(Projections projections,Attributes output,Ptr child)
-    : UnaryExecNode(std::move(child)),projections_(std::move(projections)),output_(std::move(output)) {
-    for(const auto &attribute:output_)if(!attribute)throw std::invalid_argument("Expand requires output attributes");
-    for(const auto &projection:projections_){
-        if(projection.size()!=output_.size())throw std::invalid_argument("Expand projection width differs from output");
-        for(const auto &expression:projection)if(!expression)throw std::invalid_argument("Expand requires projection expressions");
+ExpandExec::Prepared ExpandExec::prepare(PlanningOwnerAccess &access,
+        Projections projections, Attributes output, Ptr child) {
+    StoredProjections stored_projections;
+    StoredOutput stored_output;
+    stored_output.reserve(output.size());
+    for (auto attribute : output) {
+        if (!attribute) throw std::invalid_argument("Expand requires output attributes");
+        stored_output.push_back(access.member(attribute));
     }
+    stored_projections.reserve(projections.size());
+    for (const auto &projection : projections) {
+        if (projection.size() != output.size()) throw std::invalid_argument("Expand projection width differs from output");
+        std::vector<cppgc::Member<const catalyst::Expression>> stored;
+        stored.reserve(projection.size());
+        for (auto expression : projection) {
+            if (!expression) throw std::invalid_argument("Expand requires projection expressions");
+            stored.push_back(access.member(expression));
+        }
+        stored_projections.push_back(std::move(stored));
+    }
+    return {{prepare_base(access, std::move(child)), {std::move(stored_projections), std::move(stored_output)}}};
+}
+ExpandExec::ExpandExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+catalyst::PartitioningPtr ExpandExec::output_partitioning() const {
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<catalyst::UnknownPartitioning>::make(access, 0);
 }
 catalyst::AttributeSet ExpandExec::references() const {
     std::vector<catalyst::AttributeSet> references;
-    for(const auto &projection:projections_)for(const auto &expression:projection)references.push_back(expression->references());
+    for(const auto &projection:projections())for(const auto &expression:projection)references.push_back(expression->references());
     return catalyst::AttributeSet::from_attribute_sets(references);
 }
-SparkPlan::Expressions ExpandExec::expression_arguments() const {return catalyst::collect_expression_arguments(projections_,output_);}
+SparkPlan::Expressions ExpandExec::expression_arguments() const {return catalyst::collect_expression_arguments(projections(),output());}
 SparkPlan::Ptr ExpandExec::copy_with_children(Children children) const {
-    if(children.size()!=1)throw std::invalid_argument("Expand requires one child");return std::make_shared<ExpandExec>(projections_,output_,children[0]);
+    auto access = catalyst::CurrentAccess::get();
+    if(children.size()!=1)throw std::invalid_argument("Expand requires one child");return catalyst::NodeFactory<ExpandExec>::make(access, projections(),output(),children[0]);
 }
 SparkPlan::Ptr ExpandExec::copy_with_expressions(Expressions expressions) const {
-    catalyst::ExpressionFieldRewriter rewrite(expressions);auto projections=rewrite.rewrite(projections_);auto output=rewrite.rewrite(output_);rewrite.require_consumed();
-    return std::make_shared<ExpandExec>(projections,output,child());
+    auto access = catalyst::CurrentAccess::get();
+    catalyst::ExpressionFieldRewriter rewrite(expressions);auto projections=rewrite.rewrite(projections());auto output=rewrite.rewrite(output());rewrite.require_consumed();
+    return catalyst::NodeFactory<ExpandExec>::make(access, projections,output,child());
 }
 bool ExpandExec::same_parameters(const SparkPlan &plan) const {
-    const auto &other=static_cast<const ExpandExec &>(plan);if(projections_.size()!=other.projections_.size() || output_.size()!=other.output_.size())return false;
-    for(size_t i=0;i<projections_.size();++i)if(projections_[i].size()!=other.projections_[i].size())return false;
+    const auto &other=static_cast<const ExpandExec &>(plan);if(projections().size()!=other.projections().size() || output().size()!=other.output().size())return false;
+    for(size_t i=0;i<projections().size();++i)if(projections()[i].size()!=other.projections()[i].size())return false;
     const auto left=expression_arguments(),right=other.expression_arguments();
     for(size_t i=0;i<left.size();++i)if(!left[i]->fast_equals(*right[i]))return false;return true;
 }
 size_t ExpandExec::parameter_hash() const {
-    size_t hash=output_.size();for(const auto &projection:projections_)hash=hash*31+projection.size();
+    size_t hash=output().size();for(const auto &projection:projections())hash=hash*31+projection.size();
     for(const auto &expression:expression_arguments())hash=hash*31+expression->hash_code();return hash;
 }
 std::string ExpandExec::arg_string(size_t fields) const {
-    std::string result;for(size_t i=0;i<std::min(fields,projections_.size());++i){if(i)result+=", ";result+='[';
-        for(size_t j=0;j<std::min(fields,projections_[i].size());++j){if(j)result+=", ";result+=projections_[i][j]->simple_string(fields);}result+=']';}return result;
+    std::string result;for(size_t i=0;i<std::min(fields,projections().size());++i){if(i)result+=", ";result+='[';
+        for(size_t j=0;j<std::min(fields,projections()[i].size());++j){if(j)result+=", ";result+=projections()[i][j]->simple_string(fields);}result+=']';}return result;
 }
-SparkPlan::BatchRDDPtr ExpandExec::do_execute() const {throw std::logic_error("Expand requires the complete DuckDB Task backend");}
+PlanningRDD::Ptr ExpandExec::do_execute() const {throw std::logic_error("Expand requires the complete DuckDB Task backend");}
 } // namespace cspark::execution

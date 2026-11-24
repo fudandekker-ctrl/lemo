@@ -18,30 +18,66 @@
 #include "cspark/execution/sort_exec.hpp"
 #include "cspark/execution/spark_plan_rdd_backend.hpp"
 namespace cspark::execution {
-SortExec::SortExec(catalyst::SortOrder::Ordering order,bool global,Ptr child,int32_t frequency)
-    : UnaryExecNode(std::move(child)),order_(std::move(order)),global_(global),spill_frequency_(frequency) {
-    for(const auto &key:order_)if(!key)throw std::invalid_argument("Sort requires SortOrder expressions");
+SortExec::Prepared SortExec::prepare(PlanningOwnerAccess &access,
+        catalyst::SortOrder::Ordering order, bool global, Ptr child, int32_t frequency) {
+    StoredOrder stored;
+    stored.reserve(order.size());
+    for (auto key : order) {
+        if (!key) throw std::invalid_argument("Sort requires SortOrder expressions");
+        stored.push_back(access.member(key));
+    }
+    return {{prepare_base(access, std::move(child)), {std::move(stored), global, frequency}}};
 }
-std::vector<std::shared_ptr<const catalyst::Distribution>> SortExec::required_child_distribution() const {
-    if(global_)return {std::make_shared<catalyst::OrderedDistribution>(order_)};
-    return {std::make_shared<catalyst::UnspecifiedDistribution>()};
+SortExec::SortExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+std::vector<PlanningBorrow<const catalyst::Distribution>> SortExec::required_child_distribution() const {
+    auto access = catalyst::CurrentAccess::get();
+    if (global()) return {catalyst::NodeFactory<catalyst::OrderedDistribution>::make(access, sort_order())};
+    return {catalyst::NodeFactory<catalyst::UnspecifiedDistribution>::make(access)};
 }
 std::string SortExec::arg_string(size_t fields) const {
-    std::string result;for(size_t i=0;i<std::min(fields,order_.size());++i){if(i)result+=", ";result+=order_[i]->simple_string(fields);}return result+(global_?", true":", false");
+    const auto order = sort_order();
+    std::string result;
+    for (size_t i = 0; i < std::min(fields, order.size()); ++i) {
+        if (i) result += ", ";
+        result += order[i]->simple_string(fields);
+    }
+    return result + (global() ? ", true" : ", false");
 }
-SparkPlan::JsonFields SortExec::json_fields() const {return {{"global",global_?"true":"false"},{"testSpillFrequency",std::to_string(spill_frequency_)}};}
-SparkPlan::Ptr SortExec::copy_with_children(Children children) const {if(children.size()!=1)throw std::invalid_argument("Sort requires one child");return std::make_shared<SortExec>(order_,global_,children[0],spill_frequency_);}
+SparkPlan::JsonFields SortExec::json_fields() const {
+    return {{"global", global() ? "true" : "false"}, {"testSpillFrequency", std::to_string(test_spill_frequency())}};
+}
+SparkPlan::Ptr SortExec::copy_with_children(Children children) const {
+    if (children.size() != 1) throw std::invalid_argument("Sort requires one child");
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<SortExec>::make(access, sort_order(), global(), children[0], test_spill_frequency());
+}
 SparkPlan::Ptr SortExec::copy_with_expressions(Expressions expressions) const {
-    catalyst::SortOrder::Ordering order;for(const auto &expression:expressions){auto key=std::dynamic_pointer_cast<const catalyst::SortOrder>(expression);if(!key)throw std::invalid_argument("Sort requires SortOrder expressions");order.push_back(key);}return std::make_shared<SortExec>(order,global_,child(),spill_frequency_);
+    auto access = catalyst::CurrentAccess::get();
+    catalyst::SortOrder::Ordering order;
+    for (auto expression : expressions) {
+        auto key = access.cast<const catalyst::SortOrder>(expression);
+        if (!key) throw std::invalid_argument("Sort requires SortOrder expressions");
+        order.push_back(key);
+    }
+    return catalyst::NodeFactory<SortExec>::make(access, std::move(order), global(), child(), test_spill_frequency());
 }
 bool SortExec::same_parameters(const SparkPlan &plan) const {
-    const auto &other=static_cast<const SortExec &>(plan);if(global_!=other.global_ || spill_frequency_!=other.spill_frequency_ || order_.size()!=other.order_.size())return false;
-    for(size_t i=0;i<order_.size();++i)if(!order_[i]->fast_equals(*other.order_[i]))return false;return true;
+    const auto &other = static_cast<const SortExec &>(plan);
+    const auto order = sort_order(), theirs = other.sort_order();
+    if (global() != other.global() || test_spill_frequency() != other.test_spill_frequency() || order.size() != theirs.size()) return false;
+    for (size_t i = 0; i < order.size(); ++i) if (!order[i]->fast_equals(*theirs[i])) return false;
+    return true;
 }
-size_t SortExec::parameter_hash() const {size_t hash=spill_frequency_;hash=hash*31+global_;for(const auto &key:order_)hash=hash*31+key->hash_code();return hash;}
-SparkPlan::BatchRDDPtr SortExec::do_execute() const {
-    auto backend = rdd_backend();
-    auto result = backend->sort(std::dynamic_pointer_cast<const SortExec>(self()), child()->execute());
+size_t SortExec::parameter_hash() const {
+    size_t hash = test_spill_frequency();
+    hash = hash * 31 + global();
+    for (auto key : sort_order()) hash = hash * 31 + key->hash_code();
+    return hash;
+}
+PlanningRDD::Ptr SortExec::do_execute() const {
+    auto access = catalyst::CurrentAccess::get();
+    auto result = rdd_backend()->sort(access.cast<const SortExec>(self()), child()->execute());
     if (!result) throw std::logic_error("Sort RDD backend returned null");
     return result;
 }

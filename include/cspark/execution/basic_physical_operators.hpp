@@ -21,11 +21,22 @@
 namespace cspark::execution {
 class ProjectExec final : public PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode> {
 public:
-    using Base=PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>;
-    using NamedList=std::vector<std::shared_ptr<const catalyst::NamedExpression>>;
-    ProjectExec(NamedList,Ptr child,catalyst::AliasProjectionOptions = {});
-    const NamedList &project_list() const { return projects_; }
-    std::shared_ptr<const ProjectExec> with_project_list_and_child(NamedList, Ptr) const;
+    using Base = PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>;
+    using NamedList = std::vector<PlanningBorrow<const catalyst::NamedExpression>>;
+private:
+    using StoredProjects = std::vector<cppgc::Member<const catalyst::NamedExpression>>;
+    struct GCArgs { GCBase base; std::tuple<StoredProjects> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<ProjectExec>;
+    static Prepared prepare(PlanningOwnerAccess &, NamedList, Ptr, catalyst::AliasProjectionOptions = {});
+public:
+    ProjectExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    NamedList project_list() const {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredProjects>::read(access, fields_.get<0>());
+    }
+    PlanningBorrow<const ProjectExec> with_project_list_and_child(NamedList, Ptr) const;
+    void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override;
     catalyst::AttributeSet used_inputs() const;
     std::string node_name() const override { return "Project"; }
@@ -33,44 +44,57 @@ public:
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {}; }
 protected:
-    NamedList output_expressions() const override { return projects_; }
+    NamedList output_expressions() const override { return project_list(); }
     catalyst::SortOrder::Ordering ordering_expressions() const override { return child()->output_ordering(); }
-    Expressions expression_arguments() const override { return {projects_.begin(),projects_.end()}; }
+    Expressions expression_arguments() const override {
+        const auto projects = project_list();
+        return {projects.begin(), projects.end()};
+    }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const NamedList projects_;
+    catalyst::PlanningFields<StoredProjects> fields_;
 };
 class FilterExec final : public UnaryExecNode {
+    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const catalyst::Expression>> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<FilterExec>;
+    static Prepared prepare(PlanningOwnerAccess &, catalyst::Expression::Ptr, Ptr);
 public:
-    FilterExec(catalyst::Expression::Ptr condition,Ptr child);
-    const catalyst::Expression::Ptr &condition() const { return condition_; }
+    FilterExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    catalyst::Expression::Ptr condition() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryExecNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override;
     catalyst::AttributeSet used_inputs() const { return {}; }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
     std::string node_name() const override { return "Filter"; }
-    std::string arg_string(size_t fields) const override { return condition_->simple_string(fields); }
-    std::string code_arguments() const override { return condition_->as_code(); }
+    std::string arg_string(size_t fields) const override { return condition()->simple_string(fields); }
+    std::string code_arguments() const override { return condition()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Expressions expression_arguments() const override { return {condition_}; }
+    Expressions expression_arguments() const override { return {condition()}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
-    size_t parameter_hash() const override { return condition_->hash_code(); }
-    BatchRDDPtr do_execute() const override;
+    size_t parameter_hash() const override { return condition()->hash_code(); }
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const catalyst::Expression::Ptr condition_;
+    catalyst::PlanningFields<cppgc::Member<const catalyst::Expression>> fields_;
 };
-// basicPhysicalOperators.scala:686-715. A multi-child plan, not a Gather.
 class UnionExec final : public SparkPlan {
+    using StoredChildren = std::vector<cppgc::Member<const SparkPlan>>;
+    struct GCArgs { PreparedOrigin origin; std::tuple<StoredChildren> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<UnionExec>;
+    static Prepared prepare(PlanningOwnerAccess &, Children);
 public:
-    explicit UnionExec(Children children);
-    const Children &children() const override { return children_; }
+    UnionExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    catalyst::PlanningChildrenView<const SparkPlan> children() const override { return member_view(fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { SparkPlan::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override;
     bool supports_columnar() const override;
     bool supports_row_based() const override;
@@ -84,30 +108,37 @@ protected:
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-    BatchRDDPtr do_execute() const override;
-    BatchRDDPtr do_execute_columnar() const override;
+    PlanningRDD::Ptr do_execute() const override;
+    PlanningRDD::Ptr do_execute_columnar() const override;
 private:
-    const Children children_;
+    catalyst::PlanningFields<StoredChildren> fields_;
 };
-// basicPhysicalOperators.scala:731-768. Explicit narrow coalesce; no child Gather.
 class CoalesceExec final : public UnaryExecNode {
+    struct GCArgs { GCBase base; std::tuple<int32_t> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<CoalesceExec>;
+    static Prepared prepare(PlanningOwnerAccess &access, int32_t count, Ptr child) {
+        return {{prepare_base(access, std::move(child)), {count}}};
+    }
 public:
-    CoalesceExec(int32_t num_partitions, Ptr child) : UnaryExecNode(std::move(child)), count_(num_partitions) {}
-    int32_t num_partitions() const { return count_; }
+    CoalesceExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    int32_t num_partitions() const { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryExecNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     catalyst::PartitioningPtr output_partitioning() const override;
     std::string node_name() const override { return "Coalesce"; }
-    std::string arg_string(size_t) const override { return std::to_string(count_); }
-    std::string code_arguments() const override { return std::to_string(count_) + ',' + child()->as_code(); }
-    JsonFields json_fields() const override { return {{"numPartitions", std::to_string(count_)}}; }
+    std::string arg_string(size_t) const override { return std::to_string(num_partitions()); }
+    std::string code_arguments() const override { return std::to_string(num_partitions()) + ',' + child()->as_code(); }
+    JsonFields json_fields() const override { return {{"numPartitions", std::to_string(num_partitions())}}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
-    bool same_parameters(const SparkPlan &other) const override { return count_ == static_cast<const CoalesceExec &>(other).count_; }
-    size_t parameter_hash() const override { return std::hash<int32_t>{}(count_); }
-    BatchRDDPtr do_execute() const override;
+    bool same_parameters(const SparkPlan &other) const override { return num_partitions() == static_cast<const CoalesceExec &>(other).num_partitions(); }
+    size_t parameter_hash() const override { return std::hash<int32_t>{}(num_partitions()); }
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const int32_t count_;
+    catalyst::PlanningFields<int32_t> fields_;
 };
 } // namespace cspark::execution

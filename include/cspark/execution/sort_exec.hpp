@@ -19,30 +19,40 @@
 #include "cspark/execution/spark_plan.hpp"
 namespace cspark::execution {
 class SortExec final : public UnaryExecNode {
+    using StoredOrder = std::vector<cppgc::Member<const catalyst::SortOrder>>;
+    struct GCArgs { GCBase base; std::tuple<StoredOrder, bool, int32_t> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<SortExec>;
+    static Prepared prepare(PlanningOwnerAccess &, catalyst::SortOrder::Ordering, bool, Ptr, int32_t = 0);
 public:
-    SortExec(catalyst::SortOrder::Ordering,bool global,Ptr child,int32_t test_spill_frequency=0);
-    const catalyst::SortOrder::Ordering &sort_order() const { return order_; }
-    bool global() const { return global_; }
-    int32_t test_spill_frequency() const { return spill_frequency_; }
+    SortExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    catalyst::SortOrder::Ordering sort_order() const {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredOrder>::read(access, fields_.get<0>());
+    }
+    bool global() const { return fields_.get<1>(); }
+    int32_t test_spill_frequency() const { return fields_.get<2>(); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryExecNode::Trace(visitor); fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
-    catalyst::SortOrder::Ordering output_ordering() const override { return order_; }
+    catalyst::SortOrder::Ordering output_ordering() const override { return sort_order(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
-    std::vector<std::shared_ptr<const catalyst::Distribution>> required_child_distribution() const override;
+    std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
     catalyst::AttributeSet used_inputs() const { return {}; }
     std::string node_name() const override { return "Sort"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return {order_.begin(),order_.end()}; }
+    Expressions expression_arguments() const override {
+        const auto order = sort_order();
+        return {order.begin(), order.end()};
+    }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const catalyst::SortOrder::Ordering order_;
-    const bool global_;
-    const int32_t spill_frequency_;
+    catalyst::PlanningFields<StoredOrder, bool, int32_t> fields_;
 };
 } // namespace cspark::execution

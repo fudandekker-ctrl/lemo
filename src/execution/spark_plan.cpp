@@ -32,22 +32,25 @@ namespace cspark::execution {
 namespace c = catalyst;
 namespace {
 std::atomic<uint32_t> next_plan_id{0};
-int32_t new_plan_id() {
+int32_t new_plan_id() noexcept {
     const auto value = next_plan_id.fetch_add(1, std::memory_order_relaxed);
     return value <= uint32_t(std::numeric_limits<int32_t>::max()) ? static_cast<int32_t>(value) :
         static_cast<int32_t>(static_cast<int64_t>(value) - (int64_t(1) << 32));
 }
 }
-SparkPlan::SparkPlan() : id_(new_plan_id()), execute_rdd_([this] {
-    { std::lock_guard<std::mutex> lock(rdd_backend_mutex_); execution_started_ = true; }
-    return do_execute(); }),
-    execute_columnar_rdd_([this] {
-    { std::lock_guard<std::mutex> lock(rdd_backend_mutex_); execution_started_ = true; }
-    return do_execute_columnar(); }), execute_broadcast_([this] {
-    { std::lock_guard<std::mutex> lock(rdd_backend_mutex_); execution_started_ = true; }
-    return do_execute_broadcast(); }) {}
-void SparkPlan::bind_rdd_backend(std::shared_ptr<const SparkPlanRDDBackend> backend) const {
+SparkPlan::SparkPlan(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
+    : QueryPlan(access, std::move(origin)), fields_(StoredFields{new_plan_id(), false, false, nullptr, {}}) {}
+void SparkPlan::Trace(cppgc::Visitor *visitor) const {
+    QueryPlan::Trace(visitor);
+    fields_.Trace(visitor);
+    execute_rdd_.Trace(visitor);
+    execute_columnar_rdd_.Trace(visitor);
+    execute_broadcast_.Trace(visitor);
+}
+void SparkPlan::bind_rdd_backend(PlanningBorrow<const SparkPlanRDDBackend> backend) const {
+    auto access = c::CurrentAccess::get();
     if (!backend) throw std::invalid_argument("SparkPlan requires a nonnull RDD backend");
+    const auto stored = access.member(backend);
     std::vector<const SparkPlan *> nodes;
     std::vector<c::AnyTreeNode::AnyPtr> pending{self()};
     std::unordered_set<const c::AnyTreeNode *> visited;
@@ -64,23 +67,23 @@ void SparkPlan::bind_rdd_backend(std::shared_ptr<const SparkPlanRDDBackend> back
     std::vector<std::unique_lock<std::mutex>> locks;
     for (auto *node : nodes) locks.emplace_back(node->rdd_backend_mutex_);
     for (auto *node : nodes) {
-        if (node->execution_started_) throw std::logic_error("SparkPlan RDD binding after execution started");
-        if (node->rdd_backend_ && node->rdd_backend_ != backend)
+        if (node->fields_.get<2>()) throw std::logic_error("SparkPlan RDD binding after execution started");
+        if (node->fields_.get<3>() && node->fields_.get<3>().Get() != backend.get())
             throw std::logic_error("SparkPlan has a conflicting RDD backend");
     }
-    for (auto *node : nodes) node->rdd_backend_ = backend;
+    for (auto *node : nodes) node->fields_.get<3>() = stored;
 }
-std::shared_ptr<const SparkPlanRDDBackend> SparkPlan::rdd_backend() const {
+PlanningBorrow<const SparkPlanRDDBackend> SparkPlan::rdd_backend() const {
     std::lock_guard<std::mutex> lock(rdd_backend_mutex_);
-    if (!rdd_backend_) throw std::logic_error("SparkPlan native RDD backend unavailable");
-    return rdd_backend_;
+    if (!fields_.get<3>()) throw std::logic_error("SparkPlan native RDD backend unavailable");
+    return c::CurrentAccess::get().local(fields_.get<3>());
 }
-std::shared_ptr<const c::LogicalPlan> SparkPlan::logical_link() const {
+PlanningBorrow<const c::LogicalPlan> SparkPlan::logical_link() const {
     if (auto own = get_tag_value(LOGICAL_PLAN_TAG)) return *own;
     if (auto inherited = get_tag_value(LOGICAL_PLAN_INHERITED_TAG)) return *inherited;
     return {};
 }
-void SparkPlan::set_logical_link(std::shared_ptr<const c::LogicalPlan> plan) const {
+void SparkPlan::set_logical_link(PlanningBorrow<const c::LogicalPlan> plan) const {
     if (!plan) throw std::invalid_argument("null SparkPlan logical link");
     // JVM GC accepts PP -> LogicalQueryStage -> retained PP cycles. C++ graph
     // ownership for adaptive replanning is not installed yet; refuse this new
@@ -101,27 +104,32 @@ void SparkPlan::set_logical_link(std::shared_ptr<const c::LogicalPlan> plan) con
     }
     set_logical_link(std::move(plan), false);
 }
-void SparkPlan::set_logical_link(std::shared_ptr<const c::LogicalPlan> plan, bool inherited) const {
+void SparkPlan::set_logical_link(PlanningBorrow<const c::LogicalPlan> plan, bool inherited) const {
     if (inherited && get_tag_value(LOGICAL_PLAN_TAG)) return;
     set_tag_value(inherited ? LOGICAL_PLAN_INHERITED_TAG : LOGICAL_PLAN_TAG, plan);
     for (const auto &child : children()) child->set_logical_link(plan, true);
 }
-c::PartitioningPtr SparkPlan::output_partitioning() const { return std::make_shared<c::UnknownPartitioning>(0); }
-std::vector<std::shared_ptr<const c::Distribution>> SparkPlan::required_child_distribution() const {
-    return std::vector<std::shared_ptr<const c::Distribution>>(children().size(), std::make_shared<c::UnspecifiedDistribution>());
+c::PartitioningPtr SparkPlan::output_partitioning() const {
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<c::UnknownPartitioning>::make(access, 0);
+}
+std::vector<PlanningBorrow<const c::Distribution>> SparkPlan::required_child_distribution() const {
+    auto access = c::CurrentAccess::get();
+    auto value = c::NodeFactory<c::UnspecifiedDistribution>::make(access);
+    return std::vector<PlanningBorrow<const c::Distribution>>(children().size(), value);
 }
 std::vector<c::SortOrder::Ordering> SparkPlan::required_child_ordering() const { return std::vector<c::SortOrder::Ordering>(children().size()); }
 void SparkPlan::reject_canonicalized_execution() const {
     if (is_canonicalized_plan()) throw c::CatalystInternalError("A canonicalized plan is not supposed to be executed.", origin());
 }
-SparkPlan::BatchRDDPtr SparkPlan::execute() const {
-    return execute_query([&] { reject_canonicalized_execution(); return execute_rdd_.get(); });
+PlanningRDD::Ptr SparkPlan::execute() const {
+    return execute_query([&] { reject_canonicalized_execution(); return execute_rdd_.get([&] { fields_.get<2>() = true; return do_execute(); }); });
 }
-SparkPlan::BatchRDDPtr SparkPlan::execute_columnar() const {
-    return execute_query([&] { reject_canonicalized_execution(); return execute_columnar_rdd_.get(); });
+PlanningRDD::Ptr SparkPlan::execute_columnar() const {
+    return execute_query([&] { reject_canonicalized_execution(); return execute_columnar_rdd_.get([&] { fields_.get<2>() = true; return do_execute_columnar(); }); });
 }
 std::any SparkPlan::execute_broadcast_value() const {
-    return execute_query([&] { reject_canonicalized_execution(); return execute_broadcast_.get(); });
+    return execute_query([&] { reject_canonicalized_execution(); return execute_broadcast_.get([&] { fields_.get<2>() = true; return do_execute_broadcast(); }); });
 }
 SparkPlan::WriteRDDPtr SparkPlan::execute_write(const WriteFilesSpec &spec) const {
     return execute_query([&] { reject_canonicalized_execution(); return do_execute_write(spec); });
@@ -129,31 +137,31 @@ SparkPlan::WriteRDDPtr SparkPlan::execute_write(const WriteFilesSpec &spec) cons
 void SparkPlan::prepare() const {
     for (const auto &child : children()) child->prepare();
     std::lock_guard<std::recursive_mutex> lock(preparation_mutex_);
-    if (!prepared_) {
+    if (!fields_.get<1>()) {
         prepare_subqueries();
         do_prepare();
-        prepared_ = true;
+        fields_.get<1>() = true;
     }
 }
 void SparkPlan::prepare_subqueries() const {
     for (const auto &expression : expressions()) {
-        const auto subqueries = expression->collect<std::shared_ptr<const ExecSubqueryExpression>>([](const c::Expression::Ptr &e)
-            -> std::optional<std::shared_ptr<const ExecSubqueryExpression>> {
-                if (auto sub = std::dynamic_pointer_cast<const ExecSubqueryExpression>(e)) return sub;
+        const auto subqueries = expression->collect<PlanningBorrow<const ExecSubqueryExpression>>([](const c::Expression::Ptr &e)
+            -> std::optional<PlanningBorrow<const ExecSubqueryExpression>> {
+                if (auto sub = c::CurrentAccess::get().cast<const ExecSubqueryExpression>(e)) return sub;
                 return {};
             });
         for (const auto &subquery : subqueries) {
             subquery->plan()->prepare();
-            running_subqueries_.push_back(subquery);
+            fields_.get<4>().push_back(c::CurrentAccess::get().member(subquery));
         }
     }
 }
 void SparkPlan::wait_for_subqueries() const {
     std::lock_guard<std::recursive_mutex> lock(preparation_mutex_);
-    for (const auto &subquery : running_subqueries_) subquery->update_result();
-    running_subqueries_.clear();
+    for (const auto &subquery : fields_.get<4>()) c::CurrentAccess::get().local(subquery)->update_result();
+    fields_.get<4>().clear();
 }
-SparkPlan::BatchRDDPtr SparkPlan::do_execute_columnar() const { throw c::CatalystInternalError("Columnar support mismatch: " + node_name(), origin()); }
+PlanningRDD::Ptr SparkPlan::do_execute_columnar() const { throw c::CatalystInternalError("Columnar support mismatch: " + node_name(), origin()); }
 std::any SparkPlan::do_execute_broadcast() const { throw std::logic_error("doExecuteBroadcast is not implemented for " + node_name()); }
 SparkPlan::WriteRDDPtr SparkPlan::do_execute_write(const WriteFilesSpec &) const { throw c::CatalystInternalError("Write support mismatch: " + node_name(), origin()); }
 void SparkPlan::cleanup_resources() const { for (const auto &child : children()) child->cleanup_resources(); }
@@ -169,7 +177,7 @@ std::string LeafExecNode::verbose_string_with_operator_id(size_t max_fields) con
         (arguments.empty() ? "" : "Arguments: " + arguments + "\n");
 }
 std::optional<std::pair<SparkPlan::Ptr, SparkPlan::Ptr>> UnaryExecNode::unapply(const c::AnyTreeNode::AnyPtr &node) {
-    auto plan = std::dynamic_pointer_cast<const SparkPlan>(node);
+    auto plan = c::CurrentAccess::get().cast<const SparkPlan>(node);
     if (!plan || plan->children().size() != 1) return {};
     return std::make_pair(plan, plan->children()[0]);
 }

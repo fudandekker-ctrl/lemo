@@ -21,25 +21,39 @@ namespace cspark::execution {
 class ExpandExec final : public UnaryExecNode {
 public:
     using Projections=std::vector<Expressions>;
-    ExpandExec(Projections,Attributes,Ptr child);
-    const Projections &projections() const { return projections_; }
-    Attributes output() const override { return output_; }
-    catalyst::PartitioningPtr output_partitioning() const override { return std::make_shared<catalyst::UnknownPartitioning>(0); }
+private:
+    using StoredProjections = std::vector<std::vector<cppgc::Member<const catalyst::Expression>>>;
+    using StoredOutput = std::vector<cppgc::Member<const catalyst::Attribute>>;
+    struct GCArgs { GCBase base; std::tuple<StoredProjections, StoredOutput> fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<ExpandExec>;
+    static Prepared prepare(PlanningOwnerAccess &, Projections, Attributes, Ptr);
+public:
+    ExpandExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { UnaryExecNode::Trace(visitor); fields_.Trace(visitor); }
+    Projections projections() const {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredProjections>::read(access, fields_.get<0>());
+    }
+    Attributes output() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredOutput>::read(access, fields_.get<1>());
+    }
+    catalyst::PartitioningPtr output_partitioning() const override;
     catalyst::AttributeSet references() const override;
     bool need_copy_result() const { return true; }
     std::string node_name() const override { return "Expand"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
-    JsonFields json_fields() const override { return {{"projectionCount",std::to_string(projections_.size())}}; }
+    JsonFields json_fields() const override { return {{"projectionCount",std::to_string(projections().size())}}; }
 protected:
     Expressions expression_arguments() const override;
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const Projections projections_;
-    const Attributes output_;
+    catalyst::PlanningFields<StoredProjections, StoredOutput> fields_;
 };
 } // namespace cspark::execution

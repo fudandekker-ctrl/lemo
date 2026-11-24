@@ -20,26 +20,36 @@
 namespace cspark::execution {
 // basicPhysicalOperators.scala:901-916. The retained subquery is not a tree child.
 class ReusedSubqueryExec final : public catalyst::LeafLike<BaseSubqueryExec> {
+    using Base = catalyst::LeafLike<BaseSubqueryExec>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        PreparedChildren children;
+        std::tuple<cppgc::Member<const BaseSubqueryExec>> fields;
+    };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<ReusedSubqueryExec>;
+    static Prepared prepare(PlanningOwnerAccess &, PlanningBorrow<const BaseSubqueryExec>);
 public:
-    explicit ReusedSubqueryExec(std::shared_ptr<const BaseSubqueryExec>);
+    ReusedSubqueryExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }
     const std::string &name() const override;
-    const Ptr &child() const override { return child_; }
+    Ptr child() const override { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     catalyst::AttributeSet produced_attributes() const override { return output_set(); }
     std::string node_name() const override { return "ReusedSubquery"; }
-    std::string arg_string(size_t fields) const override { return child_->simple_string(fields); }
-    std::string code_arguments() const override { return child_->as_code(); }
-    JsonFields json_fields() const override { return {{"child", child_->to_json()}}; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
     std::string verbose_string_with_operator_id(size_t max_fields = 25) const override;
 protected:
     Expressions expression_arguments() const override { return {}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
-    size_t parameter_hash() const override { return child_->hash_code(); }
-    Ptr do_canonicalize() const override { return child_->canonicalized(); }
-    void do_prepare() const override { child_->prepare(); }
-    BatchRDDPtr do_execute() const override { return child_->execute(); }
+    size_t parameter_hash() const override { return child()->hash_code(); }
+    Ptr do_canonicalize() const override { return child()->canonicalized(); }
+    void do_prepare() const override { child()->prepare(); }
+    PlanningRDD::Ptr do_execute() const override { return child()->execute(); }
 private:
-    const Ptr child_;
+    catalyst::PlanningFields<cppgc::Member<const BaseSubqueryExec>> fields_;
 };
 } // namespace cspark::execution

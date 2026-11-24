@@ -23,8 +23,19 @@
 namespace cspark::execution {
 class OrderPreservingUnaryExecNode : public catalyst::AliasAwareQueryOutputOrdering<UnaryExecNode> {
 protected:
-    OrderPreservingUnaryExecNode(catalyst::AliasProjectionOptions options, Ptr child)
-        : AliasAwareQueryOutputOrdering(options, std::move(child)) {}
+    struct GCBase {
+        PreparedOrigin origin;
+        catalyst::AliasProjectionOptions options;
+        PreparedChildren children;
+    };
+    static GCBase prepare_base(PlanningOwnerAccess &access, catalyst::AliasProjectionOptions options, Ptr child) {
+        return {capture_origin(), options, prepare_children(access, {std::move(child)})};
+    }
+    OrderPreservingUnaryExecNode(PlanningOwnerAccess &access, GCBase &&base) noexcept
+        : AliasAwareQueryOutputOrdering(access, std::move(base.origin), base.options, std::move(base.children)) {}
+    OrderPreservingUnaryExecNode(PlanningOwnerAccess &access, PreparedOrigin &&origin,
+            catalyst::AliasProjectionOptions options, PreparedChildren &&children) noexcept
+        : AliasAwareQueryOutputOrdering(access, std::move(origin), options, std::move(children)) {}
 };
 // C++ trait linearization. Default: partitioning only. To compose both source
 // traits, use PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>.
@@ -41,7 +52,7 @@ public:
             const auto limit = this->alias_projection_options().candidate_limit;
             for (const auto &partitioning : flattened) {
                 if (limit <= 0 || result.size() >= static_cast<size_t>(limit)) break;
-                if (auto expression = std::dynamic_pointer_cast<const catalyst::Expression>(partitioning)) {
+                if (auto expression = catalyst::CurrentAccess::get().template cast<const catalyst::Expression>(partitioning)) {
                     std::unordered_set<Expr, catalyst::ExpressionHash, catalyst::StructuralExpressionEquals> seen;
                     const auto projected = this->project_expression(expression);
                     size_t count = 0;
@@ -49,7 +60,7 @@ public:
                         auto next = projected.at(i);
                         if (!next) break;
                         if (seen.insert((*next)->canonicalized()).second) {
-                            auto candidate = std::dynamic_pointer_cast<const catalyst::Partitioning>(*next);
+                            auto candidate = catalyst::CurrentAccess::get().template cast<const catalyst::Partitioning>(*next);
                             if (!candidate) throw std::logic_error("projected Partitioning expression lost its type");
                             result.push_back(std::move(candidate));
                             ++count;
@@ -62,20 +73,31 @@ public:
             for (const auto &expression : this->output_expressions()) output.push_back(expression->to_attribute());
             const auto output_set = catalyst::AttributeSet::from_expressions(output);
             for (const auto &partitioning : flatten(this->child()->output_partitioning())) {
-                auto expression = std::dynamic_pointer_cast<const catalyst::Expression>(partitioning);
+                auto expression = catalyst::CurrentAccess::get().template cast<const catalyst::Expression>(partitioning);
                 if (!expression || expression->references().subset_of(output_set)) result.push_back(partitioning);
             }
         }
-        if (result.empty()) return std::make_shared<catalyst::UnknownPartitioning>(this->child()->output_partitioning()->num_partitions());
+        auto access = catalyst::CurrentAccess::get();
+        if (result.empty()) return catalyst::NodeFactory<catalyst::UnknownPartitioning>::make(access, this->child()->output_partitioning()->num_partitions());
         if (result.size() == 1) return result[0];
-        return std::make_shared<catalyst::PartitioningCollection>(std::move(result));
+        return catalyst::NodeFactory<catalyst::PartitioningCollection>::make(access, std::move(result));
     }
 protected:
-    PartitioningPreservingUnaryExecNode(catalyst::AliasProjectionOptions options, Ptr child)
-        : PlanBase(options, std::move(child)) {}
+    using PreparedOrigin = typename PlanBase::PreparedOrigin;
+    using PreparedChildren = typename PlanBase::PreparedChildren;
+    struct GCBase {
+        PreparedOrigin origin;
+        catalyst::AliasProjectionOptions options;
+        PreparedChildren children;
+    };
+    static GCBase prepare_base(PlanningOwnerAccess &access, catalyst::AliasProjectionOptions options, Ptr child) {
+        return {PlanBase::capture_origin(), options, PlanBase::prepare_children(access, {std::move(child)})};
+    }
+    PartitioningPreservingUnaryExecNode(PlanningOwnerAccess &access, GCBase &&base) noexcept
+        : PlanBase(access, std::move(base.origin), base.options, std::move(base.children)) {}
 private:
     static std::vector<catalyst::PartitioningPtr> flatten(const catalyst::PartitioningPtr &partitioning) {
-        if (auto collection = std::dynamic_pointer_cast<const catalyst::PartitioningCollection>(partitioning)) {
+        if (auto collection = catalyst::CurrentAccess::get().template cast<const catalyst::PartitioningCollection>(partitioning)) {
             std::vector<catalyst::PartitioningPtr> result;
             for (const auto &p : collection->partitionings()) {
                 auto children = flatten(p);
