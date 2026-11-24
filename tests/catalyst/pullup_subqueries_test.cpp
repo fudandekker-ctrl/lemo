@@ -29,128 +29,145 @@
 #include "cspark/native_planning/catalyst_aggregate.hpp"
 #include "cspark/native_planning/catalyst_set_operations.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
+#include "cspark/execution/planning_heap.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Names=Project::ProjectList;
+using namespace cspark::catalyst;
+template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
+template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
+using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Names=Project::ProjectList;
 void check(bool v,const char*m){if(!v)throw std::runtime_error(m);}
-template<class T,class U>auto as(const std::shared_ptr<U>&p){auto r=std::dynamic_pointer_cast<const T>(p);check(bool(r),"unexpected subquery rewrite shape");return r;}
+template<class T,class U>auto as(const PlanningBorrow<const U>&p){auto r=planning_cast<const T>(p);check(bool(r),"unexpected subquery rewrite shape");return r;}
 template<class F>void rejects(F f,const char*m){bool bad=false;try{f();}catch(const std::exception&){bad=true;}check(bad,m);}
-auto attr(const std::string&n){return std::make_shared<AttributeReference>(n,duckdb::LogicalType::INTEGER,true);}
-auto lit(int n){return std::make_shared<Literal>(duckdb::Value::INTEGER(n));}
+auto attr(const std::string&n){return make<AttributeReference>(n,duckdb::LogicalType::INTEGER,true);}
+auto lit(int n){return make<Literal>(duckdb::Value::INTEGER(n));}
 // Planning facts only: an analyzed relation without a maxRows proof or data.
 class UnknownRows final:public LeafNode {
+ using StoredOutput=std::vector<cppgc::Member<const Attribute>>;
+ struct GCArgs{PreparedOrigin origin;LeafLike<LogicalPlan>::PreparedChildren children;std::tuple<StoredOutput,bool>fields;};friend struct NodeFactory<UnknownRows>;
+ static GCArgs prepare(PlanningOwnerAccess &access,Attributes output,bool fail_max=false){StoredOutput stored;for(const auto &a:output)stored.push_back(access.member(a));return {capture_origin(),prepare_children(access,{}),{std::move(stored),fail_max}};}
 public:
- explicit UnknownRows(Attributes output,bool fail_max=false):output_(std::move(output)),fail_max_(fail_max){}
- std::optional<int64_t> max_rows() const override{if(fail_max_)throw std::runtime_error("cardinality proof must not be recomputed");return {};}
- Attributes output() const override{return output_;}
- std::string node_name() const override{return "UnknownRowsMetadataFixture";}
- std::string arg_string(size_t) const override{return {};}
- std::string code_arguments() const override{return {};}
- JsonFields json_fields() const override{return {};}
+ UnknownRows(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+ void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
+ std::optional<int64_t>max_rows()const override{if(fields_.get<1>())throw std::runtime_error("cardinality proof must not be recomputed");return {};}
+ Attributes output()const override{auto access=CurrentAccess::get();Attributes output;for(const auto &a:fields_.get<0>())output.push_back(access.local(a));return output;}
+ std::string node_name()const override{return "UnknownRowsMetadataFixture";}
+ std::string arg_string(size_t)const override{return {};}
+ std::string code_arguments()const override{return {};}
+ JsonFields json_fields()const override{return {};}
 protected:
- Expressions expression_arguments()const override{return {output_.begin(),output_.end()};}
- Ptr copy_with_expressions(Expressions e)const override{Attributes output;for(const auto&x:e){auto a=std::dynamic_pointer_cast<const Attribute>(x);if(!a)throw std::logic_error("attribute required");output.push_back(a);}return std::make_shared<UnknownRows>(output,fail_max_);}
- Ptr copy_with_children(Children c)const override{if(!c.empty())throw std::logic_error("leaf");return std::make_shared<UnknownRows>(output_,fail_max_);}
- bool same_parameters(const LogicalPlan&p)const override{const auto&o=static_cast<const UnknownRows&>(p);if(output_.size()!=o.output_.size()||fail_max_!=o.fail_max_)return false;for(size_t i=0;i<output_.size();++i)if(!output_[i]->fast_equals(*o.output_[i]))return false;return true;}
- size_t parameter_hash()const override{size_t h=size_t(fail_max_);for(const auto&a:output_)h^=a->hash_code();return h;}
-private:const Attributes output_;const bool fail_max_;
+ Expressions expression_arguments()const override{const auto a=output();return {a.begin(),a.end()};}
+ Ptr copy_with_expressions(Expressions expressions)const override{Attributes attrs;for(const auto &e:expressions){auto a=planning_cast<const Attribute>(e);if(!a)throw std::logic_error("attribute required");attrs.push_back(a);}return make<UnknownRows>(std::move(attrs),fields_.get<1>());}
+ Ptr copy_with_children(Children children)const override{if(!children.empty())throw std::logic_error("leaf");return make<UnknownRows>(output(),fields_.get<1>());}
+ bool same_parameters(const LogicalPlan &plan)const override{const auto &other=static_cast<const UnknownRows&>(plan);const auto a=output(),b=other.output();if(a.size()!=b.size()||fields_.get<1>()!=other.fields_.get<1>())return false;for(size_t i=0;i<a.size();++i)if(!a[i]->fast_equals(*b[i]))return false;return true;}
+ size_t parameter_hash()const override{size_t h=size_t(fields_.get<1>());for(const auto &a:output())h^=a->hash_code();return h;}
+private:PlanningFields<StoredOutput,bool>fields_;
 };
-auto relation(LogicalPlan::Attributes a){return std::make_shared<UnknownRows>(std::move(a));}
-auto outer_ref(const AttributePtr&a){return std::make_shared<OuterReference>(a);}
-Expr eq(Expr a,Expr b,const DecorrelateInnerQueryServices&s){return s.domain.bind_comparison(std::make_shared<EqualTo>(a,b));}
-Expr gt(Expr a,Expr b,const DecorrelateInnerQueryServices&s){return s.domain.bind_comparison(std::make_shared<GreaterThan>(a,b));}
-Plan host(Expr e,Plan input){return std::make_shared<Project>(Names{std::make_shared<Alias>(e,"result")},input);}
+auto relation(LogicalPlan::Attributes a){return make<UnknownRows>(std::move(a));}
+auto outer_ref(const AttributePtr&a){return make<OuterReference>(a);}
+Expr eq(Expr a,Expr b,const DecorrelateInnerQueryServices&s){return s.domain.bind_comparison(make<EqualTo>(a,b));}
+Expr gt(Expr a,Expr b,const DecorrelateInnerQueryServices&s){return s.domain.bind_comparison(make<GreaterThan>(a,b));}
+Plan host(Expr e,Plan input){return make<Project>(Names{make<Alias>(e,"result")},input);}
 template<class T>auto subquery(const Plan&p){return as<T>(as<Alias>(as<Project>(p)->project_list()[0])->child());}
 void unchanged_fields(const SubqueryExpression<LogicalPlan>&old,const SubqueryExpression<LogicalPlan>&next){check(old.expr_id()==next.expr_id()&&old.hint()==next.hint()&&old.outer_attrs().size()==next.outer_attrs().size(),"subquery identity, hint, outer fields retained");for(size_t i=0;i<old.outer_attrs().size();++i)check(old.outer_attrs()[i]==next.outer_attrs()[i],"outerAttrs retained");}
 void expression_families(duckdb::Connection&connection,const DecorrelateInnerQueryServices&s){
  auto x=attr("x"),a=attr("a"),b=attr("b");auto input=relation({x});auto leaf=relation({a,b});
- auto filtered=std::make_shared<Filter>(std::make_shared<And>(eq(a,outer_ref(x),s),gt(b,lit(0),s)),leaf);
- auto projected=std::make_shared<Project>(Names{b},filtered);auto hint=std::make_shared<HintInfo>(HintInfo{BROADCAST});PullupCorrelatedPredicates pull(s);
- auto exists=std::make_shared<Exists>(projected,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},hint);
- auto eh=host(exists,input);auto e1=pull.apply(eh);auto ex=subquery<Exists>(e1);unchanged_fields(*exists,*ex);
+ auto filtered=make<Filter>(make<And>(eq(a,outer_ref(x),s),gt(b,lit(0),s)),leaf);
+ auto projected=make<Project>(Names{b},filtered);auto hint=std::make_shared<HintInfo>(HintInfo{BROADCAST});auto pull=make<PullupCorrelatedPredicates>(s);
+ auto exists=make<Exists>(projected,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},hint);
+ auto eh=host(exists,input);auto e1=pull->apply(eh);auto ex=subquery<Exists>(e1);unchanged_fields(*exists,*ex);
  check(!SubExprUtils::has_outer_references(*ex->plan())&&ex->join_cond().size()==1&&ex->plan()->output().size()==2,"Exists joins collected and hidden key preserved");
- check(pull.apply(e1)->fast_equals(*e1),"Exists idempotency preserves old conditions");
- auto list=std::make_shared<ListQuery>(projected,Expression::Children{x},ExprId::new_expr_id(),1,Expression::Children{},hint,true);
- auto lh=host(list,input);auto l1=pull.apply(lh);auto ls=subquery<ListQuery>(l1);unchanged_fields(*list,*ls);
+ check(pull->apply(e1)->fast_equals(*e1),"Exists idempotency preserves old conditions");
+ auto list=make<ListQuery>(projected,Expression::Children{x},ExprId::new_expr_id(),1,Expression::Children{},hint,true);
+ auto lh=host(list,input);auto l1=pull->apply(lh);auto ls=subquery<ListQuery>(l1);unchanged_fields(*list,*ls);
  check(ls->num_cols()==1&&ls->legacy_in_subquery_nullability()&&ls->child_outputs().size()==1&&ls->plan()->output().size()==2,"ListQuery original value column count and legacy mode preserved");
- check(pull.apply(l1)->fast_equals(*l1),"ListQuery idempotency");
- auto in=cspark::CatalystExpressionCompiler(connection,AttributeSeq({})).bind_in_subquery(std::make_shared<InSubquery>(Expression::Children{x},list,true));
- auto in_host=std::make_shared<Filter>(in,input);auto in_result=pull.apply(in_host);auto in_expression=as<InSubquery>(as<Filter>(in_result)->condition());
+ check(pull->apply(l1)->fast_equals(*l1),"ListQuery idempotency");
+ auto in=cspark::CatalystExpressionCompiler(connection,AttributeSeq({})).bind_in_subquery(make<InSubquery>(Expression::Children{x},list,true));
+ auto in_host=make<Filter>(in,input);auto in_result=pull->apply(in_host);auto in_expression=as<InSubquery>(as<Filter>(in_result)->condition());
  check(in_result->resolved() && in_expression->binding_matches_input() && in_expression->query()->num_cols()==1,"IN remains resolved and native binding valid when ListQuery adds hidden columns");
- check(pull.apply(in_result)->fast_equals(*in_result),"IN expression idempotency");
- auto scalar=std::make_shared<ScalarSubquery>(projected,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},hint);
- auto sh=host(scalar,input);auto s1=pull.apply(sh);auto sq=subquery<ScalarSubquery>(s1);unchanged_fields(*scalar,*sq);
+ check(pull->apply(in_result)->fast_equals(*in_result),"IN expression idempotency");
+ auto scalar=make<ScalarSubquery>(projected,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},hint);
+ auto sh=host(scalar,input);auto s1=pull->apply(sh);auto sq=subquery<ScalarSubquery>(s1);unchanged_fields(*scalar,*sq);
  check(sq->need_single_join()==std::optional<bool>(true)&&sq->may_have_count_bug()==std::optional<bool>(false),"unknown scalar cardinality requires LEFT_SINGLE consumer");
- check(pull.apply(s1)->fast_equals(*s1),"scalar flags and conditions idempotent");
- auto old=std::make_shared<ScalarSubquery>(projected,Expression::Children{x},scalar->expr_id(),Expression::Children{},hint,true,false);
- auto preserved=subquery<ScalarSubquery>(pull.apply(host(old,input)));check(preserved->may_have_count_bug()==std::optional<bool>(true)&&preserved->need_single_join()==std::optional<bool>(false),"preexisting false/true optional flags never recomputed");
- auto guarded_input=std::make_shared<UnknownRows>(LogicalPlan::Attributes{a,b},true);
- auto guarded_sub=std::make_shared<Project>(Names{b},std::make_shared<Filter>(eq(a,outer_ref(x),s),guarded_input));
- auto saved_flag=std::make_shared<ScalarSubquery>(guarded_sub,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},nullptr,false,false);
- check(subquery<ScalarSubquery>(pull.apply(host(saved_flag,input)))->need_single_join()==std::optional<bool>(false),"existing needSingleJoin skips cardinality proof entirely");
- auto no_single=PullupCorrelatedPredicates(s,PullupCorrelatedPredicatesOptions{true,false,false,false,true});
- check(subquery<ScalarSubquery>(no_single.apply(sh))->need_single_join()==std::optional<bool>(false),"single join option honored");
- auto uncorrelated=std::make_shared<ScalarSubquery>(projected);auto untouched=host(uncorrelated,input);check(pull.apply(untouched)==untouched,"empty outerAttrs does not trigger correlation rewrite");
+ check(pull->apply(s1)->fast_equals(*s1),"scalar flags and conditions idempotent");
+ auto old=make<ScalarSubquery>(projected,Expression::Children{x},scalar->expr_id(),Expression::Children{},hint,true,false);
+ auto preserved=subquery<ScalarSubquery>(pull->apply(host(old,input)));check(preserved->may_have_count_bug()==std::optional<bool>(true)&&preserved->need_single_join()==std::optional<bool>(false),"preexisting false/true optional flags never recomputed");
+ auto guarded_input=make<UnknownRows>(LogicalPlan::Attributes{a,b},true);
+ auto guarded_sub=make<Project>(Names{b},make<Filter>(eq(a,outer_ref(x),s),guarded_input));
+ auto saved_flag=make<ScalarSubquery>(guarded_sub,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},nullptr,false,false);
+ check(subquery<ScalarSubquery>(pull->apply(host(saved_flag,input)))->need_single_join()==std::optional<bool>(false),"existing needSingleJoin skips cardinality proof entirely");
+ auto no_single=make<PullupCorrelatedPredicates>(s,PullupCorrelatedPredicatesOptions{true,false,false,false,true});
+ check(subquery<ScalarSubquery>(no_single->apply(sh))->need_single_join()==std::optional<bool>(false),"single join option honored");
+ auto uncorrelated=make<ScalarSubquery>(projected);auto untouched=host(uncorrelated,input);check(pull->apply(untouched)==untouched,"empty outerAttrs does not trigger correlation rewrite");
 }
 void legacy_and_join_options(const DecorrelateInnerQueryServices&s){
  auto x=attr("x"),a=attr("a"),b=attr("b");auto input=relation({x});auto leaf=relation({a,b});
- auto p=std::make_shared<Project>(Names{b},std::make_shared<Filter>(eq(a,outer_ref(x),s),leaf));
- auto exists=std::make_shared<Exists>(p,Expression::Children{x});auto h=host(exists,input);
- PullupCorrelatedPredicatesOptions options;options.decorrelate_inner_query_enabled=false;PullupCorrelatedPredicates legacy(s,options);
- auto result=subquery<Exists>(legacy.apply(h));check(result->join_cond().size()==1&&result->plan()->output().size()==2&&!SubExprUtils::has_outer_references(*result->plan()),"inner disabled selects real legacy pull-up for Exists");
- check(legacy.apply(legacy.apply(h))->fast_equals(*legacy.apply(h)),"legacy repeat idempotency");
- auto limit=Limit::apply(lit(1),p);auto eh=host(std::make_shared<Exists>(limit,Expression::Children{x}),input);
- rejects([&]{legacy.apply(eh);},"legacy correlated Limit explicitly refused");
+ auto p=make<Project>(Names{b},make<Filter>(eq(a,outer_ref(x),s),leaf));
+ auto exists=make<Exists>(p,Expression::Children{x});auto h=host(exists,input);
+ PullupCorrelatedPredicatesOptions options;options.decorrelate_inner_query_enabled=false;auto legacy=make<PullupCorrelatedPredicates>(s,options);
+ auto result=subquery<Exists>(legacy->apply(h));check(result->join_cond().size()==1&&result->plan()->output().size()==2&&!SubExprUtils::has_outer_references(*result->plan()),"inner disabled selects real legacy pull-up for Exists");
+ check(legacy->apply(legacy->apply(h))->fast_equals(*legacy->apply(h)),"legacy repeat idempotency");
+ auto limit=Limit::apply(lit(1),p);auto eh=host(make<Exists>(limit,Expression::Children{x}),input);
+ rejects([&]{legacy->apply(eh);},"legacy correlated Limit explicitly refused");
  options.decorrelate_inner_query_enabled=true;options.legacy_exists_in_incorrect_count_handling=true;
- rejects([&]{PullupCorrelatedPredicates(s,options).apply(eh);},"Exists-specific legacy flag selects legacy path independently");
- auto right=relation({attr("r")});auto join=std::make_shared<Join>(input,right,std::make_shared<Inner>(),exists);
+ rejects([&]{make<PullupCorrelatedPredicates>(s,options)->apply(eh);},"Exists-specific legacy flag selects legacy path independently");
+ auto right=relation({attr("r")});auto join=make<Join>(input,right,make<Inner>(),exists);
  options={};options.decorrelate_predicate_subqueries_in_join_condition=false;
- check(PullupCorrelatedPredicates(s,options).apply(join)==join,"join-host option disables rewrite, no fallthrough via other cases");
- auto rewritten=as<Join>(PullupCorrelatedPredicates(s).apply(join));check(as<Exists>(*rewritten->condition())->join_cond().size()==1,"enabled Join host rewrites correlated predicate");
+ check(make<PullupCorrelatedPredicates>(s,options)->apply(join)==join,"join-host option disables rewrite, no fallthrough via other cases");
+ auto rewritten=as<Join>(make<PullupCorrelatedPredicates>(s)->apply(join));check(as<Exists>(*rewritten->condition())->join_cond().size()==1,"enabled Join host rewrites correlated predicate");
 }
 void aggregate_flags(duckdb::Connection&connection,const DecorrelateInnerQueryServices&s){
- auto x=attr("x"),a=attr("a");auto input=relation({x});auto filtered=std::make_shared<Filter>(eq(a,outer_ref(x),s),relation({a}));
- auto count=std::make_shared<Alias>(cspark::bind_native_count(connection,a)->to_aggregate_expression(),"count");
- auto aggregate=std::make_shared<Aggregate>(Expression::Children{},Names{count},filtered);
- auto scalar=std::make_shared<ScalarSubquery>(aggregate,Expression::Children{x});auto h=host(scalar,input);PullupCorrelatedPredicates pull(s);
- auto first=subquery<ScalarSubquery>(pull.apply(h));check(first->may_have_count_bug()==std::optional<bool>(true)&&first->need_single_join()==std::optional<bool>(false),"top-level global aggregate leaves COUNT correction for scalar consumer and proves one row");
- check(pull.apply(pull.apply(h))->fast_equals(*pull.apply(h)),"COUNT flag preserved after decorrelation adds GROUP BY");
- auto wrapped=std::make_shared<Project>(Names{count->to_attribute()},aggregate);auto corrected=subquery<ScalarSubquery>(pull.apply(host(std::make_shared<ScalarSubquery>(wrapped,Expression::Children{x}),input)));
+ auto x=attr("x"),a=attr("a");auto input=relation({x});auto filtered=make<Filter>(eq(a,outer_ref(x),s),relation({a}));
+ auto count=make<Alias>(cspark::bind_native_count(connection,a)->to_aggregate_expression(),"count");
+ auto aggregate=make<Aggregate>(Expression::Children{},Names{count},filtered);
+ auto scalar=make<ScalarSubquery>(aggregate,Expression::Children{x});auto h=host(scalar,input);auto pull=make<PullupCorrelatedPredicates>(s);
+ auto first=subquery<ScalarSubquery>(pull->apply(h));check(first->may_have_count_bug()==std::optional<bool>(true)&&first->need_single_join()==std::optional<bool>(false),"top-level global aggregate leaves COUNT correction for scalar consumer and proves one row");
+ check(pull->apply(pull->apply(h))->fast_equals(*pull->apply(h)),"COUNT flag preserved after decorrelation adds GROUP BY");
+ auto wrapped=make<Project>(Names{count->to_attribute()},aggregate);auto corrected=subquery<ScalarSubquery>(pull->apply(host(make<ScalarSubquery>(wrapped,Expression::Children{x}),input)));
  check(corrected->may_have_count_bug()==std::optional<bool>(false),"wrapped COUNT aggregate handled inside decorrelation");
- check(corrected->plan()->exists([](const Plan&p){const auto d=std::dynamic_pointer_cast<const DomainJoin>(p);return d&&dynamic_cast<const LeftOuter*>(d->join_type().get());}),"COUNT marker domain retained for later lowering");
- auto grouped=std::make_shared<Aggregate>(Expression::Children{a},Names{count},filtered);
- auto guaranteed=subquery<ScalarSubquery>(pull.apply(host(std::make_shared<ScalarSubquery>(grouped,Expression::Children{x}),input)));
+ check(corrected->plan()->exists([](const Plan&p){const auto d=planning_cast<const DomainJoin>(p);return d&&dynamic_cast<const LeftOuter*>([&]{const auto local=d->join_type();return local?&*local:nullptr;}());}),"COUNT marker domain retained for later lowering");
+ auto grouped=make<Aggregate>(Expression::Children{a},Names{count},filtered);
+ auto guaranteed=subquery<ScalarSubquery>(pull->apply(host(make<ScalarSubquery>(grouped,Expression::Children{x}),input)));
  check(guaranteed->need_single_join()==std::optional<bool>(false),"grouping equivalent to correlated key proves scalar cardinality");
- auto b=attr("b");auto independent=std::make_shared<Aggregate>(Expression::Children{b},Names{count},std::make_shared<Filter>(eq(a,outer_ref(x),s),relation({a,b})));
- auto unproved=subquery<ScalarSubquery>(pull.apply(host(std::make_shared<ScalarSubquery>(independent,Expression::Children{x}),input)));
+ auto b=attr("b");auto independent=make<Aggregate>(Expression::Children{b},Names{count},make<Filter>(eq(a,outer_ref(x),s),relation({a,b})));
+ auto unproved=subquery<ScalarSubquery>(pull->apply(host(make<ScalarSubquery>(independent,Expression::Children{x}),input)));
  check(unproved->need_single_join()==std::optional<bool>(true),"independent grouping key retains multiple-row protection");
- auto alias=std::make_shared<SubqueryAlias>("sq",aggregate);auto split=RewriteCorrelatedScalarSubquery::split_subquery(std::make_shared<Project>(Names{count->to_attribute()},alias));
+ auto alias=make<SubqueryAlias>("sq",aggregate);auto split=RewriteCorrelatedScalarSubquery::split_subquery(make<Project>(Names{count->to_attribute()},alias));
  check(split.top_part.size()==2&&split.aggregate==aggregate&&!split.having,"splitSubquery peels only Project and alias");
- auto having=std::make_shared<Filter>(s.domain.bind_comparison(std::make_shared<GreaterThan>(count->to_attribute(),std::make_shared<Literal>(duckdb::Value::BIGINT(0)))),aggregate);
+ auto having=make<Filter>(s.domain.bind_comparison(make<GreaterThan>(count->to_attribute(),make<Literal>(duckdb::Value::BIGINT(0)))),aggregate);
  check(RewriteCorrelatedScalarSubquery::split_subquery(having).having==having,"HAVING bound only immediately above Aggregate");
  rejects([&]{RewriteCorrelatedScalarSubquery::split_subquery(filtered);},"non-aggregate unknown-row filter cannot masquerade as scalar shape");
 }
 void lateral_pipeline(const DecorrelateInnerQueryServices&s){
- auto x=attr("x");auto input=relation({x});auto value=std::make_shared<Alias>(outer_ref(x),"v");auto right=std::make_shared<Project>(Names{value},std::make_shared<OneRowRelation>());auto hint=std::make_shared<HintInfo>(HintInfo{BROADCAST});
- for(const auto&type:std::vector<JoinType::Ptr>{std::make_shared<Inner>(),std::make_shared<LeftOuter>(),std::make_shared<Cross>()}){
-  auto sub=std::make_shared<LateralSubquery>(right,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},hint);
-  auto source=std::make_shared<LateralJoin>(input,sub,type,std::optional<Expr>{});auto original=source->output();PullupCorrelatedPredicates pull(s);
-  auto pulled=pull.apply(source);auto trim=as<Project>(pulled);check(trim->output().size()==original.size()&&trim->output()[1]->expr_id()==original[1]->expr_id(),"lateral expanded domain output trimmed to original identity");
-  check(pull.apply(pulled)->fast_equals(*pulled),"lateral pull-up idempotency");
-  auto lowered=as<Project>(RewriteLateralSubquery(s.domain).apply(pulled));auto join=as<Join>(lowered->child());
+ auto x=attr("x");auto input=relation({x});auto value=make<Alias>(outer_ref(x),"v");auto right=make<Project>(Names{value},make<OneRowRelation>());auto hint=std::make_shared<HintInfo>(HintInfo{BROADCAST});
+ for(const auto&type:std::vector<JoinType::Ptr>{make<Inner>(),make<LeftOuter>(),make<Cross>()}){
+  auto sub=make<LateralSubquery>(right,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{},hint);
+  auto source=make<LateralJoin>(input,sub,type,std::optional<Expr>{});auto original=source->output();auto pull=make<PullupCorrelatedPredicates>(s);
+  auto pulled=pull->apply(source);auto trim=as<Project>(pulled);check(trim->output().size()==original.size()&&trim->output()[1]->expr_id()==original[1]->expr_id(),"lateral expanded domain output trimmed to original identity");
+  check(pull->apply(pulled)->fast_equals(*pulled),"lateral pull-up idempotency");
+  auto lowered=as<Project>(make<RewriteLateralSubquery>(s.domain)->apply(pulled));auto join=as<Join>(lowered->child());
   check(*join->join_type()==*type&&join->hint().right_hint==std::optional<HintInfo>(*hint)&&!join->hint().left_hint,"original join type retained and subquery hint applied to right side");
-  check(!join->exists([](const Plan&p){return bool(std::dynamic_pointer_cast<const DomainJoin>(p))||bool(std::dynamic_pointer_cast<const LateralJoin>(p));}),"actual pull-up/decorrelate/domain/lateral chain leaves ordinary Join/Aggregate");
+  check(!join->exists([](const Plan&p){return bool(planning_cast<const DomainJoin>(p))||bool(planning_cast<const LateralJoin>(p));}),"actual pull-up/decorrelate/domain/lateral chain leaves ordinary Join/Aggregate");
   check(join->condition()&& !SubExprUtils::has_outer_references(*join),"lateral join conditions joined and no outer wrappers");
-  check(RewriteLateralSubquery(s.domain).apply(lowered)==lowered,"lowered lateral rule identity");
+  check(make<RewriteLateralSubquery>(s.domain)->apply(lowered)==lowered,"lowered lateral rule identity");
  }
- auto condition=gt(value->to_attribute(),lit(0),s);auto sub=std::make_shared<LateralSubquery>(right,Expression::Children{x});
- auto source=std::make_shared<LateralJoin>(input,sub,std::make_shared<Inner>(),condition);auto lowered=as<Project>(RewriteLateralSubquery(s.domain).apply(PullupCorrelatedPredicates(s).apply(source)));
+ auto condition=gt(value->to_attribute(),lit(0),s);auto sub=make<LateralSubquery>(right,Expression::Children{x});
+ auto source=make<LateralJoin>(input,sub,make<Inner>(),condition);auto lowered=as<Project>(make<RewriteLateralSubquery>(s.domain)->apply(make<PullupCorrelatedPredicates>(s)->apply(source)));
  auto combined=as<And>(*as<Join>(lowered->child())->condition());check(combined->left()==condition,"original Lateral condition precedes pulled conditions");
- rejects([&]{PullupCorrelatedPredicates(s).apply(nullptr);},"null pull-up plan rejected");rejects([&]{RewriteLateralSubquery(s.domain).apply(nullptr);},"null lateral plan rejected");
+ rejects([&]{make<PullupCorrelatedPredicates>(s)->apply(nullptr);},"null pull-up plan rejected");rejects([&]{make<RewriteLateralSubquery>(s.domain)->apply(nullptr);},"null lateral plan rejected");
 }
 }
-int main(){try{duckdb::DuckDB db(nullptr);auto owner=std::make_shared<duckdb::Connection>(db);cspark::NativeSetOperationBackend backend(owner);DecorrelateInnerQueryServices s;
- s.domain.bind_comparison=[&](auto e){return backend.comparison(e);};s.eval_aggregate_on_zero_tuples=[&](const Aggregate&a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,[&](const Expr&e){return cspark::CatalystExpressionCompiler(*owner,AttributeSeq({})).evaluate_for_folding(e);});};
+int main(){try{duckdb::DuckDB db(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));auto owner=lease.get();
+ cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
+ auto backend=make<cspark::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
+ using BackendCaptures=std::tuple<PlanningBorrow<const cspark::NativeSetOperationBackend>>;
+ s.domain.bind_comparison=closure<CorrelationComparisonBinder>(BackendCaptures{backend},[](PlanningOwnerAccess &,const BackendCaptures &captures,PlanningBorrow<const BinaryComparison> e){return std::get<0>(captures)->comparison(e);});
+ using EvalCaptures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>>;
+ auto evaluator=closure<ConstantEvaluator>(EvalCaptures{qualify_native(lease)},[](PlanningOwnerAccess &,const EvalCaptures &captures,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
+ using ZeroEvaluator=decltype(s.eval_aggregate_on_zero_tuples);
+ s.eval_aggregate_on_zero_tuples=closure<ZeroEvaluator>(std::tuple{evaluator},[](PlanningOwnerAccess &,const std::tuple<ConstantEvaluator> &captures,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,std::get<0>(captures));});
  expression_families(*owner,s);legacy_and_join_options(s);aggregate_flags(*owner,s);lateral_pipeline(s);
- std::cout<<"Correlated predicate pull-up and lateral consumer contracts passed\n";return 0;
+ });std::cout<<"Correlated predicate pull-up and lateral consumer contracts passed\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
