@@ -21,9 +21,10 @@
 #include "cspark/catalyst/expressions/datetime_expressions.hpp"
 namespace cspark::catalyst {
 Expression::Ptr BinaryArithmeticWithDatetimeResolver::resolve(const Expression::Ptr &expression) {
-    const auto arithmetic = std::dynamic_pointer_cast<const BinaryArithmetic>(expression);
+    const auto arithmetic = CurrentAccess::get().cast<const BinaryArithmetic>(expression);
     if (!arithmetic || !arithmetic->children_resolved())
         throw std::invalid_argument("datetime arithmetic resolver requires ready binary arithmetic children");
+    auto access = CurrentAccess::get();
     const auto &left = arithmetic->left(), &right = arithmetic->right();
     const auto l = left->data_type(), r = right->data_type();
     using Id = duckdb::LogicalTypeId;
@@ -31,17 +32,17 @@ Expression::Ptr BinaryArithmeticWithDatetimeResolver::resolve(const Expression::
     // require their permanent nodes and an explicit native qualification.
     if (l.id() == Id::INTERVAL || r.id() == Id::INTERVAL)
         throw UnsupportedAnalysisPath("BinaryArithmeticWithDatetimeResolver interval branches unavailable");
-    if (dynamic_cast<const Add *>(arithmetic.get())) {
-        if (l.id() == Id::DATE && r.id() != Id::VARCHAR) return std::make_shared<DateAdd>(left, right);
-        if (r.id() == Id::DATE && l.id() != Id::VARCHAR) return std::make_shared<DateAdd>(right, left);
-    } else if (dynamic_cast<const Subtract *>(arithmetic.get())) {
+    if (CurrentAccess::get().cast<const Add>(arithmetic)) {
+        if (l.id() == Id::DATE && r.id() != Id::VARCHAR) return NodeFactory<DateAdd>::make(access, left, right);
+        if (r.id() == Id::DATE && l.id() != Id::VARCHAR) return NodeFactory<DateAdd>::make(access, right, left);
+    } else if (CurrentAccess::get().cast<const Subtract>(arithmetic)) {
         if (l.id() == Id::TIMESTAMP || l.id() == Id::TIMESTAMP_TZ || l.id() == Id::TIMESTAMP_SEC ||
             l.id() == Id::TIMESTAMP_MS || l.id() == Id::TIMESTAMP_NS || r.id() == Id::TIMESTAMP ||
             r.id() == Id::TIMESTAMP_TZ || r.id() == Id::TIMESTAMP_SEC || r.id() == Id::TIMESTAMP_MS || r.id() == Id::TIMESTAMP_NS)
             throw UnsupportedAnalysisPath("BinaryArithmeticWithDatetimeResolver SubtractTimestamps unavailable");
         if (r.id() == Id::DATE)
             throw UnsupportedAnalysisPath("BinaryArithmeticWithDatetimeResolver SubtractDates unavailable");
-        if (l.id() == Id::DATE && r.id() != Id::VARCHAR) return std::make_shared<DateSub>(left, right);
+        if (l.id() == Id::DATE && r.id() != Id::VARCHAR) return NodeFactory<DateSub>::make(access, left, right);
     }
     return expression;
 }
