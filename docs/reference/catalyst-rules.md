@@ -434,6 +434,8 @@ Map 转 CaseKeyWhen 之前，规则内检查值/查找键的求值边界，再�
 
 保留的原生差异：hasNoSideEffect 中 CAST 不使用 Spark !ansiEnabled 的推断，而要求原生绑定证明转换不会抛错且孩子安全。CreateArray 的安全结构长度可折成 INTEGER；DuckDB map() 的 NULL/重复键校验属于 fallible 计算，CreateMap 不提供 NoThrow 证明，因此不消除其求值；常量 Map/Size 仍可通过原生完整求值折叠。这些是既定 DuckDB 计算语义适配，不更改 Source 的遍历/失败状态和规则批次机制，也不以 Gather 回退。
 
+原ConstantFolding注册夹具已迁移同owner NodeFactory：两个真实Once/FixedPoint executor、求值/equality服务、计数及fresh-copy观察保存traced字段；回调显式捕获原受控Connection和输入属性，取消/OOM/绑定故障类别按值捕获，不保存compiler或计数栈引用。原34处check、13处rejects文本计数及全部字符串预期保留，包含一次失败尝试与tag、stateful复制、统计消费者、native InSet和条件错误惰性。只适配原夹具，未改产品规则，尚未构建/运行；待常量/NULL组齐后集中验证。
+
 [constant_folding_test.cpp](../../tests/duckdb/constant_folding_test.cpp)通过真实 RuleExecutor Once/FixedPoint 和 DuckDB 表达式编译器，覆盖常量与部分常量、条件短路及失败 tag、原生 CAST/Map 安全门禁、stateful fresh copy、嵌套注释、空标量子查询/COUNT 保护和同轮父节点再折叠（SPARK-53360）、规则排除与 Analyzer 门禁。包含延迟错误在实际批次的不可达/可达运行边界；取消/OOM/绑定错误的传播合同用回调故障验证，不声称执行了真实引擎 OOM 或集群取消。完整 Optimizer 批次、全类型/函数环境与 Task/PG 接线仍待完成。
 
 ## SimplifyConditionals
