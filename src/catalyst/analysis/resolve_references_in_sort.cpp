@@ -42,7 +42,9 @@ LogicalPlan::Ptr ResolveReferencesInSort::apply(const PlanningBorrow<const Sort>
         filter && dynamic_cast<const Aggregate *>([&] { const auto planning_checked_borrow = filter->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) aggregate_plan = filter->child();
     Expression::Children with_aggregate;
     for (const auto &e : basic) with_aggregate.push_back(resolve_col_with_agg(e, aggregate_plan));
-    auto [missing_resolved, child] = resolve_exprs_and_add_missing_attrs(with_aggregate, sort->child());
+    auto resolved_inputs = resolve_exprs_and_add_missing_attrs(with_aggregate, sort->child());
+    auto &missing_resolved = resolved_inputs.first;
+    auto &child = resolved_inputs.second;
     const auto all_resolved = resolve_order_by_all(sort->global(), child, as_orders(missing_resolved));
     Expression::Children final;
     for (const auto &order : all_resolved) final.push_back(resolve_cols_last_resort(order));

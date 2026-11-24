@@ -150,7 +150,9 @@ LogicalPlan::Ptr ResolveHints::ResolveCoalesceHints::apply(const Ptr &plan) cons
                 parameter = [&] { auto access = CurrentAccess::get(); return NodeFactory<UnresolvedAttribute>::make(access, settings().parse_multipart_identifier(literal->value().GetValue<std::string>())); }();
             });
         }
-        const auto [count, expressions] = partition_arguments(parameters);
+        const auto arguments = partition_arguments(parameters);
+        const auto &count = arguments.first;
+        const auto &expressions = arguments.second;
         if ((name == "COALESCE" || name == "REPARTITION") && count && expressions.empty())
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Repartition>::make(access, *count, name == "REPARTITION", hint->child()); }();
         if (name == "COALESCE") throw QueryCompilationErrors::invalid_coalesce_hint_parameter_error(name);

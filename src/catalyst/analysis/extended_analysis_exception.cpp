@@ -26,7 +26,7 @@ const PlanningFailureValue require_value(const PlanningFailureHandle &handle) {
     if (!value) throw std::logic_error("structured planning failure facade requires structured fields");
     return std::move(*value);
 }
-PlanningFailureHandle annotate(const AnalysisException &error, LogicalPlan::Ptr plan) {
+PlanningFailureHandle export_annotated_failure(const AnalysisException &error, LogicalPlan::Ptr plan) {
     auto access = execution::CurrentAccess::get();
     auto original = PlanningFailure::capture(access, std::make_exception_ptr(error));
     return PlanningFailure::export_handle(access, ExtendedAnalysisException::annotate(access, original, std::move(plan)));
@@ -92,7 +92,7 @@ AnalysisException::AnalysisException(PlanningFailureHandle handle)
 CatalystInternalError::CatalystInternalError(PlanningFailureHandle handle)
     : std::logic_error(handle.simple_message()), origin(restore_origin(require_value(handle).origin())), failure_(std::move(handle)) {}
 ExtendedAnalysisException::ExtendedAnalysisException(const AnalysisException &error, LogicalPlan::Ptr plan)
-    : AnalysisException(annotate(error, std::move(plan))) {}
+    : AnalysisException(export_annotated_failure(error, std::move(plan))) {}
 ExtendedAnalysisException::ExtendedAnalysisException(PlanningFailureHandle handle) : AnalysisException(std::move(handle)) {}
 std::string ExtendedAnalysisException::get_message() const { return failure().formatted_message(); }
 } // namespace cspark::catalyst
