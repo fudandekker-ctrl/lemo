@@ -26,7 +26,7 @@ template<> struct NativeQualification<NativeSQLConfLease> {
     static void validate(const NativeSQLConfLease &lease) {lease.validate();}
     static NativeSQLConfLease prepare(NativeSQLConfLease lease) {lease.validate();return lease;}
 };
-// The low SQLConf observer holds only this stack scope, never a graph closure.
+// The low SQLConf observer holds only this lexical scope, never a graph closure.
 // Graph captures stay in a current-frame facade and must be owned by real
 // managed Members or an external Root outside the scope.
 class PlanningSQLConfWarningScope final : private sql::internal::SQLConf::WarningObserver {
@@ -43,8 +43,6 @@ public:
     PlanningSQLConfWarningScope &operator=(const PlanningSQLConfWarningScope &)=delete;
     PlanningSQLConfWarningScope(PlanningSQLConfWarningScope &&)=delete;
     PlanningSQLConfWarningScope &operator=(PlanningSQLConfWarningScope &&)=delete;
-    static void *operator new(std::size_t)=delete;
-    static void *operator new[](std::size_t)=delete;
 private:
     static NativeSQLConfLease checked_lease(NativeSQLConfLease lease) {lease.validate();return lease;}
     static Warning checked_warning(Warning warning) {
