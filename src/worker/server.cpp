@@ -1098,6 +1098,9 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
         TaskSpec publication_spec;
         ResultManifest publication_result;
         std::vector<MaterializedShuffleBlock> publication_blocks;
+        // Artifact cleanup belongs to execution exit, after service publication;
+        // body/listener completion only finishes computation and selected inputs.
+        std::unique_ptr<worker_detail::ArtifactLifecycle::InputCleanup> input_cleanup;
         context->run_task_with_listeners([&] {
             check_cancel();
             const auto folder = session_root / "tasks" / key;
@@ -1285,7 +1288,7 @@ struct WorkerServer::Impl : wire::Worker::CallbackService {
             }
             auto staging=read_budget.reserve_task_staging(staging_bytes,largest_block,fs::space(folder).available,check_cancel);
             staging_bytes=staging.bytes;
-            auto input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging.hold),entry->log_context);
+            input_cleanup=artifacts->stage_inputs(key,entry->artifacts,std::move(staging.hold),entry->log_context);
             require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
             std::vector<ShuffleReadRequest> reads=std::move(shared_reads);
             for (size_t i = 0; i < entry->execution->request.files.size(); ++i) {

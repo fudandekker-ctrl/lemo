@@ -834,7 +834,7 @@ void running_job_cancellation(const Directory &directory) {
 // completion-failure fence before Worker artifact publication.
 void native_task_context_lifecycle(const Directory &directory) {
     for (const bool listener_failure : {false,true}) {
-        const auto fixed=discover_parquet_table({directory.path/"a.parquet",directory.path/"b.parquet"});
+        const auto fixed=discover_parquet_table({directory.path/"a.parquet",directory.path/"b.parquet",directory.path/"a.parquet"});
         auto built=compile(fixed,{});
         const auto suffix=listener_failure?"listener-failure":"listener-success";
         auto worker=std::make_unique<WorkerServer>(Endpoint{"127.0.0.1",0},"127.0.0.1",directory.path/(std::string("context-worker-")+suffix));

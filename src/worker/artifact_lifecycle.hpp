@@ -52,9 +52,10 @@ public:
         std::shared_ptr<const LogContext> context_;
     };
     // Execution-owner-only: called outside state locking while the Attempt is
-    // active. Guard destruction follows downloader/native-reader unwind, exactly
-    // as before; failed deletion retains the record's staging hold.
-    InputCleanup stage_inputs(const std::string &key,const Record &,std::shared_ptr<void> lease,
+    // active. The execution scope retains the guard across service publication;
+    // destruction follows downloader/native-reader unwind before slot release.
+    // Failed deletion retains the record's staging hold.
+    std::unique_ptr<InputCleanup> stage_inputs(const std::string &key,const Record &,std::shared_ptr<void> lease,
         std::shared_ptr<const LogContext>);
 private:
     void release_reader(const Record &,const std::string &query) noexcept;

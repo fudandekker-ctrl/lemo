@@ -430,11 +430,11 @@ Task.scala全文与TaskContext.scala:164-191、TaskContextSuite.scala:153-210/43
 | `node->execute` 与 task_execution 原生计算/写出 | 属于 body，继续单一 DuckDB 连接/流与原 stop handler；不改成逐 RDD 执行，不把现有可靠 RAII 迁成测试用 listener |
 | 异常后的 check_cancel、finish_inputs、精确 Shuffle failure 选择 | 仍在 body，先由原逻辑确定要传播的异常。取消优先及 selected-block FetchFailed 恢复身份不能被 listener wrapper 覆盖 |
 | 正常 finish_inputs、read_result_manifest、materialize_shuffle_outputs | 仍在 body；下载校验/排空、Writer 与计算句柄必须按原合同退出，得到尚未服务发布的候选后才调用成功 completion。只包 node->execute 会把迟到 FetchFailed 错记为成功 |
-| failure/completion 与 TLS scope 退出 | body 的本地 RAII 先退出；所有 listener 必须结束，附属错误已归属。body 成功但 listener 失败禁止进入服务发布。Context completed 是资源生命周期事实，不是 Attempt succeeded |
+| failure/completion 与 TLS scope 退出 | body 的计算、Writer、读取与下载资源先退出；所有 listener 必须结束，附属错误已归属。InputCleanup 属于宿主 artifact 退出守卫，保留在 execute 外层跨过服务发布，不能随 body lambda 返回提前清理。body 成功但 listener 失败禁止进入服务发布。Context completed 是资源生命周期事实，不是 Attempt succeeded |
 | 最后取消检查、artifacts->publish_locked、succeed_locked | 原 WorkerServer 锁内裁决；允许 body/Context 已完成后因取消或发布失败转为原宿主失败，与 Spark Executor 的 body 后失败边界同类。不得为了使 Context 状态等于 Attempt 状态重跑监听器 |
 | 外层 catch 分类、execution_exited_locked、清理与槽位归还 | 原 grow_threads/TaskRuntime；监听器失败也必须经过它。不是 completion callback；保留本次资源/候选的独立持有直至原 owner 退出 |
 
-这里的“返回已准备候选”只是现 `execute` 末尾服务发布之前的内部函数边界，可用原有 ResultManifest/MaterializedShuffleBlock 值，无新增执行阶段/网络往返。拆分时必须保留现 catch 的变量寿命、连接/输入租约及候选 artifact 持有；不能把 `std::function` 闭包捕获 Context 或 entry 的永久环带入 receipt。实际 producer 是 Worker 本轮 body；实际终态消费者仍是原 grow_threads 分类和 Artifact/TaskRuntime；不是计划期的假 Task 调用。
+这里的“返回已准备候选”只是现 `execute` 末尾服务发布之前的内部函数边界，可用原有 ResultManifest/MaterializedShuffleBlock 值，无新增执行阶段/网络往返。拆分时必须保留现 catch 的变量寿命、连接/输入租约及候选 artifact 持有；InputCleanup 的创建位置仍在输入安装处，执行作用域拥有其 guard，成功发布后、原 execution_exited 之前析构；失败则在原外层分类之前清理，失败删除仍由原 record 保留 staging 配额。不能把宿主 artifact 退出守卫与 body 计算资源等同；不能把 `std::function` 闭包捕获 Context 或 entry 的永久环带入 receipt。实际 producer 是 Worker 本轮 body；实际终态消费者仍是原 grow_threads 分类和 Artifact/TaskRuntime；不是计划期的假 Task 调用。
 
 #### 原异常与附属错误的拥有交接
 
@@ -464,6 +464,8 @@ sidecar 在本轮 scope/结束诊断期间拥有异常；execute 的 Context/TLS
 - `tests/worker/task_runtime_contracts.cpp` 及现 fault worker/CLI Native Job 真实用例：并行 Worker Task TLS 独立；预取消不入 body、输入准备失败、计算中取消、输入排空 FetchFailed、候选准备及最后发布窗口取消；原分类/恢复身份、候选发布、执行计数和槽位直到真实退出才释放。保持现 fault 强度/超时/资源要求，不为了测试新增核心 RPC 或阻塞 Worker 状态锁。
 - 实际 DuckDB 计算成功/失败、native stream/Writer 关闭边界；监听器失败不能发布候选，也不能跳过原停止/排空/退出。沿用现真实流测试，不把直接 NativeTaskIterator UT 当 Worker 接通证据。
 - 若扩展 wire：`tests/protocol/task_test.cpp` 等原封套/重放用例覆盖同 Attempt 改 Context 元数据拒绝、快照保真、能力不足调度前拒绝、Stage computation cache 复用及直接/远程入口一致；不改 Task82 Sort 原断言。模块边界、文档与完整改动的独立审查按原 owner 执行。
+
+**首轮里程碑与修正状态：** `5dd301a0` 的[本次报告](../../runs/test-runner/20261124-native-worker-context-milestone/report.json)记录11项主检查9通过2失败，文档检查通过；通过项包括 source Task/Context、自动 SQLConf/accumulator 反例、native iterator 与并发恢复。新增 Context 用例在进入 Worker 前因误传两个输入 occurrence 违反原三 map fixture 不变量，已恢复原 `{a,b,a}` 输入域，未改三 map oracle。另一条原 publication cleanup 的 baseline 通过、unwind 失败：新 lambda 使 InputCleanup 在 publish/succeed 之前析构，原 fault 在 remove_staged_files 暂停时正确要求已成功而仍占执行槽位。修正仅将同一 InputCleanup guard 保留到 execute 外层原退出点；原 gate、发布/删除/配额和退出状态机不变。固定 Spark `Task.scala:146–168` 的 Task finally 与 `Executor.scala:640–675,772–775` 的外层资源/成功报告用于区分 body 与宿主退出职责，不宣称 JVM artifact 生命周期与本项目完全相同。两项修正尚未重建或补验，不把9项通过外推为整包验收。
 
 **验证与后续边界：** 首包已采用 native 身份域与完整本地诊断，不启用额外 wire。已准备 Context/helper、SQLConf/accumulator 自动 TLS 反例及真实 Worker 成功/completion 失败/运行取消下双监听器错误、实际日志附件与最终 Context 释放测试；新增两个独立执行，原 gate/数据/资源要求与 native_aqe_rdd_execution 的180秒超时未降低。源码实现和断言准备不等于验证通过，仍需统一构建、聚焦测试、原取消/排空/发布/退出回归及独立审查；仅 helper UT、字段结构或接口存在均不能关闭生产贯穿。Task.run 完整 source host、driver metrics 闭环和未启用 source-only 功能继续保持各自明确缺口，不笼统归因于规划图工作。
 

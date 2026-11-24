@@ -101,9 +101,9 @@ ArtifactLifecycle::InputCleanup::~InputCleanup() {ArtifactLifecycle::release_inp
 void ArtifactLifecycle::release_inputs(const fs::path &path,const Record &record,const LogContext &context) {
     remove_staged_files(path,record->staging_lease_,context);
 }
-ArtifactLifecycle::InputCleanup ArtifactLifecycle::stage_inputs(const std::string &key,const Record &record,
+std::unique_ptr<ArtifactLifecycle::InputCleanup> ArtifactLifecycle::stage_inputs(const std::string &key,const Record &record,
     std::shared_ptr<void> lease,std::shared_ptr<const LogContext> context) {
     record->staging_lease_=std::move(lease);
-    return InputCleanup(tasks_/key/"inputs",record,std::move(context));
+    return std::unique_ptr<InputCleanup>(new InputCleanup(tasks_/key/"inputs",record,std::move(context)));
 }
 } // namespace cspark::worker_detail
