@@ -36,43 +36,70 @@ void check_totals(const QueryExecutionMetering &meter, int64_t time, int64_t run
         meter.total_num_effective_runs() == metrics.num_effective_runs &&
         meter.total_effective_time() == metrics.time_effective, "public getters differ from a quiescent snapshot");
 }
-class Node : public TreeNode<Node> {};
+class Node : public TreeNode<Node> {
+protected:
+    Node(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : TreeNode(access, std::move(origin)) {}
+};
 class Value final : public LeafLike<Node> {
+private:
+    using Base = LeafLike<Node>;
+    friend struct cspark::catalyst::NodeFactory<Value>;
+    using GCArgs = std::tuple<PreparedOrigin, Base::PreparedChildren, int>;
+    static GCArgs prepare(PlanningOwnerAccess &access, int value) {
+        return {capture_origin(), Base::prepare_children(access, {}), value};
+    }
 public:
-    explicit Value(int value) : LeafLike(Children{}), value_(value) {}
+    Value(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Base(access, std::move(std::get<0>(args)), std::move(std::get<1>(args))), value_(std::get<2>(args)) {}
     std::string node_name() const override { return "Value"; }
     std::string arg_string(size_t) const override { return std::to_string(value_); }
     std::string code_arguments() const override { return std::to_string(value_); }
     JsonFields json_fields() const override { return {{"value", std::to_string(value_)}}; }
 protected:
-    bool same_parameters(const Node &other) const override {
-        return value_ == dynamic_cast<const Value &>(other).value_;
-    }
+    bool same_parameters(const Node &other) const override { return value_ == dynamic_cast<const Value &>(other).value_; }
     size_t parameter_hash() const override { return std::hash<int>{}(value_); }
-    Ptr copy_with_children(Children) const override { return std::make_shared<Value>(value_); }
+    Ptr copy_with_children(Children children) const override {
+        if (!children.empty()) throw std::invalid_argument("metering Value is a leaf");
+        auto access = cspark::execution::CurrentAccess::get();
+        return NodeFactory<Value>::make(access, value_);
+    }
 private:
     int value_;
 };
 constexpr const char *failed_rule = "metering-validation-failure";
 class InvalidRewrite final : public Rule<Node> {
+private:
+    friend struct cspark::catalyst::NodeFactory<InvalidRewrite>;
+    using GCArgs = std::tuple<std::string>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {failed_rule}; }
 public:
-    InvalidRewrite() : Rule(failed_rule) {}
-    Ptr apply(const Ptr &) const override { return std::make_shared<Value>(0); }
+    InvalidRewrite(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Rule(access, std::move(std::get<0>(args))) {}
+    Ptr apply(const Ptr &) const override {
+        auto access = cspark::execution::CurrentAccess::get(); return NodeFactory<Value>::make(access, 0);
+    }
 };
 class RejectingExecutor final : public RuleExecutor<Node> {
+private:
+    friend struct cspark::catalyst::NodeFactory<RejectingExecutor>;
+    using GCArgs = std::tuple<cppgc::Member<const InvalidRewrite>>;
+    static GCArgs prepare(PlanningOwnerAccess &access) { return {access.member(NodeFactory<InvalidRewrite>::make(access))}; }
+public:
+    RejectingExecutor(PlanningOwnerAccess &access, GCArgs &&args) noexcept : RuleExecutor(access), rewrite_(std::get<0>(args)) {}
+    void Trace(cppgc::Visitor *visitor) const override { visitor->Trace(rewrite_); RuleExecutor::Trace(visitor); }
 protected:
     std::string name() const override { return "MeteringValidation"; }
     std::vector<Batch> batches() const override {
-        return {{"validation", fixed_point(1), {std::make_shared<InvalidRewrite>()}}};
+        auto access = cspark::execution::CurrentAccess::get();
+        return {{"validation", fixed_point(1), {access.local(rewrite_)}}};
     }
     RuleExecutorSettings settings() const override {
-        RuleExecutorSettings result;
-        result.full_validation = true;
-        return result;
+        RuleExecutorSettings result; result.full_validation = true; return result;
     }
     std::optional<std::string> validate_plan_changes(const Ptr &before, const Ptr &after) const override {
         return before == after ? std::nullopt : std::optional<std::string>("invalid replacement");
     }
+private:
+    cppgc::Member<const InvalidRewrite> rewrite_;
 };
 void failed_validation_visibility() {
     auto &meter = QueryExecutionMetering::global();
@@ -80,7 +107,11 @@ void failed_validation_visibility() {
     // Spark RuleExecutor.scala:245-275 records effective metrics before validation,
     // then total time/runs only after validation succeeds. Exercise that real path.
     try {
-        RejectingExecutor{}.execute(std::make_shared<Value>(1));
+        cspark::execution::PlanningHeapHost host;
+        host.invoke([](PlanningOwnerAccess &access) {
+            auto executor = NodeFactory<RejectingExecutor>::make(access);
+            executor->execute(NodeFactory<Value>::make(access, 1));
+        });
         throw std::runtime_error("expected validation failure");
     } catch (const PlanValidationError &error) {
         check(error.error_class() == "PLAN_VALIDATION_FAILED_RULE_IN_BATCH", "wrong validation failure");
