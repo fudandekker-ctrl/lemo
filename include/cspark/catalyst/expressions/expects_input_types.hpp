@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/expression.hpp"
+#include <type_traits>
 
 namespace cspark::catalyst {
 // Backend requirement descriptions, not Spark SQL data types or coercion rules.
@@ -101,6 +102,10 @@ public:
     }
 protected:
     template<class... Args> explicit InputTypesExpression(Args &&...args) : ExpressionBase(std::forward<Args>(args)...) {}
+    template<class PreparedBase = ExpressionBase, std::enable_if_t<
+        std::is_same_v<PreparedBase, BinaryExpression> && std::is_same_v<InputTrait, ExpectsInputTypes>, int> = 0>
+    InputTypesExpression(typename PreparedBase::PreparedOrigin &&origin, typename PreparedBase::PreparedChildren &&children) noexcept
+        : ExpressionBase(std::move(origin), std::move(children)) {}
 };
 template<class ExpressionBase> using ImplicitCastInputTypesExpression = InputTypesExpression<ExpressionBase, ImplicitCastInputTypes>;
 } // namespace cspark::catalyst

@@ -23,6 +23,7 @@
 #include <unordered_map>
 
 namespace cspark::catalyst {
+class UnaryNode;
 struct AliasProjectionOptions {
     int32_t candidate_limit = 100;
     // Backend proof: converting empty strings into NULL must preserve the
@@ -37,6 +38,13 @@ protected:
     using AliasMap = std::unordered_map<Expr,std::vector<AttributePtr>,ExpressionHash,StructuralExpressionEquals>;
     template<class... Args> explicit AliasAwareOutputExpression(AliasProjectionOptions options,Args &&...args)
         : PlanBase(std::forward<Args>(args)...),options_(options) {}
+    using PreparedOrigin = typename PlanBase::PreparedOrigin;
+    template<class PreparedBase = PlanBase, std::enable_if_t<std::is_same_v<PreparedBase, UnaryNode>, int> = 0>
+    AliasAwareOutputExpression(typename PreparedBase::PreparedOrigin &&origin, AliasProjectionOptions options,
+            typename PreparedBase::PreparedChildren &&children) noexcept
+        : PlanBase(std::move(origin), std::move(children)), options_(options) {
+        static_assert(std::is_nothrow_copy_constructible_v<AliasProjectionOptions>);
+    }
     virtual std::vector<Named> output_expressions() const = 0;
     virtual Expr strip(const Expr &expression) const { return expression; }
     const AliasProjectionOptions &alias_projection_options() const { return options_; }
@@ -124,6 +132,11 @@ public:
 protected:
     template<class... Args> explicit AliasAwareQueryOutputOrdering(AliasProjectionOptions options,Args &&...args)
         : AliasAwareOutputExpression<PlanBase>(options,std::forward<Args>(args)...) {}
+    using PreparedOrigin = typename AliasAwareOutputExpression<PlanBase>::PreparedOrigin;
+    template<class PreparedBase = PlanBase, std::enable_if_t<std::is_same_v<PreparedBase, UnaryNode>, int> = 0>
+    AliasAwareQueryOutputOrdering(typename PreparedBase::PreparedOrigin &&origin, AliasProjectionOptions options,
+            typename PreparedBase::PreparedChildren &&children) noexcept
+        : AliasAwareOutputExpression<PlanBase>(std::move(origin), options, std::move(children)) {}
     virtual SortOrder::Ordering ordering_expressions() const = 0;
     Expression::Ptr strip(const Expression::Ptr &expression) const override {
         if (!this->alias_projection_options().empty_to_null_ordering_compatible) return expression;

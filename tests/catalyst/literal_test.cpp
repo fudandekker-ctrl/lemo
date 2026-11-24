@@ -22,6 +22,7 @@
 #include <duckdb.hpp>
 #include <iostream>
 #include <limits>
+#include <type_traits>
 
 namespace {
 using namespace cspark::catalyst;
@@ -59,6 +60,42 @@ void flags_and_identity() {
     try { std::make_shared<Literal>(invalid); } catch (const std::invalid_argument &) { rejected = true; }
     check(rejected, "native value domain validation is not skipped");
 }
+void prepared_literal_real_entry() {
+    // Fixed DuckDB 2.0.0 explicitly guarantees this native move; annotations
+    // creation and validation still happen in the fallible preparation phase.
+    static_assert(std::is_nothrow_move_constructible_v<duckdb::Value>);
+    static_assert(!std::is_nothrow_constructible_v<Literal, duckdb::Value>);
+    Origin origin;
+    origin.line = 41;
+    origin.object_name = std::u16string(1024, u'l');
+    auto literal = CurrentOrigin::with_origin(origin, [&] {
+        return std::make_shared<Literal>(duckdb::Value(std::string(2048, 'v')));
+    });
+    origin.object_name = u"changed after construction";
+    check(literal->origin().line == 41 && literal->origin().object_name == std::u16string(1024, u'l') &&
+        literal->value().GetValue<std::string>() == std::string(2048, 'v'),
+        "Literal real constructor captures owned Origin and retains its moved native payload");
+    const TreeNodeTag<std::string> tag{"prepared-literal-clone"};
+    literal->set_tag_value(tag, std::string("kept"));
+    const auto copy = literal->clone();
+    check(copy != literal && copy->fast_equals(*literal) && copy->origin().object_name == literal->origin().object_name &&
+        copy->get_tag_value(tag) == "kept" && literal->canonicalized() == literal->canonicalized(),
+        "Literal clone/canonical real consumers preserve prepared values, Origin, tags and cached identity");
+    auto invalid = duckdb::Value::DECIMAL(int16_t(100), 2, 0);
+    auto wrong_annotations = TypeAnnotations::collection(duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER), true);
+    std::string single_failure, double_failure;
+    try { std::make_shared<Literal>(invalid); }
+    catch (const std::invalid_argument &error) { single_failure = error.what(); }
+    try { std::make_shared<Literal>(invalid, wrong_annotations); }
+    catch (const std::invalid_argument &error) { double_failure = error.what(); }
+    check(single_failure == "Literal requires a valid DuckDB Value" && double_failure == "annotations differ from native type",
+        "Literal preparation preserves single/native validation and double/annotation-first error precedence");
+    auto after = std::make_shared<Literal>(duckdb::Value::INTEGER(17));
+    check(after->value().GetValue<int32_t>() == 17 && Literal::true_literal() == Literal::true_literal() &&
+        Literal::false_literal() == Literal::false_literal(),
+        "failed preparation leaves later construction and static Boolean identities unchanged");
+}
+
 void native_bound_values() {
     // The engine produces all SQL values. This is a DuckDB fixture, not the
     // unported Catalyst-to-Task compilation or PG production query path.
@@ -96,6 +133,6 @@ void native_bound_values() {
 }
 }
 int main() {
-    try { flags_and_identity(); native_bound_values(); std::cout << "Literal/native value descriptor contracts passed\n"; return 0; }
+    try { flags_and_identity(); prepared_literal_real_entry(); native_bound_values(); std::cout << "Literal/native value descriptor contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

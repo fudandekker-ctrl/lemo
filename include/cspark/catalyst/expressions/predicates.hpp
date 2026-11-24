@@ -17,16 +17,21 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/expression.hpp"
+#include <type_traits>
 
 namespace cspark::catalyst {
 // Predicate.scala's trait is composed after the expression shape in Scala.
 // A C++ mixin template preserves one Expression subobject and its virtual tree
 // interface while sharing the Boolean result type across predicate shapes.
+class BinaryOperator;
 class PredicateMarker { public: virtual ~PredicateMarker() = default; };
 template<class ExpressionBase> class Predicate : public ExpressionBase, public PredicateMarker {
 public:
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
 protected:
     template<class... Args> explicit Predicate(Args &&...args) : ExpressionBase(std::forward<Args>(args)...) {}
+    template<class PreparedBase = ExpressionBase, std::enable_if_t<std::is_same_v<PreparedBase, BinaryOperator>, int> = 0>
+    Predicate(typename PreparedBase::PreparedOrigin &&origin, typename PreparedBase::PreparedChildren &&children) noexcept
+        : ExpressionBase(std::move(origin), std::move(children)) {}
 };
 } // namespace cspark::catalyst

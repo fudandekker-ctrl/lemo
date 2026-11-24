@@ -84,6 +84,19 @@ protected:
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::FILTER}; }
     ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
 private:
+    // Internal legacy-shared construction payload, consumed once by the public
+    // constructor's delegation. It is not a GC argument or external factory.
+    struct Prepared {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        Expression::Ptr condition;
+        AliasProjectionOptions options;
+        Prepared(PreparedOrigin &&value, UnaryLike<LogicalPlan>::PreparedChildren &&input,
+                Expression::Ptr predicate, AliasProjectionOptions settings) noexcept
+            : origin(std::move(value)), children(std::move(input)), condition(std::move(predicate)), options(settings) {}
+    };
+    static Prepared prepare(Expression::Ptr, Ptr, AliasProjectionOptions);
+    explicit Filter(Prepared &&) noexcept;
     const Expression::Ptr condition_;
 };
 class SubqueryAlias final:public OrderPreservingUnaryNode {

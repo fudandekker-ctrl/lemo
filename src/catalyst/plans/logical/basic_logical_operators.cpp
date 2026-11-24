@@ -106,10 +106,20 @@ AnyTreeNode::JsonFields Project::json_fields() const {
     for (size_t i=0;i<project_list_.size();++i) { if (i) list += ',';list += project_list_[i]->to_json(); }
     return {{"projectList",list+']'},{"child",child()->to_json()}};
 }
-Filter::Filter(Expression::Ptr condition,Ptr child,AliasProjectionOptions options)
-    : OrderPreservingUnaryNode(std::move(child),options),condition_(std::move(condition)) {
-    if (!condition_) throw std::invalid_argument("null Filter condition");
+Filter::Prepared Filter::prepare(Expression::Ptr condition, Ptr child, AliasProjectionOptions options) {
+    // The original unary parent forms its vector before capturing Origin, then
+    // validates its child before Filter checks its condition. Keep that order.
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(std::move(raw_children));
+    if (!condition) throw std::invalid_argument("null Filter condition");
+    return Prepared(std::move(origin), std::move(children), std::move(condition), options);
 }
+Filter::Filter(Expression::Ptr condition,Ptr child,AliasProjectionOptions options)
+    : Filter(prepare(std::move(condition), std::move(child), options)) {}
+Filter::Filter(Prepared &&prepared) noexcept
+    : OrderPreservingUnaryNode(std::move(prepared.origin), std::move(prepared.children), prepared.options),
+      condition_(std::move(prepared.condition)) {}
 std::optional<int64_t> Filter::max_rows() const {
     return condition_->fast_equals(*Literal::false_literal()) ? std::optional<int64_t>(0) : child()->max_rows();
 }

@@ -22,7 +22,11 @@
 
 namespace {
 using namespace cspark::catalyst;
-class Node : public TreeNode<Node> {};
+class Node : public TreeNode<Node> {
+protected:
+    Node() = default;
+    explicit Node(PreparedOrigin &&origin) noexcept : TreeNode(std::move(origin)) {}
+};
 using Ptr = Node::Ptr;
 using Children = Node::Children;
 void check(bool value, const std::string &message) { if (!value) throw std::runtime_error(message); }
@@ -99,6 +103,40 @@ protected:
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override { return std::make_shared<FixedNode>(std::move(children)); }
 };
+class PreparedUnary final : public UnaryLike<Node> {
+    using PreparedChildren = typename UnaryLike<Node>::PreparedChildren;
+    struct Prepared {
+        PreparedOrigin origin;
+        PreparedChildren children;
+    };
+    static Prepared prepare(Children children, std::optional<Origin> after_capture) {
+        auto origin = capture_origin();
+        // Fixture-only observation: changing CurrentOrigin after capture must
+        // not change the owned snapshot consumed by the actual base chain.
+        if (after_capture) CurrentOrigin::set(std::move(*after_capture));
+        auto prepared_children = prepare_children(std::move(children));
+        return {std::move(origin), std::move(prepared_children)};
+    }
+    explicit PreparedUnary(Prepared &&prepared) noexcept
+        : UnaryLike(std::move(prepared.origin), std::move(prepared.children)) { ++constructed; }
+public:
+    inline static unsigned constructed = 0;
+    explicit PreparedUnary(Children children, std::optional<Origin> after_capture = {})
+        : PreparedUnary(prepare(std::move(children), std::move(after_capture))) {}
+    static constexpr bool consuming_is_nothrow() { return noexcept(PreparedUnary(std::declval<Prepared &&>())); }
+    std::string node_name() const override { return "PreparedUnary"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    bool same_parameters(const Node &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        return std::make_shared<PreparedUnary>(std::move(children));
+    }
+};
+static_assert(PreparedUnary::consuming_is_nothrow());
+
 Ptr number(int value) { return std::make_shared<Number>(value); }
 Ptr pair(Ptr a, Ptr b, std::string name = "Add") { return std::make_shared<Pair>(std::move(a), std::move(b), std::move(name)); }
 int value(const Ptr &node) { return dynamic_cast<const Number &>(*node).value; }
@@ -106,6 +144,46 @@ std::optional<Ptr> replace_one(const Ptr &node) {
     if (const auto *n = dynamic_cast<const Number *>(node.get()); n && n->value == 1) return number(9);
     return {};
 }
+void prepared_base_contracts() {
+    const auto child = number(7);
+    const auto before = PreparedUnary::constructed;
+    rejects([&] { std::make_shared<PreparedUnary>(Children{}); }, "Incorrect number of children");
+    rejects([&] { std::make_shared<PreparedUnary>(Children{nullptr}); }, "null Catalyst child");
+    check(PreparedUnary::constructed == before, "arity/null preparation failure must precede node construction");
+    Origin original;
+    original.line = 12;
+    original.start_position = 9;
+    original.object_type = std::u16string(1024, u't');
+    original.object_name = std::u16string(1024, u'n');
+    original.foreign_error_context = std::make_pair(std::u16string(1024, u'a'), std::u16string(1024, u'b'));
+    Origin replacement;
+    replacement.line = 99;
+    replacement.object_name = u"replacement";
+    const auto prepared = CurrentOrigin::with_origin(original, [&] {
+        auto result = std::make_shared<PreparedUnary>(Children{child}, replacement);
+        check(CurrentOrigin::get().line == 99, "fixture changes CurrentOrigin between preparation and consumption");
+        return result;
+    });
+    check(prepared->origin().line == original.line && prepared->origin().start_position == original.start_position &&
+        prepared->origin().object_type == original.object_type && prepared->origin().object_name == original.object_name &&
+        prepared->origin().foreign_error_context == original.foreign_error_context,
+        "prepared Origin owns copied optional UTF-16 fields rather than rereading current context");
+    check(prepared->child() == child && PreparedUnary::constructed == before + 1,
+        "prepared children preserve the actual legacy pointer identity");
+    TreeNodeTag<std::string> tag{"prepared-base"};
+    prepared->set_tag_value(tag, std::string("kept"));
+    const auto cloned = prepared->clone();
+    check(cloned != prepared && cloned->children()[0] != child && cloned->fast_equals(*prepared) &&
+        cloned->origin().object_name == original.object_name && cloned->get_tag_value(tag) == "kept",
+        "prepared construction preserves ordinary deep clone, Origin and tag contracts");
+    // A preparation that later fails still captures Origin first, without
+    // entering any consuming constructor or changing the existing error text.
+    CurrentOrigin::with_origin(original, [&] {
+        rejects([&] { std::make_shared<PreparedUnary>(Children{}, replacement); }, "Incorrect number of children");
+        check(CurrentOrigin::get().line == 99, "Origin capture precedes fixed-arity validation");
+    });
+}
+
 void structural_contracts() {
     auto original = pair(number(1), pair(number(2), number(3), "Multiply"));
     check(original->height() == 3 && original->collect_leaves().size() == 3, "height/leaves");
@@ -302,6 +380,6 @@ void lazy_contracts() {
 }
 } // namespace
 int main() {
-    try { structural_contracts(); metadata_and_pruning(); lazy_contracts(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
+    try { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

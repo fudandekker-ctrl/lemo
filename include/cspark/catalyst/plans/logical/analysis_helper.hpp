@@ -152,6 +152,9 @@ public:
         return cloned;
     }
 protected:
+    using PreparedOrigin = typename Base::PreparedOrigin;
+    AnalysisHelper() = default;
+    explicit AnalysisHelper(PreparedOrigin &&origin) noexcept : Base(std::move(origin)) {}
     void assert_not_analysis_rule() const {
         if (AnalysisHelperContext::testing() && AnalysisHelperContext::in_analyzer() > 0 && AnalysisHelperContext::resolve_operator_depth() == 0)
             throw std::logic_error("transform method called in Analyzer; use resolve operators/expressions");

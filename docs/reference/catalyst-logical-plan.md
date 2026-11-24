@@ -22,6 +22,8 @@
 
 永久 LogicalPlan 已按原继承/组合职责使用 QueryPlan、AnalysisHelper、LogicalPlanStats、LogicalPlanDistinctKeys 和 QueryPlanConstraints。AnalysisHelper 的 C++ self-type 用计划家族模板表达，测试夹具可以实例化它；这不是另一套 LP 模型，不替代旧临时 LP，也不会让生产入口先消费缺少组成合同的框架。
 
+Filter 的原公开构造器现在内部委托一次准备：捕获 Origin、校验原 Unary children 后才检查 condition；AnalysisHelper/LogicalPlan/Unary/OrderPreserving/AliasAware 父链只消费已准备字段。具体 prepared 类型及消费构造器均 private，不改变 public ctor、legacy Ptr 或 CheckAnalysis 的职责。copy_with_children 仍保留原 at(0) 失败及 child 身份改变时清除 empty-to-null 排序证明的规则；clone/tag/canonical 继续调用真实永久 Filter。实际 CombineFilters 的 And/Filter 构造、native 条件计算及去重/throwable 防线沿原调用链，未引入 shadow 节点。新增真实消费和失败优先断言尚待构建/运行；[构造准备](catalyst-trees.md#现有节点的构造准备)与[七项 QueryPlan 缓存](catalyst-query-plan.md#c-字段与后端适配)分别归原 owner。
+
 ## AnalysisHelper 的分析状态合同
 
 `resolved` 表示表达式和关系绑定状态，`analyzed` 表示已经经过分析及验证，两者互不替代。生产流程只有 CheckAnalysis 在验收后调用 `set_analyzed`。标记先作用于当前节点，再递归普通 children，已标记节点停止递归；子查询不是普通孩子，需由分析流程分别处理，不能因外层标记而自动宣称子查询验收通过。

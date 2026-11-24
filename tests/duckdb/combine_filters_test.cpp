@@ -86,6 +86,43 @@ void rule_contracts() {
     check(!rule.apply_locally(source) && !rule.apply_locally(inner),"public source partial local rule exposes nonmatches");
     c::AnalysisHelperContext::TestingScope testing(true);c::AnalysisHelperContext::mark_in_analyzer([&] {rejects([&] {rule.apply(outer);},"transform method called in Analyzer");});
 }
+void prepared_filter_entry_contracts() {
+    auto a=std::make_shared<c::AttributeReference>("prepared_a",d::LogicalType::BOOLEAN);
+    auto b=std::make_shared<c::AttributeReference>("prepared_b",d::LogicalType::BOOLEAN);
+    auto source=std::make_shared<Source>(Attrs{a,b});
+    // Preserve the old parent-child check before Filter's own condition check.
+    rejects([&] { std::make_shared<c::Filter>(Expr{},Ptr{}); },"null Catalyst child");
+    rejects([&] { std::make_shared<c::Filter>(Expr{},source); },"null Filter condition");
+    c::Origin origin;origin.line=71;origin.object_name=std::u16string(2048,u'P');
+    std::shared_ptr<c::Filter> original;
+    c::CurrentOrigin::with_origin(origin,[&] {
+        original=std::make_shared<c::Filter>(a,source,c::AliasProjectionOptions{9,true});
+    });
+    check(original->child()==source && original->condition()==a && original->origin().line==71 &&
+        original->origin().object_name==origin.object_name && original->projection_options().candidate_limit==9,
+        "public Filter constructor retains actual legacy child/predicate identities and prepared Origin");
+    auto integer=std::make_shared<c::Literal>(d::Value::INTEGER(1));
+    auto described=std::make_shared<c::Filter>(integer,source);
+    check(described->condition()==integer,"Filter preparation must not move CheckAnalysis type checks into construction");
+    const c::TreeNodeTag<int> tag{"prepared_filter_tag"};original->set_tag_value(tag,8);
+    auto cloned=std::dynamic_pointer_cast<const c::Filter>(original->clone());
+    check(cloned && cloned.get()!=original.get() && cloned->child()!=source && cloned->condition()==a &&
+        cloned->origin().line==71 && cloned->get_tag_value(tag)==8 &&
+        cloned->projection_options().candidate_limit==9 && !cloned->projection_options().empty_to_null_ordering_compatible,
+        "Filter clone retains tags/Origin and clears only the original child-specific ordering proof");
+    check(&original->expressions()!=&cloned->expressions() && &original->schema()!=&cloned->schema(),
+        "real Filter clones rebuild independent QueryPlan cache objects");
+    auto canonical=original->canonicalized();
+    check(canonical!=original && canonical->is_canonicalized_plan() && !original->is_canonicalized_plan() &&
+        canonical==original->canonicalized(),"real prepared Filter keeps independent stable canonical publication");
+    bool missing_child=false;
+    try { original->make_copy({}); } catch (const std::out_of_range &) { missing_child=true; }
+    check(missing_child,"Filter copy retains the original at(0) missing-child error boundary");
+    auto combined=std::dynamic_pointer_cast<const c::Filter>(c::CombineFilters().apply(filter(b,original)));
+    check(combined && combined->child()==source && std::dynamic_pointer_cast<const c::And>(combined->condition()) &&
+        c::PredicateHelper::split_conjunctive_predicates(combined->condition()).size()==2,
+        "actual CombineFilters constructs the permanent prepared Filter/And chain without a shadow node");
+}
 void native_selection_and_facts() {
     d::DuckDB database(nullptr);d::Connection connection(database);
     auto a=std::make_shared<c::AttributeReference>("a",d::LogicalType::BOOLEAN),b=std::make_shared<c::AttributeReference>("b",d::LogicalType::BOOLEAN),z=std::make_shared<c::AttributeReference>("z",d::LogicalType::BOOLEAN);
@@ -119,5 +156,5 @@ void native_selection_and_facts() {
     check(allowed && allowed->child()==source,"actual deterministic native throwing inner is allowed by source mechanism");
 }
 }
-int main() {try {rule_contracts();native_selection_and_facts();std::cout<<"CombineFilters source guards and native selections passed\n";return 0;}
+int main() {try {rule_contracts();prepared_filter_entry_contracts();native_selection_and_facts();std::cout<<"CombineFilters source guards and native selections passed\n";return 0;}
 catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

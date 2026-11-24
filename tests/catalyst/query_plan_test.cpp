@@ -197,6 +197,131 @@ private:
 Ptr relation(std::string source, AttributePtr a) { return std::make_shared<Relation>(std::move(source), Attrs{std::move(a)}); }
 Ptr project(AttributePtr a, Ptr child) { return std::make_shared<Project>(Exprs{std::move(a)}, std::move(child)); }
 
+struct CacheGate {
+    std::mutex mutex;
+    std::condition_variable ready;
+    int entered = 0;
+    void arrive() {
+        std::unique_lock<std::mutex> lock(mutex);
+        ++entered; ready.notify_all();
+        if (!ready.wait_for(lock, std::chrono::seconds(10), [&] { return entered >= 2; }))
+            throw std::runtime_error("QueryPlan cache held a producer lock");
+    }
+};
+struct CacheFacts {
+    std::atomic<int> expressions{0}, output{0}, canonical{0};
+    std::atomic<bool> fail_expressions{false}, fail_output{false}, fail_canonical{false};
+    bool gate_expressions = false, gate_canonical = false;
+    CacheGate expression_gate, canonical_gate;
+};
+// Uses the permanent QueryPlan's actual seven caches; this fixture supplies
+// observations only, rather than repeating a lazy helper implementation.
+class CacheProbe final : public Plan {
+public:
+    CacheProbe(AttributePtr field, std::shared_ptr<CacheFacts> facts)
+        : field_(std::move(field)), facts_(std::move(facts)) {}
+    const Children &children() const override { return children_; }
+    Attrs output() const override {
+        ++facts_->output;
+        if (facts_->fail_output.exchange(false)) throw std::runtime_error("QueryPlan output retry");
+        return {field_};
+    }
+    std::string node_name() const override { return "QueryPlanCacheProbe"; }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    Exprs expression_arguments() const override {
+        ++facts_->expressions;
+        if (facts_->fail_expressions.exchange(false)) throw std::runtime_error("QueryPlan expressions retry");
+        if (facts_->gate_expressions) facts_->expression_gate.arrive();
+        return {field_};
+    }
+    Ptr do_canonicalize() const override {
+        ++facts_->canonical;
+        if (facts_->fail_canonical.exchange(false)) throw std::runtime_error("QueryPlan canonical retry");
+        if (facts_->gate_canonical) facts_->canonical_gate.arrive();
+        return self(); // The permanent cache must still make an independent root.
+    }
+    Ptr copy_with_expressions(Exprs values) const override {
+        return std::make_shared<CacheProbe>(std::dynamic_pointer_cast<const Attribute>(values.at(0)), facts_);
+    }
+    Ptr copy_with_children(Children values) const override {
+        check(values.empty(), "cache probe is a leaf");
+        return std::make_shared<CacheProbe>(field_, facts_);
+    }
+    bool same_parameters(const Plan &other) const override {
+        return field_->fast_equals(*static_cast<const CacheProbe &>(other).field_);
+    }
+    size_t parameter_hash() const override { return field_->hash_code(); }
+private:
+    const AttributePtr field_;
+    const std::shared_ptr<CacheFacts> facts_;
+    const Children children_;
+};
+void actual_query_plan_cache_contracts() {
+    auto field = attr("cache_field", 701);
+    // Every cache retains failure-retry behavior, including producer failure
+    // reached indirectly through expressions/output on the original plan.
+    for (int cache = 0; cache < 7; ++cache) {
+        auto facts = std::make_shared<CacheFacts>();
+        auto plan = std::make_shared<CacheProbe>(field, facts);
+        check(facts->expressions == 0 && facts->output == 0 && facts->canonical == 0,
+            "QueryPlan construction does not compute any cache");
+        if (cache == 0 || cache == 5) facts->fail_output = true;
+        else if (cache == 6) facts->fail_canonical = true;
+        else facts->fail_expressions = true;
+        auto read = [&] {
+            switch (cache) {
+            case 0: check(plan->output_set().size() == 1, "cached output set"); break;
+            case 1: check(plan->references().size() == 1, "cached references"); break;
+            case 2: check(plan->deterministic(), "cached determinism"); break;
+            case 3: check(plan->expressions().size() == 1, "cached expressions"); break;
+            case 4: check(plan->subqueries().empty(), "cached subquery collection"); break;
+            case 5: check(plan->schema().fields.size() == 1, "cached schema"); break;
+            case 6: check(plan->canonicalized()->is_canonicalized_plan(), "cached canonical marker"); break;
+            }
+        };
+        rejects(read, cache == 0 || cache == 5 ? "output retry" : cache == 6 ? "canonical retry" : "expressions retry");
+        read();
+        const auto expressions = facts->expressions.load(), output = facts->output.load(), canonical = facts->canonical.load();
+        read();
+        check(facts->expressions == expressions && facts->output == output && facts->canonical == canonical,
+            "successful QueryPlan cache reads do not re-run the producer");
+    }
+    auto facts = std::make_shared<CacheFacts>();
+    facts->gate_expressions = true;
+    auto plan = std::make_shared<CacheProbe>(field, facts);
+    const Exprs *first = nullptr, *second = nullptr;
+    std::exception_ptr one_failure, two_failure;
+    std::thread one([&] { try { first = &plan->expressions(); } catch (...) { one_failure = std::current_exception(); } });
+    std::thread two([&] { try { second = &plan->expressions(); } catch (...) { two_failure = std::current_exception(); } });
+    one.join(); two.join();
+    if (one_failure) std::rethrow_exception(one_failure);
+    if (two_failure) std::rethrow_exception(two_failure);
+    facts->gate_expressions = false;
+    check(facts->expressions == 2 && first == second && first == &plan->expressions(),
+        "actual nontransient QueryPlan cache permits competing computation and publishes one object");
+    facts->gate_canonical = true;
+    Ptr first_canonical, second_canonical;
+    one_failure = {}; two_failure = {};
+    std::thread three([&] { try { first_canonical = plan->canonicalized(); } catch (...) { one_failure = std::current_exception(); } });
+    std::thread four([&] { try { second_canonical = plan->canonicalized(); } catch (...) { two_failure = std::current_exception(); } });
+    three.join(); four.join();
+    if (one_failure) std::rethrow_exception(one_failure);
+    if (two_failure) std::rethrow_exception(two_failure);
+    facts->gate_canonical = false;
+    check(facts->canonical == 2 && first_canonical == second_canonical && first_canonical.get() != plan.get() &&
+        first_canonical->is_canonicalized_plan() && !plan->is_canonicalized_plan(),
+        "actual transient QueryPlan cache publishes one independent canonical root without locking compute");
+    const auto &schema = plan->schema();
+    const auto &subqueries = plan->subqueries();
+    auto cloned = plan->clone();
+    const auto before = facts->expressions.load();
+    check(cloned.get() != plan.get() && !cloned->is_canonicalized_plan() && &cloned->expressions() != first &&
+        facts->expressions == before + 1 && &cloned->schema() != &schema && &cloned->subqueries() != &subqueries,
+        "clone reconstructs empty cache slots instead of copying cached objects or canonical marker");
+}
 void basic_contracts() {
     auto a = attr("a", 10), b = attr("b", 11);
     auto source = relation("t", a);
@@ -396,6 +521,6 @@ void expression_field_contracts() {
 }
 } // namespace
 int main() {
-    try { basic_contracts(); subquery_contracts(); output_rewrite_contracts(); canonicalization_contracts(); lazy_contracts(); expression_field_contracts(); std::cout << "QueryPlan contracts passed\n"; return 0; }
+    try { basic_contracts(); subquery_contracts(); output_rewrite_contracts(); canonicalization_contracts(); actual_query_plan_cache_contracts(); lazy_contracts(); expression_field_contracts(); std::cout << "QueryPlan contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

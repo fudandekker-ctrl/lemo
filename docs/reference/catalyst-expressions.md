@@ -2,6 +2,10 @@
 
 本页维护表达式基础模块的实际接口和移植状态。总目标、模块依赖及切换条件归[框架设计](../design/planning/spark-framework.md)、[固定清单](spark-porting.md)和[路线图](../development/roadmap.md#spark-framework-migration)。这批实现不接入生产查询，不把合同测试通过当作 Analyzer、Optimizer、Task backend 或 SQL 能力已经迁移。
 
+## 原构造入口的准备与消费
+
+And 与 Literal 保留原公开构造和永久节点类型，内部将 Origin、legacy children 及输入校验准备完毕后，再由 private consuming 构造器无分配移动。Expression、Leaf/Binary、InputTypes/Predicate 父链只为实际 And/Literal 路径提供 protected prepared overload，未给未知模板父类添加通用 `noexcept` 承诺。And 仍允许未解析或类型待检查的描述，不能把 Analyzer 的 Boolean 检查前移；Literal 单参仍先构造原生注释再检查 Value，双参仍先验证注释再检查 Value。固定 DuckDB 2.0.0 `value.hpp:72–81` 与 [`value.cpp:184–187`](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/types/value.cpp#L184) 明确 Value move 为 noexcept，实际只移动类型/附件并复制标量域，因此保持原 Value/annotations 字段，无需另包 native payload。准备值与 consuming 构造器不对普通调用方公开；true/false 静态对象寿命及 clone/tag/canonical 身份合同保持。构造准备详见[Tree owner](catalyst-trees.md#现有节点的构造准备)，新增测试尚未构建或运行。
+
 ## 固定来源与接口对应
 
 统一底稿为 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际从校验过的固定归档读取以下实现及相关测试；`...` 仅压缩表格包路径，精确路径和摘要归逐文件清单。

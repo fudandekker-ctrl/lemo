@@ -32,6 +32,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <typeindex>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -74,6 +75,24 @@ class AnyTreeNode {
 public:
     using AnyPtr = std::shared_ptr<const AnyTreeNode>;
     using JsonFields = std::vector<std::pair<std::string, std::string>>;
+protected:
+    // Owned native Origin snapshot. Preparation can allocate while copying
+    // UTF-16 fields; consuming a successfully prepared value only moves it.
+    // Internal constructors consume each instance once; ordinary callers do
+    // not receive a reusable prepared-token construction API.
+    class PreparedOrigin final {
+    public:
+        PreparedOrigin(PreparedOrigin &&) noexcept = default;
+        PreparedOrigin(const PreparedOrigin &) = delete;
+        PreparedOrigin &operator=(const PreparedOrigin &) = delete;
+        PreparedOrigin &operator=(PreparedOrigin &&) = delete;
+    private:
+        friend class AnyTreeNode;
+        explicit PreparedOrigin(Origin value) noexcept : origin_(std::move(value)) {}
+        Origin origin_;
+    };
+    static PreparedOrigin capture_origin() { return PreparedOrigin(CurrentOrigin::get()); }
+public:
     virtual ~AnyTreeNode() = default;
     const Origin &origin() const noexcept { return origin_; }
     virtual std::string node_name() const = 0;
@@ -198,7 +217,11 @@ public:
         return output + '"';
     }
 protected:
-    AnyTreeNode() : origin_(CurrentOrigin::get()) {}
+    AnyTreeNode() : AnyTreeNode(capture_origin()) {}
+    explicit AnyTreeNode(PreparedOrigin &&prepared) noexcept : origin_(std::move(prepared.origin_)) {
+        static_assert(std::is_nothrow_move_constructible_v<Origin>);
+        static_assert(std::is_nothrow_default_constructible_v<std::mutex>);
+    }
     virtual AnyPtr any_self() const = 0;
     void mark_rule_as_ineffective(RuleId rule) const {
         if (!rule.known()) return;
@@ -398,6 +421,11 @@ public:
     }
     std::vector<AnyPtr> display_children() const final { return {children().begin(), children().end()}; }
 protected:
+    TreeNode() = default;
+    explicit TreeNode(PreparedOrigin &&prepared) noexcept : AnyTreeNode(std::move(prepared)) {
+        static_assert(std::is_nothrow_default_constructible_v<std::once_flag>);
+        static_assert(std::is_nothrow_default_constructible_v<TreePatternBits>);
+    }
     static bool always_process(const TreePatternBits &) { return true; }
     Ptr self() const { return this->shared_from_this(); }
     AnyPtr any_self() const final { return self(); }
@@ -431,6 +459,27 @@ public:
     // A composed trait may inherit the tree family from a more distant base.
     using Ptr = typename BaseType::Ptr;
     using Children = typename BaseType::Children;
+protected:
+    using PreparedOrigin = typename BaseType::PreparedOrigin;
+    // This token still owns legacy shared children. It is not a GC argument
+    // handle and does not change the tree's existing pointer/lifetime contract.
+    class PreparedChildren final {
+    public:
+        PreparedChildren(PreparedChildren &&) noexcept = default;
+        PreparedChildren(const PreparedChildren &) = delete;
+        PreparedChildren &operator=(const PreparedChildren &) = delete;
+        PreparedChildren &operator=(PreparedChildren &&) = delete;
+    private:
+        friend class FixedArityLike;
+        explicit PreparedChildren(Children children) noexcept : children_(std::move(children)) {}
+        Children children_;
+    };
+    static PreparedChildren prepare_children(Children children) {
+        if (children.size() != Arity) throw std::invalid_argument("Incorrect number of children");
+        for (const auto &child : children) if (!child) throw std::invalid_argument("null Catalyst child");
+        return PreparedChildren(std::move(children));
+    }
+public:
     const Children &children() const final { return children_; }
     Ptr map_children(const std::function<Ptr(const Ptr &)> &function) const final {
         Children replacement;
@@ -442,6 +491,10 @@ public:
         return this->with_new_children(std::move(replacement));
     }
 protected:
+    FixedArityLike(PreparedOrigin &&origin, PreparedChildren &&prepared) noexcept
+        : BaseType(std::move(origin)), children_(std::move(prepared.children_)) {
+        static_assert(std::is_nothrow_move_constructible_v<Children>);
+    }
     template<class... Args> explicit FixedArityLike(Children children, Args &&...args)
         : BaseType(std::forward<Args>(args)...), children_(std::move(children)) {
         if (children_.size() != Arity) throw std::invalid_argument("Incorrect number of children");

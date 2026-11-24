@@ -19,6 +19,8 @@
 
 #include "cspark/catalyst/expressions/binary_comparison.hpp"
 
+#include <type_traits>
+
 namespace cspark::catalyst {
 Expression::Ptr Not::compute_canonicalized() const {
     auto canonical = child()->canonicalized();
@@ -32,6 +34,21 @@ Expression::Ptr Not::compute_canonicalized() const {
         if (dynamic_cast<const LessThanOrEqual *>(comparison)) return std::make_shared<GreaterThan>(l,r,binding);
     }
     return std::make_shared<Not>(canonical);
+}
+
+And::Prepared And::prepare(Ptr left, Ptr right, CommutativeOptions options) {
+    Children raw_children{std::move(left), std::move(right)};
+    auto origin = capture_origin();
+    auto children = BinaryLike<Expression>::prepare_children(std::move(raw_children));
+    return {std::move(origin), std::move(children), options};
+}
+And::And(Ptr left, Ptr right, CommutativeOptions options)
+    : And(prepare(std::move(left), std::move(right), options)) {}
+And::And(Prepared &&prepared) noexcept
+    : Predicate(std::move(prepared.origin), std::move(prepared.children)), options_(prepared.options) {
+    static_assert(std::is_nothrow_move_constructible_v<PreparedOrigin>);
+    static_assert(std::is_nothrow_move_constructible_v<BinaryLike<Expression>::PreparedChildren>);
+    static_assert(std::is_nothrow_copy_constructible_v<CommutativeOptions>);
 }
 
 Expression::Ptr And::compute_canonicalized() const {

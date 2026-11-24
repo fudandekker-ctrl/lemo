@@ -28,7 +28,7 @@ Scala Product 的自动字段发现改为显式 `expression_arguments` 与 `copy
 
 PlanSchemaField 复用表达式基础的 [StructField](../../include/cspark/catalyst/expressions/struct_field.hpp) 描述，其字段注释对应 Spark StructField 的名称、NULL 性和 Metadata，计算类型仍直接使用 DuckDB LogicalType，递归附件的传递与原生校验见[结构字段注释](catalyst-expressions.md#create-named-struct)。`data_type()` 生成原生结构视图（全空名字可为 native TUPLE），不登记另一份计算类型。schema_string 用 DuckDB 类型名称展示顶层字段，完整嵌套排版尚未迁移。outputOrdering 的永久返回类型为 [SortOrder](catalyst-expressions.md#排序描述与满足关系)，其描述/满足关系已移植，原生能力校验与正式排序算子仍未闭合，不用普通表达式列表替代。
 
-BestEffortLazyVal 用 C++17 shared_ptr 原子发布，不在用户计算期间持锁；底层 shared_ptr 原子操作可能有短锁，不能据此宣称机器级完全 lock-free。Transient 变体保留 producer；C++ 计划复制/还原通过节点构造器重建缓存，不序列化可执行闭包或内存指针。JVM serializer/readObject 不移植；正式计划持久化及跨实例恢复仍须在后续协议/Task 接缝证明，本批没有完成该验证。
+QueryPlan 本类七项缓存（output_set、references、deterministic、expressions、subqueries、schema、canonicalized）现在默认只含空 shared_ptr 槽及原子发布状态，producer 改为所属对象的 const 成员计算，不再在构造时分配持久 std::function 或捕获 this。保留固定 BestEffort/Transient 的 atomic load→compute→CAS→读取胜出对象算法；普通三项在成功后关闭计算槽，transient 四项保留计算能力；失败既不发布也不关闭，后续可重试。竞争线程可重复计算，所有成功读者取得同一个已发布对象；计算期间不持用户锁，shared_ptr 原子操作本身仍可能有短锁。canonical 保留 self-result 时 make_copy、独立标记及原根身份；所有 clone 通过原节点构造器重建空缓存。这里只移除本类持久 producer，不修改全局 BestEffort helper 的其它消费者，也未实现 JVM serializer/readObject 或跨实例计划恢复。新增七项失败重试、真实槽并发单对象发布及 clone 空缓存断言尚待构建/运行。
 
 canonical 计划始终是独立根对象并带标记。[SparkPlan 执行入口](spark-plan.md)已在行、列式、广播及写出路径检查该标记并拒绝执行；[spark_plan_test.cpp](../../tests/execution/spark_plan_test.cpp)覆盖前三类入口的拒绝与执行回调不被调用。本节的 QueryPlan 测试验证标记和原对象隔离，不据此推定所有节点组合或完整生产执行均已验证。算子应把来源、模式等必要非表达式字段纳入结构相等/哈希，不能仅凭引用归一化宣称语义等价。日志 operator ID 用线程局部、按引用身份的强引用 map；拥有 Explain 范围的调用者填充并清理，避免把地址复用误当作旧算子。
 

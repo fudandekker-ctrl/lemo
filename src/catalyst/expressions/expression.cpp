@@ -21,6 +21,11 @@
 
 namespace cspark::catalyst {
 Expression::Expression() = default;
+Expression::Expression(PreparedOrigin &&origin) noexcept : TreeNode<Expression>(std::move(origin)) {
+    static_assert(std::is_nothrow_default_constructible_v<std::once_flag>);
+    static_assert(std::is_nothrow_default_constructible_v<std::unique_ptr<AttributeSet>>);
+    static_assert(std::is_nothrow_default_constructible_v<Ptr>);
+}
 Expression::~Expression() = default;
 bool Expression::deterministic() const {
     std::call_once(deterministic_once_, [&] { deterministic_ = std::all_of(children().begin(), children().end(), [](const auto &c) { return c->deterministic(); }); });

@@ -54,6 +54,7 @@ public:
     std::string verbose_string(size_t fields) const final { return simple_string(fields); }
 protected:
     Expression();
+    explicit Expression(PreparedOrigin &&) noexcept;
     virtual Ptr compute_canonicalized() const;
 private:
     mutable std::once_flag deterministic_once_, throwable_once_, resolved_once_, references_once_, canonical_once_;
@@ -70,6 +71,8 @@ public:
 class LeafExpression : public LeafLike<Expression>, public LeafExpressionMarker {
 protected:
     LeafExpression() : LeafLike(Children{}) {}
+    LeafExpression(PreparedOrigin &&origin, LeafLike<Expression>::PreparedChildren &&children) noexcept
+        : LeafLike(std::move(origin), std::move(children)) {}
 };
 class UnaryExpression : public UnaryLike<Expression> {
 public:
@@ -84,6 +87,8 @@ public:
     bool nullable() const override { return left()->nullable() || right()->nullable(); }
 protected:
     BinaryExpression(Ptr left, Ptr right) : BinaryLike(Children{std::move(left), std::move(right)}) {}
+    BinaryExpression(PreparedOrigin &&origin, BinaryLike<Expression>::PreparedChildren &&children) noexcept
+        : BinaryLike(std::move(origin), std::move(children)) {}
 };
 class TernaryExpression : public TernaryLike<Expression> {
 public:

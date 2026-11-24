@@ -18,13 +18,37 @@
 #include "cspark/catalyst/expressions/literal.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 
+#include <type_traits>
+
 namespace cspark::catalyst {
-Literal::Literal(duckdb::Value value) : value_(std::move(value)), annotations_(TypeAnnotations::native_empty(value_.type())) {
-    if (!value_.IsValid()) throw std::invalid_argument("Literal requires a valid DuckDB Value");
+Literal::Prepared Literal::prepare(duckdb::Value &&value) {
+    auto origin = capture_origin();
+    auto children = LeafLike<Expression>::prepare_children(Children{});
+    // Keep the original single-argument precedence: native annotations before
+    // Value domain validation. All fallible work precedes the consuming ctor.
+    auto annotations = TypeAnnotations::native_empty(value.type());
+    if (!value.IsValid()) throw std::invalid_argument("Literal requires a valid DuckDB Value");
+    return {std::move(origin), std::move(children), std::move(value), std::move(annotations)};
 }
-Literal::Literal(duckdb::Value value, TypeAnnotationsPtr annotations) : value_(std::move(value)), annotations_(std::move(annotations)) {
-    validate_type_annotations(value_.type(), annotations_);
-    if (!value_.IsValid()) throw std::invalid_argument("Literal requires a valid DuckDB Value");
+Literal::Prepared Literal::prepare(duckdb::Value &&value, TypeAnnotationsPtr &&annotations) {
+    auto origin = capture_origin();
+    auto children = LeafLike<Expression>::prepare_children(Children{});
+    validate_type_annotations(value.type(), annotations);
+    if (!value.IsValid()) throw std::invalid_argument("Literal requires a valid DuckDB Value");
+    return {std::move(origin), std::move(children), std::move(value), std::move(annotations)};
+}
+Literal::Literal(duckdb::Value value) : Literal(prepare(std::move(value))) {}
+Literal::Literal(duckdb::Value value, TypeAnnotationsPtr annotations)
+    : Literal(prepare(std::move(value), std::move(annotations))) {}
+Literal::Literal(Prepared &&prepared) noexcept
+    : LeafExpression(std::move(prepared.origin), std::move(prepared.children)),
+      value_(std::move(prepared.value)), annotations_(std::move(prepared.annotations)) {
+    // DuckDB 2.0.0 Value.hpp and value.cpp:184-187: moves of type_/value_info_
+    // and a scalar tag/union copy, with an explicit noexcept contract.
+    static_assert(std::is_nothrow_move_constructible_v<duckdb::Value>);
+    static_assert(std::is_nothrow_move_constructible_v<PreparedOrigin>);
+    static_assert(std::is_nothrow_move_constructible_v<LeafLike<Expression>::PreparedChildren>);
+    static_assert(std::is_nothrow_move_constructible_v<TypeAnnotationsPtr>);
 }
 bool Literal::same_parameters(const Expression &other) const {
     const auto &right = static_cast<const Literal &>(other);

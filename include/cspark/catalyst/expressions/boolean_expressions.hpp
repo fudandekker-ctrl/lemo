@@ -45,7 +45,7 @@ protected:
 };
 class And final : public Predicate<BinaryOperator>, public CommutativeExpression {
 public:
-    And(Ptr left,Ptr right,CommutativeOptions options = {}) : Predicate(std::move(left),std::move(right)),options_(options) {}
+    And(Ptr left,Ptr right,CommutativeOptions options = {});
     NativeInputType input_type() const override { return NativeInputType::exact(duckdb::LogicalType::BOOLEAN); }
     std::string symbol() const override { return "&&"; }
     std::string sql_operator() const override { return "AND"; }
@@ -60,6 +60,15 @@ protected:
     Ptr compute_canonicalized() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::AND}; }
 private:
+    // Internal legacy shared-child preparation, consumed once by delegation.
+    // It is not a GC argument pack or a separately constructible graph node.
+    struct Prepared {
+        PreparedOrigin origin;
+        BinaryLike<Expression>::PreparedChildren children;
+        CommutativeOptions options;
+    };
+    static Prepared prepare(Ptr, Ptr, CommutativeOptions);
+    explicit And(Prepared &&) noexcept;
     const CommutativeOptions options_;
 };
 class Or final : public Predicate<BinaryOperator>, public CommutativeExpression {

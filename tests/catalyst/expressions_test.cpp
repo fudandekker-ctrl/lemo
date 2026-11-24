@@ -19,6 +19,9 @@
 #include "cspark/catalyst/expressions/attribute_set.hpp"
 #include "cspark/catalyst/expressions/expression_set.hpp"
 #include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "cspark/catalyst/expressions/literal.hpp"
+#include <type_traits>
 #include <iostream>
 #include <thread>
 #include <set>
@@ -175,6 +178,40 @@ void properties_and_fresh_copy() {
     { auto temporary = std::make_shared<PropertyLeaf>(); weak = temporary; temporary->canonicalized(); temporary->references(); }
     check(weak.expired(), "self-canonicalization shared_ptr cycle");
 }
+void prepared_and_real_entry() {
+    // Public construction remains fallible and continues to own legacy shared
+    // children. No reusable public prepared token can bypass child validation.
+    static_assert(!std::is_nothrow_constructible_v<And, Ptr, Ptr>);
+    auto left = Literal::true_literal(), right = Literal::false_literal();
+    rejects([&] { std::make_shared<And>(Ptr{}, right); }, "null Catalyst child");
+    rejects([&] { std::make_shared<And>(left, Ptr{}); }, "null Catalyst child");
+    auto unresolved = std::make_shared<And>(UnresolvedAttribute::quoted("not_yet_bound"), left);
+    check(!unresolved->resolved(), "And preparation validates children without eagerly requiring resolution or Boolean input types");
+    auto integers = std::make_shared<And>(std::make_shared<Literal>(duckdb::Value::INTEGER(1)), left);
+    check(integers->check_input_data_types().is_failure(), "And still constructs ill-typed descriptions for the normal analyzer to reject");
+    Origin origin;
+    origin.line = 29;
+    origin.object_type = std::u16string(512, u't');
+    origin.object_name = std::u16string(512, u'n');
+    origin.foreign_error_context = std::make_pair(std::u16string(512, u'f'), std::u16string(512, u'c'));
+    auto actual = CurrentOrigin::with_origin(origin, [&] { return std::make_shared<And>(left, right); });
+    origin.object_name = u"caller changed";
+    check(actual->left() == left && actual->right() == right && actual->origin().line == 29 &&
+        actual->origin().object_name == std::u16string(512, u'n') &&
+        actual->origin().foreign_error_context->second == std::u16string(512, u'c'),
+        "And real constructor owns its prepared Origin snapshot and exact input child identities");
+    const TreeNodeTag<std::string> tag{"prepared-and-clone"};
+    actual->set_tag_value(tag, std::string("kept"));
+    const auto cloned = actual->clone();
+    check(cloned != actual && cloned->fast_equals(*actual) && cloned->origin().line == 29 &&
+        cloned->origin().object_name == actual->origin().object_name && cloned->get_tag_value(tag) == "kept",
+        "real And clone delegates through preparation while preserving Origin, tags and structure");
+    const auto canonical = actual->canonicalized();
+    check(canonical == actual->canonicalized() &&
+        canonical->fast_equals(*std::make_shared<And>(right, left)->canonicalized()),
+        "real And canonical builder uses the ordinary prepared constructor and retains commutative identity");
+}
+
 void metadata_and_expression_set() {
     Metadata metadata = MetadataBuilder().put("keep", std::string("yes")).put("drop", int64_t(10))
         .put("array", std::vector<int64_t>{1, 2}).put("nested", MetadataBuilder().put("flag", true).build()).build();
@@ -207,6 +244,6 @@ void metadata_and_expression_set() {
 }
 } // namespace
 int main() {
-    try { identity_and_names(); attribute_containers(); properties_and_fresh_copy(); metadata_and_expression_set(); std::cout << "Catalyst expression contracts passed\n"; return 0; }
+    try { identity_and_names(); attribute_containers(); properties_and_fresh_copy(); prepared_and_real_entry(); metadata_and_expression_set(); std::cout << "Catalyst expression contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

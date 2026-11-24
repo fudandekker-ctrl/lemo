@@ -70,6 +70,11 @@ public:
     inline static const TreeNodeTag<std::monostate> is_metadata_col_tag{"is_metadata_col"};
 protected:
     LogicalPlan() = default;
+    explicit LogicalPlan(PreparedOrigin &&origin) noexcept : AnalysisHelper<LogicalPlan>(std::move(origin)) {
+        static_assert(std::is_nothrow_default_constructible_v<LogicalPlanStats<LogicalPlan>>);
+        static_assert(std::is_nothrow_default_constructible_v<LogicalPlanDistinctKeys<LogicalPlan>>);
+        static_assert(std::is_nothrow_default_constructible_v<QueryPlanConstraints<LogicalPlan>>);
+    }
     std::string state_prefix() const override;
 private:
     const AttributeSeq &child_attributes() const;
@@ -92,6 +97,8 @@ public:
     using EqualityFactory = ConstraintOptions::EqualityFactory;
 protected:
     explicit UnaryNode(Ptr child) : UnaryLike(Children{std::move(child)}) {}
+    UnaryNode(PreparedOrigin &&origin, UnaryLike<LogicalPlan>::PreparedChildren &&children) noexcept
+        : UnaryLike(std::move(origin), std::move(children)) {}
     ExpressionSet compute_valid_constraints(const ConstraintOptions &options) const override { return child()->constraints(options); }
     ExpressionSet get_all_valid_constraints(const std::vector<Named> &,const ConstraintOptions &,const EqualityFactory &) const;
 };
@@ -99,6 +106,9 @@ class OrderPreservingUnaryNode : public AliasAwareQueryOutputOrdering<UnaryNode>
 protected:
     explicit OrderPreservingUnaryNode(Ptr child,AliasProjectionOptions options = {})
         : AliasAwareQueryOutputOrdering(options,std::move(child)) {}
+    OrderPreservingUnaryNode(PreparedOrigin &&origin, UnaryLike<LogicalPlan>::PreparedChildren &&children,
+            AliasProjectionOptions options) noexcept
+        : AliasAwareQueryOutputOrdering(std::move(origin), options, std::move(children)) {}
     std::vector<Named> output_expressions() const override {
         const auto attrs = child()->output();
         return {attrs.begin(),attrs.end()};

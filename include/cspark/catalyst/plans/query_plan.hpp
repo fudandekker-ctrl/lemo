@@ -60,7 +60,7 @@ public:
     using OutputRule = std::function<std::optional<std::pair<Ptr, AttrMapping>>(const Ptr &)>;
     virtual Attributes output() const = 0;
     virtual std::vector<std::shared_ptr<const SortOrder>> output_ordering() const { return {}; }
-    AttributeSet output_set() const { return *output_set_.get(); }
+    AttributeSet output_set() const { return *cached(output_set_, &QueryPlan::compute_output_set); }
     AttributeSet input_set() const {
         if (this->children().size() == 1) return this->children()[0]->output_set();
         std::vector<AttributeSet> sets;
@@ -68,10 +68,10 @@ public:
         return AttributeSet::from_attribute_sets(sets);
     }
     virtual AttributeSet produced_attributes() const { return {}; }
-    virtual AttributeSet references() const { return *references_.get(); }
-    virtual bool deterministic() const { return *deterministic_.get(); }
+    virtual AttributeSet references() const { return *cached(references_, &QueryPlan::compute_references); }
+    virtual bool deterministic() const { return *cached(deterministic_, &QueryPlan::compute_deterministic); }
     AttributeSet missing_input() const { return references().difference(input_set()); }
-    const Expressions &expressions() const { return *expressions_.get(); }
+    const Expressions &expressions() const { return *cached(expressions_, &QueryPlan::compute_expressions); }
     Ptr map_expressions(const std::function<ExprPtr(const ExprPtr &)> &function) const {
         Expressions replacement;
         bool changed = false;
@@ -116,7 +116,7 @@ public:
     Ptr transform_all_expressions_with_subqueries(const Expression::Rule &rule) const {
         return transform_with_subqueries([&](const Ptr &p) -> std::optional<Ptr> { return p->transform_expressions(rule); });
     }
-    const Children &subqueries() const { return *subqueries_.get(); }
+    const Children &subqueries() const { return *cached(subqueries_, &QueryPlan::compute_subqueries); }
     Children subqueries_all() const {
         Children top;
         this->foreach([&](const Ptr &p) { top.insert(top.end(), p->subqueries().begin(), p->subqueries().end()); });
@@ -185,7 +185,7 @@ public:
         for (const auto &child : this->children()) { auto attrs = child->output(); result.insert(result.end(), attrs.begin(), attrs.end()); }
         return result;
     }
-    const PlanSchema &schema() const { return *schema_.get(); }
+    const PlanSchema &schema() const { return *cached(schema_, &QueryPlan::compute_schema); }
     std::string schema_string() const {
         std::string text = "root\n";
         for (const auto &field : schema().fields)
@@ -202,7 +202,7 @@ public:
         return "\n" + formatted_node_name() + (arguments.empty() ? "\n" : "\nArguments: " + arguments + "\n");
     }
     bool is_canonicalized_plan() const { return canonicalized_plan_.load(); }
-    Ptr canonicalized() const { return canonicalized_.get(); }
+    Ptr canonicalized() const { return cached(canonicalized_, &QueryPlan::compute_canonicalized); }
     bool same_result(const PlanType &other) const { return canonicalized()->fast_equals(*other.canonicalized()); }
     size_t semantic_hash() const { return canonicalized()->hash_code(); }
     static ExprPtr normalize_expressions(const ExprPtr &expression, const Attributes &input) {
@@ -303,37 +303,15 @@ protected:
         if (auto id = this->get_tag_value(TreeNodeTag<int>{"wholeStageCodegenId"})) name += " [codegen id : " + std::to_string(*id) + ']';
         return name;
     }
-    QueryPlan()
-        : output_set_([this] { return std::make_shared<const AttributeSet>(attribute_set(output())); }),
-          references_([this] { return std::make_shared<const AttributeSet>(AttributeSet::from_expressions(expressions()).difference(produced_attributes())); }),
-          deterministic_([this] {
-              const bool deterministic = std::all_of(expressions().begin(), expressions().end(), [](const auto &e) { return e->deterministic(); }) &&
-                  std::all_of(this->children().begin(), this->children().end(), [](const auto &c) { return c->deterministic(); });
-              return std::make_shared<const bool>(deterministic);
-          }),
-          expressions_([this] { return std::make_shared<const Expressions>(expression_arguments()); }),
-          subqueries_([this] {
-              Children queries;
-              for (const auto &e : expressions()) if (e->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {
-                  auto plans = e->template collect<Ptr>([](const ExprPtr &node) -> std::optional<Ptr> {
-                      if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(node.get())) return expression_plan(*pe);
-                      return {};
-                  });
-                  queries.insert(queries.end(), plans.begin(), plans.end());
-              }
-              return std::make_shared<const Children>(std::move(queries));
-          }),
-          schema_([this] {
-              PlanSchema schema;
-              for (const auto &a : output()) schema.fields.push_back({a->name(), a->data_type(), a->nullable(), a->metadata(), a->type_annotations()});
-              return std::make_shared<const PlanSchema>(std::move(schema));
-          }),
-          canonicalized_([this] {
-              auto plan = do_canonicalize(); require_plan(plan);
-              if (plan.get() == this) plan = this->make_copy(this->children());
-              plan->canonicalized_plan_.store(true);
-              return plan;
-          }) {}
+    QueryPlan() = default;
+    using PreparedOrigin = typename TreeNode<PlanType>::PreparedOrigin;
+    explicit QueryPlan(PreparedOrigin &&origin) noexcept
+        : TreeNode<PlanType>(std::move(origin)) {
+        static_assert(std::is_nothrow_default_constructible_v<Cache<AttributeSet, true>>);
+        static_assert(std::is_nothrow_default_constructible_v<Cache<Expressions, false>>);
+        static_assert(std::is_nothrow_default_constructible_v<Cache<PlanSchema, false>>);
+        static_assert(std::is_nothrow_default_constructible_v<Cache<PlanType, true>>);
+    }
     // Explicit Product replacement: only ordinary constructor expressions,
     // in constructor/sequence order. Nodes retain their typed nested fields;
     // copy reconstructs the same shape and preserves all non-expression args.
@@ -394,12 +372,69 @@ protected:
         });
     }
 private:
-    TransientBestEffortLazyVal<AttributeSet> output_set_, references_;
-    BestEffortLazyVal<bool> deterministic_;
-    BestEffortLazyVal<Expressions> expressions_;
-    TransientBestEffortLazyVal<Children> subqueries_;
-    BestEffortLazyVal<PlanSchema> schema_;
-    TransientBestEffortLazyVal<PlanType> canonicalized_;
+    // Same atomic publication as the original BestEffortLazyVal variants,
+    // but computation is a member operation rather than a persistent allocated
+    // std::function capturing this. Construction leaves every cache empty.
+    template<class T, bool Transient> struct Cache {
+        mutable std::shared_ptr<const T> value;
+        mutable std::atomic<bool> compute_enabled{true};
+    };
+    template<class T, bool Transient>
+    std::shared_ptr<const T> cached(const Cache<T, Transient> &slot,
+            std::shared_ptr<const T> (QueryPlan::*compute)() const) const {
+        auto value = std::atomic_load(&slot.value);
+        if (value) return value;
+        if (Transient || slot.compute_enabled.load()) {
+            auto next = (this->*compute)();
+            if (!next) throw std::logic_error("QueryPlan cache compute cannot return null");
+            std::shared_ptr<const T> expected;
+            std::atomic_compare_exchange_strong(&slot.value, &expected, next);
+            if (!Transient) slot.compute_enabled.store(false);
+        }
+        return std::atomic_load(&slot.value);
+    }
+    std::shared_ptr<const AttributeSet> compute_output_set() const {
+        return std::make_shared<const AttributeSet>(attribute_set(output()));
+    }
+    std::shared_ptr<const AttributeSet> compute_references() const {
+        return std::make_shared<const AttributeSet>(AttributeSet::from_expressions(expressions()).difference(produced_attributes()));
+    }
+    std::shared_ptr<const bool> compute_deterministic() const {
+        const bool deterministic = std::all_of(expressions().begin(), expressions().end(), [](const auto &e) { return e->deterministic(); }) &&
+            std::all_of(this->children().begin(), this->children().end(), [](const auto &c) { return c->deterministic(); });
+        return std::make_shared<const bool>(deterministic);
+    }
+    std::shared_ptr<const Expressions> compute_expressions() const {
+        return std::make_shared<const Expressions>(expression_arguments());
+    }
+    std::shared_ptr<const Children> compute_subqueries() const {
+        Children queries;
+        for (const auto &e : expressions()) if (e->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {
+            auto plans = e->template collect<Ptr>([](const ExprPtr &node) -> std::optional<Ptr> {
+                if (const auto *pe = dynamic_cast<const PlanExpressionNode *>(node.get())) return expression_plan(*pe);
+                return {};
+            });
+            queries.insert(queries.end(), plans.begin(), plans.end());
+        }
+        return std::make_shared<const Children>(std::move(queries));
+    }
+    std::shared_ptr<const PlanSchema> compute_schema() const {
+        PlanSchema schema;
+        for (const auto &a : output()) schema.fields.push_back({a->name(), a->data_type(), a->nullable(), a->metadata(), a->type_annotations()});
+        return std::make_shared<const PlanSchema>(std::move(schema));
+    }
+    Ptr compute_canonicalized() const {
+        auto plan = do_canonicalize(); require_plan(plan);
+        if (plan.get() == this) plan = this->make_copy(this->children());
+        plan->canonicalized_plan_.store(true);
+        return plan;
+    }
+    Cache<AttributeSet, true> output_set_, references_;
+    Cache<bool, false> deterministic_;
+    Cache<Expressions, false> expressions_;
+    Cache<Children, true> subqueries_;
+    Cache<PlanSchema, false> schema_;
+    Cache<PlanType, true> canonicalized_;
     mutable std::atomic<bool> canonicalized_plan_{false};
 };
 template<class BasePlan> class ReferenceAllColumns : public BasePlan, public detail::ReferenceAllColumnsMarker {

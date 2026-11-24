@@ -43,6 +43,15 @@ protected:
     Ptr copy_with_children(Children) const override;
     std::vector<TreePattern> node_patterns() const override;
 private:
+    struct Prepared {
+        PreparedOrigin origin;
+        LeafLike<Expression>::PreparedChildren children;
+        duckdb::Value value;
+        TypeAnnotationsPtr annotations;
+    };
+    static Prepared prepare(duckdb::Value &&);
+    static Prepared prepare(duckdb::Value &&, TypeAnnotationsPtr &&);
+    explicit Literal(Prepared &&) noexcept;
     const duckdb::Value value_;
     const TypeAnnotationsPtr annotations_;
 };
