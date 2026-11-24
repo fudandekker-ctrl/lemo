@@ -18,40 +18,46 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 
 namespace cspark::catalyst {
-Sort::Sort(SortOrder::Ordering order,bool global,Ptr child,std::shared_ptr<const SortHint> hint)
-    : UnaryNode(std::move(child)),order_(std::move(order)),global_(global),hint_(std::move(hint)) {
-    for (const auto &key : order_) if (!key) throw std::invalid_argument("null Sort ordering");
+Sort::GCArgs Sort::prepare(PlanningOwnerAccess &access,SortOrder::Ordering order,bool global,Ptr child,PlanningBorrow<const SortHint> hint) {
+    Children raw_children{std::move(child)};auto origin=capture_origin();
+    auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
+    for(const auto &key:order)if(!key)throw std::invalid_argument("null Sort ordering");
+    StoredOrder stored;stored.reserve(order.size());for(const auto &key:order)stored.push_back(access.member(key));
+    return {std::move(origin),std::move(children),{std::move(stored),global,access.member(hint)}};
 }
-LogicalPlan::Ptr Sort::copy_with_children(Children children) const { return std::make_shared<Sort>(order_,global_,children.at(0),hint_); }
+Sort::Sort(PlanningOwnerAccess &access,GCArgs &&args) noexcept:UnaryNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+LogicalPlan::Ptr Sort::copy_with_children(Children children) const { auto access=CurrentAccess::get();return NodeFactory<Sort>::make(access, order(),global(),children.at(0),hint()); }
 LogicalPlan::Ptr Sort::copy_with_expressions(Expressions expressions) const {
+    auto access=CurrentAccess::get();
     SortOrder::Ordering order;
     for (const auto &expression : expressions) {
-        auto key=std::dynamic_pointer_cast<const SortOrder>(expression);
+        auto key=access.cast<const SortOrder>(expression);
         if (!key) throw std::invalid_argument("Sort requires SortOrder expressions");
         order.push_back(std::move(key));
     }
-    return std::make_shared<Sort>(std::move(order),global_,child(),hint_);
+    return NodeFactory<Sort>::make(access, std::move(order),global(),child(),hint());
 }
 bool Sort::same_parameters(const LogicalPlan &other) const {
     const auto &sort=static_cast<const Sort &>(other);
-    if (global_!=sort.global_ || hint_!=sort.hint_ || order_.size()!=sort.order_.size()) return false;
-    for (size_t i=0;i<order_.size();++i) if (!order_[i]->fast_equals(*sort.order_[i])) return false;
+    auto access=CurrentAccess::get();if(global()!=sort.global()||!access.same_identity(hint(),sort.hint())||fields_.get<0>().size()!=sort.fields_.get<0>().size())return false;
+    const auto values=order(),other_values=sort.order();for(size_t i=0;i<values.size();++i)if(!values[i]->fast_equals(*other_values[i]))return false;
     return true;
 }
 size_t Sort::parameter_hash() const {
-    size_t hash=std::hash<const SortHint *>{}(hint_.get()) ^ static_cast<size_t>(global_);
-    for (const auto &key : order_) hash^=key->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);
+    auto access=CurrentAccess::get();size_t hash=access.identity_hash(hint()) ^ static_cast<size_t>(global());
+    for (const auto &key : order()) hash^=key->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);
     return hash;
 }
 std::string Sort::arg_string(size_t fields) const {
+    const auto values=order();
     std::string result="[";
-    for (size_t i=0;i<std::min(fields,order_.size());++i) { if(i)result+=", ";result+=order_[i]->simple_string(fields); }
-    return result+"], "+(global_ ? "true" : "false");
+    for (size_t i=0;i<std::min(fields,values.size());++i) { if(i)result+=", ";result+=values[i]->simple_string(fields); }
+    return result+"], "+(global() ? "true" : "false");
 }
-std::string Sort::code_arguments() const { return arg_string(order_.size())+','+child()->as_code(); }
+std::string Sort::code_arguments() const { return arg_string(fields_.get<0>().size())+','+child()->as_code(); }
 AnyTreeNode::JsonFields Sort::json_fields() const {
-    std::string order="[";
-    for (size_t i=0;i<order_.size();++i) { if(i)order+=',';order+=order_[i]->to_json(); }
-    return {{"order",order+']'},{"global",global_?"true":"false"},{"child",child()->to_json()},{"hint",hint_?quote_json("SortHint"):"null"}};
+    const auto values=order();std::string order_text="[";
+    for(size_t i=0;i<values.size();++i){if(i)order_text+=',';order_text+=values[i]->to_json();}
+    return {{"order",order_text+']'},{"global",global()?"true":"false"},{"child",child()->to_json()},{"hint",hint()?quote_json("SortHint"):"null"}};
 }
 } // namespace cspark::catalyst

@@ -19,68 +19,74 @@
 #include "cspark/catalyst/expressions/window_expressions.hpp"
 
 namespace cspark::catalyst {
-Aggregate::Aggregate(Expressions grouping,AggregateList aggregates,Ptr child,std::shared_ptr<const AggregateHint> hint)
-    : UnaryNode(std::move(child)),grouping_(std::move(grouping)),aggregates_(std::move(aggregates)),hint_(std::move(hint)) {
-    for(const auto &e:grouping_)if(!e)throw std::invalid_argument("null Aggregate grouping expression");
-    for(const auto &e:aggregates_)if(!e)throw std::invalid_argument("null Aggregate output expression");
+Aggregate::GCArgs Aggregate::prepare(PlanningOwnerAccess &access,Expressions grouping,AggregateList aggregates,
+        Ptr child,PlanningBorrow<const AggregateHint> hint) {
+    Children raw_children{std::move(child)};auto origin=capture_origin();
+    auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
+    for(const auto &e:grouping)if(!e)throw std::invalid_argument("null Aggregate grouping expression");
+    for(const auto &e:aggregates)if(!e)throw std::invalid_argument("null Aggregate output expression");
+    StoredGroups groups;groups.reserve(grouping.size());for(const auto &e:grouping)groups.push_back(access.member(e));
+    StoredAggregates outputs;outputs.reserve(aggregates.size());for(const auto &e:aggregates)outputs.push_back(access.member(e));
+    return {std::move(origin),std::move(children),{std::move(groups),std::move(outputs),access.member(hint),std::nullopt}};
 }
-LogicalPlan::Attributes Aggregate::output() const {
-    Attributes result;for(const auto &e:aggregates_)result.push_back(e->to_attribute());return result;
-}
+Aggregate::Aggregate(PlanningOwnerAccess &access,GCArgs &&args) noexcept
+    :UnaryNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+LogicalPlan::Attributes Aggregate::output() const { Attributes result;for(const auto &e:aggregate_expressions())result.push_back(e->to_attribute());return result; }
 LogicalPlan::Expressions Aggregate::expression_arguments() const {
-    auto result=grouping_;result.insert(result.end(),aggregates_.begin(),aggregates_.end());return result;
+    auto result=grouping_expressions();const auto outputs=aggregate_expressions();result.insert(result.end(),outputs.begin(),outputs.end());return result;
 }
 bool Aggregate::resolved() const {
-    std::call_once(aggregate_resolved_once_,[&] {
-        bool window=false;
-        for (const auto &e : aggregates_) {
-            if (e->exists([](const Expression::Ptr &node) {
-                return dynamic_cast<const WindowExpression *>(node.get()) != nullptr;
-            })) { window = true; break; }
+    auto &cached=fields_.get<3>();
+    if(!cached) {
+        auto access=CurrentAccess::get();bool window=false;
+        for(const auto &e:aggregate_expressions()) {
+            if(e->exists([&](const Expression::Ptr &node){return bool(access.cast<const WindowExpression>(node));})) {window=true;break;}
         }
-        aggregate_resolved_=std::all_of(expressions().begin(),expressions().end(),[](const Expression::Ptr&e){return e->resolved();})&&children_resolved()&&!window;
-    });
-    return aggregate_resolved_;
+        const auto all=expressions();
+        const bool result=std::all_of(all.begin(),all.end(),[](const Expression::Ptr &e){return e->resolved();})&&children_resolved()&&!window;
+        cached.emplace(result);
+    }
+    return *cached;
 }
 ExpressionSet Aggregate::compute_valid_constraints(const ConstraintOptions &options) const {
-    AggregateList non_aggregate;
-    for(const auto &e:aggregates_)if(!AggregateExpression::contains_aggregate(*e))non_aggregate.push_back(e);
+    AggregateList non_aggregate;for(const auto &e:aggregate_expressions())if(!AggregateExpression::contains_aggregate(*e))non_aggregate.push_back(e);
     return get_all_valid_constraints(non_aggregate,options,options.null_safe_equality);
 }
 bool Aggregate::group_only() const {
-    if(grouping_.empty())return false;
-    return std::all_of(aggregates_.begin(),aggregates_.end(),[&](const Named&e){
-        auto alias=std::dynamic_pointer_cast<const Alias>(e);Expression::Ptr expression=alias?alias->child():e;
-        return expression->foldable()||std::any_of(grouping_.begin(),grouping_.end(),[&](const Expression::Ptr&g){return expression->semantic_equals(*g);});
+    if(fields_.get<0>().empty())return false;
+    auto access=CurrentAccess::get();const auto grouping=grouping_expressions();const auto outputs=aggregate_expressions();
+    return std::all_of(outputs.begin(),outputs.end(),[&](const Named &e){
+        auto alias=access.cast<const Alias>(e);Expression::Ptr expression=alias?alias->child():Expression::Ptr(e);
+        return expression->foldable()||std::any_of(grouping.begin(),grouping.end(),[&](const Expression::Ptr &g){return expression->semantic_equals(*g);});
     });
 }
-LogicalPlan::Ptr Aggregate::copy_with_children(Children children) const { return std::make_shared<Aggregate>(grouping_,aggregates_,children.at(0),hint_); }
+LogicalPlan::Ptr Aggregate::copy_with_children(Children children) const { auto access=CurrentAccess::get();return NodeFactory<Aggregate>::make(access,grouping_expressions(),aggregate_expressions(),children.at(0),hint()); }
 LogicalPlan::Ptr Aggregate::copy_with_expressions(Expressions expressions) const {
-    if(expressions.size()!=grouping_.size()+aggregates_.size())throw std::invalid_argument("Aggregate expression field arity");
-    Expressions grouping(expressions.begin(),expressions.begin()+grouping_.size());AggregateList aggregates;
-    for(auto it=expressions.begin()+grouping_.size();it!=expressions.end();++it){
-        auto named=std::dynamic_pointer_cast<const NamedExpression>(*it);if(!named)throw std::invalid_argument("Aggregate requires NamedExpression outputs");aggregates.push_back(std::move(named));
-    }
-    return std::make_shared<Aggregate>(std::move(grouping),std::move(aggregates),child(),hint_);
+    const auto count=fields_.get<0>().size();if(expressions.size()!=count+fields_.get<1>().size())throw std::invalid_argument("Aggregate expression field arity");
+    auto access=CurrentAccess::get();Expressions grouping(expressions.begin(),expressions.begin()+count);AggregateList aggregates;
+    for(auto it=expressions.begin()+count;it!=expressions.end();++it){auto named=access.cast<const NamedExpression>(*it);if(!named)throw std::invalid_argument("Aggregate requires NamedExpression outputs");aggregates.push_back(std::move(named));}
+    return NodeFactory<Aggregate>::make(access,std::move(grouping),std::move(aggregates),child(),hint());
 }
 bool Aggregate::same_parameters(const LogicalPlan &other) const {
-    const auto &aggregate=static_cast<const Aggregate&>(other);
-    if(hint_!=aggregate.hint_||grouping_.size()!=aggregate.grouping_.size()||aggregates_.size()!=aggregate.aggregates_.size())return false;
-    for(size_t i=0;i<grouping_.size();++i)if(!grouping_[i]->fast_equals(*aggregate.grouping_[i]))return false;
-    for(size_t i=0;i<aggregates_.size();++i)if(!aggregates_[i]->fast_equals(*aggregate.aggregates_[i]))return false;
+    const auto &aggregate=static_cast<const Aggregate &>(other);auto access=CurrentAccess::get();
+    if(!access.same_identity(hint(),aggregate.hint())||fields_.get<0>().size()!=aggregate.fields_.get<0>().size()||fields_.get<1>().size()!=aggregate.fields_.get<1>().size())return false;
+    const auto groups=grouping_expressions(),other_groups=aggregate.grouping_expressions();const auto outputs=aggregate_expressions(),other_outputs=aggregate.aggregate_expressions();
+    for(size_t i=0;i<groups.size();++i)if(!groups[i]->fast_equals(*other_groups[i]))return false;
+    for(size_t i=0;i<outputs.size();++i)if(!outputs[i]->fast_equals(*other_outputs[i]))return false;
     return true;
 }
 size_t Aggregate::parameter_hash() const {
-    size_t hash=std::hash<const AggregateHint*>{}(hint_.get())^grouping_.size();
-    for(const auto&e:expression_arguments())hash^=e->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);return hash;
+    auto access=CurrentAccess::get();size_t hash=access.identity_hash(hint())^fields_.get<0>().size();
+    for(const auto &e:expression_arguments())hash^=e->hash_code()+0x9e3779b9+(hash<<6)+(hash>>2);return hash;
 }
 std::string Aggregate::arg_string(size_t fields) const {
-    std::string result="[";for(size_t i=0;i<std::min(fields,grouping_.size());++i){if(i)result+=", ";result+=grouping_[i]->simple_string(fields);}result+="], [";
-    for(size_t i=0;i<std::min(fields,aggregates_.size());++i){if(i)result+=", ";result+=aggregates_[i]->simple_string(fields);}return result+']';
+    const auto grouping=grouping_expressions();const auto outputs=aggregate_expressions();
+    std::string result="[";for(size_t i=0;i<std::min(fields,grouping.size());++i){if(i)result+=", ";result+=grouping[i]->simple_string(fields);}result+="], [";
+    for(size_t i=0;i<std::min(fields,outputs.size());++i){if(i)result+=", ";result+=outputs[i]->simple_string(fields);}return result+']';
 }
 std::string Aggregate::code_arguments() const { return arg_string(std::numeric_limits<size_t>::max())+','+child()->as_code(); }
 AnyTreeNode::JsonFields Aggregate::json_fields() const {
     auto encode=[](const auto &items){std::string result="[";for(size_t i=0;i<items.size();++i){if(i)result+=',';result+=items[i]->to_json();}return result+']';};
-    return {{"groupingExpressions",encode(grouping_)},{"aggregateExpressions",encode(aggregates_)},{"child",child()->to_json()},{"hint",hint_?quote_json("AggregateHint"):"null"}};
+    return {{"groupingExpressions",encode(grouping_expressions())},{"aggregateExpressions",encode(aggregate_expressions())},{"child",child()->to_json()},{"hint",hint()?quote_json("AggregateHint"):"null"}};
 }
 } // namespace cspark::catalyst

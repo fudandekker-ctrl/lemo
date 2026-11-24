@@ -556,14 +556,25 @@ private:
 class Aggregate final : public UnaryNode {
 public:
     using AggregateList=std::vector<Named>;
-    Aggregate(Expressions grouping_expressions,AggregateList aggregate_expressions,Ptr child,std::shared_ptr<const AggregateHint> hint={});
-    const Expressions &grouping_expressions() const { return grouping_; }
-    const AggregateList &aggregate_expressions() const { return aggregates_; }
-    const std::shared_ptr<const AggregateHint> &hint() const { return hint_; }
+private:
+    using StoredGroups=std::vector<cppgc::Member<const Expression>>;
+    using StoredAggregates=std::vector<cppgc::Member<const NamedExpression>>;
+    struct GCArgs {
+        PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<StoredGroups,StoredAggregates,cppgc::Member<const AggregateHint>,std::optional<bool>> fields;
+    };
+    friend struct NodeFactory<Aggregate>;
+    static GCArgs prepare(PlanningOwnerAccess &,Expressions,AggregateList,Ptr,PlanningBorrow<const AggregateHint> = {});
+public:
+    Aggregate(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    Expressions grouping_expressions() const { auto access=CurrentAccess::get();return FieldRead<StoredGroups>::read(access,fields_.get<0>()); }
+    AggregateList aggregate_expressions() const { auto access=CurrentAccess::get();return FieldRead<StoredAggregates>::read(access,fields_.get<1>()); }
+    PlanningBorrow<const AggregateHint> hint() const { auto access=CurrentAccess::get();return access.local(fields_.get<2>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor);fields_.Trace(visitor); }
     Attributes output() const override;
     Attributes metadata_output() const override { return {}; }
     bool resolved() const override;
-    std::optional<int64_t> max_rows() const override { return grouping_.empty()?std::optional<int64_t>(1):child()->max_rows(); }
+    std::optional<int64_t> max_rows() const override { return fields_.get<0>().empty()?std::optional<int64_t>(1):child()->max_rows(); }
     bool group_only() const;
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_aggregate(*this); }
     std::string node_name() const override { return "Aggregate"; }
@@ -579,38 +590,38 @@ protected:
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::AGGREGATE}; }
     ExpressionSet compute_valid_constraints(const ConstraintOptions &) const override;
 private:
-    const Expressions grouping_;
-    const AggregateList aggregates_;
-    const std::shared_ptr<const AggregateHint> hint_;
-    mutable std::once_flag aggregate_resolved_once_;
-    mutable bool aggregate_resolved_=false;
+    mutable PlanningFields<StoredGroups,StoredAggregates,cppgc::Member<const AggregateHint>,std::optional<bool>> fields_;
 };
 class Sort final : public UnaryNode {
+private:
+    using StoredOrder=std::vector<cppgc::Member<const SortOrder>>;
+    struct GCArgs { PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<StoredOrder,bool,cppgc::Member<const SortHint>> fields; };
+    friend struct NodeFactory<Sort>;
+    static GCArgs prepare(PlanningOwnerAccess &,SortOrder::Ordering,bool,Ptr,PlanningBorrow<const SortHint> = {});
 public:
-    Sort(SortOrder::Ordering order,bool global,Ptr child,std::shared_ptr<const SortHint> hint = {});
-    const SortOrder::Ordering &order() const { return order_; }
-    bool global() const { return global_; }
-    const std::shared_ptr<const SortHint> &hint() const { return hint_; }
+    Sort(PlanningOwnerAccess &,GCArgs &&) noexcept;
+    SortOrder::Ordering order() const { auto access=CurrentAccess::get();return FieldRead<StoredOrder>::read(access,fields_.get<0>()); }
+    bool global() const { return fields_.get<1>(); }
+    PlanningBorrow<const SortHint> hint() const { auto access=CurrentAccess::get();return access.local(fields_.get<2>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor);fields_.Trace(visitor); }
     Attributes output() const override { return child()->output(); }
     std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
-    std::optional<int64_t> max_rows_per_partition() const override { return global_ ? max_rows() : child()->max_rows_per_partition(); }
-    SortOrder::Ordering output_ordering() const override { return order_; }
+    std::optional<int64_t> max_rows_per_partition() const override { return global() ? max_rows() : child()->max_rows_per_partition(); }
+    SortOrder::Ordering output_ordering() const override { return order(); }
     void dispatch(LogicalPlanVisitorDispatch &visitor) const override { visitor.visit_sort(*this); }
     std::string node_name() const override { return "Sort"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
 protected:
-    Expressions expression_arguments() const override { return {order_.begin(),order_.end()}; }
+    Expressions expression_arguments() const override { const auto values=order();return {values.begin(),values.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::SORT}; }
 private:
-    const SortOrder::Ordering order_;
-    const bool global_;
-    const std::shared_ptr<const SortHint> hint_;
+    PlanningFields<StoredOrder,bool,cppgc::Member<const SortHint>> fields_;
 };
 struct Limit {
     static PlanningBorrow<const UnaryNode> apply(Expression::Ptr,LogicalPlan::Ptr);
