@@ -28,7 +28,7 @@ public:
     explicit UnsupportedMetadataOperation(const std::string &feature) : std::runtime_error("Unsupported metadata operation: " + feature) {}
 };
 // Read-only source options container. Values are opaque strings, not SQL values.
-class CaseInsensitiveStringMap {
+class CaseInsensitiveStringMap final {
 public:
     using Map = std::map<std::string,std::string>;
     explicit CaseInsensitiveStringMap(Map original = {});
