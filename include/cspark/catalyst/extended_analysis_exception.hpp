@@ -25,6 +25,9 @@ class ExtendedAnalysisException : public AnalysisException {
 public:
     ExtendedAnalysisException(const AnalysisException &, LogicalPlan::Ptr);
     explicit ExtendedAnalysisException(PlanningFailureHandle);
+    bool is_exact_failure_source() const noexcept override;
+    PlanningFailure::Ptr capture_into(execution::PlanningOwnerAccess &) const override;
+    static PlanningFailure::Ptr annotate(execution::PlanningOwnerAccess &, PlanningFailure::Ptr, LogicalPlan::Ptr);
     std::string get_message() const;
     execution::PlanningRoot<const LogicalPlan> plan() const { return failure().plan(); }
 };

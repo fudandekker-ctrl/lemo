@@ -22,12 +22,14 @@
 namespace cspark::catalyst {
 // Only upstream's explicit allowlist/control-flow cases use this type.
 // Missing port coverage must not silently become Hybrid fallback eligibility.
-class ExplicitlyUnsupportedResolverFeature : public std::runtime_error {
+class ExplicitlyUnsupportedResolverFeature : public std::runtime_error, public PlanningFailureSource {
 public:
     explicit ExplicitlyUnsupportedResolverFeature(const std::string &reason)
         : std::runtime_error("The single-pass analyzer cannot process this query or command because it does not yet support " + reason + ".") {}
     explicit ExplicitlyUnsupportedResolverFeature(PlanningFailureHandle handle)
         : std::runtime_error(handle.simple_message()), failure_(std::move(handle)) {}
+    bool is_exact_failure_source() const noexcept override;
+    PlanningFailure::Ptr capture_into(execution::PlanningOwnerAccess &) const override;
     const PlanningFailureHandle &failure() const noexcept { return failure_; }
 private:
     PlanningFailureHandle failure_;

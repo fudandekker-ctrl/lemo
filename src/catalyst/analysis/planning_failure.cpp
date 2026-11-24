@@ -1,6 +1,7 @@
 #include "cspark/catalyst/analysis/planning_failure.hpp"
 #include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include "cspark/catalyst/trees/tree_node.hpp"
+#include "cspark/common/cancelled.hpp"
 #include <atomic>
 #include <limits>
 #include <system_error>
@@ -68,6 +69,11 @@ execution::PlanningDispatcher PlanningFailureHandle::owner() const {
     if (!envelope_) throw std::logic_error("empty planning failure handle");
     return envelope_->owner;
 }
+[[noreturn]] void PlanningFailureHandle::rethrow() const {
+    if (!*this) throw std::logic_error("empty planning failure handle");
+    owner().invoke([this](execution::PlanningOwnerAccess &access) { PlanningFailure::rethrow(access, local(access)); });
+    std::terminate();
+}
 PlanningFailure::Ptr PlanningFailureHandle::local(execution::PlanningOwnerAccess &access) const {
     if (!envelope_) return {};
     return access.borrow(envelope_->record);
@@ -80,6 +86,12 @@ PlanningFailureHandle PlanningFailureHandle::cause() const {
         if (parent) result = PlanningFailure::export_handle(access, parent);
     });
     return result;
+}
+NativePlanningError NativeQualification<NativePlanningError>::prepare(NativePlanningError value) {
+    validate(value);
+    // exception_ptr uses the language runtime's exception allocation; the
+    // exact reviewed exception has no user-owned graph/control-block payload.
+    return value;
 }
 void NativeQualification<NativePlanningError>::validate(const NativePlanningError &value) {
     if (!value.exception()) throw std::invalid_argument("empty native planning error");
@@ -96,10 +108,16 @@ void NativeQualification<NativePlanningError>::validate(const NativePlanningErro
 }
 PlanningFailure::Prepared PlanningFailure::prepare(execution::PlanningOwnerAccess &access,
         std::optional<PlanningFailureValue> value, std::string message, ActualPtr plan, Ptr cause,
-        std::optional<QualifiedNative<NativePlanningError>> native) {
+        std::optional<QualifiedNative<NativePlanningError>> native, std::optional<PlanningFailureAdapter> adapter) {
+    if (bool(value) == bool(native) || (value && value->kind() == PlanningFailureKind::Native))
+        throw std::invalid_argument("planning failure must have one structured or reviewed native payload");
+    if (native && (plan || cause || adapter))
+        throw std::invalid_argument("native planning failure leaf cannot contain graph fields or typed adapters");
+    if (value && (!adapter || !adapter->rethrow || adapter->kind != value->kind()))
+        throw std::invalid_argument("structured planning failure requires its exact typed adapter");
     auto plan_member = access.member(plan);
     auto cause_member = access.member(cause);
-    return {{allocate_identity(), std::move(value), std::move(message), plan_member, cause_member, std::move(native)}};
+    return {{allocate_identity(), std::move(value), std::move(message), plan_member, cause_member, std::move(native), std::move(adapter)}};
 }
 PlanningFailureKind PlanningFailure::kind() const {
     return fields_.get<1>() ? fields_.get<1>()->kind() : PlanningFailureKind::Native;
@@ -116,14 +134,49 @@ void PlanningFailure::Trace(cppgc::Visitor *visitor) const {
     fields_.Trace(visitor);
     PlanningHeapObject::Trace(visitor);
 }
-PlanningFailure::Ptr PlanningFailure::with_plan(execution::PlanningOwnerAccess &access, Ptr failure, ActualPtr plan) {
+PlanningFailure::Ptr PlanningFailure::capture_current(execution::PlanningOwnerAccess &access) {
+    return capture(access, std::current_exception());
+}
+PlanningFailure::Ptr PlanningFailure::capture(execution::PlanningOwnerAccess &access, std::exception_ptr error) {
+    if (!error) throw std::invalid_argument("planning failure capture requires an actual exception");
+    try { std::rethrow_exception(error); }
+    catch (const std::bad_alloc &) { throw; }
+    catch (const cspark::Cancelled &) { throw; }
+    catch (const PlanningFailureSource &source) {
+        if (!source.is_exact_failure_source()) throw;
+        return source.capture_into(access);
+    }
+    catch (const std::exception &native) {
+        auto leaf = qualify_native(NativePlanningError(error));
+        return NodeFactory<PlanningFailure>::make(access, std::optional<PlanningFailureValue>(), std::string(native.what()),
+            ActualPtr(), Ptr(), std::optional<QualifiedNative<NativePlanningError>>(std::move(leaf)),
+            std::optional<PlanningFailureAdapter>());
+    }
+}
+PlanningFailure::Ptr PlanningFailure::import_handle(execution::PlanningOwnerAccess &access,
+        const PlanningFailureHandle &handle) { return handle.local(access); }
+PlanningFailure::Ptr PlanningFailure::from_fields(execution::PlanningOwnerAccess &access,
+        PlanningFailureValue value, ActualPtr actual, Ptr cause, PlanningFailureAdapter adapter) {
+    auto message = value.get_simple_message();
+    return NodeFactory<PlanningFailure>::make(access, std::optional<PlanningFailureValue>(std::move(value)), std::move(message),
+        actual, cause, std::optional<QualifiedNative<NativePlanningError>>(), std::optional<PlanningFailureAdapter>(adapter));
+}
+[[noreturn]] void PlanningFailure::rethrow(execution::PlanningOwnerAccess &access, Ptr failure) {
+    if (!failure) throw std::invalid_argument("cannot rethrow empty planning failure");
+    if (failure->kind() == PlanningFailureKind::Native) std::rethrow_exception(failure->fields_.get<5>()->get().exception());
+    const auto adapter = failure->fields_.get<6>();
+    if (!adapter || !adapter->rethrow) throw std::logic_error("planning failure lost its typed adapter");
+    adapter->rethrow(export_handle(access, failure));
+    std::terminate();
+}
+PlanningFailure::Ptr PlanningFailure::with_plan(execution::PlanningOwnerAccess &access, Ptr failure, ActualPtr plan, PlanningFailureAdapter adapter) {
     if (!failure || !plan || !failure->value()) throw std::invalid_argument("planning annotation requires structured error and actual plan");
     if (failure->kind() == PlanningFailureKind::ExtendedAnalysis && access.same_identity(failure->actual(), plan)) return failure;
     const auto &source = *failure->value();
     PlanningFailureValue value(PlanningFailureKind::ExtendedAnalysis, source.condition(), source.sql_state(),
         source.parameters(), source.origin(), source.get_simple_message());
     return NodeFactory<PlanningFailure>::make(access, std::optional<PlanningFailureValue>(std::move(value)), failure->simple_message(),
-        plan, failure->cause(), std::optional<QualifiedNative<NativePlanningError>>());
+        plan, failure->cause(), std::optional<QualifiedNative<NativePlanningError>>(), std::optional<PlanningFailureAdapter>(adapter));
 }
 PlanningFailureHandle PlanningFailure::export_handle(execution::PlanningOwnerAccess &access, Ptr failure) {
     if (!failure) return {};

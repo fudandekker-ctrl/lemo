@@ -24,7 +24,7 @@
 namespace cspark::catalyst {
 // C++ transport of source AnalysisException identity and source location.
 // Diagnostic rendering does not implement a second SQL computation domain.
-class AnalysisException : public std::runtime_error {
+class AnalysisException : public std::runtime_error, public PlanningFailureSource {
 public:
     AnalysisException(std::string condition, std::string sql_state, std::map<std::string, std::string> parameters,
                       Origin origin, std::string message)
@@ -37,6 +37,8 @@ public:
         : std::runtime_error(std::move(message)), condition(std::move(condition)), sql_state(std::move(sql_state)),
           parameters(std::move(parameters)), origin(std::move(origin)), cause(std::move(cause)) {}
     explicit AnalysisException(PlanningFailureHandle);
+    bool is_exact_failure_source() const noexcept override;
+    PlanningFailure::Ptr capture_into(execution::PlanningOwnerAccess &) const override;
     const std::string condition, sql_state;
     const std::map<std::string, std::string> parameters;
     const Origin origin;
@@ -47,10 +49,12 @@ public:
 private:
     PlanningFailureHandle failure_;
 };
-class CatalystInternalError : public std::logic_error {
+class CatalystInternalError : public std::logic_error, public PlanningFailureSource {
 public:
     CatalystInternalError(std::string message, Origin origin) : std::logic_error(std::move(message)), origin(std::move(origin)) {}
     explicit CatalystInternalError(PlanningFailureHandle);
+    bool is_exact_failure_source() const noexcept override;
+    PlanningFailure::Ptr capture_into(execution::PlanningOwnerAccess &) const override;
     const std::string condition = "INTERNAL_ERROR", sql_state = "XX000";
     const Origin origin;
     const PlanningFailureHandle &failure() const noexcept { return failure_; }

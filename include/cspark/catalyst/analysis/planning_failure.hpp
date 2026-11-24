@@ -33,6 +33,25 @@ private:
     std::shared_ptr<Envelope> envelope_;
 };
 
+// Explicit typed adapters live in their owning higher layer. The foundational
+// record only calls this interface and stores a capture-free rethrow function.
+class PlanningFailureSource {
+public:
+    virtual ~PlanningFailureSource() = default;
+    virtual bool is_exact_failure_source() const noexcept = 0;
+    virtual execution::PlanningBorrow<const PlanningFailure> capture_into(execution::PlanningOwnerAccess &) const = 0;
+};
+struct PlanningFailureAdapter {
+    using Rethrow = void (*)(PlanningFailureHandle);
+    PlanningFailureKind kind;
+    Rethrow rethrow;
+};
+template<> struct PlanningFieldTraits<PlanningFailureAdapter> {
+    static constexpr bool allowed = true, graph_free = true;
+    static void trace(cppgc::Visitor *, const PlanningFailureAdapter &) noexcept {}
+    static void pin_into(execution::PlanningOwnerAccess &, const PlanningFailureAdapter &) noexcept {}
+};
+
 // A closed native-error attachment, never a generic exception_ptr field. Only
 // the reviewed graph-free native adapters can create this value.
 class NativePlanningError final {
@@ -44,6 +63,7 @@ private:
     std::exception_ptr exception_;
 };
 template<> struct NativeQualification<NativePlanningError> {
+    static NativePlanningError prepare(NativePlanningError value);
     static void validate(const NativePlanningError &);
 };
 template<> struct PlanningFieldTraits<PlanningFailureValue> {
@@ -58,7 +78,10 @@ public:
     using ActualPtr = execution::PlanningBorrow<const AnyTreeNode>;
     static Ptr capture_current(execution::PlanningOwnerAccess &);
     static Ptr capture(execution::PlanningOwnerAccess &, std::exception_ptr);
-    static Ptr with_plan(execution::PlanningOwnerAccess &, Ptr, ActualPtr);
+    static Ptr from_fields(execution::PlanningOwnerAccess &, PlanningFailureValue, ActualPtr, Ptr,
+        PlanningFailureAdapter);
+    static Ptr with_plan(execution::PlanningOwnerAccess &, Ptr, ActualPtr, PlanningFailureAdapter);
+    static Ptr import_handle(execution::PlanningOwnerAccess &, const PlanningFailureHandle &);
     static PlanningFailureHandle export_handle(execution::PlanningOwnerAccess &, Ptr);
     [[noreturn]] static void rethrow(execution::PlanningOwnerAccess &, Ptr);
     uint64_t identity() const { return fields_.get<0>(); }
@@ -72,13 +95,13 @@ private:
     friend struct NodeFactory<PlanningFailure>;
     using Stored = PlanningFields<uint64_t, std::optional<PlanningFailureValue>, std::string,
         cppgc::Member<const AnyTreeNode>, cppgc::Member<const PlanningFailure>,
-        std::optional<QualifiedNative<NativePlanningError>>>;
+        std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>>;
     using GCArgs = std::tuple<uint64_t, std::optional<PlanningFailureValue>, std::string,
         cppgc::Member<const AnyTreeNode>, cppgc::Member<const PlanningFailure>,
-        std::optional<QualifiedNative<NativePlanningError>>>;
+        std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>>;
     struct Prepared { GCArgs args; };
     static Prepared prepare(execution::PlanningOwnerAccess &, std::optional<PlanningFailureValue>,
-        std::string, ActualPtr, Ptr, std::optional<QualifiedNative<NativePlanningError>>);
+        std::string, ActualPtr, Ptr, std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>);
 public:
     PlanningFailure(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : PlanningHeapObject(access), fields_(std::move(args)) {}

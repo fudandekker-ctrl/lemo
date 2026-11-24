@@ -9,12 +9,8 @@
 struct FailureTestFacts { std::atomic<int> calls{0}, destroyed{0}; };
 class ReviewedNativeError;
 namespace cspark::catalyst {
-template<> struct NativeQualification<std::shared_ptr<FailureTestFacts>> {
-    static void validate(const std::shared_ptr<FailureTestFacts> &value) {
-        if (!value) throw std::invalid_argument("missing failure test facts");
-    }
-};
 template<> struct NativeQualification<ReviewedNativeError> {
+    static ReviewedNativeError prepare(ReviewedNativeError);
     static void validate(const ReviewedNativeError &) {}
 };
 }
@@ -23,11 +19,15 @@ class ReviewedNativeError : public std::runtime_error,
 public:
     ReviewedNativeError() : std::runtime_error("reviewed native failure") {}
 };
+inline ReviewedNativeError cspark::catalyst::NativeQualification<ReviewedNativeError>::prepare(ReviewedNativeError value) {
+    return value; // This exact error has only its standard-library message.
+}
 class UnknownDerivedError final : public ReviewedNativeError {};
 
 namespace {
 using namespace cspark::catalyst;
 using namespace cspark::execution;
+FailureTestFacts observed[2];
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action) {
     try { action(); } catch (const std::logic_error &) { return; }
@@ -37,7 +37,7 @@ class FailureCache final : public PlanningHeapObject {
 public:
     LogicalPlan::Ptr value() const {
         return cached_.get([&]() -> LogicalPlan::Ptr {
-            ++fields_.get<1>().get()->calls;
+            ++observed[fields_.get<1>()].calls;
             auto access = CurrentAccess::get();
             throw ExtendedAnalysisException(AnalysisException("CHECK_FAILED", "42000", {{"name", "actual"}}, {}, "checked plan failed"),
                 access.local(fields_.get<0>()));
@@ -45,33 +45,34 @@ public:
     }
     LogicalPlan::Ptr retry_value() const {
         return retry_.get([&]() -> LogicalPlan::Ptr {
-            if (++fields_.get<1>().get()->calls == 1) throw std::bad_alloc();
+            if (++observed[fields_.get<1>()].calls == 1) throw std::bad_alloc();
             auto access = CurrentAccess::get();
             return access.local(fields_.get<0>());
         });
     }
-    ~FailureCache() noexcept override { ++fields_.get<1>().get()->destroyed; }
+    ~FailureCache() noexcept override { ++observed[fields_.get<1>()].destroyed; }
     void Trace(cppgc::Visitor *visitor) const override {
         fields_.Trace(visitor); cached_.Trace(visitor); retry_.Trace(visitor); PlanningHeapObject::Trace(visitor);
     }
 private:
     friend struct cspark::catalyst::NodeFactory<FailureCache>;
-    using GCArgs = std::tuple<cppgc::Member<const LogicalPlan>, QualifiedNative<std::shared_ptr<FailureTestFacts>>>;
-    static GCArgs prepare(PlanningOwnerAccess &access, LogicalPlan::Ptr plan, std::shared_ptr<FailureTestFacts> facts) {
-        return {access.member(plan), qualify_native(std::move(facts))};
+    using GCArgs = std::tuple<cppgc::Member<const LogicalPlan>, int>;
+    static GCArgs prepare(PlanningOwnerAccess &access, LogicalPlan::Ptr plan, int facts) {
+        if (facts < 0 || facts >= 2) throw std::invalid_argument("invalid test observation slot");
+        return {access.member(plan), facts};
     }
 public:
     FailureCache(PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
 private:
-    PlanningFields<cppgc::Member<const LogicalPlan>, QualifiedNative<std::shared_ptr<FailureTestFacts>>> fields_;
+    PlanningFields<cppgc::Member<const LogicalPlan>, int> fields_;
     mutable PlanningStageState<LogicalPlan> cached_, retry_;
 };
 void retained_record_and_actual_plan() {
     PlanningHeapHost host;
-    auto facts = std::make_shared<FailureTestFacts>();
+    auto &facts = observed[0]; facts.calls = 0; facts.destroyed = 0;
     auto cache = host.export_root<const FailureCache>([&](PlanningOwnerAccess &access) {
         auto plan = NodeFactory<OneRowRelation>::make(access);
-        return access.export_root(NodeFactory<FailureCache>::make(access, access.cast<const LogicalPlan>(plan), facts));
+        return access.export_root(NodeFactory<FailureCache>::make(access, access.cast<const LogicalPlan>(plan), 0));
     });
     PlanningFailureHandle first;
     uint64_t identity = 0;
@@ -84,11 +85,11 @@ void retained_record_and_actual_plan() {
             check(!error.get_message().empty(), "external facade renders actual plan on owner");
         }
     }
-    check(first && facts->calls == 1, "one failed initializer and external root facade");
+    check(first && facts.calls == 1, "one failed initializer and external root facade");
     auto actual = first.plan();
     cache.reset();
     host.collect();
-    check(facts->destroyed == 1, "failure external root does not retain unrelated failed cache");
+    check(facts.destroyed == 1, "failure external root does not retain unrelated failed cache");
     host.invoke([&](PlanningOwnerAccess &access) {
         check(access.borrow(actual)->node_name() == "OneRowRelation", "external failure retains actual checked plan");
     });
@@ -98,10 +99,10 @@ void retained_record_and_actual_plan() {
 }
 void allocation_failure_retries_without_publishing_failure() {
     PlanningHeapHost host;
-    auto facts = std::make_shared<FailureTestFacts>();
+    auto &facts = observed[1]; facts.calls = 0; facts.destroyed = 0;
     auto cache = host.export_root<const FailureCache>([&](PlanningOwnerAccess &access) {
         auto plan = NodeFactory<OneRowRelation>::make(access);
-        return access.export_root(NodeFactory<FailureCache>::make(access, access.cast<const LogicalPlan>(plan), facts));
+        return access.export_root(NodeFactory<FailureCache>::make(access, access.cast<const LogicalPlan>(plan), 1));
     });
     bool allocation_failed = false;
     try { host.invoke([&](PlanningOwnerAccess &access) { access.borrow(cache)->retry_value(); }); }
@@ -109,7 +110,7 @@ void allocation_failure_retries_without_publishing_failure() {
     for (int i = 0; i != 2; ++i) host.invoke([&](PlanningOwnerAccess &access) {
         check(bool(access.borrow(cache)->retry_value()), "retry publishes the actual plan");
     });
-    check(allocation_failed && facts->calls == 2, "bad_alloc does not complete/cache the failed initialization");
+    check(allocation_failed && facts.calls == 2, "bad_alloc does not complete/cache the failed initialization");
     cache.reset(); host.close();
 }
 void native_error_identity_and_closed_adapter() {
