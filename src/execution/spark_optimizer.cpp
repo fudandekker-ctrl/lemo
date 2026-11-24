@@ -33,18 +33,22 @@
 #include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
 #include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 namespace cspark::execution {
-SparkOptimizer::SparkOptimizer(std::shared_ptr<catalyst::CatalogManager> manager,
-    std::shared_ptr<catalyst::SessionCatalog> catalog, std::shared_ptr<sql::ExperimentalMethods> experimental,
-    catalyst::OptimizerSettings settings)
-    : Optimizer(std::move(manager), std::move(settings)), catalog_(std::move(catalog)),
-      experimental_methods_(std::move(experimental)) {
-    if (!experimental_methods_) throw std::invalid_argument("SparkOptimizer requires ExperimentalMethods");
+SparkOptimizer::GCArgs SparkOptimizer::prepare(PlanningOwnerAccess &access,
+        PlanningBorrow<const catalyst::CatalogManager> manager,
+        PlanningBorrow<const catalyst::SessionCatalog> catalog,
+        PlanningBorrow<const sql::ExperimentalMethods> experimental, catalyst::OptimizerSettings settings) {
+    if (!experimental) throw std::invalid_argument("SparkOptimizer requires ExperimentalMethods");
+    auto stored_catalog = access.member(catalog); auto stored_experimental = access.member(experimental);
+    return {prepare_base(access, manager, std::move(settings)), {stored_catalog, stored_experimental}};
 }
+SparkOptimizer::SparkOptimizer(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : Optimizer(access, std::move(args.base)), fields_(std::move(args.fields)) {}
 SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
+    auto access = catalyst::CurrentAccess::get();
     if (has_read_profile()) {
         // Exact read proof excludes V1 files, row-level operations, writes,
         // variant extraction and scans implementing report-partition/order.
-        return {std::make_shared<datasources::v2::V2ScanRelationPushDown>()};
+        return {catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access)};
     }
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: SchemaPruning, GroupBasedRowLevelOperationScanPlanning, V1Writes, V2ScanRelationPushDown, V2ScanPartitioningAndOrdering, V2Writes, PruneFileSourcePartitions, PushVariantIntoScan are not assembled");
 }
@@ -99,44 +103,50 @@ SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer InjectRuntimeFilter/FixedPoint(1): InjectRuntimeFilter is not ported");
 }
 SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
+    auto access = catalyst::CurrentAccess::get();
     if (has_read_profile()) return {"MergeScalarSubqueries", once,
-        {std::make_shared<catalyst::RewriteDistinctAggregates>(services().distinct_aggregates)}};
+        {catalyst::NodeFactory<catalyst::RewriteDistinctAggregates>::make(access, services().distinct_aggregates)}};
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer MergeScalarSubqueries: MergeScalarSubqueries is not ported; RewriteDistinctAggregates alone is not this batch");
 }
 SparkOptimizer::Batch SparkOptimizer::pushdown_partition_pruning_filters_batch() const {
+    auto access = catalyst::CurrentAccess::get();
     return Batch{"Pushdown Filters from PartitionPruning", optimizer_fixed_point(),
-        {std::make_shared<catalyst::PushDownPredicates>(services().predicate_comparisons)}};
+        {catalyst::NodeFactory<catalyst::PushDownPredicates>::make(access, services().predicate_comparisons)}};
 }
 SparkOptimizer::Batch SparkOptimizer::cleanup_partition_pruning_filters_batch() const {
+    auto access = catalyst::CurrentAccess::get();
     if (has_read_profile()) return {"Cleanup filters that cannot be pushed down", once, {
-        std::make_shared<catalyst::BooleanSimplification>(services().predicate_comparisons),
-        std::make_shared<catalyst::PruneFilters>(services().prune_filters)}};
+        catalyst::NodeFactory<catalyst::BooleanSimplification>::make(access, services().predicate_comparisons),
+        catalyst::NodeFactory<catalyst::PruneFilters>::make(access, services().prune_filters)}};
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Cleanup filters that cannot be pushed down: CleanupDynamicPruningFilters is not ported; BooleanSimplification/PruneFilters alone are not this batch");
 }
 SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
+    auto access = catalyst::CurrentAccess::get();
     if (has_read_profile()) return {"Extract Python UDFs", once, {
-        std::make_shared<catalyst::CheckCartesianProducts>(services().cross_join_enabled),
-        std::make_shared<catalyst::ColumnPruning>(services().column_pruning),
-        std::make_shared<catalyst::LimitPushDown>(services().limit_push_down),
-        std::make_shared<catalyst::PushPredicateThroughNonJoin>(services().predicate_comparisons),
-        std::make_shared<catalyst::PushProjectionThroughLimit>(),
-        std::make_shared<catalyst::RemoveNoopOperators>()}};
+        catalyst::NodeFactory<catalyst::CheckCartesianProducts>::make(access, services().cross_join_enabled),
+        catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, services().column_pruning),
+        catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, services().limit_push_down),
+        catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, services().predicate_comparisons),
+        catalyst::NodeFactory<catalyst::PushProjectionThroughLimit>::make(access),
+        catalyst::NodeFactory<catalyst::RemoveNoopOperators>::make(access)}};
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Extract Python UDFs: full ExtractPythonUDFFromJoinCondition, CheckCartesianProducts, ExtractPythonUDFFromAggregate, ExtractGroupingPythonUDFFromAggregate, ExtractPythonUDFs, ExtractPythonUDTFs, ColumnPruning, LimitPushDown, PushPredicateThroughNonJoin, PushProjectionThroughLimit, RemoveNoopOperators is not assembled");
 }
 SparkOptimizer::Batch SparkOptimizer::infer_window_group_limit_batch() const {
+    auto access = catalyst::CurrentAccess::get();
     const auto &native = services();
     if (!native.constant_evaluator) throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Infer window group limit requires native constant evaluation");
     return Batch{"Infer window group limit", once, {
-        std::make_shared<catalyst::InferWindowGroupLimit>(native.window_group_limit),
-        std::make_shared<catalyst::LimitPushDown>(native.limit_push_down),
-        std::make_shared<catalyst::LimitPushDownThroughWindow>(native.window_group_limit.top_k_sort_fallback_threshold),
-        std::make_shared<catalyst::EliminateLimits>(catalyst::EliminateLimitsOptions{native.constant_evaluator, native.bind_least}),
-        std::make_shared<catalyst::ConstantFolding>(native.constant_evaluator, prevent_constant_folding_for_count_bug())}};
+        catalyst::NodeFactory<catalyst::InferWindowGroupLimit>::make(access, native.window_group_limit),
+        catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, native.limit_push_down),
+        catalyst::NodeFactory<catalyst::LimitPushDownThroughWindow>::make(access, native.window_group_limit.top_k_sort_fallback_threshold),
+        catalyst::NodeFactory<catalyst::EliminateLimits>::make(access, catalyst::EliminateLimitsOptions{native.constant_evaluator, native.bind_least}),
+        catalyst::NodeFactory<catalyst::ConstantFolding>::make(access, native.constant_evaluator, prevent_constant_folding_for_count_bug())}};
 }
 SparkOptimizer::Batch SparkOptimizer::user_provided_optimizers_batch() const {
-    return Batch{"User Provided Optimizers", optimizer_fixed_point(), experimental_methods_->extra_optimizations()};
+    return Batch{"User Provided Optimizers", optimizer_fixed_point(), experimental_methods()->extra_optimizations()};
 }
 SparkOptimizer::Batch SparkOptimizer::replace_cte_with_repartition_batch() const {
-    return Batch{"Replace CTE with Repartition", once, {std::make_shared<catalyst::ReplaceCTERefWithRepartition>(services().partition_expression_options)}};
+    auto access = catalyst::CurrentAccess::get();
+    return Batch{"Replace CTE with Repartition", once, {catalyst::NodeFactory<catalyst::ReplaceCTERefWithRepartition>::make(access, services().partition_expression_options)}};
 }
 } // namespace cspark::execution

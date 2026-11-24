@@ -22,6 +22,6 @@ namespace cspark::execution {
 class StreamSourceAwareSparkPlan {
 public:
     virtual ~StreamSourceAwareSparkPlan() = default;
-    virtual std::shared_ptr<catalyst::SparkDataStream> get_stream() const = 0;
+    virtual PlanningBorrow<const catalyst::SparkDataStream> get_stream() const = 0;
 };
 } // namespace cspark::execution

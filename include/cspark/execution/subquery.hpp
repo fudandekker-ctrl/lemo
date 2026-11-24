@@ -20,6 +20,9 @@
 #include "cspark/catalyst/expressions/plan_expression.hpp"
 namespace cspark::execution {
 class ExecSubqueryExpression : public catalyst::PlanExpression<BaseSubqueryExec> {
+protected:
+    ExecSubqueryExpression(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
+        : PlanExpression(access, std::move(origin)) {}
 public:
     virtual void update_result() const = 0;
     static bool has_subquery(const catalyst::Expression::Ptr &expression) {

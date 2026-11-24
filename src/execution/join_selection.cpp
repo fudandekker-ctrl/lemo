@@ -125,7 +125,7 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
         return {without_hint()};
     }
     if (const auto keys = c::ExtractSingleColumnNullAwareAntiJoin::unapply(*join, options.optimize_null_aware_anti_join))
-        return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->first, keys->second, c::NodeFactory<c::LeftAnti>::make(access, ),
+        return {c::NodeFactory<joins::BroadcastHashJoinExec>::make(access, keys->first, keys->second, c::NodeFactory<c::LeftAnti>::make(access),
             c::BuildRight, std::nullopt, plan_later(left), plan_later(right), true, configuration.broadcast_hash_join)};
     check_hint_non_equi_join(hint);
     const auto desired = dynamic_cast<const c::InnerLike *>(type.get()) || dynamic_cast<const c::FullOuter *>(type.get())

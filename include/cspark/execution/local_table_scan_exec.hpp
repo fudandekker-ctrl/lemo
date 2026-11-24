@@ -22,31 +22,34 @@
 #include <optional>
 namespace cspark::execution {
 class LocalTableScanExec final : public LeafExecNode, public StreamSourceAwareSparkPlan {
+    using StoredAttributes = std::vector<cppgc::Member<const catalyst::Attribute>>;
+    using Stored = std::tuple<std::optional<int32_t>, StoredAttributes,
+        cppgc::Member<const catalyst::LocalRelationData>, cppgc::Member<const catalyst::SparkDataStream>>;
+    struct GCArgs { GCBase base; Stored fields; };
+    friend struct catalyst::NodeFactory<LocalTableScanExec>;
+    static GCArgs prepare(PlanningOwnerAccess &, Attributes, PlanningBorrow<const catalyst::LocalRelationData> = {},
+        PlanningBorrow<const catalyst::SparkDataStream> = {}, std::optional<int32_t> = {});
 public:
-    LocalTableScanExec(Attributes output, std::shared_ptr<const catalyst::LocalRelationData> rows = {},
-                       std::shared_ptr<catalyst::SparkDataStream> stream = {},
-                       std::optional<int32_t> leaf_node_default_parallelism = {});
-    const std::optional<int32_t> &leaf_node_default_parallelism() const { return leaf_node_default_parallelism_; }
-    Attributes output() const override { return output_; }
-    const std::shared_ptr<const catalyst::LocalRelationData> &rows() const { return rows_; }
-    std::shared_ptr<catalyst::SparkDataStream> get_stream() const override { return stream_; }
-    uint64_t row_count() const { return rows_ ? rows_->row_count() : 0; }
+    LocalTableScanExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    std::optional<int32_t> leaf_node_default_parallelism() const { return std::get<0>(fields_.get<0>()); }
+    Attributes output() const override { auto access = catalyst::CurrentAccess::get(); return catalyst::FieldRead<StoredAttributes>::read(access, std::get<1>(fields_.get<0>())); }
+    PlanningBorrow<const catalyst::LocalRelationData> rows() const { return catalyst::CurrentAccess::get().local(std::get<2>(fields_.get<0>())); }
+    PlanningBorrow<const catalyst::SparkDataStream> get_stream() const override { return catalyst::CurrentAccess::get().local(std::get<3>(fields_.get<0>())); }
+    uint64_t row_count() const { auto data = rows(); return data ? data->row_count() : 0; }
     std::string node_name() const override { return "LocalTableScan"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override { return {{"rowCount", std::to_string(row_count())}}; }
+    void Trace(cppgc::Visitor *v) const override { LeafExecNode::Trace(v); fields_.Trace(v); }
 protected:
-    Expressions expression_arguments() const override { return {output_.begin(), output_.end()}; }
+    Expressions expression_arguments() const override { auto values = output(); return {values.begin(), values.end()}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
     Ptr do_canonicalize() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const std::optional<int32_t> leaf_node_default_parallelism_;
-    const Attributes output_;
-    const std::shared_ptr<const catalyst::LocalRelationData> rows_;
-    const std::shared_ptr<catalyst::SparkDataStream> stream_;
+    catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace cspark::execution

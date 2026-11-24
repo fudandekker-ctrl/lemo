@@ -18,15 +18,20 @@
 #pragma once
 #include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "cspark/execution/experimental_methods.hpp"
-namespace cspark::catalyst { class SessionCatalog; }
+#include "cspark/catalyst/catalog/session_catalog.hpp"
 namespace cspark::execution {
 // SparkOptimizer.scala:31–127. Preserve the execution-layer optimizer and its
 // original extension hooks; missing required batches refuse assembly.
 class SparkOptimizer : public catalyst::Optimizer {
-public:
-    SparkOptimizer(std::shared_ptr<catalyst::CatalogManager>,
-        std::shared_ptr<catalyst::SessionCatalog>, std::shared_ptr<sql::ExperimentalMethods>,
+    struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const catalyst::SessionCatalog>,
+        cppgc::Member<const sql::ExperimentalMethods>> fields; };
+    friend struct catalyst::NodeFactory<SparkOptimizer>;
+    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const catalyst::CatalogManager>,
+        PlanningBorrow<const catalyst::SessionCatalog>, PlanningBorrow<const sql::ExperimentalMethods>,
         catalyst::OptimizerSettings = {});
+public:
+    SparkOptimizer(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { Optimizer::Trace(visitor); fields_.Trace(visitor); }
     RuleList early_scan_push_down_rules() const override;
     RuleList pre_cbo_rules() const override;
     std::vector<Batch> default_batches() const override;
@@ -47,7 +52,8 @@ protected:
     Batch replace_cte_with_repartition_batch() const;
     std::string name() const override { return "org.apache.spark.sql.execution.SparkOptimizer"; }
 private:
-    const std::shared_ptr<catalyst::SessionCatalog> catalog_;
-    const std::shared_ptr<sql::ExperimentalMethods> experimental_methods_;
+    PlanningBorrow<const catalyst::SessionCatalog> catalog() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
+    PlanningBorrow<const sql::ExperimentalMethods> experimental_methods() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
+    catalyst::PlanningFields<cppgc::Member<const catalyst::SessionCatalog>, cppgc::Member<const sql::ExperimentalMethods>> fields_;
 };
 } // namespace cspark::execution

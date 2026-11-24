@@ -18,56 +18,63 @@
 #include "cspark/execution/local_table_scan_exec.hpp"
 #include "cspark/execution/spark_plan_rdd_backend.hpp"
 namespace cspark::execution {
-LocalTableScanExec::LocalTableScanExec(Attributes output, std::shared_ptr<const catalyst::LocalRelationData> rows,
-                                     std::shared_ptr<catalyst::SparkDataStream> stream, std::optional<int32_t> parallelism)
-    : leaf_node_default_parallelism_(parallelism), output_(std::move(output)), rows_(std::move(rows)), stream_(std::move(stream)) {
-    // Reuse the established resolved/native schema qualification at this owned
-    // collection boundary. This neither evaluates rows nor chooses partitions.
-    (void)catalyst::LocalRelation(output_, rows_);
-    if (parallelism && *parallelism<=0) throw std::invalid_argument("LocalTableScan leafNodeDefaultParallelism must be positive");
+LocalTableScanExec::GCArgs LocalTableScanExec::prepare(PlanningOwnerAccess &access, Attributes output,
+        PlanningBorrow<const catalyst::LocalRelationData> rows, PlanningBorrow<const catalyst::SparkDataStream> stream,
+        std::optional<int32_t> parallelism) {
+    catalyst::LocalRelation::validate_data_output(output, rows);
+    if (parallelism && *parallelism <= 0)
+        throw std::invalid_argument("LocalTableScan leafNodeDefaultParallelism must be positive");
+    auto stored_output = catalyst::FieldCodec<Attributes>::store(access, output);
+    auto stored_rows = access.member(rows); auto stored_stream = access.member(stream);
+    return {prepare_base(access), {parallelism, std::move(stored_output), stored_rows, stored_stream}};
 }
+LocalTableScanExec::LocalTableScanExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafExecNode(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
 std::string LocalTableScanExec::arg_string(size_t fields) const {
     std::string result = row_count() == 0 ? "<empty>, [" : "[";
-    for (size_t i = 0; i < output_.size() && i < fields; ++i) {
+    for (size_t i = 0; i < output().size() && i < fields; ++i) {
         if (i) result += ',';
-        result += output_[i]->simple_string(fields);
+        result += output()[i]->simple_string(fields);
     }
     return result + ']';
 }
 SparkPlan::Ptr LocalTableScanExec::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("LocalTableScan has no children");
-    return std::make_shared<LocalTableScanExec>(output_, rows_, stream_, leaf_node_default_parallelism_);
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<LocalTableScanExec>::make(access, output(), rows(), get_stream(), leaf_node_default_parallelism());
 }
 SparkPlan::Ptr LocalTableScanExec::copy_with_expressions(Expressions expressions) const {
     Attributes output;
-    if (expressions.size() != output_.size()) throw std::invalid_argument("LocalTableScan output expression arity");
+    if (expressions.size() != this->output().size()) throw std::invalid_argument("LocalTableScan output expression arity");
     for (const auto &expression : expressions) {
-        auto attribute = std::dynamic_pointer_cast<const catalyst::Attribute>(expression);
+        auto attribute = catalyst::CurrentAccess::get().cast<const catalyst::Attribute>(expression);
         if (!attribute) throw std::invalid_argument("LocalTableScan requires Attributes");
         output.push_back(std::move(attribute));
     }
-    return std::make_shared<LocalTableScanExec>(output, rows_, stream_, leaf_node_default_parallelism_);
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<LocalTableScanExec>::make(access, output, rows(), get_stream(), leaf_node_default_parallelism());
 }
 bool LocalTableScanExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const LocalTableScanExec &>(plan);
-    if (leaf_node_default_parallelism_ != other.leaf_node_default_parallelism_) return false;
-    if (stream_ != other.stream_ || output_.size() != other.output_.size() || row_count() != other.row_count()) return false;
-    for (size_t i = 0; i < output_.size(); ++i) if (!output_[i]->fast_equals(*other.output_[i])) return false;
-    return row_count() == 0 || rows_ == other.rows_ || rows_->equals(*other.rows_);
+    if (leaf_node_default_parallelism() != other.leaf_node_default_parallelism()) return false;
+    if (get_stream() != other.get_stream() || output().size() != other.output().size() || row_count() != other.row_count()) return false;
+    for (size_t i = 0; i < output().size(); ++i) if (!output()[i]->fast_equals(*other.output()[i])) return false;
+    return row_count() == 0 || rows() == other.rows() || rows()->equals(*other.rows());
 }
 size_t LocalTableScanExec::parameter_hash() const {
-    size_t hash = row_count() ^ std::hash<const catalyst::SparkDataStream *>{}(stream_.get());
-    hash=hash*31+std::hash<int32_t>{}(leaf_node_default_parallelism_.value_or(0));
-    for (const auto &attribute : output_) hash = hash * 31 + attribute->hash_code();
+    size_t hash = row_count() ^ std::hash<const catalyst::SparkDataStream *>{}(get_stream().get());
+    hash=hash*31+std::hash<int32_t>{}(leaf_node_default_parallelism().value_or(0));
+    for (const auto &attribute : output()) hash = hash * 31 + attribute->hash_code();
     return hash;
 }
 SparkPlan::Ptr LocalTableScanExec::do_canonicalize() const {
-    const auto normalized = std::dynamic_pointer_cast<const LocalTableScanExec>(SparkPlan::do_canonicalize());
+    const auto normalized = catalyst::CurrentAccess::get().cast<const LocalTableScanExec>(SparkPlan::do_canonicalize());
     if (!normalized) throw std::logic_error("LocalTableScan canonicalization lost its node type");
-    return std::make_shared<LocalTableScanExec>(normalized->output_, normalized->rows_, nullptr, leaf_node_default_parallelism_);
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<LocalTableScanExec>::make(access, normalized->output(), normalized->rows(), PlanningBorrow<const catalyst::SparkDataStream>{}, leaf_node_default_parallelism());
 }
-SparkPlan::BatchRDDPtr LocalTableScanExec::do_execute() const {
-    auto result=rdd_backend()->local_table_scan(std::dynamic_pointer_cast<const LocalTableScanExec>(self()));
+PlanningRDD::Ptr LocalTableScanExec::do_execute() const {
+    auto result=rdd_backend()->local_table_scan(catalyst::CurrentAccess::get().cast<const LocalTableScanExec>(self()));
     if (!result) throw std::logic_error("LocalTableScan backend returned no actual RDD");
     return result;
 }

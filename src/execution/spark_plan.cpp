@@ -85,9 +85,9 @@ PlanningBorrow<const c::LogicalPlan> SparkPlan::logical_link() const {
 }
 void SparkPlan::set_logical_link(PlanningBorrow<const c::LogicalPlan> plan) const {
     if (!plan) throw std::invalid_argument("null SparkPlan logical link");
-    // JVM GC accepts PP -> LogicalQueryStage -> retained PP cycles. C++ graph
-    // ownership for adaptive replanning is not installed yet; refuse this new
-    // domain before mutating any own/inherited tags, rather than leaking it.
+    // Keep adaptive PP back-link admission guarded until the complete managed
+    // replanning graph and its observer boundary are assembled and verified.
+    // Reject before publishing any own or inherited logical-plan tags.
     // EmptyRelation.logical is a retained non-child field. Follow it along
     // with the ordinary LP/subquery graph so it cannot hide a prohibited stage.
     std::vector<c::LogicalPlan::Ptr> pending{plan};
