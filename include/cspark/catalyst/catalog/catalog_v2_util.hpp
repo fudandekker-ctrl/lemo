@@ -22,11 +22,11 @@
 namespace cspark::catalyst {
 class CatalogV2Util {
 public:
-    static bool is_session_catalog(const std::shared_ptr<CatalogPlugin> &);
+    static bool is_session_catalog(const PlanningBorrow<const CatalogPlugin> &);
     static PlanSchema v2_columns_to_struct_type(const std::vector<Column::Ptr> &);
-    static TableCatalog::TablePtr get_table(const std::shared_ptr<CatalogPlugin> &, const Identifier &,
+    static TableCatalog::TablePtr get_table(const PlanningBorrow<const CatalogPlugin> &, const Identifier &,
         const std::optional<TimeTravelSpec> & = {}, const std::optional<std::string> &write_privileges = {});
-    static TableCatalog::TablePtr load_table(const std::shared_ptr<CatalogPlugin> &, const Identifier &,
+    static TableCatalog::TablePtr load_table(const PlanningBorrow<const CatalogPlugin> &, const Identifier &,
         const std::optional<TimeTravelSpec> & = {}, const std::optional<std::string> &write_privileges = {});
 };
 } // namespace cspark::catalyst

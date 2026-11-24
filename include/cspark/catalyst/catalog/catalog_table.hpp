@@ -43,7 +43,7 @@ struct CatalogStatistics {
     bool operator==(const CatalogStatistics &o) const {
         return size_in_bytes == o.size_in_bytes && row_count == o.row_count && col_stats == o.col_stats;
     }
-    Statistics to_plan_stats(const std::vector<std::shared_ptr<const Attribute>> &, bool) const;
+    Statistics to_plan_stats(const std::vector<AttributePtr> &, bool) const;
 };
 struct CatalogStorageFormat {
     // Owned URI text: adapter validates/interprets it; this descriptor performs no I/O.

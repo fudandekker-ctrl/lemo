@@ -60,7 +60,7 @@ PlanSchema CatalogV2Util::v2_columns_to_struct_type(const std::vector<Column::Pt
     }
     return schema;
 }
-TableCatalog::TablePtr CatalogV2Util::get_table(const std::shared_ptr<CatalogPlugin> &catalog,
+TableCatalog::TablePtr CatalogV2Util::get_table(const PlanningBorrow<const CatalogPlugin> &catalog,
         const Identifier &id, const std::optional<TimeTravelSpec> &time_travel,
         const std::optional<std::string> &write_privileges) {
     if (time_travel) {
@@ -77,14 +77,14 @@ TableCatalog::TablePtr CatalogV2Util::get_table(const std::shared_ptr<CatalogPlu
     }
     return as_table_catalog(catalog)->load_table(id);
 }
-TableCatalog::TablePtr CatalogV2Util::load_table(const std::shared_ptr<CatalogPlugin> &catalog,
+TableCatalog::TablePtr CatalogV2Util::load_table(const PlanningBorrow<const CatalogPlugin> &catalog,
         const Identifier &id, const std::optional<TimeTravelSpec> &time_travel,
         const std::optional<std::string> &write_privileges) {
     try { return get_table(catalog, id, time_travel, write_privileges); }
     catch (const NoSuchTableException &) { return {}; }
     catch (const NoSuchDatabaseException &) { return {}; }
 }
-bool CatalogV2Util::is_session_catalog(const std::shared_ptr<CatalogPlugin> &catalog) {
+bool CatalogV2Util::is_session_catalog(const PlanningBorrow<const CatalogPlugin> &catalog) {
     if (!catalog) throw std::invalid_argument("null session catalog classification");
     auto name = catalog->name();
     for (char &c : name) {

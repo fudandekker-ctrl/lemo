@@ -32,7 +32,7 @@ ColumnStat CatalogColumnStat::to_plan_stat(const std::string &, const duckdb::Lo
 std::map<std::string,std::string> CatalogColumnStat::to_map(const std::string &) const {
     throw std::logic_error("CatalogColumnStat property encoding is not supported");
 }
-Statistics CatalogStatistics::to_plan_stats(const std::vector<std::shared_ptr<const Attribute>> &, bool) const {
+Statistics CatalogStatistics::to_plan_stats(const std::vector<AttributePtr> &, bool) const {
     throw std::logic_error("CatalogStatistics attribute binding is not supported");
 }
 bool CatalogTable::operator==(const CatalogTable &o) const {
