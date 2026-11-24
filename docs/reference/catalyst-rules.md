@@ -2849,6 +2849,10 @@ a = NULL, b = 1
 | native替换与错误 | 既有CatalystExpressionCompiler::bind_comparison及真实DuckDB family事实；不可重用旧binding或C++计算 | 查询方EqualityFactory只做native绑定；结果必须为EqualNullSafe、左右同一原对象、binding_matches_input/resolved/deterministic/nonthrowing，否则明确拒绝。provider缺失只在实际合格目标触发时拒绝，绑定错误原样传播；无noop/fallback/Gather/物化 |
 | 关闭优化/完整默认边界 | 既有Optimizer::batches排除机制；源suite是FixedPoint(1)单规则，不是完整默认组 | 真实RuleExecutor FixedPoint(1)消费规则；源码允许的自定义defaultBatches夹具验证原Optimizer排除后保留NOT原条件；完整默认组仍拒绝。规则从未迁清单退出，其余必要规则及其它批次尚未补齐，不能据此升级整Optimizer或生产集成状态 |
 
+`Join::condition()` 返回按值 `optional<PlanningBorrow<const Expression>>`；规则读取条件时保存 Borrow 值，不能将引用绑定到临时 optional 解引用后的子对象。后者在声明分号处失效，会使随后的 OR 资格遍历读到悬垂 Borrow。此次仅修复该局部生命周期，不改变匹配、全条件资格、native factory 调用顺序或异常传播，不修改公共接口及 SQLSTATE 映射。同 cpp 的 `EqualTo::left()/right()` 直接返回 Borrow，现有局部 const 引用直接绑定该返回值，适用临时对象生命周期延长，与 optional 子对象情形不同。
+
+原规则测试新增 INTEGER NULL/0/1 两侧组合 × 匹配 OR/普通非 OR EqualTo 的18项分支覆盖：独立 DuckDB 参数 SQL 给出各自 `IS TRUE` 期望；OR 每次恰好调用一次 factory，保留原操作数与输入条件身份；非 OR 保持原 Join/condition 身份且不调用 factory。原135组正向上下文及全部负例、错误顺序、关闭开关断言保留。此修复与新增用例仅完成源码及静态核对，尚未构建或运行，不证明 PG 故障因果、生产SQL或完整默认Optimizer已修复。
+
 固定Spark两个源文件重新读取并对[固定索引](spark-porting-inventory.json)核SHA256/blob。额外核固定DuckDB 2.0.0的 `src/function/scalar/comparison/comparison.cpp:10–34,74–85,147–155`（Equals/NotDistinctFrom及SPECIAL_HANDLING）和 `src/execution/expression_executor/execute_conjunction.cpp:35–58`（原生AND/OR合并），复用native compiler对两种比较共同绑定的类型/稳定性/错误事实。不在C++模拟行计算，也不将Spark原suite根OR测试扩大为所有上下文证明。
 
 [直接测试](../../tests/catalyst/optimize_join_condition_test.cpp)验证8种Join类型×4种匹配次序、同ExprId克隆匹配/同名不同ExprId不匹配、非Join不改、hint/输出/输入身份与tag、原树不可变及幂等；真实native NULL/0/1×TRUE/FALSE/NULL×5类正向形状共135组前后TRUE资格；NOT/IS NULL/IF/混合禁止目标预检、未绑定/volatile/throwing sibling、factory缺失/null/未绑定/错误操作数/抛错、真实Optimizer排除与默认完整组拒绝。测试是限定合同与真实native表达式执行，不是Join数据行、所有复杂类型、默认SQL流水线或完整Task验证。

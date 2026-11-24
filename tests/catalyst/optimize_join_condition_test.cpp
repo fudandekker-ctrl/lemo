@@ -198,6 +198,46 @@ void contexts_and_failures() {
     rejects([&]{full->execute(f.join(target));},"Operator Optimization");
 
 }
+void condition_lifetime_and_native_sql() {
+    Fixture f;
+    auto rule = make<OptimizeJoinCondition>(f.factory());
+    const std::vector<duckdb::Value> values{duckdb::Value(duckdb::LogicalType::INTEGER),
+        duckdb::Value::INTEGER(0), duckdb::Value::INTEGER(1)};
+    for (const auto &left : values) for (const auto &right : values) {
+        auto reference = f.connection->Query(
+            "SELECT (l=r OR (l IS NULL AND r IS NULL)) IS TRUE, (l=r) IS TRUE "
+            "FROM (SELECT ?::INTEGER AS l, ?::INTEGER AS r) t", left, right);
+        check(!reference->HasError(), "independent native join-condition SQL succeeds");
+        auto row = reference->Fetch();
+        check(row && row->size() == 1, "independent native join-condition SQL returns one row");
+        for (bool with_or : {true, false}) {
+            auto l = make<Literal>(left);
+            auto r = make<Literal>(right);
+            Expr condition = with_or ? f.pattern(l, r) :
+                Expr(f.compiler.bind_comparison(make<EqualTo>(l, r)));
+            auto input = f.join(condition);
+            const auto before = f.binds->value();
+            auto output = result(rule->apply(input));
+            const auto output_condition = output->condition();
+            check(output_condition.has_value(), "condition survives optional getter lifetime");
+            const auto actual = f.compiler.evaluate_constant(*output_condition);
+            const bool accepted = !actual.IsNull() && actual.GetValue<bool>();
+            const bool expected = row->GetValue(with_or ? 0 : 1, 0).GetValue<bool>();
+            check(accepted == expected, "rule TRUE acceptance matches independent native SQL");
+            check(f.binds->value() == before + (with_or ? 1 : 0),
+                "only matching OR condition calls native equality factory exactly once");
+            if (with_or) {
+                auto replacement = planning_cast<const EqualNullSafe>(*output_condition);
+                check(replacement && replacement->left() == l && replacement->right() == r,
+                    "OR rewrite retains actual operand identity after optional getter returns");
+                check(*input->condition() == condition, "OR rewrite preserves original condition identity");
+            } else {
+                check(output == input && *output_condition == condition,
+                    "non-OR Join preserves exact plan and condition without binding");
+            }
+        }
+    }
+}
 void native_truth() {
     Fixture f; auto rule=make<OptimizeJoinCondition>(f.factory());
     const std::vector<duckdb::Value> values{duckdb::Value(duckdb::LogicalType::INTEGER),duckdb::Value::INTEGER(0),duckdb::Value::INTEGER(1)};
@@ -216,5 +256,5 @@ void native_truth() {
     }
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){source_shapes();contexts_and_failures();native_truth();});std::cout<<"OptimizeJoinCondition contracts passed\n";return 0;}
+int main(){ cspark::test::initialize_planner_conf();try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){source_shapes();contexts_and_failures();condition_lifetime_and_native_sql();native_truth();});std::cout<<"OptimizeJoinCondition contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

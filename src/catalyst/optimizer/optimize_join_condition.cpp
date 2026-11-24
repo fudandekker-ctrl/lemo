@@ -66,7 +66,7 @@ LogicalPlan::Ptr OptimizeJoinCondition::apply(const Ptr &plan) const {
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
         const auto *join = dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!join || !join->condition()) return {};
-        const auto &condition = *join->condition();
+        const auto condition = *join->condition();
         if (!qualify(condition, true)) return {};
         if (!condition->resolved() || !condition->deterministic() || condition->throwable())
             throw UnsupportedOptimizerPath("OptimizeJoinCondition: target requires resolved deterministic nonthrowing condition");
