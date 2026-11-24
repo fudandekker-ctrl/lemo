@@ -135,8 +135,8 @@ int main() {
         auto unresolved_alias = make_node<Alias>(attr("missing"),"pending_group");
         auto unresolved_group = make_node<Aggregate>(LogicalPlan::Expressions{unresolved_alias}, Aggregate::AggregateList{a}, data);
         check(bool(CurrentAccess::get().cast<const Alias>(helper->apply(unresolved_group)->grouping_expressions()[0])), "unresolved grouping alias is not trimmed prematurely");
-        ResolveReferences rule(manager, settings, {}, false);
-        const auto integrated = CurrentAccess::get().cast<const Aggregate>(rule.apply(alias_group));
+        auto rule=make_node<ResolveReferences>(manager,settings,PlanningBorrow<const CollationRulesRunner>{},false);
+        const auto integrated = CurrentAccess::get().cast<const Aggregate>(rule->apply(alias_group));
         check(integrated && integrated->resolved() && integrated->grouping_expressions()[0] == a && !integrated->analyzed(),
               "real parent rule consumes virtual aggregate resolver without certifying analysis");
         });
