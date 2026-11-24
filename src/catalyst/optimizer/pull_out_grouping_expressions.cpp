@@ -32,9 +32,9 @@ LogicalPlan::Ptr PullOutGroupingExpressions::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null PullOutGroupingExpressions plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::AGGREGATE); },
         unknown_rule_id, [](const Ptr &node) -> std::optional<Ptr> {
-            const auto aggregate = std::dynamic_pointer_cast<const Aggregate>(node);
+            const auto aggregate = CurrentAccess::get().cast<const Aggregate>(node);
             if (!aggregate || !aggregate->resolved()) return {};
-            std::unordered_map<Expression::Ptr, std::shared_ptr<const Alias>, CanonicalHash, CanonicalEqual> aliases;
+            std::unordered_map<Expression::Ptr, PlanningBorrow<const Alias>, CanonicalHash, CanonicalEqual> aliases;
             Project::ProjectList ordered_aliases;
             Expression::Children groups;
             for (const auto &e : aggregate->grouping_expressions()) {
@@ -42,7 +42,7 @@ LogicalPlan::Ptr PullOutGroupingExpressions::apply(const Ptr &plan) const {
                     const auto canonical = e->canonicalized();
                     auto found = aliases.find(canonical);
                     if (found == aliases.end()) {
-                        const auto alias = std::make_shared<Alias>(e, "_groupingexpression");
+                        const auto alias = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, e, "_groupingexpression"); }();
                         found = aliases.emplace(canonical, alias).first;
                         ordered_aliases.push_back(alias);
                     }
@@ -52,23 +52,23 @@ LogicalPlan::Ptr PullOutGroupingExpressions::apply(const Ptr &plan) const {
             if (aliases.empty()) return node;
             std::function<Expression::Ptr(const Expression::Ptr &)> replace;
             replace = [&](const Expression::Ptr &e) -> Expression::Ptr {
-                if (dynamic_cast<const AggregateExpression *>(e.get()) || e->foldable()) return e;
+                if (CurrentAccess::get().cast<const AggregateExpression>(e) || e->foldable()) return e;
                 const auto found = aliases.find(e->canonicalized());
                 if (found != aliases.end()) return found->second->to_attribute();
                 return e->map_children(replace);
             };
             Aggregate::AggregateList outputs;
             for (const auto &e : aggregate->aggregate_expressions()) {
-                auto rewritten = std::dynamic_pointer_cast<const NamedExpression>(replace(e));
+                auto rewritten = CurrentAccess::get().cast<const NamedExpression>(replace(e));
                 if (!rewritten) throw CatalystInternalError("Grouping extraction lost NamedExpression output", e->origin());
                 outputs.push_back(std::move(rewritten));
             }
             const auto child_output = aggregate->child()->output();
             Project::ProjectList projection(child_output.begin(), child_output.end());
             projection.insert(projection.end(), ordered_aliases.begin(), ordered_aliases.end());
-            const auto child = std::make_shared<Project>(std::move(projection), aggregate->child());
+            const auto child = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projection), aggregate->child()); }();
             // Source three-argument construction resets the Aggregate hint.
-            return std::make_shared<Aggregate>(std::move(groups), std::move(outputs), child);
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, std::move(groups), std::move(outputs), child); }();
         });
 }
 } // namespace cspark::catalyst

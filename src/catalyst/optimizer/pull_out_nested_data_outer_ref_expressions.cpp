@@ -30,38 +30,38 @@ LogicalPlan::Ptr PullOutNestedDataOuterRefExpressions::rewrite(const Ptr &plan) 
     auto projection = projection_value();
     projection.empty_to_null_ordering_compatible = false;
     return plan->transform_up_with_pruning(relevant, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
-        if (!dynamic_cast<const UnaryNode *>(node.get())) return {};
-        std::unordered_map<Expression::Ptr, std::shared_ptr<const Alias>, ExpressionHash, StructuralExpressionEquals> projected;
+        if (!CurrentAccess::get().cast<const UnaryNode>(node)) return {};
+        std::unordered_map<Expression::Ptr, PlanningBorrow<const Alias>, ExpressionHash, StructuralExpressionEquals> projected;
         const auto rewritten = node->transform_expressions_with_pruning(relevant, unknown_rule_id,
             [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
                 // Intrinsic source pattern classifies the DPP skip; do not
                 // inspect names or enter its held plan as an ordinary subquery.
                 if (expression->has_own_pattern(TreePattern::DYNAMIC_PRUNING_SUBQUERY)) return expression;
-                const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>(expression.get());
+                const auto subquery = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(expression);
                 if (!subquery) return {};
                 auto inner = subquery->plan()->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
                     return bits.contains_all_patterns({TreePattern::OUTER_REFERENCE, TreePattern::EXTRACT_VALUE});
                 }, unknown_rule_id, [&](const Expression::Ptr &candidate) -> std::optional<Expression::Ptr> {
-                    const auto *lookup = dynamic_cast<const GetMapValue *>(candidate.get());
-                    if (!lookup || !dynamic_cast<const OuterReference *>(lookup->child().get()) || !candidate->references().empty()) return {};
+                    const auto lookup = CurrentAccess::get().cast<const GetMapValue>(candidate);
+                    if (!lookup || !CurrentAccess::get().cast<const OuterReference>(lookup->child()) || !candidate->references().empty()) return {};
                     auto key = candidate->canonicalized();
                     auto found = projected.find(key);
                     if (found == projected.end()) {
                         auto value = SubExprUtils::strip_outer_reference(*candidate);
-                        found = projected.emplace(std::move(key), std::make_shared<Alias>(value, to_pretty_sql(value))).first;
+                        found = projected.emplace(std::move(key), [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, value, to_pretty_sql(value)); }()).first;
                     }
-                    return std::make_shared<OuterReference>(found->second->to_attribute());
+                    return [&] { auto access = CurrentAccess::get(); return NodeFactory<OuterReference>::make(access, found->second->to_attribute()); }();
                 });
-                auto replaced = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(subquery->with_new_plan(inner));
+                auto replaced = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(subquery->with_new_plan(inner));
                 return replaced->with_new_outer_attrs(SubExprUtils::get_outer_references(*inner));
             });
         if (projected.empty()) return {};
-        auto list = rewritten->children().at(0)->output();
+        auto list = rewritten->children()[0]->output();
         Project::ProjectList lower(list.begin(), list.end());
         for (const auto &entry : projected) lower.push_back(entry.second);
         const auto original_output = node->output();
-        return std::make_shared<Project>(Project::ProjectList(original_output.begin(), original_output.end()),
-            rewritten->with_new_children({std::make_shared<Project>(std::move(lower), rewritten->children().at(0), projection)}), projection);
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(original_output.begin(), original_output.end()),
+            rewritten->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(lower), rewritten->children()[0], projection); }()}), projection); }();
     });
 }
 LogicalPlan::Ptr PullOutNestedDataOuterRefExpressions::apply(const Ptr &plan) const {

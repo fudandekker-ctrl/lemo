@@ -25,13 +25,13 @@ LogicalPlan::Ptr PushProjectionThroughLimit::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_all_patterns({TreePattern::PROJECT, TreePattern::LIMIT});
     }, unknown_rule_id, [](const Ptr &node) -> std::optional<Ptr> {
-        const auto project = std::dynamic_pointer_cast<const Project>(node);
+        const auto project = CurrentAccess::get().cast<const Project>(node);
         if (!project) return {};
-        const auto global = std::dynamic_pointer_cast<const GlobalLimit>(project->child());
-        const auto local = std::dynamic_pointer_cast<const LocalLimit>(
+        const auto global = CurrentAccess::get().cast<const GlobalLimit>(project->child());
+        const auto local = CurrentAccess::get().cast<const LocalLimit>(
             global ? global->child() : project->child());
-        if (!local || !std::all_of(project->project_list().begin(), project->project_list().end(),
-                [](const auto &expression) { return expression->deterministic(); })) return {};
+        if (!local || ![&] { const auto planning_range_0 = project->project_list(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
+                [](const auto &expression) { return expression->deterministic(); }); }()) return {};
         // Existing copies retain expression identities, query options and tags;
         // relation-specific alias ordering proofs are invalidated by the nodes.
         const auto pushed = project->with_new_children({local->child()});

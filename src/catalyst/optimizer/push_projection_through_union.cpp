@@ -25,7 +25,7 @@ LogicalPlan::Children PushProjectionThroughUnion::push_projection_through_union(
     // the old child relation and cannot cross to newly selected branches.
     options.empty_to_null_ordering_compatible=false;
     const auto first=u.children().front();
-    LogicalPlan::Children result{std::make_shared<Project>(project_list,first,options)};
+    LogicalPlan::Children result{[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, project_list,first,options); }()};
     for (size_t i=1;i<u.children().size();++i) {
         const auto &child=u.children()[i];
         const auto left_output=first->output();
@@ -37,7 +37,7 @@ LogicalPlan::Children PushProjectionThroughUnion::push_projection_through_union(
         Project::ProjectList mapped;
         for (const auto &expression:project_list) {
             auto rewritten=expression->transform([&](const Expression::Ptr &node)->std::optional<Expression::Ptr> {
-                if (const auto *attribute=dynamic_cast<const Attribute *>(node.get())) {
+                if (const auto attribute = CurrentAccess::get().cast<const Attribute>(node)) {
                     auto replacement=rewrites.get(*attribute);
                     if (!replacement) throw std::out_of_range("Union projection attribute missing from first output");
                     return *replacement;
@@ -46,13 +46,13 @@ LogicalPlan::Children PushProjectionThroughUnion::push_projection_through_union(
             });
             // Match source Alias(child, name)(): only the top-level Alias is
             // reconstructed, with fresh identity and default optional fields.
-            if (const auto *alias=dynamic_cast<const Alias *>(rewritten.get()))
-                rewritten=std::make_shared<Alias>(alias->child(),alias->name());
-            auto named=std::dynamic_pointer_cast<const NamedExpression>(rewritten);
+            if (const auto alias = CurrentAccess::get().cast<const Alias>(rewritten))
+                rewritten=[&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, alias->child(),alias->name()); }();
+            auto named=CurrentAccess::get().cast<const NamedExpression>(rewritten);
             if (!named) throw std::logic_error("Union projection rewrite lost NamedExpression");
             mapped.push_back(std::move(named));
         }
-        result.push_back(std::make_shared<Project>(std::move(mapped),child,options));
+        result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(mapped),child,options); }());
     }
     return result;
 }
@@ -63,12 +63,12 @@ LogicalPlan::Ptr PushProjectionThroughUnion::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_all_patterns({TreePattern::UNION,TreePattern::PROJECT});
     },unknown_rule_id,[](const Ptr &node)->std::optional<Ptr> {
-        const auto *project=dynamic_cast<const Project *>(node.get());
+        const auto project = CurrentAccess::get().cast<const Project>(node);
         if (!project) return {};
-        const auto *u=dynamic_cast<const Union *>(project->child().get());
+        const auto u = CurrentAccess::get().cast<const Union>(project->child());
         if (!u || u->children().empty()) return {};
         for (const auto &expression:project->project_list()) if (!expression->deterministic()) return {};
-        return u->with_new_children(push_projection_through_union(project->project_list(),*u,project->projection_options()));
+        return u->with_new_children(push_projection_through_union(project->project_list().to_vector(),*u,project->projection_options()));
     });
 }
 } // namespace cspark::catalyst
