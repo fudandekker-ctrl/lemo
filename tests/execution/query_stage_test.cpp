@@ -26,6 +26,7 @@
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/expressions/scalar_subquery.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
+#include "cspark/catalyst/expressions/null_expressions.hpp"
 #include "cspark/catalyst/analysis/planning_native_error.hpp"
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
 #include "cspark/catalyst/extended_analysis_exception.hpp"
