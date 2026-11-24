@@ -31,40 +31,77 @@
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
+#include "../planning_fixture.hpp"
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using Access=e::PlanningOwnerAccess;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected qualified error");}
-auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return std::make_shared<c::Literal>(std::move(value));}
-auto project(Expr value,Plan child){return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(value,"result")},child);}
+auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}
+auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 struct Fixture {
     d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
+    using Stored=typename c::FieldCodec<Attrs>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{GCBase base;Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Input>;
+    static GCArgs prepare(Access &access,Attrs output){
+        auto base=prepare_base(access);
+        auto fields=c::FieldCodec<Attrs>::store(access,output);
+        return {std::move(base),Fields(std::make_tuple(std::move(fields)))};
+    }
 public:
-    explicit Input(Attrs output):output_(std::move(output)){}
-    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    Input(Access &access,GCArgs &&args)noexcept:LeafExecNode(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    Attributes output()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
     std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
+    void Trace(cppgc::Visitor *visitor)const override{LeafExecNode::Trace(visitor);fields_.Trace(visitor);}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return planning_node<Input>(output());}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
-    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
-    size_t parameter_hash()const override{return output_.size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
-private:const Attrs output_;
+    bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
+    size_t parameter_hash()const override{return output().size();}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:Fields fields_;
 };
 class Inputs final:public e::SparkStrategy{
+    using Bindings=std::vector<std::pair<Plan,e::SparkPlan::Ptr>>;
+    using Stored=typename c::FieldCodec<Bindings>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Inputs>;
+    static GCArgs prepare(Access &access,Bindings bindings){return {Fields(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};}
 public:
-    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
-    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+    Inputs(Access &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
+    Candidates apply(const Plan &logical)const override{
+        auto access=e::CurrentAccess::get();
+        for(const auto &binding:fields_.get<0>())if(access.same_identity(access.local(binding.first),logical))return {access.local(binding.second)};
+        return {};
+    }
+    void Trace(cppgc::Visitor *visitor)const override{SparkStrategy::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 class Planner final:public e::SparkPlanner{
-public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+    using Strategies=std::vector<StrategyPtr>;
+    using Stored=typename c::FieldCodec<Strategies>::Stored;
+    using Fields=c::PlanningFields<Stored>;
+    struct GCArgs{Fields fields;};
+    friend struct cspark::catalyst::NodeFactory<Planner>;
+    static GCArgs prepare(Access &access,Strategies strategies){return {Fields(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};}
+public:
+    Planner(Access &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
+    Strategies strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
+private:Fields fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
@@ -76,8 +113,8 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
-    auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
-    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
+    auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
@@ -97,38 +134,38 @@ struct SourcePredicateHelper : c::PredicateHelper {
 Expr text(const std::string &value) { return literal(d::Value(value)); }
 Expr boolean_null() { return literal(d::Value(d::LogicalType::BOOLEAN)); }
 Expr like(Fixture &f, Expr input, Expr pattern) {
-    return cspark::bind_native_like(f.connection, std::make_shared<c::Like>(input, pattern));
+    return cspark::bind_native_like(f.connection, planning_node<c::Like>(input, pattern));
 }
 Expr predicate(Fixture &f, c::StringPredicateKind kind, Expr input, const std::string &pattern) {
-    std::shared_ptr<const c::StringPredicate> result;
+    e::PlanningBorrow<const c::StringPredicate> result;
     switch (kind) {
-    case c::StringPredicateKind::StartsWith: result = std::make_shared<c::StartsWith>(input, text(pattern)); break;
-    case c::StringPredicateKind::EndsWith: result = std::make_shared<c::EndsWith>(input, text(pattern)); break;
-    case c::StringPredicateKind::Contains: result = std::make_shared<c::Contains>(input, text(pattern)); break;
+    case c::StringPredicateKind::StartsWith: result = planning_node<c::StartsWith>(input, text(pattern)); break;
+    case c::StringPredicateKind::EndsWith: result = planning_node<c::EndsWith>(input, text(pattern)); break;
+    case c::StringPredicateKind::Contains: result = planning_node<c::Contains>(input, text(pattern)); break;
     }
     return cspark::bind_native_string_predicate(f.connection, result);
 }
 Expr prefix_suffix(Fixture &f, Expr input, const std::string &prefix, const std::string &suffix,
                    int64_t source_utf16_length) {
-    auto length = cspark::bind_native_string_unary(f.connection, std::make_shared<c::Length>(input));
+    auto length = cspark::bind_native_string_unary(f.connection, planning_node<c::Length>(input));
     // Source creates an Int literal. Native Length is BIGINT, so explicitly
     // widen that same numeric threshold; do not replace UTF16 length with UTF8 bytes.
     check(length->data_type() == d::LogicalType::BIGINT, "native Length has its actual BIGINT result");
-    auto enough = f.compiler.bind_comparison(std::make_shared<c::GreaterThanOrEqual>(length,
+    auto enough = f.compiler.bind_comparison(planning_node<c::GreaterThanOrEqual>(length,
         literal(d::Value::BIGINT(source_utf16_length))));
-    return std::make_shared<c::And>(enough, std::make_shared<c::And>(
+    return planning_node<c::And>(enough, planning_node<c::And>(
         predicate(f, c::StringPredicateKind::StartsWith, input, prefix),
         predicate(f, c::StringPredicateKind::EndsWith, input, suffix)));
 }
 Expr equal(Fixture &f, Expr input, const std::string &value) {
-    return f.compiler.bind_equality(std::make_shared<c::EqualTo>(input, text(value)));
+    return f.compiler.bind_equality(planning_node<c::EqualTo>(input, text(value)));
 }
-std::shared_ptr<const c::MultiLikeBase> multi(int kind, Expr input, Patterns patterns) {
+e::PlanningBorrow<const c::MultiLikeBase> multi(int kind, Expr input, Patterns patterns) {
     switch (kind) {
-    case 0: return std::make_shared<c::LikeAll>(input, patterns);
-    case 1: return std::make_shared<c::NotLikeAll>(input, patterns);
-    case 2: return std::make_shared<c::LikeAny>(input, patterns);
-    case 3: return std::make_shared<c::NotLikeAny>(input, patterns);
+    case 0: return planning_node<c::LikeAll>(input, patterns);
+    case 1: return planning_node<c::NotLikeAll>(input, patterns);
+    case 2: return planning_node<c::LikeAny>(input, patterns);
+    case 3: return planning_node<c::NotLikeAny>(input, patterns);
     }
     throw std::logic_error("invalid MultiLike kind");
 }
@@ -138,10 +175,10 @@ Expr native_multi(Fixture &f, int kind, Expr input, Patterns patterns) {
 Expr source_multi_replacement(Fixture &f, int kind, Expr input,
                               c::Expression::Children replacements, Patterns remaining) {
     check(!replacements.empty(), "source multi reconstruction has at least one replacement");
-    if (kind % 2) for (auto &item : replacements) item = std::make_shared<c::Not>(item);
+    if (kind % 2) for (auto &item : replacements) item = planning_node<c::Not>(item);
     const auto join = [kind](const Expr &left, const Expr &right) -> Expr {
-        if (kind < 2) return std::make_shared<c::And>(left, right);
-        return std::make_shared<c::Or>(left, right);
+        if (kind < 2) return planning_node<c::And>(left, right);
+        return planning_node<c::Or>(left, right);
     };
     auto result = SourcePredicateHelper::build_balanced_predicate(std::move(replacements), join);
     if (!remaining.empty()) result = join(result, native_multi(f, kind, input, std::move(remaining)));
@@ -168,7 +205,7 @@ std::vector<std::string> sql_values(Fixture &f, const std::string &expression, c
 struct Example { std::string pattern; Expr replacement; };
 void normal_source_branches_and_multi(Fixture &f) {
     auto input = attr("v", true, d::LogicalType::VARCHAR);
-    Plan leaf = std::make_shared<c::LocalRelation>(Attrs{input});
+    Plan leaf = planning_node<c::LocalRelation>(Attrs{input});
     const Rows rows{{"abc"}, {"abcxyz"}, {"xyz"}, {"abcZZdef"}, {"abcdef"}, {"mn"}, {"amnb"},
         {""}, {"a"}, {"aa"}, {"aba"}, {"中文"}, {"中a文"}, {"😀x"}, {d::Value(d::LogicalType::VARCHAR)}};
     // The five source pattern branches, plus the suite's empty equality and
@@ -218,7 +255,7 @@ void normal_source_branches_and_multi(Fixture &f) {
 }
 void supplementary_plane_length_counterexample(Fixture &f) {
     auto input = attr("v", true, d::LogicalType::VARCHAR);
-    Plan leaf = std::make_shared<c::LocalRelation>(Attrs{input});
+    Plan leaf = planning_node<c::LocalRelation>(Attrs{input});
     const Rows rows{{"😀x"}};
     // U+1F600 is one Unicode scalar but two Java UTF16 code units. The fixed
     // source uses prefix.length + suffix.length = 2 + 1, not UTF8String.numChars.
@@ -235,8 +272,8 @@ void supplementary_plane_length_counterexample(Fixture &f) {
 }
 void null_pattern_error_boundary(Fixture &f) {
     auto input = attr("v", true, d::LogicalType::VARCHAR);
-    auto integer = f.compiler.bind_cast(std::make_shared<c::Cast>(input, d::LogicalType::BIGINT));
-    auto throwing_text = f.compiler.bind_cast(std::make_shared<c::Cast>(integer, d::LogicalType::VARCHAR));
+    auto integer = f.compiler.bind_cast(planning_node<c::Cast>(input, d::LogicalType::BIGINT));
+    auto throwing_text = f.compiler.bind_cast(planning_node<c::Cast>(integer, d::LogicalType::VARCHAR));
     auto original = like(f, throwing_text, literal(d::Value(d::LogicalType::VARCHAR)));
     auto replacement = boolean_null();
     check(throwing_text->deterministic() && throwing_text->throwable(), "native deterministic child can still throw");
@@ -257,7 +294,7 @@ void null_pattern_error_boundary(Fixture &f) {
     execute(replacement);
     // This direct executor result is not a claim that the complete DuckDB
     // optimizer preserves the same failure. Observe the actual Task separately.
-    Plan leaf = std::make_shared<c::LocalRelation>(Attrs{input});
+    Plan leaf = planning_node<c::LocalRelation>(Attrs{input});
     const Rows rows{{"like_invalid_integer"}};
     bool task_conversion_error = false;
     try {
@@ -289,13 +326,13 @@ void volatile_child_counterexample(Fixture &f) {
         catalog.CreateFunction(transaction, info);
     });
     auto definition = cspark::bind_native_scalar_function(f.connection, "main", "like_qualification_probe", {});
-    auto input = std::make_shared<c::ApplyFunctionExpression>(definition, c::Expression::Children{});
+    auto input = planning_node<c::ApplyFunctionExpression>(definition, c::Expression::Children{});
     check(!input->deterministic() && !c::CollapseProject::is_cheap(input),
         "real native volatile child is not source-MultiLike cheap, but single-Like has no such guard");
     auto original = like(f, input, text("a%b"));
     auto rewritten = prefix_suffix(f, input, "a", "b", 2);
     auto row = attr("unused", false, d::LogicalType::VARCHAR);
-    Plan leaf = std::make_shared<c::LocalRelation>(Attrs{row});
+    Plan leaf = planning_node<c::LocalRelation>(Attrs{row});
     const Rows rows{{"x"},{"x"},{"x"},{"x"},{"x"},{"x"},{"x"}};
     calls = 0;
     const auto first = execute_branch(f, project(original, leaf), leaf, rows);
@@ -317,11 +354,13 @@ void volatile_child_counterexample(Fixture &f) {
 } // namespace
 int main() {
     try {
+        e::PlanningHeapHost host;host.invoke([](Access &) {
         Fixture fixture;
         normal_source_branches_and_multi(fixture);
         supplementary_plane_length_counterexample(fixture);
         null_pattern_error_boundary(fixture);
         volatile_child_counterexample(fixture);
+        });host.close();
         std::cout << "LikeSimplification qualification witnesses passed; no production rule installed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
