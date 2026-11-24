@@ -43,7 +43,7 @@ LogicalPlan::Ptr SubstituteUnresolvedOrdinals::apply(const Ptr &plan) const {
         return bits.contains_pattern(TreePattern::LITERAL) && bits.contains_any_pattern({TreePattern::AGGREGATE, TreePattern::SORT});
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
         if (const auto *sort = dynamic_cast<const Sort *>(node.get())) {
-            if (!settings_.order_by_ordinal || !std::any_of(sort->order().begin(), sort->order().end(), [](const auto &o) { return contains_int_literal(o->child()); })) return {};
+            if (!settings_value().order_by_ordinal || !std::any_of(sort->order().begin(), sort->order().end(), [](const auto &o) { return contains_int_literal(o->child()); })) return {};
             auto orders = sort->order();
             for (auto &order : orders) {
                 auto child = substitute(order->child());
@@ -56,7 +56,7 @@ LogicalPlan::Ptr SubstituteUnresolvedOrdinals::apply(const Ptr &plan) const {
             return CurrentOrigin::with_origin(sort->origin(), [&]() -> Ptr { return std::make_shared<Sort>(orders, sort->global(), sort->child(), sort->hint()); });
         }
         if (const auto *aggregate = dynamic_cast<const Aggregate *>(node.get())) {
-            if (!settings_.group_by_ordinal || !std::any_of(aggregate->grouping_expressions().begin(), aggregate->grouping_expressions().end(),
+            if (!settings_value().group_by_ordinal || !std::any_of(aggregate->grouping_expressions().begin(), aggregate->grouping_expressions().end(),
                 [](const auto &e) { return contains_int_literal(e); })) return {};
             auto groups = aggregate->grouping_expressions();
             for (auto &group : groups) {

@@ -150,7 +150,7 @@ LogicalPlan::Ptr ExtractGenerator::apply(const Ptr &plan) const {
                 return {};
             }
             for (const auto &expression : node->expressions()) {
-                if (has_generator(expression)) throw QueryCompilationErrors::generator_outside_select_error(*node, max_to_string_fields_);
+                if (has_generator(expression)) throw QueryCompilationErrors::generator_outside_select_error(*node, max_to_string_fields_value());
             }
             return {};
         });

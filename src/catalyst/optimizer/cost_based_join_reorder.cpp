@@ -176,7 +176,8 @@ std::optional<JoinReorderDP::JoinPlan> JoinReorderDP::build_join(const JoinPlan 
     const auto collected = join_conditions.concat(one.join_conditions.iterator()).concat(other.join_conditions.iterator());
     const auto remaining = conditions.difference(collected.iterator());
     const auto needed_expressions = remaining.flat_map([](const auto &e) {
-        const auto refs = e->references(); return Expression::Children(refs.iterator().begin(), refs.iterator().end());
+        const auto refs = e->references(); const auto attributes = refs.iterator();
+        return Expression::Children(attributes.begin(), attributes.end());
     });
     const auto needed = AttributeSet::from_expressions(needed_expressions.iterator()).united(top_output);
     LogicalPlan::Attributes selected;

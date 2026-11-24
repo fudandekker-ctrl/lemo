@@ -70,7 +70,7 @@ LogicalPlan::Ptr RemoveRedundantAliases::remove_redundant_aliases(const Ptr &pla
         });
     }
     AttributeSet subquery_attributes;
-    if (exclude_subquery_refs_) for (const auto &expression : plan->expressions())
+    if (exclude_subquery_refs_value()) for (const auto &expression : plan->expressions())
         expression->foreach([&](const Expression::Ptr &node) {
             if (const auto *subquery = dynamic_cast<const SubqueryExpression<LogicalPlan> *>(node.get()))
                 subquery_attributes = subquery_attributes.united(subquery->references());

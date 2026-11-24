@@ -34,7 +34,7 @@ LogicalPlan::Ptr InlineCTE::apply(const Ptr &plan) const {
     return inline_cte(plan, map);
 }
 bool InlineCTE::should_inline(const CTERelationDef &definition, int64_t references) const {
-    return always_inline_ || references == 1 ||
+    return always_inline_value() || references == 1 ||
         (definition.deterministic() && !definition.has_self_reference_as_union_loop_ref()) ||
         definition.child()->exists([](const Ptr &p) {
             return std::any_of(p->expressions().begin(), p->expressions().end(), [](const Expression::Ptr &e) {
@@ -90,7 +90,7 @@ LogicalPlan::Ptr InlineCTE::inline_cte(const Ptr &plan, CTEMap &map) const {
                 const bool decision = should_inline(*updated, info.ref_count);
                 info.cte_def = updated; info.should_inline = decision;
                 if (!decision) retained.push_back(updated);
-            } else if (keep_dangling_relations_) retained.push_back(info.cte_def);
+            } else if (keep_dangling_relations_value()) retained.push_back(info.cte_def);
         }
         auto inlined = inline_cte(with->plan(), map);
         return retained.empty() ? inlined : std::make_shared<WithCTE>(inlined, std::move(retained));

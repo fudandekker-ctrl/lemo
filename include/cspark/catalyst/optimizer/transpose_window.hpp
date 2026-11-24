@@ -20,11 +20,20 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
 class TransposeWindow final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<int32_t, bool> fields; };
+    friend struct NodeFactory<TransposeWindow>;
+    static GCArgs prepare(PlanningOwnerAccess &, AliasProjectionOptions options = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.TransposeWindow");
+        return {std::move(rule_name), {options.candidate_limit, options.empty_to_null_ordering_compatible}};
+    }
 public:
-    explicit TransposeWindow(AliasProjectionOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.TransposeWindow"), options_(options) {}
+    TransposeWindow(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const AliasProjectionOptions options_;
+    AliasProjectionOptions options_value() const { return {fields_.get<0>(), fields_.get<1>()}; }
+    PlanningFields<int32_t, bool> fields_;
 };
 } // namespace cspark::catalyst

@@ -20,13 +20,22 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
 class PullOutNestedDataOuterRefExpressions final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<bool, int32_t, bool> fields; };
+    friend struct NodeFactory<PullOutNestedDataOuterRefExpressions>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool enabled = true, AliasProjectionOptions projection = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.PullOutNestedDataOuterRefExpressions");
+        return {std::move(rule_name), {enabled, projection.candidate_limit, projection.empty_to_null_ordering_compatible}};
+    }
 public:
-    explicit PullOutNestedDataOuterRefExpressions(bool enabled = true, AliasProjectionOptions projection = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.PullOutNestedDataOuterRefExpressions"), enabled_(enabled), projection_(projection) {}
+    PullOutNestedDataOuterRefExpressions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
     Ptr rewrite(const Ptr &) const;
 private:
-    const bool enabled_;
-    const AliasProjectionOptions projection_;
+    bool enabled_value() const { return fields_.get<0>(); }
+    AliasProjectionOptions projection_value() const { return {fields_.get<1>(), fields_.get<2>()}; }
+    PlanningFields<bool, int32_t, bool> fields_;
 };
 } // namespace cspark::catalyst

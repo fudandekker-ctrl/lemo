@@ -29,7 +29,7 @@ Expression::Children appended(Expression::Children first, const Expression::Chil
 Expression::Ptr PushPredicateThroughNonJoin::conjunction(const Expression::Children &conditions) const {
     if (conditions.empty()) throw std::logic_error("empty pushed predicate conjunction");
     auto result = conditions.front();
-    for (size_t i = 1; i < conditions.size(); ++i) result = std::make_shared<And>(result, conditions[i], options_);
+    for (size_t i = 1; i < conditions.size(); ++i) result = std::make_shared<And>(result, conditions[i], options_value());
     return result;
 }
 LogicalPlan::Ptr PushPredicateThroughNonJoin::residual(const Expression::Children &conditions, const Ptr &plan) const {

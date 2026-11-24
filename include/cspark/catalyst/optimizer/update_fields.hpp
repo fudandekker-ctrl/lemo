@@ -32,8 +32,7 @@ private:
     const Binder binder_;
 };
 class ReplaceUpdateFieldsExpression final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<ReplaceUpdateFieldsExpression>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.ReplaceUpdateFieldsExpression"}; }

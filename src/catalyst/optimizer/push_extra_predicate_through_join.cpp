@@ -28,7 +28,7 @@ bool PushExtraPredicateThroughJoin::can_push_through(const JoinType::Ptr &type) 
 LogicalPlan::Ptr PushExtraPredicateThroughJoin::filtered(const Expression::Children &conditions, const Ptr &child) const {
     if (conditions.empty()) return child;
     auto condition = conditions.front();
-    for (size_t i = 1; i < conditions.size(); ++i) condition = std::make_shared<And>(condition, conditions[i], options_);
+    for (size_t i = 1; i < conditions.size(); ++i) condition = std::make_shared<And>(condition, conditions[i], options_value());
     return std::make_shared<Filter>(condition, child);
 }
 LogicalPlan::Ptr PushExtraPredicateThroughJoin::apply(const Ptr &plan) const {
@@ -55,7 +55,7 @@ LogicalPlan::Ptr PushExtraPredicateThroughJoin::apply(const Ptr &plan) const {
             if (!left_conditions) {
                 left_conditions.emplace();
                 for (const auto &predicate : candidates)
-                    if (const auto extra = extract_predicates_within_output_set(predicate, left_output, options_)) left_conditions->push_back(*extra);
+                    if (const auto extra = extract_predicates_within_output_set(predicate, left_output, options_value())) left_conditions->push_back(*extra);
             }
             return *left_conditions;
         };
@@ -63,7 +63,7 @@ LogicalPlan::Ptr PushExtraPredicateThroughJoin::apply(const Ptr &plan) const {
             if (!right_conditions) {
                 right_conditions.emplace();
                 for (const auto &predicate : candidates)
-                    if (const auto extra = extract_predicates_within_output_set(predicate, right_output, options_)) right_conditions->push_back(*extra);
+                    if (const auto extra = extract_predicates_within_output_set(predicate, right_output, options_value())) right_conditions->push_back(*extra);
             }
             return *right_conditions;
         };

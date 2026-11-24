@@ -268,7 +268,7 @@ Result Recursion::run(const Plan &plan,const AttributeSet &parent,bool aggregate
 std::pair<LogicalPlan::Ptr,Expression::Children> DecorrelateInnerQuery::apply(const LogicalPlan::Ptr &inner,
     const LogicalPlan::Ptr &outer,const DecorrelateInnerQueryServices &services,bool handle_count_bug){
     if(!inner||!outer)throw std::invalid_argument("null decorrelation input plan");
-    auto result=Recursion(services,handle_count_bug).run(BooleanSimplification().apply(inner));
+    auto result=Recursion(services,handle_count_bug).run([&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access); }()->apply(inner));
     auto deduplicated=deduplicate(result.plan,result.conditions,outer->input_set());
     return {deduplicated.first,SubExprUtils::strip_outer_references(deduplicated.second)};
 }

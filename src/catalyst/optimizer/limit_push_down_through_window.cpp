@@ -47,7 +47,7 @@ LogicalPlan::Ptr LimitPushDownThroughWindow::apply(const Ptr &plan) const {
         const auto *window=dynamic_cast<const Window *>((project?project->child():limit->child()).get());
         if (!window || !window->partition_spec().empty() || !supports_pushdown(window->window_expressions())) return {};
         const auto maximum=window->child()->max_rows();
-        if ((maximum && *maximum<=*count) || *count>=threshold_) return {};
+        if ((maximum && *maximum<=*count) || *count>=threshold_value()) return {};
         auto sorted=std::make_shared<Sort>(window->order_spec(),true,window->child());
         auto bounded=Limit::apply(limit->limit_expr(),sorted);
         auto rewritten=std::make_shared<Window>(window->window_expressions(),window->partition_spec(),window->order_spec(),bounded,window->hint());

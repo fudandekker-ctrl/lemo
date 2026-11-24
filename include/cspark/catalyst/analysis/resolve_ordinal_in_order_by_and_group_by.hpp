@@ -21,8 +21,7 @@
 #include "cspark/catalyst/expressions/alias_helper.hpp"
 namespace cspark::catalyst {
 class ResolveOrdinalInOrderByAndGroupBy final : public Rule<LogicalPlan>, private AliasHelper {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<ResolveOrdinalInOrderByAndGroupBy>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveOrdinalInOrderByAndGroupBy"}; }

@@ -43,7 +43,7 @@ bool PushPredicateThroughJoin::can_push_through(const JoinType::Ptr &type) {
 std::optional<Expression::Ptr> PushPredicateThroughJoin::conjunction(const Expression::Children &conditions) const {
     if (conditions.empty()) return {};
     auto result = conditions.front();
-    for (size_t i = 1; i < conditions.size(); ++i) result = std::make_shared<And>(result, conditions[i], options_);
+    for (size_t i = 1; i < conditions.size(); ++i) result = std::make_shared<And>(result, conditions[i], options_value());
     return result;
 }
 LogicalPlan::Ptr PushPredicateThroughJoin::filtered(const Expression::Children &conditions, const Ptr &plan) const {

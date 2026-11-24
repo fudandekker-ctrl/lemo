@@ -20,8 +20,7 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
 class GenerateOptimization final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<GenerateOptimization>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.GenerateOptimization"}; }

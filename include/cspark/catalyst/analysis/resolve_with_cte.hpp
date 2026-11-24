@@ -21,8 +21,7 @@
 #include <unordered_map>
 namespace cspark::catalyst {
 class ResolveWithCTE final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<ResolveWithCTE>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.ResolveWithCTE"}; }

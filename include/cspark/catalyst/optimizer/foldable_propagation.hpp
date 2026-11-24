@@ -21,8 +21,7 @@
 #include "cspark/catalyst/expressions/attribute_map.hpp"
 namespace cspark::catalyst {
 class FoldablePropagation final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<FoldablePropagation>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.FoldablePropagation"}; }

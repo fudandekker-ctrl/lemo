@@ -21,14 +21,24 @@
 namespace cspark::catalyst {
 // Phase two. Must immediately follow ResolveReferences in the source Resolution batch.
 class ResolveLateralColumnAliasReference final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<bool> fields; };
+    friend struct NodeFactory<ResolveLateralColumnAliasReference>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool enabled = true) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.ResolveLateralColumnAliasReference");
+        return {std::move(rule_name), {enabled}};
+    }
 public:
-    explicit ResolveLateralColumnAliasReference(bool enabled=true)
-        : Rule("org.apache.spark.sql.catalyst.analysis.ResolveLateralColumnAliasReference"),enabled_(enabled) {}
+    ResolveLateralColumnAliasReference(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     Ptr apply0(const Ptr &) const;
     static bool rule_applicable_on_operator(const Ptr &,const std::vector<LogicalPlan::Named> &);
     static LogicalPlan::Named assign_alias(const Expression::Ptr &);
-    const bool enabled_;
+private:
+    bool enabled_value() const { return fields_.get<0>(); }
+    PlanningFields<bool> fields_;
 };
 } // namespace cspark::catalyst

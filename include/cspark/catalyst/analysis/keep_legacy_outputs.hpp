@@ -20,11 +20,20 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
 class KeepLegacyOutputs final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<bool> fields; };
+    friend struct NodeFactory<KeepLegacyOutputs>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool keep_command_output_schema = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.KeepLegacyOutputs");
+        return {std::move(rule_name), {keep_command_output_schema}};
+    }
 public:
-    explicit KeepLegacyOutputs(bool keep_command_output_schema = false)
-        : Rule("org.apache.spark.sql.catalyst.analysis.KeepLegacyOutputs"), enabled_(keep_command_output_schema) {}
+    KeepLegacyOutputs(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const bool enabled_;
+    bool enabled_value() const { return fields_.get<0>(); }
+    PlanningFields<bool> fields_;
 };
 } // namespace cspark::catalyst

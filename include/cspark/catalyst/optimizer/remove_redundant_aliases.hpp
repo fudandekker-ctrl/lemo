@@ -22,16 +22,25 @@
 
 namespace cspark::catalyst {
 class RemoveRedundantAliases final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<bool> fields; };
+    friend struct NodeFactory<RemoveRedundantAliases>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool exclude_subquery_refs = true) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAliases");
+        return {std::move(rule_name), {exclude_subquery_refs}};
+    }
 public:
-    explicit RemoveRedundantAliases(bool exclude_subquery_refs = true)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAliases"),
-          exclude_subquery_refs_(exclude_subquery_refs) {}
+    RemoveRedundantAliases(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     using Mapping = AttributeMap<AttributePtr>;
     static Mapping::Entries create_attribute_mapping(const Ptr &, const Ptr &);
     static Expression::Ptr remove_redundant_alias(const Expression::Ptr &, const AttributeSet &);
     Ptr remove_redundant_aliases(const Ptr &, const AttributeSet &) const;
-    const bool exclude_subquery_refs_;
+private:
+    bool exclude_subquery_refs_value() const { return fields_.get<0>(); }
+    PlanningFields<bool> fields_;
 };
 } // namespace cspark::catalyst

@@ -32,13 +32,13 @@ std::optional<LogicalPlan::Ptr> CombineFilters::apply_locally(const Ptr &node) c
     auto reduce=[&](const Expression::Children &predicates)->std::optional<Expression::Ptr> {
         if (predicates.empty()) return {};
         auto result=predicates.front();
-        for (size_t i=1;i<predicates.size();++i) result=std::make_shared<And>(result,predicates[i],options_);
+        for (size_t i=1;i<predicates.size();++i) result=std::make_shared<And>(result,predicates[i],options_value());
         return result;
     };
     Ptr merged=inner;
     if (auto additional=reduce(additions.iterator())) {
         auto config=inner->projection_options();config.empty_to_null_ordering_compatible=false;
-        merged=std::make_shared<Filter>(std::make_shared<And>(inner->condition(),*additional,options_),inner->child(),config);
+        merged=std::make_shared<Filter>(std::make_shared<And>(inner->condition(),*additional,options_value()),inner->child(),config);
     }
     if (auto remaining=reduce(rest)) {
         auto config=outer->projection_options();config.empty_to_null_ordering_compatible=false;

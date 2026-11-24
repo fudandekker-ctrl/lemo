@@ -94,7 +94,8 @@ void ValidateSubqueryExpression::apply(const Plan &plan, const std::shared_ptr<c
                         }}
                         const auto legacy = groups.difference(AttributeSet::from_expressions(Expression::Children(correlated.begin(),correlated.end())));
                         if (!invalid.empty() && legacy.empty() && settings_.warning_sink) settings_.warning_sink("Using legacy scalar subquery group-by correlation behavior; query may return wrong results");
-                        invalid = ExpressionSet(Expression::Children(legacy.iterator().begin(),legacy.iterator().end()));
+                        const auto legacy_attributes = legacy.iterator();
+                        invalid = ExpressionSet(Expression::Children(legacy_attributes.begin(), legacy_attributes.end()));
                     }
                     if (!invalid.empty()) {
                         std::string names;
@@ -178,6 +179,6 @@ void ValidateSubqueryExpression::check_correlations_in_subquery(const Plan &sub,
         if(std::dynamic_pointer_cast<const WithCTE>(p)||std::dynamic_pointer_cast<const CTERelationDef>(p)){children(aggregated,allow);return;}
         children(aggregated,false);
     };
-    AnalysisHelperContext::allow_invoking_transforms_in_analyzer([&] {check(BooleanSimplification().apply(sub),false,true);});
+    AnalysisHelperContext::allow_invoking_transforms_in_analyzer([&] {check([&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access); }()->apply(sub),false,true);});
 }
 } // namespace cspark::catalyst

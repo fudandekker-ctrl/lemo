@@ -21,12 +21,22 @@
 
 namespace cspark::catalyst {
 class RemoveRedundantSorts final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<int32_t> fields; };
+    friend struct NodeFactory<RemoveRedundantSorts>;
+    static GCArgs prepare(PlanningOwnerAccess &, PartitionExpressionOptions options = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.RemoveRedundantSorts");
+        return {std::move(rule_name), {options.num_shuffle_partitions}};
+    }
 public:
-    explicit RemoveRedundantSorts(PartitionExpressionOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.RemoveRedundantSorts"), options_(std::move(options)) {}
+    RemoveRedundantSorts(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &plan) const override;
 private:
     Ptr recursive_remove_sort(const Ptr &, bool optimize_global_sort) const;
-    const PartitionExpressionOptions options_;
+private:
+    PartitionExpressionOptions options_value() const { return {fields_.get<0>()}; }
+    PlanningFields<int32_t> fields_;
 };
 } // namespace cspark::catalyst

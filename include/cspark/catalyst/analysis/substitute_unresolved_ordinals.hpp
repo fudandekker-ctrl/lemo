@@ -21,11 +21,20 @@
 namespace cspark::catalyst {
 struct SubstituteUnresolvedOrdinalsSettings { bool order_by_ordinal = true, group_by_ordinal = true; };
 class SubstituteUnresolvedOrdinals final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<bool, bool> fields; };
+    friend struct NodeFactory<SubstituteUnresolvedOrdinals>;
+    static GCArgs prepare(PlanningOwnerAccess &, SubstituteUnresolvedOrdinalsSettings settings = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.SubstituteUnresolvedOrdinals");
+        return {std::move(rule_name), {settings.order_by_ordinal, settings.group_by_ordinal}};
+    }
 public:
-    explicit SubstituteUnresolvedOrdinals(SubstituteUnresolvedOrdinalsSettings settings = {})
-        : Rule("org.apache.spark.sql.catalyst.analysis.SubstituteUnresolvedOrdinals"), settings_(settings) {}
+    SubstituteUnresolvedOrdinals(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const SubstituteUnresolvedOrdinalsSettings settings_;
+    SubstituteUnresolvedOrdinalsSettings settings_value() const { return {fields_.get<0>(), fields_.get<1>()}; }
+    PlanningFields<bool, bool> fields_;
 };
 } // namespace cspark::catalyst

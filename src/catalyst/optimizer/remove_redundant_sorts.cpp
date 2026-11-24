@@ -37,7 +37,7 @@ LogicalPlan::Ptr RemoveRedundantSorts::recursive_remove_sort(const Ptr &plan, bo
             return CurrentOrigin::with_origin(sort->origin(), [&]() -> Ptr {
                 return std::make_shared<RepartitionByExpression>(
                     LogicalPlan::Expressions(sort->order().begin(), sort->order().end()), child,
-                    std::nullopt, std::nullopt, options_);
+                    std::nullopt, std::nullopt, options_value());
             });
         }
         return sort->with_new_children({child});

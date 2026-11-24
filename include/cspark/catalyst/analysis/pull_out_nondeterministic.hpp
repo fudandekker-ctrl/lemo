@@ -23,8 +23,7 @@
 #include <unordered_map>
 namespace cspark::catalyst {
 class PullOutNondeterministic final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<PullOutNondeterministic>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.PullOutNondeterministic"}; }

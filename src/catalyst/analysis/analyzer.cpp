@@ -74,7 +74,7 @@ Analyzer::Batch Analyzer::substitution_batch() const {
         std::make_shared<CTESubstitution>(std::move(cte)),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowsSubstitution>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateUnions>::make(access); }(),
-        std::make_shared<SubstituteUnresolvedOrdinals>(configuration_.unresolved_ordinals),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<SubstituteUnresolvedOrdinals>::make(access, configuration_.unresolved_ordinals); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateLazyExpression>::make(access); }()}};
 }
 Analyzer::Batch Analyzer::disable_hints_batch() const {
@@ -97,7 +97,7 @@ Analyzer::Batch Analyzer::remove_unresolved_hints_batch() const {
     return {"Remove Unresolved Hints", once, {std::make_shared<ResolveHints::RemoveAllHints>(*configuration_.hint_error_handler)}};
 }
 Analyzer::Batch Analyzer::keep_legacy_outputs_batch() const {
-    return {"Keep Legacy Outputs", once, {std::make_shared<KeepLegacyOutputs>(configuration_.legacy_keep_command_output_schema)}};
+    return {"Keep Legacy Outputs", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<KeepLegacyOutputs>::make(access, configuration_.legacy_keep_command_output_schema); }()}};
 }
 Analyzer::Batch Analyzer::simple_sanity_check_batch() const {
     auto manager = catalog_manager();
@@ -208,13 +208,13 @@ Analyzer::Batch Analyzer::resolution_batch() const {
         std::make_shared<ResolveRelations>(s.relations), [&] { auto access = CurrentAccess::get(); return NodeFactory<AddMetadataColumns>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }(),
         std::make_shared<ResolveReferences>(manager, s.columns, s.collation),
-        std::make_shared<ResolveLateralColumnAliasReference>(s.columns.lateral_column_alias_implicit_enabled),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveLateralColumnAliasReference>::make(access, s.columns.lateral_column_alias_implicit_enabled); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveExpressionsWithNamePlaceholders>::make(access); }()};
     if (s.up_cast) rules.push_back(std::make_shared<ResolveUpCast>(s.up_cast));
     rules.push_back(std::make_shared<ResolveGroupingAnalytics>(manager, s.columns, aggregates, false, subqueries));
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveUnpivot>::make(access); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveOrdinalInOrderByAndGroupBy>::make(access); }());
-    rules.push_back(std::make_shared<ExtractGenerator>(conf()->max_to_string_fields()));
+    rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ExtractGenerator>::make(access, conf()->max_to_string_fields()); }());
     rules.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveGenerate>::make(access); }());
     rules.push_back(std::make_shared<ResolveFunctions>(s.functions));
     rules.push_back(std::make_shared<ResolveAliases>(s.collation));

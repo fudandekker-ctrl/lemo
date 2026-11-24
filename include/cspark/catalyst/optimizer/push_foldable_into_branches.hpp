@@ -27,8 +27,7 @@ struct SupportedBinaryExpr {
     static std::optional<Match> unapply(const Expression::Ptr &);
 };
 class PushFoldableIntoBranches final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<PushFoldableIntoBranches>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches"}; }

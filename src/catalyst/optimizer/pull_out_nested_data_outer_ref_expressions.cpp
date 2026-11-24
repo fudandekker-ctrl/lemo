@@ -27,7 +27,7 @@ LogicalPlan::Ptr PullOutNestedDataOuterRefExpressions::rewrite(const Ptr &plan) 
     const auto relevant = [](const TreePatternBits &bits) {
         return bits.contains_all_patterns({TreePattern::PLAN_EXPRESSION, TreePattern::OUTER_REFERENCE, TreePattern::EXTRACT_VALUE});
     };
-    auto projection = projection_;
+    auto projection = projection_value();
     projection.empty_to_null_ordering_compatible = false;
     return plan->transform_up_with_pruning(relevant, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
         if (!dynamic_cast<const UnaryNode *>(node.get())) return {};
@@ -66,6 +66,6 @@ LogicalPlan::Ptr PullOutNestedDataOuterRefExpressions::rewrite(const Ptr &plan) 
 }
 LogicalPlan::Ptr PullOutNestedDataOuterRefExpressions::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("PullOutNestedDataOuterRefExpressions: null plan");
-    return enabled_ ? rewrite(plan) : plan;
+    return enabled_value() ? rewrite(plan) : plan;
 }
 } // namespace cspark::catalyst

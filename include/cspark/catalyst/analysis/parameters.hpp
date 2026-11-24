@@ -21,8 +21,7 @@
 #include "cspark/catalyst/rules/rule.hpp"
 namespace cspark::catalyst {
 class MoveParameterizedQueriesDown final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<MoveParameterizedQueriesDown>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.MoveParameterizedQueriesDown"}; }
@@ -32,8 +31,7 @@ public:
     Ptr apply(const Ptr &) const override;
 };
 class BindParameters final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<BindParameters>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.BindParameters"}; }

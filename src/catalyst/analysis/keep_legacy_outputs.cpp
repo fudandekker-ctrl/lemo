@@ -20,7 +20,7 @@
 namespace cspark::catalyst {
 LogicalPlan::Ptr KeepLegacyOutputs::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null KeepLegacyOutputs plan");
-    if (!enabled_) return plan;
+    if (!enabled_value()) return plan;
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::COMMAND);
     }, unknown_rule_id, [](const Ptr &node) -> std::optional<Ptr> {

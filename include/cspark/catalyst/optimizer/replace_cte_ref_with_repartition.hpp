@@ -23,14 +23,24 @@ namespace cspark::catalyst {
 // End-of-optimization lowering. Each apply owns its map; definitions/references
 // share plans until source identity repair requires DeduplicateRelations.
 class ReplaceCTERefWithRepartition final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<int32_t> fields; };
+    friend struct NodeFactory<ReplaceCTERefWithRepartition>;
+    static GCArgs prepare(PlanningOwnerAccess &, PartitionExpressionOptions options = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition");
+        return {std::move(rule_name), {options.num_shuffle_partitions}};
+    }
 public:
-    explicit ReplaceCTERefWithRepartition(PartitionExpressionOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition"), options_(options) {}
+    ReplaceCTERefWithRepartition(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     using CTEMap = std::unordered_map<int64_t, Ptr>;
     Ptr replace_with_repartition(const Ptr &, CTEMap &) const;
     static bool can_skip_extra_repartition(const Ptr &);
-    const PartitionExpressionOptions options_;
+private:
+    PartitionExpressionOptions options_value() const { return {fields_.get<0>()}; }
+    PlanningFields<int32_t> fields_;
 };
 } // namespace cspark::catalyst

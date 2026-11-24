@@ -26,12 +26,20 @@ struct InferWindowGroupLimitOptions {
 };
 class InferWindowGroupLimit final : public Rule<LogicalPlan>, public PredicateHelper {
 public:
-    explicit InferWindowGroupLimit(InferWindowGroupLimitOptions options = {});
+private:
+    struct GCArgs { std::string rule_name; std::tuple<int32_t, int32_t> fields; };
+    friend struct NodeFactory<InferWindowGroupLimit>;
+    static GCArgs prepare(PlanningOwnerAccess &, InferWindowGroupLimitOptions = {});
+public:
+    InferWindowGroupLimit(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     std::optional<int32_t> extract_limits(const Expression::Ptr &, const AttributePtr &) const;
     Ptr apply(const Ptr &) const override;
 private:
     static bool is_expanding_window(const NamedExpression::Ptr &);
     static bool supports(const Expression::Ptr &);
-    const InferWindowGroupLimitOptions options_;
+    InferWindowGroupLimitOptions options_value() const { return {fields_.get<0>(), fields_.get<1>()}; }
+    PlanningFields<int32_t, int32_t> fields_;
 };
 } // namespace cspark::catalyst

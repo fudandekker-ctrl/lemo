@@ -21,8 +21,7 @@
 
 namespace cspark::catalyst {
 class PushProjectionThroughLimit final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<PushProjectionThroughLimit>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.PushProjectionThroughLimit"}; }

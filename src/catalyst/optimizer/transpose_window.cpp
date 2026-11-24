@@ -49,7 +49,7 @@ LogicalPlan::Ptr TransposeWindow::apply(const Ptr &plan) const {
             const auto output = outer->output();
             projects.assign(output.begin(), output.end());
         }
-        return std::make_shared<Project>(projects, swapped, project ? project->projection_options() : options_);
+        return std::make_shared<Project>(projects, swapped, project ? project->projection_options() : options_value());
     });
 }
 } // namespace cspark::catalyst

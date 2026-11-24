@@ -341,7 +341,8 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
             const auto input = p->input_set();
             if (!checks_.name_comparator) throw UnsupportedAnalysisPath("CheckAnalysis name resolver unavailable");
             Expression::Children same_name;
-            for (const auto &a : missing.iterator()) if (std::any_of(input.iterator().begin(), input.iterator().end(), [&](const auto &b) { return checks_.name_comparator(a->name(), b->name()); })) same_name.push_back(a);
+            const auto input_attributes = input.iterator();
+            for (const auto &a : missing.iterator()) if (std::any_of(input_attributes.begin(), input_attributes.end(), [&](const auto &b) { return checks_.name_comparator(a->name(), b->name()); })) same_name.push_back(a);
             std::map<std::string, std::string> params{{"missingAttributes", joined(missing.iterator(), [](const auto &a) { return sql_expr(*a); })}, {"input", joined(input.iterator(), [](const auto &a) { return sql_expr(*a); })}, {"operator", p->simple_string(25)}};
             if (!same_name.empty()) params.emplace("operation", expressions_sql(same_name));
             fail("MISSING_ATTRIBUTES." + std::string(same_name.empty() ? "RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT" : "RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION"), "XX000", std::move(params), p->origin());

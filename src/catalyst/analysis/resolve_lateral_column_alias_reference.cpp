@@ -50,7 +50,7 @@ bool ResolveLateralColumnAliasReference::rule_applicable_on_operator(const Ptr &
 }
 LogicalPlan::Ptr ResolveLateralColumnAliasReference::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null LCA plan");
-    if(!enabled_ || plan->tree_pattern_bits().contains_pattern(TreePattern::TEMP_RESOLVED_COLUMN))return plan;
+    if(!enabled_value() || plan->tree_pattern_bits().contains_pattern(TreePattern::TEMP_RESOLVED_COLUMN))return plan;
     return apply0(plan);
 }
 LogicalPlan::Ptr ResolveLateralColumnAliasReference::apply0(const Ptr &plan) const {

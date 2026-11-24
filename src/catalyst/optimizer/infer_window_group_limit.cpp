@@ -31,9 +31,10 @@ int32_t previous_integer(int32_t value) {
     return result;
 }
 }
-InferWindowGroupLimit::InferWindowGroupLimit(InferWindowGroupLimitOptions options)
-    : Rule("org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit"), options_(options) {
-    if (options_.threshold < -1) throw std::invalid_argument("The threshold of window group limit must be -1, 0 or positive integer.");
+InferWindowGroupLimit::GCArgs InferWindowGroupLimit::prepare(PlanningOwnerAccess &, InferWindowGroupLimitOptions options) {
+    auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
+    if (options.threshold < -1) throw std::invalid_argument("The threshold of window group limit must be -1, 0 or positive integer.");
+    return {std::move(rule_name), {options.threshold, options.top_k_sort_fallback_threshold}};
 }
 std::optional<int32_t> InferWindowGroupLimit::extract_limits(const Expression::Ptr &condition, const AttributePtr &attr) const {
     if (!condition || !attr) throw std::invalid_argument("InferWindowGroupLimit extract_limits requires condition and attribute");
@@ -73,7 +74,7 @@ bool InferWindowGroupLimit::supports(const Expression::Ptr &function) {
 }
 LogicalPlan::Ptr InferWindowGroupLimit::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null InferWindowGroupLimit plan");
-    if (options_.threshold == -1) return plan;
+    if (options_value().threshold == -1) return plan;
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_all_patterns({TreePattern::FILTER, TreePattern::WINDOW});
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
@@ -98,11 +99,11 @@ LogicalPlan::Ptr InferWindowGroupLimit::apply(const Ptr &plan) const {
         });
         const int32_t limit = selected.first;
         const auto maximum = window->child()->max_rows();
-        if (limit > options_.threshold || (maximum && *maximum <= limit)) return {};
+        if (limit > options_value().threshold || (maximum && *maximum <= limit)) return {};
         if (limit <= 0) return std::make_shared<LocalRelation>(filter->output(), nullptr, filter->is_streaming());
         Ptr replacement;
         if (dynamic_cast<const RowNumber *>(selected.second.get()) && window->partition_spec().empty() &&
-            limit < options_.top_k_sort_fallback_threshold) {
+            limit < options_value().top_k_sort_fallback_threshold) {
             replacement = Limit::apply(std::make_shared<Literal>(duckdb::Value::INTEGER(limit)), filter->child());
         } else {
             auto bounded = std::make_shared<WindowGroupLimit>(window->partition_spec(), window->order_spec(), selected.second, limit, window->child());

@@ -21,12 +21,22 @@
 #include <limits>
 namespace cspark::catalyst {
 class LimitPushDownThroughWindow final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<int32_t> fields; };
+    friend struct NodeFactory<LimitPushDownThroughWindow>;
+    static GCArgs prepare(PlanningOwnerAccess &, int32_t top_k_sort_fallback_threshold = std::numeric_limits<int32_t>::max()-15) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.LimitPushDownThroughWindow");
+        return {std::move(rule_name), {top_k_sort_fallback_threshold}};
+    }
 public:
-    explicit LimitPushDownThroughWindow(int32_t top_k_sort_fallback_threshold = std::numeric_limits<int32_t>::max()-15)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.LimitPushDownThroughWindow"), threshold_(top_k_sort_fallback_threshold) {}
+    LimitPushDownThroughWindow(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     static bool supports_pushdown(const Window::WindowExpressions &);
-    const int32_t threshold_;
+private:
+    int32_t threshold_value() const { return fields_.get<0>(); }
+    PlanningFields<int32_t> fields_;
 };
 } // namespace cspark::catalyst

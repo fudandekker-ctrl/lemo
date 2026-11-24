@@ -32,12 +32,21 @@ public:
 class CheckCartesianProducts final : public Rule<LogicalPlan>, public PredicateHelper {
 public:
     // Query-scoped snapshot of fixed SQLConf.crossJoinEnabled (default true).
-    explicit CheckCartesianProducts(bool cross_join_enabled = true)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.CheckCartesianProducts"),
-          cross_join_enabled_(cross_join_enabled) {}
+    private:
+    struct GCArgs { std::string rule_name; std::tuple<bool> fields; };
+    friend struct NodeFactory<CheckCartesianProducts>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool cross_join_enabled = true) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.CheckCartesianProducts");
+        return {std::move(rule_name), {cross_join_enabled}};
+    }
+public:
+    CheckCartesianProducts(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     static bool is_cartesian_product(const Join &);
     Ptr apply(const Ptr &) const override;
 private:
-    const bool cross_join_enabled_;
+    bool cross_join_enabled_value() const { return fields_.get<0>(); }
+    PlanningFields<bool> fields_;
 };
 } // namespace cspark::catalyst

@@ -21,13 +21,23 @@
 #include "cspark/catalyst/expressions/alias_helper.hpp"
 namespace cspark::catalyst {
 class ExtractGenerator final : public Rule<LogicalPlan>, private AliasHelper {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<size_t> fields; };
+    friend struct NodeFactory<ExtractGenerator>;
+    static GCArgs prepare(PlanningOwnerAccess &, size_t max_to_string_fields = 25) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.analysis.Analyzer$ExtractGenerator");
+        return {std::move(rule_name), {max_to_string_fields}};
+    }
 public:
-    explicit ExtractGenerator(size_t max_to_string_fields = 25)
-        : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ExtractGenerator"), max_to_string_fields_(max_to_string_fields) {}
+    ExtractGenerator(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
     static bool has_generator(const Expression::Ptr &);
 private:
     static bool has_nested_generator(const LogicalPlan::Named &);
-    const size_t max_to_string_fields_;
+private:
+    size_t max_to_string_fields_value() const { return fields_.get<0>(); }
+    PlanningFields<size_t> fields_;
 };
 } // namespace cspark::catalyst

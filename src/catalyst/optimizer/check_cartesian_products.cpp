@@ -55,7 +55,7 @@ bool CheckCartesianProducts::is_cartesian_product(const Join &join) {
 }
 LogicalPlan::Ptr CheckCartesianProducts::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null cartesian-product check plan");
-    if (cross_join_enabled_) return plan;
+    if (cross_join_enabled_value()) return plan;
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::INNER_LIKE_JOIN) || bits.contains_pattern(TreePattern::OUTER_JOIN);
     }, unknown_rule_id, [](const Ptr &node) -> std::optional<Ptr> {

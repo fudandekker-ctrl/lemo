@@ -49,7 +49,7 @@ std::pair<LogicalPlan::Ptr,Expression::Children> PullupCorrelatedPredicates::pul
         plan->foreach([&](const Ptr &p){for(const auto &entry:predicates)if(entry.first->fast_equals(*p))references=references.united(AttributeSet::from_expressions(entry.second));});
         return references.difference(plan->output_set());
     };
-    auto transformed=BooleanSimplification().apply(sub)->transform_up([&](const Ptr &p)->std::optional<Ptr> {
+    auto transformed=[&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access); }()->apply(sub)->transform_up([&](const Ptr &p)->std::optional<Ptr> {
         if(const auto filter=std::dynamic_pointer_cast<const Filter>(p)) {
             Exprs correlated,local;
             for(const auto &e:PredicateHelper::split_conjunctive_predicates(filter->condition()))(SubExprUtils::contains_outer(*e)?correlated:local).push_back(e);

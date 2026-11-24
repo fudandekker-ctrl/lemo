@@ -34,7 +34,7 @@ LogicalPlan::Ptr ReplaceCTERefWithRepartition::replace_with_repartition(const Pt
             const auto inlined = replace_with_repartition(definition->child(), map);
             const Ptr replacement = can_skip_extra_repartition(inlined) || definition->under_subquery()
                 ? inlined : std::make_shared<RepartitionByExpression>(LogicalPlan::Expressions{}, inlined,
-                    std::nullopt, std::nullopt, options_);
+                    std::nullopt, std::nullopt, options_value());
             map.insert_or_assign(definition->id(), replacement);
         }
         return replace_with_repartition(with->plan(), map);

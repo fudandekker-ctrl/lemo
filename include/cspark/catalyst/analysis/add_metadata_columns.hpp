@@ -22,8 +22,7 @@
 namespace cspark::catalyst {
 // Analyzer.scala:1052-1114. Schema-preserving input propagation, no row execution.
 class AddMetadataColumns final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<AddMetadataColumns>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.Analyzer$AddMetadataColumns"}; }

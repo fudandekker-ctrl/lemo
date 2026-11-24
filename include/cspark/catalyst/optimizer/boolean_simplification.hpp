@@ -21,14 +21,24 @@
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 namespace cspark::catalyst {
 class BooleanSimplification final : public Rule<LogicalPlan>, public PredicateHelper {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<int32_t> fields; };
+    friend struct NodeFactory<BooleanSimplification>;
+    static GCArgs prepare(PlanningOwnerAccess &, CommutativeOptions options = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.BooleanSimplification");
+        return {std::move(rule_name), {options.multi_commutative_op_threshold}};
+    }
 public:
-    explicit BooleanSimplification(CommutativeOptions options = {})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.BooleanSimplification"), options_(options) {}
+    BooleanSimplification(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     Expression::Ptr combine(const Expression::Ptr &, const Expression::Ptr &, bool conjunction) const;
     Expression::Ptr reduce(const Expression::Children &, bool conjunction) const;
     std::optional<Expression::Ptr> simplify(const Expression::Ptr &) const;
-    const CommutativeOptions options_;
+private:
+    CommutativeOptions options_value() const { return {fields_.get<0>()}; }
+    PlanningFields<int32_t> fields_;
 };
 } // namespace cspark::catalyst

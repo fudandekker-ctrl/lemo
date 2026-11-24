@@ -21,8 +21,7 @@
 #include "cspark/catalyst/expressions/alias_helper.hpp"
 namespace cspark::catalyst {
 class CleanupAliases final : public Rule<LogicalPlan>, public AliasHelper {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<CleanupAliases>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.CleanupAliases"}; }

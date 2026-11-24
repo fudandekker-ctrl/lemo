@@ -20,12 +20,21 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
 class CombineFilters final : public Rule<LogicalPlan>, public PredicateHelper {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<int32_t> fields; };
+    friend struct NodeFactory<CombineFilters>;
+    static GCArgs prepare(PlanningOwnerAccess &, CommutativeOptions options = {}) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.CombineFilters");
+        return {std::move(rule_name), {options.multi_commutative_op_threshold}};
+    }
 public:
-    explicit CombineFilters(CommutativeOptions options={})
-        : Rule("org.apache.spark.sql.catalyst.optimizer.CombineFilters"),options_(options) {}
+    CombineFilters(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
     std::optional<Ptr> apply_locally(const Ptr &) const;
 private:
-    const CommutativeOptions options_;
+    CommutativeOptions options_value() const { return {fields_.get<0>()}; }
+    PlanningFields<int32_t> fields_;
 };
 } // namespace cspark::catalyst

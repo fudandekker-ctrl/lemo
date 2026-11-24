@@ -35,10 +35,17 @@ struct CTEReferenceInfo {
     void increase_outgoing_ref_count(int64_t id, int64_t count) { outgoing_refs[id] += count; }
 };
 class InlineCTE final : public Rule<LogicalPlan> {
+private:
+    struct GCArgs { std::string rule_name; std::tuple<bool, bool> fields; };
+    friend struct NodeFactory<InlineCTE>;
+    static GCArgs prepare(PlanningOwnerAccess &, bool always_inline = false, bool keep_dangling_relations = false) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.InlineCTE");
+        return {std::move(rule_name), {always_inline, keep_dangling_relations}};
+    }
 public:
-    explicit InlineCTE(bool always_inline = false, bool keep_dangling_relations = false)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.InlineCTE"),
-          always_inline_(always_inline), keep_dangling_relations_(keep_dangling_relations) {}
+    InlineCTE(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     using CTEMap = std::map<int64_t, CTEReferenceInfo>;
@@ -46,6 +53,9 @@ private:
     static void build_cte_map(const Ptr &, CTEMap &, std::optional<int64_t> = {});
     static void clean_cte_map(CTEMap &);
     Ptr inline_cte(const Ptr &, CTEMap &) const;
-    const bool always_inline_, keep_dangling_relations_;
+private:
+    bool always_inline_value() const { return fields_.get<0>(); }
+    bool keep_dangling_relations_value() const { return fields_.get<1>(); }
+    PlanningFields<bool, bool> fields_;
 };
 } // namespace cspark::catalyst

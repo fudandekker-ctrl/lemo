@@ -26,8 +26,7 @@ namespace cspark::catalyst {
 // identity/propagation support and fail explicitly until that provider exists.
 // This rule neither resets existing collations nor supplies an identity backend.
 class ApplyDefaultCollationToStringType final : public Rule<LogicalPlan> {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<ApplyDefaultCollationToStringType>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.analysis.ApplyDefaultCollationToStringType"}; }

@@ -42,8 +42,8 @@ bool contains(const Expression::Children &expressions, const Expr &e) {
 }
 }
 Expression::Ptr BooleanSimplification::combine(const Expr &a, const Expr &b, bool conjunction) const {
-    if (conjunction) return std::make_shared<And>(a, b, options_);
-    return std::make_shared<Or>(a, b, options_);
+    if (conjunction) return std::make_shared<And>(a, b, options_value());
+    return std::make_shared<Or>(a, b, options_value());
 }
 Expression::Ptr BooleanSimplification::reduce(const Expression::Children &expressions, bool conjunction) const {
     auto result = expressions.at(0);

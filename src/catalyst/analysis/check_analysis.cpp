@@ -45,7 +45,7 @@ void CheckAnalysis::check_analysis(const LogicalPlan::Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null CheckAnalysis plan");
     LogicalPlan::Ptr inlined;
     try {
-        inlined = InlineCTE(true, true).apply(plan);
+        inlined = [&] { auto access = CurrentAccess::get(); return NodeFactory<InlineCTE>::make(access, true, true); }()->apply(plan);
     } catch (const AnalysisException &error) {
         throw ExtendedAnalysisException(error, plan);
     }

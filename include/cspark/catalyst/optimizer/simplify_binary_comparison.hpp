@@ -20,8 +20,7 @@
 #include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
 namespace cspark::catalyst {
 class SimplifyBinaryComparison final : public Rule<LogicalPlan>, public PredicateHelper {
-public:
-    private:
+private:
     struct GCArgs { std::string rule_name; };
     friend struct NodeFactory<SimplifyBinaryComparison>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.SimplifyBinaryComparison"}; }

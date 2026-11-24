@@ -122,7 +122,7 @@ Optimizer::Batch Optimizer::eliminate_distinct_batch() const {
     return {"Eliminate Distinct", once, {std::make_shared<EliminateDistinct>(services().distinct_keys)}};
 }
 Optimizer::Batch Optimizer::inline_cte_batch() const {
-    return {"Inline CTE", once, {std::make_shared<InlineCTE>()}};
+    return {"Inline CTE", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<InlineCTE>::make(access); }()}};
 }
 Optimizer::Batch Optimizer::union_batch() const {
     return {"Union", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }(), std::make_shared<CombineUnions>(services().collapse_project), [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopUnion>::make(access); }()}};
@@ -146,7 +146,7 @@ Optimizer::Batch Optimizer::distinct_aggregate_rewrite_batch() const {
     return {"Distinct Aggregate Rewrite", once, {std::make_shared<RewriteDistinctAggregates>(services().distinct_aggregates)}};
 }
 Optimizer::Batch Optimizer::check_cartesian_products_batch() const {
-    return {"Check Cartesian Products", once, {std::make_shared<CheckCartesianProducts>(services().cross_join_enabled)}};
+    return {"Check Cartesian Products", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<CheckCartesianProducts>::make(access, services().cross_join_enabled); }()}};
 }
 Optimizer::Batch Optimizer::replace_update_fields_expression_batch() const {
     return {"ReplaceUpdateFieldsExpression", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceUpdateFieldsExpression>::make(access); }()}};
@@ -183,7 +183,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("PushLeftSemiLeftAntiThroughJoin", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushLeftSemiLeftAntiThroughJoin>::make(access); }(); });
     append("OptimizeJoinCondition", [&] { return std::make_shared<OptimizeJoinCondition>(services().join_condition_equality); });
     append("LimitPushDown", [&] { return std::make_shared<LimitPushDown>(services().limit_push_down); });
-    append("LimitPushDownThroughWindow", [&] { return std::make_shared<LimitPushDownThroughWindow>(services().window_group_limit.top_k_sort_fallback_threshold); });
+    append("LimitPushDownThroughWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LimitPushDownThroughWindow>::make(access, services().window_group_limit.top_k_sort_fallback_threshold); }(); });
     append("ColumnPruning", [&] { return std::make_shared<ColumnPruning>(services().column_pruning); });
     append("GenerateOptimization", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<GenerateOptimization>::make(access); }(); });
     append("CollapseRepartition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseRepartition>::make(access); }(); });
@@ -195,7 +195,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("CombineUnions", [&] { return std::make_shared<CombineUnions>(services().collapse_project); });
     append("OptimizeRepartition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeRepartition>::make(access); }(); });
     append("EliminateWindowPartitions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateWindowPartitions>::make(access); }(); });
-    append("TransposeWindow", [&] { return std::make_shared<TransposeWindow>(services().alias_projection); });
+    append("TransposeWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<TransposeWindow>::make(access, services().alias_projection); }(); });
     append("RewriteNonCorrelatedExists", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteNonCorrelatedExists>::make(access); }(); });
     append("NullDownPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<NullDownPropagation>::make(access); }(); });
     append("ConstantPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantPropagation>::make(access); }(); });
@@ -204,7 +204,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("ConstantFolding", [&] { return std::make_shared<ConstantFolding>(services().constant_evaluator, prevent_constant_folding_for_count_bug()); });
     append("EliminateAggregateFilter", [&] { return std::make_shared<EliminateAggregateFilter>(services().empty_aggregate); });
     append("LikeSimplification", [&] { return std::make_shared<LikeSimplification>(services().like_simplification); });
-    append("BooleanSimplification", [&] { return std::make_shared<BooleanSimplification>(services().predicate_comparisons); });
+    append("BooleanSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access, services().predicate_comparisons); }(); });
     append("SimplifyConditionals", [&] { return std::make_shared<SimplifyConditionals>(services().collapse_project.null_safe_equality); });
     append("SimplifyBinaryComparison", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyBinaryComparison>::make(access); }(); });
     append("ReplaceNullWithFalseInPredicate", [&] { return std::make_shared<ReplaceNullWithFalseInPredicate>(); });
@@ -213,7 +213,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("SimplifyCaseConversionExpressions", [&] { return std::make_shared<SimplifyCaseConversionExpressions>(services().case_conversion); });
     append("RewriteCorrelatedScalarSubquery", [&] { return std::make_shared<RewriteCorrelatedScalarSubquery>(services().scalar_subqueries); });
     append("RewriteLateralSubquery", [&] { return std::make_shared<RewriteLateralSubquery>(services().decorrelation.domain); });
-    append("RemoveRedundantAliases", [&] { return std::make_shared<RemoveRedundantAliases>(services().exclude_subquery_refs_from_remove_redundant_aliases); });
+    append("RemoveRedundantAliases", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, services().exclude_subquery_refs_from_remove_redundant_aliases); }(); });
     append("RemoveRedundantAggregates", [&] { return std::make_shared<RemoveRedundantAggregates>(services().distinct_keys, services().alias_projection); });
     append("RemoveNoopOperators", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }(); });
     append("OptimizeUpdateFields", [&] { return std::make_shared<OptimizeUpdateFields>(services().update_fields_binder); });
@@ -229,7 +229,7 @@ Optimizer::Batch Optimizer::pullup_correlated_expressions_batch() const {
         native.always_inline_one_row_relation_subquery, native.collapse_project, native.alias_projection};
     return {"Pullup Correlated Expressions", once, {
         std::make_shared<OptimizeOneRowRelationSubquery>(one_row),
-        std::make_shared<PullOutNestedDataOuterRefExpressions>(native.pull_out_nested_data_outer_ref_expressions_enabled, native.alias_projection),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<PullOutNestedDataOuterRefExpressions>::make(access, native.pull_out_nested_data_outer_ref_expressions_enabled, native.alias_projection); }(),
         std::make_shared<PullupCorrelatedPredicates>(native.decorrelation, native.pullup_correlated_predicates)}};
 }
 Optimizer::Batch Optimizer::subquery_batch() const {
@@ -264,11 +264,11 @@ Optimizer::Batch Optimizer::infer_filters_batch() const {
 Optimizer::Batch Optimizer::push_extra_predicate_through_join_batch() const {
     const auto options = services().predicate_comparisons;
     return {"Push extra predicate through join", optimizer_fixed_point(), {
-        std::make_shared<PushExtraPredicateThroughJoin>(options), std::make_shared<PushDownPredicates>(options)}};
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<PushExtraPredicateThroughJoin>::make(access, options); }(), std::make_shared<PushDownPredicates>(options)}};
 }
 Optimizer::Batch Optimizer::eliminate_sorts_batch() const {
     return {"Eliminate Sorts", once, {[&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSorts>::make(access); }(),
-        std::make_shared<RemoveRedundantSorts>(services().partition_expression_options)}};
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantSorts>::make(access, services().partition_expression_options); }()}};
 }
 Optimizer::Batch Optimizer::decimal_optimizations_batch() const {
     const auto excluded = excluded_rules_for_assembly();
@@ -290,11 +290,11 @@ Optimizer::Batch Optimizer::optimize_one_row_plan_batch() const {
 Optimizer::Batch Optimizer::rewrite_subquery_batch() const {
     return {"RewriteSubquery", once, {
         std::make_shared<RewritePredicateSubquery>(services().predicate_subqueries),
-        std::make_shared<PushPredicateThroughJoin>(services().predicate_comparisons),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<PushPredicateThroughJoin>::make(access, services().predicate_comparisons); }(),
         std::make_shared<LimitPushDown>(services().limit_push_down),
         std::make_shared<ColumnPruning>(services().column_pruning),
         std::make_shared<CollapseProject>(services().collapse_project),
-        std::make_shared<RemoveRedundantAliases>(services().exclude_subquery_refs_from_remove_redundant_aliases),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, services().exclude_subquery_refs_from_remove_redundant_aliases); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }()}};
 }
 Optimizer::Batch Optimizer::normalize_floating_numbers_batch() const {
