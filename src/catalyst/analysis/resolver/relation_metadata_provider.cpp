@@ -41,11 +41,11 @@ std::optional<LogicalPlan::Ptr> RelationMetadataProvider::get_relation_with_reso
 BridgedRelationMetadataProvider::GCArgs BridgedRelationMetadataProvider::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,PlanningBorrow<const RelationResolution> resolution,PlanningBorrow<const AnalyzerBridgeState> bridge,LookupCatalogSettings settings){
     auto base=prepare_base(access,catalog,resolution,settings);
     if(!bridge)throw std::invalid_argument("null AnalyzerBridgeState");
-    for(const auto &entry:bridge->relations_with_resolved_metadata())std::get<2>(base.fields).insert_or_assign(qualify_native(prepare_relation_id(catalog,resolution,settings,entry.first)),access.member(entry.second));
+    for(const auto &entry:bridge->metadata_entries())std::get<2>(base.fields).insert_or_assign(qualify_native(prepare_relation_id(catalog,resolution,settings,entry.first)),access.member(entry.second));
     return {std::move(base),{access.member(bridge)}};
 }
 void BridgedRelationMetadataProvider::resolve(const LogicalPlan::Ptr &)const{update_relations_with_resolved_metadata();}
 void BridgedRelationMetadataProvider::update_relations_with_resolved_metadata()const{
-    auto access=CurrentAccess::get();for(const auto &entry:access.local(fields_.get<0>())->relations_with_resolved_metadata())store_metadata(relation_id_from_unresolved_relation(entry.first),entry.second);
+    auto access=CurrentAccess::get();for(const auto &entry:access.local(fields_.get<0>())->metadata_entries())store_metadata(relation_id_from_unresolved_relation(entry.first),entry.second);
 }
 } // namespace cspark::catalyst

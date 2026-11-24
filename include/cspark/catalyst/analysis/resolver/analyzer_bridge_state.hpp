@@ -48,6 +48,10 @@ private:
 public:
     AnalyzerBridgeState(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); }
+    std::vector<std::pair<Relation,LogicalPlan::Ptr>> metadata_entries()const{
+        auto access=CurrentAccess::get();std::vector<std::pair<Relation,LogicalPlan::Ptr>> result;result.reserve(fields_.get<0>().size());
+        for(const auto &entry:fields_.get<0>())result.emplace_back(access.local(entry.first),access.local(entry.second));return result;
+    }
     RelationsWithResolvedMetadata relations_with_resolved_metadata() const {
         auto access=CurrentAccess::get();RelationsWithResolvedMetadata result;
         for (const auto &entry:fields_.get<0>()) result.emplace(access.local(entry.first),access.local(entry.second));return result;
