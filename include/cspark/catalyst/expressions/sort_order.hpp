@@ -92,7 +92,7 @@ public:
     bool satisfies(const SortOrder &required) const;
     static bool ordering_satisfies(const Ordering &ordering, const Ordering &required);
     std::string node_name() const override { return "SortOrder"; }
-    std::string sql() const override { return child()->sql() + ' ' + direction().sql() + ' ' + null_ordering_.sql(); }
+    std::string sql() const override { return child()->sql() + ' ' + direction().sql() + ' ' + null_ordering().sql(); }
     std::string arg_string(size_t fields) const override;
     std::string code_arguments() const override;
     JsonFields json_fields() const override;
