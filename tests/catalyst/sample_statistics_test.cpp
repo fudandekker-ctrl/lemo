@@ -2,7 +2,13 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <utility>
 namespace {
+template<class T,class... Args> auto make_node(Args &&...args) {
+    auto access=cspark::execution::CurrentAccess::get();
+    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+}
+
 using namespace cspark::catalyst;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char *text){try{f();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected Sample statistics failure");}
@@ -24,8 +30,8 @@ protected:
     bool same_parameters(const LogicalPlan &other)const override{return this==&other;}size_t parameter_hash()const override{return 0;}
 private:mutable PlanningFields<StatisticsStored,StatisticsStored,cppgc::Member<const Attribute>,int,std::vector<bool>,bool> fields_;
 };
-auto source(Statistics stats){return NodeFactory<Source>::make(CurrentAccess::get(),stats,stats);}
-auto sample(double ratio,const LogicalPlan::Ptr &child,bool replacement=false){return NodeFactory<Sample>::make(CurrentAccess::get(),0,ratio,replacement,42,child);}
+auto source(Statistics stats){return make_node<Source>(stats,stats);}
+auto sample(double ratio,const LogicalPlan::Ptr &child,bool replacement=false){return make_node<Sample>(0,ratio,replacement,42,child);}
 void source_cases_and_fields(){
     for(bool cbo:{false,true}){
         StatisticsOptions options;options.cbo_enabled=cbo;
@@ -34,10 +40,10 @@ void source_cases_and_fields(){
         auto unknown=source(Statistics(120));
         check(sample(0.11,unknown)->stats(options)==Statistics(14),"fixed BasicStatsEstimationSuite unknown rows remain unknown");
         check(known->reads()==2 && known->flags()==std::vector<bool>{cbo,cbo},"source performs size and row stats reads with unchanged CBO configuration");
-        auto configured=NodeFactory<Source>::make(CurrentAccess::get(),Statistics(120,10),Statistics(240,20));
+        auto configured=make_node<Source>(Statistics(120,10),Statistics(240,20));
         check(sample(0.5,configured)->stats(options)==(cbo?Statistics(120,10):Statistics(60,5)),"Basic fallback does not force child size-only configuration");
     }
-    auto attribute=NodeFactory<AttributeReference>::make(CurrentAccess::get(),"col",duckdb::LogicalType::INTEGER);ColumnStat col;col.distinct_count=10;
+    auto attribute=make_node<AttributeReference>("col",duckdb::LogicalType::INTEGER);ColumnStat col;col.distinct_count=10;
     auto rich=source(Statistics(120,10,AttributeMap<ColumnStat>({{attribute,col}}),true));
     check(sample(1,rich)->stats({})==Statistics(120,10),"ratio one still drops column statistics and runtime flag");
     check(sample(0,rich)->stats({})==Statistics(1,0),"ratio zero clamps bytes only, not rows");
@@ -47,7 +53,7 @@ void source_cases_and_fields(){
     check(sample(1.0000005,rich)->stats({})==Statistics(121,11),"accepted epsilon above one is not silently capped");
     check(sample(-0.0000005,source(Statistics(10000000,10000000)))->stats({})==Statistics(-5,-5),"accepted epsilon negative does not acquire non-source nonnegative clamps");
     check(sample(-0.0000005,source(Statistics(1,1)))->stats({})==Statistics(1,0),"negative fractional products use CEILING, bytes zero alone becomes one");
-    auto subtraction=NodeFactory<Sample>::make(CurrentAccess::get(),0.1,0.3,false,0,source(Statistics(BigInt("100000000000000000"),BigInt("100000000000000000"))));
+    auto subtraction=make_node<Sample>(0.1,0.3,false,0,source(Statistics(BigInt("100000000000000000"),BigInt("100000000000000000"))));
     check(subtraction->stats({})==Statistics(BigInt("19999999999999998"),BigInt("19999999999999998")),"ratio subtraction occurs in Double before native decimal conversion");
 }
 void decimal_context(){
