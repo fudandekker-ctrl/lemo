@@ -17,25 +17,21 @@
 // Fixed Spark 4.0.1 OptimizeWindowFunctions; native First identity is certified by its owner.
 #include "cspark/catalyst/optimizer/optimize_window_functions.hpp"
 namespace cspark::catalyst {
-OptimizeWindowFunctions::OptimizeWindowFunctions(std::shared_ptr<const OptimizeWindowFunctionsBackend> backend)
-    :Rule("org.apache.spark.sql.catalyst.optimizer.OptimizeWindowFunctions"),backend_(std::move(backend)) {
-    if(!backend_)throw std::invalid_argument("OptimizeWindowFunctions requires native window backend");
-}
 LogicalPlan::Ptr OptimizeWindowFunctions::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null OptimizeWindowFunctions plan");
     return plan->resolve_expressions_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::WINDOW_EXPRESSION);},rule_id(),
         [&](const Expression::Ptr &expression)->std::optional<Expression::Ptr>{
-        const auto *window=dynamic_cast<const WindowExpression *>(expression.get());if(!window)return {};
-        const auto *aggregate=dynamic_cast<const AggregateExpression *>(window->window_function().get());if(!aggregate)return {};
-        const auto spec=window->window_spec();const auto *frame=dynamic_cast<const SpecifiedWindowFrame *>(spec->frame_specification().get());
-        if(spec->order_spec().empty() || !frame || !(frame->frame_type()==RowFrame) || !dynamic_cast<const UnboundedPreceding *>(frame->lower().get()) ||
-            (!dynamic_cast<const UnboundedFollowing *>(frame->upper().get())&&!dynamic_cast<const CurrentRow *>(frame->upper().get())))return {};
-        const auto ignore_nulls=backend_->first_ignore_nulls(*aggregate->aggregate_function());if(!ignore_nulls)return {};
+        const auto *window=dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());if(!window)return {};
+        const auto *aggregate=dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = window->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());if(!aggregate)return {};
+        const auto spec=window->window_spec();const auto *frame=dynamic_cast<const SpecifiedWindowFrame *>([&] { const auto planning_checked_borrow = spec->frame_specification(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
+        if(spec->order_spec().empty() || !frame || !(frame->frame_type()==RowFrame) || !dynamic_cast<const UnboundedPreceding *>([&] { const auto planning_checked_borrow = frame->lower(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+            (!dynamic_cast<const UnboundedFollowing *>([&] { const auto planning_checked_borrow = frame->upper(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())&&!dynamic_cast<const CurrentRow *>([&] { const auto planning_checked_borrow = frame->upper(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())))return {};
+        const auto ignore_nulls=backend()->first_ignore_nulls(*aggregate->aggregate_function());if(!ignore_nulls)return {};
         const auto &children=aggregate->aggregate_function()->children();if(children.size()!=1)throw std::logic_error("qualified First must have one input");
-        auto nth=backend_->bind_nth_value(std::make_shared<NthValue>(children[0],std::make_shared<Literal>(duckdb::Value::INTEGER(1)),*ignore_nulls));
+        auto nth=backend()->bind_nth_value([&] { auto access = CurrentAccess::get(); return NodeFactory<NthValue>::make(access, children[0],[&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(1)); }(),*ignore_nulls); }());
         if(!nth || !nth->resolved() || nth->ignore_nulls()!=*ignore_nulls || !nth->input()->fast_equals(*children[0]) || IntegerLiteral::unapply(*nth->offset())!=1)
             throw std::logic_error("native NthValue binding changed the source rewrite");
-        return std::make_shared<WindowExpression>(std::move(nth),spec);
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowExpression>::make(access, std::move(nth),spec); }();
     });
 }
 } // namespace cspark::catalyst

@@ -20,14 +20,22 @@
 #include "cspark/catalyst/rules/rule.hpp"
 namespace cspark::catalyst {
 class ConvertToLocalRelation final : public Rule<LogicalPlan> {
-public:
-    explicit ConvertToLocalRelation(std::shared_ptr<const LocalRelationEvaluator> evaluator)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation"), evaluator_(std::move(evaluator)) {
-        if (!evaluator_) throw std::invalid_argument("LocalRelation conversion requires native evaluator");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const LocalRelationEvaluator>> fields; };
+    friend struct NodeFactory<ConvertToLocalRelation>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const LocalRelationEvaluator> evaluator) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation");
+        if (!evaluator) throw std::invalid_argument("LocalRelation conversion requires native evaluator");
+        return {std::move(rule_name), {access.member(evaluator)}};
     }
+public:
+    ConvertToLocalRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
     static bool has_unevaluable_expr(const Expression::Ptr &);
-    const std::shared_ptr<const LocalRelationEvaluator> evaluator_;
+    PlanningBorrow<const LocalRelationEvaluator> evaluator() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const LocalRelationEvaluator>> fields_;
 };
 } // namespace cspark::catalyst

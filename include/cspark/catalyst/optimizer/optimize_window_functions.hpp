@@ -20,17 +20,31 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/expressions/nth_value.hpp"
 namespace cspark::catalyst {
-class OptimizeWindowFunctionsBackend {
+class OptimizeWindowFunctionsBackend : public execution::PlanningHeapObject {
+protected:
+    explicit OptimizeWindowFunctionsBackend(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~OptimizeWindowFunctionsBackend() = default;
     virtual std::optional<bool> first_ignore_nulls(const AggregateFunction &) const = 0;
-    virtual std::shared_ptr<const NthValue> bind_nth_value(const std::shared_ptr<const NthValue> &) const = 0;
+    virtual PlanningBorrow<const NthValue> bind_nth_value(const PlanningBorrow<const NthValue> &) const = 0;
 };
 class OptimizeWindowFunctions final : public Rule<LogicalPlan> {
 public:
-    explicit OptimizeWindowFunctions(std::shared_ptr<const OptimizeWindowFunctionsBackend>);
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const OptimizeWindowFunctionsBackend>> fields; };
+    friend struct NodeFactory<OptimizeWindowFunctions>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const OptimizeWindowFunctionsBackend> backend) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.OptimizeWindowFunctions");
+        if (!backend) throw std::invalid_argument("OptimizeWindowFunctions requires native window backend");
+        return {std::move(rule_name), {access.member(backend)}};
+    }
+public:
+    OptimizeWindowFunctions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const OptimizeWindowFunctionsBackend> backend_;
+    PlanningBorrow<const OptimizeWindowFunctionsBackend> backend() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const OptimizeWindowFunctionsBackend>> fields_;
 };
 } // namespace cspark::catalyst

@@ -19,7 +19,9 @@
 #include "cspark/catalyst/rules/rule.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
-class CurrentTimeSnapshot {
+class CurrentTimeSnapshot : public execution::PlanningHeapObject {
+protected:
+    explicit CurrentTimeSnapshot(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~CurrentTimeSnapshot() = default;
     virtual duckdb::Value timestamp() const = 0;
@@ -27,19 +29,29 @@ public:
     virtual duckdb::Value date(const std::string &) const = 0;
     virtual duckdb::Value local_timestamp(const std::string &) const = 0;
 };
-class CurrentTimeProvider {
+class CurrentTimeProvider : public execution::PlanningHeapObject {
+protected:
+    explicit CurrentTimeProvider(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~CurrentTimeProvider() = default;
-    virtual std::shared_ptr<const CurrentTimeSnapshot> capture() const = 0;
+    virtual PlanningBorrow<const CurrentTimeSnapshot> capture() const = 0;
 };
 class ComputeCurrentTime final : public Rule<LogicalPlan> {
-public:
-    explicit ComputeCurrentTime(std::shared_ptr<const CurrentTimeProvider> provider)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.ComputeCurrentTime"),provider_(std::move(provider)) {
-        if (!provider_) throw std::invalid_argument("current time requires native provider");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const CurrentTimeProvider>> fields; };
+    friend struct NodeFactory<ComputeCurrentTime>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const CurrentTimeProvider> provider) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.ComputeCurrentTime");
+        if (!provider) throw std::invalid_argument("current time requires native provider");
+        return {std::move(rule_name), {access.member(provider)}};
     }
+public:
+    ComputeCurrentTime(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const CurrentTimeProvider> provider_;
+    PlanningBorrow<const CurrentTimeProvider> provider() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const CurrentTimeProvider>> fields_;
 };
 } // namespace cspark::catalyst

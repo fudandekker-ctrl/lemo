@@ -21,53 +21,93 @@
 #include "cspark/catalyst/plans/logical/set_operation_backend.hpp"
 namespace cspark::catalyst {
 class ReplaceDeduplicateWithAggregate final : public Rule<LogicalPlan> {
-public:
-    explicit ReplaceDeduplicateWithAggregate(std::shared_ptr<const SetOperationBackend> backend)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.ReplaceDeduplicateWithAggregate"), backend_(std::move(backend)) {
-        if (!backend_) throw std::invalid_argument("missing native set-operation backend");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const SetOperationBackend>> fields; };
+    friend struct NodeFactory<ReplaceDeduplicateWithAggregate>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const SetOperationBackend> backend) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.ReplaceDeduplicateWithAggregate");
+        if (!backend) throw std::invalid_argument("missing native set-operation backend");
+        return {std::move(rule_name), {access.member(backend)}};
     }
+public:
+    ReplaceDeduplicateWithAggregate(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const SetOperationBackend> backend_;
+    PlanningBorrow<const SetOperationBackend> backend() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const SetOperationBackend>> fields_;
 };
 class ReplaceIntersectWithSemiJoin final : public Rule<LogicalPlan> {
-public:
-    explicit ReplaceIntersectWithSemiJoin(std::shared_ptr<const SetOperationBackend> backend)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.ReplaceIntersectWithSemiJoin"), backend_(std::move(backend)) {
-        if (!backend_) throw std::invalid_argument("missing native set-operation backend");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const SetOperationBackend>> fields; };
+    friend struct NodeFactory<ReplaceIntersectWithSemiJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const SetOperationBackend> backend) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.ReplaceIntersectWithSemiJoin");
+        if (!backend) throw std::invalid_argument("missing native set-operation backend");
+        return {std::move(rule_name), {access.member(backend)}};
     }
+public:
+    ReplaceIntersectWithSemiJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const SetOperationBackend> backend_;
+    PlanningBorrow<const SetOperationBackend> backend() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const SetOperationBackend>> fields_;
 };
 class ReplaceExceptWithAntiJoin final : public Rule<LogicalPlan> {
-public:
-    explicit ReplaceExceptWithAntiJoin(std::shared_ptr<const SetOperationBackend> backend)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.ReplaceExceptWithAntiJoin"), backend_(std::move(backend)) {
-        if (!backend_) throw std::invalid_argument("missing native set-operation backend");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const SetOperationBackend>> fields; };
+    friend struct NodeFactory<ReplaceExceptWithAntiJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const SetOperationBackend> backend) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.ReplaceExceptWithAntiJoin");
+        if (!backend) throw std::invalid_argument("missing native set-operation backend");
+        return {std::move(rule_name), {access.member(backend)}};
     }
+public:
+    ReplaceExceptWithAntiJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const SetOperationBackend> backend_;
+    PlanningBorrow<const SetOperationBackend> backend() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const SetOperationBackend>> fields_;
 };
 class RewriteExceptAll final : public Rule<LogicalPlan> {
-public:
-    explicit RewriteExceptAll(std::shared_ptr<const SetOperationBackend> backend)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.RewriteExceptAll"), backend_(std::move(backend)) {
-        if (!backend_) throw std::invalid_argument("missing native set-operation backend");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const SetOperationBackend>> fields; };
+    friend struct NodeFactory<RewriteExceptAll>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const SetOperationBackend> backend) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.RewriteExceptAll");
+        if (!backend) throw std::invalid_argument("missing native set-operation backend");
+        return {std::move(rule_name), {access.member(backend)}};
     }
+public:
+    RewriteExceptAll(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const SetOperationBackend> backend_;
+    PlanningBorrow<const SetOperationBackend> backend() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const SetOperationBackend>> fields_;
 };
 class RewriteIntersectAll final : public Rule<LogicalPlan> {
-public:
-    explicit RewriteIntersectAll(std::shared_ptr<const SetOperationBackend> backend)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.RewriteIntersectAll"), backend_(std::move(backend)) {
-        if (!backend_) throw std::invalid_argument("missing native set-operation backend");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const SetOperationBackend>> fields; };
+    friend struct NodeFactory<RewriteIntersectAll>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const SetOperationBackend> backend) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.RewriteIntersectAll");
+        if (!backend) throw std::invalid_argument("missing native set-operation backend");
+        return {std::move(rule_name), {access.member(backend)}};
     }
+public:
+    RewriteIntersectAll(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const SetOperationBackend> backend_;
+    PlanningBorrow<const SetOperationBackend> backend() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const SetOperationBackend>> fields_;
 };
 } // namespace cspark::catalyst

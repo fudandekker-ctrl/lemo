@@ -21,14 +21,22 @@
 #include "cspark/catalyst/rules/rule.hpp"
 namespace cspark::catalyst {
 class EvalInlineTables final : public Rule<LogicalPlan> {
-public:
-    explicit EvalInlineTables(std::shared_ptr<const InlineTableEvaluator> evaluator)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.EvalInlineTables"), evaluator_(std::move(evaluator)) {
-        if (!evaluator_) throw std::invalid_argument("inline table requires native evaluator");
-    }
-    Ptr apply(const Ptr &) const override;
-    std::shared_ptr<const LocalRelation> eval(const ResolvedInlineTable &) const;
 private:
-    const std::shared_ptr<const InlineTableEvaluator> evaluator_;
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const InlineTableEvaluator>> fields; };
+    friend struct NodeFactory<EvalInlineTables>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const InlineTableEvaluator> evaluator) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.EvalInlineTables");
+        if (!evaluator) throw std::invalid_argument("inline table requires native evaluator");
+        return {std::move(rule_name), {access.member(evaluator)}};
+    }
+public:
+    EvalInlineTables(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
+    Ptr apply(const Ptr &) const override;
+    PlanningBorrow<const LocalRelation> eval(const ResolvedInlineTable &) const;
+private:
+    PlanningBorrow<const InlineTableEvaluator> evaluator() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const InlineTableEvaluator>> fields_;
 };
 } // namespace cspark::catalyst

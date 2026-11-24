@@ -17,15 +17,15 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/optimizer/eval_inline_tables.hpp"
 namespace cspark::catalyst {
-std::shared_ptr<const LocalRelation> EvalInlineTables::eval(const ResolvedInlineTable &table) const {
-    return evaluator_->eval(table);
+PlanningBorrow<const LocalRelation> EvalInlineTables::eval(const ResolvedInlineTable &table) const {
+    return evaluator()->eval(table);
 }
 LogicalPlan::Ptr EvalInlineTables::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null inline table plan");
     return plan->transform_down_with_subqueries_and_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::INLINE_TABLE_EVAL);
     }, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto table = std::dynamic_pointer_cast<const ResolvedInlineTable>(node)) return eval(*table);
+        if (const auto table = CurrentAccess::get().cast<const ResolvedInlineTable>(node)) return eval(*table);
         return {};
     });
 }

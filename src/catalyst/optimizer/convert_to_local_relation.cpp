@@ -20,15 +20,15 @@
 #include "cspark/catalyst/expressions/unevaluable.hpp"
 namespace cspark::catalyst {
 namespace {
-LogicalPlan::Ptr converted(LogicalPlan::Attributes output, std::shared_ptr<const LocalRelationData> data, bool streaming, std::shared_ptr<SparkDataStream> stream) {
+LogicalPlan::Ptr converted(LogicalPlan::Attributes output, PlanningBorrow<const LocalRelationData> data, bool streaming, PlanningBorrow<const SparkDataStream> stream) {
     if (!data) throw std::logic_error("native LocalRelation evaluator returned no data snapshot");
-    return std::make_shared<LocalRelation>(std::move(output), std::move(data), streaming, std::move(stream));
+    return [&] { auto access = CurrentAccess::get(); return NodeFactory<LocalRelation>::make(access, std::move(output), std::move(data), streaming, std::move(stream)); }();
 }
 }
 
 bool ConvertToLocalRelation::has_unevaluable_expr(const Expression::Ptr &expression) {
     return expression->exists([](const Expression::Ptr &e) {
-        return dynamic_cast<const detail::UnevaluableMarker *>(e.get()) && !dynamic_cast<const AttributeReference *>(e.get());
+        return dynamic_cast<const detail::UnevaluableMarker *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !dynamic_cast<const AttributeReference *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     });
 }
 LogicalPlan::Ptr ConvertToLocalRelation::apply(const Ptr &plan) const {
@@ -36,23 +36,23 @@ LogicalPlan::Ptr ConvertToLocalRelation::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::LOCAL_RELATION);
     }, rule_id(), [&](const Ptr &p) -> std::optional<Ptr> {
-        if (const auto project = std::dynamic_pointer_cast<const Project>(p)) {
-            const auto local = std::dynamic_pointer_cast<const LocalRelation>(project->child());
+        if (const auto project = CurrentAccess::get().cast<const Project>(p)) {
+            const auto local = CurrentAccess::get().cast<const LocalRelation>(project->child());
             if (local && std::none_of(project->project_list().begin(), project->project_list().end(), has_unevaluable_expr))
-                return converted(project->output(), evaluator_->project(*project, *local), local->is_streaming(), local->get_stream());
+                return converted(project->output(), evaluator()->project(*project, *local), local->is_streaming(), local->get_stream());
         }
-        if (const auto global = std::dynamic_pointer_cast<const GlobalLimit>(p)) {
+        if (const auto global = CurrentAccess::get().cast<const GlobalLimit>(p)) {
             if (const auto matched = Limit::unapply(*global)) {
-                const auto limit = std::dynamic_pointer_cast<const Literal>(matched->first);
-                const auto local = std::dynamic_pointer_cast<const LocalRelation>(matched->second);
+                const auto limit = CurrentAccess::get().cast<const Literal>(matched->first);
+                const auto local = CurrentAccess::get().cast<const LocalRelation>(matched->second);
                 if (limit && local && limit->data_type() == duckdb::LogicalType::INTEGER && !limit->value().IsNull())
-                    return converted(local->output(), evaluator_->limit(*local, limit->value().GetValue<int32_t>()), local->is_streaming(), local->get_stream());
+                    return converted(local->output(), evaluator()->limit(*local, limit->value().GetValue<int32_t>()), local->is_streaming(), local->get_stream());
             }
         }
-        if (const auto filter = std::dynamic_pointer_cast<const Filter>(p)) {
-            const auto local = std::dynamic_pointer_cast<const LocalRelation>(filter->child());
+        if (const auto filter = CurrentAccess::get().cast<const Filter>(p)) {
+            const auto local = CurrentAccess::get().cast<const LocalRelation>(filter->child());
             if (local && !has_unevaluable_expr(filter->condition()))
-                return converted(local->output(), evaluator_->filter(*filter, *local), local->is_streaming(), local->get_stream());
+                return converted(local->output(), evaluator()->filter(*filter, *local), local->is_streaming(), local->get_stream());
         }
         return {};
     });

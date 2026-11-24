@@ -26,29 +26,29 @@ namespace cspark::catalyst {
 LogicalPlan::Ptr RewriteAsOfJoin::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null RewriteAsOfJoin plan");
     return plan->transform_up_with_new_output([&](const Ptr &p)->std::optional<std::pair<Ptr,LogicalPlan::AttrMapping>> {
-        const auto j=std::dynamic_pointer_cast<const AsOfJoin>(p);if(!j)return {};
+        const auto j=CurrentAccess::get().cast<const AsOfJoin>(p);if(!j)return {};
         if(!j->resolved())throw std::invalid_argument("RewriteAsOfJoin requires native-bound analyzed inputs and tolerance assertion");
         const auto outer=[&](const Expression::Ptr &expression) {
             return expression->transform_up([&](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
-                const auto a=std::dynamic_pointer_cast<const AttributeReference>(e);
-                if(a && j->left()->output_set().contains(*a))return std::make_shared<OuterReference>(a);
+                const auto a=CurrentAccess::get().cast<const AttributeReference>(e);
+                if(a && j->left()->output_set().contains(*a))return [&] { auto access = CurrentAccess::get(); return NodeFactory<OuterReference>::make(access, a); }();
                 return {};
             });
         };
-        Expression::Ptr condition=j->condition() ? Expression::Ptr(std::make_shared<And>(*j->condition(),j->as_of_condition())) : j->as_of_condition();
-        auto filtered=std::make_shared<Filter>(outer(condition),j->right());
-        auto nearest=backend_->min_by(backend_->create_struct(j->right()->output()),outer(j->order_expression()));
+        Expression::Ptr condition=j->condition() ? Expression::Ptr([&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, *j->condition(),j->as_of_condition()); }()) : j->as_of_condition();
+        auto filtered=[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, outer(condition),j->right()); }();
+        auto nearest=backend()->min_by(backend()->create_struct(j->right()->output()),outer(j->order_expression()));
         if(!nearest)throw std::logic_error("AsOfJoin backend returned null MinBy");
-        auto agg_expr=std::make_shared<Alias>(nearest->to_aggregate_expression(),"__nearest_right__");
-        auto aggregate=std::make_shared<Aggregate>(Expression::Children{},Aggregate::AggregateList{agg_expr},filtered);
+        auto agg_expr=[&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, nearest->to_aggregate_expression(),"__nearest_right__"); }();
+        auto aggregate=[&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, Expression::Children{},Aggregate::AggregateList{agg_expr},filtered); }();
         auto output=j->left()->output();Project::ProjectList list(output.begin(),output.end());
-        list.push_back(std::make_shared<Alias>(std::make_shared<ScalarSubquery>(aggregate,Expression::Children(output.begin(),output.end())),"__right__"));
-        auto projected=std::make_shared<Project>(std::move(list),j->left());
+        list.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<ScalarSubquery>::make(access, aggregate,Expression::Children(output.begin(),output.end())); }(),"__right__"); }());
+        auto projected=[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(list),j->left()); }();
         Ptr filter_right=projected;
-        if(!dynamic_cast<const LeftOuter *>(j->join_type().get()))filter_right=std::make_shared<Filter>(std::make_shared<IsNotNull>(projected->output().back()),projected);
+        if(!dynamic_cast<const LeftOuter *>([&] { const auto planning_checked_borrow = j->join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))filter_right=[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, projected->output().back()); }(),projected); }();
         Project::ProjectList fields(output.begin(),output.end());const auto right=j->right()->output();
-        for(size_t i=0;i<right.size();++i)fields.push_back(std::make_shared<Alias>(std::make_shared<GetStructField>(filter_right->output().back(),static_cast<int32_t>(i)),right[i]->name()));
-        auto result=std::make_shared<Project>(std::move(fields),filter_right);
+        for(size_t i=0;i<right.size();++i)fields.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<GetStructField>::make(access, filter_right->output().back(),static_cast<int32_t>(i)); }(),right[i]->name()); }());
+        auto result=[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(fields),filter_right); }();
         const auto old=j->output(),next=result->output();LogicalPlan::AttrMapping mapping;
         for(size_t i=0;i<old.size();++i)mapping.emplace_back(old[i],next[i]);
         return std::make_pair(result,std::move(mapping));

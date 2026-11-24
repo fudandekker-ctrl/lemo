@@ -40,7 +40,7 @@ Expression::Ptr checked(Expression::Ptr result) {
     if (!result) throw std::logic_error("native MAP backend returned null expression");
     return result;
 }
-using AliasMap = std::unordered_map<Expression::Ptr, std::shared_ptr<const Alias>, ExpressionHash, StructuralExpressionEquals>;
+using AliasMap = std::unordered_map<Expression::Ptr, PlanningBorrow<const Alias>, ExpressionHash, StructuralExpressionEquals>;
 }
 bool InsertMapSortExpression::map_type_exists_recursively(const Expression::Ptr &e) {
     if (!e) throw std::invalid_argument("null MAP expression");
@@ -54,8 +54,8 @@ Expression::Ptr InsertMapSortExpression::insert_map_sort_recursively(const Expre
     if (type.id() == duckdb::LogicalTypeId::MAP) {
         Expression::Ptr input = e;
         if (contains_map(duckdb::MapType::ValueType(type))) {
-            input = checked(backend.map_from_arrays(std::make_shared<MapKeys>(e),
-                insert_map_sort_recursively(std::make_shared<MapValues>(e), backend)));
+            input = checked(backend.map_from_arrays([&] { auto access = CurrentAccess::get(); return NodeFactory<MapKeys>::make(access, e); }(),
+                insert_map_sort_recursively([&] { auto access = CurrentAccess::get(); return NodeFactory<MapValues>::make(access, e); }(), backend)));
         }
         return checked(backend.map_sort(std::move(input)));
     }
@@ -66,16 +66,16 @@ Expression::Ptr InsertMapSortExpression::insert_map_sort_recursively(const Expre
             if (!facts && type.id() == duckdb::LogicalTypeId::TUPLE)
                 throw std::invalid_argument("MAP normalization in tuple requires positional field metadata");
             const auto name = facts ? facts->fields().at(i).name : duckdb::StructType::GetChildName(type, i).GetIdentifierName();
-            auto field = std::make_shared<GetStructField>(e, static_cast<int32_t>(i), name);
+            auto field = [&] { auto access = CurrentAccess::get(); return NodeFactory<GetStructField>::make(access, e, static_cast<int32_t>(i), name); }();
             auto value = insert_map_sort_recursively(field, backend);
             changed = changed || value != field;
-            fields.push_back(std::make_shared<Literal>(duckdb::Value(name)));
+            fields.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(name)); }());
             fields.push_back(std::move(value));
         }
         if (!changed) return e;
         auto structure = checked(backend.create_struct(std::move(fields)));
-        if (e->nullable()) return std::make_shared<If>(std::make_shared<IsNull>(e),
-            std::make_shared<Literal>(duckdb::Value(structure->data_type()), structure->type_annotations()), structure);
+        if (e->nullable()) return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, e); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(structure->data_type()), structure->type_annotations()); }(), structure); }();
         return structure;
     }
     // Spark ArrayType corresponds to the native variable-length LIST path.
@@ -87,14 +87,14 @@ Expression::Ptr InsertMapSortExpression::insert_map_sort_recursively(const Expre
         const auto element = duckdb::ListType::GetChildType(type);
         const auto element_facts = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
         const bool nullable = !facts || facts->contains_null().value_or(true);
-        auto parameter = std::make_shared<NamedLambdaVariable>("x", element, nullable,
-            ExprId::new_expr_id(), std::make_shared<LambdaVariableIdentity>(), element_facts);
+        auto parameter = [&] { auto access = CurrentAccess::get(); return NodeFactory<NamedLambdaVariable>::make(access, "x", element, nullable,
+            ExprId::new_expr_id(), [&] { auto access = CurrentAccess::get(); return NodeFactory<LambdaVariableIdentity>::make(access); }(), element_facts); }();
         auto body = insert_map_sort_recursively(parameter, backend);
         // Unlike Spark's single unordered MAP domain, a native container may
         // contain domains that do not require normalization. Preserve identity.
         if (body == parameter) return e;
-        return std::make_shared<ArrayTransform>(e,
-            std::make_shared<LambdaFunction>(body, LambdaFunction::Arguments{parameter}));
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<ArrayTransform>::make(access, e,
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<LambdaFunction>::make(access, body, LambdaFunction::Arguments{parameter}); }()); }();
     }
     throw std::invalid_argument("native MAP normalization requires container adaptation: " + type.ToString());
 }
@@ -102,20 +102,20 @@ LogicalPlan::Ptr InsertMapSortInGroupingExpressions::apply(const Ptr &plan) cons
     if (!plan) throw std::invalid_argument("null InsertMapSortInGroupingExpressions plan");
     if (!plan->tree_pattern_bits().contains_pattern(TreePattern::AGGREGATE)) return plan;
     const bool rewrite = plan->exists([&](const Ptr &p) {
-        const auto agg = std::dynamic_pointer_cast<const Aggregate>(p);
+        const auto agg = CurrentAccess::get().cast<const Aggregate>(p);
         return agg && std::any_of(agg->grouping_expressions().begin(), agg->grouping_expressions().end(),
-            [&](const Expression::Ptr &e) { return needs_sort(e, *backend_); });
+            [&](const Expression::Ptr &e) { return needs_sort(e, *backend()); });
     });
     if (!rewrite) return plan;
     return plan->transform_up_with_new_output([&](const Ptr &p) -> std::optional<std::pair<Ptr, LogicalPlan::AttrMapping>> {
-        const auto agg = std::dynamic_pointer_cast<const Aggregate>(p);
+        const auto agg = CurrentAccess::get().cast<const Aggregate>(p);
         if (!agg) return {};
         AliasMap aliases;
         Expression::Children groups;
         for (const auto &e : agg->grouping_expressions()) {
-            auto inserted = InsertMapSortExpression::insert_map_sort_recursively(e, *backend_);
+            auto inserted = InsertMapSortExpression::insert_map_sort_recursively(e, *backend());
             if (inserted != e) {
-                const auto found = aliases.emplace(e->canonicalized(), std::make_shared<Alias>(inserted, "_groupingmapsort")).first;
+                const auto found = aliases.emplace(e->canonicalized(), [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, inserted, "_groupingmapsort"); }()).first;
                 groups.push_back(found->second->to_attribute());
             } else groups.push_back(e);
         }
@@ -129,7 +129,7 @@ LogicalPlan::Ptr InsertMapSortInGroupingExpressions::apply(const Ptr &plan) cons
                     if (match != aliases.end()) return match->second->to_attribute();
                     return {};
                 });
-                auto named = std::dynamic_pointer_cast<const NamedExpression>(rewritten);
+                auto named = CurrentAccess::get().cast<const NamedExpression>(rewritten);
                 if (!named) throw std::logic_error("MAP grouping rewrite lost named output");
                 outputs.push_back(std::move(named));
             }
@@ -137,8 +137,8 @@ LogicalPlan::Ptr InsertMapSortInGroupingExpressions::apply(const Ptr &plan) cons
         const auto child_output = agg->child()->output();
         Project::ProjectList projection(child_output.begin(), child_output.end());
         for (const auto &item : aliases) projection.push_back(item.second);
-        auto child = std::make_shared<Project>(std::move(projection), agg->child());
-        auto result = std::make_shared<Aggregate>(std::move(groups), std::move(outputs), child, agg->hint());
+        auto child = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projection), agg->child()); }();
+        auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, std::move(groups), std::move(outputs), child, agg->hint()); }();
         const auto old_output = agg->output(), new_output = result->output();
         LogicalPlan::AttrMapping mapping;
         for (size_t i = 0; i < old_output.size(); ++i) mapping.emplace_back(old_output[i], new_output[i]);
@@ -150,13 +150,13 @@ LogicalPlan::Ptr InsertMapSortInRepartitionExpressions::apply(const Ptr &plan) c
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::REPARTITION_OPERATION);
     }, unknown_rule_id, [&](const Ptr &p) -> std::optional<Ptr> {
-        const auto rep = std::dynamic_pointer_cast<const RepartitionByExpression>(p);
+        const auto rep = CurrentAccess::get().cast<const RepartitionByExpression>(p);
         if (!rep) return {};
         std::unordered_map<Expression::Ptr, Expression::Ptr, ExpressionHash, StructuralExpressionEquals> normalized;
         Expression::Children expressions;
         bool changed = false;
         for (const auto &e : rep->partition_expressions()) {
-            auto inserted = InsertMapSortExpression::insert_map_sort_recursively(e, *backend_);
+            auto inserted = InsertMapSortExpression::insert_map_sort_recursively(e, *backend());
             if (inserted != e) {
                 changed = true;
                 inserted = normalized.emplace(e->canonicalized(), inserted).first->second;
@@ -164,8 +164,8 @@ LogicalPlan::Ptr InsertMapSortInRepartitionExpressions::apply(const Ptr &plan) c
             expressions.push_back(std::move(inserted));
         }
         if (!changed) return p;
-        return std::make_shared<RepartitionByExpression>(std::move(expressions), rep->child(), rep->opt_num_partitions(),
-            rep->opt_advisory_partition_size(), rep->partition_expression_options());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<RepartitionByExpression>::make(access, std::move(expressions), rep->child(), rep->opt_num_partitions(),
+            rep->opt_advisory_partition_size(), rep->partition_expression_options()); }();
     });
 }
 } // namespace cspark::catalyst

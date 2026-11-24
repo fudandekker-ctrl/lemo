@@ -20,19 +20,29 @@
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include "cspark/catalyst/expressions/cast.hpp"
 namespace cspark::catalyst {
-class SpecialDatetimeValueConverter {
+class SpecialDatetimeValueConverter : public execution::PlanningHeapObject {
+protected:
+    explicit SpecialDatetimeValueConverter(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~SpecialDatetimeValueConverter() = default;
-    virtual std::optional<duckdb::Value> convert(const std::shared_ptr<const Cast> &) const = 0;
+    virtual std::optional<duckdb::Value> convert(const PlanningBorrow<const Cast> &) const = 0;
 };
 class SpecialDatetimeValues final : public Rule<LogicalPlan> {
-public:
-    explicit SpecialDatetimeValues(std::shared_ptr<const SpecialDatetimeValueConverter> converter)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.SpecialDatetimeValues"),converter_(std::move(converter)) {
-        if (!converter_) throw std::invalid_argument("special datetime rule requires native converter");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const SpecialDatetimeValueConverter>> fields; };
+    friend struct NodeFactory<SpecialDatetimeValues>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const SpecialDatetimeValueConverter> converter) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.SpecialDatetimeValues");
+        if (!converter) throw std::invalid_argument("special datetime rule requires native converter");
+        return {std::move(rule_name), {access.member(converter)}};
     }
+public:
+    SpecialDatetimeValues(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const SpecialDatetimeValueConverter> converter_;
+    PlanningBorrow<const SpecialDatetimeValueConverter> converter() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const SpecialDatetimeValueConverter>> fields_;
 };
 } // namespace cspark::catalyst

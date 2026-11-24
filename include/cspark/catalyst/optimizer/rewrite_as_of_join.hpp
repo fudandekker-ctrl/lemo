@@ -20,12 +20,20 @@
 #include "cspark/catalyst/rules/rule.hpp"
 namespace cspark::catalyst {
 class RewriteAsOfJoin final : public Rule<LogicalPlan> {
-public:
-    explicit RewriteAsOfJoin(std::shared_ptr<const AsOfJoinBackend> backend)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.RewriteAsOfJoin"),backend_(std::move(backend)) {
-        if(!backend_)throw std::invalid_argument("missing AsOfJoin backend");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const AsOfJoinBackend>> fields; };
+    friend struct NodeFactory<RewriteAsOfJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const AsOfJoinBackend> backend) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.RewriteAsOfJoin");
+        if (!backend) throw std::invalid_argument("missing AsOfJoin backend");
+        return {std::move(rule_name), {access.member(backend)}};
     }
+public:
+    RewriteAsOfJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
-private:const std::shared_ptr<const AsOfJoinBackend> backend_;
+private:PlanningBorrow<const AsOfJoinBackend> backend() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const AsOfJoinBackend>> fields_;
 };
 } // namespace cspark::catalyst

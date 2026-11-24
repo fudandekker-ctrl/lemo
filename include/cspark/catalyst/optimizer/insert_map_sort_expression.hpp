@@ -26,23 +26,39 @@ public:
     static Expression::Ptr insert_map_sort_recursively(const Expression::Ptr &, const MapSortBackend &);
 };
 class InsertMapSortInGroupingExpressions final : public Rule<LogicalPlan> {
-public:
-    explicit InsertMapSortInGroupingExpressions(std::shared_ptr<const MapSortBackend> backend)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.InsertMapSortInGroupingExpressions"), backend_(std::move(backend)) {
-        if (!backend_) throw std::invalid_argument("missing native MAP semantics backend");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const MapSortBackend>> fields; };
+    friend struct NodeFactory<InsertMapSortInGroupingExpressions>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const MapSortBackend> backend) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.InsertMapSortInGroupingExpressions");
+        if (!backend) throw std::invalid_argument("missing native MAP semantics backend");
+        return {std::move(rule_name), {access.member(backend)}};
     }
+public:
+    InsertMapSortInGroupingExpressions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const MapSortBackend> backend_;
+    PlanningBorrow<const MapSortBackend> backend() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const MapSortBackend>> fields_;
 };
 class InsertMapSortInRepartitionExpressions final : public Rule<LogicalPlan> {
-public:
-    explicit InsertMapSortInRepartitionExpressions(std::shared_ptr<const MapSortBackend> backend)
-        : Rule("org.apache.spark.sql.catalyst.optimizer.InsertMapSortInRepartitionExpressions"), backend_(std::move(backend)) {
-        if (!backend_) throw std::invalid_argument("missing native MAP semantics backend");
+private:
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const MapSortBackend>> fields; };
+    friend struct NodeFactory<InsertMapSortInRepartitionExpressions>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const MapSortBackend> backend) {
+        auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.InsertMapSortInRepartitionExpressions");
+        if (!backend) throw std::invalid_argument("missing native MAP semantics backend");
+        return {std::move(rule_name), {access.member(backend)}};
     }
+public:
+    InsertMapSortInRepartitionExpressions(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
     Ptr apply(const Ptr &) const override;
 private:
-    const std::shared_ptr<const MapSortBackend> backend_;
+    PlanningBorrow<const MapSortBackend> backend() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    PlanningFields<cppgc::Member<const MapSortBackend>> fields_;
 };
 } // namespace cspark::catalyst

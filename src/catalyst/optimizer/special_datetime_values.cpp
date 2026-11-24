@@ -24,15 +24,15 @@ LogicalPlan::Ptr SpecialDatetimeValues::apply(const Ptr &plan) const {
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::CAST);
     },unknown_rule_id,[&](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
-        const auto cast=std::dynamic_pointer_cast<const Cast>(e);
+        const auto cast=CurrentAccess::get().cast<const Cast>(e);
         if (!cast || !cast->child()->foldable() || cast->child()->data_type().id()!=duckdb::LogicalTypeId::VARCHAR) return {};
         const auto target=cast->data_type();
         if (target!=duckdb::LogicalType::DATE && target!=duckdb::LogicalType::TIMESTAMP && target!=duckdb::LogicalType::TIMESTAMP_TZ) return {};
-        const auto value=converter_->convert(cast);
+        const auto value=converter()->convert(cast);
         if (!value) return {};
         if (value->IsNull() || !value->type().EqualsIncludingCollation(target))
             throw CatalystInternalError("native special datetime converter returned an invalid value",cast->origin());
-        return std::make_shared<Literal>(*value,cast->type_annotations());
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, *value,cast->type_annotations()); }();
     });
 }
 } // namespace cspark::catalyst

@@ -128,7 +128,7 @@ Optimizer::Batch Optimizer::union_batch() const {
     return {"Union", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<CombineUnions>::make(access, services().collapse_project); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopUnion>::make(access); }()}};
 }
 Optimizer::Batch Optimizer::local_relation_early_batch() const {
-    return {"LocalRelation early", optimizer_fixed_point(), {std::make_shared<ConvertToLocalRelation>(services().local_relations), std::make_shared<PropagateEmptyRelation>(services().cast, services().alias_projection), [&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateAttributeNullability>::make(access); }()}};
+    return {"LocalRelation early", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<ConvertToLocalRelation>::make(access, services().local_relations); }(), std::make_shared<PropagateEmptyRelation>(services().cast, services().alias_projection), [&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateAttributeNullability>::make(access); }()}};
 }
 Optimizer::Batch Optimizer::aggregate_batch() const {
     return {"Aggregate", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveLiteralFromGroupExpressions>::make(access); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRepetitionFromGroupExpressions>::make(access); }()}};
@@ -188,7 +188,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("GenerateOptimization", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<GenerateOptimization>::make(access); }(); });
     append("CollapseRepartition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseRepartition>::make(access); }(); });
     append("CollapseProject", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseProject>::make(access, services().collapse_project); }(); });
-    append("OptimizeWindowFunctions", [&] { return std::make_shared<OptimizeWindowFunctions>(services().window_functions); });
+    append("OptimizeWindowFunctions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeWindowFunctions>::make(access, services().window_functions); }(); });
     append("CollapseWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CollapseWindow>::make(access); }(); });
     append("EliminateOffsets", [&] { return std::make_shared<EliminateOffsets>(services().eliminate_offsets); });
     append("EliminateLimits", [&] { return std::make_shared<EliminateLimits>(EliminateLimitsOptions{services().constant_evaluator, services().bind_least}); });
@@ -247,12 +247,12 @@ Optimizer::Batch Optimizer::replace_operators_batch() const {
     const auto backend = services().set_operations;
     if (!backend) throw UnsupportedOptimizerPath("Replace Operators requires native set-operation backend");
     return {"Replace Operators", optimizer_fixed_point(), {
-        std::make_shared<RewriteExceptAll>(backend),
-        std::make_shared<RewriteIntersectAll>(backend),
-        std::make_shared<ReplaceIntersectWithSemiJoin>(backend),
-        std::make_shared<ReplaceExceptWithAntiJoin>(backend),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteExceptAll>::make(access, backend); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteIntersectAll>::make(access, backend); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceIntersectWithSemiJoin>::make(access, backend); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceExceptWithAntiJoin>::make(access, backend); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceDistinctWithAggregate>::make(access); }(),
-        std::make_shared<ReplaceDeduplicateWithAggregate>(backend)}};
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceDeduplicateWithAggregate>::make(access, backend); }()}};
 }
 Optimizer::Batch Optimizer::infer_filters_batch() const {
     const auto &native = services();

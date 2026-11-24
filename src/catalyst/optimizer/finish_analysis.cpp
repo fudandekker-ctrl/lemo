@@ -38,23 +38,23 @@ Optimizer::FinishAnalysis::FinishAnalysis(const Optimizer &owner, FinishAnalysis
             !services.inline_tables || !services.collation_join)
             throw std::invalid_argument("FinishAnalysis requires all native semantic services");
         return RuleList{
-            std::make_shared<EliminateResolvedHint>(*hint_errors_, services.pull_hints_into_subqueries),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateResolvedHint>::make(access, *hint_errors_, services.pull_hints_into_subqueries); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSubqueryAliases>::make(access); }(),
-            std::make_shared<EliminatePipeOperators>(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminatePipeOperators>::make(access); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateView>::make(access); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSQLFunctionNode>::make(access); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceExpressions>::make(access); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteNonCorrelatedExists>::make(access); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<PullOutGroupingExpressions>::make(access); }(),
-            std::make_shared<InsertMapSortInGroupingExpressions>(services.map_sort),
-            std::make_shared<InsertMapSortInRepartitionExpressions>(services.map_sort),
-            std::make_shared<ComputeCurrentTime>(services.current_time),
-            std::make_shared<ReplaceCurrentLike>(owner.catalog_manager()),
-            std::make_shared<SpecialDatetimeValues>(services.special_datetime),
-            std::make_shared<RewriteAsOfJoin>(services.as_of_join),
-            std::make_shared<EvalInlineTables>(services.inline_tables),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<InsertMapSortInGroupingExpressions>::make(access, services.map_sort); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<InsertMapSortInRepartitionExpressions>::make(access, services.map_sort); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<ComputeCurrentTime>::make(access, services.current_time); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceCurrentLike>::make(access, owner.catalog_manager()); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<SpecialDatetimeValues>::make(access, services.special_datetime); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteAsOfJoin>::make(access, services.as_of_join); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<EvalInlineTables>::make(access, services.inline_tables); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceTranspose>::make(access); }(),
-            std::make_shared<RewriteCollationJoin>(services.collation_join)
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteCollationJoin>::make(access, services.collation_join); }()
         };
     }()) {}
 LogicalPlan::Ptr Optimizer::FinishAnalysis::apply(const Ptr &plan) const {
@@ -64,9 +64,9 @@ LogicalPlan::Ptr Optimizer::FinishAnalysis::apply(const Ptr &plan) const {
     return result->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::PLAN_EXPRESSION);
     }, unknown_rule_id, [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-        const auto subquery = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(e);
+        const auto subquery = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(e);
         if (!subquery) return {};
-        const auto rewritten = std::dynamic_pointer_cast<const Subquery>(apply(Subquery::from_expression(*subquery)));
+        const auto rewritten = CurrentAccess::get().cast<const Subquery>(apply(Subquery::from_expression(*subquery)));
         if (!rewritten) throw std::logic_error("FinishAnalysis lost Subquery optimization boundary");
         return subquery->with_new_plan(rewritten->child());
     });

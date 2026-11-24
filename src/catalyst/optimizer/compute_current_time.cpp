@@ -22,18 +22,18 @@
 namespace cspark::catalyst {
 LogicalPlan::Ptr ComputeCurrentTime::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null current time plan");
-    const auto snapshot=provider_->capture();
+    const auto snapshot=provider()->capture();
     if (!snapshot) throw std::logic_error("native current-time provider returned no snapshot");
-    const auto current_time=std::make_shared<Literal>(snapshot->timestamp());
-    const auto timezone=std::make_shared<Literal>(snapshot->timezone());
+    const auto current_time=[&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, snapshot->timestamp()); }();
+    const auto timezone=[&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, snapshot->timezone()); }();
     if (current_time->data_type()!=duckdb::LogicalType::TIMESTAMP_TZ || current_time->nullable() ||
         timezone->data_type()!=duckdb::LogicalType::VARCHAR || timezone->nullable())
         throw std::logic_error("invalid native current-time snapshot");
-    std::unordered_map<std::string,std::shared_ptr<const Literal>> dates,local_timestamps;
+    std::unordered_map<std::string,PlanningBorrow<const Literal>> dates,local_timestamps;
     auto condition=[](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::CURRENT_LIKE);};
     auto cached=[&](auto &cache,const std::string &zone,bool date)->Expression::Ptr {
         const auto found=cache.find(zone); if (found!=cache.end()) return found->second;
-        auto value=std::make_shared<Literal>(date?snapshot->date(zone):snapshot->local_timestamp(zone));
+        auto value=[&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, date?snapshot->date(zone):snapshot->local_timestamp(zone)); }();
         if (value->nullable() || value->data_type()!=(date?duckdb::LogicalType::DATE:duckdb::LogicalType::TIMESTAMP))
             throw std::logic_error("invalid native zoned current-time value");
         cache.emplace(zone,value); return value;
@@ -42,10 +42,10 @@ LogicalPlan::Ptr ComputeCurrentTime::apply(const Ptr &plan) const {
         [&](const Ptr &node)->std::optional<Ptr> {
             return node->transform_all_expressions_with_pruning(condition,unknown_rule_id,
                 [&](const Expression::Ptr &e)->std::optional<Expression::Ptr> {
-                    if (const auto date=dynamic_cast<const CurrentDate *>(e.get())) return cached(dates,date->zone_id(),true);
-                    if (dynamic_cast<const CurrentTimestamp *>(e.get()) || dynamic_cast<const Now *>(e.get())) return current_time;
-                    if (dynamic_cast<const CurrentTimeZone *>(e.get())) return timezone;
-                    if (const auto local=dynamic_cast<const LocalTimestamp *>(e.get())) return cached(local_timestamps,local->zone_id(),false);
+                    if (const auto date=dynamic_cast<const CurrentDate *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return cached(dates,date->zone_id(),true);
+                    if (dynamic_cast<const CurrentTimestamp *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Now *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return current_time;
+                    if (dynamic_cast<const CurrentTimeZone *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return timezone;
+                    if (const auto local=dynamic_cast<const LocalTimestamp *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return cached(local_timestamps,local->zone_id(),false);
                     return {};
                 });
         });
