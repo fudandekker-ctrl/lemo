@@ -21,12 +21,16 @@
 #include "cspark/catalyst/catalog/lookup_catalog.hpp"
 namespace cspark::catalyst {
 class ResolveCatalogs final : public Rule<LogicalPlan>, public LookupCatalog {
+    struct GCArgs { std::string name;LookupBaseGCArgs lookup;std::tuple<cppgc::Member<const CatalogManager>> fields; };
+    friend struct NodeFactory<ResolveCatalogs>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const CatalogManager>,LookupCatalogSettings = {});
 public:
-    explicit ResolveCatalogs(std::shared_ptr<CatalogManager>, LookupCatalogSettings = {});
+    ResolveCatalogs(PlanningOwnerAccess &access,GCArgs &&args) noexcept:Rule(access,std::move(args.name)),LookupCatalog(access,std::move(args.lookup)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule::Trace(v);LookupCatalog::Trace(v);fields_.Trace(v); }
     Ptr apply(const Ptr &) const override;
 protected:
-    CatalogManager &catalog_manager() const override { return *catalog_manager_; }
+    PlanningBorrow<const CatalogManager> catalog_manager() const override {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
 private:
-    const std::shared_ptr<CatalogManager> catalog_manager_;
+    PlanningFields<cppgc::Member<const CatalogManager>> fields_;
 };
 } // namespace cspark::catalyst

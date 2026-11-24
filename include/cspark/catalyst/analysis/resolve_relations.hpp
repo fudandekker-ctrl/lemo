@@ -21,12 +21,17 @@
 namespace cspark::catalyst {
 // Analyzer.scala's nested ResolveRelations. Default Analyzer batch assembly is separate.
 class ResolveRelations final : public Rule<LogicalPlan> {
+    struct GCArgs { std::string name; std::tuple<cppgc::Member<const RelationResolution>> fields; };
+    friend struct NodeFactory<ResolveRelations>;
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const RelationResolution>);
 public:
-    explicit ResolveRelations(std::shared_ptr<RelationResolution>);
+    ResolveRelations(PlanningOwnerAccess &access,GCArgs &&args) noexcept:Rule(access,std::move(args.name)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule::Trace(v);fields_.Trace(v); }
     Ptr apply(const Ptr &) const override;
-    std::optional<Ptr> resolve_relation(const std::shared_ptr<const UnresolvedRelation> &,
+    std::optional<Ptr> resolve_relation(const PlanningBorrow<const UnresolvedRelation> &,
                                       std::optional<TimeTravelSpec> = {}) const;
 private:
-    const std::shared_ptr<RelationResolution> relation_resolution_;
+    PlanningBorrow<const RelationResolution> relation_resolution() const {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
+    PlanningFields<cppgc::Member<const RelationResolution>> fields_;
 };
 } // namespace cspark::catalyst

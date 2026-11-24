@@ -21,36 +21,38 @@
 #include "cspark/catalyst/plans/logical/v2_commands.hpp"
 #include "cspark/catalyst/catalog/supports_namespaces.hpp"
 namespace cspark::catalyst {
-ResolveCatalogs::ResolveCatalogs(std::shared_ptr<CatalogManager> catalog, LookupCatalogSettings settings)
-    : Rule("org.apache.spark.sql.catalyst.analysis.ResolveCatalogs"), LookupCatalog(std::move(settings)), catalog_manager_(std::move(catalog)) {
-    if (!catalog_manager_) throw std::invalid_argument("null ResolveCatalogs catalog manager");
+ResolveCatalogs::GCArgs ResolveCatalogs::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,LookupCatalogSettings settings) {
+    std::string name="org.apache.spark.sql.catalyst.analysis.ResolveCatalogs";
+    auto lookup=prepare_lookup_base(access,std::move(settings));
+    if (!catalog) throw std::invalid_argument("null ResolveCatalogs catalog manager");
+    return {std::move(name),std::move(lookup),{access.member(catalog)}};
 }
 LogicalPlan::Ptr ResolveCatalogs::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolveCatalogs plan");
     return plan->resolve_operators_down([&](const Ptr &node) -> std::optional<Ptr> {
         // Source variable parent cases must precede generic identifier descent.
-        if ((dynamic_cast<const CreateVariable *>(node.get()) || dynamic_cast<const DropVariable *>(node.get())) &&
-            dynamic_cast<const UnresolvedIdentifier *>(node->children()[0].get()))
+        if ((dynamic_cast<const CreateVariable *>(&*node) || dynamic_cast<const DropVariable *>(&*node)) &&
+            dynamic_cast<const UnresolvedIdentifier *>(&*node->children()[0]))
             throw UnsupportedAnalysisPath("ResolveCatalogs variable qualification and SQL scripting");
-        if (const auto *id = dynamic_cast<const UnresolvedIdentifier *>(node.get())) {
+        if (const auto *id = dynamic_cast<const UnresolvedIdentifier *>(&*node)) {
             if (id->name_parts().empty()) throw std::invalid_argument("empty catalog identifier");
-            if (id->allow_temp() && catalog_manager_->v1_session_catalog->is_temp_view(id->name_parts())) {
+            if (id->allow_temp() && catalog_manager()->v1_session_catalog()->is_temp_view(id->name_parts())) {
                 auto parts = id->name_parts(); auto name = parts.back(); parts.pop_back();
-                return std::make_shared<ResolvedIdentifier>(FakeSystemCatalog::instance(), Identifier::of(std::move(parts), std::move(name)));
+                return NodeFactory<ResolvedIdentifier>::make(CurrentAccess::get(), FakeSystemCatalog::instance(), Identifier::of(std::move(parts), std::move(name)));
             }
             const auto located = catalog_and_identifier(id->name_parts());
-            return std::make_shared<ResolvedIdentifier>(located->first, located->second);
+            return NodeFactory<ResolvedIdentifier>::make(CurrentAccess::get(), located->first, located->second);
         }
-        if (dynamic_cast<const CurrentNamespace *>(node.get()))
-            return std::make_shared<ResolvedNamespace>(current_catalog(), catalog_manager_->current_namespace());
-        if (const auto *ns = dynamic_cast<const UnresolvedNamespace *>(node.get())) {
+        if (dynamic_cast<const CurrentNamespace *>(&*node))
+            return NodeFactory<ResolvedNamespace>::make(CurrentAccess::get(), current_catalog(), catalog_manager()->current_namespace());
+        if (const auto *ns = dynamic_cast<const UnresolvedNamespace *>(&*node)) {
             auto located = ns->multipart_identifier().empty()
                 ? std::make_pair(current_catalog(), std::vector<std::string>{})
                 : catalog_and_namespace(ns->multipart_identifier());
             ResolvedNamespace::Properties metadata;
-            const auto capability = std::dynamic_pointer_cast<SupportsNamespaces>(located.first);
+            const auto capability = CurrentAccess::get().cast<const SupportsNamespaces>(located.first);
             if (capability && ns->fetch_metadata()) metadata = capability->load_namespace_metadata(located.second);
-            return std::make_shared<ResolvedNamespace>(std::move(located.first), std::move(located.second), std::move(metadata));
+            return NodeFactory<ResolvedNamespace>::make(CurrentAccess::get(), std::move(located.first), std::move(located.second), std::move(metadata));
         }
         return {};
     });
