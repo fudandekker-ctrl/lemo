@@ -16,13 +16,16 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include <memory>
 #include "cspark/catalyst/util/case_insensitive_string_map.hpp"
 namespace cspark::catalyst {
-class CatalogPlugin {
+class CatalogPlugin : public execution::PlanningHeapObject {
+protected:
+    explicit CatalogPlugin(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~CatalogPlugin() = default;
-    virtual void initialize(std::string name, CaseInsensitiveStringMap options) = 0;
+    virtual void initialize(std::string name, CaseInsensitiveStringMap options) const = 0;
     virtual std::string name() const = 0;
     virtual std::vector<std::string> default_namespace() const { return {}; }
 };

@@ -20,9 +20,11 @@
 namespace cspark::catalyst {
 // Fixed ScanBuilder.java:31-33. Mutable, per-scan construction only; optional
 // pushdown interfaces can qualify changes before publishing the immutable Scan.
-class ScanBuilder {
+class ScanBuilder : public execution::PlanningHeapObject {
+protected:
+    explicit ScanBuilder(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~ScanBuilder() = default;
-    virtual Scan::Ptr build() = 0;
+    virtual Scan::Ptr build() const = 0;
 };
 } // namespace cspark::catalyst

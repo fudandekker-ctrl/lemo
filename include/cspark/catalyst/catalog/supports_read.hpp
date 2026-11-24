@@ -22,8 +22,9 @@
 namespace cspark::catalyst {
 // Fixed SupportsRead.java:33-42. Read support and the BATCH_READ capability are
 // separate checks. This factory cannot discover latest during Task replay.
-class SupportsRead : public virtual Table {
+class SupportsRead : public cppgc::GarbageCollectedMixin {
 public:
-    virtual std::unique_ptr<ScanBuilder> new_scan_builder(const CaseInsensitiveStringMap &) const = 0;
+    void Trace(cppgc::Visitor *) const override {}
+    virtual PlanningBorrow<const ScanBuilder> new_scan_builder(const CaseInsensitiveStringMap &) const = 0;
 };
 } // namespace cspark::catalyst

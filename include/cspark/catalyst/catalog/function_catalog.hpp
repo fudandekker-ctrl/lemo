@@ -20,11 +20,12 @@
 #include "cspark/catalyst/catalog/identifier.hpp"
 #include "cspark/catalyst/catalog/functions/function.hpp"
 namespace cspark::catalyst {
-class FunctionCatalog : public virtual CatalogPlugin {
+class FunctionCatalog : public cppgc::GarbageCollectedMixin {
 public:
+    void Trace(cppgc::Visitor *) const override {}
     virtual std::vector<std::shared_ptr<const Identifier>> list_functions(const std::vector<std::string> &) const = 0;
-    virtual std::shared_ptr<const UnboundFunction> load_function(const Identifier &) const = 0;
+    virtual PlanningBorrow<const UnboundFunction> load_function(const Identifier &) const = 0;
     virtual bool function_exists(const Identifier &) const;
 };
-std::shared_ptr<FunctionCatalog> as_function_catalog(const std::shared_ptr<CatalogPlugin> &);
+PlanningBorrow<const FunctionCatalog> as_function_catalog(const PlanningBorrow<const CatalogPlugin> &);
 } // namespace cspark::catalyst

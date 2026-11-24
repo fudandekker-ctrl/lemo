@@ -17,16 +17,21 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/expressions/struct_field.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include <memory>
 namespace cspark::catalyst {
 struct PlanSchema;
-class Function {
+class Function : public execution::PlanningHeapObject {
+protected:
+    explicit Function(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     virtual ~Function() = default;
     virtual std::string name() const = 0;
 };
 // Type/qualification metadata only; there is no row invocation API.
 class BoundFunction : public Function {
+protected:
+    explicit BoundFunction(PlanningOwnerAccess &access) noexcept : Function(access) {}
 public:
     virtual std::vector<AnnotatedType> input_types() const = 0;
     virtual AnnotatedType result_type() const = 0;
@@ -35,8 +40,10 @@ public:
     virtual std::string canonical_name() const;
 };
 class UnboundFunction : public Function {
+protected:
+    explicit UnboundFunction(PlanningOwnerAccess &access) noexcept : Function(access) {}
 public:
-    virtual std::shared_ptr<const BoundFunction> bind(const PlanSchema &) const = 0;
+    virtual PlanningBorrow<const BoundFunction> bind(const PlanSchema &) const = 0;
     virtual std::string description() const = 0;
 };
 } // namespace cspark::catalyst

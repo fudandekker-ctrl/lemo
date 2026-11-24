@@ -19,31 +19,31 @@
 #include "cspark/catalyst/plans/query_plan.hpp"
 #include "cspark/catalyst/analysis/check_analysis.hpp"
 namespace cspark::catalyst {
-Column::Ptr Column::create(std::string name, AnnotatedType type, bool nullable) {
-    return create(std::move(name), std::move(type), nullable, std::nullopt, std::nullopt);
+Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable) {
+    return create(access, std::move(name), std::move(type), nullable, std::nullopt, std::nullopt);
 }
-Column::Ptr Column::create(std::string name, AnnotatedType type, bool nullable,
+Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable,
         std::optional<std::string> comment, std::optional<std::string> metadata_json) {
-    return std::make_shared<ColumnImpl>(std::move(name), std::move(type), nullable,
-        std::move(comment), nullptr, std::nullopt, nullptr, std::move(metadata_json));
+    return NodeFactory<ColumnImpl>::make(access, std::move(name), std::move(type), nullable,
+        std::move(comment), std::shared_ptr<const ColumnDefaultValue>{}, std::nullopt, std::shared_ptr<const IdentityColumnSpec>{}, std::move(metadata_json));
 }
-Column::Ptr Column::create(std::string name, AnnotatedType type, bool nullable,
+Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable,
         std::optional<std::string> comment, std::shared_ptr<const ColumnDefaultValue> value,
         std::optional<std::string> metadata_json) {
-    return std::make_shared<ColumnImpl>(std::move(name), std::move(type), nullable,
-        std::move(comment), std::move(value), std::nullopt, nullptr, std::move(metadata_json));
+    return NodeFactory<ColumnImpl>::make(access, std::move(name), std::move(type), nullable,
+        std::move(comment), std::move(value), std::nullopt, std::shared_ptr<const IdentityColumnSpec>{}, std::move(metadata_json));
 }
-Column::Ptr Column::create(std::string name, AnnotatedType type, bool nullable,
+Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable,
         std::optional<std::string> comment, std::string generation,
         std::optional<std::string> metadata_json) {
-    return std::make_shared<ColumnImpl>(std::move(name), std::move(type), nullable,
-        std::move(comment), nullptr, std::move(generation), nullptr, std::move(metadata_json));
+    return NodeFactory<ColumnImpl>::make(access, std::move(name), std::move(type), nullable,
+        std::move(comment), std::shared_ptr<const ColumnDefaultValue>{}, std::move(generation), std::shared_ptr<const IdentityColumnSpec>{}, std::move(metadata_json));
 }
-Column::Ptr Column::create(std::string name, AnnotatedType type, bool nullable,
+Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable,
         std::optional<std::string> comment, std::shared_ptr<const IdentityColumnSpec> identity,
         std::optional<std::string> metadata_json) {
-    return std::make_shared<ColumnImpl>(std::move(name), std::move(type), nullable,
-        std::move(comment), nullptr, std::nullopt, std::move(identity), std::move(metadata_json));
+    return NodeFactory<ColumnImpl>::make(access, std::move(name), std::move(type), nullable,
+        std::move(comment), std::shared_ptr<const ColumnDefaultValue>{}, std::nullopt, std::move(identity), std::move(metadata_json));
 }
 std::vector<Column::Ptr> Table::columns() const {
     // Do not silently drop default/generated/identity/custom field metadata.

@@ -26,9 +26,10 @@ enum class TableCatalogCapability {
     SUPPORTS_CREATE_TABLE_WITH_GENERATED_COLUMNS, SUPPORT_COLUMN_DEFAULT_VALUE,
     SUPPORTS_CREATE_TABLE_WITH_IDENTITY_COLUMNS
 };
-class TableCatalog : public virtual CatalogPlugin {
+class TableCatalog : public cppgc::GarbageCollectedMixin {
 public:
-    using TablePtr = std::shared_ptr<const Table>;
+    void Trace(cppgc::Visitor *) const override {}
+    using TablePtr = PlanningBorrow<const Table>;
     using Partitions = std::vector<std::shared_ptr<const Transform>>;
     using Properties = std::map<std::string, std::string>;
     inline static constexpr const char *PROP_LOCATION = "location";
@@ -45,16 +46,16 @@ public:
     virtual TablePtr load_table(const Identifier &id, const std::set<TableWritePrivilege> &) const { return load_table(id); }
     virtual TablePtr load_table(const Identifier &, const std::string &version) const;
     virtual TablePtr load_table(const Identifier &, int64_t timestamp) const;
-    virtual void invalidate_table(const Identifier &) {}
+    virtual void invalidate_table(const Identifier &) const {}
     virtual bool table_exists(const Identifier &) const;
-    virtual TablePtr create_table(const Identifier &, const PlanSchema &, const Partitions &, const Properties &);
-    virtual TablePtr create_table(const Identifier &, const std::vector<Column::Ptr> &, const Partitions &, const Properties &);
+    virtual TablePtr create_table(const Identifier &, const PlanSchema &, const Partitions &, const Properties &) const;
+    virtual TablePtr create_table(const Identifier &, const std::vector<Column::Ptr> &, const Partitions &, const Properties &) const;
     virtual bool use_nullable_query_schema() const { return true; }
     // Implementations must apply changes in order and reject the whole batch atomically.
     virtual TablePtr alter_table(const Identifier &, const std::vector<std::shared_ptr<const TableChange>> &) = 0;
-    virtual bool drop_table(const Identifier &) = 0;
-    virtual bool purge_table(const Identifier &);
-    virtual void rename_table(const Identifier &, const Identifier &) = 0;
+    virtual bool drop_table(const Identifier &) const = 0;
+    virtual bool purge_table(const Identifier &) const;
+    virtual void rename_table(const Identifier &, const Identifier &) const = 0;
 };
-std::shared_ptr<TableCatalog> as_table_catalog(const std::shared_ptr<CatalogPlugin> &);
+PlanningBorrow<const TableCatalog> as_table_catalog(const PlanningBorrow<const CatalogPlugin> &);
 } // namespace cspark::catalyst

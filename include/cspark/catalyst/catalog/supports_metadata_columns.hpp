@@ -19,8 +19,9 @@
 #include "cspark/catalyst/catalog/table.hpp"
 namespace cspark::catalyst {
 class MetadataColumn;
-class SupportsMetadataColumns : public virtual Table {
+class SupportsMetadataColumns : public cppgc::GarbageCollectedMixin {
 public:
+    void Trace(cppgc::Visitor *) const override {}
     virtual std::vector<std::shared_ptr<const MetadataColumn>> metadata_columns() const = 0;
     virtual bool can_rename_conflicting_metadata_columns() const { return false; }
 };

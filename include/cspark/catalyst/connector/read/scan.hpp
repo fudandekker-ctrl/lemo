@@ -27,9 +27,11 @@ public:
 // Fixed Scan.java:45-82. build() publishes a fixed query-owned description;
 // read_schema does not execute or select files. Concrete providers must preserve
 // its field layout throughout native Task binding and retry.
-class Scan {
+class Scan : public execution::PlanningHeapObject {
+protected:
+    explicit Scan(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
-    using Ptr = std::shared_ptr<const Scan>;
+    using Ptr = PlanningBorrow<const Scan>;
     virtual ~Scan() = default;
     virtual PlanSchema read_schema() const = 0;
     virtual std::string description() const { return "Scan"; }

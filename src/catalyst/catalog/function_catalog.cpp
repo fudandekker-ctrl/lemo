@@ -45,9 +45,10 @@ bool FunctionCatalog::function_exists(const Identifier &id) const {
     try { load_function(id); return true; }
     catch (const NoSuchFunctionException &) { return false; }
 }
-std::shared_ptr<FunctionCatalog> as_function_catalog(const std::shared_ptr<CatalogPlugin> &plugin) {
+PlanningBorrow<const FunctionCatalog> as_function_catalog(const PlanningBorrow<const CatalogPlugin> &plugin) {
     if (!plugin) throw std::invalid_argument("null function catalog plugin");
-    const auto catalog = std::dynamic_pointer_cast<FunctionCatalog>(plugin);
+    auto access = execution::CurrentAccess::get();
+    const auto catalog = access.cast<const FunctionCatalog>(plugin);
     if (!catalog) throw QueryCompilationErrors::missing_catalog_ability_error(plugin->name(), "functions");
     return catalog;
 }

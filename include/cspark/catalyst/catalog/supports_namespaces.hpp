@@ -20,8 +20,9 @@
 #include "cspark/catalyst/catalog/catalog_errors.hpp"
 namespace cspark::catalyst {
 class NamespaceChange;
-class SupportsNamespaces : public virtual CatalogPlugin {
+class SupportsNamespaces : public cppgc::GarbageCollectedMixin {
 public:
+    void Trace(cppgc::Visitor *) const override {}
     using Namespace = std::vector<std::string>;
     using Properties = std::map<std::string, std::string>;
     inline static constexpr const char *PROP_LOCATION = "location", *PROP_COMMENT = "comment", *PROP_OWNER = "owner";
@@ -32,8 +33,8 @@ public:
         try { load_namespace_metadata(parts); return true; }
         catch (const NoSuchNamespaceException &) { return false; }
     }
-    virtual void create_namespace(const Namespace &, const Properties &) = 0;
-    virtual void alter_namespace(const Namespace &, const std::vector<std::shared_ptr<const NamespaceChange>> &) = 0;
-    virtual bool drop_namespace(const Namespace &, bool cascade) = 0;
+    virtual void create_namespace(const Namespace &, const Properties &) const = 0;
+    virtual void alter_namespace(const Namespace &, const std::vector<std::shared_ptr<const NamespaceChange>> &) const = 0;
+    virtual bool drop_namespace(const Namespace &, bool cascade) const = 0;
 };
 } // namespace cspark::catalyst

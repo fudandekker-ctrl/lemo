@@ -16,15 +16,18 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
+#include "cspark/catalyst/trees/planning_fields.hpp"
 #include <memory>
 #include <string>
 #include <vector>
 namespace cspark::catalyst {
 // Fixed InputPartition.java:24-54. This is an owned, replayable input split,
 // never a reader, live handle, row payload, or another plan serialization layer.
-class InputPartition {
+class InputPartition : public execution::PlanningHeapObject {
+protected:
+    explicit InputPartition(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
-    using Ptr = std::shared_ptr<const InputPartition>;
+    using Ptr = PlanningBorrow<const InputPartition>;
     virtual ~InputPartition() = default;
     virtual std::vector<std::string> preferred_locations() const { return {}; }
 };

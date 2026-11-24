@@ -24,9 +24,11 @@ namespace cspark::catalyst {
 // backend, outside this metadata API: it binds the fixed partition directly
 // into the Task's native input subtree. No JVM-style row reader, fake factory,
 // additional file list, or second input codec is introduced here.
-class Batch {
+class Batch : public execution::PlanningHeapObject {
+protected:
+    explicit Batch(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
-    using Ptr = std::shared_ptr<const Batch>;
+    using Ptr = PlanningBorrow<const Batch>;
     using Partitions = std::vector<InputPartition::Ptr>;
     virtual ~Batch() = default;
     virtual Partitions plan_input_partitions() const = 0;

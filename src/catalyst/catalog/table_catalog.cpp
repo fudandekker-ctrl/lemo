@@ -35,19 +35,20 @@ bool TableCatalog::table_exists(const Identifier &id) const {
     catch (const NoSuchTableException &) { return false; }
 }
 TableCatalog::TablePtr TableCatalog::create_table(const Identifier &, const PlanSchema &,
-        const Partitions &, const Properties &) {
+        const Partitions &, const Properties &) const {
     throw std::logic_error("You must override one `createTable`. It's preferred to not override the deprecated one.");
 }
 TableCatalog::TablePtr TableCatalog::create_table(const Identifier &id, const std::vector<Column::Ptr> &columns,
-        const Partitions &partitions, const Properties &properties) {
+        const Partitions &partitions, const Properties &properties) const {
     return create_table(id, CatalogV2Util::v2_columns_to_struct_type(columns), partitions, properties);
 }
-bool TableCatalog::purge_table(const Identifier &) {
+bool TableCatalog::purge_table(const Identifier &) const {
     throw UnsupportedAnalysisPath("TableCatalog.purgeTable: UNSUPPORTED_FEATURE.PURGE_TABLE");
 }
-std::shared_ptr<TableCatalog> as_table_catalog(const std::shared_ptr<CatalogPlugin> &plugin) {
+PlanningBorrow<const TableCatalog> as_table_catalog(const PlanningBorrow<const CatalogPlugin> &plugin) {
     if (!plugin) throw std::invalid_argument("null table catalog plugin");
-    const auto catalog = std::dynamic_pointer_cast<TableCatalog>(plugin);
+    auto access = execution::CurrentAccess::get();
+    const auto catalog = access.cast<const TableCatalog>(plugin);
     if (!catalog) throw QueryCompilationErrors::missing_catalog_ability_error(plugin->name(), "tables");
     return catalog;
 }

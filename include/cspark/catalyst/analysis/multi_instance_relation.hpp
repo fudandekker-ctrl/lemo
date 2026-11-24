@@ -16,7 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include <memory>
+#include "cspark/execution/planning_heap.hpp"
 namespace cspark::catalyst {
 class LogicalPlan;
 // Source analysis/MultiInstanceRelation.scala. This is a planning-node trait,
@@ -24,6 +24,6 @@ class LogicalPlan;
 class MultiInstanceRelation {
 public:
     virtual ~MultiInstanceRelation() = default;
-    virtual std::shared_ptr<const LogicalPlan> new_instance() const = 0;
+    virtual execution::PlanningBorrow<const LogicalPlan> new_instance() const = 0;
 };
 } // namespace cspark::catalyst
