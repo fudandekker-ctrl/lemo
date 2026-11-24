@@ -586,6 +586,7 @@ cspark_label_tests(storage
   metadata_runtime s3_scan s3_write
 )
 cspark_label_tests(plan
+  planning_failure_value
   catalyst_limit_push_down_window
   catalyst_push_foldable_into_branches
   catalyst_optimize_window_functions

@@ -101,12 +101,12 @@ public:
             // This is QueryExecution's real identity. It is not an invented
             // coordinator query/request ID and is never used for scheduling.
             record.field("query_execution_id", query.id());
-              try {
-                catch (const c::AnalysisException &error) {
-                    record.field("condition", error.condition).field("sqlstate", error.sql_state).field("message", error.what());
-                } catch (const std::exception &error) { record.field("message", error.what()); }
-                catch (...) { record.field("non_standard_exception", uint64_t(1)); }
-                emit_log(std::clog, std::move(record));
+            try { std::rethrow_exception(failure); }
+            catch (const c::AnalysisException &error) {
+                record.field("condition", error.condition).field("sqlstate", error.sql_state).field("message", error.what());
+            } catch (const std::exception &error) { record.field("message", error.what()); }
+            catch (...) { record.field("non_standard_exception", uint64_t(1)); }
+            emit_log(std::clog, std::move(record));
         });
     }
 };
@@ -186,7 +186,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
         return planning_owner_->invoke([&] {
             try {
                 auto scope = util::ThreadContext::is_bound() ?
-                PlanningRequestContext::activate_current(context_, query_conf) : request.activate();
+                    PlanningRequestContext::activate_current(context_, query_conf) : request.activate();
                 check_cancelled();
                 auto connection = std::make_shared<duckdb::Connection>(runtime_->database());
                 auto logical = build_catalyst_query(*connection, query, make_native_fixed_read_builder(std::move(fixed), std::move(split)));
@@ -195,7 +195,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 validate_native_optimizer_read_plan(*connection, logical, c::OptimizerReadPhase::Before);
                 check_cancelled();
                 auto native_session = NativeReadSession::create(connection, catalog_, hints_, query_conf, experimental_, planning_services_,
-                diagnostics_, NativeReadCachePolicy::DisabledRegistration, std::move(options));
+                    diagnostics_, NativeReadCachePolicy::DisabledRegistration, std::move(options));
                 auto execution = native_session->execute_plan(std::move(logical));
                 auto rdd = execution->to_rdd();
                 check_cancelled();

@@ -464,3 +464,5 @@ owner执行切片接线已纳入下一完整提交：native application同步own
 统计负责人独立交付fixed Scan→SupportsReportStatistics→原ScanRelation Statistics/CBO限定完整包：6源码/测试文件，rows-only来源、unknown/zero/溢出、缓存/clone与真实三Scan原CBO消费测试已写，未构建/测试/审查。本地提交不改变默认CBO配置，不计完整统计模块关闭；原owner catalyst-catalog同步，字节/列统计策略留原待办。
 
 生产entry并发测试包已补：同一真实application的两个caller并发提交，各自成功→失败→成功，检查同一owner、SQLConf/dynamic/props/callsite隔离、原SQLSTATE消息与caller恢复。仍未执行。当前切片代码与测试准备已收敛，可以开始一次正式入口集中构建和范围选择，独立审查固定最终快照，不逐提交重复验证。
+
+集中准备首次在CMake登记阶段停止：planning_failure_value缺plan owner标签，尚未编译/测试。独立审查同时指出native_read_planning日志try块被集成编辑误改；已恢复原日志体并补标签，修订后继续原范围集中验证。原失败报告保留，不归产品测试失败或通过。
