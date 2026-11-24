@@ -101,6 +101,7 @@ public:
     void Trace(cppgc::Visitor *) const override;
 private:
     friend struct NodeFactory<PlanningFailure>;
+    friend class PlanningFailureHandle;
     using Stored = PlanningFields<uint64_t, std::optional<PlanningFailureValue>, std::string,
         cppgc::Member<const AnyTreeNode>, cppgc::Member<const PlanningFailure>,
         std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>>;

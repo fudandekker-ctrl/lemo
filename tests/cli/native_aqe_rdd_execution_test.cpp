@@ -571,10 +571,17 @@ void run(const Directory &directory) {
     rejects([&]{host->shuffle_statistics(selected_source,port);});
     host->close({});host.reset();
     auto pending=factory(observed->definitions.front());
+    planning_heap->collect(); // The pending source Outcome is retained by the real producer guard.
     pending->close(std::make_exception_ptr(std::runtime_error("query cancelled before Shuffle completion")));
     rejects([&]{pending->completed(selected_source->statistics.stage_id,selected_source);});
     rejects([&]{pending->shuffle_statistics(selected_source,port);});
     pending.reset();
+    auto cancelled_pending = factory(observed->definitions.front());
+    const auto cancelled_error = std::make_exception_ptr(Cancelled());
+    cancelled_pending->close(cancelled_error); // Direct call proves settlement does not hide a capture failure.
+    cancelled_pending->close(cancelled_error);
+    rejects([&] { cancelled_pending->completed(selected_source->statistics.stage_id, selected_source); });
+    cancelled_pending.reset();
     auto survivor = factory(observed->definitions.front());
     // Factory and each observer retain the same actual managed Exchange independently.
     std::vector<std::weak_ptr<NativePlanningRuntime>> runtimes;
@@ -599,7 +606,7 @@ void run(const Directory &directory) {
     rejects([&] { planning_heap->close(); });
     survivor->close({});
     // Drop the application-equivalent heap facade first. The observer's native
-    // dispatcher lease keeps Control alive until owner-side registry cleanup.
+    // dispatcher lease keeps Control alive until producer settlement and root release.
     planning_heap.reset();
     survivor->close({});
     survivor.reset();

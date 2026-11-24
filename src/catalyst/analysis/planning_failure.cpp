@@ -20,12 +20,16 @@ uint64_t allocate_identity() {
 }
 bool builtin_native_error(const std::exception &error) {
     const auto &type = typeid(error);
+    if (type == typeid(std::system_error)) {
+        const auto &category = static_cast<const std::system_error &>(error).code().category();
+        return &category == &std::generic_category() || &category == &std::system_category();
+    }
     return type == typeid(std::runtime_error) || type == typeid(std::logic_error) ||
         type == typeid(std::invalid_argument) || type == typeid(std::domain_error) ||
         type == typeid(std::length_error) || type == typeid(std::out_of_range) ||
         type == typeid(std::range_error) || type == typeid(std::overflow_error) ||
         type == typeid(std::underflow_error) || type == typeid(std::bad_cast) ||
-        type == typeid(std::bad_typeid) || type == typeid(std::system_error);
+        type == typeid(std::bad_typeid);
 }
 
 }
@@ -71,7 +75,18 @@ execution::PlanningDispatcher PlanningFailureHandle::owner() const {
 }
 [[noreturn]] void PlanningFailureHandle::rethrow() const {
     if (!*this) throw std::logic_error("empty planning failure handle");
-    owner().invoke([this](execution::PlanningOwnerAccess &access) { PlanningFailure::rethrow(access, local(access)); });
+    std::exception_ptr native;
+    std::optional<PlanningFailureAdapter> adapter;
+    owner().invoke([&](execution::PlanningOwnerAccess &access) {
+        const auto failure = local(access);
+        if (failure->fields_.get<5>()) native = failure->fields_.get<5>()->get().exception();
+        else adapter = failure->fields_.get<6>();
+    });
+    // No managed Borrow crosses this boundary and the owner's packaged future
+    // never temporarily stores a thrown typed facade with its external Root.
+    if (native) std::rethrow_exception(native);
+    if (!adapter || !adapter->rethrow) throw std::logic_error("planning failure lost its typed adapter");
+    adapter->rethrow(*this);
     std::terminate();
 }
 PlanningFailure::Ptr PlanningFailureHandle::local(execution::PlanningOwnerAccess &access) const {
@@ -168,7 +183,6 @@ PlanningFailure::Ptr PlanningFailure::capture_native(execution::PlanningOwnerAcc
     if (!error) throw std::invalid_argument("native planning failure capture requires an actual exception");
     try { std::rethrow_exception(error); }
     catch (const std::bad_alloc &) { throw; }
-    catch (const cspark::Cancelled &) { throw; }
     catch (const std::exception &native) {
         witness.validate(error);
         auto leaf = qualify_native(NativePlanningError(error, witness));

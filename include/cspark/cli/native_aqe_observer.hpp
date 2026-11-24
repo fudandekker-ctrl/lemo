@@ -15,11 +15,11 @@ using NativeMaterializationObserverFactory = std::function<
     std::unique_ptr<AdaptiveMaterializationObserver>(std::shared_ptr<const ExecutionPlanSnapshot>)>;
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     std::vector<NativeShuffleQueryStageBinding> bindings);
-// Register actual PP metadata on its owner. Returned factories and observers
-// carry opaque tokens only; every graph operation and final release stays there.
-// Must be called on the same heap owner as lowering. Each factory invocation
-// creates independent cells. Native leases keep that host alive and reject
-// explicit close until owner-side registry release; proxies cannot stop it.
+// Export actual PP metadata as explicit external roots on the lowering owner.
+// Managed factory/state fields hold Members only; native submissions hold an
+// opaque non-retaining identity and wake signal. Each observer creates its own
+// Outcome and independent event-publication cells on that same owner. External
+// roots and native leases reject heap close until all consumers release them.
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     std::vector<NativeShuffleQueryStageBinding> bindings,
     execution::PlanningDispatcher owner);

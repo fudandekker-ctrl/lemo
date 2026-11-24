@@ -1,7 +1,9 @@
 #pragma once
 #include "cspark/catalyst/trees/planning_native.hpp"
 #include "cspark/rdd/map_output_statistics.hpp"
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace cspark::execution::adaptive {
 // The producer mints the immutable statistics and their standard control block

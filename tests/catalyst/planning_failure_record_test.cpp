@@ -6,6 +6,7 @@
 #include "cspark/catalyst/catalog/catalog_errors.hpp"
 #include <atomic>
 #include <iostream>
+#include <system_error>
 
 struct FailureTestFacts { std::atomic<int> calls{0}, destroyed{0}; };
 class ReviewedNativeError;
@@ -366,9 +367,41 @@ void external_native_witness_rejects_unknown_graph_and_nested_payloads() {
     unknown={};received={};outside={};nested={};host.collect();host.close();
 }
 
+class RootBearingCategory final : public std::error_category {
+public:
+    explicit RootBearingCategory(PlanningFailureHandle root) : root_(std::move(root)) {}
+    const char *name() const noexcept override { return "root-bearing custom category"; }
+    std::string message(int) const override { return "unreviewed category payload"; }
+private:
+    PlanningFailureHandle root_;
+};
+void system_error_requires_stock_category_provenance() {
+    PlanningHeapHost host;
+    for (const auto *stock : {&std::generic_category(), &std::system_category()}) {
+        auto original = std::make_exception_ptr(std::system_error(std::error_code(7,*stock),"stock native category"));
+        std::exception_ptr received;
+        try { host.invoke([&](PlanningOwnerAccess &access) {
+            auto record=PlanningFailure::capture(access,original);PlanningFailure::rethrow(access,record);
+        }); } catch (...) { received=std::current_exception(); }
+        check(received==original,"standard generic/system native categories lost original exception identity");
+    }
+    std::shared_ptr<RootBearingCategory> category;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        category = std::make_shared<RootBearingCategory>(PlanningFailure::export_handle(access,
+            PlanningFailure::capture(access, std::make_exception_ptr(std::runtime_error("actual category Root")))));
+    });
+    auto original = std::make_exception_ptr(std::system_error(std::error_code(7,*category),"custom native category"));
+    std::exception_ptr received;
+    try { host.invoke([&](PlanningOwnerAccess &access) { (void)PlanningFailure::capture(access,original); }); }
+    catch (...) { received=std::current_exception(); }
+    check(received==original,"exact system_error cannot hide an unreviewed virtual category behind builtin eligibility");
+    rejects([&]{host.close();});
+    original={};received={};category.reset();host.collect();host.close();
+}
+
 }
 int main() {
-    try { retained_record_and_actual_plan(); allocation_failure_retries_without_publishing_failure(); native_error_identity_and_closed_adapter(); single_source_native_leaf_preserves_exact_exception(); actual_catalog_failure_hierarchy(); catalog_leaf_preserves_actual_plan_cause_and_origin(); external_native_witness_preserves_original_object(); external_native_witness_rejects_unknown_graph_and_nested_payloads(); }
+    try { retained_record_and_actual_plan(); allocation_failure_retries_without_publishing_failure(); native_error_identity_and_closed_adapter(); single_source_native_leaf_preserves_exact_exception(); actual_catalog_failure_hierarchy(); catalog_leaf_preserves_actual_plan_cause_and_origin(); external_native_witness_preserves_original_object(); external_native_witness_rejects_unknown_graph_and_nested_payloads(); system_error_requires_stock_category_provenance(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "planning failure record tests passed\n";
 }

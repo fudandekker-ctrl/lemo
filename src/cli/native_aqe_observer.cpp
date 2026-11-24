@@ -1,14 +1,18 @@
 #include "cspark/cli/native_aqe_observer.hpp"
 #include "cspark/execution/adaptive/query_stage_exec.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "cspark/catalyst/trees/planning_fields.hpp"
+#include "cspark/cli/native_materialization_failure.hpp"
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
-namespace cspark {
-namespace {
+namespace cspark::native_aqe_detail {
+namespace e = execution;
 namespace aq = execution::adaptive;
+namespace c = catalyst;
 void require(bool value, const char *message) {
     if (!value) throw std::invalid_argument(message);
 }
@@ -16,125 +20,232 @@ void add(uint64_t &sum, uint64_t value) {
     require(value <= std::numeric_limits<uint64_t>::max() - sum, "native AQE statistics overflow");
     sum += value;
 }
-// Submission observes the existing DAG's Shuffle job; it never starts another
-// map job. This state has no reference to its Stage, Host or Coordinator.
+// Pure native source issued here. The key authenticates the original Exchange
+// but cannot retain, borrow or recover it. Statistics contain no AttributeMap.
 class Submission final : public aq::ShuffleExchangeRuntime {
 public:
-    explicit Submission(ShufflePtr exchange) : exchange_(std::move(exchange)), future_(promise_.get_future().share()) {}
-    aq::QueryStageExec::MaterializationFuture submit_shuffle_job(const ShufflePtr &exchange) override {
-        check(exchange); return future_;
+    static std::shared_ptr<Submission> create(e::PlanningObjectIdentity key) {
+        auto value = std::shared_ptr<Submission>(new Submission(std::move(key)));
+        value->issued_ = value;
+        return value;
+    }
+    static bool is_issued(const std::shared_ptr<Submission> &value) noexcept {
+        if (!value) return false;
+        auto issued = value->issued_.lock();
+        return issued.get() == value.get() && !issued.owner_before(value) && !value.owner_before(issued);
+    }
+    aq::NativeMaterializationSignal signal() const override { return signal_; }
+    aq::NativeMaterializationSignal submit_shuffle_job(const ShufflePtr &exchange) override {
+        check(exchange); return signal_;
     }
     void cancel_shuffle_job(const ShufflePtr &exchange, const std::string &) override {
         check(exchange);
         throw std::logic_error("independent native Shuffle cancellation unsupported; use query owner cancellation");
     }
-    catalyst::Statistics runtime_statistics(const ShufflePtr &exchange) const override {
-        check(exchange); require(bool(statistics_), "native Shuffle statistics are not materialized"); return *statistics_;
+    c::Statistics runtime_statistics(const ShufflePtr &exchange) const override {
+        check(exchange);
+        require(bool(statistics_), "native Shuffle statistics are not materialized");
+        return c::Statistics(statistics_->first, statistics_->second, {}, true);
     }
-    void success(MapStatsPtr stats, catalyst::Statistics statistics) {
-        require(!settled_, "native Shuffle promise already settled");
-        statistics_ = std::move(statistics); promise_.set_value(std::any(std::move(stats))); settled_ = true;
-    }
-    bool failure(std::exception_ptr error) {
-        if (settled_) return false;
-        promise_.set_exception(error); settled_ = true; return true;
+    void statistics(c::BigInt bytes, c::BigInt rows) {
+        require(!statistics_, "native Shuffle statistics already settled");
+        statistics_.emplace(std::move(bytes), std::move(rows));
     }
 private:
-    void check(const ShufflePtr &exchange) const { require(exchange == exchange_, "foreign native Shuffle runtime"); }
-    const ShufflePtr exchange_;
-    std::promise<std::any> promise_;
-    const aq::QueryStageExec::MaterializationFuture future_;
-    bool settled_ = false;
-    std::optional<catalyst::Statistics> statistics_;
+    explicit Submission(e::PlanningObjectIdentity key)
+        : key_(std::move(key)), signal_(aq::NativeMaterializationSignal::create()) {}
+    void check(const ShufflePtr &exchange) const {
+        require(e::CurrentAccess::get().matches_identity(key_, exchange), "foreign native Shuffle runtime");
+    }
+    const e::PlanningObjectIdentity key_;
+    const aq::NativeMaterializationSignal signal_;
+    std::weak_ptr<Submission> issued_;
+    std::optional<std::pair<c::BigInt, c::BigInt>> statistics_;
+};
+} // namespace cspark::native_aqe_detail
+namespace cspark::catalyst {
+template<> struct NativeQualification<std::shared_ptr<native_aqe_detail::Submission>> {
+    static void validate(const std::shared_ptr<native_aqe_detail::Submission> &value) {
+        if (!native_aqe_detail::Submission::is_issued(value))
+            throw std::invalid_argument("foreign native Shuffle submission source");
+    }
+};
+} // namespace cspark::catalyst
+namespace cspark::native_aqe_detail {
+using Binding = NativeShuffleQueryStageBinding;
+using StoredBinding = std::tuple<cppgc::Member<const e::exchange::ShuffleExchangeLike>,
+    int32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
+class Factory final : public e::PlanningHeapObject {
+    using GCArgs = std::tuple<std::vector<StoredBinding>>;
+    struct Prepared { GCArgs args; };
+    friend struct c::NodeFactory<Factory>;
+    static Prepared prepare(e::PlanningOwnerAccess &access, const std::vector<Binding> &bindings) {
+        require(!bindings.empty(), "native AQE empty actual Exchange mapping");
+        std::set<uint32_t> ids;
+        std::set<std::pair<uint32_t, uint32_t>> ports;
+        std::vector<StoredBinding> stored;
+        stored.reserve(bindings.size());
+        for (const auto &binding : bindings) {
+            require(binding.exchange && binding.shuffle_id >= 0 && binding.buckets > 1 &&
+                binding.exchange->output_partitioning() &&
+                binding.exchange->output_partitioning()->num_partitions() == int64_t(binding.buckets) &&
+                ids.insert(binding.exchange_id).second && ports.emplace(binding.producer_stage, binding.output_port).second,
+                "native AQE invalid actual Exchange mapping");
+            stored.emplace_back(access.member(binding.exchange), binding.shuffle_id, binding.exchange_id,
+                binding.producer_stage, binding.output_port, binding.buckets);
+        }
+        return {{std::move(stored)}};
+    }
+public:
+    Factory(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
+    std::vector<Binding> bindings() const {
+        auto access = e::CurrentAccess::get();
+        std::vector<Binding> result;
+        for (const auto &value : fields_.get<0>())
+            result.push_back({access.local(std::get<0>(value)), std::get<1>(value), std::get<2>(value),
+                std::get<3>(value), std::get<4>(value), std::get<5>(value)});
+        return result;
+    }
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<std::vector<StoredBinding>> fields_;
 };
 struct Generation {
     std::shared_ptr<Submission> submission;
-    std::shared_ptr<aq::ShuffleQueryStageExec> stage;
+    aq::MaterializationProducerGuard producer;
     std::shared_ptr<const Materialization> source;
     uint64_t generation = 0;
     bool invalidated = false;
 };
-class Observer final : public AdaptiveMaterializationObserver {
+// External controller state. All mutation is serialized by the same owner.
+// Its producer roots are never stored in a managed object or native runtime.
+struct Runtime {
+    std::shared_ptr<const ExecutionPlanSnapshot> definition;
+    std::map<uint32_t, Generation> entries;
+    int32_t next_stage = 0;
+    bool closed = false;
+    bool close_failed = false;
+};
+class ObserverState final : public e::PlanningHeapObject {
+    using StageMember = cppgc::Member<const aq::ShuffleQueryStageExec>;
+    using StageStorage = std::map<uint32_t, StageMember>;
+    using GCArgs = std::tuple<cppgc::Member<const Factory>, StageStorage>;
+    struct Prepared { GCArgs args; };
+    friend struct c::NodeFactory<ObserverState>;
+    static Prepared prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const Factory> factory) {
+        return {{access.member(factory), StageStorage{}}};
+    }
 public:
-    Observer(std::shared_ptr<const std::vector<NativeShuffleQueryStageBinding>> bindings,
-        std::shared_ptr<const ExecutionPlanSnapshot> definition)
-        : bindings_(std::move(bindings)), definition_(std::move(definition)) {
-        require(bool(definition_), "native AQE missing query definition");
-        for (const auto &binding : *bindings_) {
-            const auto &stages = definition_->plan().stages;
+    ObserverState(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        PlanningHeapObject::Trace(visitor); fields_.Trace(visitor);
+    }
+    void initialize(Runtime &runtime) const {
+        require(bool(runtime.definition), "native AQE missing query definition");
+        for (const auto &binding : bindings()) {
+            const auto &stages = runtime.definition->plan().stages;
             const auto source = std::find_if(stages.begin(), stages.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
             require(source != stages.end(), "native AQE producer Stage missing");
             const auto exchange = std::find_if(source->exchanges.begin(), source->exchanges.end(),
-                [&](const auto &e) { return e.id == binding.exchange_id; });
+                [&](const auto &x) { return x.id == binding.exchange_id; });
             require(exchange != source->exchanges.end() && exchange->port == binding.output_port &&
                 exchange->buckets == binding.buckets && exchange->kind == ExchangeKind::Hash,
                 "native AQE actual Exchange mapping differs from query definition");
-            entries_.emplace(binding.exchange_id, fresh(binding));
+            fresh(runtime, binding);
         }
     }
-    ~Observer() override { try { close({}); } catch (...) {} }
-    void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
-        require(!closed_, "native AQE completion after query close");
-        require(source && source->statistics.stage_id == stage && source->statistics.query_id == definition_->query(),
+    void completed(Runtime &runtime, uint32_t stage, std::shared_ptr<const Materialization> source) const {
+        require(!runtime.closed, "native AQE completion after query close");
+        require(source && source->statistics.stage_id == stage && source->statistics.query_id == runtime.definition->query(),
             "native AQE foreign completion");
-        for (const auto &binding : *bindings_) if (binding.producer_stage == stage) observe(binding, source);
+        for (const auto &binding : bindings()) if (binding.producer_stage == stage) observe(runtime, binding, source);
     }
-    void invalidated(const TaskIdentity &identity, const std::string &) override {
-        require(!closed_ && identity.query_id == definition_->query(), "native AQE foreign invalidation");
-        for (auto &entry : entries_) {
+    void invalidated(Runtime &runtime, const TaskIdentity &identity) const {
+        require(!runtime.closed && identity.query_id == runtime.definition->query(), "native AQE foreign invalidation");
+        for (auto &entry : runtime.entries) {
             auto &value = entry.second;
-            if (value.source && std::find(value.source->statistics.selected.begin(),
-                    value.source->statistics.selected.end(), identity) != value.source->statistics.selected.end())
-                value.invalidated = true;
+            if (value.source && std::find(value.source->statistics.selected.begin(), value.source->statistics.selected.end(), identity)
+                    != value.source->statistics.selected.end()) value.invalidated = true;
         }
     }
-    std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
-        std::shared_ptr<const Materialization> current, uint32_t port) override {
-        require(!closed_, "native AQE statistics after query close");
+    std::optional<AdaptiveShuffleStatistics> shuffle_statistics(Runtime &runtime,
+            std::shared_ptr<const Materialization> current, uint32_t port) const {
+        require(!runtime.closed, "native AQE statistics after query close");
         if (!current) return {};
-        for (const auto &binding : *bindings_) if (binding.producer_stage == current->statistics.stage_id && binding.output_port == port) {
-            // Notifications are not the validity ledger. Re-authenticate the
-            // current snapshot from OutputTracker on every candidate turn.
-            observe(binding, current);
-            const auto &value = entries_.at(binding.exchange_id);
+        for (const auto &binding : bindings()) if (binding.producer_stage == current->statistics.stage_id && binding.output_port == port) {
+            observe(runtime, binding, current);
+            const auto &value = runtime.entries.at(binding.exchange_id);
             require(!value.invalidated && value.source == current && value.generation == current->generation,
                 "native AQE stale materialization view");
-            const auto stats = value.stage->map_stats();
-            require(stats && stats->shuffle_id() == binding.shuffle_id &&
-                stats->bytes_by_partition_id().size() == binding.buckets, "native AQE invalid typed MapStats");
+            auto stats = stage(binding.exchange_id)->map_stats();
+            require(stats && stats->shuffle_id() == binding.shuffle_id && stats->bytes_by_partition_id().size() == binding.buckets,
+                "native AQE invalid typed MapStats");
             return AdaptiveShuffleStatistics{std::move(current), port,
-                std::shared_ptr<const std::vector<uint64_t>>(stats, &stats->bytes_by_partition_id())};
+                std::make_shared<const std::vector<uint64_t>>(stats->bytes_by_partition_id())};
         }
         return {};
     }
-    void close(std::exception_ptr error) override {
-        if (closed_) return;
-        closed_ = true;
-        if (!error) error = std::make_exception_ptr(std::runtime_error("native AQE query closed before Shuffle completion"));
-        // No scheduler, cancellation, IO or callback is invoked by close.
-        for (auto &entry : entries_) {
-            auto &value = entry.second;
-            if (value.submission->failure(error)) aq::ShuffleQueryStageCompletion::failure(*value.stage, error);
-            value.source.reset();
+    void close(Runtime &runtime, std::exception_ptr error) const {
+        if (runtime.closed) return;
+        try {
+            auto access = e::CurrentAccess::get();
+            c::PlanningFailure::Ptr failure;
+            c::PlanningFailureHandle handle;
+            for (auto &entry : runtime.entries) {
+                auto current = stage(entry.first);
+                if (!current->outcome()->ready()) {
+                    if (error) {
+                        if (!failure) {
+                            failure = capture_native_materialization_failure(access, error);
+                            handle = c::PlanningFailure::export_handle(access, failure);
+                        }
+                        entry.second.producer.failure(handle);
+                    } else {
+                        // The source prepared this exact close record before any
+                        // external handle escaped. No finalizer invents an error.
+                        entry.second.producer.close();
+                    }
+                    aq::ShuffleQueryStageCompletion::failure(*current, current->outcome()->failure());
+                }
+                entry.second.source.reset();
+            }
+            runtime.closed = true;
+            runtime.definition.reset();
+        } catch (...) {
+            // An unrepresentable error or OOM cannot be replaced by the
+            // prepared close record when the external controller is destroyed.
+            runtime.close_failed = true;
+            throw;
         }
-        definition_.reset();
     }
+
 private:
-    Generation fresh(const NativeShuffleQueryStageBinding &binding) {
-        require(next_stage_ < std::numeric_limits<int32_t>::max(), "native AQE query Stage id overflow");
-        Generation result;
-        result.submission = std::make_shared<Submission>(binding.exchange);
-        result.stage = std::make_shared<aq::ShuffleQueryStageExec>(next_stage_++, binding.exchange,
-            binding.exchange->canonicalized(), result.submission);
-        (void)result.stage->materialize(); // arm only; original DAG owns map execution
-        return result;
+    std::vector<Binding> bindings() const { return e::CurrentAccess::get().local(fields_.get<0>())->bindings(); }
+    e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage(uint32_t id) const {
+        return e::CurrentAccess::get().local(fields_.get<1>().at(id));
     }
-    void authenticate(const NativeShuffleQueryStageBinding &binding, const Materialization &source) const {
+    void fresh(Runtime &runtime, const Binding &binding) const {
+        auto access = e::CurrentAccess::get();
+        require(runtime.next_stage < std::numeric_limits<int32_t>::max(), "native AQE query Stage id overflow");
+        Generation value;
+        value.submission = Submission::create(access.identity_key(binding.exchange));
+        c::PlanningFailure::Ptr closed;
+        try { throw std::runtime_error("native AQE query closed before Shuffle completion"); }
+        catch (...) { closed = c::PlanningFailure::capture_current(access); }
+        auto outcome = aq::MaterializationOutcome::from_signal(access, value.submission->signal(), closed);
+        value.producer = aq::MaterializationProducerGuard::create(access, outcome);
+        auto current = c::NodeFactory<aq::ShuffleQueryStageExec>::make(access, runtime.next_stage++, binding.exchange,
+            binding.exchange->canonicalized(), aq::NativeShuffleRuntime::make(c::qualify_native(value.submission)), outcome);
+        (void)current->materialize();
+        fields_.get<1>()[binding.exchange_id] = access.member(current);
+        runtime.entries.insert_or_assign(binding.exchange_id, std::move(value));
+    }
+    void authenticate(const Runtime &runtime, const Binding &binding, const Materialization &source) const {
         const auto &stats = source.statistics;
-        require(source.generation > 0 && stats.query_id == definition_->query() &&
-            stats.plan_sha256 == definition_->sha256() && stats.stage_id == binding.producer_stage,
+        require(source.generation > 0 && stats.query_id == runtime.definition->query() &&
+            stats.plan_sha256 == runtime.definition->sha256() && stats.stage_id == binding.producer_stage,
             "native AQE source differs from query definition");
-        const auto &stages = definition_->plan().stages;
+        const auto &stages = runtime.definition->plan().stages;
         const auto stage = std::find_if(stages.begin(), stages.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
         require(stage != stages.end() && stats.selected.size() == stage->tasks.size() &&
             source.blocks.producers.size() == stats.selected.size(), "native AQE incomplete selected source");
@@ -144,10 +255,10 @@ private:
         for (const auto &manifest : source.blocks.producers) {
             require(bool(manifest), "native AQE null selected manifest");
             const auto &id = manifest->identity;
-            const auto task = definition_->find_task(binding.producer_stage, id.task_id);
+            const auto task = runtime.definition->find_task(binding.producer_stage, id.task_id);
             require(id.query_id == stats.query_id && id.stage_id == stats.stage_id && task &&
                 tasks.insert(id.task_id).second, "native AQE selected source identity differs");
-            const auto layout = definition_->task_base(id.stage_id, task->native_variant)->bind(*task, id, "/validate");
+            const auto layout = runtime.definition->task_base(id.stage_id, task->native_variant)->bind(*task, id, "/validate");
             if (const auto *empty = source.blocks.empty_buckets(id.task_id)) {
                 empty->validate_layout(layout, *manifest);
                 for (const auto &port : empty->ports()) for (uint32_t bucket=0; bucket<port.second.buckets; ++bucket)
@@ -168,144 +279,100 @@ private:
         for (uint32_t bucket=0; bucket<binding.buckets; ++bucket)
             require(computed.count({binding.output_port, bucket}) == 1, "native AQE missing Shuffle bucket");
     }
-    void observe(const NativeShuffleQueryStageBinding &binding, const std::shared_ptr<const Materialization> &source) {
-        authenticate(binding, *source);
-        auto &value = entries_.at(binding.exchange_id);
-        if (value.source == source) {
-            require(!value.invalidated, "native AQE invalidated generation"); return; // exact duplicate is idempotent
+    void observe(Runtime &runtime, const Binding &binding, const std::shared_ptr<const Materialization> &source) const {
+        authenticate(runtime, binding, *source);
+        auto &old = runtime.entries.at(binding.exchange_id);
+        if (old.source == source) {
+            require(!old.invalidated, "native AQE invalidated generation"); return;
         }
-        require(source->generation > value.generation, "native AQE stale or foreign generation snapshot");
-        if (value.generation != 0) value = fresh(binding); // never write an old promise twice
+        require(source->generation > old.generation, "native AQE stale or foreign generation snapshot");
+        if (old.generation != 0) fresh(runtime, binding);
+        auto &value = runtime.entries.at(binding.exchange_id);
         std::vector<uint64_t> bytes;
-        catalyst::BigInt total_bytes = 0, rows = 0;
-        for (uint32_t bucket=0; bucket<binding.buckets; ++bucket) {
+        c::BigInt total_bytes = 0, rows = 0;
+        for (uint32_t bucket = 0; bucket < binding.buckets; ++bucket) {
             const auto &part = source->statistics.port_partitions.at({binding.output_port, bucket});
             bytes.push_back(part.stored_bytes); total_bytes += part.stored_bytes; rows += part.rows;
         }
-        // Rows are Shuffle Partial outputs, never the original Scan row count.
-        auto stats = std::make_shared<const MapOutputStatistics>(binding.shuffle_id, std::move(bytes));
-        value.submission->success(stats, catalyst::Statistics(total_bytes, rows, {}, true));
-        aq::ShuffleQueryStageCompletion::success(*value.stage, stats);
+        auto stats = aq::NativeMaterializationMapStats::create(binding.shuffle_id, std::move(bytes));
+        value.submission->statistics(std::move(total_bytes), std::move(rows));
+        value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
+        aq::ShuffleQueryStageCompletion::success(*stage(binding.exchange_id), stats);
         value.source = source; value.generation = source->generation;
     }
-    const std::shared_ptr<const std::vector<NativeShuffleQueryStageBinding>> bindings_;
-    std::shared_ptr<const ExecutionPlanSnapshot> definition_;
-    std::map<uint32_t,Generation> entries_;
-    int32_t next_stage_ = 0;
-    bool closed_ = false;
+    mutable c::PlanningFields<cppgc::Member<const Factory>, StageStorage> fields_;
 };
-// Legacy PP storage remains native owner-private state, not a managed GC
-// wrapper. Its native lease fences heap close until all factory/observer tokens
-// release and the complete registry has been destroyed on that exact owner.
-struct OwnerEntries {
-    uint64_t next = 0;
-    std::map<uint64_t, std::vector<NativeShuffleQueryStageBinding>> factories;
-    std::map<uint64_t, std::unique_ptr<AdaptiveMaterializationObserver>> observers;
-    uint64_t allocate() {
-        if (next == std::numeric_limits<uint64_t>::max())
-            throw std::overflow_error("native AQE owner token capacity exceeded");
-        return ++next;
-    }
+struct FactoryEnvelope {
+    e::PlanningDispatcher owner;
+    e::PlanningRoot<const Factory> root;
 };
-struct RegistryLease final {
-    execution::PlanningDispatcher owner;
-    OwnerEntries *const entries;
-    RegistryLease(execution::PlanningDispatcher dispatcher, OwnerEntries *value)
-        : owner(std::move(dispatcher)), entries(value) {}
-    ~RegistryLease() noexcept {
-        owner.release_native([entries = entries] { delete entries; });
-    }
-};
-struct OwnerToken final {
-    const std::shared_ptr<RegistryLease> registry;
-    uint64_t id;
-    const bool factory;
-    OwnerToken(std::shared_ptr<RegistryLease> value, uint64_t token, bool is_factory)
-        : registry(std::move(value)), id(token), factory(is_factory) {}
-    ~OwnerToken() noexcept {
-        if (!id) return; // An unpublished observer registration may fail.
-        registry->owner.release_native([entries = registry->entries, id = id, factory = factory] {
-            if (factory) entries->factories.erase(id);
-            else entries->observers.erase(id);
-        });
+struct ObserverEnvelope {
+    e::PlanningDispatcher owner;
+    e::PlanningRoot<const ObserverState> root;
+    Runtime runtime;
+    ~ObserverEnvelope() noexcept {
+        if (!root) return;
+        if (runtime.close_failed) std::terminate();
+        try {
+            owner.invoke([&](e::PlanningOwnerAccess &access) { access.borrow(root)->close(runtime, {}); });
+            // Settle every admitted source before the managed State root leaves.
+            runtime.entries.clear();
+            root = {};
+        } catch (...) { std::terminate(); }
     }
 };
 class OwnerObserver final : public AdaptiveMaterializationObserver {
 public:
-    explicit OwnerObserver(std::shared_ptr<OwnerToken> token) : token_(std::move(token)) {}
+    explicit OwnerObserver(std::shared_ptr<ObserverEnvelope> value) : envelope_(std::move(value)) {}
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
-        token_->registry->owner.invoke([&](execution::PlanningOwnerAccess &) { actual().completed(stage, std::move(source)); });
+        envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
+            access.borrow(envelope_->root)->completed(envelope_->runtime, stage, std::move(source));
+        });
     }
-    void invalidated(const TaskIdentity &identity, const std::string &reason) override {
-        token_->registry->owner.invoke([&](execution::PlanningOwnerAccess &) { actual().invalidated(identity, reason); });
+    void invalidated(const TaskIdentity &identity, const std::string &) override {
+        envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
+            access.borrow(envelope_->root)->invalidated(envelope_->runtime, identity);
+        });
     }
-    std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
-            std::shared_ptr<const Materialization> current, uint32_t port) override {
+    std::optional<AdaptiveShuffleStatistics> shuffle_statistics(std::shared_ptr<const Materialization> current, uint32_t port) override {
         std::optional<AdaptiveShuffleStatistics> result;
-        token_->registry->owner.invoke([&](execution::PlanningOwnerAccess &) {
-            auto statistics = actual().shuffle_statistics(std::move(current), port);
-            if (statistics) {
-                // Cross only immutable runtime identity and copied counters,
-                // never an alias into a planning object or its completion cell.
-                result = AdaptiveShuffleStatistics{statistics->source, statistics->port,
-                    std::make_shared<const std::vector<uint64_t>>(*statistics->bucket_bytes)};
-            }
+        envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
+            result = access.borrow(envelope_->root)->shuffle_statistics(envelope_->runtime, std::move(current), port);
         });
         return result;
     }
     void close(std::exception_ptr error) override {
-        token_->registry->owner.invoke([&](execution::PlanningOwnerAccess &) { actual().close(error); });
+        envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
+            access.borrow(envelope_->root)->close(envelope_->runtime, error);
+        });
     }
 private:
-    AdaptiveMaterializationObserver &actual() const {
-        token_->registry->owner.assert_owner_thread();
-        return *token_->registry->entries->observers.at(token_->id);
-    }
-    const std::shared_ptr<OwnerToken> token_;
+    const std::shared_ptr<ObserverEnvelope> envelope_;
 };
-} // namespace
+} // namespace cspark::native_aqe_detail
+namespace cspark {
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(std::vector<NativeShuffleQueryStageBinding> bindings) {
-    require(!bindings.empty(), "native AQE empty actual Exchange mapping");
-    std::set<uint32_t> ids;
-    std::set<std::pair<uint32_t,uint32_t>> ports;
-    for (const auto &binding : bindings)
-        require(binding.exchange && binding.shuffle_id >= 0 && binding.buckets > 1 &&
-            binding.exchange->output_partitioning() &&
-            binding.exchange->output_partitioning()->num_partitions() == int64_t(binding.buckets) &&
-            ids.insert(binding.exchange_id).second &&
-            ports.emplace(binding.producer_stage,binding.output_port).second,
-            "native AQE invalid actual Exchange mapping");
-    auto frozen = std::make_shared<const std::vector<NativeShuffleQueryStageBinding>>(std::move(bindings));
-    return [frozen](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
-        return std::make_unique<Observer>(frozen, std::move(definition));
-    };
+    return make_native_shuffle_query_stage_observer(std::move(bindings), execution::CurrentAccess::get().dispatcher());
 }
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
-        std::vector<NativeShuffleQueryStageBinding> bindings,
-        execution::PlanningDispatcher owner) {
+        std::vector<NativeShuffleQueryStageBinding> bindings, execution::PlanningDispatcher owner) {
+    using namespace native_aqe_detail;
     require(bool(owner), "native AQE requires planning owner");
     owner.assert_owner_thread();
-    // Reuse the original actual-Exchange qualification before registering.
-    (void)make_native_shuffle_query_stage_observer(bindings);
-    auto entries = std::make_unique<OwnerEntries>();
-    auto registry = std::make_shared<RegistryLease>(std::move(owner), entries.get());
-    entries.release(); // RegistryLease now provides explicit owner destruction.
-    const auto id = registry->entries->allocate();
-    auto token = std::make_shared<OwnerToken>(registry, id, true);
-    registry->entries->factories.emplace(id, std::move(bindings));
-    return [token](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
-        auto observer_token = std::make_shared<OwnerToken>(token->registry, 0, false);
-        const auto observer_id = token->registry->owner.invoke([&](execution::PlanningOwnerAccess &) {
-            token->registry->owner.assert_owner_thread();
-            auto &entries = *token->registry->entries;
-            auto factory = make_native_shuffle_query_stage_observer(entries.factories.at(token->id));
-            auto actual = factory(std::move(definition));
-            const auto id = entries.allocate();
-            entries.observers.emplace(id, std::move(actual));
-            return id;
+    auto access = execution::CurrentAccess::get();
+    auto envelope = std::make_shared<FactoryEnvelope>();
+    envelope->owner = std::move(owner);
+    envelope->root = access.export_root(catalyst::NodeFactory<Factory>::make(access, bindings));
+    return [envelope](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
+        auto observer = std::make_shared<ObserverEnvelope>();
+        observer->owner = envelope->owner;
+        observer->runtime.definition = std::move(definition);
+        observer->owner.invoke([&](execution::PlanningOwnerAccess &local) {
+            auto state = catalyst::NodeFactory<ObserverState>::make(local, local.borrow(envelope->root));
+            observer->root = local.export_root(state);
+            state->initialize(observer->runtime);
         });
-        observer_token->id = observer_id;
-        return std::make_unique<OwnerObserver>(std::move(observer_token));
+        return std::make_unique<OwnerObserver>(std::move(observer));
     };
 }
 } // namespace cspark
