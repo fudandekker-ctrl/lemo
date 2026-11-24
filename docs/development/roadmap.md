@@ -527,3 +527,10 @@ Sort阻断修复2c52a031已集成a45b2510，[r2](../../runs/test-runner/20261124
 用户已明确接受local Sort lineage66/Task82与standalone collector两项具体提案，并将目标恢复active；原权限阻塞解除。Sort负责人在原独立worktree分codec/协议/实际消费/测试四包并行，复用现hash_lineage request仅精确PartitionLocal Sort，旧39/40不变。collector在新独立worktree spark-lp-ep-collector（codex/spark-planning-collector，basef3970c12）分固定GN/cache/runner、owner executor生命周期、真实Heap/opaque根宿主三线滚动。root已统一基础依赖：planning_heap→planning_owner(std/Threads)+cppgc，spark_execution反向消费planning_owner，避免未来Catalyst树依赖execution产生循环。Root/Member/Borrow真实trace、活根close拒绝及独立安全栈teardown，不以sharedptr图桥或多次盲GC代替。
 
 近期关闭条件：Sort双端boundslot lineage/旧Worker隔离/原完整Hash域与网络矩阵，预估1–3轮集成；collector固定来源/GN参数/C++17 ABI实际闭包及Heap root/member/close验证，初次工具链不确定性高，预估2–4轮。均为批次区间而非日期。collector工具检查通过、首次环境在Boost源码网络超时尚未到cppgc编译，负责人按正式缓存入口处理；源码与环境故障分别记录。已有OwnerLifecycle与heap初稿未构建，完整包完成及时提交，主线程统一资源/集成，普通配套无需重复确认。
+
+
+2026-11-24 两项批准后的实际收敛：collector独立宿主已集成146b64b7（含官方GN use_rtti=true ABI闭包），[独立最终报告](/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/collector-foundation-final/report.json)实际planning_heap / planning_collector / planning_owner_executor三项通过；不代表TreeNode/Expression/LP/PP/QueryExecution真实图已迁移。原环境失败与修订保持在原owner；已回收旧ABI导出和中间副本89,227,264字节，保留最终包与来源/GN制品，详见[清理证据](/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/collector-cleanup/cleanup.json)。
+
+Sort66/Task82已集成；[r3报告](../../runs/test-runner/20261124-sort-lineage82-region-r3/report.json)中task_protocol、native_sort_aggregate_rdd和documentation通过，真实网络矩阵仍失败。已确定第七个执行（replacement on / Complete / nonempty / cleanup on）丢Partial FILTER，实际key=1聚合4而独立SQL为0；不能把成功执行误报为语义闭合。固定Spark规则字面将Final改Complete，而此前Final已移除FILTER；尚未跑JVM，不断言上游运行缺陷。本项目兼容适配只允许精确resultId/函数/DISTINCT一一匹配后从actualPartial恢复Complete FILTER，保Final函数/输出身份；不匹配保合法P/F，独立oracle不变。物理负责人负责完整rule/反例/owner包，完成即commit、未验证，root协调一次匹配验证与独立审查。
+
+近期负责人队列：物理组继续上述唯一网络语义缺口；collector组并行形成真实树图贯穿协议与分包，具体核查copyable Ptr与opaque Root、内部Member、self Borrow、typed tags/cache/lazy及nothrow managed构造，公共跨模块接口由root统一裁定，不造shared图包装。CBO已交付配置/DP组合见证，暂无稳定新包；Task组真实上下文前置见原scheduler owner，不以空Task包装制造进度。下一Sort主干关闭预计1–2轮修复/集中验证，取决于完整矩阵是否暴露新消费者问题；下一真实图里程碑须先收敛接口与真实消费者拆分，尚无可信时间估算。
