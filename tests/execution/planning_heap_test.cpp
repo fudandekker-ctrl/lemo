@@ -265,6 +265,123 @@ static_assert(can_borrow_cast<const Node, Node>::value);
 static_assert(!can_borrow_cast<Node, const Node>::value);
 static_assert(!PlanningOwnerResultTraits<std::vector<PlanningBorrow<Node>>>::value);
 
+// The official cppgc mixin is an offset view of the same allocation, not a
+// second GarbageCollected base and not a separate root registry.
+class MixinView : public cppgc::GarbageCollectedMixin {
+public:
+    virtual int value() const = 0;
+};
+class MixinNode final : public PlanningHeapObject, public MixinView {
+public:
+    MixinNode(PlanningOwnerAccess &access, std::shared_ptr<Facts> facts, int value) noexcept
+        : PlanningHeapObject(access), facts_(std::move(facts)), value_(value) { ++facts_->created; }
+    ~MixinNode() noexcept override { ++facts_->destroyed; }
+    int value() const override { return value_; }
+    void link(PlanningOwnerAccess &access, const PlanningBorrow<MixinView> &other) { next_ = access.member(other); }
+    const cppgc::Member<MixinView> &next() const { return next_; }
+    PlanningBorrow<const MixinNode> self() const { return local_self<MixinNode>(); }
+    void Trace(cppgc::Visitor *visitor) const override {
+        PlanningHeapObject::Trace(visitor);
+        MixinView::Trace(visitor);
+        visitor->Trace(next_);
+    }
+private:
+    std::shared_ptr<Facts> facts_;
+    int value_;
+    cppgc::Member<MixinView> next_;
+};
+class ConstructionSelfProbe final : public PlanningHeapObject {
+public:
+    ConstructionSelfProbe(PlanningOwnerAccess &access, bool *rejected) noexcept : PlanningHeapObject(access) {
+        try { auto invalid = local_self<ConstructionSelfProbe>(); }
+        catch (const std::logic_error &) { *rejected = true; }
+    }
+    PlanningBorrow<const ConstructionSelfProbe> self() const { return local_self<ConstructionSelfProbe>(); }
+};
+static_assert(can_borrow_cast<const MixinView, MixinNode>::value);
+static_assert(can_borrow_cast<const MixinNode, const MixinView>::value);
+static_assert(!can_borrow_cast<MixinNode, const MixinView>::value);
+static_assert(!PlanningOwnerResultTraits<PlanningFrameStamp>::value);
+static_assert(std::is_convertible_v<PlanningBorrow<MixinNode>, PlanningBorrow<const MixinView>>);
+static_assert(!std::is_convertible_v<PlanningBorrow<const MixinView>, PlanningBorrow<MixinNode>>);
+static_assert(!std::is_assignable_v<PlanningBorrow<MixinView> &, PlanningBorrow<const MixinNode>>);
+void current_frames_and_mixin_views() {
+    rejects([] { auto invalid = CurrentAccess::get(); });
+    PlanningHeapHost host, foreign;
+    auto facts = std::make_shared<Facts>();
+    auto foreign_facts = std::make_shared<Facts>();
+    auto first = host.make_root<MixinNode>(facts, 101);
+    auto second = host.make_root<MixinNode>(facts, 102);
+    auto outsider = foreign.make_root<MixinNode>(foreign_facts, 201);
+    cppgc::Member<MixinView> foreign_member;
+    foreign.invoke([&](PlanningOwnerAccess &access) {
+        foreign_member = access.member(access.cast<MixinView>(access.borrow(outsider)));
+    });
+    PlanningFrameStamp escaped_stamp;
+    PlanningRoot<MixinView> view_root;
+    PlanningRoot<const MixinView> const_view_root;
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto current = CurrentAccess::get();
+        escaped_stamp = current.frame_stamp();
+        access.check_frame(escaped_stamp);
+        auto concrete = access.borrow(first);
+        auto view = access.cast<MixinView>(concrete);
+        PlanningBorrow<const MixinView> implicit_view = concrete;
+        PlanningBorrow<const MixinView> assigned_view;
+        assigned_view = concrete;
+        auto concrete_copy = concrete;
+        PlanningBorrow<MixinView> moved_view = std::move(concrete_copy);
+        check(!concrete_copy && access.same_identity(implicit_view, moved_view) &&
+            access.same_identity(assigned_view, concrete), "covariant borrow conversion shares pin and adjusts offset");
+        check(implicit_view == concrete && concrete == assigned_view && !(concrete != moved_view),
+            "borrow operators compare canonical identity across offset views");
+        PlanningBorrow<MixinNode> empty;
+        check(empty == PlanningBorrow<const MixinView>() && empty != concrete,
+            "empty borrow identity comparison does not dereference a view");
+        check(static_cast<const void *>(&*concrete) != static_cast<const void *>(&*view),
+            "official mixin test must exercise a nonzero view offset");
+        check(access.same_identity(concrete, view) && access.same_identity(concrete, concrete->self()),
+            "self and mixin identity use the canonical allocation");
+        auto member = access.member(view);
+        auto local = access.local(member);
+        check(local->value() == 101 && access.same_identity(local, concrete), "mixin Member local promotion preserves identity");
+        rejects([&] { auto invalid = access.local(foreign_member); });
+        concrete->link(access, access.cast<MixinView>(access.borrow(second)));
+        view_root = access.export_root(local);
+        const_view_root = access.cast_root<const MixinView>(view_root);
+        auto restored = access.cast_root<MixinNode>(view_root);
+        check(access.borrow(restored)->value() == 101, "mixin root cast recovers concrete view");
+        std::atomic<bool> rejected{false};
+        std::thread caller([&] {
+            try { current.check_frame(escaped_stamp); } catch (const std::logic_error &) { rejected = true; }
+        });
+        caller.join();
+        check(rejected, "native frame stamp does not authorize a foreign thread");
+    });
+    first.reset(); second.reset();
+    host.collect();
+    check(facts->destroyed == 0, "mixin opaque root and traced mixin edge retain canonical objects");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        rejects([&] { access.check_frame(escaped_stamp); });
+        auto value = access.borrow(const_view_root);
+        check(value->value() == 101, "const mixin external root retains its view type");
+        auto concrete = access.cast<const MixinNode>(value);
+        check(access.local(concrete->next())->value() == 102, "mixin field survives full collection");
+    });
+    view_root.reset(); const_view_root.reset();
+    host.collect();
+    check(facts->destroyed == 2, "last mixin roots release the actual allocations");
+    bool rejected_in_constructor = false;
+    auto probe = host.make_root<ConstructionSelfProbe>(&rejected_in_constructor);
+    check(rejected_in_constructor, "base registration must not authorize self before placement completes");
+    host.invoke([&](PlanningOwnerAccess &access) {
+        auto object = access.borrow(probe);
+        check(access.same_identity(object, object->self()), "completed native record authorizes self after MakeGC returns");
+    });
+    probe.reset(); host.close(); // Escaped weak stamp is not a root or lease.
+    outsider.reset(); foreign.close();
+}
+
 void copyable_frame_protocol() {
     PlanningHeapHost host;
     PlanningHeapHost foreign;
@@ -547,7 +664,7 @@ void dispatcher_cleanup_queues_after_collection() {
 }
 } // namespace
 int main() {
-    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
+    try { concurrent_process_hosts(); prepared_construction_contract(); cycles_and_opaque_roots(); borrowed_lifetime_and_rejection(); current_frames_and_mixin_views(); copyable_frame_protocol(); explicit_root_operations(); frame_exception_invalidates_escapes(); capture_and_finalizer_boundaries(); facade_and_admitted_lifetimes(); dispatcher_lease_lifetimes(); dispatcher_cleanup_queues_after_collection(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

@@ -21,7 +21,8 @@
 #include "cspark/catalyst/trees/lazy_sequence.hpp"
 #include "cspark/catalyst/rules/rule_id.hpp"
 #include <algorithm>
-#include <any>
+#include "cspark/catalyst/trees/planning_children_view.hpp"
+#include "cspark/catalyst/trees/planning_tags.hpp"
 #include <bitset>
 #include <functional>
 #include <map>
@@ -37,7 +38,8 @@
 #include <vector>
 
 namespace cspark::catalyst {
-template<class T> struct TreeNodeTag { std::string name; };
+using execution::PlanningOwnerAccess;
+using execution::CurrentAccess;
 
 // StringUtils.PlanStringConcat adapted to an ostream sink. It counts the
 // complete rendering while retaining only the configured prefix.
@@ -71,9 +73,9 @@ private:
 
 // Type-erased diagnostics allow a LogicalPlan's inner child to be a physical
 // plan. Ordinary traversal and rewriting remain in TreeNode<BaseType>.
-class AnyTreeNode {
+class AnyTreeNode : public execution::PlanningHeapObject {
 public:
-    using AnyPtr = std::shared_ptr<const AnyTreeNode>;
+    using AnyPtr = execution::PlanningBorrow<const AnyTreeNode>;
     using JsonFields = std::vector<std::pair<std::string, std::string>>;
 protected:
     // Owned native Origin snapshot. Preparation can allocate while copying
@@ -94,6 +96,9 @@ protected:
     static PreparedOrigin capture_origin() { return PreparedOrigin(CurrentOrigin::get()); }
 public:
     virtual ~AnyTreeNode() = default;
+    void Trace(cppgc::Visitor *visitor) const override {
+        if (tags_) for (const auto &entry : *tags_) entry.second->Trace(visitor);
+    }
     const Origin &origin() const noexcept { return origin_; }
     virtual std::string node_name() const = 0;
     virtual std::string class_name() const { return node_name(); }
@@ -186,15 +191,20 @@ public:
     }
     template<class T> void set_tag_value(const TreeNodeTag<T> &tag, T value) const {
         std::lock_guard<std::mutex> lock(metadata_mutex_);
-        if (!tags_) tags_ = std::make_unique<std::map<std::string, std::any>>();
-        (*tags_)[tag.name] = std::move(value);
+        if (!tags_) tags_ = std::make_unique<PlanningTagMap>();
+        auto access = CurrentAccess::get();
+        auto prepared = std::make_unique<TypedPlanningTagEntry<T>>(TagCodec<T>::prepare(access, value));
+        (*tags_)[tag.name] = std::move(prepared);
     }
     template<class T> std::optional<T> get_tag_value(const TreeNodeTag<T> &tag) const {
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         if (!tags_) return {};
         const auto found = tags_->find(tag.name);
         if (found == tags_->end()) return {};
-        return std::any_cast<T>(found->second);
+        auto *entry = dynamic_cast<const TypedPlanningTagEntry<T> *>(found->second.get());
+        if (!entry) throw std::bad_cast();
+        auto access = CurrentAccess::get();
+        return entry->read(access);
     }
     template<class T> void unset_tag_value(const TreeNodeTag<T> &tag) const {
         std::lock_guard<std::mutex> lock(metadata_mutex_);
@@ -204,7 +214,11 @@ public:
         if (this == &other) return;
         std::scoped_lock lock(metadata_mutex_, other.metadata_mutex_);
         if ((!tags_ || tags_->empty()) && other.tags_ && !other.tags_->empty())
-            tags_ = std::make_unique<std::map<std::string, std::any>>(*other.tags_);
+            {
+            auto copied = std::make_unique<PlanningTagMap>();
+            for (const auto &entry : *other.tags_) copied->emplace(entry.first, entry.second->clone());
+            tags_ = std::move(copied);
+        }
     }
     static std::string quote_json(const std::string &text) {
         constexpr char hex[] = "0123456789abcdef";
@@ -217,10 +231,14 @@ public:
         return output + '"';
     }
 protected:
-    AnyTreeNode() : AnyTreeNode(capture_origin()) {}
-    explicit AnyTreeNode(PreparedOrigin &&prepared) noexcept : origin_(std::move(prepared.origin_)) {
+    explicit AnyTreeNode(PlanningOwnerAccess &access, PreparedOrigin &&prepared) noexcept
+        : execution::PlanningHeapObject(access), origin_(std::move(prepared.origin_)) {
         static_assert(std::is_nothrow_move_constructible_v<Origin>);
         static_assert(std::is_nothrow_default_constructible_v<std::mutex>);
+    }
+    template<class T> PlanningChildrenView<T> member_view(const std::vector<cppgc::Member<T>> &storage) const {
+        auto access = CurrentAccess::get();
+        return PlanningChildrenView<T>(access.template cast<const execution::PlanningHeapObject>(any_self()), storage);
     }
     virtual AnyPtr any_self() const = 0;
     void mark_rule_as_ineffective(RuleId rule) const {
@@ -258,18 +276,19 @@ private:
     }
     const Origin origin_;
     mutable std::mutex metadata_mutex_;
-    mutable std::unique_ptr<std::map<std::string, std::any>> tags_;
+    mutable std::unique_ptr<PlanningTagMap> tags_;
     mutable std::unique_ptr<std::bitset<RuleId::capacity>> ineffective_;
 };
 
-template<class BaseType> class TreeNode : public AnyTreeNode, public std::enable_shared_from_this<BaseType> {
+template<class BaseType> class TreeNode : public AnyTreeNode {
 public:
-    using Ptr = std::shared_ptr<const BaseType>;
+    using TreeBase = BaseType;
+    using Ptr = execution::PlanningBorrow<const BaseType>;
     using Children = std::vector<Ptr>;
     using Rule = std::function<std::optional<Ptr>(const Ptr &)>;
     using Condition = std::function<bool(const TreePatternBits &)>;
     using MultiRule = std::function<std::optional<LazySequence<Ptr>>(const Ptr &)>;
-    virtual const Children &children() const = 0;
+    virtual PlanningChildrenView<const BaseType> children() const = 0;
     bool fast_equals(const BaseType &other) const {
         if (this == &other) return true;
         if (typeid(*this) != typeid(other) || !same_parameters(other) || children().size() != other.children().size()) return false;
@@ -370,7 +389,7 @@ public:
         auto after = apply_rule(rule, self());
         if (fast_equals(*after)) {
             auto rewritten = map_children([&](const Ptr &child) { return child->transform_down_with_pruning(condition, id, rule); });
-            if (rewritten.get() == this) mark_rule_as_ineffective(id);
+            if (CurrentAccess::get().same_identity(rewritten, self())) mark_rule_as_ineffective(id);
             return rewritten;
         }
         after->copy_tags_from(*this);
@@ -380,7 +399,7 @@ public:
         if (!condition(tree_pattern_bits()) || is_rule_ineffective(id)) return self();
         auto after_children = map_children([&](const Ptr &child) { return child->transform_up_with_pruning(condition, id, rule); });
         auto after = apply_rule(rule, fast_equals(*after_children) ? self() : after_children);
-        if (after.get() == this) mark_rule_as_ineffective(id);
+        if (CurrentAccess::get().same_identity(after, self())) mark_rule_as_ineffective(id);
         else after->copy_tags_from(*this);
         return after;
     }
@@ -392,7 +411,7 @@ public:
         });
         auto after = CurrentOrigin::with_origin(origin(), [&] { return rule(self(), children_after).value_or(children_after); });
         require_node(after);
-        if (after.get() == this) mark_rule_as_ineffective(id);
+        if (CurrentAccess::get().same_identity(after, self())) mark_rule_as_ineffective(id);
         else after->copy_tags_from(*this);
         return after;
     }
@@ -421,13 +440,12 @@ public:
     }
     std::vector<AnyPtr> display_children() const final { return {children().begin(), children().end()}; }
 protected:
-    TreeNode() = default;
-    explicit TreeNode(PreparedOrigin &&prepared) noexcept : AnyTreeNode(std::move(prepared)) {
+    explicit TreeNode(PlanningOwnerAccess &access, PreparedOrigin &&prepared) noexcept : AnyTreeNode(access, std::move(prepared)) {
         static_assert(std::is_nothrow_default_constructible_v<std::once_flag>);
         static_assert(std::is_nothrow_default_constructible_v<TreePatternBits>);
     }
     static bool always_process(const TreePatternBits &) { return true; }
-    Ptr self() const { return this->shared_from_this(); }
+    Ptr self() const { return CurrentAccess::local_self(static_cast<const BaseType &>(*this)); }
     AnyPtr any_self() const final { return self(); }
     virtual bool same_parameters(const BaseType &) const = 0;
     virtual size_t parameter_hash() const = 0;
@@ -461,48 +479,48 @@ public:
     using Children = typename BaseType::Children;
 protected:
     using PreparedOrigin = typename BaseType::PreparedOrigin;
-    // This token still owns legacy shared children. It is not a GC argument
-    // handle and does not change the tree's existing pointer/lifetime contract.
     class PreparedChildren final {
     public:
         PreparedChildren(PreparedChildren &&) noexcept = default;
         PreparedChildren(const PreparedChildren &) = delete;
-        PreparedChildren &operator=(const PreparedChildren &) = delete;
-        PreparedChildren &operator=(PreparedChildren &&) = delete;
     private:
         friend class FixedArityLike;
-        explicit PreparedChildren(Children children) noexcept : children_(std::move(children)) {}
-        Children children_;
+        explicit PreparedChildren(std::vector<cppgc::Member<const typename BaseType::TreeBase>> children) noexcept
+            : children_(std::move(children)) {}
+        std::vector<cppgc::Member<const typename BaseType::TreeBase>> children_;
     };
-    static PreparedChildren prepare_children(Children children) {
+    static PreparedChildren prepare_children(PlanningOwnerAccess &access, Children children) {
         if (children.size() != Arity) throw std::invalid_argument("Incorrect number of children");
-        for (const auto &child : children) if (!child) throw std::invalid_argument("null Catalyst child");
-        return PreparedChildren(std::move(children));
+        std::vector<cppgc::Member<const typename BaseType::TreeBase>> stored;
+        stored.reserve(children.size());
+        for (const auto &child : children) {
+            if (!child) throw std::invalid_argument("null Catalyst child");
+            stored.push_back(access.member(child));
+        }
+        return PreparedChildren(std::move(stored));
     }
 public:
-    const Children &children() const final { return children_; }
+    PlanningChildrenView<const typename BaseType::TreeBase> children() const final { return this->member_view(children_.template get<0>()); }
     Ptr map_children(const std::function<Ptr(const Ptr &)> &function) const final {
         Children replacement;
-        for (const auto &child : children_) {
+        for (auto child : children()) {
             auto after = function(child);
             if (!after) throw std::invalid_argument("Catalyst mapChildren returned a null node");
             replacement.push_back(child->fast_equals(*after) ? child : after);
         }
         return this->with_new_children(std::move(replacement));
     }
+    void Trace(cppgc::Visitor *visitor) const override { BaseType::Trace(visitor); children_.Trace(visitor); }
 protected:
-    FixedArityLike(PreparedOrigin &&origin, PreparedChildren &&prepared) noexcept
-        : BaseType(std::move(origin)), children_(std::move(prepared.children_)) {
-        static_assert(std::is_nothrow_move_constructible_v<Children>);
-    }
-    template<class... Args> explicit FixedArityLike(Children children, Args &&...args)
-        : BaseType(std::forward<Args>(args)...), children_(std::move(children)) {
-        if (children_.size() != Arity) throw std::invalid_argument("Incorrect number of children");
-        for (const auto &child : children_) if (!child) throw std::invalid_argument("null Catalyst child");
-    }
+    FixedArityLike(PlanningOwnerAccess &access, PreparedOrigin &&origin, PreparedChildren &&prepared) noexcept
+        : BaseType(access, std::move(origin)), children_(std::make_tuple(std::move(prepared.children_))) {}
+    template<class... Args>
+    FixedArityLike(PlanningOwnerAccess &access, PreparedChildren &&prepared, Args &&...args) noexcept
+        : BaseType(access, std::forward<Args>(args)...), children_(std::make_tuple(std::move(prepared.children_))) {}
 private:
-    const Children children_;
+    PlanningFields<std::vector<cppgc::Member<const typename BaseType::TreeBase>>> children_;
 };
+
 template<class BaseType> class LeafLike : public FixedArityLike<BaseType, 0> {
 protected:
     using FixedArityLike<BaseType, 0>::FixedArityLike;
@@ -511,36 +529,36 @@ template<class BaseType> class UnaryLike : public FixedArityLike<BaseType, 1> {
 protected:
     using FixedArityLike<BaseType, 1>::FixedArityLike;
 public:
-    const auto &child() const { return this->children()[0]; }
+    auto child() const { return this->children()[0]; }
 };
 template<class BaseType> class BinaryLike : public FixedArityLike<BaseType, 2> {
 protected:
     using FixedArityLike<BaseType, 2>::FixedArityLike;
 public:
-    const auto &left() const { return this->children()[0]; }
-    const auto &right() const { return this->children()[1]; }
+    auto left() const { return this->children()[0]; }
+    auto right() const { return this->children()[1]; }
 };
 template<class BaseType> class TernaryLike : public FixedArityLike<BaseType, 3> {
 protected:
     using FixedArityLike<BaseType, 3>::FixedArityLike;
 public:
-    const auto &first() const { return this->children()[0]; }
-    const auto &second() const { return this->children()[1]; }
-    const auto &third() const { return this->children()[2]; }
+    auto first() const { return this->children()[0]; }
+    auto second() const { return this->children()[1]; }
+    auto third() const { return this->children()[2]; }
 };
 template<class BaseType> class QuaternaryLike : public FixedArityLike<BaseType, 4> {
 protected:
     using FixedArityLike<BaseType, 4>::FixedArityLike;
 public:
-    const auto &first() const { return this->children()[0]; }
-    const auto &second() const { return this->children()[1]; }
-    const auto &third() const { return this->children()[2]; }
-    const auto &fourth() const { return this->children()[3]; }
+    auto first() const { return this->children()[0]; }
+    auto second() const { return this->children()[1]; }
+    auto third() const { return this->children()[2]; }
+    auto fourth() const { return this->children()[3]; }
 };
 
 struct TreeNodeRef {
     AnyTreeNode::AnyPtr node;
-    bool operator==(const TreeNodeRef &other) const noexcept { return node.get() == other.node.get(); }
+    bool operator==(const TreeNodeRef &other) const { return CurrentAccess::get().same_identity(node, other.node); }
     size_t hash_code() const { return node ? node->hash_code() : 0; }
 };
 } // namespace cspark::catalyst

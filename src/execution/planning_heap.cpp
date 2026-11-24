@@ -38,6 +38,7 @@ struct HeapState;
 struct ObjectRecord {
     HeapState *state;
     PlanningHeapObject *object = nullptr;
+    bool completed = false;
     ObjectRecord *previous = nullptr, *next = nullptr;
     explicit ObjectRecord(HeapState *owner) noexcept : state(owner) {}
 };
@@ -375,6 +376,12 @@ void check_pin_pair(const std::shared_ptr<BorrowPin> &left, const std::shared_pt
     if (left && right && left->frame.lock() != right->frame.lock())
         throw std::logic_error("planning borrow assignment crosses frames or heaps");
 }
+bool same_pin_identity(const std::shared_ptr<BorrowPin> &left, const std::shared_ptr<BorrowPin> &right) {
+    check_pin_pair(left, right);
+    if (!left || !right) return !left && !right;
+    auto frame = left->frame.lock();
+    return frame->state->roots.at(left->token).object.Get() == frame->state->roots.at(right->token).object.Get();
+}
 const std::shared_ptr<Control> &control(const std::shared_ptr<AccessFrame> &frame) { check_frame(frame); return frame->control; }
 cppgc::AllocationHandle &allocation(const std::shared_ptr<AccessFrame> &frame) {
     check_frame(frame);
@@ -397,8 +404,33 @@ bool owns(const std::shared_ptr<AccessFrame> &frame, const PlanningHeapObject *o
     // that other heap's managed object on this owner.
     if (!object) return false;
     for (auto *record = frame->state->objects; record; record = record->next)
-        if (record->object == object) return true;
+        if (record->object == object && record->completed) return true;
     return false;
+}
+std::shared_ptr<AccessFrame> current_access_frame() {
+    auto frame = current_frame.lock();
+    check_frame(frame);
+    return frame;
+}
+PlanningHeapObject *canonical(const std::shared_ptr<AccessFrame> &frame, const void *candidate,
+                             bool (*matches)(PlanningHeapObject *, const void *)) {
+    check_frame(frame);
+    if (!candidate) return nullptr;
+    for (auto *record = frame->state->objects; record; record = record->next) {
+        if (record->completed && matches(record->object, candidate)) return record->object;
+    }
+    throw std::logic_error("planning view requires a completed object from this owner heap");
+}
+PlanningHeapObject *pin_object(const std::shared_ptr<AccessFrame> &frame, const std::shared_ptr<BorrowPin> &pin) {
+    check_pin_in(frame, pin);
+    if (!pin) return nullptr;
+    return frame->state->roots.at(pin->token).object.Get();
+}
+void object_completed(void *opaque, PlanningHeapObject *object) noexcept {
+    auto *record = static_cast<ObjectRecord *>(opaque);
+    if (!record || record->object != object || record->completed ||
+            record->state->owner != std::this_thread::get_id()) std::terminate();
+    record->completed = true;
 }
 ConstructionScope::ConstructionScope(std::shared_ptr<AccessFrame> frame) : frame_(std::move(frame)) {
     check_frame(frame_);
@@ -455,10 +487,5 @@ void object_destroyed(void *opaque, PlanningHeapObject *object) noexcept {
 namespace cspark::execution {
 PlanningHeapObject::PlanningHeapObject(PlanningOwnerAccess &access) noexcept : heap_record_(heap_detail::object_created(access.frame_, this)) {}
 PlanningHeapObject::~PlanningHeapObject() noexcept { heap_detail::object_destroyed(heap_record_, this); }
-void PlanningOwnerAccess::check_object(const PlanningHeapObject *object) const {
-    heap_detail::check_frame(frame_);
-    if (!heap_detail::owns(frame_, object))
-        throw std::logic_error("planning root promotion requires an object from this owner heap");
-}
 PlanningHeapHost::PlanningHeapHost() : control_(heap_detail::create_control()) {}
 } // namespace cspark::execution
