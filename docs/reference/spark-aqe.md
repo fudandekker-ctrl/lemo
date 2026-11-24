@@ -617,3 +617,21 @@ collector 5a7ba59ad 的六项r2全部构建，QE/JoinSelection/Planner/reuse/mod
 
 
 Broadcast Stage/完整策略里程碑验证：collector dab273bf3 的[Stage补验r3](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-aqe-broadcast-stage-strategy-r3/report.json)通过；[r2六项](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-aqe-broadcast-stage-strategy-r2/report.json)中QE/JoinSelection/Planner/reuse/module边界五项通过，Stage新夹具未带绑定失败。r3仅测试/文档变化，核src/include/CMakeLists相对r2无差异，复用五项证据；不把r2报告写成全绿。r1新增IsNull头缺失仅编译失败、零执行，报告保留。当前证据覆盖节点真实对象角色、来源/信号/typed payload、submission与publication两层、reuse/clone/取消/失败，以及策略四分支与既有相邻消费者；不覆盖生产Broadcast relation/trigger job、真正物化广播或控制器安装/回链。后继按原owner实际广播source/backend、Result stage/事件推进和完整context环收敛，不新增状态权威。
+
+
+<a id="native-result-query-stage-publication-proposal"></a>
+### ResultQueryStage 与真实 Native Result Job 交接提案（待确认，未实现）
+
+本项只收敛实际结果 action 的完成交接，沿已确认的 Result Job 交接与规划物化 Future；不新增 Job、Stage、Attempt、结果选择、wire 或物化。现有 NativeJobCompilation 尚无整个结果 action 的成功通知，ResultQueryStage 及其生产消费者尚未实现，不能以已有 Broadcast/Shuffle 节点验证代替。
+
+**固定上游与本地事实。** 本次重读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [QueryStageExec.scala:285–320](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala#L285)：ResultQueryStageExec 在捕获的 SQLExecution 上下文执行实际 resultHandler(plan)，由 handler 返回/抛错结算 future，解包 CompletionException cause；统计使用 DUMMY。此处不复制 JVM 线程池，规划对象仍只在已批准 owner executor 内访问，DuckDB Task 并发保持。尚未完成实际 C++ resultHandler 提交入口及完整控制器调用链，不宣称这一源码机制已迁移；本次未运行 JVM suite。
+
+本地 `src/master/query/coordinator.cpp` 先通过 finish/finish_remote_partitioned/finish_table 赢得结果发布，再调用 NativeJobExecution::published。`src/master/query/native_job.cpp` 记录每个 outputId；最后一个 output 先 unlink/发 JobEnd，再调用最终 task_succeeded。listener 异常保存在既有首个 action_error 并通知 action_failed，不撤销已提交结果；其余回调仍按原循环执行。close 只在 TaskScheduler detach 后释放注册及原始物化引用。因此，仅在 listener 收齐分区时结算成功，会早于最终 listener 的异常；等 close 才结算又会令未来等待结果的控制器依赖查询释放。make_listener 直接替换默认 LoggingListener，也不能借包装悄悄丢失原诊断。
+
+**建议的最小公共扩展。** 为每次真实 NativeJobExecution 提供可选的结果 action 终态观察入口，沿 NativeJobCompilation 工厂建立每次执行独立的观察者。它只消费原 Job/结果 owner 已确定的事实：正常路径在 published 完成全部原 listener 尝试之后通知；失败路径在 detach 后 close 对尚未结算的观察者通知原执行错误或已有 action_error；未发布且无原始错误的关闭明确为未完成失败，绝不合成成功。published 的前置校验失败也必须进入失败交接，不能留下永不唤醒的等待者。观察通知不能抛出并覆盖原查询结果；观察端自身交接失败记录为既有 action failure，失败记录与已提交结果保持可区分。终态防重仅约束观察交付，不成为 DAG/Attempt/完成或发布的第二权威。
+
+成功证据绑定本次实际 immutable execution snapshot、源 ResultStage 的真实 native round、结果发布 fingerprint 与 local/remote 形态；具体结果值沿原结果 owner 的明确句柄交接，不能只交统计值冒充 resultHandler 返回值，也不把任意共享指针或 std::any 直接认作可 GC 叶子。最终 payload 及 handler 启动接口须先核对真实消费者后落地。取消复用查询 owner，不另设 Result Stage cancel 状态机。现有默认/自定义 listener、registered/action_failed 行为与锁外调用顺序均保留。
+
+**图寿命与状态。** 规划侧沿受管 Outcome/Member failure 和外部显式生产者句柄结算，native promise 只唤醒；原异常类型、cause、计划身份保留。外部查询 attachment 持显式句柄至 detach 排空；受管节点、qualified native runtime、RDD core 不得反持包含 Root/dispatcher/Control 的 compilation 或闭包。结果 action ready 与 AQE Publication 仍为两层；实际控制器消费 ready 后发布，不能由 native 回调直接宣布 AQE Stage 成功。完整 handler 驱动/控制器集成是关闭条件，单独观察既有执行不等于已实现 handler 提交。
+
+**替代与验收。** 不扩展接口时只能保留当前缺口；分区计数存在最终 callback 错误竞态，close-only 存在等待释放环，故不采用。实现后集中覆盖真实本地/远程/空行结果发布、最终 listener 抛错、action_failed 抛错、发布前执行失败/取消、未完成关闭、重复与外来来源拒绝、owner 收集及 detach 前根存活；复用原 Native Job 和 native 执行测试，不削弱结果 oracle。先核定具体测试入口再按 runner 列表选择，不预先声称完整生产或端到端通过。该公共完成/失败交接扩展尚待用户确认，普通既定范围工作不因此全部暂停。
