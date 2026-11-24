@@ -40,6 +40,29 @@ SQLConf::SQLConf(Warning warning)
           const auto it = state->values.find(key);
           return it == state->values.end() ? std::nullopt : std::optional<std::string>(it->second);
       })), warning_(std::move(warning)) { (void)SQLConfModule::get(); }
+thread_local SQLConf::WarningScope *SQLConf::WarningScope::current_ = nullptr;
+SQLConf::WarningScope::WarningScope(WarningObserver &observer)
+    : observer_(&observer), previous_(current_) { current_ = this; }
+SQLConf::WarningScope::~WarningScope() noexcept {
+    if (thread_ != std::this_thread::get_id() || current_ != this) std::terminate();
+    current_ = previous_;
+}
+bool SQLConf::WarningScope::dispatch(const SQLConf &conf, const std::string &message) {
+    for (auto *scope = current_; scope; scope = scope->previous_)
+        if (scope->observer_->on_warning(conf, message)) return true;
+    return false;
+}
+SQLConf::Ptr SQLConf::create_native_safe() {
+    auto result = std::make_shared<SQLConf>();
+    result->native_factory_identity_ = result;
+    return result;
+}
+bool SQLConf::is_native_safe(const Ptr &candidate) {
+    if (!candidate) return false;
+    const auto canonical = candidate->native_factory_identity_.lock();
+    return canonical && canonical.get() == candidate.get() &&
+        !canonical.owner_before(candidate) && !candidate.owner_before(canonical);
+}
 void SQLConf::register_entry(config::ConfigEntryNode::Ptr entry) {
     if (!entry) throw std::invalid_argument("SQLConf cannot register null entry");
     auto &state = registries();
@@ -154,7 +177,8 @@ void SQLConf::log_deprecation_warning(const std::string &key) const {
     for (const auto &entry : deprecated_configs) if (key == entry.key) {
         const auto message = "The SQL config '" + key + "' has been deprecated in Spark v" + entry.version +
             " and may be removed in the future. " + entry.comment;
-        if (warning_) warning_(message); else std::clog << message << '\n';
+        if (warning_) warning_(message);
+        else if (!WarningScope::dispatch(*this, message)) std::clog << message << '\n';
         return;
     }
 }
@@ -175,7 +199,7 @@ void SQLConf::clear() {
     settings_->values.clear();
 }
 SQLConf::Ptr SQLConf::clone() const {
-    auto result = std::make_shared<SQLConf>();
+    auto result = create_native_safe();
     for (const auto &entry : get_all_confs()) result->set_conf_string(entry.first, entry.second);
     return result;
 }

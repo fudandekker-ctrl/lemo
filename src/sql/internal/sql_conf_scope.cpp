@@ -35,7 +35,7 @@ SQLConf::ExistingScope::~ExistingScope() noexcept {
     if (thread_ != std::this_thread::get_id()) std::terminate();
     existing_conf_ = std::move(previous_);
 }
-SQLConf::Ptr SQLConf::get_fallback_conf() { (void)SQLConfModule::get(); thread_local auto conf = std::make_shared<SQLConf>(); return conf; }
+SQLConf::Ptr SQLConf::get_fallback_conf() { (void)SQLConfModule::get(); thread_local auto conf = create_native_safe(); return conf; }
 void SQLConf::set_sql_conf_getter(Getter getter) {
     if (!getter) throw std::invalid_argument("SQLConf getter must not be empty");
     auto published = std::make_shared<const Getter>(std::move(getter));

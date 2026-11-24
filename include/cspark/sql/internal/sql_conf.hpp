@@ -21,6 +21,7 @@
 #include "cspark/sql/internal/sql_api_conf.hpp"
 #include "cspark/configuration/spark_conf.hpp"
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -45,6 +46,34 @@ public:
     using Entries = std::map<std::string, std::string>;
     using Overrides = std::vector<std::pair<std::string, std::string>>;
     using Warning = std::function<void(const std::string &)>;
+    // Qualified native attachment: only this factory creates the default
+    // implementation with no caller-owned warning callback/control block.
+    static Ptr create_native_safe();
+    static bool is_native_safe(const Ptr &);
+    // A synchronous observer borrows an active lexical frame; this native
+    // interface owns no callback or graph reference. Scopes must remain alive
+    // throughout dispatch and leave in stack order on their constructing thread.
+    class WarningObserver {
+    public:
+        virtual ~WarningObserver() noexcept = default;
+        virtual bool on_warning(const SQLConf &, const std::string &) = 0;
+    };
+    class WarningScope {
+    public:
+        explicit WarningScope(WarningObserver &);
+        ~WarningScope() noexcept;
+        WarningScope(const WarningScope &) = delete;
+        WarningScope &operator=(const WarningScope &) = delete;
+        WarningScope(WarningScope &&) = delete;
+        WarningScope &operator=(WarningScope &&) = delete;
+    private:
+        friend class SQLConf;
+        static bool dispatch(const SQLConf &, const std::string &);
+        static thread_local WarningScope *current_;
+        WarningObserver *observer_;
+        WarningScope *previous_;
+        const std::thread::id thread_ = std::this_thread::get_id();
+    };
     explicit SQLConf(Warning warning = {});
     virtual ~SQLConf() = default;
     SQLConf(const SQLConf &) = delete;
@@ -166,5 +195,8 @@ private:
     const std::shared_ptr<Settings> settings_;
     const config::ConfigReader reader_;
     const Warning warning_;
+    // Factory provenance, not a self-owning edge. Qualification compares both
+    // the object and its exact factory control block, rejecting wrapper owners.
+    std::weak_ptr<SQLConf> native_factory_identity_;
 };
 } // namespace cspark::sql::internal

@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cmath>
 #include <iostream>
+#include <sstream>
 #include <thread>
 namespace {
 using cspark::sql::internal::SQLConf;
@@ -23,6 +24,101 @@ public:
     int32_t read_from(const c::ConfigReader &) const override { throw std::runtime_error("unregistered entry was read"); }
     std::optional<std::string> default_value_string() const override { return "0"; }
 };
+void native_attachment_provenance() {
+    check(!SQLConf::is_native_safe({}), "null SQLConf qualified");
+    auto safe = SQLConf::create_native_safe();
+    auto same = safe;
+    check(SQLConf::is_native_safe(safe) && SQLConf::is_native_safe(same) && same.get() == safe.get(),
+        "factory proof must retain the original object/control block");
+    SQLConf::Ptr same_owner_alias(safe,safe.get());
+    check(SQLConf::is_native_safe(same_owner_alias), "same canonical object/control block lost qualification through a benign alias");
+    struct Derived final : SQLConf {};
+    check(!SQLConf::is_native_safe(std::make_shared<Derived>()), "default derived object guessed native qualification");
+    safe->set_conf_string("spark.sql.fixture.native.live", "first");
+    same->set_conf_string("spark.sql.fixture.native.live", "second");
+    check(safe->get_conf_string("spark.sql.fixture.native.live") == "second", "factory proof copied live settings");
+    auto clone = safe->clone();
+    check(SQLConf::is_native_safe(clone) && clone.get() != safe.get() &&
+        clone->get_conf_string("spark.sql.fixture.native.live") == "second", "default clone lost its safe independent identity");
+    clone->set_conf_string("spark.sql.fixture.native.live", "copy");
+    check(safe->get_conf_string("spark.sql.fixture.native.live") == "second", "qualified clone shared source settings");
+    check(SQLConf::is_native_safe(SQLConf::get_fallback_conf()), "default thread fallback lacks factory provenance");
+    auto ordinary = std::make_shared<SQLConf>();
+    ordinary->set_conf_string("spark.sql.fixture.native.live", "ordinary");
+    check(!SQLConf::is_native_safe(ordinary) && ordinary->get_conf_string("spark.sql.fixture.native.live") == "ordinary",
+        "public native constructor changed behavior or acquired factory proof");
+    struct Wrapper { SQLConf::Ptr original; std::shared_ptr<int> graph_style_payload; };
+    auto payload = std::make_shared<int>(1);
+    std::weak_ptr<int> witness = payload;
+    auto wrapper = std::make_shared<Wrapper>(Wrapper{safe,payload});
+    SQLConf::Ptr aliased(wrapper,safe.get());
+    check(aliased.get() == safe.get() && !SQLConf::is_native_safe(aliased), "alias payload hid extra ownership behind identical SQLConf pointer");
+    SQLConf::Ptr custom(safe.get(),[keep=safe,payload](SQLConf *) { (void)keep; (void)payload; });
+    check(!SQLConf::is_native_safe(custom), "custom deleter with matching get forged the factory control block");
+    payload.reset();wrapper.reset();
+    check(!witness.expired(), "counterexample no longer owns its hidden payload");
+    aliased.reset();custom.reset();
+    check(witness.expired(), "rejected wrapper payload was retained by native proof");
+    std::vector<std::string> warnings;
+    auto warned = std::make_shared<SQLConf>([&](const std::string &message) { warnings.push_back(message); });
+    warned->set_conf_string("spark.sql.sources.schemaStringLengthThreshold", "8");
+    check(!SQLConf::is_native_safe(warned) && warnings.size() == 1, "custom warning lost native behavior or acquired GC qualification");
+    {
+        std::ostringstream output;
+        struct RestoreLog {
+            std::streambuf *previous;
+            ~RestoreLog() { std::clog.rdbuf(previous); }
+        } restore{std::clog.rdbuf(output.rdbuf())};
+        safe->set_conf_string("spark.sql.sources.schemaStringLengthThreshold", "9");
+        check(output.str().find("deprecated") != std::string::npos, "qualified default warning no longer reaches original native log");
+    }
+    std::weak_ptr<SQLConf> expired;
+    { auto temporary = SQLConf::create_native_safe(); expired = temporary; }
+    check(expired.expired(), "factory provenance created a strong self cycle");
+}
+void native_warning_scope_contracts() {
+    struct Observer final : SQLConf::WarningObserver {
+        Observer(const SQLConf *target, std::vector<std::string> &events, std::string label)
+            : target(target), events(events), label(std::move(label)) {}
+        bool on_warning(const SQLConf &conf, const std::string &message) override {
+            events.push_back(label + (target == &conf ? ":consume" : ":skip"));
+            check(message.find("deprecated") != std::string::npos, "warning observer message changed");
+            return target == &conf;
+        }
+        const SQLConf *target;
+        std::vector<std::string> &events;
+        std::string label;
+    };
+    auto first = SQLConf::create_native_safe(), second = SQLConf::create_native_safe();
+    std::vector<std::string> events;
+    Observer outer(first.get(),events,"outer"), inner(second.get(),events,"inner");
+    const char *key = "spark.sql.sources.schemaStringLengthThreshold";
+    {
+        SQLConf::WarningScope a(outer);
+        {
+            SQLConf::WarningScope b(inner);
+            first->set_conf_string(key,"8");
+            second->set_conf_string(key,"9");
+        }
+        first->unset_conf(key);
+        check(events == std::vector<std::string>({"inner:skip","outer:consume","inner:consume","outer:consume"}),
+            "warning scopes failed nearest matching observer or restoration");
+        int custom_calls = 0;
+        SQLConf custom([&](const std::string &) { ++custom_calls; });
+        custom.set_conf_string(key,"10");
+        check(custom_calls == 1 && events.size() == 4, "native custom Warning lost priority to lexical observer");
+        std::atomic<bool> isolated{false};
+        std::thread thread([&] {
+            std::vector<std::string> child_events;
+            Observer child(first.get(),child_events,"child");
+            SQLConf::WarningScope c(child);
+            first->set_conf_string(key,"11");
+            isolated = child_events == std::vector<std::string>({"child:consume"});
+        });
+        thread.join();
+        check(isolated && events.size() == 4, "warning scope TLS leaked between threads");
+    }
+}
 void adaptive_query_policy() {
     SQLConf conf;
     check(conf.adaptive_execution_enabled() && conf.coalesce_shuffle_partitions_enabled() &&
@@ -221,7 +317,7 @@ void deprecated_removed_and_concurrency() {
 }
 }
 int main() {
-    try { adaptive_query_policy(); cbo_query_policy(); registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
+    try { native_attachment_provenance(); native_warning_scope_contracts(); adaptive_query_policy(); cbo_query_policy(); registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }
