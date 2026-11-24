@@ -36,7 +36,7 @@ CartesianProductError::CartesianProductError(const Join &join)
 bool CheckCartesianProducts::is_cartesian_product(const Join &join) {
     const auto conditions = join.condition() ? split_conjunctive_predicates(*join.condition()) : Expression::Children{};
     if (conditions.size() == 1) {
-        const auto *literal = dynamic_cast<const Literal *>(conditions.front().get());
+        const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = conditions.front(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (literal && literal->data_type() == duckdb::LogicalType::BOOLEAN &&
             (literal->value().IsNull() || !literal->value().GetValue<bool>())) return false;
     }
@@ -59,7 +59,7 @@ LogicalPlan::Ptr CheckCartesianProducts::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::INNER_LIKE_JOIN) || bits.contains_pattern(TreePattern::OUTER_JOIN);
     }, unknown_rule_id, [](const Ptr &node) -> std::optional<Ptr> {
-        const auto *join = dynamic_cast<const Join *>(node.get());
+        const auto *join = dynamic_cast<const Join *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!join) return {};
         const auto &type = *join->join_type();
         const bool required = dynamic_cast<const Inner *>(&type) || dynamic_cast<const LeftOuter *>(&type) ||

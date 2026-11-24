@@ -18,9 +18,9 @@
 #include "cspark/catalyst/optimizer/combine_filters.hpp"
 namespace cspark::catalyst {
 std::optional<LogicalPlan::Ptr> CombineFilters::apply_locally(const Ptr &node) const {
-    const auto *outer=dynamic_cast<const Filter *>(node.get());
+    const auto *outer=dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!outer) return {};
-    const auto inner=std::dynamic_pointer_cast<const Filter>(outer->child());
+    const auto inner=CurrentAccess::get().cast<const Filter>(outer->child());
     if (!inner || !inner->condition()->deterministic()) return {};
     Expression::Children candidates,rest;
     for (const auto &predicate:PredicateHelper::split_conjunctive_predicates(outer->condition())) {
@@ -32,17 +32,17 @@ std::optional<LogicalPlan::Ptr> CombineFilters::apply_locally(const Ptr &node) c
     auto reduce=[&](const Expression::Children &predicates)->std::optional<Expression::Ptr> {
         if (predicates.empty()) return {};
         auto result=predicates.front();
-        for (size_t i=1;i<predicates.size();++i) result=std::make_shared<And>(result,predicates[i],options_value());
+        for (size_t i=1;i<predicates.size();++i) result=[&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, result,predicates[i],options_value()); }();
         return result;
     };
     Ptr merged=inner;
     if (auto additional=reduce(additions.iterator())) {
         auto config=inner->projection_options();config.empty_to_null_ordering_compatible=false;
-        merged=std::make_shared<Filter>(std::make_shared<And>(inner->condition(),*additional,options_value()),inner->child(),config);
+        merged=[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, inner->condition(),*additional,options_value()); }(),inner->child(),config); }();
     }
     if (auto remaining=reduce(rest)) {
         auto config=outer->projection_options();config.empty_to_null_ordering_compatible=false;
-        return std::make_shared<Filter>(*remaining,merged,config);
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, *remaining,merged,config); }();
     }
     return merged;
 }

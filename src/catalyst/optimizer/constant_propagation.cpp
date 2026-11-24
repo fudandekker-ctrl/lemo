@@ -31,12 +31,12 @@ Expression::Ptr ConstantPropagation::replace_constants(const Expression::Ptr &co
     return condition->transform_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::BINARY_COMPARISON);
     }, unknown_rule_id, [&](const Expression::Ptr &node) -> std::optional<Expression::Ptr> {
-        if (!dynamic_cast<const BinaryComparison *>(node.get())) return {};
+        if (!dynamic_cast<const BinaryComparison *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return {};
         // Source uses ordinary structural equality, not semantic equality, for
         // its set of retained witness predicates (only the rightmost survives).
         for (const auto &entry : entries) if (node->fast_equals(*entry.second.second)) return {};
         return node->transform([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            if (const auto *attribute = dynamic_cast<const AttributeReference *>(expression.get()))
+            if (const auto *attribute = dynamic_cast<const AttributeReference *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
                 if (auto value = mappings.get(*attribute)) return value->first;
             return {};
         });
@@ -45,20 +45,20 @@ Expression::Ptr ConstantPropagation::replace_constants(const Expression::Ptr &co
 ConstantPropagation::Traversal ConstantPropagation::traverse(
     const Expression::Ptr &condition, bool replace_children, bool null_is_false) {
     if (!has_constants(condition->tree_pattern_bits())) return {};
-    if (dynamic_cast<const EqualTo *>(condition.get()) || dynamic_cast<const EqualNullSafe *>(condition.get())) {
+    if (dynamic_cast<const EqualTo *>([&] { const auto planning_checked_borrow = condition; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const EqualNullSafe *>([&] { const auto planning_checked_borrow = condition; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         const auto &comparison = static_cast<const BinaryComparison &>(*condition);
-        auto attribute = std::dynamic_pointer_cast<const AttributeReference>(comparison.left());
-        auto literal = std::dynamic_pointer_cast<const Literal>(comparison.right());
+        auto attribute = CurrentAccess::get().cast<const AttributeReference>(comparison.left());
+        auto literal = CurrentAccess::get().cast<const Literal>(comparison.right());
         if (!attribute || !literal) {
-            attribute = std::dynamic_pointer_cast<const AttributeReference>(comparison.right());
-            literal = std::dynamic_pointer_cast<const Literal>(comparison.left());
+            attribute = CurrentAccess::get().cast<const AttributeReference>(comparison.right());
+            literal = CurrentAccess::get().cast<const Literal>(comparison.left());
         }
         if (attribute && literal && (!attribute->nullable() || null_is_false)) {
             // Approved qualification: even a nonnullable attribute compared
             // with NULL by ordinary equality yields UNKNOWN. Under NOT its
             // substitution can turn a FALSE sibling into UNKNOWN and lose rows.
             if (!null_is_false && literal->value().IsNull() &&
-                dynamic_cast<const EqualTo *>(condition.get()))
+                dynamic_cast<const EqualTo *>([&] { const auto planning_checked_borrow = condition; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
                 throw UnsupportedOptimizerPath("ConstantPropagation: NULL witness under NOT is unqualified");
             // DuckDB equality need not establish value identity (e.g. nocase).
             // Reuse the existing native proof rather than assuming Spark types.
@@ -67,7 +67,7 @@ ConstantPropagation::Traversal ConstantPropagation::traverse(
             return {{}, Mapping({{attribute, {literal, condition}}})};
         }
     }
-    if (const auto *both = dynamic_cast<const And *>(condition.get())) {
+    if (const auto *both = dynamic_cast<const And *>([&] { const auto planning_checked_borrow = condition; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         auto left = traverse(both->left(), false, null_is_false);
         auto right = traverse(both->right(), false, null_is_false);
         auto mappings = left.second.concat(right.second); // AttributeMap ++: right wins by ExprId.
@@ -77,14 +77,14 @@ ConstantPropagation::Traversal ConstantPropagation::traverse(
         if (left.first || right.first) return {condition->with_new_children({l, r}), mappings};
         return {{}, mappings};
     }
-    if (const auto *either = dynamic_cast<const Or *>(condition.get())) {
+    if (const auto *either = dynamic_cast<const Or *>([&] { const auto planning_checked_borrow = condition; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         auto left = traverse(either->left(), true, null_is_false);
         auto right = traverse(either->right(), true, null_is_false);
         if (left.first || right.first)
             return {condition->with_new_children({left.first.value_or(either->left()), right.first.value_or(either->right())}), {}};
         return {};
     }
-    if (const auto *negate = dynamic_cast<const Not *>(condition.get())) {
+    if (const auto *negate = dynamic_cast<const Not *>([&] { const auto planning_checked_borrow = condition; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         auto child = traverse(negate->child(), true, false);
         if (child.first) return {condition->with_new_children({*child.first}), {}};
     }
@@ -95,7 +95,7 @@ LogicalPlan::Ptr ConstantPropagation::apply(const Ptr &plan) const {
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
         return has_constants(bits) && bits.contains_pattern(TreePattern::FILTER);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        const auto *filter = dynamic_cast<const Filter *>(node.get());
+        const auto *filter = dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         if (!filter) return {};
         auto result = traverse(filter->condition(), true, true);
         if (!result.first) return {};

@@ -33,7 +33,7 @@ public:
         : Rule(access, std::move(args.rule_name)) {}
     Ptr apply(const Ptr &) const override;
 private:
-    using Mapping = AttributeMap<std::pair<std::shared_ptr<const Literal>, Expression::Ptr>>;
+    using Mapping = AttributeMap<std::pair<PlanningBorrow<const Literal>, Expression::Ptr>>;
     using Traversal = std::pair<std::optional<Expression::Ptr>, Mapping>;
     static Traversal traverse(const Expression::Ptr &, bool replace_children, bool null_is_false);
     static Expression::Ptr replace_constants(const Expression::Ptr &, const Mapping &);
