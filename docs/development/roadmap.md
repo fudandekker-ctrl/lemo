@@ -494,3 +494,5 @@ Session负责人交付完整分析失败诊断恢复包：NativeReadSession::ana
 调度负责人完整running取消见证已交付：复用既有publication-cleanup的test-only fragment TU替换，真实非空batch append后精确当前final Task gate，不持Worker锁；观察实际running/占用，取消后先不提前终结，释放gate后核原Cancelled、Worker排空及原Job解绑/listener/最终根退出。root补原target source登记，不改生产Worker/RPC/状态权威；新增独立执行不混原八场景计数。完整包本地提交、未构建/测试/审查；与三个独立前包统一下次里程碑验证。
 
 Optimizer负责人第三完整包交付：为Before已支持mixed Aggregate接原empty evaluator，保留至少一个真实聚合，全FALSE/group-only域仍拒绝；真实默认链资格/反证、typed零/NULL和网络4场景各重放一次测试已准备。工厂明确原idle独占Connection合同，生产owner每query独立Connection同步compile满足；不变类型资格/执行阶段/协议。五文件本地提交未构建/测试/审查。当前executor捕获、Least默认服务、Session诊断、running取消及mixed聚合五包收敛，可固定最终快照作下一集中验证；负责人后续工作需隔离且不得污染受验制品。
+
+本轮集中构建首次在mixed网络新fixture Schema accessor编译失败（不是依赖故障，测试尚未执行）；负责人已改为engine-free Schema DataType经现decode_duckdb_type与StructField.data_type逐列EqualsIncludingCollation比较，保类型/collation断言强度。修订仅测试，原报告保留，准备继续同一选择。

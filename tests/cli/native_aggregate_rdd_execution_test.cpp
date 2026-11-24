@@ -22,6 +22,7 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/table/parquet.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/duckdb/types.hpp"
 #include <algorithm>
 #include <atomic>
 #include <iostream>
@@ -321,7 +322,8 @@ void run(const Directory &directory) {
             const auto output=discover_parquet_table({result}).schema;
             check(output.size()==built.execution.public_schema.fields.size(),"mixed FALSE result schema width changed");
             for(size_t i=0;i<output.size();++i)
-                check(output[i].type==built.execution.public_schema.fields[i].type,"mixed FALSE result schema type changed");
+                check(decode_duckdb_type(output[i].type).EqualsIncludingCollation(
+                    built.execution.public_schema.fields[i].data_type),"mixed FALSE result schema type changed");
             check(oracle.query("SELECT * FROM ("+actual+") a("+(built.grouped?"group_key,":"")+"false_count,false_sum,row_count) WHERE false_count IS NULL OR false_count <> 0 OR false_sum IS NOT NULL").rows==0,
                 "mixed FALSE COUNT zero or SUM typed NULL was lost");
         }
