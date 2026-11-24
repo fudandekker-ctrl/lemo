@@ -452,3 +452,5 @@ Native Job结果交付恢复的Remote retain分支已通过[实际网络](../../
 受限payload/closure隔离包已接收并登记原AQE owner，尚未应用正式源码/验证；依赖统一Member和访问协议，不伪造heap。当前无交付积压可直接无冲突接入生产：纯错误值已commit，collector/ownerexecutor为下一唯一公共决策，旁路AQE helper取证已停止。
 
 owner-executor一次范围已收敛并向用户询问：compile同步门面可保留，但QE引用getter/Session指针/并发SparkPlan调用必须迁opaque owner访问；Task仍并发，region/closure须真正隔离，三个等待环明确禁止。依据与六处消费者归[原AQE owner](../reference/spark-aqe.md#planning-owner-executor-decision)，尚待确认、未实现。collector包未批准安装，当前不以旁支实现掩盖关键决定。
+
+用户已明确接受单owner executor、显式规划句柄owner内访问、DuckDB Task保持并发，普通配套不再重复确认。当前滚动实现包为execution层owner executor（串行invoke/重入/异常/排空退出）、entry请求上下文快照与owner作用域、返回执行制品图逃逸核查；主线程拥有公共结果traits/句柄/compile接线。到真实compile生产切片贯通后集中验证，阶段提交明确未验证；cppgc依赖和完整回链GC不提前宣称已接。

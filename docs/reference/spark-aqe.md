@@ -266,7 +266,7 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 受限payload/closure前置草稿已交付，[manifest](../../runs/spark-porting-source/planning-payload-next/manifest.json)及[接线说明](../../runs/spark-porting-source/planning-payload-next/INTEGRATION.md)保留ignored源包状态。仅闭合集合标量/受审容器/最终内部Member角色可trace/copy，Root/shared_ptr/any/function及任意捕获默认拒绝；函数体隐藏全局根仍须审查。没有heap/假Member，也未替换当前Iterator/Lazy容器，不计生产实现。已知query_planner.hpp的Plans实际为共享单次Iterator，闭包接线须保child cursor只创建一次，不能用LazySequence替代。
 
 <a id="planning-owner-executor-decision"></a>
-#### 单owner规划访问边界的具体影响（待确认，未实施）
+#### 单owner规划访问边界的具体影响（已批准，实现中）
 
 固定cppgc线程限制要求真实owner归属，不可仅锁住当前shared_ptr。当前native_read_planning::compile可将完整Connection/LP/Session/QE/to_rdd/lower同步派发到owner，继续返回NativeRDDExecution并沿现SQL异常映射交付；但CompiledQuery返回的所有闭包仍须核无外线程规划图访问，尚不能宣称lower天然切断全部图。
 
@@ -281,4 +281,4 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 
 必须禁止三类等待环：owner等待需要自己处理消息的future；owner等外线程而该线程同步回调owner；外线程持应用锁同步dispatch、owner再取同锁。不能用全局串行锁承诺无死锁。这里具体确认的是规划图访问线程归属、外部opaque API、原生制品隔离和异步完成交接；不等于已批准引入cppgc依赖、也不改Task/Worker调度/计算。
 
-实现顺序建议先形成线程/句柄边界与不可变返回制品的完整生产编译切片，再接成熟collector/Root/Member、失败记录及受限payload/lazy/Iterator；旧图回链保护直到全部必要拥有边与原两类源环验收才解除。该方案有公共API破兼容面，尚待明确选择；不以纯值错误前置或隔离闭包草稿替代这一主干。
+实现顺序建议先形成线程/句柄边界与不可变返回制品的完整生产编译切片，再接成熟collector/Root/Member、失败记录及受限payload/lazy/Iterator；旧图回链保护直到全部必要拥有边与原两类源环验收才解除。用户已明确接受该公共API/线程适配，主线程统一接口并滚动并行实现；不以纯值错误前置或隔离闭包草稿替代这一主干。
