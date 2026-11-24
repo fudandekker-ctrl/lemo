@@ -323,8 +323,8 @@ void batch_handoff(Fixture &f){
     auto c12=f.on(),c13=f.compare(f.lv,z,true),local=f.compare(f.lv,planning_node<c::Literal>(d::Value::INTEGER(5)));
     auto original=filter(all({c12,c13,local}),join(join(t1,t2,planning_node<c::Inner>()),t3,planning_node<c::Inner>()));
     c::CostBasedJoinReorderOptions options;options.join_reorder_enabled=true;options.star_schema.statistics.cbo_enabled=true;
-    c::QueryPlanningTracker tracker;
-    auto result=planning_node<JoinBatches>(options)->execute_and_track(original,tracker);
+    auto tracker=planning_node<c::QueryPlanningTracker>();
+    auto result=planning_node<JoinBatches>(options)->execute_and_track(original,*tracker);
     auto filtered=filter(local,t1);
     auto reordered=join(join(filtered,t3,planning_node<c::Inner>(),c13),t2,planning_node<c::Inner>(),c12);
     const auto output=original->output();auto expected=planning_node<c::Project>(c::Project::ProjectList(output.begin(),output.end()),reordered);
@@ -334,7 +334,7 @@ void batch_handoff(Fixture &f){
     // Pinned FilterEstimation uses (max-literal)/(max-min), not a discrete
     // count of integer values: ceil(1000 * (10-5)/(10-1)) = 556.
     check(lower->left()->stats(options.star_schema.statistics).row_count==556,"FilterEstimation supplies source-estimated reduced item rows to CBO");
-    const auto summaries=tracker.rules();
+    const auto summaries=tracker->rules();
     check(summaries.at("org.apache.spark.sql.catalyst.optimizer.PushPredicateThroughJoin").num_effective_invocations>0&&
         summaries.at("org.apache.spark.sql.catalyst.optimizer.CostBasedJoinReorder").num_effective_invocations>0,"tracker confirms both rule consumers actually changed the batch plan");
 }
