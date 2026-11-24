@@ -30,7 +30,10 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
         const auto file = root / (entry.first + "-audit.parquet");
         const auto value = entry.first == "compressed" ? "0::BIGINT" :
             "(hash(i," + std::to_string(tables.size()+17) + ")%9223372036854775807)::BIGINT";
-        db.query("COPY (SELECT i::BIGINT k," + value + " v FROM range(" +
+        // A wide, injective key domain keeps even the 1024-row filtered
+        // range wider than 32 bits. Native type compression must not turn
+        // this same-key Hash reuse experiment into a cross-type Hash test.
+        db.query("COPY (SELECT (i::BIGINT*4294967297::BIGINT) k," + value + " v FROM range(" +
             std::to_string(entry.second) + ") a(i)) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
         auto table = discover_parquet_table({file});
         check(table.statistics && table.statistics->rows_known && table.statistics->data_bytes_known,
@@ -259,7 +262,7 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
     const auto a = first.inventory_value(), b = second.inventory_value();
     report << "{\"status\":\"passed\",\"physical_hosts\":1,\"workers\":2,\"buckets\":3,\"aqe\":false,"
         "\"exchange_reuse\":false,\"hash_reuse\":true,\"join_order\":false,\"build_side_probe_side\":false,"
-        "\"threshold_bytes\":" << p::PhysicalOptimizerOptions{}.auto_broadcast_threshold_bytes
+        "\"key_stride\":4294967297,\"threshold_bytes\":" << p::PhysicalOptimizerOptions{}.auto_broadcast_threshold_bytes
         << ",\"source_preparation_ns\":" << preparation_ns << ",\"engine\":" << std::quoted(a.duckdb_version)
         << ",\"worker_memory_bytes\":[" << a.memory_bytes << ',' << b.memory_bytes << "],\"worker_threads\":["
         << a.threads << ',' << b.threads << "],\"worker_slots\":[" << a.slots << ',' << b.slots

@@ -906,3 +906,5 @@ collector 82adc6e8c 的[三组physical contract集中报告](../../../../spark-l
 Join布局取证首轮 `20261125-planning-join-layout-evidence-r1` 在新增TSV输出编译失败、零测试执行：partitioning.partitions为optional，现显式输出值或unknown，不改变实际计划。属于本次取证夹具源码错误，非依赖环境故障；原失败报告保留，待同场景重验。
 
 collector 5bdd3bcde 的Join布局取证r2构建成功、原复用断言仍失败。`runs/join-choice-audit/23252-2262665740642166/layouts.tsv` 实证三桶Hash Join6→Project7、Join9→Project10丢失Hash，后继Exchange分别使用新ValueId7/10；因此先核Project是否为键表示变换，不能改Exchange准入或放宽复用断言。原audit补同一session copy_logical_plan的完整原生树到logical-plans.txt（不执行新计划），以补所缺表达式证据；新证据输出尚未运行。原native错误/布局资格与state authority不变。
+
+Join取证r3的 `runs/join-choice-audit/23462-2262754286564458/logical-plans.txt` 确认小范围键经BIGINT→INTEGER→BIGINT及SMALLINT类型缩减；布局丢失处为真实值表示变换，不是直接列投影。重读固定DuckDB compressed_materialization.cpp:235–248,289–310，统计range决定offset width，min/max决定value-preserving cast；不能把跨类型Hash当相同Hash。原“相同键表示复用”审计现用注入式BIGINT键 i*4294967297，连1024行子域也超过32位，保原所有行数、查询等值关系、footer阈值正负例、oracle1024行及>=2布局复用断言；报告记录key_stride，原历史耗时不与新输入作收益比较。生产血缘/Hash资格及优化器开关未改，修正待原完整审计验证；不因此声称跨类型Hash复用支持。
