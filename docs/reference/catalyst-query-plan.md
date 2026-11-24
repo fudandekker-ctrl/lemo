@@ -28,7 +28,7 @@ Scala Product 的自动字段发现改为显式 `expression_arguments` 与 `copy
 
 PlanSchemaField 复用表达式基础的 [StructField](../../include/cspark/catalyst/expressions/struct_field.hpp) 描述，其字段注释对应 Spark StructField 的名称、NULL 性和 Metadata，计算类型仍直接使用 DuckDB LogicalType，递归附件的传递与原生校验见[结构字段注释](catalyst-expressions.md#create-named-struct)。`data_type()` 生成原生结构视图（全空名字可为 native TUPLE），不登记另一份计算类型。schema_string 用 DuckDB 类型名称展示顶层字段，完整嵌套排版尚未迁移。outputOrdering 的永久返回类型为 [SortOrder](catalyst-expressions.md#排序描述与满足关系)，其描述/满足关系已移植，原生能力校验与正式排序算子仍未闭合，不用普通表达式列表替代。
 
-隔离全图迁移中的 QueryPlan 七项缓存（output_set、references、deterministic、expressions、subqueries、schema、canonicalized）实际保存在同一个 `PlanningFields` tuple：身份集合使用明确的 Stored 数据体，表达式/子查询序列及 canonical 计划用 Member，schema 用已归一化的 native 值。公开 expressions/subqueries 返回持父 pin 的当前帧 view；集合按其 FieldRead 接口恢复当前帧门面，不把 Borrow、Root 或 producer 闭包存入缓存。Trace 只遍历已发布值，不执行计算。
+隔离全图迁移中的 QueryPlan 七项缓存（output_set、references、deterministic、expressions、subqueries、schema、canonicalized）实际保存在同一个 `PlanningFields` tuple：身份集合使用明确的 Stored 数据体，表达式/子查询序列及 canonical 计划用 Member，schema 用已归一化的 native 值。公开 expressions/subqueries 返回持父 pin 的当前帧 view；集合按其 FieldRead 接口恢复当前帧门面，不把 Borrow、Root 或 producer 闭包存入缓存。Trace 只遍历已发布值，不执行计算。 当前约束推导、distinct-key投影、聚合验证/alias提取与聚合统计消费者亦使用当前帧Borrow和实际NodeFactory；原同步遍历、native资格校验和未知统计处理顺序不变。这些消费者的迁移同样尚未构建或运行。
 
 计算和可能失败的分配先在 owner 帧内完成，再仅向仍为空的槽发布，保留第一次成功结果和失败重试；重入期间已有内部调用发布结果时，外层不覆盖它。跨线程调用由统一 owner executor 串行进入，不再让同一节点上的 shared_ptr CAS 承担并发入口。canonical 保留 self-result 时 make_copy、独立标记及原计划身份；clone 通过真实节点工厂重建空缓存。此包尚未构建或运行，旧 [prepared 快照报告](../../runs/test-runner/20261124-graph-handles-prepared-milestone/report.json)只证明此前 shared 实现的场景，不证明本批 Member/collector 闭包。全局 BestEffort helper 的其他消费者及 JVM serializer/readObject 不在本类缓存改动中。
 

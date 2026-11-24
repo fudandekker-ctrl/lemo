@@ -24,9 +24,9 @@
 namespace cspark::catalyst {
 namespace {
 using Ptr = Expression::Ptr;
-bool attribute(const Ptr &expression) { return dynamic_cast<const Attribute *>(expression.get()) != nullptr; }
+bool attribute(const Ptr &expression) { return CurrentAccess::get().cast<const Attribute>(expression) != nullptr; }
 bool cast_attribute(const Ptr &expression) {
-    const auto *cast = dynamic_cast<const Cast *>(expression.get());
+    const auto cast = CurrentAccess::get().cast<const Cast>(expression);
     return cast && attribute(cast->child());
 }
 ExpressionSet replace_constraints(const ExpressionSet &constraints, const Ptr &source, const Ptr &destination) {
@@ -39,13 +39,13 @@ ExpressionSet replace_constraints(const ExpressionSet &constraints, const Ptr &s
 }
 bool is_extract_only(Ptr expression) {
     while (true) {
-        if (const auto *field = dynamic_cast<const GetStructField *>(expression.get())) expression = field->child();
-        else if (const auto *field = dynamic_cast<const GetArrayStructFields *>(expression.get())) expression = field->child();
+        if (const auto field = CurrentAccess::get().cast<const GetStructField>(expression)) expression = field->child();
+        else if (const auto field = CurrentAccess::get().cast<const GetArrayStructFields>(expression)) expression = field->child();
         else return attribute(expression);
     }
 }
 std::vector<Ptr> scan_null_intolerant_attributes(const Ptr &expression) {
-    if ((dynamic_cast<const ExtractValue *>(expression.get()) && is_extract_only(expression)) || attribute(expression)) return {expression};
+    if ((CurrentAccess::get().cast<const ExtractValue>(expression) && is_extract_only(expression)) || attribute(expression)) return {expression};
     std::vector<Ptr> result;
     if (expression->null_intolerant()) {
         for (const auto &child : expression->children()) {
@@ -58,14 +58,14 @@ std::vector<Ptr> scan_null_intolerant_attributes(const Ptr &expression) {
 }
 ExpressionSet ConstraintHelper::infer_additional_constraints(const ExpressionSet &constraints) {
     ExpressionSet inferred;
-    const auto predicates = constraints.filter_not([](const Ptr &e) { return dynamic_cast<const IsNotNull *>(e.get()) != nullptr; });
+    const auto predicates = constraints.filter_not([](const Ptr &e) { return CurrentAccess::get().cast<const IsNotNull>(e) != nullptr; });
     for (const auto &expression : predicates.iterator()) {
-        const auto *equal = dynamic_cast<const EqualTo *>(expression.get());
+        const auto equal = CurrentAccess::get().cast<const EqualTo>(expression);
         // Native semantic eligibility is separate from Spark's inference
         // mechanism. Unknown equality domains do not prove value substitution.
         if (!equal || !equal->supports_constraint_substitution()) continue;
         const auto &l = equal->left(), &r = equal->right();
-        const auto candidates = predicates.removed(expression).removed(std::make_shared<EqualNullSafe>(l,r,equal->native_binding()));
+        const auto candidates = predicates.removed(expression).removed([&] { auto access = CurrentAccess::get(); return NodeFactory<EqualNullSafe>::make(access, l,r,equal->native_binding()); }());
         if (attribute(l) && attribute(r)) {
             inferred = inferred.concat(replace_constraints(candidates,l,r).iterator());
             inferred = inferred.concat(replace_constraints(candidates,r,l).iterator());
@@ -79,13 +79,13 @@ ExpressionSet ConstraintHelper::infer_additional_constraints(const ExpressionSet
 }
 ExpressionSet ConstraintHelper::construct_is_not_null_constraints(const ExpressionSet &constraints, const std::vector<AttributePtr> &output) {
     auto inferred = constraints.flat_map([](const Ptr &expression) {
-        const auto *check = dynamic_cast<const IsNotNull *>(expression.get());
+        const auto check = CurrentAccess::get().cast<const IsNotNull>(expression);
         auto scanned = scan_null_intolerant_attributes(check ? check->child() : expression);
         std::vector<Ptr> result;
-        for (const auto &candidate : scanned) result.push_back(std::make_shared<IsNotNull>(candidate));
+        for (const auto &candidate : scanned) result.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, candidate); }());
         return result;
     });
-    for (const auto &attribute : output) if (!attribute->nullable()) inferred = inferred.added(std::make_shared<IsNotNull>(attribute));
+    for (const auto &attribute : output) if (!attribute->nullable()) inferred = inferred.added([&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, attribute); }());
     return inferred.difference(constraints.iterator());
 }
 } // namespace cspark::catalyst

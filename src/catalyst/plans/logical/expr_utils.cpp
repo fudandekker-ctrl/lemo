@@ -36,10 +36,10 @@ void ExprUtils::assert_valid_aggregation(const Aggregate &aggregate, const Group
     };
     std::function<void(const Expression::Ptr &)> check_expression;
     check_expression = [&](const Expression::Ptr &expression) {
-        if (const auto *agg = dynamic_cast<const AggregateExpression *>(expression.get())) {
+        if (const auto agg = CurrentAccess::get().cast<const AggregateExpression>(expression)) {
             for (const auto &child : agg->aggregate_function()->children()) {
                 child->foreach([&](const Expression::Ptr &e) {
-                    if (dynamic_cast<const AggregateExpression *>(e.get())) fail("NESTED_AGGREGATE_FUNCTION", "42607", {}, e->origin());
+                    if (CurrentAccess::get().cast<const AggregateExpression>(e)) fail("NESTED_AGGREGATE_FUNCTION", "42607", {}, e->origin());
                 });
                 if (!child->deterministic()) fail("AGGREGATE_FUNCTION_WITH_NONDETERMINISTIC_EXPRESSION", "42845",
                     {{"sqlExpr", quoted(*expression)}}, child->origin());
@@ -47,17 +47,17 @@ void ExprUtils::assert_valid_aggregation(const Aggregate &aggregate, const Group
             // Source does not recurse through aggregate filter here.
             return;
         }
-        if (dynamic_cast<const Attribute *>(expression.get())) {
+        if (CurrentAccess::get().cast<const Attribute>(expression)) {
             if (groups.empty()) fail("MISSING_GROUP_BY", "42803", {}, aggregate.origin());
             if (!grouped(*expression)) fail("MISSING_AGGREGATION", "42803", {{"expression", quoted(*expression)},
                 {"expressionAnyValue", AnyTreeNode::quote_json("any_value(" + expression->sql() + ')')}}, expression->origin());
             return;
         }
-        if (const auto *scalar = dynamic_cast<const ScalarSubquery *>(expression.get());
+        if (const auto scalar = CurrentAccess::get().cast<const ScalarSubquery>(expression);
             scalar && !scalar->children().empty() && !grouped(*scalar))
             fail("SCALAR_SUBQUERY_IS_IN_GROUP_BY_OR_AGGREGATE_FUNCTION", "0A000", {{"sqlExpr", quoted(*scalar)}}, scalar->origin());
         if (grouped(*expression)) return;
-        if (const auto *window = dynamic_cast<const WindowExpression *>(expression.get())) {
+        if (const auto window = CurrentAccess::get().cast<const WindowExpression>(expression)) {
             for (const auto &child : window->window_function()->children()) check_expression(child);
             check_expression(window->window_spec());
         } else for (const auto &child : expression->children()) check_expression(child);

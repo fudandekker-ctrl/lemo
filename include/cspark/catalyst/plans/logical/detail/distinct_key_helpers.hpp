@@ -24,5 +24,5 @@ namespace cspark::catalyst::detail {
 // The operator visitor will consume these; they are not a second key policy.
 DistinctKeys add_distinct_key(const DistinctKeys &keys, ExpressionSet new_expression_set);
 DistinctKeys project_distinct_keys(const DistinctKeys &keys,
-    const std::vector<std::shared_ptr<const NamedExpression>> &project_list);
+    const std::vector<PlanningBorrow<const NamedExpression>> &project_list);
 } // namespace cspark::catalyst::detail

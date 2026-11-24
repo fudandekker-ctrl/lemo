@@ -22,7 +22,7 @@ std::optional<Statistics> AggregateEstimation::estimate(const Aggregate &aggrega
     const auto child = aggregate.child()->stats(options);
     bool column_stats_exist = true;
     for (const auto &expression : aggregate.grouping_expressions()) {
-        const auto attribute = std::dynamic_pointer_cast<const Attribute>(expression);
+        const auto attribute = CurrentAccess::get().cast<const Attribute>(expression);
         if (!attribute) { column_stats_exist = false; break; }
         const auto column = child.attribute_stats.get(*attribute);
         if (!column || !column->has_count_stats()) { column_stats_exist = false; break; }
@@ -32,7 +32,7 @@ std::optional<Statistics> AggregateEstimation::estimate(const Aggregate &aggrega
     if (!EstimationUtils::row_counts_exist({aggregate.child()}, options) || !column_stats_exist) return {};
     BigInt rows = 1;
     for (const auto &expression : aggregate.grouping_expressions()) {
-        const auto attribute = std::static_pointer_cast<const Attribute>(expression);
+        const auto attribute = CurrentAccess::get().cast<const Attribute>(expression);
         const auto column = child.attribute_stats.get(*attribute).value();
         rows *= *column.distinct_count + (*column.null_count > 0 ? 1 : 0);
     }

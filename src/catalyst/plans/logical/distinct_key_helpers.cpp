@@ -33,12 +33,12 @@ DistinctKeys add_distinct_key(const DistinctKeys &keys, ExpressionSet new_expres
     return result;
 }
 DistinctKeys project_distinct_keys(const DistinctKeys &keys,
-        const std::vector<std::shared_ptr<const NamedExpression>> &project_list) {
+        const std::vector<PlanningBorrow<const NamedExpression>> &project_list) {
     std::vector<Expression::Ptr> output;
-    std::unordered_map<Expression::Ptr, std::shared_ptr<const Alias>, ExpressionHash, StructuralExpressionEquals> aliases;
+    std::unordered_map<Expression::Ptr, PlanningBorrow<const Alias>, ExpressionHash, StructuralExpressionEquals> aliases;
     for (const auto &expression : project_list) {
         output.push_back(expression->to_attribute());
-        if (auto alias = std::dynamic_pointer_cast<const Alias>(expression); alias && alias->child()->deterministic()) {
+        if (auto alias = CurrentAccess::get().cast<const Alias>(expression); alias && alias->child()->deterministic()) {
             aliases.insert_or_assign(alias->child()->canonicalized(), std::move(alias));
         }
     }

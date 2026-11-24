@@ -24,7 +24,7 @@ AliasHelper::AliasMap AliasHelper::get_alias_map(const Project &project) {
 AliasHelper::AliasMap AliasHelper::get_alias_map(const Aggregate &aggregate) {
     AliasMap::Entries aliases;
     for (const auto &expression : aggregate.aggregate_expressions()) {
-        auto alias = std::dynamic_pointer_cast<const Alias>(expression);
+        auto alias = CurrentAccess::get().cast<const Alias>(expression);
         // Preserve the code's actual predicate. Despite its source comment,
         // this does not add a Python/native-UDF or determinism exclusion.
         if (alias && !AggregateExpression::contains_aggregate(*alias->child()))
