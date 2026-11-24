@@ -1066,6 +1066,8 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 
 两原边证明通过后，查询级 Bindings 先以**不执行用户 bind callback**的 is_safe_numeric_widening 检查直接源→目标边；资格拒绝保留原链，只有资格通过才 bind_cast，并复核新 child、target、mode、annotations、有效绑定及直接边证明。缺服务/错误描述及真正绑定错误向上传播，不泛 catch。直接边可能单独注册且在 bind 阶段抛错；已有失败复现及修复后 zero-callback 断言，避免可选优化让原本合法的两段转换新增规划失败。
 
+原SimplifyCasts注册夹具已迁移NodeFactory/Member：安全扩宽及重绑显式捕获原受控Connection，FixedPoint executor保存实际受管服务，输入策略/Planner保真实LP/PP身份。原Fixture三个从未调用的NullPropagation便捷方法移除，不将其计为该族证据；原36处check、4处rejects文本计数、全部字符串预期和注册cast/错误/unused-bind边界保持。未改产品规则，尚未构建/运行，待Cast/Concat/IN组齐后集中验证。
+
 [catalyst_simplify_casts](../../tests/duckdb/simplify_casts_test.cpp)使用源 FixedPoint(50) 单规则批次，覆盖同类型/未绑定、LIST/MAP 放宽与收紧、外层模式/tags、错误服务及证明身份；Int→Decimal、Int→Long→Decimal、Decimal 扩大和 IsNotNull 三类源控制例经完整 SparkPlanner/EnsureRequirements/NativeTaskRegion 对照。另覆盖缩窄、unsigned/signed、HUGEINT/Decimal 范围、NULL/重复/空输入、CAST/TRY_CAST、浮点精度反例、原生 LIST/MAP 值，以及三条边分别被真实注册计算回调覆盖时保留原链。IsNotNull 下普通溢出保留原生 conversion/range 错误，TRY_CAST 溢出保留 NULL/false；unused direct bind 的错误回调完全不被调用。Date/Timestamp 非 numeric 链只作源匹配形状检查，不冒称 unsupported 转换已成功执行。
 
 完整默认 Optimizer、PG 入口、任意原生扩展/会话语义冻结、跨实例重绑定、Shuffle/AQE/恢复及生产切换未由本增量证明；Cast.nullable 仍保持通用保守实现，不因局部证明扩展为全部转换的精确可空性。
