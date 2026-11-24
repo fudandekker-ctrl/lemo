@@ -22,12 +22,12 @@ namespace cspark::catalyst {
 namespace {
 void assert_no_recursive_cte(const LogicalPlan::Ptr &plan) {
     plan->foreach([](const LogicalPlan::Ptr &p) {
-        if (const auto ref=std::dynamic_pointer_cast<const CTERelationRef>(p); ref && ref->recursive()) {
+        if (const auto ref=CurrentAccess::get().cast<const CTERelationRef>(p); ref && ref->recursive()) {
             throw AnalysisException("INVALID_RECURSIVE_REFERENCE.PLACE", "42836", {}, CurrentOrigin::get(), "Recursive CTE in subquery");
         }
         for (const auto &e:p->expressions()) if (e->tree_pattern_bits().contains_pattern(TreePattern::PLAN_EXPRESSION)) {
             e->foreach([](const Expression::Ptr &node) {
-                if (const auto subquery=std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(node)) assert_no_recursive_cte(subquery->plan());
+                if (const auto subquery=CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(node)) assert_no_recursive_cte(subquery->plan());
             });
         }
     });
