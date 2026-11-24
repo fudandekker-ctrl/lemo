@@ -235,8 +235,9 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             restored_order->orders.size()==identity_node->sort_order().size() && no_topn(no_topn,*restored_ordered.root),
             ("ordered Final consumer did not restore order at its actual cutoff: "+restored_ordered.root->ToString()).c_str());
         const auto ordered_bindings=restored_order->children[0]->GetColumnBindings();
+        const auto expected_orders=identity_node->sort_order();
         for(size_t i=0;i<restored_order->orders.size();++i) {
-            const auto &actual_order=restored_order->orders[i];const auto &expected_order=identity_node->sort_order()[i];
+            const auto &actual_order=restored_order->orders[i];const auto &expected_order=expected_orders[i];
             const auto *reference=dynamic_cast<const d::BoundColumnRefExpression *>(actual_order.expression.get());
             check(reference && reference->Depth()==0 && reference->Binding()==ordered_bindings.at(i) &&
                 actual_order.type==(expected_order->direction().is_ascending()?d::OrderType::ASCENDING:d::OrderType::DESCENDING) &&

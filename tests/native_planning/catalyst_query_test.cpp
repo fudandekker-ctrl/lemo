@@ -593,22 +593,23 @@ void ranking_window_ingress(d::Connection &connection) {
     // when a caller bypasses the DTO adapter. Do not weaken it for ingress.
     const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
     const auto window=planning_cast<const c::Window>(project->child());
+    const auto original_orders = window->order_spec();
     const auto original_alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
     const auto original=planning_cast<const c::WindowExpression>(original_alias->child());
-    auto wrong_spec=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering(window->order_spec().begin(),window->order_spec().end()),
+    auto wrong_spec=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},original_orders,
         planning_node<c::UnspecifiedFrame>());
     c::Window::WindowExpressions wrong_outputs{planning_node<c::Alias>(
         planning_node<c::WindowExpression>(original->window_function(),wrong_spec),"wrong_frame")};
-    auto wrong=planning_node<c::Window>(wrong_outputs,c::Expression::Children{},c::SortOrder::Ordering(window->order_spec().begin(),window->order_spec().end()),window->child());
+    auto wrong=planning_node<c::Window>(wrong_outputs,c::Expression::Children{},original_orders,window->child());
     rejects([&]{validate_native_optimizer_read_plan(connection,wrong,c::OptimizerReadPhase::Before);},"ROWS");
     c::Window::WindowExpressions unbound_outputs{planning_node<c::Alias>(
         planning_node<c::WindowExpression>(planning_node<c::RowNumber>(),original->window_spec()),"unbound")};
-    auto unbound=planning_node<c::Window>(unbound_outputs,c::Expression::Children{},c::SortOrder::Ordering(window->order_spec().begin(),window->order_spec().end()),window->child());
+    auto unbound=planning_node<c::Window>(unbound_outputs,c::Expression::Children{},original_orders,window->child());
     rejects([&]{validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before);},"");
     auto missing_order=bind_native_ranking_window(connection,planning_node<c::Rank>());
     c::Window::WindowExpressions inconsistent_outputs{planning_node<c::Alias>(
         planning_node<c::WindowExpression>(missing_order,original->window_spec()),"missing_internal_order")};
-    auto inconsistent=planning_node<c::Window>(inconsistent_outputs,c::Expression::Children{},c::SortOrder::Ordering(window->order_spec().begin(),window->order_spec().end()),window->child());
+    auto inconsistent=planning_node<c::Window>(inconsistent_outputs,c::Expression::Children{},original_orders,window->child());
     rejects([&]{validate_native_optimizer_read_plan(connection,inconsistent,c::OptimizerReadPhase::Before);},"ORDER");
     auto unknown=query;unknown.native_blocks[0].windows.clear();
     rejects([&]{build_catalyst_query(connection,unknown,provider);},"");
