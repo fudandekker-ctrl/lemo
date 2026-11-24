@@ -434,7 +434,7 @@ Map 转 CaseKeyWhen 之前，规则内检查值/查找键的求值边界，再�
 
 保留的原生差异：hasNoSideEffect 中 CAST 不使用 Spark !ansiEnabled 的推断，而要求原生绑定证明转换不会抛错且孩子安全。CreateArray 的安全结构长度可折成 INTEGER；DuckDB map() 的 NULL/重复键校验属于 fallible 计算，CreateMap 不提供 NoThrow 证明，因此不消除其求值；常量 Map/Size 仍可通过原生完整求值折叠。这些是既定 DuckDB 计算语义适配，不更改 Source 的遍历/失败状态和规则批次机制，也不以 Gather 回退。
 
-原ConstantFolding注册夹具已迁移同owner NodeFactory：两个真实Once/FixedPoint executor、求值/equality服务、计数及fresh-copy观察保存traced字段；回调显式捕获原受控Connection和输入属性，取消/OOM/绑定故障类别按值捕获，不保存compiler或计数栈引用。原34处check、13处rejects文本计数及全部字符串预期保留，包含一次失败尝试与tag、stateful复制、统计消费者、native InSet和条件错误惰性。只适配原夹具，未改产品规则，尚未构建/运行；待常量/NULL组齐后集中验证。
+原ConstantFolding注册夹具已迁移同owner NodeFactory：两个真实Once/FixedPoint executor、求值/equality服务、计数及fresh-copy观察保存traced字段；回调显式捕获原受控Connection和输入属性，取消/OOM/绑定故障类别按值捕获，不保存compiler或计数栈引用。原34处check、13处rejects文本计数及全部字符串预期保留，包含一次失败尝试与tag、stateful复制、统计消费者、native InSet和条件错误惰性。只适配原夹具，未改产品规则；collector `4d317c68c` 的常量/NULL三项集中构建与本常量项实际运行均通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-null-constant-r2/report.json`），包括原统计消费者与延迟错误。
 
 [constant_folding_test.cpp](../../tests/duckdb/constant_folding_test.cpp)通过真实 RuleExecutor Once/FixedPoint 和 DuckDB 表达式编译器，覆盖常量与部分常量、条件短路及失败 tag、原生 CAST/Map 安全门禁、stateful fresh copy、嵌套注释、空标量子查询/COUNT 保护和同轮父节点再折叠（SPARK-53360）、规则排除与 Analyzer 门禁。包含延迟错误在实际批次的不可达/可达运行边界；取消/OOM/绑定错误的传播合同用回调故障验证，不声称执行了真实引擎 OOM 或集群取消。完整 Optimizer 批次、全类型/函数环境与 Task/PG 接线仍待完成。
 
@@ -1012,7 +1012,7 @@ Count 身份及新 Count(1) 由查询级可信原生服务提供，校验新描�
 
 必要 DuckDB 适配：比较/IN 改写要求绑定匹配；IsNull/IsNotNull 丢弃 child、Count(1) 丢弃参数、Count(NULL) 丢弃 FILTER、零 Window 丢弃 spec 时保留可能抛错的原生表达式。它们是保守资格限制，不产生 Gather。通用 nullIntolerant 分支保留源语义，不加全局 throwable 门禁：已核读固定 DuckDB FunctionBinder 的 DEFAULT_NULL_HANDLING/常量 NULL 提前返回路径。类型、函数、转换仍由 DuckDB 提供。
 
-原NullPropagation注册夹具已迁移同owner NodeFactory：Cast/COUNT/evaluator/IN绑定均显式捕获原受控Connection，源IN批次仅保存资格Connection和legacy配置，不保Fixture引用。原43处check、5处rejects文本计数与全部字符串预期保留，含10组scalar Task、12组native aggregate恢复/执行及错误描述拒绝。未改产品规则，尚未构建/运行，待常量/NULL整组验证。
+原NullPropagation注册夹具已迁移同owner NodeFactory：Cast/COUNT/evaluator/IN绑定均显式捕获原受控Connection，源IN批次仅保存资格Connection和legacy配置，不保Fixture引用。原43处check、5处rejects文本计数与全部字符串预期保留，含10组scalar Task、12组native aggregate恢复/执行及错误描述拒绝。未改产品规则；collector `4d317c68c` 的三项集中构建与本NullPropagation实际运行均通过（同上述null-constant-r2报告）。首轮只因HintInfo native值误走节点工厂及旧view.at而编译失败，零测试执行；已恢复原Hint值入口与内部仍checked的[]，未放宽边界。
 
 [catalyst_null_propagation](../../tests/duckdb/null_propagation_test.cpp)覆盖原分支、配置矩阵、绑定失败、Count 模式/身份、Window/Assert 错误保护及源 OptimizeInSuite 的 Once 消除别名→FixedPoint(10)[NullPropagation,ConstantFolding,BooleanSimplification,OptimizeIn] 顺序。10 个标量对照场景经 SparkPlanner/EnsureRequirements/完整 NativeTaskRegion，检查原生输出类型和值；12 个聚合场景通过 PhysicalAggregation/真实 aggregate 恢复/原生 LogicalAggregate+Project，对照空/非空、分组/全局、Count(NULL)/Count(v)/CountStar 的类型、基数和结果多重集。聚合夹具不是完整 SparkPlan 聚合 Task 后端；Window/IN 子查询/assertion lowering 仍未执行。完整默认 Optimizer/Analyzer、PG 入口、Stage/Shuffle/AQE 和生产切换未完成。
 
@@ -1030,7 +1030,7 @@ DuckDB 资格适配有两个独立条件：binary 比较不可抛错，避免 FI
 
 反向非 NULL 事实由原生 compiler 生成，默认 false，参与 NativeComparisonBinding 身份/hash。只对已核原生 physical dispatch 且递归无 alias/UNION/显式 collation 的类型取候选，并核验实际所有 family 绑定的原始 operands 仍为0/1直接 BoundReference；session default collation 等隐式转换由实际树检查排除。尚未证明的包装/扩展类型保留原比较，不报能力缺失、不改成 Gather。原生转换 NULL 性质的更多证明可扩展此资格，不需要改关系规则。
 
-原NullDownPropagation注册夹具已迁移：非确定child、输入策略/Planner和真实六规则FixedPoint均用NodeFactory/Member；批次只保存实际受控Connection并构造显式native回调，原Fixture引用已移除。原58处check、3处rejects文本计数与全部字符串预期保留，含18组native Task、16组FILTER及UNION/嵌套NULL/错误保护；未改产品规则，尚未构建/运行，待常量/NULL整组验证。
+原NullDownPropagation注册夹具已迁移：非确定child、输入策略/Planner和真实六规则FixedPoint均用NodeFactory/Member；批次只保存实际受控Connection并构造显式native回调，原Fixture引用已移除。原58处check、3处rejects文本计数与全部字符串预期保留，含18组native Task、16组FILTER及UNION/嵌套NULL/错误保护；未改产品规则；collector `4d317c68c` 的三项集中构建与本NullDown实际运行均通过（同上述null-constant-r2报告）。三份新迁移已完成作者自检、未新增独立审查，不外推全部类型、默认规则族或生产SQL通过。
 
 [catalyst_null_down_propagation](../../tests/duckdb/null_down_propagation_test.cpp)验证四类比较/Not、嵌套遍历、排除类别、非确定性、throwable 和缺事实保护，以及源 Once EliminateSubqueryAliases→FixedPoint(50)[NullPropagation,NullDownPropagation,ConstantFolding,SimplifyConditionals,BooleanSimplification,PruneFilters] 顺序。18 个 INTEGER/DOUBLE/Boolean 原生标量 Task 场景覆盖 NULL、重复、NaN、无穷和 signed zero；比较另有16个真实 FILTER 基数对照；STRUCT/LIST 内成员 NULL 与显式 nocase 经原生 Task 对照，隐式 default collation 只验证绑定事实与结构门禁；另以 Task 验证 UNION 反例及保持、失败转换 FILTER 前后均报错。标量结果检查类型和值，FILTER 检查选中行数；未覆盖任意扩展 callback/全部原生类型、PG SQL、多分区或恢复。默认完整 Optimizer 及生产入口尚未接通。
 
