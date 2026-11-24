@@ -349,7 +349,7 @@ UnresolvedAttribute 的 quoted 保留单一原始名称，quoted_string 使用�
 
 [commutative_expression.hpp](../../include/cspark/catalyst/expressions/commutative_expression.hpp)和[实现](../../src/catalyst/expressions/commutative_expression.cpp)采用源迭代队列，收集相邻同类操作、逐个规范化其余操作数，稳定按结构哈希排序；低于阈值左折叠成二元树，达到阈值使用 MultiCommutativeOp，不删重复。`CommutativeOptions` 为查询配置快照，默认 3，保留源码对 0/负值不加约束的行为；配置接线仍待完成。它不是节点 case-class 参数，不参与结构身份。不同哈希实现不承诺与 JVM 排列数字一致，碰撞保持源稳定顺序，不额外按 SQL 文本排序。
 
-MultiCommutativeOp 保留 operands、opClass、可选 EvalMode 和 originalRoot，用于规范化而不可执行、不可折叠；当前只有 And/Or 的返回类型分支已接入。Add/Multiply 的原生类型适配、十进制归约和其他交换操作仍待实现，未知根类型明确拒绝。EvalMode 只保留源码枚举身份与 fromBoolean，不接管已有 DuckDB CastMode，也未移植 SQLConf 会话接线。C++ 为 originalRoot 保留同字段的新实例，避免原节点的强引用规范化缓存与原根相互持有；不改变原字段、Origin、tag 或子节点身份。
+MultiCommutativeOp 保留 operands、opClass、可选 EvalMode 和 originalRoot，用于规范化而不可执行、不可折叠；当前只有 And/Or 的返回类型分支已接入。Add/Multiply 的原生类型适配、十进制归约和其他交换操作仍待实现，未知根类型明确拒绝。EvalMode 只保留源码枚举身份与 fromBoolean，不接管已有 DuckDB CastMode，也未移植 SQLConf 会话接线。原主分支shared_ptr版为originalRoot保留同字段新实例以避免引用环；规划图迁移分支已按固定Expression.scala:1309、1330–1365恢复实际originalRoot强Member，canonical缓存与原根环由cppgc追踪。Filter原夹具的旧weak_ptr立即过期断言不再适用，改为仅导出canonical Root、结束构造frame并collect后核实际原根身份与返回类型；不是复制根或提前弱化源边。原主分支在全图最终合入前仍保旧实现。
 
 原生编译直接构造固定 DuckDB 2.0.0 的 BoundConjunctionExpression。已核读其构造/复制及 execute_conjunction.cpp：投影 Execute 会执行两侧再组合三值结果，选择 Select 有原生自适应排序和筛选短路。这里采用 DuckDB 局部计算语义，因此 `FALSE AND CAST('bad' AS BOOLEAN)` 的投影可报转换错误，不宣称 Spark eval/codegen 的左侧短路；框架规范化不被拿来执行或重排实际输入计算。没有自定义布尔函数、逐值计算或物化。
 

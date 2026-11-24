@@ -109,7 +109,7 @@ void structure_and_output() {
     auto zero1=planning_node<Source>(Attrs{}),zero2=planning_node<Source>(Attrs{});
     check(planning_node<c::Union>(zero1,zero2)->resolved() && planning_node<c::Union>(zero1,zero2)->output().empty(),"two zero-column inputs are a legal Union shape");
 }
-void bounds_statistics()and_keys() {
+void bounds_stats_and_keys() {
     auto a=planning_node<c::AttributeReference>("a",d::LogicalType::INTEGER);
     auto b=planning_node<c::AttributeReference>("b",d::LogicalType::INTEGER);
     c::ColumnStat stat;stat.null_count=c::BigInt(1);
@@ -163,5 +163,5 @@ void constraints() {
     auto malformed=planning_node<c::Union>(left,planning_node<Source>(Attrs{b[0]}));rejects([&] {malformed->constraints({});},"constraint output arity");
 }
 }
-int main() {try {structure_and_output();bounds_statistics()and_keys();constraints();std::cout<<"Union structure, attributes, constraints and visitors passed\n";return 0;}
+int main() {try {cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{structure_and_output();bounds_stats_and_keys();constraints();});std::cout<<"Union structure, attributes, constraints and visitors passed\n";return 0;}
 catch (const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}}

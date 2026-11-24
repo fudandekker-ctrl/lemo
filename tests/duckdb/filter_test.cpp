@@ -97,9 +97,26 @@ void canonical_contracts() {
     check(duplicate->canonicalized()->children().size()==3,"canonical gathering preserves duplicate operands");
     check(!planning_node<c::And>(a,planning_node<c::Literal>(d::Value::INTEGER(1)))->resolved(),"boolean input requirement rejects mismatched native type");
     check(left->sql().find("AND")!=std::string::npos && multi->to_json().find("opClass")!=std::string::npos,"SQL and canonical JSON diagnostics");
-    std::weak_ptr<const c::Expression> weak=left;
-    left.reset(); check(weak.expired(),"originalRoot ownership does not cycle through canonical cache");
-    check(multi->data_type()==d::LogicalType::BOOLEAN,"canonical description survives original root lifetime");
+
+}
+void canonical_lifetime() {
+    cspark::execution::PlanningHeapHost host;
+    cspark::execution::PlanningRoot<const c::MultiCommutativeOp> canonical;
+    cspark::execution::PlanningObjectIdentity original;
+    host.invoke([&](c::PlanningOwnerAccess &access){
+        auto a=planning_node<c::AttributeReference>("a",d::LogicalType::BOOLEAN);
+        auto b=planning_node<c::AttributeReference>("b",d::LogicalType::BOOLEAN);
+        auto root=planning_node<c::And>(a,planning_node<c::And>(a,b));
+        original=access.identity_key(root);
+        canonical=access.export_root(planning_cast<const c::MultiCommutativeOp>(root->canonicalized()));
+    });
+    host.collect();
+    host.invoke([&](c::PlanningOwnerAccess &access){
+        auto multi=access.borrow(canonical);
+        check(access.matches_identity(original,multi->original_root()),"canonical Member retains the exact originalRoot after external root release and GC");
+        check(multi->data_type()==d::LogicalType::BOOLEAN,"canonical description survives original root lifetime");
+    });
+    canonical.reset();host.collect();host.close();
 }
 void filter_contracts() {
     auto a=planning_node<c::AttributeReference>("a",d::LogicalType::BOOLEAN);
@@ -179,4 +196,4 @@ void native_boolean() {
     rejects([&]{compiler.compile(canonical);},"Unsupported Catalyst");
 }
 }
-int main() { try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{canonical_contracts();filter_contracts();native_boolean();});std::cout<<"Filter and boolean contracts passed\n";return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }
+int main() { try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{canonical_contracts();filter_contracts();native_boolean();});canonical_lifetime();std::cout<<"Filter and boolean contracts passed\n";return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }

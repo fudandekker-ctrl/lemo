@@ -200,7 +200,7 @@ validConstraints 取孩子 constraints 与拆分后的 conjuncts 并集，排除
 
 正式 Filter 已由[CombineFilters](catalyst-rules.md#combinefilters)消费，规则的逐 conjunct 确定性/异常门禁及原生选择向量对照见该 owner；完整谓词下推与 Task backend 尚未接通。
 
-规划图迁移分支已适配原catalyst_filter注册夹具：Source输出与Statistics通过FieldCodec/Trace，相关Query保原SubqueryExpression的真实计划及outer attrs，Filter/Boolean/比较节点统一NodeFactory。原39处check、3处rejects和全部字符串预期保留，包括相关子查询排除、默认/关闭缓存、任意精度统计、Boolean/NULL原生真值表和抛错子项；未改产品规则，尚未编译运行，与后续原生/LP消费者集中验证，新独立审查未执行。
+规划图迁移分支已适配原catalyst_filter注册夹具：Source输出与Statistics通过FieldCodec/Trace，相关Query保原SubqueryExpression的真实计划及outer attrs，Filter/Boolean/比较节点统一NodeFactory。原39处check、3处rejects和全部字符串预期保留，包括相关子查询排除、默认/关闭缓存、任意精度统计、Boolean/NULL原生真值表和抛错子项；未改产品规则；首轮旧weak_ptr立即过期断言不适用实际强Member originalRoot。已核固定Expression.scala:1309、1330–1365，将此处改为跨frame/GC保实际根身份及原返回类型的Root寿命检查；其余原断言保持，零测试执行，待复验，新独立审查未执行。
 
 ## Join 逻辑节点
 
@@ -301,7 +301,7 @@ DistinctKeyVisitor.visitUnion 使用源 default，UNION ALL 不保留分支唯�
 
 Union 的确定性 Project 下推已由正式[PushProjectionThroughUnion](catalyst-rules.md#union-投影下推)规则消费，输出属性身份和分支局部原生执行证据见规则 owner；ResolveUnion/CombineUnions 的默认批次安装及物理执行仍按上述边界待接入。
 
-规划图迁移分支已适配原catalyst_union注册夹具：Source输出/Statistics及边界参数由FieldCodec/Trace保存，读取计数与失败门禁仍按原output/stats/bounds调用产生，结构比较不引入这些读取。原39处check、8处rejects及全部字符串预期保持，包含首分支ExprId/metadata、nullable合并、lazy开关/失败重试、重复输出、变长树、任意精度统计及逐列约束OR；未改产品Union机制，尚未编译运行，待EmptyRelation/Filter同组集中验证，新独立审查未执行。
+规划图迁移分支已适配原catalyst_union注册夹具：Source输出/Statistics及边界参数由FieldCodec/Trace保存，读取计数与失败门禁仍按原output/stats/bounds调用产生，结构比较不引入这些读取。原39处check、8处rejects及全部字符串预期保持，包含首分支ExprId/metadata、nullable合并、lazy开关/失败重试、重复输出、变长树、任意精度统计及逐列约束OR；未改产品Union机制；首轮夹具字段替换误改bounds_stats_and_keys函数名，已恢复原名及owner入口，零测试执行，待复验，新独立审查未执行。
 
 ## Deduplicate 批处理描述
 
