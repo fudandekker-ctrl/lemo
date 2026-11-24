@@ -22,29 +22,32 @@ namespace cspark::execution::window {
 // frame evaluation, native memory management and spill remain Task-local work.
 class WindowExecBase : public UnaryExecNode {
 public:
-    using NamedList = std::vector<std::shared_ptr<const catalyst::NamedExpression>>;
-    virtual const NamedList &window_expressions() const = 0;
-    virtual const Expressions &partition_spec() const = 0;
-    virtual const catalyst::SortOrder::Ordering &order_spec() const = 0;
+    using NamedList = std::vector<PlanningBorrow<const catalyst::NamedExpression>>;
+    virtual NamedList window_expressions() const = 0;
+    virtual Expressions partition_spec() const = 0;
+    virtual catalyst::SortOrder::Ordering order_spec() const = 0;
     Attributes output() const override {
         auto result = child()->output();
         for (const auto &window : window_expressions()) result.push_back(window->to_attribute());
         return result;
     }
-    std::vector<std::shared_ptr<const catalyst::Distribution>> required_child_distribution() const override {
-        if (partition_spec().empty()) return {std::make_shared<catalyst::AllTuples>()};
-        return {std::make_shared<catalyst::ClusteredDistribution>(partition_spec())};
+    std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override {
+        auto access = catalyst::CurrentAccess::get();
+        if (partition_spec().empty()) return {catalyst::NodeFactory<catalyst::AllTuples>::make(access)};
+        return {catalyst::NodeFactory<catalyst::ClusteredDistribution>::make(access, partition_spec())};
     }
     std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override {
+        auto access = catalyst::CurrentAccess::get();
         catalyst::SortOrder::Ordering result;
         for (const auto &partition : partition_spec())
-            result.push_back(std::make_shared<catalyst::SortOrder>(partition, catalyst::SortDirection::ascending()));
-        result.insert(result.end(), order_spec().begin(), order_spec().end());
+            result.push_back(catalyst::NodeFactory<catalyst::SortOrder>::make(access, partition, catalyst::SortDirection::ascending()));
+        const auto ordering = order_spec();
+        result.insert(result.end(), ordering.begin(), ordering.end());
         return {result};
     }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
 protected:
-    explicit WindowExecBase(Ptr child) : UnaryExecNode(std::move(child)) {}
+    WindowExecBase(PlanningOwnerAccess &access, GCBase &&base) noexcept : UnaryExecNode(access, std::move(base)) {}
 };
 } // namespace cspark::execution::window

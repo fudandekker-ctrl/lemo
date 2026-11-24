@@ -35,65 +35,81 @@ template<class Sequence> std::string show(const Sequence &expressions, size_t fi
     return result + ']';
 }
 }
-WindowGroupLimitExec::WindowGroupLimitExec(Expressions partitions, catalyst::SortOrder::Ordering orders,
-    catalyst::Expression::Ptr rank_like_function, int32_t limit, WindowGroupLimitMode mode, Ptr child)
-    : UnaryExecNode(std::move(child)), partitions_(std::move(partitions)), orders_(std::move(orders)),
-      rank_like_function_(std::move(rank_like_function)), limit_(limit), mode_(mode) {
-    for (const auto &partition : partitions_) if (!partition) throw std::invalid_argument("WindowGroupLimit requires partition expressions");
-    for (const auto &order : orders_) if (!order) throw std::invalid_argument("WindowGroupLimit requires SortOrder keys");
-    if (!rank_like_function_) throw std::invalid_argument("WindowGroupLimit requires a rank-like function");
-    (void)mode_name(mode_);
+WindowGroupLimitExec::Prepared WindowGroupLimitExec::prepare(PlanningOwnerAccess &access, Expressions partitions, catalyst::SortOrder::Ordering orders, catalyst::Expression::Ptr rank, int32_t limit, WindowGroupLimitMode mode, Ptr child) {
+    StoredExpressions stored_partitions;
+    StoredOrdering stored_orders;
+    stored_partitions.reserve(partitions.size());
+    stored_orders.reserve(orders.size());
+    for (auto partition : partitions) {
+        if (!partition) throw std::invalid_argument("WindowGroupLimit requires partition expressions");
+        stored_partitions.push_back(access.member(partition));
+    }
+    for (auto order : orders) {
+        if (!order) throw std::invalid_argument("WindowGroupLimit requires SortOrder keys");
+        stored_orders.push_back(access.member(order));
+    }
+    if (!rank) throw std::invalid_argument("WindowGroupLimit requires a rank-like function");
+    (void)mode_name(mode);
+    return {{prepare_base(access, std::move(child)),
+        {std::move(stored_partitions), std::move(stored_orders), access.member(rank), limit, mode}}};
 }
-std::vector<std::shared_ptr<const catalyst::Distribution>> WindowGroupLimitExec::required_child_distribution() const {
-    if (mode_ == WindowGroupLimitMode::Partial) return {std::make_shared<catalyst::UnspecifiedDistribution>()};
-    if (partitions_.empty()) return {std::make_shared<catalyst::AllTuples>()};
-    return {std::make_shared<catalyst::ClusteredDistribution>(partitions_)};
+WindowGroupLimitExec::WindowGroupLimitExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryExecNode(access, std::move(args.base)), fields_(std::make_tuple(std::move(args.fields))) {}
+std::vector<PlanningBorrow<const catalyst::Distribution>> WindowGroupLimitExec::required_child_distribution() const {
+    auto access = catalyst::CurrentAccess::get();
+    if (mode() == WindowGroupLimitMode::Partial) return {catalyst::NodeFactory<catalyst::UnspecifiedDistribution>::make(access)};
+    if (partition_spec().empty()) return {catalyst::NodeFactory<catalyst::AllTuples>::make(access)};
+    return {catalyst::NodeFactory<catalyst::ClusteredDistribution>::make(access, partition_spec())};
 }
 std::vector<catalyst::SortOrder::Ordering> WindowGroupLimitExec::required_child_ordering() const {
+    auto access = catalyst::CurrentAccess::get();
     catalyst::SortOrder::Ordering result;
-    for (const auto &partition : partitions_)
-        result.push_back(std::make_shared<catalyst::SortOrder>(partition, catalyst::SortDirection::ascending()));
-    result.insert(result.end(), orders_.begin(), orders_.end());
+    for (const auto &partition : partition_spec())
+        result.push_back(catalyst::NodeFactory<catalyst::SortOrder>::make(access, partition, catalyst::SortDirection::ascending()));
+    const auto ordering = order_spec();
+    result.insert(result.end(), ordering.begin(), ordering.end());
     return {result};
 }
 SparkPlan::Expressions WindowGroupLimitExec::expression_arguments() const {
-    return catalyst::collect_expression_arguments(partitions_, orders_, rank_like_function_);
+    return catalyst::collect_expression_arguments(partition_spec(), order_spec(), rank_like_function());
 }
 SparkPlan::Ptr WindowGroupLimitExec::copy_with_children(Children children) const {
+    auto access = catalyst::CurrentAccess::get();
     if (children.size() != 1) throw std::invalid_argument("WindowGroupLimit requires one child");
-    return std::make_shared<WindowGroupLimitExec>(partitions_, orders_, rank_like_function_, limit_, mode_, children[0]);
+    return catalyst::NodeFactory<WindowGroupLimitExec>::make(access, partition_spec(), order_spec(), rank_like_function(), limit(), mode(), children[0]);
 }
 SparkPlan::Ptr WindowGroupLimitExec::copy_with_expressions(Expressions expressions) const {
+    auto access = catalyst::CurrentAccess::get();
     catalyst::ExpressionFieldRewriter rewrite(expressions);
-    auto partitions = rewrite.rewrite(partitions_);
-    auto orders = rewrite.rewrite(orders_);
-    auto rank = rewrite.rewrite(rank_like_function_);
+    auto partitions = rewrite.rewrite(partition_spec());
+    auto orders = rewrite.rewrite(order_spec());
+    auto rank = rewrite.rewrite(rank_like_function());
     rewrite.require_consumed();
-    return std::make_shared<WindowGroupLimitExec>(partitions, orders, rank, limit_, mode_, child());
+    return catalyst::NodeFactory<WindowGroupLimitExec>::make(access, partitions, orders, rank, limit(), mode(), child());
 }
 bool WindowGroupLimitExec::same_parameters(const SparkPlan &plan) const {
     const auto &other = static_cast<const WindowGroupLimitExec &>(plan);
-    if (partitions_.size() != other.partitions_.size() || orders_.size() != other.orders_.size() || limit_ != other.limit_ || mode_ != other.mode_) return false;
+    if (partition_spec().size() != other.partition_spec().size() || order_spec().size() != other.order_spec().size() || limit() != other.limit() || mode() != other.mode()) return false;
     const auto left = expression_arguments(), right = other.expression_arguments();
     for (size_t i = 0; i < left.size(); ++i) if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
 size_t WindowGroupLimitExec::parameter_hash() const {
-    size_t result = partitions_.size(); result = result * 31 + orders_.size();
-    result = result * 31 + std::hash<int32_t>{}(limit_); result = result * 31 + static_cast<size_t>(mode_);
+    size_t result = partition_spec().size(); result = result * 31 + order_spec().size();
+    result = result * 31 + std::hash<int32_t>{}(limit()); result = result * 31 + static_cast<size_t>(mode());
     for (const auto &expression : expression_arguments()) result = result * 31 + expression->hash_code();
     return result;
 }
 std::string WindowGroupLimitExec::arg_string(size_t fields) const {
-    return show(partitions_, fields) + ", " + show(orders_, fields) + ", " + rank_like_function_->simple_string(fields) +
-        ", " + std::to_string(limit_) + ", " + mode_name(mode_);
+    return show(partition_spec(), fields) + ", " + show(order_spec(), fields) + ", " + rank_like_function()->simple_string(fields) +
+        ", " + std::to_string(limit()) + ", " + mode_name(mode());
 }
 SparkPlan::JsonFields WindowGroupLimitExec::json_fields() const {
-    return {{"partitionSpec", show(partitions_, partitions_.size(), true)}, {"orderSpec", show(orders_, orders_.size(), true)},
-        {"rankLikeFunction", rank_like_function_->to_json()}, {"limit", std::to_string(limit_)},
-        {"mode", '"' + std::string(mode_name(mode_)) + '"'}};
+    return {{"partitionSpec", show(partition_spec(), partition_spec().size(), true)}, {"orderSpec", show(order_spec(), order_spec().size(), true)},
+        {"rankLikeFunction", rank_like_function()->to_json()}, {"limit", std::to_string(limit())},
+        {"mode", '"' + std::string(mode_name(mode())) + '"'}};
 }
-SparkPlan::BatchRDDPtr WindowGroupLimitExec::do_execute() const {
+PlanningRDD::Ptr WindowGroupLimitExec::do_execute() const {
     throw std::logic_error("WindowGroupLimit requires the complete DuckDB Task backend");
 }
 } // namespace cspark::execution::window

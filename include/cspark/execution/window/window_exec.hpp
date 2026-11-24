@@ -19,11 +19,29 @@
 #include "cspark/execution/window/window_exec_base.hpp"
 namespace cspark::execution::window {
 class WindowExec final : public WindowExecBase {
+    using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
+    using StoredOrdering = std::vector<cppgc::Member<const catalyst::SortOrder>>;
+    using StoredNamed = std::vector<cppgc::Member<const catalyst::NamedExpression>>;
+    using Stored = std::tuple<StoredNamed, StoredExpressions, StoredOrdering>;
+    struct GCArgs { GCBase base; Stored fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<WindowExec>;
+    static Prepared prepare(PlanningOwnerAccess &, NamedList, Expressions, catalyst::SortOrder::Ordering, Ptr);
 public:
-    WindowExec(NamedList windows, Expressions partitions, catalyst::SortOrder::Ordering orders, Ptr child);
-    const NamedList &window_expressions() const override { return windows_; }
-    const Expressions &partition_spec() const override { return partitions_; }
-    const catalyst::SortOrder::Ordering &order_spec() const override { return orders_; }
+    WindowExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { WindowExecBase::Trace(visitor); fields_.Trace(visitor); }
+    NamedList window_expressions() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredNamed>::read(access, std::get<0>(fields_.get<0>()));
+    }
+    Expressions partition_spec() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredExpressions>::read(access, std::get<1>(fields_.get<0>()));
+    }
+    catalyst::SortOrder::Ordering order_spec() const override {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredOrdering>::read(access, std::get<2>(fields_.get<0>()));
+    }
     std::string node_name() const override { return "Window"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25) + "," + child()->as_code(); }
@@ -34,10 +52,8 @@ protected:
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const NamedList windows_;
-    const Expressions partitions_;
-    const catalyst::SortOrder::Ordering orders_;
+    catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace cspark::execution::window

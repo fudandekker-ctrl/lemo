@@ -20,18 +20,31 @@
 namespace cspark::execution::window {
 enum class WindowGroupLimitMode { Partial, Final };
 class WindowGroupLimitExec final : public UnaryExecNode {
+    using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
+    using StoredOrdering = std::vector<cppgc::Member<const catalyst::SortOrder>>;
+    using Stored = std::tuple<StoredExpressions, StoredOrdering, cppgc::Member<const catalyst::Expression>, int32_t, WindowGroupLimitMode>;
+    struct GCArgs { GCBase base; Stored fields; };
+    struct Prepared { GCArgs args; };
+    friend struct catalyst::NodeFactory<WindowGroupLimitExec>;
+    static Prepared prepare(PlanningOwnerAccess &, Expressions, catalyst::SortOrder::Ordering, catalyst::Expression::Ptr, int32_t, WindowGroupLimitMode, Ptr);
 public:
-    WindowGroupLimitExec(Expressions partitions, catalyst::SortOrder::Ordering orders,
-        catalyst::Expression::Ptr rank_like_function, int32_t limit, WindowGroupLimitMode mode, Ptr child);
-    const Expressions &partition_spec() const { return partitions_; }
-    const catalyst::SortOrder::Ordering &order_spec() const { return orders_; }
-    const catalyst::Expression::Ptr &rank_like_function() const { return rank_like_function_; }
-    int32_t limit() const { return limit_; }
-    WindowGroupLimitMode mode() const { return mode_; }
+    WindowGroupLimitExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    void Trace(cppgc::Visitor *visitor) const override { UnaryExecNode::Trace(visitor); fields_.Trace(visitor); }
+    Expressions partition_spec() const {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredExpressions>::read(access, std::get<0>(fields_.get<0>()));
+    }
+    catalyst::SortOrder::Ordering order_spec() const {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredOrdering>::read(access, std::get<1>(fields_.get<0>()));
+    }
+    catalyst::Expression::Ptr rank_like_function() const { return catalyst::CurrentAccess::get().local(std::get<2>(fields_.get<0>())); }
+    int32_t limit() const { return std::get<3>(fields_.get<0>()); }
+    WindowGroupLimitMode mode() const { return std::get<4>(fields_.get<0>()); }
     Attributes output() const override { return child()->output(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return child()->output_ordering(); }
     catalyst::PartitioningPtr output_partitioning() const override { return child()->output_partitioning(); }
-    std::vector<std::shared_ptr<const catalyst::Distribution>> required_child_distribution() const override;
+    std::vector<PlanningBorrow<const catalyst::Distribution>> required_child_distribution() const override;
     std::vector<catalyst::SortOrder::Ordering> required_child_ordering() const override;
     std::string node_name() const override { return "WindowGroupLimit"; }
     std::string arg_string(size_t) const override;
@@ -43,12 +56,8 @@ protected:
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
-    BatchRDDPtr do_execute() const override;
+    PlanningRDD::Ptr do_execute() const override;
 private:
-    const Expressions partitions_;
-    const catalyst::SortOrder::Ordering orders_;
-    const catalyst::Expression::Ptr rank_like_function_;
-    const int32_t limit_;
-    const WindowGroupLimitMode mode_;
+    catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace cspark::execution::window
