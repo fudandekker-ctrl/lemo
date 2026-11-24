@@ -19,9 +19,11 @@
 #include "cspark/configuration/config_builder.hpp"
 #include "cspark/configuration/java_utils.hpp"
 #include "cspark/configuration/java_number_parsing.hpp"
-#include <charconv>
 #include <cmath>
+#include <iomanip>
 #include <limits>
+#include <locale>
+#include <sstream>
 namespace cspark::internal::config {
 std::string ConfigHelpers::trim(const std::string &value) {
     size_t start = 0, end = value.size();
@@ -105,12 +107,13 @@ TypedConfigBuilder<std::string> ConfigBuilder::string_conf() {
 std::string ConfigHelpers::double_to_string(double value) {
     if (std::isnan(value)) return "NaN";
     if (std::isinf(value)) return std::signbit(value) ? "-Infinity" : "Infinity";
-    // Locale-independent shortest binary64 round trip. Exponent spelling is
-    // native, rather than a claim to reproduce JVM diagnostic formatting.
-    char buffer[64];
-    const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    if (converted.ec != std::errc{}) throw std::logic_error("Native configuration double formatting failed");
-    std::string result(buffer, converted.ptr);
+    // Portable C++17 binary64 round trip, including supported older Darwin
+    // deployment targets. Decimal/exponent spelling is native, not JVM-exact.
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    output << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+    if (!output) throw std::logic_error("Native configuration double formatting failed");
+    std::string result = output.str();
     if (result.find_first_of(".eE") == std::string::npos) result += ".0";
     return result;
 }
