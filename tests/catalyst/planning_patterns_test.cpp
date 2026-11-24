@@ -26,16 +26,16 @@ using Expr = Expression::Ptr;
 using Extract = ExtractFiltersAndInnerJoins;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 Ptr source(const char *name) {
-    return std::make_shared<SubqueryAlias>(name, std::make_shared<Project>(
-        Project::ProjectList{std::make_shared<Alias>(Literal::true_literal(), name)},
-        std::make_shared<OneRowRelation>()));
+    return NodeFactory<SubqueryAlias>::make(CurrentAccess::get(),name, NodeFactory<Project>::make(CurrentAccess::get(),
+        Project::ProjectList{NodeFactory<Alias>::make(CurrentAccess::get(),Literal::true_literal(), name)},
+        NodeFactory<OneRowRelation>::make(CurrentAccess::get())));
 }
-Ptr join(Ptr l, Ptr r, JoinType::Ptr type = std::make_shared<Inner>(),
+Ptr join(Ptr l, Ptr r, JoinType::Ptr type = NodeFactory<Inner>::make(CurrentAccess::get()),
          std::optional<Expr> condition = {}, JoinHint hint = JoinHint::NONE) {
-    return std::make_shared<Join>(std::move(l), std::move(r), std::move(type), std::move(condition), hint);
+    return NodeFactory<Join>::make(CurrentAccess::get(),std::move(l), std::move(r), std::move(type), std::move(condition), hint);
 }
-Ptr filter(Expr e, Ptr child) { return std::make_shared<Filter>(std::move(e), std::move(child)); }
-Expr both(Expr a, Expr b) { return std::make_shared<And>(std::move(a), std::move(b)); }
+Ptr filter(Expr e, Ptr child) { return NodeFactory<Filter>::make(CurrentAccess::get(),std::move(e), std::move(child)); }
+Expr both(Expr a, Expr b) { return NodeFactory<And>::make(CurrentAccess::get(),std::move(a), std::move(b)); }
 void expect(Ptr plan, std::vector<Ptr> inputs, std::vector<bool> cross, Expression::Children predicates) {
     const auto result = Extract::unapply(plan);
     check(result.has_value() && result->inputs.size() == inputs.size(), "extraction arity");
@@ -50,33 +50,35 @@ void source_join_cases() {
     auto p = x->output()[0], q = y->output()[0], r = z->output()[0];
     check(!Extract::unapply(x) && !Extract::unapply(filter(p, x)), "source and non-join Filter do not match");
     expect(join(x, y), {x, y}, {false, false}, {});
-    expect(join(x, y, std::make_shared<Inner>(), p), {x, y}, {false, false}, {p});
+    expect(join(x, y, NodeFactory<Inner>::make(CurrentAccess::get()), p), {x, y}, {false, false}, {p});
     expect(filter(p, join(x, y)), {x, y}, {false, false}, {p});
     expect(join(join(x, y), z), {x, y, z}, {false, false, false}, {});
     expect(join(filter(p, join(x, y)), z), {x, y, z}, {false, false, false}, {p});
     auto right = join(x, z);
     expect(join(join(x, y), right), {x, y, right}, {false, false, false}, {});
     expect(filter(p, join(join(x, y), right)), {x, y, right}, {false, false, false}, {p});
-    expect(join(x, y, std::make_shared<Cross>()), {x, y}, {true, true}, {});
-    expect(join(join(x, y, std::make_shared<Cross>()), z, std::make_shared<Cross>()),
+    expect(join(x, y, NodeFactory<Cross>::make(CurrentAccess::get())), {x, y}, {true, true}, {});
+    expect(join(join(x, y, NodeFactory<Cross>::make(CurrentAccess::get())), z, NodeFactory<Cross>::make(CurrentAccess::get())),
            {x, y, z}, {true, true, true}, {});
-    expect(join(join(x, y, std::make_shared<Cross>(), p), z, std::make_shared<Cross>()),
+    expect(join(join(x, y, NodeFactory<Cross>::make(CurrentAccess::get()), p), z, NodeFactory<Cross>::make(CurrentAccess::get())),
            {x, y, z}, {true, true, true}, {p});
-    expect(join(join(x, y, std::make_shared<Inner>(), p), z, std::make_shared<Cross>()),
+    expect(join(join(x, y, NodeFactory<Inner>::make(CurrentAccess::get()), p), z, NodeFactory<Cross>::make(CurrentAccess::get())),
            {x, y, z}, {false, false, true}, {p});
-    expect(join(join(x, y, std::make_shared<Cross>(), p), z),
+    expect(join(join(x, y, NodeFactory<Cross>::make(CurrentAccess::get()), p), z),
            {x, y, z}, {true, true, false}, {p});
-    auto left = filter(both(q, q), join(x, y, std::make_shared<Inner>(), both(p, p)));
-    expect(filter(both(r, p), join(left, z, std::make_shared<Inner>(), q)),
+    auto left = filter(both(q, q), join(x, y, NodeFactory<Inner>::make(CurrentAccess::get()), both(p, p)));
+    expect(filter(both(r, p), join(left, z, NodeFactory<Inner>::make(CurrentAccess::get()), q)),
            {x, y, z}, {false, false, false}, {p, p, q, q, q, r, p});
 }
 class Flagged final : public UnaryExpression {
+    struct GCArgs{PreparedOrigin origin;UnaryLike<Expression>::PreparedChildren children;std::tuple<bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<Flagged>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Expression::Ptr child,bool stable,bool broken=false){Children raw{std::move(child)};auto origin=capture_origin();return {std::move(origin),UnaryLike<Expression>::prepare_children(access,std::move(raw)),{stable,broken}};}
 public:
-    Flagged(Ptr child, bool stable, bool broken = false)
-        : UnaryExpression(std::move(child)), stable_(stable), broken_(broken) {}
+    Flagged(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{UnaryExpression::Trace(v);fields_.Trace(v);}
     bool deterministic() const override {
-        if (broken_) throw std::runtime_error("determinism fact unavailable");
-        return stable_;
+        if (broken()) throw std::runtime_error("determinism fact unavailable");
+        return stable();
     }
     bool throwable() const override { return true; }
     duckdb::LogicalType data_type() const override { return child()->data_type(); }
@@ -87,52 +89,53 @@ public:
 protected:
     bool same_parameters(const Expression &e) const override {
         const auto &f = static_cast<const Flagged &>(e);
-        return stable_ == f.stable_ && broken_ == f.broken_;
+        return stable() == f.stable() && broken() == f.broken();
     }
-    size_t parameter_hash() const override { return stable_ | (broken_ << 1); }
+    size_t parameter_hash() const override { return stable() | (broken() << 1); }
     Ptr copy_with_children(Children children) const override {
-        return std::make_shared<Flagged>(children.at(0), stable_, broken_);
+        return NodeFactory<Flagged>::make(CurrentAccess::get(),children.at(0), stable(), broken());
     }
 private:
-    const bool stable_, broken_;
+    bool stable()const{return fields_.get<0>();}bool broken()const{return fields_.get<1>();}
+    PlanningFields<bool,bool> fields_;
 };
 void boundaries() {
     auto x = source("x"), y = source("y"), z = source("z");
     auto p = x->output()[0];
     for (const auto &hint : {JoinHint{HintInfo{BROADCAST}, {}}, JoinHint{{}, HintInfo{}},
                              JoinHint{HintInfo{}, {}}}) {
-        auto hinted = join(x, y, std::make_shared<Inner>(), p, hint);
+        auto hinted = join(x, y, NodeFactory<Inner>::make(CurrentAccess::get()), p, hint);
         check(!Extract::unapply(hinted) && !Extract::unapply(filter(p, hinted)), "any present hint stops root match");
         expect(join(hinted, z), {hinted, z}, {false, false}, {});
         auto filtered = filter(p, hinted);
-        expect(join(filtered, z, std::make_shared<Cross>()), {filtered, z}, {true, true}, {});
+        expect(join(filtered, z, NodeFactory<Cross>::make(CurrentAccess::get())), {filtered, z}, {true, true}, {});
     }
-    for (JoinType::Ptr type : {JoinType::Ptr(std::make_shared<LeftOuter>()),
-                              JoinType::Ptr(std::make_shared<LeftSemi>()),
-                              JoinType::Ptr(std::make_shared<LeftAnti>()),
-                              JoinType::Ptr(std::make_shared<LeftSingle>())}) {
+    for (JoinType::Ptr type : {JoinType::Ptr(NodeFactory<LeftOuter>::make(CurrentAccess::get())),
+                              JoinType::Ptr(NodeFactory<LeftSemi>::make(CurrentAccess::get())),
+                              JoinType::Ptr(NodeFactory<LeftAnti>::make(CurrentAccess::get())),
+                              JoinType::Ptr(NodeFactory<LeftSingle>::make(CurrentAccess::get()))}) {
         auto opaque = join(x, y, type, p);
         expect(opaque, {opaque}, {false}, {}); // Source unapply accepts non-inner Join roots.
         check(!Extract::unapply(filter(p, opaque)), "Filter over non-inner Join does not match");
-        expect(join(opaque, z, std::make_shared<Cross>()), {opaque, z}, {true, true}, {});
+        expect(join(opaque, z, NodeFactory<Cross>::make(CurrentAccess::get())), {opaque, z}, {true, true}, {});
     }
     auto hidden = filter(p, filter(p, join(x, y)));
     check(!Extract::unapply(hidden), "only immediately adjacent Filter/Join matches");
-    auto unstable = std::make_shared<Flagged>(p, false);
+    auto unstable = NodeFactory<Flagged>::make(CurrentAccess::get(),p, false);
     expect(filter(unstable, join(x, y)), {x, y}, {false, false}, {unstable});
-    auto project = std::make_shared<Project>(Project::ProjectList{p}, join(x, y));
+    auto project = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{p}, join(x, y));
     check(!Extract::unapply(project), "extractor does not peel Project or aliases");
-    auto manual = Extract::flatten_join(x, std::make_shared<Cross>());
+    auto manual = Extract::flatten_join(x, NodeFactory<Cross>::make(CurrentAccess::get()));
     check(manual.inputs.size() == 1 && manual.inputs[0].second->explicit_cartesian(), "explicit fallback parent type");
 }
 void deterministic_prefix() {
     auto base = source("base");
     auto p = base->output()[0];
-    auto unstable = std::make_shared<Flagged>(p, false);
-    auto throwing = std::make_shared<Flagged>(p, true);
-    auto broken = std::make_shared<Flagged>(p, true, true);
+    auto unstable = NodeFactory<Flagged>::make(CurrentAccess::get(),p, false);
+    auto throwing = NodeFactory<Flagged>::make(CurrentAccess::get(),p, true);
+    auto broken = NodeFactory<Flagged>::make(CurrentAccess::get(),p, true, true);
     auto project = [&](Expr e, Ptr child) -> Ptr {
-        return std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(e, "out")}, child);
+        return NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{NodeFactory<Alias>::make(CurrentAccess::get(),e, "out")}, child);
     };
     using Pattern = NodeWithOnlyDeterministicProjectAndFilter;
     check(Pattern::unapply(filter(p, project(p, base))) == base, "strip mixed deterministic prefix");
@@ -141,10 +144,10 @@ void deterministic_prefix() {
     auto stop_project = project(unstable, base);
     check(Pattern::unapply(project(p, stop_filter)) == stop_filter, "stop exactly at nondeterministic Filter");
     check(Pattern::unapply(filter(p, stop_project)) == stop_project, "stop exactly at nondeterministic Project");
-    auto empty = std::make_shared<Project>(Project::ProjectList{}, base);
+    auto empty = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{}, base);
     check(Pattern::unapply(empty) == base, "empty Project is deterministic");
-    auto short_circuit = std::make_shared<Project>(Project::ProjectList{
-        std::make_shared<Alias>(unstable, "unstable"), std::make_shared<Alias>(broken, "broken")}, base);
+    auto short_circuit = NodeFactory<Project>::make(CurrentAccess::get(),Project::ProjectList{
+        NodeFactory<Alias>::make(CurrentAccess::get(),unstable, "unstable"), NodeFactory<Alias>::make(CurrentAccess::get(),broken, "broken")}, base);
     check(Pattern::unapply(short_circuit) == short_circuit, "preserve forall short circuit");
     try { Pattern::unapply(filter(broken, base)); throw std::logic_error("missing binding failure"); }
     catch (const std::runtime_error &e) { check(std::string(e.what()) == "determinism fact unavailable", "propagate fact failure"); }
@@ -155,7 +158,7 @@ void deterministic_prefix() {
 } // namespace
 int main() {
     try {
-        source_join_cases(); boundaries(); deterministic_prefix();
+        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_join_cases();boundaries();deterministic_prefix();});
         std::cout << "Planning pattern contracts passed\n";
         return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
