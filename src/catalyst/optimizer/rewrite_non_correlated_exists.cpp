@@ -34,7 +34,7 @@ LogicalPlan::Ptr RewriteNonCorrelatedExists::apply(const Ptr &plan) const {
         const auto output = [&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, value, "col"); }();
         const auto projected = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList{output}, exists->plan()); }();
         const auto scalar = [&] { auto access = CurrentAccess::get(); return NodeFactory<ScalarSubquery>::make(access, Limit::apply(limit, projected), Expression::Children{},
-            exists->expr_id(), Expression::Children{}, exists->hint()); }();
+            exists->expr_id(), Expression::Children{}, exists->owned_hint()); }();
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, scalar); }();
     });
 }
