@@ -4067,3 +4067,6 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 
 集中注册构建第三轮增量剩NormalizeFloatingNumbers夹具Window重建仍传WindowSpec成员视图，现沿该字段取显式vector快照；第四轮指出另一处logical Window访问器本身返回vector，移除该处多余to_vector，保持实际接口区别，保原键身份、排序、hint、资格和所有断言；此前目标已构建不等于已运行。修正后仍沿同一424项登记范围集中验证，未修改产品浮点机制。
+
+
+全图迁移集中注册验证当前边界（不拼接历史局部绿测）：collector 5706834fb第二轮构建剩7个目标失败、零测试执行；补齐后第三轮剩NormalizeFloatingNumbers视图构造，第四轮为该夹具logical Window多余to_vector，均零测试执行。collector d9131b900的[第五轮正式报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-registered-consumers-r5/report.json)全部所选目标构建成功并执行同一424项登记选择：404 passed、19 failed、1 not-run（allocation probe实际Skipped）。这才是当前集中运行结果，不能写成整图通过；错误日志、测试耗时及各项责任均随报告保留。ReplaceOperators keys快照0f7aa1a16在第五轮固定快照之外，尚未重验。剩余失败优先核query ingress/Like/TakeOrdered/global dynamic-tail崩溃及跨owner/图寿命，再处理错误封装、键身份、原生/旧拒绝消费者；仍须最终集成与独立审查状态核对。
