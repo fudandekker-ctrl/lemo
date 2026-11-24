@@ -7,10 +7,13 @@
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
+#include "../planning_fixture.hpp"
 
 namespace {
 namespace c = cspark::catalyst;
 namespace d = duckdb;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Expr = c::Expression::Ptr;
 using Children = c::Expression::Children;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -21,10 +24,10 @@ template<class F> void rejects(F action, const std::string &text) {
     }
     throw std::runtime_error("expected refusal: " + text);
 }
-Expr lit(d::Value value) { return std::make_shared<c::Literal>(std::move(value)); }
+Expr lit(d::Value value) { return planning_node<c::Literal>(std::move(value)); }
 Expr number(int i) { return lit(d::Value::INTEGER(i)); }
-auto array(Children children, bool string_empty = false) { return std::make_shared<c::CreateArray>(std::move(children), string_empty); }
-auto map(Children children, bool string_empty = false) { return std::make_shared<c::CreateMap>(std::move(children), string_empty); }
+auto array(Children children, bool string_empty = false) { return planning_node<c::CreateArray>(std::move(children), string_empty); }
+auto map(Children children, bool string_empty = false) { return planning_node<c::CreateMap>(std::move(children), string_empty); }
 void map_parts() {
     d::DuckDB database(nullptr);d::Connection connection(database);
     cspark::CatalystExpressionCompiler constants(connection,c::AttributeSeq({}));
@@ -32,38 +35,38 @@ void map_parts() {
     for(const auto &sql:std::vector<std::string>{"map(['a','b'],['1','2'])","map([]::VARCHAR[],[]::VARCHAR[])","NULL::MAP(VARCHAR,VARCHAR)","map(['a','b'],[NULL,'2'])","map([2,1],[{x:42,y:'a'},{x:NULL,y:NULL}])","map()"}) {
         auto input=lit(scalar(sql));
         for(bool keys:{true,false}) {
-            Expr expr=keys?Expr(std::make_shared<c::MapKeys>(input)):Expr(std::make_shared<c::MapValues>(input));
+            Expr expr=keys?Expr(planning_node<c::MapKeys>(input)):Expr(planning_node<c::MapValues>(input));
             auto name=keys?"map_keys":"map_values";
             check(expr->resolved()&&expr->foldable()&&expr->deterministic()&&expr->nullable()==input->nullable()&&expr->null_intolerant()&&expr->throwable(),"MapKeys/Values source unary facts with conservative native throwable");
             check(expr->pretty_name()==name&&expr->type_annotations()->contains_null()==true,"source prettyName and ArrayType default containsNull=true");
             check(d::Value::NotDistinctFrom(constants.evaluate_constant(expr),scalar(std::string(name)+"("+sql+")")),"native map parts differ from fixed backend oracle");
             auto clone=expr->clone();check(clone->fast_equals(*expr)&&clone->hash_code()==expr->hash_code(),"map extraction clone identity");
-            auto other=keys?Expr(std::make_shared<c::MapValues>(input)):Expr(std::make_shared<c::MapKeys>(input));
+            auto other=keys?Expr(planning_node<c::MapValues>(input)):Expr(planning_node<c::MapKeys>(input));
             check(!expr->fast_equals(*other),"MapKeys and MapValues remain distinct node types");
         }
     }
-    auto invalid=std::make_shared<c::MapKeys>(number(1));
+    auto invalid=planning_node<c::MapKeys>(number(1));
     check(invalid->check_input_data_types().is_failure()&&!invalid->resolved(),"map family checks reject nonmap without implicit coercion");
     rejects([&]{constants.compile(invalid);},"resolved");
     auto duplicate=map({number(1),number(2),number(1),number(3)});
-    rejects([&]{constants.evaluate_constant(std::make_shared<c::MapKeys>(duplicate));},"unique");
-    rejects([&]{constants.evaluate_constant(std::make_shared<c::MapValues>(duplicate));},"unique");
+    rejects([&]{constants.evaluate_constant(planning_node<c::MapKeys>(duplicate));},"unique");
+    rejects([&]{constants.evaluate_constant(planning_node<c::MapValues>(duplicate));},"unique");
     auto null_key=map({lit(d::Value(d::LogicalType::INTEGER)),number(1)});
-    rejects([&]{constants.evaluate_constant(std::make_shared<c::MapKeys>(null_key));},"NULL");
-    rejects([&]{constants.evaluate_constant(std::make_shared<c::MapValues>(null_key));},"NULL");
+    rejects([&]{constants.evaluate_constant(planning_node<c::MapKeys>(null_key));},"NULL");
+    rejects([&]{constants.evaluate_constant(planning_node<c::MapValues>(null_key));},"NULL");
     const auto key_type=d::LogicalType::STRUCT({{"key_field",d::LogicalType::INTEGER}});
     const auto value_type=d::LogicalType::STRUCT({{"value_field",d::LogicalType::VARCHAR}});
     const auto type=d::LogicalType::MAP(key_type,value_type);
     auto key_annotations=c::TypeAnnotations::struct_type(key_type,{{"key_field",d::LogicalType::INTEGER,false,c::MetadataBuilder().put("side",std::string("key")).build(),{}}});
     auto value_annotations=c::TypeAnnotations::struct_type(value_type,{{"value_field",d::LogicalType::VARCHAR,false,c::MetadataBuilder().put("side",std::string("value")).build(),{}}});
-    auto a=std::make_shared<c::AttributeReference>("m",type,false,c::Metadata{},c::ExprId::new_expr_id(),std::vector<std::string>{},c::TypeAnnotations::map(type,false,key_annotations,value_annotations));
-    auto keys=std::make_shared<c::MapKeys>(a);auto values=std::make_shared<c::MapValues>(a);
+    auto a=planning_node<c::AttributeReference>("m",type,false,c::Metadata{},c::ExprId::new_expr_id(),std::vector<std::string>{},c::TypeAnnotations::map(type,false,key_annotations,value_annotations));
+    auto keys=planning_node<c::MapKeys>(a);auto values=planning_node<c::MapValues>(a);
     check(!keys->nullable()&&!values->nullable()&&*keys->type_annotations()->contains_null()&&*values->type_annotations()->contains_null(),"source result element nullability remains conservative despite strict map proofs");
     check(c::same_type_annotations(keys->type_annotations()->children()[0],key_annotations)&&c::same_type_annotations(values->type_annotations()->children()[0],value_annotations),"nested key/value field nullability and metadata remain attached");
-    auto changed=std::make_shared<c::AttributeReference>("other",d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::BIGINT));
+    auto changed=planning_node<c::AttributeReference>("other",d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::BIGINT));
     auto remapped=keys->with_new_children({changed});check(remapped->references().contains(*changed)&&remapped->data_type()==d::LogicalType::LIST(d::LogicalType::INTEGER),"child replacement recomputes native result type and references");
     const auto batch_type=d::LogicalType::MAP(d::LogicalType::VARCHAR,d::LogicalType::INTEGER);
-    auto column=std::make_shared<c::AttributeReference>("maps",batch_type);
+    auto column=planning_node<c::AttributeReference>("maps",batch_type);
     cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({column}));
     const std::vector<std::string> inputs{"map(['z','a'],[7,NULL])","NULL::MAP(VARCHAR,INTEGER)","map([]::VARCHAR[],[]::INTEGER[])","map(['x'],[9])"};
     std::vector<d::Value> input_values;for(const auto &sql:inputs)input_values.push_back(scalar(sql));
@@ -72,7 +75,7 @@ void map_parts() {
         for(size_t i=0;i<input_values.size();++i)input.data[0].SetValue(i,input_values[i]);
         const std::vector<d::idx_t> selected=dictionary?std::vector<d::idx_t>{3,1,0,0}:std::vector<d::idx_t>{0,1,2,3};
         if(dictionary){d::SelectionVector selection(selected.size());for(size_t i=0;i<selected.size();++i)selection.set_index(i,selected[i]);input.data[0].Slice(selection,selected.size());}
-        Expr expr=keys?Expr(std::make_shared<c::MapKeys>(column)):Expr(std::make_shared<c::MapValues>(column));
+        Expr expr=keys?Expr(planning_node<c::MapKeys>(column)):Expr(planning_node<c::MapValues>(column));
         check(!expr->foldable()&&expr->references()==c::AttributeSet(column),"input-map expression has ordinary attribute dependencies");
         std::vector<d::Value> expected;for(auto row:selected)expected.push_back(scalar(std::string(keys?"map_keys(":"map_values(")+inputs[row]+")"));
         auto native=compiler.compile(expr);
@@ -118,12 +121,12 @@ void run() {
         auto with_null = array(elements);
         check(*with_null->type_annotations()->contains_null(), "array nullable element is retained");
         compare(with_null, sql + ", NULL::" + type.ToString() + ')');
-        compare(std::make_shared<c::Size>(with_null), "6::INTEGER");
+        compare(planning_node<c::Size>(with_null), "6::INTEGER");
     }
     compare(array({}), "list_value()");
     compare(array({}, true), "[]::VARCHAR[]");
-    compare(std::make_shared<c::Size>(array({})), "0::INTEGER");
-    compare(std::make_shared<c::Size>(map({})), "0::INTEGER");
+    compare(planning_node<c::Size>(array({})), "0::INTEGER");
+    compare(planning_node<c::Size>(map({})), "0::INTEGER");
     compare(map({}), "map()");
     compare(map({map({number(1), number(2)}), number(3)}), "map([map([1],[2])], [3])");
     compare(map({}, true), "map([]::VARCHAR[], []::VARCHAR[])");
@@ -134,13 +137,13 @@ void run() {
         ordinary_map->keys().size() == 2 && ordinary_map->values().size() == 2,
         "source map shape/stateful planning contract with native fallible computation");
     check(!*ordinary_map->type_annotations()->contains_null() &&
-        dynamic_cast<const c::NoThrow *>(ordinary_map.get()) == nullptr, "native map cannot claim constructor is NoThrow");
-    compare(std::make_shared<c::Size>(ordinary_map), "2::INTEGER");
+        dynamic_cast<const c::NoThrow *>(ordinary_map.operator->()) == nullptr, "native map cannot claim constructor is NoThrow");
+    compare(planning_node<c::Size>(ordinary_map), "2::INTEGER");
     auto duplicate = map({number(1), number(2), number(1), number(3)});
     rejects([&] { constants.evaluate_constant(duplicate); }, "unique");
     auto null_key = map({lit(d::Value(d::LogicalType::INTEGER)), number(1)});
     rejects([&] { constants.evaluate_constant(null_key); }, "NULL");
-    rejects([&] { constants.evaluate_constant(std::make_shared<c::Size>(null_key)); }, "NULL");
+    rejects([&] { constants.evaluate_constant(planning_node<c::Size>(null_key)); }, "NULL");
     auto mixed_array = array({number(1), lit(d::Value("x"))});
     check(mixed_array->check_input_data_types().message == "DATA_DIFF_TYPES" && !mixed_array->resolved(), "source array heterogeneous types await explicit coercion");
     rejects([&] { constants.compile(mixed_array); }, "resolved expression");
@@ -160,24 +163,24 @@ void run() {
     const auto fixed_type = d::LogicalType::ARRAY(d::LogicalType::INTEGER, 2);
     for (const auto &type : {list_type, map_type, fixed_type}) {
         Expr input = lit(d::Value(type));
-        auto modern = std::make_shared<c::Size>(input), legacy = std::make_shared<c::Size>(input, true);
+        auto modern = planning_node<c::Size>(input), legacy = planning_node<c::Size>(input, true);
         check(modern->nullable() && !legacy->nullable() && modern->foldable() && modern->resolved(), "Size source NULL/foldability/type contract");
         compare(modern, "NULL::INTEGER");
         compare(legacy, "-1::INTEGER");
     }
-    compare(std::make_shared<c::Size>(lit(d::Value::ARRAY(d::LogicalType::INTEGER, {d::Value::INTEGER(1), d::Value::INTEGER(2)}))), "2::INTEGER");
-    auto bad_size = std::make_shared<c::Size>(number(1));
+    compare(planning_node<c::Size>(lit(d::Value::ARRAY(d::LogicalType::INTEGER, {d::Value::INTEGER(1), d::Value::INTEGER(2)}))), "2::INTEGER");
+    auto bad_size = planning_node<c::Size>(number(1));
     check(bad_size->check_input_data_types().is_failure(), "Size only accepts collection input types");
     rejects([&] { constants.compile(bad_size); }, "resolved expression");
     rejects([&] { c::NativeInputType::one_of({}); }, "empty native input");
     const auto nested_type = d::LogicalType::LIST(d::LogicalType::INTEGER);
     const auto strict = c::TypeAnnotations::collection(nested_type, false);
     const auto loose = c::TypeAnnotations::collection(nested_type, true);
-    auto nested = array({std::make_shared<c::AttributeReference>("x", nested_type, false, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, strict),
-        std::make_shared<c::AttributeReference>("y", nested_type, false, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, loose)});
+    auto nested = array({planning_node<c::AttributeReference>("x", nested_type, false, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, strict),
+        planning_node<c::AttributeReference>("y", nested_type, false, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, loose)});
     check(!*nested->type_annotations()->contains_null() && *nested->type_annotations()->children()[0]->contains_null(),
         "source common nested NULL flags merge independently from native element type");
-    auto a = std::make_shared<c::AttributeReference>("a", d::LogicalType::INTEGER);
+    auto a = planning_node<c::AttributeReference>("a", d::LogicalType::INTEGER);
     auto built = array({a, number(4)});
     auto built_map = map({number(1), a, number(2), number(4)});
     cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a}));
@@ -197,8 +200,8 @@ void run() {
         });
         check(!output.GetValue(1).IsNull(), "native container stays non-NULL when value is NULL");
         Expr lookup;
-        if (description == built) lookup = std::make_shared<c::GetArrayItem>(description, number(0), true);
-        else lookup = std::make_shared<c::GetMapValue>(description, number(1));
+        if (description == built) lookup = planning_node<c::GetArrayItem>(description, number(0), true);
+        else lookup = planning_node<c::GetMapValue>(description, number(1));
         auto lookup_native = compiler.compile(lookup);
         d::Vector extracted(d::LogicalType::INTEGER);
         connection.context->RunFunctionInTransaction([&] {
@@ -207,7 +210,7 @@ void run() {
         });
         for (d::idx_t i = 0; i < 3; ++i) check(d::Value::NotDistinctFrom(extracted.GetValue(i), input.GetValue(0, i)),
             "native construction and extraction preserve row values, positions and NULL");
-        auto size_native = compiler.compile(std::make_shared<c::Size>(description));
+        auto size_native = compiler.compile(planning_node<c::Size>(description));
         d::Vector lengths(d::LogicalType::INTEGER);
         connection.context->RunFunctionInTransaction([&] {
             d::ExpressionExecutor executor(*connection.context, *size_native);
@@ -215,14 +218,14 @@ void run() {
         });
         for (d::idx_t i = 0; i < 3; ++i) check(lengths.GetValue(i) == d::Value::INTEGER(2), "native collection length across flat/NULL/constant children");
     }
-    compare(std::make_shared<c::GetMapValue>(ordinary_map, number(3)), "4");
-    auto copied = std::dynamic_pointer_cast<const c::CreateArray>(array({}, true)->clone());
+    compare(planning_node<c::GetMapValue>(ordinary_map, number(3)), "4");
+    auto copied = planning_cast<const c::CreateArray>(array({}, true)->clone());
     check(copied->use_string_type_when_empty() && copied->data_type() == d::LogicalType::LIST(d::LogicalType::VARCHAR), "array clone preserves captured empty-type configuration");
     auto fresh_map = ordinary_map->fresh_copy_if_contains_stateful_expression();
     check(fresh_map != ordinary_map && fresh_map->fast_equals(*ordinary_map), "source map stateful freshness clones the planning description");
 }
 }
 int main() {
-    try { run(); map_parts(); std::cout << "Native CreateArray/CreateMap/Size contracts passed\n"; }
+    try { cspark::execution::PlanningHeapHost host; host.invoke([](c::PlanningOwnerAccess &) { run(); map_parts(); }); host.close(); std::cout << "Native CreateArray/CreateMap/Size contracts passed\n"; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
