@@ -556,3 +556,6 @@ SortAggregate本轮行为里程碑已取得有限闭合证据：8aad1ed3在[最�
 | 运行上下文 / aqe_graph_lifetime_evidence | 新独立task-context-contract工作区；仅收敛既有TaskContext身份、body/listener/错误附属合同到原scheduler owner | wire/source多对一映射与异常附件仍需具体公共决定；未授权新协议实现，不受heap实现笼统阻塞 |
 
 主线程负责跨组公共接口/冲突和最终集成，交付就绪优先收敛，不为填额度新增旁支。prepared包预计2–4轮实现/整合（父链构造与缓存并发语义是主要不确定性），heap句柄仍预计1–3轮；这些是工作批次区间，不是整体完成日期。下一主干关闭条件是实际句柄合同加真实旧图prepared消费分别成包、隔离审查及范围匹配集中验证，之后才进入全家族Member/typed缓存/失败链统一可构建切换；不把这两项前置冒充全图已迁移。
+
+
+用户已明确接受[Worker TaskContext首包方向](../reference/spark-scheduler.md#worker-task-context-proposal)：同一Context新增显式NativeExecution身份域，投影现EP四元身份、原取消/TLS/listener生命周期，缺source/properties/metrics不伪造；首包零wire，附属异常保完整Worker本地诊断。运行负责人aqe_graph_lifetime_evidence已从原task-context-contract独立分支转入实际完整包，可下派最多2实现代理分别拥有rdd Context/helper与Worker实际消费者/测试，负责人统一接口与集成。rdd不得因身份投影反依赖重protocol/Worker实现；原TaskRuntime/Attempt/发布/槽位退出权威和Task并发不变。完整source Task.run/driver metrics与远程结构化附件不是本次批准结果，仍留原owner；不以helper UT冒充Worker贯穿。此组与heap句柄及prepared构造两个实现组独立滚动，完成包即commit、未验证再统一集成。
