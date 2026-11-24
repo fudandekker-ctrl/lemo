@@ -20,7 +20,7 @@
 
 固定依据是 DuckDB `exception.hpp:98–154`、`exception/conversion_exception.hpp:16–35` 的无附加实例字段定义，`exception.cpp:20–49` 将消息与 extra-info 立即编码为自有 runtime-error 文本，`default_casts.cpp:75–79` 的直接 conversion 抛出，以及 `error_data.cpp:84–91` 的精确 base 重抛。`extraInfo` 在异常对象内不是 map、Connection 或查询对象引用。[真实 coercion 夹具](../../tests/duckdb/string_literal_type_coercion_test.cpp)保留原分析错误与原生计算断言，并检查原异常身份、精确类型、消息/extra-info 的跨帧 GC 重放及未知派生拒绝。本条为已实现、未构建/未运行的配套，不据此推导其他 engine/plugin 错误或失败记录全域已闭合。
 
-本轮源码仅完成静态核对和 `git diff --check`，**未构建、未运行测试**。其余具体 Rule、目录/表达式角色及生产调用方仍在同一全图隔离队列；节点工厂、角色定义和实际消费者全部汇合后，才能构建该制品并核验默认入口、关闭排空、失败重放及 collector。下文既有测试入口或迁移前报告不作为本轮制品已通过的证据。
+本组已提交的 QueryPlan / LogicalPlan、具体 Rule、分析服务和实际生产调用方迁移目前仅完成静态核对与 `git diff --check`，**未构建、未运行测试**。原有注册夹具继续按 LP、Resolver、CTE、窗口、聚合、Join、Limit 和子查询的实际行为边界迁移；保留原独立预期、图身份、可选规则关闭及真实 native 执行对照。受控 native 快照按值比较，内部已拥有的附件复用与图身份分别检查；owner frame 的 pin 会保活至最外层帧退出，不能把局部 Borrow 析构宣称为即时回收。整图源码和夹具仍须汇合为同一制品，集中核验默认入口、关闭排空、失败重放及 collector；源码提交或断言存在不代表运行通过。下文既有测试入口或迁移前报告不作为本轮制品已通过的证据。
 
 ## 固定来源和对应
 
