@@ -101,7 +101,7 @@ private:
     void emit(const std::string &message) const { settings_.sink(settings_.level, message); }
     const PlanChangeLogSettings settings_;
 };
-template<class TreeType> class RuleExecutor {
+template<class TreeType> class RuleExecutor : public execution::PlanningHeapObject {
 public:
     using Ptr = typename TreeType::Ptr;
     struct Strategy {
@@ -118,8 +118,27 @@ public:
     struct Batch {
         std::string name;
         Strategy strategy;
-        std::vector<std::shared_ptr<const Rule<TreeType>>> rules;
+        using RulePtr = PlanningBorrow<const Rule<TreeType>>;
+        using StoredStrategy = std::tuple<Strategy::Kind, int, bool, std::optional<std::string>>;
+        using Stored = std::tuple<std::string, StoredStrategy, std::vector<cppgc::Member<const Rule<TreeType>>>>;
+        std::vector<RulePtr> rules;
+        Stored store(PlanningOwnerAccess &access) const {
+            std::vector<cppgc::Member<const Rule<TreeType>>> stored;
+            stored.reserve(rules.size());
+            for (const auto &rule : rules) stored.push_back(access.member(rule));
+            return {name, {strategy.kind, strategy.max_iterations, strategy.error_on_exceed,
+                strategy.max_iterations_setting}, std::move(stored)};
+        }
+        static Batch load(PlanningOwnerAccess &access, const Stored &stored) {
+            const auto &strategy = std::get<1>(stored);
+            Batch batch{std::get<0>(stored), {std::get<0>(strategy), std::get<1>(strategy),
+                std::get<2>(strategy), std::get<3>(strategy)}, {}};
+            for (const auto &rule : std::get<2>(stored)) batch.rules.push_back(access.local(rule));
+            return batch;
+        }
     };
+    using StoredBatches = std::vector<typename Batch::Stored>;
+    explicit RuleExecutor(PlanningOwnerAccess &access) noexcept : execution::PlanningHeapObject(access) {}
     virtual ~RuleExecutor() = default;
     static void reset_metrics() { QueryExecutionMetering::global().reset_metrics(); }
     static QueryExecutionMetrics get_current_metrics() { return QueryExecutionMetering::global().get_metrics(); }

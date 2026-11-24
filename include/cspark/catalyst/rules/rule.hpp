@@ -20,11 +20,11 @@
 #include "cspark/catalyst/sql_conf_helper.hpp"
 
 namespace cspark::catalyst {
-template<class TreeType> class Rule : public SQLConfHelper {
+template<class TreeType> class Rule : public execution::PlanningHeapObject, public SQLConfHelper {
 public:
     using Ptr = typename TreeType::Ptr;
-    explicit Rule(std::string canonical_name, bool testing_rules = false)
-        : name_(std::move(canonical_name)), testing_rules_(testing_rules) {}
+    explicit Rule(PlanningOwnerAccess &access, std::string &&canonical_name, bool testing_rules = false) noexcept
+        : execution::PlanningHeapObject(access), name_(std::move(canonical_name)), testing_rules_(testing_rules) {}
     virtual ~Rule() = default;
     const std::string &rule_name() const { return name_; }
     virtual Ptr apply(const Ptr &) const = 0;
