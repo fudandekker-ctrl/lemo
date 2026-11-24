@@ -23,14 +23,24 @@ namespace cspark::execution {
 // SparkOptimizer.scala:31–127. Preserve the execution-layer optimizer and its
 // original extension hooks; missing required batches refuse assembly.
 class SparkOptimizer : public catalyst::Optimizer {
-    struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const catalyst::SessionCatalog>,
+protected:
+    struct GCBase { BaseGCArgs base; std::tuple<cppgc::Member<const catalyst::SessionCatalog>,
         cppgc::Member<const sql::ExperimentalMethods>> fields; };
-    friend struct catalyst::NodeFactory<SparkOptimizer>;
-    static GCArgs prepare(PlanningOwnerAccess &, PlanningBorrow<const catalyst::CatalogManager>,
+    static GCBase prepare_optimizer(PlanningOwnerAccess &, PlanningBorrow<const catalyst::CatalogManager>,
         PlanningBorrow<const catalyst::SessionCatalog>, PlanningBorrow<const sql::ExperimentalMethods>,
         catalyst::OptimizerSettings = {});
+    SparkOptimizer(PlanningOwnerAccess &, GCBase &&) noexcept;
+private:
+    struct GCArgs { GCBase base; };
+    friend struct catalyst::NodeFactory<SparkOptimizer>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const catalyst::CatalogManager> manager,
+        PlanningBorrow<const catalyst::SessionCatalog> catalog, PlanningBorrow<const sql::ExperimentalMethods> experimental,
+        catalyst::OptimizerSettings settings = {}) {
+        return {prepare_optimizer(access, manager, catalog, experimental, std::move(settings))};
+    }
 public:
-    SparkOptimizer(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    SparkOptimizer(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SparkOptimizer(access, std::move(args.base)) {}
     void Trace(cppgc::Visitor *visitor) const override { Optimizer::Trace(visitor); fields_.Trace(visitor); }
     RuleList early_scan_push_down_rules() const override;
     RuleList pre_cbo_rules() const override;

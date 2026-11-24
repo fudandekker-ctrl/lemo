@@ -33,7 +33,7 @@
 #include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
 #include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 namespace cspark::execution {
-SparkOptimizer::GCArgs SparkOptimizer::prepare(PlanningOwnerAccess &access,
+SparkOptimizer::GCBase SparkOptimizer::prepare_optimizer(PlanningOwnerAccess &access,
         PlanningBorrow<const catalyst::CatalogManager> manager,
         PlanningBorrow<const catalyst::SessionCatalog> catalog,
         PlanningBorrow<const sql::ExperimentalMethods> experimental, catalyst::OptimizerSettings settings) {
@@ -41,7 +41,7 @@ SparkOptimizer::GCArgs SparkOptimizer::prepare(PlanningOwnerAccess &access,
     auto stored_catalog = access.member(catalog); auto stored_experimental = access.member(experimental);
     return {prepare_base(access, manager, std::move(settings)), {stored_catalog, stored_experimental}};
 }
-SparkOptimizer::SparkOptimizer(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+SparkOptimizer::SparkOptimizer(PlanningOwnerAccess &access, GCBase &&args) noexcept
     : Optimizer(access, std::move(args.base)), fields_(std::move(args.fields)) {}
 SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
     auto access = catalyst::CurrentAccess::get();

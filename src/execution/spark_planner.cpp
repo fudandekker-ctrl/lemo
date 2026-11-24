@@ -31,7 +31,7 @@ SparkPlannerSettings SparkPlannerSettings::read(PlanningOwnerAccess &access, con
         catalyst::FieldRead<catalyst::CollapseProjectOptionsStored>::read(access, std::get<1>(stored)),
         std::get<2>(stored), std::get<3>(stored)};
 }
-SparkPlanner::GCArgs SparkPlanner::prepare(PlanningOwnerAccess &access, SparkPlannerSettings settings,
+SparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, SparkPlannerSettings settings,
         SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {
     if (!experimental) throw std::invalid_argument("SparkPlanner requires ExperimentalMethods");
     if (settings.join_selection.join_selection.num_shuffle_partitions <= 0 ||
@@ -51,7 +51,7 @@ SparkPlanner::GCArgs SparkPlanner::prepare(PlanningOwnerAccess &access, SparkPla
     for (auto strategy : strategies) stored_strategies.push_back(access.member(strategy));
     return {{std::move(stored_settings), stored_experimental, std::move(stored_strategies)}};
 }
-SparkPlanner::SparkPlanner(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+SparkPlanner::SparkPlanner(PlanningOwnerAccess &access, GCBase &&args) noexcept
     : SparkStrategies(access), fields_(std::make_tuple(std::move(args.fields))) {}
 SparkPlannerSettings SparkPlanner::settings() const {
     const auto &stored = std::get<0>(fields_.get<0>());

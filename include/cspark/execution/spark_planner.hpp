@@ -36,12 +36,21 @@ struct SparkPlannerSettings {
 class SparkPlanner : public SparkStrategies {
     using StrategyStorage = std::vector<cppgc::Member<const catalyst::GenericStrategy<SparkPlan>>>;
     using Stored = std::tuple<std::optional<SparkPlannerSettings::Stored>, cppgc::Member<const sql::ExperimentalMethods>, StrategyStorage>;
-    struct GCArgs { Stored fields; };
-    friend struct catalyst::NodeFactory<SparkPlanner>;
-    static GCArgs prepare(PlanningOwnerAccess &, SparkPlannerSettings, SparkPlannerBackend::Ptr,
+protected:
+    struct GCBase { Stored fields; };
+    static GCBase prepare_planner(PlanningOwnerAccess &, SparkPlannerSettings, SparkPlannerBackend::Ptr,
         PlanningBorrow<const sql::ExperimentalMethods>);
+    SparkPlanner(PlanningOwnerAccess &, GCBase &&) noexcept;
+private:
+    struct GCArgs { GCBase base; };
+    friend struct catalyst::NodeFactory<SparkPlanner>;
+    static GCArgs prepare(PlanningOwnerAccess &access, SparkPlannerSettings settings, SparkPlannerBackend::Ptr backend,
+        PlanningBorrow<const sql::ExperimentalMethods> experimental) {
+        return {prepare_planner(access, std::move(settings), backend, experimental)};
+    }
 public:
-    SparkPlanner(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    SparkPlanner(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SparkPlanner(access, std::move(args.base)) {}
     void Trace(cppgc::Visitor *v) const override { SparkStrategies::Trace(v); fields_.Trace(v); }
     std::vector<StrategyPtr> strategies() const override;
     virtual std::vector<StrategyPtr> extra_planning_strategies() const { return {}; }

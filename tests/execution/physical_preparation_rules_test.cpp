@@ -26,131 +26,137 @@
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/expressions/null_expressions.hpp"
 #include <iostream>
+#include "managed_physical_fixture.hpp"
 namespace {
 namespace c = cspark::catalyst; namespace e = cspark::execution; namespace a = e::aggregate; namespace d = duckdb;
 using PP = e::SparkPlan::Ptr;
+using cspark::test::physical::make;
+using cspark::test::physical::cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Input final : public e::LeafExecNode {
+    using StoredAttributes = c::FieldCodec<Attributes>::Stored;
+    using StoredOrdering = c::FieldCodec<c::SortOrder::Ordering>::Stored;
+    struct GCArgs { GCBase base; std::tuple<StoredAttributes, cppgc::Member<const c::Partitioning>, StoredOrdering> fields; };
+    friend struct c::NodeFactory<Input>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Attributes output, c::PartitioningPtr partitioning, c::SortOrder::Ordering ordering = {}) {
+        return {prepare_base(access), {c::FieldCodec<Attributes>::store(access, output), access.member(partitioning), c::FieldCodec<c::SortOrder::Ordering>::store(access, ordering)}};
+    }
 public:
-    Input(Attributes output, c::PartitioningPtr partitioning, c::SortOrder::Ordering ordering = {})
-        : output_(std::move(output)), partitioning_(std::move(partitioning)), ordering_(std::move(ordering)) {}
-    Attributes output() const override { return output_; }
-    c::PartitioningPtr output_partitioning() const override { return partitioning_; }
-    c::SortOrder::Ordering output_ordering() const override { return ordering_; }
+    Input(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    Attributes output() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredAttributes>::read(access, fields_.get<0>()); }
+    c::PartitioningPtr output_partitioning() const override { return c::CurrentAccess::get().local(fields_.get<1>()); }
+    c::SortOrder::Ordering output_ordering() const override { auto access = c::CurrentAccess::get(); return c::FieldRead<StoredOrdering>::read(access, fields_.get<2>()); }
     std::string node_name() const override { return "PreparationInputFixture"; }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override {
-        check(children.empty(), "fixture is leaf"); return std::make_shared<Input>(output_, partitioning_, ordering_);
-    }
-    Ptr copy_with_expressions(Expressions expressions) const override {
-        check(expressions.empty(), "fixture has no expression fields"); return copy_with_children({});
-    }
+    Ptr copy_with_children(Children children) const override { check(children.empty(), "fixture is leaf"); return make<Input>(output(), output_partitioning(), output_ordering()); }
+    Ptr copy_with_expressions(Expressions expressions) const override { check(expressions.empty(), "fixture has no expression fields"); return copy_with_children({}); }
     bool same_parameters(const e::SparkPlan &other) const override {
         const auto &input = static_cast<const Input &>(other);
-        return output_ == input.output_ && partitioning_ == input.partitioning_ && ordering_ == input.ordering_;
+        return output() == input.output() && output_partitioning() == input.output_partitioning() && output_ordering() == input.output_ordering();
     }
-    size_t parameter_hash() const override { return output_.size(); }
-    BatchRDDPtr do_execute() const override { throw std::logic_error("fixture cannot compute"); }
+    size_t parameter_hash() const override { return output().size(); }
+    e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("fixture cannot compute"); }
 private:
-    const Attributes output_; const c::PartitioningPtr partitioning_; const c::SortOrder::Ordering ordering_;
+    c::PlanningFields<StoredAttributes, cppgc::Member<const c::Partitioning>, StoredOrdering> fields_;
 };
-auto attr(const char *name) { return std::make_shared<c::AttributeReference>(name, d::LogicalType::INTEGER); }
+auto attr(const char *name) { return make<c::AttributeReference>(name, d::LogicalType::INTEGER); }
 auto order(c::Expression::Ptr value, c::SortDirection direction = c::SortDirection::ascending(),
-    c::NullOrdering nulls = c::NullOrdering::nulls_first()) { return std::make_shared<c::SortOrder>(value, direction, nulls); }
-auto source(e::SparkPlan::Attributes attributes, c::PartitioningPtr distribution = std::make_shared<c::SinglePartition>(), c::SortOrder::Ordering ordering = {}) {
-    auto result = std::make_shared<Input>(attributes, distribution, ordering);
-    result->set_logical_link(std::make_shared<c::LocalRelation>(attributes)); return result;
+    c::NullOrdering nulls = c::NullOrdering::nulls_first()) { return make<c::SortOrder>(value, direction, nulls); }
+auto source(e::SparkPlan::Attributes attributes, c::PartitioningPtr distribution = make<c::SinglePartition>(), c::SortOrder::Ordering ordering = {}) {
+    auto result = make<Input>(attributes, distribution, ordering);
+    result->set_logical_link(make<c::LocalRelation>(attributes)); return result;
 }
 void projects() {
     auto k = attr("k"), v = attr("v"); auto child = source({k, v});
-    auto identity = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{k, v}, child);
-    check(e::RemoveRedundantProjects().apply(identity) == child, "remove root identity projection");
+    auto identity = make<e::ProjectExec>(e::ProjectExec::NamedList{k, v}, child);
+    check(make<e::RemoveRedundantProjects>()->apply(identity) == child, "remove root identity projection");
     check(child->get_tag_value(e::SparkPlan::LOGICAL_PLAN_TAG).has_value(), "removed project restores child's own logical tag");
-    check(e::RemoveRedundantProjects(false).apply(identity) == identity, "disabled rule preserves exact input");
-    auto reversed = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{v, k}, child);
-    check(e::RemoveRedundantProjects().apply(reversed) == reversed, "root output order required");
-    auto outer = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{k}, reversed);
-    const auto reduced = std::dynamic_pointer_cast<const e::ProjectExec>(e::RemoveRedundantProjects().apply(outer));
+    check(make<e::RemoveRedundantProjects>(false)->apply(identity) == identity, "disabled rule preserves exact input");
+    auto reversed = make<e::ProjectExec>(e::ProjectExec::NamedList{v, k}, child);
+    check(make<e::RemoveRedundantProjects>()->apply(reversed) == reversed, "root output order required");
+    auto outer = make<e::ProjectExec>(e::ProjectExec::NamedList{k}, reversed);
+    const auto reduced = cast<e::ProjectExec>(make<e::RemoveRedundantProjects>()->apply(outer));
     check(reduced && reduced->child() == child, "retained project relaxes child column order");
-    auto filter = std::make_shared<e::FilterExec>(std::make_shared<c::IsNotNull>(k), reversed);
-    auto filtered_outer = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{k}, filter);
-    auto filtered = std::dynamic_pointer_cast<const e::ProjectExec>(e::RemoveRedundantProjects().apply(filtered_outer));
+    auto filter = make<e::FilterExec>(make<c::IsNotNull>(k), reversed);
+    auto filtered_outer = make<e::ProjectExec>(e::ProjectExec::NamedList{k}, filter);
+    auto filtered = cast<e::ProjectExec>(make<e::RemoveRedundantProjects>()->apply(filtered_outer));
     check(filtered->child()->children()[0] == child, "Filter propagates relaxed column ordering");
-    auto narrowed = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{k->with_nullability(false), v}, child);
-    check(e::RemoveRedundantProjects().apply(narrowed) == narrowed, "nullable child cannot replace nonnullable output");
-    auto duplicate = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{k, k}, child);
-    check(e::RemoveRedundantProjects().apply(duplicate) == duplicate, "duplicate output is not a set comparison");
-    auto linked = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{k, v}, child);
-    linked->set_logical_link(std::make_shared<c::Project>(c::Project::ProjectList{k, v}, child->logical_link()));
-    check(e::RemoveRedundantProjects().apply(linked) == linked, "distinct logical link retains Project for AQE mapping");
-    auto equal_link = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{k, v}, child);
+    auto narrowed = make<e::ProjectExec>(e::ProjectExec::NamedList{k->with_nullability(false), v}, child);
+    check(make<e::RemoveRedundantProjects>()->apply(narrowed) == narrowed, "nullable child cannot replace nonnullable output");
+    auto duplicate = make<e::ProjectExec>(e::ProjectExec::NamedList{k, k}, child);
+    check(make<e::RemoveRedundantProjects>()->apply(duplicate) == duplicate, "duplicate output is not a set comparison");
+    auto linked = make<e::ProjectExec>(e::ProjectExec::NamedList{k, v}, child);
+    linked->set_logical_link(make<c::Project>(c::Project::ProjectList{k, v}, child->logical_link()));
+    check(make<e::RemoveRedundantProjects>()->apply(linked) == linked, "distinct logical link retains Project for AQE mapping");
+    auto equal_link = make<e::ProjectExec>(e::ProjectExec::NamedList{k, v}, child);
     equal_link->set_logical_link(child->logical_link()->clone());
-    check(e::RemoveRedundantProjects().apply(equal_link) == child, "logical link uses structural equality, not pointer identity");
+    check(make<e::RemoveRedundantProjects>()->apply(equal_link) == child, "logical link uses structural equality, not pointer identity");
     auto foreign_id = k->expr_id(); foreign_id.process_id[0] ^= 1;
-    auto collision = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{k->with_expr_id(foreign_id), v}, child);
-    check(e::RemoveRedundantProjects().apply(collision) == collision, "cross-instance numeric id collision retains projection");
-    auto unlinked = std::make_shared<Input>(e::SparkPlan::Attributes{k, v}, std::make_shared<c::SinglePartition>());
+    auto collision = make<e::ProjectExec>(e::ProjectExec::NamedList{k->with_expr_id(foreign_id), v}, child);
+    check(make<e::RemoveRedundantProjects>()->apply(collision) == collision, "cross-instance numeric id collision retains projection");
+    auto unlinked = make<Input>(e::SparkPlan::Attributes{k, v}, make<c::SinglePartition>());
     bool rejected = false;
-    try { e::RemoveRedundantProjects().apply(std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{k, v}, unlinked)); }
+    try { make<e::RemoveRedundantProjects>()->apply(make<e::ProjectExec>(e::ProjectExec::NamedList{k, v}, unlinked)); }
     catch (const std::logic_error &) { rejected = true; }
     check(rejected, "missing child logical link is not silently ignored");
 }
 void sorts() {
     auto k = attr("k"), v = attr("v"); auto ascending = order(k);
-    auto child = source({k, v}, std::make_shared<c::SinglePartition>(), {ascending, order(v)});
-    auto local = std::make_shared<e::SortExec>(c::SortOrder::Ordering{ascending}, false, child);
-    auto global = std::make_shared<e::SortExec>(c::SortOrder::Ordering{ascending}, true, child);
-    check(e::RemoveRedundantSorts().apply(local) == child && e::RemoveRedundantSorts().apply(global) == child, "prefix order and single partition satisfy local/global sort");
-    check(e::RemoveRedundantSorts(false).apply(local) == local, "disabled sort optimization");
-    auto hash = source({k}, std::make_shared<c::HashPartitioning>(c::Expression::Children{k}, 3), {ascending});
-    auto global_hash = std::make_shared<e::SortExec>(c::SortOrder::Ordering{ascending}, true, hash);
-    check(e::RemoveRedundantSorts().apply(global_hash) == global_hash, "ordered hash partitions do not satisfy global range distribution");
-    auto descending = std::make_shared<e::SortExec>(c::SortOrder::Ordering{order(k, c::SortDirection::descending())}, false, child);
-    check(e::RemoveRedundantSorts().apply(descending) == descending, "different direction retained");
-    auto nulls_last = std::make_shared<e::SortExec>(c::SortOrder::Ordering{order(k, c::SortDirection::ascending(), c::NullOrdering::nulls_last())}, false, child);
-    check(e::RemoveRedundantSorts().apply(nulls_last) == nulls_last, "different NULL ordering retained");
+    auto child = source({k, v}, make<c::SinglePartition>(), {ascending, order(v)});
+    auto local = make<e::SortExec>(c::SortOrder::Ordering{ascending}, false, child);
+    auto global = make<e::SortExec>(c::SortOrder::Ordering{ascending}, true, child);
+    check(make<e::RemoveRedundantSorts>()->apply(local) == child && make<e::RemoveRedundantSorts>()->apply(global) == child, "prefix order and single partition satisfy local/global sort");
+    check(make<e::RemoveRedundantSorts>(false)->apply(local) == local, "disabled sort optimization");
+    auto hash = source({k}, make<c::HashPartitioning>(c::Expression::Children{k}, 3), {ascending});
+    auto global_hash = make<e::SortExec>(c::SortOrder::Ordering{ascending}, true, hash);
+    check(make<e::RemoveRedundantSorts>()->apply(global_hash) == global_hash, "ordered hash partitions do not satisfy global range distribution");
+    auto descending = make<e::SortExec>(c::SortOrder::Ordering{order(k, c::SortDirection::descending())}, false, child);
+    check(make<e::RemoveRedundantSorts>()->apply(descending) == descending, "different direction retained");
+    auto nulls_last = make<e::SortExec>(c::SortOrder::Ordering{order(k, c::SortDirection::ascending(), c::NullOrdering::nulls_last())}, false, child);
+    check(make<e::RemoveRedundantSorts>()->apply(nulls_last) == nulls_last, "different NULL ordering retained");
 }
 void aggregates() {
     d::DuckDB database(nullptr); d::Connection connection(database);
-    auto k = attr("k"), v = attr("v"); auto ordered = source({k, v}, std::make_shared<c::SinglePartition>(), {order(k)});
+    auto k = attr("k"), v = attr("v"); auto ordered = source({k, v}, make<c::SinglePartition>(), {order(k)});
     auto unordered = source({k, v}); auto function = cspark::bind_native_count_star(connection);
-    auto partial = std::make_shared<c::AggregateExpression>(function, c::AggregateMode::Partial, false);
-    auto final = std::make_shared<c::AggregateExpression>(function, c::AggregateMode::Final, false, std::nullopt, partial->result_id());
-    auto make = [&](PP child, std::shared_ptr<const c::AggregateExpression> expression, bool keys = true) {
+    auto partial = make<c::AggregateExpression>(function, c::AggregateMode::Partial, false);
+    auto final = make<c::AggregateExpression>(function, c::AggregateMode::Final, false, std::nullopt, partial->result_id());
+    auto make_aggregate = [&](PP child, e::PlanningBorrow<const c::AggregateExpression> expression, bool keys = true) {
         a::AggregateExecRequest request; request.child = child;
         if (keys) request.grouping_expressions = {k};
         request.aggregate_expressions = {expression}; request.aggregate_attributes = {expression->result_attribute()};
         request.result_expressions = {expression->result_attribute()};
         if (keys) request.result_expressions.insert(request.result_expressions.begin(), k);
-        return std::make_shared<a::HashAggregateExec>(request.required_child_distribution_expressions, false, std::nullopt,
+        return make<a::HashAggregateExec>(request.required_child_distribution_expressions, false, std::nullopt,
             request.grouping_expressions, request.aggregate_expressions, request.aggregate_attributes, 0,
             request.result_expressions, child, cspark::qualify_native_hash_aggregate(connection, request));
     };
-    auto hash = make(ordered, partial);
-    check(e::ReplaceHashWithSortAgg().apply(hash) == hash, "hash replacement defaults off as SQLConf");
-    const auto converted = std::dynamic_pointer_cast<const a::SortAggregateExec>(e::ReplaceHashWithSortAgg(true).apply(hash));
+    auto hash = make_aggregate(ordered, partial);
+    check(make<e::ReplaceHashWithSortAgg>()->apply(hash) == hash, "hash replacement defaults off as SQLConf");
+    const auto converted = cast<a::SortAggregateExec>(make<e::ReplaceHashWithSortAgg>(true)->apply(hash));
     check(converted && converted->child() == ordered && converted->aggregate_expressions()[0]->mode() == c::AggregateMode::Partial,
         "ordered child replaces one partial hash, retaining mode");
-    auto no_order = make(unordered, partial); check(e::ReplaceHashWithSortAgg(true).apply(no_order) == no_order, "no sort inserted to enable optional replacement");
-    auto no_key = make(ordered, partial, false); check(e::ReplaceHashWithSortAgg(true).apply(no_key) == no_key, "global aggregation not replaced");
-    auto parent = make(hash, final); auto logical = std::make_shared<c::Aggregate>(c::Expression::Children{k}, c::Aggregate::AggregateList{k}, ordered->logical_link());
+    auto no_order = make_aggregate(unordered, partial); check(make<e::ReplaceHashWithSortAgg>(true)->apply(no_order) == no_order, "no sort inserted to enable optional replacement");
+    auto no_key = make_aggregate(ordered, partial, false); check(make<e::ReplaceHashWithSortAgg>(true)->apply(no_key) == no_key, "global aggregation not replaced");
+    auto parent = make_aggregate(hash, final); auto logical = make<c::Aggregate>(c::Expression::Children{k}, c::Aggregate::AggregateList{k}, ordered->logical_link());
     hash->set_logical_link(logical); parent->set_logical_link(logical->clone());
-    const auto fused = std::dynamic_pointer_cast<const a::SortAggregateExec>(e::ReplaceHashWithSortAgg(true).apply(parent));
+    const auto fused = cast<a::SortAggregateExec>(make<e::ReplaceHashWithSortAgg>(true)->apply(parent));
     check(fused && fused->child() == ordered && fused->aggregate_expressions()[0]->mode() == c::AggregateMode::Complete &&
         fused->aggregate_expressions()[0]->result_id() == final->result_id() && fused->output()[1]->expr_id() == parent->output()[1]->expr_id(),
         "sameResult partial/final pair fuses, preserving result identities");
-    const auto predicate = std::make_shared<c::IsNull>(k);
-    const auto filtered_partial = std::make_shared<c::AggregateExpression>(function,
+    const auto predicate = make<c::IsNull>(k);
+    const auto filtered_partial = make<c::AggregateExpression>(function,
         c::AggregateMode::Partial, false, predicate, partial->result_id());
-    auto filtered_hash = make(ordered, filtered_partial);
-    auto filtered_parent = make(filtered_hash, final);
+    auto filtered_hash = make_aggregate(ordered, filtered_partial);
+    auto filtered_parent = make_aggregate(filtered_hash, final);
     filtered_hash->set_logical_link(logical); filtered_parent->set_logical_link(logical->clone());
-    const auto filtered_fused = std::dynamic_pointer_cast<const a::SortAggregateExec>(
-        e::ReplaceHashWithSortAgg(true).apply(filtered_parent));
+    const auto filtered_fused = cast<a::SortAggregateExec>(
+        make<e::ReplaceHashWithSortAgg>(true)->apply(filtered_parent));
     check(filtered_fused && !final->filter() && filtered_fused->child() == ordered &&
         filtered_fused->aggregate_expressions()[0]->mode() == c::AggregateMode::Complete &&
         filtered_fused->aggregate_expressions()[0]->filter() == filtered_partial->filter() &&
@@ -167,7 +173,7 @@ void aggregates() {
             request.aggregate_attributes.push_back(expression->result_attribute());
             request.result_expressions.push_back(expression->result_attribute());
         }
-        return std::make_shared<a::HashAggregateExec>(request.required_child_distribution_expressions, false, std::nullopt,
+        return make<a::HashAggregateExec>(request.required_child_distribution_expressions, false, std::nullopt,
             request.grouping_expressions, request.aggregate_expressions, request.aggregate_attributes, 0,
             request.result_expressions, child, cspark::qualify_native_hash_aggregate(connection, request));
     };
@@ -175,13 +181,13 @@ void aggregates() {
         auto producer = many(ordered, std::move(updates));
         auto consumer = many(producer, std::move(merges));
         producer->set_logical_link(logical); consumer->set_logical_link(logical->clone());
-        const auto rewritten = e::ReplaceHashWithSortAgg(true).apply(consumer);
+        const auto rewritten = make<e::ReplaceHashWithSortAgg>(true)->apply(consumer);
         bool saw_partial = false, saw_final = false, saw_complete = false;
         rewritten->foreach_up([&](const PP &node) {
             AggregateList expressions;
-            if (const auto hash_node = std::dynamic_pointer_cast<const a::HashAggregateExec>(node))
+            if (const auto hash_node = cast<a::HashAggregateExec>(node))
                 expressions = hash_node->aggregate_expressions();
-            if (const auto sort_node = std::dynamic_pointer_cast<const a::SortAggregateExec>(node))
+            if (const auto sort_node = cast<a::SortAggregateExec>(node))
                 expressions = sort_node->aggregate_expressions();
             for (const auto &expression : expressions) {
                 saw_partial |= expression->mode() == c::AggregateMode::Partial;
@@ -192,28 +198,28 @@ void aggregates() {
         check(saw_partial && saw_final && !saw_complete,
             "unmatched producer/consumer identities retain phase boundaries while allowing individual replacement");
     };
-    const auto foreign_id = std::make_shared<c::AggregateExpression>(function, c::AggregateMode::Final, false);
+    const auto foreign_id = make<c::AggregateExpression>(function, c::AggregateMode::Final, false);
     no_complete({filtered_partial}, {foreign_id});
     const auto other_function = cspark::bind_native_count(connection, v);
-    no_complete({filtered_partial}, {std::make_shared<c::AggregateExpression>(other_function,
+    no_complete({filtered_partial}, {make<c::AggregateExpression>(other_function,
         c::AggregateMode::Final, false, std::nullopt, final->result_id())});
-    no_complete({filtered_partial}, {std::make_shared<c::AggregateExpression>(function,
+    no_complete({filtered_partial}, {make<c::AggregateExpression>(function,
         c::AggregateMode::Final, true, std::nullopt, final->result_id())});
     no_complete({filtered_partial, filtered_partial}, {final, foreign_id});
     no_complete({filtered_partial, filtered_partial}, {final});
     no_complete({filtered_partial}, {final, foreign_id});
-    auto wrong_link_parent = make(hash, final); wrong_link_parent->set_logical_link(std::make_shared<c::LocalRelation>(c::LogicalPlan::Attributes{v}));
-    check(std::dynamic_pointer_cast<const a::HashAggregateExec>(e::ReplaceHashWithSortAgg(true).apply(wrong_link_parent)) != nullptr,
+    auto wrong_link_parent = make_aggregate(hash, final); wrong_link_parent->set_logical_link(make<c::LocalRelation>(c::LogicalPlan::Attributes{v}));
+    check(bool(cast<a::HashAggregateExec>(make<e::ReplaceHashWithSortAgg>(true)->apply(wrong_link_parent))),
         "adjacent aggregates with distinct logical origins do not fuse");
-    auto reversed = std::make_shared<e::ProjectExec>(e::ProjectExec::NamedList{v, k}, ordered);
+    auto reversed = make<e::ProjectExec>(e::ProjectExec::NamedList{v, k}, ordered);
     for (auto mode : {c::AggregateMode::Partial, c::AggregateMode::PartialMerge, c::AggregateMode::Final, c::AggregateMode::Complete}) {
-        auto expression = std::make_shared<c::AggregateExpression>(function, mode, false);
-        auto h = make(reversed, expression); auto s = h->to_sort_aggregate();
+        auto expression = make<c::AggregateExpression>(function, mode, false);
+        auto h = make_aggregate(reversed, expression); auto s = h->to_sort_aggregate();
         const bool keep = mode == c::AggregateMode::Final || mode == c::AggregateMode::PartialMerge;
-        auto h_after = e::RemoveRedundantProjects().apply(h), s_after = e::RemoveRedundantProjects().apply(s);
+        auto h_after = make<e::RemoveRedundantProjects>()->apply(h), s_after = make<e::RemoveRedundantProjects>()->apply(s);
         check((h_after->children()[0] == reversed) == keep && (s_after->children()[0] == reversed) == keep,
             "both BaseAggregateExec template families preserve mode-specific column order");
     }
 }
 }
-int main() { try { projects(); sorts(); aggregates(); } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+int main() { try { cspark::test::physical::owner_run([] { projects(); sorts(); aggregates(); }); } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
