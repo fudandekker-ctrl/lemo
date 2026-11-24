@@ -70,9 +70,9 @@ private:
 void retained_record_and_actual_plan() {
     PlanningHeapHost host;
     auto &facts = observed[0]; facts.calls = 0; facts.destroyed = 0;
-    auto cache = host.export_root<const FailureCache>([&](PlanningOwnerAccess &access) {
+    auto cache = host.export_root([&](PlanningOwnerAccess &access) {
         auto plan = NodeFactory<OneRowRelation>::make(access);
-        return access.export_root(NodeFactory<FailureCache>::make(access, access.cast<const LogicalPlan>(plan), 0));
+        return NodeFactory<FailureCache>::make(access, access.cast<const LogicalPlan>(plan), 0);
     });
     PlanningFailureHandle first;
     uint64_t identity = 0;
@@ -100,9 +100,9 @@ void retained_record_and_actual_plan() {
 void allocation_failure_retries_without_publishing_failure() {
     PlanningHeapHost host;
     auto &facts = observed[1]; facts.calls = 0; facts.destroyed = 0;
-    auto cache = host.export_root<const FailureCache>([&](PlanningOwnerAccess &access) {
+    auto cache = host.export_root([&](PlanningOwnerAccess &access) {
         auto plan = NodeFactory<OneRowRelation>::make(access);
-        return access.export_root(NodeFactory<FailureCache>::make(access, access.cast<const LogicalPlan>(plan), 1));
+        return NodeFactory<FailureCache>::make(access, access.cast<const LogicalPlan>(plan), 1);
     });
     bool allocation_failed = false;
     try { host.invoke([&](PlanningOwnerAccess &access) { access.borrow(cache)->retry_value(); }); }
