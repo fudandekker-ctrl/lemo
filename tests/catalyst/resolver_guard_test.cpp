@@ -34,45 +34,60 @@
 #include "cspark/catalyst/plans/logical/cte_operators.hpp"
 #include "cspark/catalyst/plans/logical/local_relation.hpp"
 #include "cspark/catalyst/sql_scripting_local_variable_manager.hpp"
+#include "cspark/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
 using namespace cspark::catalyst;
+template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Plugin final : public CatalogPlugin {
+    struct GCArgs {};friend struct NodeFactory<Plugin>;
+    static GCArgs prepare(PlanningOwnerAccess &) {return {};}
 public:
-    void initialize(std::string, CaseInsensitiveStringMap) override { throw std::logic_error("guard must not initialize catalogs"); }
+    Plugin(PlanningOwnerAccess &access,GCArgs &&) noexcept : CatalogPlugin(access) {}
+    void initialize(std::string, CaseInsensitiveStringMap) const override { throw std::logic_error("guard must not initialize catalogs"); }
     std::string name() const override { throw std::logic_error("guard must not look up metadata"); }
 };
 class Session final : public SessionCatalog {
+    struct GCArgs {BaseGCArgs base;};friend struct NodeFactory<Session>;
+    static GCArgs prepare(PlanningOwnerAccess &access) {return {prepare_base(access)};}
 public:
+    Session(PlanningOwnerAccess &access,GCArgs &&args) noexcept : SessionCatalog(access,std::move(args.base)) {}
     std::string get_current_database() const override { throw std::logic_error("guard must not read namespace"); }
-    void set_current_database(const std::string &) override { throw std::logic_error("guard must not alter namespace"); }
-    void set_current_database_with_name_check(const std::string &, const std::function<void(const std::string &)> &) override {
+    void set_current_database(const std::string &) const override { throw std::logic_error("guard must not alter namespace"); }
+    void set_current_database_with_name_check(const std::string &, const std::function<void(const std::string &)> &) const override {
         throw std::logic_error("guard must not alter namespace");
     }
 };
 class ProbeCatalog final : public CatalogManager {
+    struct GCArgs {BaseGCArgs base;std::tuple<size_t,bool> fields;};
+    friend struct NodeFactory<ProbeCatalog>;
+    static GCArgs prepare(PlanningOwnerAccess &access) {
+        auto plugin=make<Plugin>();auto session=make<Session>();auto settings=make<CatalogManagerSettings>();
+        return {prepare_base(access,plugin,session,settings),{0,false}};
+    }
 public:
-    ProbeCatalog() : CatalogManager(std::make_shared<Plugin>(), std::make_shared<Session>()) {}
-    TempVariableManager &temp_variable_manager() override {
-        ++reads;
-        if (fail) throw std::domain_error("state read failure");
+    ProbeCatalog(PlanningOwnerAccess &access,GCArgs &&args) noexcept : CatalogManager(access,std::move(args.base)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override {CatalogManager::Trace(v);fields_.Trace(v);}
+    PlanningBorrow<const TempVariableManager> temp_variable_manager() const override {
+        ++fields_.get<0>();if(fields_.get<1>())throw std::domain_error("state read failure");
         return CatalogManager::temp_variable_manager();
     }
-    size_t reads = 0;
-    bool fail = false;
+    size_t reads() const {return fields_.get<0>();}
+    void set_fail(bool value) const {fields_.get<1>()=value;}
+private:mutable PlanningFields<size_t,bool> fields_;
 };
 struct Fixture {
-    std::shared_ptr<ProbeCatalog> catalog = std::make_shared<ProbeCatalog>();
+    PlanningBorrow<const ProbeCatalog> catalog = make<ProbeCatalog>();
     bool accepts(const LogicalPlan::Ptr &plan, ResolverGuardSettings settings = {}) {
-        return ResolverGuard(catalog, settings).apply(plan);
+        return make<ResolverGuard>(catalog,settings)->apply(plan);
     }
 };
-auto one_row() { return std::make_shared<OneRowRelation>(); }
-auto integer(int value = 1) { return std::make_shared<Literal>(duckdb::Value::INTEGER(value)); }
-auto attribute(std::vector<std::string> parts) { return std::make_shared<UnresolvedAttribute>(std::move(parts)); }
+auto one_row() { return make<OneRowRelation>(); }
+auto integer(int value = 1) { return make<Literal>(duckdb::Value::INTEGER(value)); }
+auto attribute(std::vector<std::string> parts) { return make<UnresolvedAttribute>(std::move(parts)); }
 auto project(Expression::Ptr expression, LogicalPlan::Ptr child = one_row()) {
-    return std::make_shared<Project>(Project::ProjectList{std::make_shared<Alias>(std::move(expression), "x")}, std::move(child));
+    return make<Project>(Project::ProjectList{make<Alias>(std::move(expression), "x")}, std::move(child));
 }
 VariableDefinition definition() { return {Identifier::of({"session"}, "v"), "1", integer()}; }
 void configuration_and_variables() {
@@ -84,24 +99,24 @@ void configuration_and_variables() {
     rejected[3].legacy_inline_cte_in_commands = true;
     rejected[4].legacy_cte_precedence_policy = LegacyBehaviorPolicy::LEGACY;
     rejected[5].legacy_cte_precedence_policy = LegacyBehaviorPolicy::EXCEPTION;
-    f.catalog->fail = true;
+    f.catalog->set_fail(true);
     for (auto settings : rejected) check(!f.accepts(one_row(), settings), "each unsupported conf gate short circuits before state read");
-    check(f.catalog->reads == 0, "configuration rejection does not inspect variables");
+    check(f.catalog->reads() == 0, "configuration rejection does not inspect variables");
     try { f.accepts(one_row()); throw std::runtime_error("state failure swallowed"); }
     catch (const std::domain_error &) {}
-    f.catalog->fail = false;
+    f.catalog->set_fail(false);
     check(f.accepts(one_row()), "source default configuration accepts one row");
-    auto &variables = f.catalog->temp_variable_manager();
-    variables.create({"v"}, definition(), false);
+    auto variables = f.catalog->temp_variable_manager();
+    variables->create({"v"}, definition(), false);
     check(!f.accepts(project(attribute({"é"}))), "variable rejection precedes identifier inspection");
-    auto local = std::make_shared<TempVariableManager>(); local->create({"v"}, definition(), false);
-    SqlScriptingLocalVariableManager::create(local).run_with([&] {
+    auto local = make<TempVariableManager>(); local->create({"v"}, definition(), false);
+    SqlScriptingLocalVariableManager::create(local)->run_with([&] {
         check(!f.accepts(one_row()), "session variables disqualify even unrelated query");
     });
-    variables.clear();
-    SqlScriptingLocalVariableManager::create(local).run_with([&] {
+    variables->clear();
+    SqlScriptingLocalVariableManager::create(local)->run_with([&] {
         check(!f.accepts(one_row()), "nonempty script-local state independently disqualifies");
-        SqlScriptingLocalVariableManager::create(nullptr).run_with([&] {
+        SqlScriptingLocalVariableManager::create(nullptr)->run_with([&] {
             check(f.accepts(one_row()), "absent local manager passes source forall");
         });
         local->clear();
@@ -111,30 +126,30 @@ void configuration_and_variables() {
 }
 void operators_and_names() {
     Fixture f;
-    auto relation = std::make_shared<UnresolvedRelation>(std::vector<std::string>{"not_loaded"});
+    auto relation = make<UnresolvedRelation>(std::vector<std::string>{"not_loaded"});
     check(f.accepts(relation), "unresolved relation shape passes without metadata lookup");
-    auto x = std::make_shared<AttributeReference>("x", duckdb::LogicalType::INTEGER, true);
-    check(f.accepts(std::make_shared<LocalRelation>(LogicalPlan::Attributes{x})), "local outputs use expression whitelist");
-    check(f.accepts(std::make_shared<Distinct>(std::make_shared<Union>(LogicalPlan::Children{one_row(), relation}))),
+    auto x = make<AttributeReference>("x", duckdb::LogicalType::INTEGER, true);
+    check(f.accepts(make<LocalRelation>(LogicalPlan::Attributes{x})), "local outputs use expression whitelist");
+    check(f.accepts(make<Distinct>(make<Union>(LogicalPlan::Children{one_row(), relation}))),
           "ordinary union and distinct recurse");
-    check(!f.accepts(std::make_shared<Union>(LogicalPlan::Children{one_row(), relation}, true, false)), "by-name union rejected");
-    check(!f.accepts(std::make_shared<Union>(LogicalPlan::Children{one_row(), relation}, true, true)), "missing-column union rejected");
-    auto unsupported = std::make_shared<Repartition>(2, true, one_row());
+    check(!f.accepts(make<Union>(LogicalPlan::Children{one_row(), relation}, true, false)), "by-name union rejected");
+    check(!f.accepts(make<Union>(LogicalPlan::Children{one_row(), relation}, true, true)), "missing-column union rejected");
+    auto unsupported = make<Repartition>(2, true, one_row());
     check(unsupported->resolved() && !f.accepts(unsupported), "resolved operator outside whitelist still rejected");
-    check(!f.accepts(std::make_shared<Union>(LogicalPlan::Children{one_row(), unsupported})), "all union children checked");
+    check(!f.accepts(make<Union>(LogicalPlan::Children{one_row(), unsupported})), "all union children checked");
     check(!f.accepts(project(integer(), unsupported)), "project child checked");
-    auto alias = std::make_shared<SubqueryAlias>("t", one_row());
-    check(f.accepts(alias) && !f.accepts(std::make_shared<SubqueryAlias>("t", unsupported)), "subquery alias recurses");
-    auto good = std::make_shared<GlobalLimit>(integer(), std::make_shared<LocalLimit>(integer(), alias));
+    auto alias = make<SubqueryAlias>("t", one_row());
+    check(f.accepts(alias) && !f.accepts(make<SubqueryAlias>("t", unsupported)), "subquery alias recurses");
+    auto good = make<GlobalLimit>(integer(), make<LocalLimit>(integer(), alias));
     check(f.accepts(good), "global and local limits inspect child and expression");
-    check(!f.accepts(std::make_shared<GlobalLimit>(attribute({"current_date"}), one_row())), "global limit expression checked");
-    check(!f.accepts(std::make_shared<LocalLimit>(integer(), unsupported)), "local limit child checked");
+    check(!f.accepts(make<GlobalLimit>(attribute({"current_date"}), one_row())), "global limit expression checked");
+    check(!f.accepts(make<LocalLimit>(integer(), unsupported)), "local limit child checked");
     UnresolvedWith::Relations definitions{{"c", alias}};
-    check(f.accepts(std::make_shared<UnresolvedWith>(relation, definitions)), "CTE definitions and body accepted");
-    check(!f.accepts(std::make_shared<UnresolvedWith>(relation, definitions, true)), "recursive CTE rejected");
-    check(!f.accepts(std::make_shared<UnresolvedWith>(unsupported, definitions)), "CTE body checked after definitions");
-    definitions.emplace_back("unused", std::make_shared<SubqueryAlias>("unused", unsupported));
-    check(!f.accepts(std::make_shared<UnresolvedWith>(one_row(), definitions)), "even unused CTE definition checked");
+    check(f.accepts(make<UnresolvedWith>(relation, definitions)), "CTE definitions and body accepted");
+    check(!f.accepts(make<UnresolvedWith>(relation, definitions, true)), "recursive CTE rejected");
+    check(!f.accepts(make<UnresolvedWith>(unsupported, definitions)), "CTE body checked after definitions");
+    definitions.emplace_back("unused", make<SubqueryAlias>("unused", unsupported));
+    check(!f.accepts(make<UnresolvedWith>(one_row(), definitions)), "even unused CTE definition checked");
     for (const auto &name : {"CURRENT_DATE", "current_timestamp", "current_user", "USER", "session_user", "grouping__id", "_METADATA"}) {
         check(!f.accepts(project(attribute({name}))), "source unsupported attribute name case folding");
     }
@@ -151,36 +166,36 @@ void expressions_and_real_runner() {
     const auto one = integer(), two = integer(2);
     std::vector<Expression::Ptr> accepted{
         one,
-        std::make_shared<UnresolvedAlias>(one),
-        std::make_shared<Add>(one, two),
-        std::make_shared<If>(Literal::true_literal(), one, two),
-        std::make_shared<Cast>(one, duckdb::LogicalType::BIGINT),
-        std::make_shared<And>(Literal::true_literal(), Literal::false_literal()),
-        std::make_shared<CreateNamedStruct>(Expression::Children{std::make_shared<Literal>(duckdb::Value("a")), one})
+        make<UnresolvedAlias>(one),
+        make<Add>(one, two),
+        make<If>(Literal::true_literal(), one, two),
+        make<Cast>(one, duckdb::LogicalType::BIGINT),
+        make<And>(Literal::true_literal(), Literal::false_literal()),
+        make<CreateNamedStruct>(Expression::Children{make<Literal>(duckdb::Value("a")), one})
     };
     for (const auto &expression : accepted) check(f.accepts(project(expression)), "source expression category checks children without native evaluation");
     auto rejected = attribute({"current_date"});
     for (const auto &expression : std::vector<Expression::Ptr>{
-        std::make_shared<Add>(one, rejected), std::make_shared<If>(Literal::true_literal(), one, rejected),
-        std::make_shared<Cast>(rejected, duckdb::LogicalType::BIGINT),
-        std::make_shared<And>(Literal::true_literal(), rejected),
-        std::make_shared<CreateNamedStruct>(Expression::Children{one, rejected}),
-        std::make_shared<UnaryMinus>(one), std::make_shared<Exists>(one_row()), std::make_shared<ScalarSubquery>(one_row())}) {
+        make<Add>(one, rejected), make<If>(Literal::true_literal(), one, rejected),
+        make<Cast>(rejected, duckdb::LogicalType::BIGINT),
+        make<And>(Literal::true_literal(), rejected),
+        make<CreateNamedStruct>(Expression::Children{one, rejected}),
+        make<UnaryMinus>(one), make<Exists>(one_row()), make<ScalarSubquery>(one_row())}) {
         check(!f.accepts(project(expression)), "unsupported nested child/category or subquery rejected");
     }
-    check(!f.accepts(std::make_shared<Filter>(std::make_shared<Exists>(one_row()), one_row())), "EXISTS predicate itself rejected");
-    check(f.accepts(std::make_shared<Filter>(Literal::true_literal(), one_row())), "ordinary filter shape accepted");
-    check(!f.accepts(project(std::make_shared<InSubquery>(Expression::Children{one},
-        std::make_shared<ListQuery>(project(one))))), "IN predicate rejects its unsupported ListQuery child");
-    auto parsed = std::make_shared<Project>(Project::ProjectList{std::make_shared<UnresolvedAlias>(one)}, one_row());
+    check(!f.accepts(make<Filter>(make<Exists>(one_row()), one_row())), "EXISTS predicate itself rejected");
+    check(f.accepts(make<Filter>(Literal::true_literal(), one_row())), "ordinary filter shape accepted");
+    check(!f.accepts(project(make<InSubquery>(Expression::Children{one},
+        make<ListQuery>(project(one))))), "IN predicate rejects its unsupported ListQuery child");
+    auto parsed = make<Project>(Project::ProjectList{make<UnresolvedAlias>(one)}, one_row());
     check(f.accepts(parsed), "supported guarded subset reaches real runner");
-    ResolverRunner runner(std::make_shared<Resolver>(f.catalog));
-    auto resolved = runner.resolve(parsed);
+    auto runner=make<ResolverRunner>(make<Resolver>(f.catalog));
+    auto resolved = runner->resolve(parsed);
     check(resolved->resolved() && !resolved->analyzed(), "actual resolver, validator and cleanup succeed without premature analyzed mark");
 }
 } // namespace
 int main() {
-    try { configuration_and_variables(); operators_and_names(); expressions_and_real_runner(); }
+    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ configuration_and_variables(); operators_and_names(); expressions_and_real_runner(); }); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }
