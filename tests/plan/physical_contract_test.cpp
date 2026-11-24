@@ -357,6 +357,11 @@ p::EncodedPhysicalFragment fragment(const p::FragmentRequest &request) {
     p::EncodedPhysicalFragment encoded;
     auto &value = encoded.fragment;
     value.format_version = 2; value.engine_version = "v2.0.0"; value.build_id = native_fragment_build_id;
+    // Preparation can insert a partition-local Sort. Its protocol-only stub
+    // must declare the selected role just as the real encoder does.
+    if(request.kind == p::PhysicalNodeKind::Sort &&
+        dynamic_cast<const p::SortNode &>(*request.selected_node).parameters().scope == p::OrderScope::PartitionLocal &&
+        !request.range) value.format_version = 39;
     value.payload = "opaque protocol-only fixture; never executed";
     value.partitioning.scope = NativePartitionScope::RowLocal;
     value.output_schema = request.output_schema;
