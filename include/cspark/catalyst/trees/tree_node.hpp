@@ -186,13 +186,13 @@ public:
         return output;
     }
     bool tags_empty() const {
-        (void)CurrentAccess::local_self(*this);
+        (void)this->local_self<AnyTreeNode>();
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         return !tags_ || tags_->empty();
     }
     template<class T> void set_tag_value(const TreeNodeTag<T> &tag, T value) const {
         auto access = CurrentAccess::get();
-        (void)CurrentAccess::local_self(*this);
+        (void)this->local_self<AnyTreeNode>();
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         if (!tags_) tags_ = std::make_unique<PlanningTagMap>();
         auto prepared = std::make_unique<TypedPlanningTagEntry<T>>(TagCodec<T>::prepare(access, value));
@@ -200,7 +200,7 @@ public:
     }
     template<class T> std::optional<T> get_tag_value(const TreeNodeTag<T> &tag) const {
         auto access = CurrentAccess::get();
-        (void)CurrentAccess::local_self(*this);
+        (void)this->local_self<AnyTreeNode>();
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         if (!tags_) return {};
         const auto found = tags_->find(tag.name);
@@ -210,13 +210,13 @@ public:
         return entry->read(access);
     }
     template<class T> void unset_tag_value(const TreeNodeTag<T> &tag) const {
-        (void)CurrentAccess::local_self(*this);
+        (void)this->local_self<AnyTreeNode>();
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         if (tags_) tags_->erase(tag.name);
     }
     virtual void copy_tags_from(const AnyTreeNode &other) const {
-        (void)CurrentAccess::local_self(*this);
-        (void)CurrentAccess::local_self(other);
+        (void)this->local_self<AnyTreeNode>();
+        (void)other.local_self<AnyTreeNode>();
         if (this == &other) return;
         std::scoped_lock lock(metadata_mutex_, other.metadata_mutex_);
         if ((!tags_ || tags_->empty()) && other.tags_ && !other.tags_->empty())
@@ -242,12 +242,6 @@ protected:
         static_assert(std::is_nothrow_move_constructible_v<Origin>);
         static_assert(std::is_nothrow_default_constructible_v<std::mutex>);
     }
-    template<class T> PlanningChildrenView<T> member_view(const std::vector<cppgc::Member<T>> &storage) const {
-        auto access = CurrentAccess::get();
-        return PlanningChildrenView<T>(access.template cast<const execution::PlanningHeapObject>(any_self()), storage);
-    }
-    template<class T> PlanningChildrenView<T> member_view(std::vector<cppgc::Member<T>> &&) const = delete;
-    template<class T> PlanningChildrenView<T> member_view(const std::vector<cppgc::Member<T>> &&) const = delete;
     virtual AnyPtr any_self() const = 0;
     void mark_rule_as_ineffective(RuleId rule) const {
         if (!rule.known()) return;
@@ -470,7 +464,7 @@ protected:
         static_assert(std::is_nothrow_default_constructible_v<TreePatternBits>);
     }
     static bool always_process(const TreePatternBits &) { return true; }
-    Ptr self() const { return CurrentAccess::local_self(static_cast<const BaseType &>(*this)); }
+    Ptr self() const { return this->template local_self<BaseType>(); }
     AnyPtr any_self() const final { return self(); }
     virtual bool same_parameters(const BaseType &) const = 0;
     virtual size_t parameter_hash() const = 0;

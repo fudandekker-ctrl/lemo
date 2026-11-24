@@ -13,14 +13,13 @@
 #include <typeindex>
 #include <vector>
 
-namespace cspark::catalyst { class AnyTreeNode; template<class> class TreeNode; template<class> class PlanningChildrenView; }
-
 namespace cspark::execution {
 class PlanningOwnerAccess;
 class PlanningHeapObject;
 class CurrentAccess;
 class PlanningFrameStamp;
 class PlanningDispatcher;
+template<class> class PlanningMemberView;
 template<class T> class PlanningRoot;
 template<class T> class PlanningBorrow;
 namespace heap_detail {
@@ -102,9 +101,9 @@ public:
 protected:
     explicit PlanningHeapObject(PlanningOwnerAccess &) noexcept;
     template<class T> PlanningBorrow<const T> local_self() const;
-    template<class T> catalyst::PlanningChildrenView<T> member_view(const std::vector<cppgc::Member<T>> &) const;
-    template<class T> catalyst::PlanningChildrenView<T> member_view(std::vector<cppgc::Member<T>> &&) const = delete;
-    template<class T> catalyst::PlanningChildrenView<T> member_view(const std::vector<cppgc::Member<T>> &&) const = delete;
+    template<class T> PlanningMemberView<T> member_view(const std::vector<cppgc::Member<T>> &) const;
+    template<class T> PlanningMemberView<T> member_view(std::vector<cppgc::Member<T>> &&) const = delete;
+    template<class T> PlanningMemberView<T> member_view(const std::vector<cppgc::Member<T>> &&) const = delete;
 private:
     friend class PlanningOwnerAccess;
     void *const heap_record_;
@@ -363,8 +362,6 @@ public:
     static PlanningOwnerAccess get() { return PlanningOwnerAccess(heap_detail::current_access_frame()); }
 private:
     friend class PlanningHeapObject;
-    friend class cspark::catalyst::AnyTreeNode;
-    template<class> friend class cspark::catalyst::TreeNode;
     template<class T> static PlanningBorrow<const T> local_self(const T &object) {
         auto access = get();
         return access.local_object(&object);

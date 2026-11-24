@@ -39,6 +39,8 @@ template<> struct TagCodec<FailingCopyTagValue> {
 
 namespace {
 using namespace cspark::catalyst;
+static_assert(std::is_same_v<PlanningChildrenView<const cspark::execution::PlanningHeapObject>,
+    cspark::execution::PlanningMemberView<const cspark::execution::PlanningHeapObject>>);
 class Node : public TreeNode<Node> {
 protected:
     Node(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : TreeNode(access, std::move(origin)) {}
