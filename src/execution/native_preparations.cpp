@@ -53,7 +53,9 @@ void validate_options(const NativeBatchPreparationOptions &options) {
     if (options.exchange_reuse || options.subquery_reuse)
         throw UnsupportedNativePreparation("ReuseExchangeAndSubquery is not installed");
     // Validate the same mandatory configuration before any rule can mutate tags.
-    (void)exchange::EnsureRequirements(options.optimize_out_repartition, {}, options.requirements);
+    auto access = catalyst::CurrentAccess::get();
+    (void)catalyst::NodeFactory<exchange::EnsureRequirements>::make(access,
+        options.optimize_out_repartition, exchange::EnsureRequirements::DistributionPtr{}, options.requirements);
 }
 bool supported_internal_node(const SparkPlan &node) {
     return dynamic_cast<const ProjectExec *>(&node) || dynamic_cast<const FilterExec *>(&node) ||
@@ -91,46 +93,48 @@ void validate_native_batch_preparation_input(const SparkPlan::Ptr &plan,
     const NativeBatchPreparationOptions &options) {
     validate_options(options);
     if (!plan) throw std::invalid_argument("native batch preparation requires a physical plan");
+    auto access = catalyst::CurrentAccess::get();
+    // Preflight-local identity keys; the active frame pins every visited node.
     std::unordered_set<const c::AnyTreeNode *> visited;
     std::function<void(const c::AnyTreeNode::AnyPtr &)> visit;
     visit = [&](const c::AnyTreeNode::AnyPtr &tree) {
         if (!tree) throw std::invalid_argument("null inner child in native batch preparation");
-        if (!visited.insert(tree.get()).second) return;
-        if (const auto *expression = dynamic_cast<const c::Expression *>(tree.get()))
+        if (!visited.insert(&*tree).second) return;
+        if (const auto expression = access.cast<const c::Expression>(tree))
             validate_expression(*expression);
-        if (const auto *logical = dynamic_cast<const c::LogicalPlan *>(tree.get());
+        if (const auto logical = access.cast<const c::LogicalPlan>(tree);
                 logical && logical->is_streaming())
             throw UnsupportedNativePreparation("streaming logical input is outside the batch preparation domain");
-        if (auto node = catalyst::CurrentAccess::get().cast<const SparkPlan>(tree)) {
-            if (dynamic_cast<const PlanLater *>(node.get()))
+        if (auto node = access.cast<const SparkPlan>(tree)) {
+            if (access.cast<const PlanLater>(node))
                 throw UnsupportedNativePreparation("PlanLater must be resolved by the Planner");
-            if (dynamic_cast<const adaptive::QueryStageExec *>(node.get()))
+            if (access.cast<const adaptive::QueryStageExec>(node))
                 throw UnsupportedNativePreparation("AQE query stages are outside native batch preparation");
-            if (dynamic_cast<const exchange::ReusedExchangeExec *>(node.get()))
+            if (access.cast<const exchange::ReusedExchangeExec>(node))
                 throw UnsupportedNativePreparation("Exchange reuse is not installed");
-            if (dynamic_cast<const BaseSubqueryExec *>(node.get()))
+            if (access.cast<const BaseSubqueryExec>(node))
                 throw UnsupportedNativePreparation("physical subquery execution is not installed");
-            if (const auto *stream = dynamic_cast<const StreamSourceAwareSparkPlan *>(node.get());
+            if (const auto *stream = dynamic_cast<const StreamSourceAwareSparkPlan *>(&*node);
                     stream && stream->get_stream())
                 throw UnsupportedNativePreparation("streaming source is outside the batch preparation domain");
-            if (const auto *range = dynamic_cast<const RangeExec *>(node.get());
+            if (const auto range = access.cast<const RangeExec>(node);
                     range && range->range()->is_streaming())
                 throw UnsupportedNativePreparation("streaming Range is outside the batch preparation domain");
-            if (const auto *hash = dynamic_cast<const aggregate::HashAggregateExec *>(node.get());
+            if (const auto hash = access.cast<const aggregate::HashAggregateExec>(node);
                     hash && hash->is_streaming())
                 throw UnsupportedNativePreparation("streaming aggregate is outside the batch preparation domain");
-            if (const auto *sort = dynamic_cast<const aggregate::SortAggregateExec *>(node.get());
+            if (const auto sort = access.cast<const aggregate::SortAggregateExec>(node);
                     sort && sort->is_streaming())
                 throw UnsupportedNativePreparation("streaming aggregate is outside the batch preparation domain");
-            if (!dynamic_cast<const LeafExecNode *>(node.get()) && !supported_internal_node(*node))
+            if (!access.cast<const LeafExecNode>(node) && !supported_internal_node(*node))
                 throw UnsupportedNativePreparation("physical node " + node->node_name() + " has no installed preparation contract");
-            if (dynamic_cast<const LeafExecNode *>(node.get()) && !node->output_partitioning())
+            if (access.cast<const LeafExecNode>(node) && !node->output_partitioning())
                 throw std::invalid_argument("native preparation input has no output partitioning contract");
             for (const auto &attribute : node->output())
                 if (!attribute) throw std::invalid_argument("native preparation input has a null output attribute");
             for (const auto &expression : node->expressions()) visit(expression);
         }
-        if (const auto *logical = dynamic_cast<const c::LogicalPlan *>(tree.get()))
+        if (const auto logical = access.cast<const c::LogicalPlan>(tree))
             for (const auto &expression : logical->expressions()) visit(expression);
         // Ordinary foreach does not visit inner children (including expression
         // subplans). Preflight must not hide unsupported work in those fields.
