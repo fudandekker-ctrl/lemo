@@ -468,3 +468,5 @@ NativeRDD lowering沿SQLExecutionRDD捕获的真实SQLConf scope读取typed adap
 后继[PG direct PARTITION BY入口](planning-kernel.md#native-pg-hash-ranking-window)兼容增量已接入且限定C++/真实PG运行及独立源码审查完成：沿现owned tuple→actual Window→同一原默认阶段及Hash RDD，不改Session配置/服务权威；typed Hash 34/172与本批真实PG 32正例/23拒绝分别认证，全部报告与剩余范围归入口owner。
 
 固定Scan限定统计桥在d0fe6b14经[集中报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)验证：ScanRelation与真实fixed Scan/CBO测试通过，独立审查未发现可操作问题。此前“未验证”描述为该包交付时状态；当前bytes/列统计和默认生产CBO整体闭合限制保持。
+
+跨 owner 夹具采用 native 调用方协调两个真实 Host 的重叠作用域，不在活跃规划 frame 内同步 invoke 另一 owner；保留 37 个原 check、上下文恢复及并发创建场景。collector 8df95a2eb 的[两项夹具集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-owner-key-fixtures-r1/report.json)中 catalyst_variable_manager 与 catalyst_equi_join_keys 构建及运行均通过；仅关闭对应原失败触发，未新增独立审查。
