@@ -200,7 +200,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("NullDownPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<NullDownPropagation>::make(access); }(); });
     append("ConstantPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantPropagation>::make(access); }(); });
     append("FoldablePropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<FoldablePropagation>::make(access); }(); });
-    append("OptimizeIn", [&] { return std::make_shared<OptimizeIn>(services().in_set_conversion_threshold, services().optimize_in); });
+    append("OptimizeIn", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeIn>::make(access, services().in_set_conversion_threshold, services().optimize_in); }(); });
     append("ConstantFolding", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantFolding>::make(access, services().constant_evaluator, prevent_constant_folding_for_count_bug()); }(); });
     append("EliminateAggregateFilter", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateAggregateFilter>::make(access, services().empty_aggregate); }(); });
     append("LikeSimplification", [&] { return std::make_shared<LikeSimplification>(services().like_simplification); });
@@ -209,7 +209,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("SimplifyBinaryComparison", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyBinaryComparison>::make(access); }(); });
     append("ReplaceNullWithFalseInPredicate", [&] { return std::make_shared<ReplaceNullWithFalseInPredicate>(); });
     append("PruneFilters", [&] { return std::make_shared<PruneFilters>(services().prune_filters); });
-    append("SimplifyCasts", [&] { return std::make_shared<SimplifyCasts>(services().simplify_casts); });
+    append("SimplifyCasts", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCasts>::make(access, services().simplify_casts); }(); });
     append("SimplifyCaseConversionExpressions", [&] { return std::make_shared<SimplifyCaseConversionExpressions>(services().case_conversion); });
     append("RewriteCorrelatedScalarSubquery", [&] { return std::make_shared<RewriteCorrelatedScalarSubquery>(services().scalar_subqueries); });
     append("RewriteLateralSubquery", [&] { return std::make_shared<RewriteLateralSubquery>(services().decorrelation.domain); });
@@ -218,7 +218,7 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("RemoveNoopOperators", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }(); });
     append("OptimizeUpdateFields", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, services().update_fields_binder); }(); });
     append("SimplifyExtractValueOps", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyExtractValueOps>::make(access, services().collapse_project.equality, services().collapse_project.map_keys); }(); });
-    append("CombineConcats", [&] { return std::make_shared<CombineConcats>(services().combine_concats); });
+    append("CombineConcats", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CombineConcats>::make(access, services().combine_concats); }(); });
     append("PushdownPredicatesAndPruneColumnsForCTEDef", [&] { return std::make_shared<PushdownPredicatesAndPruneColumnsForCTEDef>(services().collapse_project); });
     return result;
 }

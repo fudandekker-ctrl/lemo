@@ -24,7 +24,7 @@
 
 namespace cspark::catalyst {
 std::optional<Expression::Ptr> OptimizeIn::optimize(const Expression::Ptr &expression) const {
-    const auto node = std::dynamic_pointer_cast<const In>(expression);
+    const auto node = CurrentAccess::get().cast<const In>(expression);
     if (!node) return {};
     const auto &value = node->value();
     const auto &list = node->list();
@@ -32,23 +32,23 @@ std::optional<Expression::Ptr> OptimizeIn::optimize(const Expression::Ptr &expre
     // evaluate value, even if its native computation is volatile or throws.
     if (list.empty()) {
         if (!node->legacy_null_in_empty_behavior()) return Literal::false_literal();
-        return std::make_shared<If>(std::make_shared<IsNotNull>(value), Literal::false_literal(),
-            std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN)));
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, value); }(), Literal::false_literal(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN)); }()); }();
     }
     if (!node->in_set_convertible()) return {};
     const ExpressionSet distinct(list);
     const auto &new_list = distinct.iterator();
-    if (new_list.size() == 1 && !dynamic_cast<const CreateNamedStruct *>(value.get()) &&
-        !dynamic_cast<const CreateNamedStruct *>(new_list.front().get())) {
-        if (!bindings_.equality) throw std::logic_error("OptimizeIn requires native equality binding");
-        auto bound = bindings_.equality(value, new_list.front());
+    if (new_list.size() == 1 && !dynamic_cast<const CreateNamedStruct *>([&] { const auto planning_checked_borrow = value; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) &&
+        !CurrentAccess::get().cast<const CreateNamedStruct>(new_list.front())) {
+        if (!bindings_value().equality) throw std::logic_error("OptimizeIn requires native equality binding");
+        auto bound = bindings_value().equality(value, new_list.front());
         if (!bound || bound->left() != value || bound->right() != new_list.front() || !bound->binding_matches_input())
             throw std::logic_error("OptimizeIn received invalid native equality binding");
         return bound;
     }
     // SQLConf's Int setting has no nonnegative constraint. Avoid unsigned
     // conversion of negative thresholds, while retaining the strict > test.
-    if (conversion_threshold_ < 0 || new_list.size() > static_cast<size_t>(conversion_threshold_)) {
+    if (conversion_threshold_value() < 0 || new_list.size() > static_cast<size_t>(conversion_threshold_value())) {
         std::vector<duckdb::Value> values;
         values.reserve(new_list.size());
         for (const auto &item : new_list) {
@@ -56,18 +56,18 @@ std::optional<Expression::Ptr> OptimizeIn::optimize(const Expression::Ptr &expre
             // Never evaluate an arbitrary foldable expression in this rule.
             values.push_back(static_cast<const Literal &>(*item).value());
         }
-        auto candidate = std::make_shared<InSet>(value, LiteralValueSet(std::move(values)), node->legacy_null_in_empty_behavior());
-        if (!bindings_.in_set) throw std::logic_error("OptimizeIn requires native InSet binding");
-        auto bound = bindings_.in_set(candidate);
+        auto candidate = [&] { auto access = CurrentAccess::get(); return NodeFactory<InSet>::make(access, value, LiteralValueSet(std::move(values)), node->legacy_null_in_empty_behavior()); }();
+        if (!bindings_value().in_set) throw std::logic_error("OptimizeIn requires native InSet binding");
+        auto bound = bindings_value().in_set(candidate);
         if (!bound || bound->child() != value || bound->hset_ptr() != candidate->hset_ptr() ||
             bound->legacy_null_in_empty_behavior() != node->legacy_null_in_empty_behavior() || !bound->binding_matches_input())
             throw std::logic_error("OptimizeIn received invalid native InSet binding");
         return bound;
     }
     if (new_list.size() < list.size()) {
-        auto candidate = std::make_shared<In>(value, new_list, node->legacy_null_in_empty_behavior());
-        if (!bindings_.in) throw std::logic_error("OptimizeIn requires native In binding");
-        auto bound = bindings_.in(candidate);
+        auto candidate = [&] { auto access = CurrentAccess::get(); return NodeFactory<In>::make(access, value, new_list, node->legacy_null_in_empty_behavior()); }();
+        if (!bindings_value().in) throw std::logic_error("OptimizeIn requires native In binding");
+        auto bound = bindings_value().in(candidate);
         if (!bound || bound->value() != value || bound->list() != new_list ||
             bound->legacy_null_in_empty_behavior() != node->legacy_null_in_empty_behavior() || !bound->binding_matches_input())
             throw std::logic_error("OptimizeIn received invalid native In binding");

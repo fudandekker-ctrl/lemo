@@ -35,16 +35,16 @@ LogicalPlan::Ptr SimplifyCasts::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null SimplifyCasts plan");
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::CAST); }, rule_id(),
         [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-            if (const auto *cast = dynamic_cast<const Cast *>(expression.get())) {
+            if (const auto *cast = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
                 if (!cast->binding_matches_input()) return {};
                 if (cast->native_binding()->identity && cast->child()->data_type().EqualsIncludingCollation(cast->data_type()) &&
                     same_type_annotations(cast->child()->type_annotations(), cast->type_annotations())) return cast->child();
-                if (const auto *inner = dynamic_cast<const Cast *>(cast->child().get())) if (widening(*inner) && widening(*cast)) {
-                    if (!bindings_.is_safe_numeric_widening) throw std::logic_error("SimplifyCasts native widening qualification service is not configured");
-                    if (!bindings_.is_safe_numeric_widening(inner->child()->data_type(), cast->data_type())) return {};
-                    if (!bindings_.bind_cast) throw std::logic_error("SimplifyCasts native rebind service is not configured");
-                    auto candidate = std::dynamic_pointer_cast<const Cast>(cast->with_new_children({inner->child()}));
-                    auto rebound = bindings_.bind_cast(candidate);
+                if (const auto *inner = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = cast->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (widening(*inner) && widening(*cast)) {
+                    if (!bindings_value().is_safe_numeric_widening) throw std::logic_error("SimplifyCasts native widening qualification service is not configured");
+                    if (!bindings_value().is_safe_numeric_widening(inner->child()->data_type(), cast->data_type())) return {};
+                    if (!bindings_value().bind_cast) throw std::logic_error("SimplifyCasts native rebind service is not configured");
+                    auto candidate = CurrentAccess::get().cast<const Cast>(cast->with_new_children({inner->child()}));
+                    auto rebound = bindings_value().bind_cast(candidate);
                     if (!rebound || rebound->child() != candidate->child() || rebound->mode() != candidate->mode() ||
                         !rebound->data_type().EqualsIncludingCollation(candidate->data_type()) ||
                         !same_type_annotations(rebound->type_annotations(), candidate->type_annotations()) || !rebound->binding_matches_input())
@@ -56,9 +56,9 @@ LogicalPlan::Ptr SimplifyCasts::apply(const Ptr &plan) const {
                 if (cast->native_binding()->identity && cast->child()->data_type().EqualsIncludingCollation(cast->data_type()) && nullable_collection_relaxation(*cast)) return cast->child();
                 return {};
             }
-            if (const auto *check = dynamic_cast<const IsNotNull *>(expression.get()))
-                if (const auto *cast = dynamic_cast<const Cast *>(check->child().get()))
-                    if (widening(*cast)) return std::make_shared<IsNotNull>(cast->child());
+            if (const auto *check = dynamic_cast<const IsNotNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
+                if (const auto *cast = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = check->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
+                    if (widening(*cast)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, cast->child()); }();
             return {};
         });
 }
