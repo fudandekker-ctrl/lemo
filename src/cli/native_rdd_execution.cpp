@@ -984,7 +984,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             for(auto ordinal:hash->input_ordinals()) fields.push_back(shuffle->input_schema().at(ordinal).id);
         }
         const auto id=next_exchange++;
-        job_shuffles.push_back({shuffle->typed_core(),id});
+        job_shuffles.push_back({shuffle->typed_core(),id,bool(hash)});
         maps.exchanges.emplace_back(id,0,hash?ExchangeKind::Hash:ExchangeKind::Gather,buckets,0,fields);
         for(auto &part:maps.partitions) part.output_ports={{0,hash?OutputLayout::Hash:OutputLayout::Single,buckets,0,0,fields}};
         if(const auto actual=e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region())) {

@@ -12,6 +12,8 @@ namespace execution { class SQLExecutionRDD; }
 struct NativeJobShuffleCapture {
     std::shared_ptr<NativeShuffledRDD> shuffle;
     uint32_t exchange = 0;
+    // Same lowering decision used to emit the EP Exchange; no graph owner.
+    bool hash_partitioned = false;
 };
 std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     const std::shared_ptr<execution::SQLExecutionRDD> &, const CompiledQuery &,

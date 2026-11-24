@@ -112,7 +112,7 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
         stage.parents=parents(capture.shuffle->parent());size_t owners=0;
         for(const auto &execution:query.stages)for(const auto &exchange:execution.exchanges)
             if(exchange.id==capture.exchange) {
-                require(exchange.kind==(capture.shuffle->hash_binding()?ExchangeKind::Hash:ExchangeKind::Gather) &&
+                require(exchange.kind==(capture.hash_partitioned?ExchangeKind::Hash:ExchangeKind::Gather) &&
                     exchange.buckets==uint32_t(capture.shuffle->get_num_partitions()),
                     "native Job actual Shuffle differs from final EP Exchange");
                 stage.execution_stage=execution.id;stage.output_port=exchange.port;++owners;
