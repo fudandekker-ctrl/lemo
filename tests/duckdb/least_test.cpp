@@ -1,4 +1,6 @@
 #include "cspark/native_planning/catalyst_least.hpp"
+#include "cspark/execution/planning_heap.hpp"
+#include "../planning_fixture.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/duckdb/expression_definition.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
@@ -13,6 +15,9 @@
 namespace {
 using namespace cspark::catalyst;
 using Expr = Expression::Ptr;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
+template<class View> auto snapshot(const View &view) { return std::vector<typename View::Ptr>(view.begin(), view.end()); }
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *part) {
     try { action(); } catch (const std::exception &e) {
@@ -20,48 +25,48 @@ template<class F> void rejects(F action, const char *part) {
     }
     throw std::runtime_error("expected rejection");
 }
-auto literal(int n) { return std::make_shared<Literal>(duckdb::Value::INTEGER(n)); }
+auto literal(int n) { return planning_node<Literal>(duckdb::Value::INTEGER(n)); }
 struct Fixture {
     duckdb::DuckDB database{nullptr};
     duckdb::Connection connection{database};
-    AttributePtr a = std::make_shared<AttributeReference>("a", duckdb::LogicalType::INTEGER, false);
+    AttributePtr a = planning_node<AttributeReference>("a", duckdb::LogicalType::INTEGER, false);
     cspark::CatalystExpressionCompiler compiler{connection, AttributeSeq({a})};
-    auto bind(Expression::Children children) { return cspark::bind_native_least(connection, std::make_shared<Least>(std::move(children))); }
+    auto bind(Expression::Children children) { return cspark::bind_native_least(connection, planning_node<Least>(std::move(children))); }
 };
 void contracts() {
     Fixture f;
-    auto n = std::make_shared<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER));
-    auto raw = std::make_shared<Least>(Expression::Children{literal(7), n, literal(3)});
+    auto n = planning_node<Literal>(duckdb::Value(duckdb::LogicalType::INTEGER));
+    auto raw = planning_node<Least>(Expression::Children{literal(7), n, literal(3)});
     check(raw->foldable() && !raw->nullable() && !raw->resolved() && !raw->deterministic() && raw->throwable(),
         "source foldable/nullable are structural; unbound native qualification stays conservative");
     auto bound = cspark::bind_native_least(f.connection, raw);
     check(bound->resolved() && bound->deterministic() && !bound->throwable() && !bound->nullable(), "real native INTEGER facts");
-    check(bound->children() == raw->children() && !raw->native_binding(), "binding preserves input identity and original tree");
+    check(snapshot(bound->children()) == snapshot(raw->children()) && !raw->native_binding(), "binding preserves input identity and original tree");
     check(f.compiler.evaluate_constant(bound).GetValue<int32_t>() == 3, "n-ary native NULL skipping");
     check(f.bind({n,n})->nullable() && f.compiler.evaluate_constant(f.bind({n,n})).IsNull(), "all NULL produces NULL");
     auto attribute = f.bind({n,f.a});
     check(!attribute->foldable() && !attribute->nullable() && attribute->resolved(), "nonnullable/nonfoldable input facts");
     rejects([&] { bound->with_new_children({literal(9),literal(2)}); }, "Incorrect number of children");
-    auto altered = std::make_shared<Least>(Expression::Children{literal(9),literal(2),literal(8),literal(4)}, bound->native_binding());
+    auto altered = planning_node<Least>(Expression::Children{literal(9),literal(2),literal(8),literal(4)}, bound->native_binding());
     check(altered->binding_matches_input() && f.compiler.evaluate_constant(altered).GetValue<int32_t>() == 2,
         "homogeneous type facts survive arity change; compiler rebinds every slot");
-    auto bad_type = bound->with_new_children({std::make_shared<Literal>(duckdb::Value::BIGINT(1)),literal(2),literal(3)});
+    auto bad_type = bound->with_new_children({planning_node<Literal>(duckdb::Value::BIGINT(1)),literal(2),literal(3)});
     check(!bad_type->resolved(), "changed type invalidates facts");
     rejects([&] { f.compiler.compile(bad_type); }, "resolved");
-    rejects([&] { std::make_shared<Least>(Expression::Children{})->check_input_data_types(); }, "WRONG_NUM_ARGS");
-    rejects([&] { std::make_shared<Least>(Expression::Children{literal(1)})->check_input_data_types(); }, "WRONG_NUM_ARGS");
-    check(std::make_shared<Least>(Expression::Children{literal(1),std::make_shared<Literal>(duckdb::Value::BIGINT(2))})->check_input_data_types().message == "DATA_DIFF_TYPES", "source mixed type diagnostic");
-    rejects([&] { f.bind({std::make_shared<Literal>(duckdb::Value::DOUBLE(1)),std::make_shared<Literal>(duckdb::Value::DOUBLE(2))}); }, "exact INTEGER");
+    rejects([&] { planning_node<Least>(Expression::Children{})->check_input_data_types(); }, "WRONG_NUM_ARGS");
+    rejects([&] { planning_node<Least>(Expression::Children{literal(1)})->check_input_data_types(); }, "WRONG_NUM_ARGS");
+    check(planning_node<Least>(Expression::Children{literal(1),planning_node<Literal>(duckdb::Value::BIGINT(2))})->check_input_data_types().message == "DATA_DIFF_TYPES", "source mixed type diagnostic");
+    rejects([&] { f.bind({planning_node<Literal>(duckdb::Value::DOUBLE(1)),planning_node<Literal>(duckdb::Value::DOUBLE(2))}); }, "exact INTEGER");
     rejects([&] { cspark::bind_native_least(f.connection, {}); }, "null");
     auto stale = *bound->native_binding(); stale.can_throw = !stale.can_throw;
     rejects([&] { f.compiler.compile(bound->with_native_binding(stale)); }, "environment changed");
-    auto failing = f.compiler.bind_cast(std::make_shared<Cast>(std::make_shared<Literal>(duckdb::Value("bad")),duckdb::LogicalType::INTEGER));
+    auto failing = f.compiler.bind_cast(planning_node<Cast>(planning_node<Literal>(duckdb::Value("bad")),duckdb::LogicalType::INTEGER));
     auto eager = f.bind({literal(-100), n, failing});
     check(eager->foldable() && eager->throwable(), "child errors included in native descriptor");
     rejects([&] { f.compiler.evaluate_constant(eager); }, "convert");
     auto nested = f.bind({literal(9),f.bind({literal(3),literal(9)}),literal(7)});
     auto flat = f.bind({literal(7),literal(9),literal(9),literal(3)});
-    auto canonical = std::dynamic_pointer_cast<const Least>(nested->canonicalized());
+    auto canonical = planning_cast<const Least>(nested->canonicalized());
     check(canonical && canonical->children().size() == 4 && canonical->resolved(), "canonical uses n-ary Least, retains duplicates and native type qualification");
     check(nested->semantic_equals(*flat) && nested->canonicalized()->hash_code() == flat->canonicalized()->hash_code(), "source flatten and hash ordering independent of grouping/permutation");
     check(f.compiler.evaluate_constant(canonical).GetValue<int32_t>() == 3 && nested->children().size() == 3,
@@ -74,10 +79,10 @@ void native_rows() {
     auto rows = f.connection.Query("VALUES (5::INTEGER,2::INTEGER,2::INTEGER),(NULL,3,3),(4,NULL,4),(NULL,NULL,NULL),(-7,9,-7)");
     if (rows->HasError()) rows->ThrowError();
     auto batch = rows->Fetch();
-    auto a = std::make_shared<AttributeReference>("left",duckdb::LogicalType::INTEGER);
-    auto b = std::make_shared<AttributeReference>("right",duckdb::LogicalType::INTEGER);
+    auto a = planning_node<AttributeReference>("left",duckdb::LogicalType::INTEGER);
+    auto b = planning_node<AttributeReference>("right",duckdb::LogicalType::INTEGER);
     cspark::CatalystExpressionCompiler compiler(f.connection,AttributeSeq({a,b}));
-    auto logical = cspark::bind_native_least(f.connection,std::make_shared<Least>(Expression::Children{b,a,b}));
+    auto logical = cspark::bind_native_least(f.connection,planning_node<Least>(Expression::Children{b,a,b}));
     duckdb::DataChunk input;
     input.Initialize(duckdb::Allocator::DefaultAllocator(),{duckdb::LogicalType::INTEGER,duckdb::LogicalType::INTEGER});
     input.SetChildCardinality(batch->size());
@@ -115,7 +120,7 @@ void identity_guard() {
         "unknown builtin rejected before callback; restored catalog usable");
 }
 void independent_engine() {
-    std::shared_ptr<const Least> portable;
+    cspark::execution::PlanningBorrow<const Least> portable;
     cspark::NativeExpressionSnapshot snapshot;
     {
         Fixture producer;
@@ -129,6 +134,10 @@ void independent_engine() {
 }
 }
 int main() {
-    try { contracts(); native_rows(); identity_guard(); independent_engine(); std::cout << "Least contracts passed" << std::endl; return 0; }
+    try {
+        cspark::execution::PlanningHeapHost host;
+        host.invoke([](cspark::execution::PlanningOwnerAccess &) { contracts(); native_rows(); identity_guard(); independent_engine(); });
+        host.close();
+        std::cout << "Least contracts passed" << std::endl; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
 }
