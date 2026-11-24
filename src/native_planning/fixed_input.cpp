@@ -1,4 +1,5 @@
 #include "cspark/native_planning/fixed_input.hpp"
+#include "cspark/native_planning/fixed_scan.hpp"
 #include "cspark/plan/source_inputs.hpp"
 namespace cspark {
 NativeFileInput NativeFixedInputUris::resolve_locations(const LocationResolver &resolve) const {

@@ -2,13 +2,14 @@
 #include "cspark/common/schema.hpp"
 #include "cspark/rdd/iterator.hpp"
 #include "cspark/protocol/task.hpp"
+#include "cspark/native_planning/fixed_input.hpp"
 #include <memory>
+#include <optional>
 
 namespace duckdb { class DataChunk; }
 namespace cspark {
 class TaskContext;
 class NativeRDDTaskServices;
-class NativeFixedInputPartition;
 
 // A direct-RDD Task consumes this already checked native computation. No plan,
 // expression, Root, Borrow, owner callback or compilation session is retained.
@@ -27,7 +28,7 @@ public:
     // checked by the real RDD core before entering this native-only body.
     std::shared_ptr<Iterator<duckdb::DataChunk>> execute(TaskContext &,
         std::shared_ptr<const NativeRDDTaskServices>,
-        std::shared_ptr<const NativeFixedInputPartition> selected = {}) const;
+        std::optional<NativeFixedInputUris> selected = {}) const;
 private:
     NativeRDDSealedCompute(std::shared_ptr<const TaskComputationBase>, Input, uint32_t, Schema) noexcept;
     const std::shared_ptr<const TaskComputationBase> computation_;

@@ -16,7 +16,7 @@ void require(bool condition, const char *message) {
 // NativeBatchRDD body. Neither this value nor its listener owns TaskContext.
 struct InputLifetime {
     std::shared_ptr<const NativeRDDTaskServices> services;
-    std::shared_ptr<const NativeFixedInputPartition> selected;
+    std::optional<NativeFixedInputUris> selected;
     std::unique_ptr<NativeRDDInputLease> lease;
 };
 class NativeIterator final : public Iterator<duckdb::DataChunk> {
@@ -54,7 +54,7 @@ std::shared_ptr<const NativeRDDSealedCompute> NativeRDDSealedCompute::prepare(
 }
 std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(TaskContext &task,
         std::shared_ptr<const NativeRDDTaskServices> services,
-        std::shared_ptr<const NativeFixedInputPartition> selected) const {
+        std::optional<NativeFixedInputUris> selected) const {
     std::shared_ptr<TaskContext> context;
     try { context = task.shared_from_this(); }
     catch (const std::bad_weak_ptr &) { throw std::invalid_argument("native RDD compute requires a shared TaskContext"); }
@@ -63,6 +63,8 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
     require(bool(services), "native RDD compute requires actual task-local execution services");
     require((input_ == Input::None && !selected) || (input_ == Input::FixedSource && bool(selected)),
         "native RDD direct computation has a foreign input role");
+    require(!selected || selected->native_port() == source_port_,
+        "native RDD direct input differs from its owner-sealed source port");
     auto unique_executor = services->create_executor(*context);
     require(bool(unique_executor), input_ == Input::None ?
         "native inputless leaf Task executor unavailable" : "native RDD Task executor unavailable");
@@ -72,7 +74,7 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
     lifetime->selected = std::move(selected);
     std::vector<NativeFileInput> files;
     if (input_ == Input::FixedSource) {
-        const auto uris = native_fixed_uri_input(*lifetime->selected, source_port_);
+        const auto &uris = *lifetime->selected;
         lifetime->lease = lifetime->services->open_input_lease(uris.selected_uris(), executor);
         require(bool(lifetime->lease), "native RDD input lease unavailable");
         files.push_back(uris.resolve_locations([&](const std::string &uri) {
