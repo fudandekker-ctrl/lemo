@@ -30,10 +30,12 @@ BroadcastNestedLoopJoinExec::BroadcastNestedLoopJoinExec(PlanningOwnerAccess &ac
     : BaseJoinExec(access, std::move(args.base)), fields_(std::move(args.fields)) {}
 
 bool BroadcastNestedLoopJoinExec::preserves_streamed_properties() const {
-    return dynamic_cast<const c::InnerLike *>(join_type().get()) ||
-        (dynamic_cast<const c::RightOuter *>(join_type().get()) && build_side() == c::BuildLeft) ||
-        (build_side() == c::BuildRight && (dynamic_cast<const c::LeftOuter *>(join_type().get()) ||
-            dynamic_cast<const c::LeftSingle *>(join_type().get()) || dynamic_cast<const c::LeftSemi *>(join_type().get()) || dynamic_cast<const c::LeftAnti *>(join_type().get())));
+    auto access = c::CurrentAccess::get();
+    const auto type = join_type();
+    return access.cast<const c::InnerLike>(type) ||
+        (access.cast<const c::RightOuter>(type) && build_side() == c::BuildLeft) ||
+        (build_side() == c::BuildRight && (access.cast<const c::LeftOuter>(type) ||
+            access.cast<const c::LeftSingle>(type) || access.cast<const c::LeftSemi>(type) || access.cast<const c::LeftAnti>(type)));
 }
 c::PartitioningPtr BroadcastNestedLoopJoinExec::output_partitioning() const {
     return preserves_streamed_properties() ? streamed()->output_partitioning() : SparkPlan::output_partitioning();
@@ -49,15 +51,17 @@ std::vector<PlanningBorrow<const c::Distribution>> BroadcastNestedLoopJoinExec::
     return {unspecified, broadcast};
 }
 SparkPlan::Attributes BroadcastNestedLoopJoinExec::output() const {
+    auto access = c::CurrentAccess::get();
+    const auto type = join_type();
     Attributes result;
     auto append = [&](Attributes values, bool nullable = false) {
         for (const auto &attribute : values) result.push_back(nullable ? attribute->with_nullability(true) : attribute);
     };
-    if (dynamic_cast<const c::InnerLike *>(join_type().get())) { append(left()->output()); append(right()->output()); }
-    else if (dynamic_cast<const c::LeftOuter *>(join_type().get()) || dynamic_cast<const c::LeftSingle *>(join_type().get())) { append(left()->output()); append(right()->output(), true); }
-    else if (dynamic_cast<const c::RightOuter *>(join_type().get())) { append(left()->output(), true); append(right()->output()); }
-    else if (dynamic_cast<const c::FullOuter *>(join_type().get())) { append(left()->output(), true); append(right()->output(), true); }
-    else if (auto exists = dynamic_cast<const c::ExistenceJoin *>(join_type().get())) { append(left()->output()); result.push_back(exists->exists()); }
+    if (access.cast<const c::InnerLike>(type)) { append(left()->output()); append(right()->output()); }
+    else if (access.cast<const c::LeftOuter>(type) || access.cast<const c::LeftSingle>(type)) { append(left()->output()); append(right()->output(), true); }
+    else if (access.cast<const c::RightOuter>(type)) { append(left()->output(), true); append(right()->output()); }
+    else if (access.cast<const c::FullOuter>(type)) { append(left()->output(), true); append(right()->output(), true); }
+    else if (auto exists = access.cast<const c::ExistenceJoin>(type)) { append(left()->output()); result.push_back(exists->exists()); }
     else if (c::LeftExistence::unapply(join_type())) append(left()->output());
     else throw std::invalid_argument("BroadcastNestedLoopJoin should not take " + join_type()->to_string() + " as the JoinType");
     return result;

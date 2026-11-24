@@ -143,7 +143,18 @@ std::future_status MaterializationHandle::wait_for(std::chrono::nanoseconds dura
 NativeMaterializationResult MaterializationHandle::get_ready() const {
     if (!envelope_) throw std::logic_error("empty external materialization handle");
     const auto envelope = envelope_;
-    return envelope->owner.invoke([envelope](PlanningOwnerAccess &access) { return access.borrow(envelope->root)->get_ready(); });
+    std::optional<NativeMaterializationResult> result;
+    catalyst::PlanningFailureHandle failure;
+    envelope->owner.invoke([envelope, &result, &failure](PlanningOwnerAccess &access) {
+        const auto outcome = access.borrow(envelope->root);
+        if (!outcome->ready()) throw std::logic_error("materialization outcome is pending");
+        if (const auto error = outcome->failure()) failure = catalyst::PlanningFailure::export_handle(access, error);
+        else result.emplace(outcome->get_ready());
+    });
+    // The external caller constructs/rethrows its typed facade after the owner
+    // request completes, rather than retaining it in the executor error state.
+    if (failure) failure.rethrow();
+    return std::move(*result);
 }
 NativeMaterializationResult MaterializationHandle::get() const {
     wait();

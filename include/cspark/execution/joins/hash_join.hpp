@@ -41,15 +41,16 @@ public:
         return this->node_name() + ' ' + this->join_type()->to_string() + ' ' + build_side().to_string() + " (" + op_id + ')';
     }
     Attributes output() const override {
-        const auto &type = this->join_type();
+        auto access = catalyst::CurrentAccess::get();
+        const auto type = this->join_type();
         Attributes result;
-        if (dynamic_cast<const catalyst::InnerLike *>(type.get())) {
+        if (access.cast<const catalyst::InnerLike>(type)) {
             append(result, this->left()->output()); append(result, this->right()->output());
-        } else if (dynamic_cast<const catalyst::LeftOuter *>(type.get()) || dynamic_cast<const catalyst::LeftSingle *>(type.get())) {
+        } else if (access.cast<const catalyst::LeftOuter>(type) || access.cast<const catalyst::LeftSingle>(type)) {
             append(result, this->left()->output()); append(result, this->right()->output(), true);
-        } else if (dynamic_cast<const catalyst::RightOuter *>(type.get())) {
+        } else if (access.cast<const catalyst::RightOuter>(type)) {
             append(result, this->left()->output(), true); append(result, this->right()->output());
-        } else if (const auto *existence = dynamic_cast<const catalyst::ExistenceJoin *>(type.get())) {
+        } else if (const auto existence = access.cast<const catalyst::ExistenceJoin>(type)) {
             append(result, this->left()->output()); result.push_back(existence->exists());
         } else if (catalyst::LeftExistence::unapply(type)) append(result, this->left()->output());
         else throw std::invalid_argument("HashJoin should not take " + type->to_string() + " as the JoinType");
@@ -73,13 +74,14 @@ private:
         for (const auto &attribute : values) out.push_back(nullable ? attribute->with_nullability(true) : attribute);
     }
     Ptr property_streamed_plan() const {
-        const auto &type = this->join_type();
+        auto access = catalyst::CurrentAccess::get();
+        const auto type = this->join_type();
         if (build_side() == catalyst::BuildLeft) {
-            if (dynamic_cast<const catalyst::InnerLike *>(type.get()) || dynamic_cast<const catalyst::RightOuter *>(type.get())) return this->right();
+            if (access.cast<const catalyst::InnerLike>(type) || access.cast<const catalyst::RightOuter>(type)) return this->right();
             throw std::invalid_argument("HashJoin should not take " + type->to_string() + " as the JoinType with building left side");
         }
-        if (dynamic_cast<const catalyst::InnerLike *>(type.get()) || dynamic_cast<const catalyst::LeftOuter *>(type.get()) ||
-            dynamic_cast<const catalyst::LeftSingle *>(type.get()) || catalyst::LeftExistence::unapply(type)) return this->left();
+        if (access.cast<const catalyst::InnerLike>(type) || access.cast<const catalyst::LeftOuter>(type) ||
+            access.cast<const catalyst::LeftSingle>(type) || catalyst::LeftExistence::unapply(type)) return this->left();
         throw std::invalid_argument("HashJoin should not take " + type->to_string() + " as the JoinType with building right side");
     }
     using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
