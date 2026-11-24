@@ -3823,6 +3823,9 @@ hasFoldableNumRows保留精确INTEGER和foldable条件；index0控制表达式�
 
 [新增测试](../../tests/duckdb/integral_division_type_coercion_test.cpp)覆盖两个源suite各七类主题、精确类型/别名/NULL no-op、FixedPoint与Combined、Cast顺序/身份/标签、未解析/analyzed及缺坏服务；真实compiler比较原生SQL商/负数/极值/NULL、除零/溢出、错误不被右NULL隐藏、模式/签名失效、配置变化拒绝和producer销毁后跨实例恢复。[现有完整native Task测试](../../tests/duckdb/binary_arithmetic_test.cpp)新增BIGINT属性整除Project及错误输出，没有新增普通算子间物化。[r2五项报告](../../runs/test-runner/20261123-integral-division-type-coercion-final-r2/report.json)的现有整套binary arithmetic（含新增完整native Task整除）、ImplicitTypeCoercion、TypeCoercionRule和module_boundaries四项通过；新增测试经[最终r4单项报告](../../runs/test-runner/20261123-integral-division-type-coercion-final-r4/report.json)通过。r2后仅修正新增夹具的oracle层次/拒绝入口断言，未改产品代码或其余三个测试制品；三制品hash和模块边界相关输入限定复用，不据此声称全模块/全链通过。[初轮](../../runs/test-runner/20261123-integral-division-type-coercion-final/report.json)被runner记environment-failure，实际为新夹具标签模板类型及QueryResult API编译错误；r2失败为错误预期优化SQL保留bad转换错；[r3](../../runs/test-runner/20261123-integral-division-type-coercion-final-r3/report.json)失败为期待未resolved表达式越过compiler前置、在restore入口报错。均修正夹具并保留实际拒绝保护；r4分别核对compiler与restore。未把这些候选失败当成外部环境故障或产品通过。[日常准备r2](../../runs/dev-prepare/20261123-integral-division-type-coercion-r2/report.json)prepared。
 
+规划图迁移分支已完整适配原catalyst_integral_division_type_coercion注册夹具：Cast调用顺序由受管CastOrder Member保原输入身份，factory显式捕获原受控Connection，FixedPoint/Combined保实际规则Member。原29处check、12处rejects与全部字符串预期保持，含精确宽度/no-op、Cast顺序、NULL/除零/溢出/模式与producer销毁后恢复；未新增类型或整除策略，尚未构建运行，待除法/条件转换原消费者组集中验证，新独立审查未执行。
+
+
 **Division前置已分域推进：** [Division owner](#division-type-coercion)现已恢复原BinaryArithmetic非双Decimal分析期类型/lazy及真正Divide/规则/native交接；旧的“Divide节点尚缺、所有未绑定类型不可查询”结论由此替代。双Decimal未绑定结果/native事实、DecimalPrecision与完整默认序列仍缺，未复制Spark精度公式或先native绑定改变原规则资格；具体证据/待办只由新节维护。
 
 <a id="division-type-coercion"></a>
