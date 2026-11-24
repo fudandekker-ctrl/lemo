@@ -55,8 +55,9 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             return;
         }
         const auto aggregate=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node);
+        const auto sort_aggregate=std::dynamic_pointer_cast<const e::aggregate::SortAggregateExec>(node);
         const auto join = std::dynamic_pointer_cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(std::dynamic_pointer_cast<const e::window::WindowExec>(node)) || bool(std::dynamic_pointer_cast<const e::CoalesceExec>(node)) || bool(std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::CollectLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(sort_aggregate) || bool(std::dynamic_pointer_cast<const e::window::WindowExec>(node)) || bool(std::dynamic_pointer_cast<const e::CoalesceExec>(node)) || bool(std::dynamic_pointer_cast<const e::TakeOrderedAndProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::CollectLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) || bool(std::dynamic_pointer_cast<const e::ProjectExec>(node)) || bool(std::dynamic_pointer_cast<const e::FilterExec>(node)) || bool(std::dynamic_pointer_cast<const e::SortExec>(node)) ||
             (join && dynamic_cast<const c::Inner *>(join->join_type().get()) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner ShuffledHashJoin regions");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
@@ -1627,6 +1628,14 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
             owner->phase_binding()->validate(*aggregate,owner->parent()->region()->output(),native_rdd_task_output_schema(*owner->parent()));
             owner->phase_binding()->revalidate(connection,*aggregate);
         }
+        if(const auto aggregate=std::dynamic_pointer_cast<const e::aggregate::SortAggregateExec>(node)) {
+            const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
+            require(actual!=allowed.end(),"native Sort aggregate has no actual RDD owner");
+            const auto owner=std::dynamic_pointer_cast<const NativeAggregateRDD>(actual->owner);
+            require(owner && owner->phase_binding(),"native Sort aggregate has no frozen phase binding");
+            owner->phase_binding()->validate(*aggregate,owner->parent()->region()->output(),native_rdd_task_output_schema(*owner->parent()));
+            owner->phase_binding()->revalidate(connection,*aggregate);
+        }
         if(const auto limit=std::dynamic_pointer_cast<const e::BaseLimitExec>(node)) {
             const auto actual=std::find_if(allowed.begin(),allowed.end(),[&](const auto &entry){return entry.boundary==node;});
             require(actual!=allowed.end(),"native Limit has no actual RDD owner");
@@ -1849,28 +1858,46 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
     return std::make_shared<LeasedNativeTaskIterator>(std::move(lifetime), std::move(inner));
 }
 namespace {
-execution::aggregate::AggregateExecRequest aggregate_request(const execution::aggregate::HashAggregateExec &node) {
+template<class T> execution::aggregate::AggregateExecRequest aggregate_request(const T &node) {
     return {node.required_child_distribution_expressions(),node.is_streaming(),node.num_shuffle_partitions(),
         node.grouping_expressions(),node.aggregate_expressions(),node.aggregate_attributes(),node.initial_input_buffer_offset(),
         node.result_expressions(),node.child()};
 }
 }
+const e::SparkPlan &NativeAggregatePhaseBinding::actual_plan() const {
+    return std::visit([](const auto &node) -> const e::SparkPlan & { return *node; },actual_);
+}
 NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(d::Connection &connection,
-        const e::aggregate::HashAggregateExec &node, const std::shared_ptr<NativeBatchRDD> &parent, Schema schema)
-    : actual_(std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node.clone())),
-      request_(aggregate_request(*actual_)), input_(parent->region()->output()), schema_(std::move(schema)),
+        const e::aggregate::HashAggregateExec &node,const std::shared_ptr<NativeBatchRDD> &parent,Schema schema)
+    : NativeAggregatePhaseBinding(connection,ActualNode{std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(node.clone())},parent,std::move(schema)) {}
+NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(d::Connection &connection,
+        const e::aggregate::SortAggregateExec &node,const std::shared_ptr<NativeBatchRDD> &parent,Schema schema)
+    : NativeAggregatePhaseBinding(connection,ActualNode{std::dynamic_pointer_cast<const e::aggregate::SortAggregateExec>(node.clone())},parent,std::move(schema)) {}
+NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(d::Connection &connection,
+        ActualNode actual, const std::shared_ptr<NativeBatchRDD> &parent, Schema schema)
+    : actual_(std::move(actual)),
+      input_ordering_(actual_plan().required_child_ordering().at(0)), output_ordering_(actual_plan().output_ordering()),
+      request_(std::visit([](const auto &value) { return aggregate_request(*value); }, actual_)), input_(parent->region()->output()), schema_(std::move(schema)),
       input_layout_(std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(*parent,schema_))),
       phase_(c::AggregateMode::Partial) {
-    require(!node.is_streaming() && !node.aggregate_expressions().empty(),
+    const auto &node = actual_plan();
+    require(!request_.is_streaming && !request_.aggregate_expressions.empty() && request_.aggregate_expressions.front(),
         "native aggregate RDD requires nonempty ordinary batch aggregate functions");
-    require(node.child()->fast_equals(*parent->region()) && same_attributes(node.child()->output(),input_),
+    require(request_.child->fast_equals(*parent->region()) && same_attributes(request_.child->output(),input_),
         "native aggregate RDD parent differs from actual physical child");
     require(e::exchange::ValidateRequirements::validate_node(node),"native aggregate RDD has unmet physical requirements");
-    phase_=node.aggregate_expressions().front()->mode();
-    require(phase_==c::AggregateMode::Partial || phase_==c::AggregateMode::Final,
-        "native aggregate RDD currently supports Partial or Final only");
+    phase_=request_.aggregate_expressions.front()->mode();
+    require(phase_==c::AggregateMode::Partial || phase_==c::AggregateMode::Final ||
+        (is_sort_aggregate() && phase_==c::AggregateMode::Complete),
+        "native aggregate RDD requires Partial/Final or actual SortAggregate Complete");
+    if (is_sort_aggregate()) {
+        require(request_.grouping_expressions.size()==1 && parent->get_num_partitions()>0,
+            "native SortAggregate requires one grouping key and a nonzero actual partition domain");
+        require(c::SortOrder::ordering_satisfies(request_.child->output_ordering(),input_ordering_),
+            "native SortAggregate input ordering is not satisfied");
+    }
     c::AttributeSeq attributes(input_);
-    for(const auto &group:node.grouping_expressions()) {
+    for(const auto &group:request_.grouping_expressions) {
         const auto key=std::dynamic_pointer_cast<const c::AttributeReference>(group);
         require(key && key->deterministic(),"native aggregate RDD grouping requires actual scalar AttributeReference occurrences");
         const auto ordinal=attributes.index_of(key->expr_id());
@@ -1888,10 +1915,10 @@ NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(d::Connection &connecti
         groups_.push_back(uint32_t(ordinal));
     }
     const auto output=node.output();
-    for(size_t i=0;i<node.aggregate_expressions().size();++i) {
-        const auto &expression=node.aggregate_expressions()[i];
+    for(size_t i=0;i<request_.aggregate_expressions.size();++i) {
+        const auto &expression=request_.aggregate_expressions[i];
         require(expression && expression->mode()==phase_ && !expression->is_distinct(),
-            "native aggregate RDD requires uniform ordinary Partial or Final functions");
+            "native aggregate RDD requires uniform ordinary certified phase functions");
         const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(expression->aggregate_function());
         require(function && !function->order_dependent(),"native aggregate RDD requires frozen order-independent native aggregate functions");
         const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
@@ -1905,32 +1932,50 @@ NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(d::Connection &connecti
             require(position<output.size() && output[position]->expr_id()==incoming[0]->expr_id() &&
                 output[position]->fast_equals(*incoming[0]),"native Partial output does not preserve its exact input buffer occurrence");
             outputs_.push_back(uint32_t(position));producer_buffers_.push_back(output[position]);
-        } else {
+        } else if (phase_==c::AggregateMode::Final) {
             require(!expression->filter(),"native Final aggregate cannot retain input FILTER");
-            const auto position=size_t(node.initial_input_buffer_offset())+i;
+            const auto position=size_t(request_.initial_input_buffer_offset)+i;
             require(position<input_.size() && input_[position]->data_type().EqualsIncludingCollation(states_.back()->state_type()),
                 "native Final input buffer offset or state identity differs");
             inputs_.push_back(uint32_t(position));producer_buffers_.push_back(input_[position]);
         }
     }
     if(phase_==c::AggregateMode::Partial) {
-        require(!node.required_child_distribution_expressions() && node.initial_input_buffer_offset()==0 &&
+        require(!request_.required_child_distribution_expressions && request_.initial_input_buffer_offset==0 &&
             output.size()==groups_.size()+states_.size(),"native Partial requires original AggUtils state layout");
         for(size_t i=0;i<groups_.size();++i)
-            require(output[i]->fast_equals(*node.grouping_expressions()[i]->to_attribute()),
+            require(output[i]->fast_equals(*request_.grouping_expressions[i]->to_attribute()),
                 "native Partial output grouping identity differs");
-    } else {
-        const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(parent);
-        const auto partial=shuffle ? std::dynamic_pointer_cast<NativeAggregateRDD>(shuffle->parent()) : nullptr;
-        require(shuffle && partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,
-            "native Final requires its actual shuffled Partial producer");
+    } else if (phase_==c::AggregateMode::Final) {
+        auto shuffle_parent=parent;
+        if (is_sort_aggregate()) while (const auto sorted=std::dynamic_pointer_cast<NativeNarrowRDD>(shuffle_parent)) {
+            require(std::dynamic_pointer_cast<const e::SortExec>(sorted->region()) &&
+                same_attributes(sorted->region()->output(),sorted->parent()->region()->output()),
+                "native SortAggregate Final requires exact ordering-only Shuffle wrappers");
+            shuffle_parent=sorted->parent();
+        }
+        const auto shuffle=std::dynamic_pointer_cast<NativeShuffledRDD>(shuffle_parent);
+        const auto partial=shuffle ? std::dynamic_pointer_cast<NativeAggregateRDD>(shuffle->parent()) :
+            std::dynamic_pointer_cast<NativeAggregateRDD>(shuffle_parent);
+        require(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,
+            "native Final requires its actual Partial producer");
+        if (!shuffle) {
+            require(std::dynamic_pointer_cast<const c::SinglePartition>(parent->region()->output_partitioning()) &&
+                std::dynamic_pointer_cast<const c::SinglePartition>(partial->region()->output_partitioning()),
+                "native local Final requires actual prepared Single properties");
+            const auto inputs=parent->partitions(), producer_parts=partial->partitions();
+            require(inputs->size()==1 && producer_parts->size()==1 && inputs->at(0)==producer_parts->at(0) &&
+                inputs->at(0)->index()==0,
+                "native local Final requires exact Single Partial partition mapping");
+            local_partial_=partial;
+        }
         const auto &producer=*partial->phase_binding();
-        require(node.initial_input_buffer_offset()==int32_t(groups_.size()) &&
+        require(request_.initial_input_buffer_offset==int32_t(groups_.size()) &&
             input_.size()==groups_.size()+states_.size() && producer.states().size()==states_.size() &&
             producer.group_input_ordinals().size()==groups_.size(),"native Final differs from complete Partial state layout");
         for(size_t i=0;i<groups_.size();++i)
             require(input_[groups_[i]]->expr_id()==partial->region()->output()[i]->expr_id() &&
-                node.grouping_expressions()[i]->to_attribute()->expr_id()==input_[groups_[i]]->expr_id(),
+                request_.grouping_expressions[i]->to_attribute()->expr_id()==input_[groups_[i]]->expr_id(),
                 "native Final grouping identity/order differs from Partial producer");
         for(size_t i=0;i<states_.size();++i) {
             const auto position=producer.buffer_output_ordinals().at(i);
@@ -1938,38 +1983,82 @@ NativeAggregatePhaseBinding::NativeAggregatePhaseBinding(d::Connection &connecti
                 producer_buffers_[i]->fast_equals(*partial->region()->output()[position]),
                 "native Final buffer occurrence differs from actual Partial state producer");
         }
-        shuffle->handle()->validate(shuffle->dependency());
-        if(groups_.empty()) {
-            require(std::dynamic_pointer_cast<const c::SinglePartition>(parent->region()->output_partitioning()) &&
-                parent->get_num_partitions()==1 && !shuffle->hash_binding(),"native global Final requires actual Single Shuffle domain");
-        } else {
-            const auto hash=std::dynamic_pointer_cast<const c::HashPartitioning>(parent->region()->output_partitioning());
-            require(hash && shuffle->hash_binding() && shuffle->hash_binding()->input_ordinals()==groups_,
-                "native grouped Final requires complete qualified Hash grouping occurrences");
-            shuffle->hash_binding()->validate(*hash,partial->region()->output(),shuffle->input_schema());
-            for(size_t i=0;i<groups_.size();++i)
-                require(std::dynamic_pointer_cast<const c::AttributeReference>(input_[groups_[i]]) &&
-                    shuffle->hash_binding()->matches_key(i,*std::static_pointer_cast<const c::AttributeReference>(input_[groups_[i]])),
-                    "native Final Hash key identity differs");
+        if (shuffle) {
+            shuffle->handle()->validate(shuffle->dependency());
+            if(groups_.empty() || (is_sort_aggregate() && std::dynamic_pointer_cast<const c::SinglePartition>(shuffle->region()->output_partitioning()))) {
+                require(std::dynamic_pointer_cast<const c::SinglePartition>(shuffle->region()->output_partitioning()) &&
+                    shuffle->get_num_partitions()==1 && !shuffle->hash_binding(),"native global Final requires actual Single Shuffle domain");
+            } else {
+                const auto hash=std::dynamic_pointer_cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
+                require(hash && shuffle->hash_binding() && shuffle->hash_binding()->input_ordinals()==groups_,
+                    "native grouped Final requires complete qualified Hash grouping occurrences");
+                shuffle->hash_binding()->validate(*hash,partial->region()->output(),shuffle->input_schema());
+                for(size_t i=0;i<groups_.size();++i)
+                    require(std::dynamic_pointer_cast<const c::AttributeReference>(input_[groups_[i]]) &&
+                        shuffle->hash_binding()->matches_key(i,*std::static_pointer_cast<const c::AttributeReference>(input_[groups_[i]])),
+                        "native Final Hash key identity differs");
+            }
         }
     }
-    revalidate(connection,node);
+    if (phase_==c::AggregateMode::Complete) {
+        require(is_sort_aggregate() && request_.initial_input_buffer_offset>=0 &&
+            request_.required_child_distribution_expressions.has_value(),
+            "native Complete requires the actual source Complete request");
+        const auto partitioning=parent->region()->output_partitioning();
+        if (std::dynamic_pointer_cast<const c::SinglePartition>(partitioning))
+            require(parent->get_num_partitions()==1,"native Complete Single metadata differs from actual partition domain");
+        else {
+            const auto hash=std::dynamic_pointer_cast<const c::HashPartitioning>(partitioning);
+            require(hash && hash->num_partitions()==parent->get_num_partitions() &&
+                hash->expressions().size()==groups_.size(),"native Complete requires actual complete Single/Hash grouping domain");
+            for (size_t i=0;i<groups_.size();++i) require(hash->expressions()[i]->semantic_equals(*request_.grouping_expressions[i]),
+                "native Complete Hash grouping identity differs");
+        }
+    }
+    revalidate_actual(connection,node);
 }
 void NativeAggregatePhaseBinding::validate(const e::aggregate::HashAggregateExec &node,
         const e::SparkPlan::Attributes &input,const Schema &schema) const {
-    require(node.fast_equals(*actual_) && same_attributes(input,input_) && schema==schema_,
+    require(!is_sort_aggregate(),"native Hash aggregate has a Sort phase certificate"); validate_actual(node,input,schema);
+}
+void NativeAggregatePhaseBinding::validate(const e::aggregate::SortAggregateExec &node,
+        const e::SparkPlan::Attributes &input,const Schema &schema) const {
+    require(is_sort_aggregate(),"native Sort aggregate has a Hash phase certificate"); validate_actual(node,input,schema);
+}
+void NativeAggregatePhaseBinding::validate_actual(const e::SparkPlan &node,
+        const e::SparkPlan::Attributes &input,const Schema &schema) const {
+    require(node.fast_equals(actual_plan()) && same_attributes(input,input_) && schema==schema_,
         "native aggregate phase differs from frozen actual request/input layout");
     require(input_layout_ && same_attributes(input_layout_->business_attributes(),input),
         "native aggregate input has no actual business/storage layout");
     input_layout_->validate(*input_layout_->owner(),schema);
+    require(e::exchange::ValidateRequirements::validate_node(node),"native aggregate requirements changed after qualification");
+    if(local_partial_) {
+        const auto owner=input_layout_->owner();
+        const auto current=owner->partitions(), producer=local_partial_->partitions();
+        require(std::dynamic_pointer_cast<const c::SinglePartition>(owner->region()->output_partitioning()) &&
+            std::dynamic_pointer_cast<const c::SinglePartition>(local_partial_->region()->output_partitioning()) &&
+            current->size()==1 && producer->size()==1 && current->at(0)==producer->at(0),
+            "native local Final Partial partition mapping changed after qualification");
+    }
+    if(is_sort_aggregate()) require(c::SortOrder::ordering_satisfies(node.children().at(0)->output_ordering(),input_ordering_),
+        "native SortAggregate input ordering changed after qualification");
 }
 void NativeAggregatePhaseBinding::revalidate(d::Connection &connection,const e::aggregate::HashAggregateExec &node) const {
-    require(node.fast_equals(*actual_),"native aggregate request changed after qualification");
-    require(qualify_native_hash_aggregate(connection,aggregate_request(node))==node.native_support(),
-        "native aggregate Hash support changed after qualification");
-    require(node.aggregate_expressions().size()==states_.size(),"native aggregate state width changed");
+    require(!is_sort_aggregate(),"native Hash aggregate has a Sort phase certificate"); revalidate_actual(connection,node);
+}
+void NativeAggregatePhaseBinding::revalidate(d::Connection &connection,const e::aggregate::SortAggregateExec &node) const {
+    require(is_sort_aggregate(),"native Sort aggregate has a Hash phase certificate"); revalidate_actual(connection,node);
+}
+void NativeAggregatePhaseBinding::revalidate_actual(d::Connection &connection,const e::SparkPlan &node) const {
+    require(node.fast_equals(actual_plan()),"native aggregate request changed after qualification");
+    if(const auto hash=dynamic_cast<const e::aggregate::HashAggregateExec *>(&node))
+        require(qualify_native_hash_aggregate(connection,aggregate_request(*hash))==hash->native_support(),
+            "native aggregate Hash support changed after qualification");
+    const auto request=std::visit([](const auto &value) { return aggregate_request(*value); },actual_);
+    require(request.aggregate_expressions.size()==states_.size(),"native aggregate state width changed");
     for(size_t i=0;i<states_.size();++i) {
-        const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(node.aggregate_expressions()[i]->aggregate_function());
+        const auto function=std::dynamic_pointer_cast<const c::NativeAggregateFunction>(request.aggregate_expressions[i]->aggregate_function());
         require(bool(function),"native aggregate function changed after qualification");
         const auto incoming=function->input_agg_buffer_attributes();
         require(incoming.size()==1 && incoming[0]->fast_equals(*function_input_buffers_.at(i)),
@@ -1977,13 +2066,63 @@ void NativeAggregatePhaseBinding::revalidate(d::Connection &connection,const e::
         states_[i]->revalidate(connection,*function);
     }
 }
+NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregateRDD &rdd,
+        const std::optional<Schema> &storage_schema) {
+    const auto actual=std::dynamic_pointer_cast<const e::aggregate::SortAggregateExec>(rdd.region());
+    const auto &phase=rdd.phase_binding();
+    require(actual && phase && phase->is_sort_aggregate(),"native aggregate core requires actual SortAggregate phase proof");
+    const auto input_schema=native_rdd_task_output_schema(*rdd.parent());
+    phase->validate(*actual,rdd.parent()->region()->output(),input_schema);
+    auto session=rdd.services()->open_compile_session();require(bool(session),"native aggregate core compile session unavailable");
+    auto &connection=session->connection();phase->revalidate(connection,*actual);
+    auto binder=d::Binder::CreateBinder(*connection.context);
+    NativeTaskSource source;source.port=1;source.identity="__native_sort_aggregate_input";source.schema=input_schema;
+    auto input=compile_native_boundary_input(connection,rdd.parent()->region()->output(),source,*binder,
+        NativeInputProjection::columns(phase->input_layout()->business_to_storage()));
+    NativeLogicalPlan plan;
+    plan.root=compile_native_aggregate_phase(connection,phase->request(),std::move(input),
+        {binder->GenerateTableIndex(),binder->GenerateTableIndex(),binder->GenerateTableIndex(),binder->GenerateTableIndex()},
+        NativeAggregateDistinctInput::NoDistinct);
+    auto layout=std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(rdd,storage_schema));
+    const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
+    plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
+    auto fragment=serialize_native_fragment(connection,plan);
+    auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
+    return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
+NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregateRDD &rdd,
+        const std::optional<Schema> &storage_schema) {
+    const auto actual=std::dynamic_pointer_cast<const e::aggregate::SortAggregateExec>(rdd.region());
+    const auto &phase=rdd.phase_binding();
+    require(actual && phase && phase->is_sort_aggregate() && !phase->output_ordering().empty(),
+        "native aggregate output Sort requires its actual nonempty declared order");
+    phase->validate(*actual,rdd.parent()->region()->output(),native_rdd_task_output_schema(*rdd.parent()));
+    auto session=rdd.services()->open_compile_session();require(bool(session),"native aggregate output Sort compile session unavailable");
+    auto &connection=session->connection();phase->revalidate(connection,*actual);
+    auto binder=d::Binder::CreateBinder(*connection.context);
+    auto layout=std::make_shared<const NativeRDDOutputLayout>(native_rdd_output_layout(rdd,storage_schema));
+    NativeTaskSource source;source.port=1;source.identity="__native_sort_aggregate_core";source.schema=layout->storage_schema();
+    NativeLogicalPlan plan;
+    plan.root=compile_native_boundary_input(connection,layout->business_attributes(),source,*binder,
+        NativeInputProjection::columns(layout->business_to_storage()));
+    const auto sort=std::make_shared<e::SortExec>(phase->output_ordering(),false,rdd.region());
+    plan.root=compile_native_sort(connection,*sort,std::move(plan.root));
+    const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
+    plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+    for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
+    auto checked=finalize_native_task_fragment(serialize_native_local_pipeline_fragment(connection,plan),{source},layout->storage_schema());
+    return {std::move(checked),1,{{0,1}},std::move(layout)};
+}
 NativeAggregateRDD::NativeAggregateRDD(std::shared_ptr<NativeBatchRDD> parent,e::SparkPlan::Ptr detached,
         std::shared_ptr<const NativeRDDPlanningServices> services,std::shared_ptr<const NativeAggregatePhaseBinding> binding)
     : NativeBatchRDD(parent ? parent->context() : nullptr,parent_dependency(parent),std::move(detached),std::move(services)),
       parent_(std::move(parent)),binding_(std::move(binding)) {
-    const auto node=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(region());
-    require(node && binding_ && this->services()==parent_->services(),"native aggregate RDD requires its actual same-query phase owner");
-    binding_->validate(*node,parent_->region()->output(),native_rdd_task_output_schema(*parent_));
+    const auto hash=std::dynamic_pointer_cast<const e::aggregate::HashAggregateExec>(region());
+    const auto sort=std::dynamic_pointer_cast<const e::aggregate::SortAggregateExec>(region());
+    require((hash || sort) && binding_ && this->services()==parent_->services(),"native aggregate RDD requires its actual same-query phase owner");
+    if(hash)binding_->validate(*hash,parent_->region()->output(),native_rdd_task_output_schema(*parent_));
+    else binding_->validate(*sort,parent_->region()->output(),native_rdd_task_output_schema(*parent_));
 }
 
 NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(std::shared_ptr<const NativeRDDPlanningServices> services,
@@ -2129,6 +2268,17 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate
         "native aggregate backend requires its actual same-query parent RDD");
     auto session=services_->open_compile_session();
     require(bool(session),"native aggregate metadata compile session unavailable");
+    auto binding=std::shared_ptr<const NativeAggregatePhaseBinding>(new NativeAggregatePhaseBinding(
+        session->connection(),*node,native,native_rdd_task_output_schema(*native)));
+    return std::shared_ptr<NativeAggregateRDD>(new NativeAggregateRDD(native,node->clone(),services_,std::move(binding)));
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate(
+        std::shared_ptr<const e::aggregate::SortAggregateExec> node,BatchRDDPtr parent) const {
+    auto native=std::dynamic_pointer_cast<NativeBatchRDD>(parent);
+    require(node && native && native->context()==context_ && native->services()==services_,
+        "native Sort aggregate backend requires its actual same-query parent RDD");
+    auto session=services_->open_compile_session();
+    require(bool(session),"native Sort aggregate metadata compile session unavailable");
     auto binding=std::shared_ptr<const NativeAggregatePhaseBinding>(new NativeAggregatePhaseBinding(
         session->connection(),*node,native,native_rdd_task_output_schema(*native)));
     return std::shared_ptr<NativeAggregateRDD>(new NativeAggregateRDD(native,node->clone(),services_,std::move(binding)));

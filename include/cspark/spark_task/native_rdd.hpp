@@ -5,6 +5,7 @@
 #include "cspark/execution/local_table_scan_exec.hpp"
 #include "cspark/duckdb/local_relation_data.hpp"
 #include "cspark/spark_task/aggregate.hpp"
+#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
 #include "cspark/native_planning/aggregate_state_binding.hpp"
 #include "cspark/execution/spark_plan_rdd_backend.hpp"
 #include "cspark/execution/spark_plan.hpp"
@@ -63,6 +64,7 @@ class NativeNarrowRDD;
 class NativeUnionRDD;
 class NativeCoalescedRDD;
 class NativeWindowRDD;
+class NativeAggregateRDD;
 // Expected storage layout for one actual RDD owner. It is not native execution
 // qualification: validate_native requires the independently issued lifting proof.
 class NativeRDDOutputLayout final {
@@ -123,6 +125,9 @@ struct NativeRDDCompiledRegion {
 Schema native_rdd_task_output_schema(const NativeBatchRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+// Exact actual SortAggregate phase split; no generic deferred-order capability.
+NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregateRDD &, const std::optional<Schema> & = {});
+NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggregateRDD &, const std::optional<Schema> & = {});
 // Actual Union phases: branch index is an occurrence, not a deduplicated parent.
 // Recheck frozen partition owners without source discovery or iterator execution.
 NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionRDD &, size_t branch, const std::optional<Schema> & = {});
@@ -582,11 +587,27 @@ public:
     catalyst::AggregateMode phase() const { return phase_; }
     void validate(const execution::aggregate::HashAggregateExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
     void revalidate(duckdb::Connection &, const execution::aggregate::HashAggregateExec &) const;
+    void validate(const execution::aggregate::SortAggregateExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
+    void revalidate(duckdb::Connection &, const execution::aggregate::SortAggregateExec &) const;
+    bool is_sort_aggregate() const { return std::holds_alternative<std::shared_ptr<const execution::aggregate::SortAggregateExec>>(actual_); }
+    const catalyst::SortOrder::Ordering &required_input_ordering() const { return input_ordering_; }
+    const catalyst::SortOrder::Ordering &output_ordering() const { return output_ordering_; }
+    // Non-null only for the authenticated original Single narrow Partial→Final path.
+    const std::shared_ptr<const NativeAggregateRDD> &local_partial_producer() const { return local_partial_; }
 private:
     friend class NativeSparkPlanRDDBackend;
     NativeAggregatePhaseBinding(duckdb::Connection &, const execution::aggregate::HashAggregateExec &,
         const std::shared_ptr<NativeBatchRDD> &, Schema);
-    const std::shared_ptr<const execution::aggregate::HashAggregateExec> actual_;
+    NativeAggregatePhaseBinding(duckdb::Connection &, const execution::aggregate::SortAggregateExec &,
+        const std::shared_ptr<NativeBatchRDD> &, Schema);
+    using ActualNode = std::variant<std::shared_ptr<const execution::aggregate::HashAggregateExec>,
+        std::shared_ptr<const execution::aggregate::SortAggregateExec>>;
+    NativeAggregatePhaseBinding(duckdb::Connection &, ActualNode, const std::shared_ptr<NativeBatchRDD> &, Schema);
+    const execution::SparkPlan &actual_plan() const;
+    void validate_actual(const execution::SparkPlan &, const execution::SparkPlan::Attributes &, const Schema &) const;
+    void revalidate_actual(duckdb::Connection &, const execution::SparkPlan &) const;
+    const ActualNode actual_;
+    const catalyst::SortOrder::Ordering input_ordering_, output_ordering_;
     const execution::aggregate::AggregateExecRequest request_;
     const execution::SparkPlan::Attributes input_;
     const Schema schema_;
@@ -597,6 +618,7 @@ private:
     // producer output identities. Source BaseAggregateExec rebinds the former.
     execution::SparkPlan::Attributes function_input_buffers_, producer_buffers_;
     std::vector<std::shared_ptr<const NativeAggregateStateBinding>> states_;
+    std::shared_ptr<const NativeAggregateRDD> local_partial_;
 };
 class NativeAggregateRDD final : public NativeBatchRDD {
 public:
@@ -627,6 +649,7 @@ public:
     BatchRDDPtr filter(std::shared_ptr<const execution::FilterExec>, BatchRDDPtr) const override;
     BatchRDDPtr window(std::shared_ptr<const execution::window::WindowExec>, BatchRDDPtr) const override;
     BatchRDDPtr hash_aggregate(std::shared_ptr<const execution::aggregate::HashAggregateExec>, BatchRDDPtr) const override;
+    BatchRDDPtr sort_aggregate(std::shared_ptr<const execution::aggregate::SortAggregateExec>, BatchRDDPtr) const override;
     BatchRDDPtr limit(std::shared_ptr<const execution::BaseLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr sort(std::shared_ptr<const execution::SortExec>, BatchRDDPtr) const override;
     BatchRDDPtr collect_limit(std::shared_ptr<const execution::CollectLimitExec>, BatchRDDPtr) const override;

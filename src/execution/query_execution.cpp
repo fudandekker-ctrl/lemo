@@ -30,6 +30,7 @@
 #include "cspark/execution/exchange/validate_requirements.hpp"
 #include "cspark/catalyst/expressions/ranking_window_functions.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
+#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
 #include "cspark/catalyst/analysis/analyzer.hpp"
 #include "cspark/catalyst/analysis/lazy_expression.hpp"
 #include "cspark/catalyst/optimizer/optimizer.hpp"
@@ -241,6 +242,20 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                         return call && call->mode()==mode && !call->is_distinct();
                     })) {visit(node->children()[0]);return;}
             }
+        }
+        if (const auto aggregation=std::dynamic_pointer_cast<const aggregate::SortAggregateExec>(node)) {
+            if (!aggregation->is_streaming() && !aggregation->grouping_expressions().empty() &&
+                    !aggregation->aggregate_expressions().empty() && aggregation->aggregate_expressions().front() &&
+                    node->children().size()==1) {
+                const auto mode=aggregation->aggregate_expressions().front()->mode();
+                if ((mode==c::AggregateMode::Partial || mode==c::AggregateMode::Final || mode==c::AggregateMode::Complete) &&
+                        std::all_of(aggregation->aggregate_expressions().begin(),aggregation->aggregate_expressions().end(),[&](const auto &call) {
+                            return call && call->mode()==mode && !call->is_distinct();
+                        }) && exchange::ValidateRequirements::validate_node(*aggregation)) {
+                    visit(node->children()[0]);return;
+                }
+            }
+            throw UnsupportedQueryExecutionPath("native SortAggregate phase or ordered input is not qualified");
         }
         const auto sort=std::dynamic_pointer_cast<const SortExec>(node);
         const bool native_sort=sort && (!sort->global() ||

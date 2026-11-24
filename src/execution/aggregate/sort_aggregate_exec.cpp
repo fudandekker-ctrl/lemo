@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
+#include "cspark/execution/spark_plan_rdd_backend.hpp"
 #include "cspark/catalyst/plans/expression_fields.hpp"
 namespace cspark::execution::aggregate {
 SortAggregateExec::SortAggregateExec(std::optional<Expressions> required, bool streaming,
@@ -103,7 +104,10 @@ catalyst::AnyTreeNode::JsonFields SortAggregateExec::json_fields() const {
         {"initialInputBufferOffset", std::to_string(offset_)}};
 }
 SparkPlan::BatchRDDPtr SortAggregateExec::do_execute() const {
-    throw std::logic_error("SortAggregate requires the complete DuckDB Task backend");
+    auto backend = rdd_backend();
+    auto result = backend->sort_aggregate(std::dynamic_pointer_cast<const SortAggregateExec>(self()), child()->execute());
+    if (!result) throw std::logic_error("SortAggregate RDD backend returned null");
+    return result;
 }
 std::shared_ptr<const SortAggregateExec> detail::make_sort_aggregate(std::optional<SparkPlan::Expressions> required,
     bool streaming, std::optional<int32_t> partitions, std::vector<std::shared_ptr<const catalyst::NamedExpression>> groups,

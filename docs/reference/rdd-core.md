@@ -591,9 +591,9 @@ Join接续实测发现键引用qualifier可保留已消除的SubqueryAlias，而
 
 
 <a id="native-aggregate-rdd"></a>
-## 普通 Partial/Final 的真实聚合 RDD
+## 真实聚合 RDD 与 phase 证明
 
-[NativeAggregateRDD / NativeAggregatePhaseBinding](../../include/cspark/spark_task/native_rdd.hpp)由原HashAggregateExec.do_execute交typed backend构造，保实际parent、OneToOne依赖和同一分片对象；分区对应不表示保行数。不可变phase证明来自实际AggUtils字段、实际父PP/完整schema、grouping ExprId/ordinal、有序buffer输入输出槽和[owner签发的state binding](catalyst-expressions.md#native-aggregate-state-binding)，metadata资格与Task编译重证分开。只接非stream、非DISTINCT、非空且uniform、顺序无关的Partial/Final；其它mode、SortAggregate及grouping-only仍拒绝。Final要求实际Partial producer经实际Hash或Single ShuffledRDD进入，保完整state类型/producer occurrence与源input-buffer重绑定，不按名字或相同carrier推测。
+[NativeAggregateRDD / NativeAggregatePhaseBinding](../../include/cspark/spark_task/native_rdd.hpp)由原HashAggregateExec/SortAggregateExec.do_execute交各自typed backend构造，保实际parent、OneToOne依赖和同一分片对象；分区对应不表示保行数。不可变phase证明来自实际AggUtils字段、实际父PP/完整schema、grouping ExprId/ordinal、有序buffer输入输出槽和[owner签发的state binding](catalyst-expressions.md#native-aggregate-state-binding)，metadata资格与Task编译重证分开。Hash 路径保非stream、非DISTINCT、非空且uniform、顺序无关的Partial/Final；SortAggregate typed backend 已按[生产交接合同](spark-plan.md#sort-aggregate-native-handoff-proposal)接入单标量 grouping 的 Partial/Final/Complete，尚未构建或运行验证。PartialMerge、混合 mode、grouping-only及零分区域仍拒绝。分布式Final要求实际Partial producer经实际Hash或Single ShuffledRDD进入，保完整state类型/producer occurrence与源input-buffer重绑定，不按名字或相同carrier推测。Complete融合关闭时的原相邻Partial→Final另以实际prepared Single及同一partition映射认证local窄域，逐state/buffer/ExprId/offset校验保持；分区数为1本身不构成该资格。
 
 固定Spark 4.0.1 `AggUtils.scala:126–172`、`BaseAggregateExec.scala:51–76,96–114`、`HashAggregateExec.scala:92–136`是两阶段、buffer offset、mapPartitions和空输入合同的依据，相关Planner/Aggregation suites已核读而未运行JVM。状态初始化/export/combine/finalize、内存/spill仍归DuckDB，RDD不计算状态、不补默认行。global Final必须已有实际Single；grouped Final重证原Hash键及family。真正source-free/零分区域不因本节开放。
 
