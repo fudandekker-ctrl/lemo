@@ -68,6 +68,9 @@ public:
         auto access = execution::CurrentAccess::get();
         return FieldRead<StoredExpressions>::read(access, fields_.get<0>());
     }
+    execution::PlanningBorrow<const ClusteredDistribution> self() const {
+        return local_self<ClusteredDistribution>();
+    }
     bool require_all_cluster_keys() const { return fields_.get<1>(); }
     bool are_all_cluster_keys_matched(const Expression::Children &) const;
     std::optional<int32_t> required_num_partitions() const override { return fields_.get<2>(); }
@@ -466,6 +469,9 @@ private:
 namespace cspark::catalyst {
 template<> struct NativeQualification<HashShuffleSpec::KeyPositionFacts> {
     // Exact derived positions contain only ordered sets of native size_t indices.
+    static HashShuffleSpec::KeyPositionFacts prepare(HashShuffleSpec::KeyPositionFacts value) {
+        return value;
+    }
     static void validate(const HashShuffleSpec::KeyPositionFacts &) {}
 };
 }

@@ -129,7 +129,7 @@ bool HashPartitioningLike::satisfies0(const Distribution &required) const {
 bool HashPartitioningLike::same_partitioning_parameters(const Partitioning &other) const {return fast_equals(dynamic_cast<const Expression &>(other));}
 ShuffleSpecPtr HashPartitioning::create_shuffle_spec(const ClusteredDistribution &distribution,ShuffleSpecOptions options) const {
     auto access = execution::CurrentAccess::get();
-    return NodeFactory<HashShuffleSpec>::make(access, execution::CurrentAccess::get().cast<const HashPartitioning>(clone()),execution::CurrentAccess::local_self(distribution),options);
+    return NodeFactory<HashShuffleSpec>::make(access, execution::CurrentAccess::get().cast<const HashPartitioning>(clone()),distribution.self(),options);
 }
 Expression::Ptr HashPartitioning::partition_id_expression() const {throw std::logic_error("Native hash partitionIdExpression binding is not ported");}
 std::string HashPartitioning::arg_string(size_t fields) const {return expr_string(expressions(),fields)+", "+std::to_string(num_partitions());}
@@ -190,7 +190,7 @@ Expression::Ptr RangePartitioning::copy_with_children(Children children) const {
     SortOrder::Ordering ordering;for (const auto &child:children) { auto order=execution::CurrentAccess::get().cast<const SortOrder>(child);require(bool(order),"RangePartitioning children require SortOrder");ordering.push_back(std::move(order));}return NodeFactory<RangePartitioning>::make(access, std::move(ordering),num_partitions());
 }
 ShuffleSpecPtr RangePartitioning::create_shuffle_spec(const ClusteredDistribution &distribution,ShuffleSpecOptions) const {
-    auto access = execution::CurrentAccess::get(); return NodeFactory<RangeShuffleSpec>::make(access, num_partitions(),execution::CurrentAccess::local_self(distribution));}
+    auto access = execution::CurrentAccess::get(); return NodeFactory<RangeShuffleSpec>::make(access, num_partitions(),distribution.self());}
 std::string RangePartitioning::arg_string(size_t fields) const {return expr_string(children(),fields)+", "+std::to_string(num_partitions());}
 std::string RangePartitioning::code_arguments() const {return arg_string(children().size());}
 AnyTreeNode::JsonFields RangePartitioning::json_fields() const {return {{"ordering",expr_json(children())},{"numPartitions",std::to_string(num_partitions())}};}
@@ -217,13 +217,13 @@ bool PartitioningCollection::same_partitioning_parameters(const Partitioning &ot
     for (size_t i=0;i<partitionings().size();++i) if (!(*partitionings()[i]==*c.partitionings()[i])) return false;return true;
 }
 bool PartitioningCollection::same_parameters(const Expression &other) const {return same_partitioning_parameters(static_cast<const PartitioningCollection &>(other));}
-size_t PartitioningCollection::parameter_hash() const {size_t hash=partitionings().size();for (const auto &p:partitionings()) {const auto *value=p.get();hash^=typeid(*value).hash_code()+static_cast<size_t>(p->num_partitions())+(hash<<6)+(hash>>2);}return hash;}
+size_t PartitioningCollection::parameter_hash() const {size_t hash=partitionings().size();for (const auto &p:partitionings()) {const auto &value=*p;hash^=typeid(value).hash_code()+static_cast<size_t>(p->num_partitions())+(hash<<6)+(hash>>2);}return hash;}
 Expression::Ptr PartitioningCollection::copy_with_children(Children children) const {
     auto access = execution::CurrentAccess::get();
 
     std::vector<PartitioningPtr> values;size_t next=0;
     for (const auto &p:partitionings()) {
-        if (dynamic_cast<const Expression *>(p.get())) {require(next<children.size(),"PartitioningCollection expression child arity");auto replacement=execution::CurrentAccess::get().cast<const Partitioning>(children[next++]);require(bool(replacement),"PartitioningCollection expression requires Partitioning");values.push_back(std::move(replacement));}
+        if (dynamic_cast<const Expression *>(&*p)) {require(next<children.size(),"PartitioningCollection expression child arity");auto replacement=execution::CurrentAccess::get().cast<const Partitioning>(children[next++]);require(bool(replacement),"PartitioningCollection expression requires Partitioning");values.push_back(std::move(replacement));}
         else values.push_back(p);
     }
     require(next==children.size(),"PartitioningCollection expression child arity");return NodeFactory<PartitioningCollection>::make(access, std::move(values));
