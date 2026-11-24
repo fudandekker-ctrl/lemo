@@ -25,25 +25,42 @@ public:
     class Keep;
     class Discard;
     class Split;
-    using Instructions = std::vector<std::shared_ptr<const Instruction>>;
+    using Instructions = std::vector<PlanningBorrow<const Instruction>>;
     struct Options { bool case_sensitive = false; };
-    MergeRows(Expression::Ptr source_present, Expression::Ptr target_present, Instructions matched,
-        Instructions not_matched, Instructions not_matched_by_source, bool check_cardinality, Attributes output, Ptr child);
-    MergeRows(Expression::Ptr source_present, Expression::Ptr target_present, Instructions matched,
-        Instructions not_matched, Instructions not_matched_by_source, bool check_cardinality, Attributes output, Ptr child, Options);
+private:
+    using StoredInstructions = std::vector<cppgc::Member<const Instruction>>;
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    using StoredFields = std::tuple<cppgc::Member<const Expression>, cppgc::Member<const Expression>,
+        StoredInstructions, StoredInstructions, StoredInstructions, bool, StoredOutput, bool>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<LogicalPlan>::PreparedChildren children;
+        StoredFields fields;
+    };
+    friend struct NodeFactory<MergeRows>;
+    static GCArgs prepare(PlanningOwnerAccess &, Expression::Ptr, Expression::Ptr, Instructions,
+        Instructions, Instructions, bool, Attributes, Ptr, Options);
+    static GCArgs prepare(PlanningOwnerAccess &access, Expression::Ptr source, Expression::Ptr target,
+        Instructions matched, Instructions not_matched, Instructions by_source, bool cardinality, Attributes output, Ptr child) {
+        return prepare(access, std::move(source), std::move(target), std::move(matched), std::move(not_matched),
+            std::move(by_source), cardinality, std::move(output), std::move(child), Options{});
+    }
+public:
+    MergeRows(PlanningOwnerAccess &, GCArgs &&) noexcept;
     inline static constexpr const char *row_id = "__row_id";
-    const Expression::Ptr &is_source_row_present() const { return source_present_; }
-    const Expression::Ptr &is_target_row_present() const { return target_present_; }
-    const Instructions &matched_instructions() const { return matched_; }
-    const Instructions &not_matched_instructions() const { return not_matched_; }
-    const Instructions &not_matched_by_source_instructions() const { return not_matched_by_source_; }
-    bool check_cardinality() const { return cardinality_; }
-    const Options &options() const { return options_; }
+    Expression::Ptr is_source_row_present() const;
+    Expression::Ptr is_target_row_present() const;
+    Instructions matched_instructions() const;
+    Instructions not_matched_instructions() const;
+    Instructions not_matched_by_source_instructions() const;
+    bool check_cardinality() const { return fields_.get<5>(); }
+    Options options() const { return {fields_.get<7>()}; }
     Instructions instructions() const;
     std::vector<Expressions> outputs() const;
-    Attributes output() const override { return output_; }
+    Attributes output() const override;
     AttributeSet produced_attributes() const override;
     AttributeSet references() const override;
+    void Trace(cppgc::Visitor *) const override;
     std::string node_name() const override { return "MergeRows"; }
     std::string simple_string(size_t max_fields = 25) const override;
     std::string arg_string(size_t) const override;
@@ -56,27 +73,32 @@ protected:
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const Expression::Ptr source_present_, target_present_;
-    const Instructions matched_, not_matched_, not_matched_by_source_;
-    const bool cardinality_; const Attributes output_; const Options options_;
-    mutable std::once_flag produced_once_, references_once_; mutable AttributeSet produced_, references_;
+    PlanningFields<cppgc::Member<const Expression>, cppgc::Member<const Expression>, StoredInstructions,
+        StoredInstructions, StoredInstructions, bool, StoredOutput, bool> fields_;
+    mutable PlanningFields<std::optional<AttributeSetStored>, std::optional<AttributeSetStored>> cache_;
 };
 class MergeRows::Instruction : public Unevaluable {
 public:
-    virtual const Ptr &condition() const = 0;
+    virtual Ptr condition() const = 0;
     virtual std::vector<Children> outputs() const = 0;
     bool nullable() const final { return false; }
     duckdb::LogicalType data_type() const final { return duckdb::LogicalType::SQLNULL; }
 protected:
-    Instruction() = default;
+    Instruction(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : Unevaluable(access, std::move(origin)) {}
 };
 class MergeRows::Keep final : public Instruction {
+private:
+    using StoredChildren = std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin; std::tuple<StoredChildren> fields; };
+    friend struct NodeFactory<Keep>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, Children);
 public:
-    Keep(Ptr condition, Children output);
-    const Children &children() const final { return children_; }
-    const Ptr &condition() const final { return children_[0]; }
-    Children output() const { return {children_.begin() + 1, children_.end()}; }
+    Keep(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningChildrenView<const Expression> children() const final { return this->member_view(fields_.get<0>()); }
+    Ptr condition() const final { return children()[0]; }
+    Children output() const;
     std::vector<Children> outputs() const final { return {output()}; }
+    void Trace(cppgc::Visitor *visitor) const override { Instruction::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Keep"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
@@ -85,30 +107,49 @@ protected:
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
-private: const Children children_;
+private:
+    PlanningFields<StoredChildren> fields_;
 };
 class MergeRows::Discard final : public UnaryLike<Instruction> {
+private:
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Instruction>::PreparedChildren children; };
+    friend struct NodeFactory<Discard>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr condition) {
+        Children raw_children{std::move(condition)};
+        auto origin = capture_origin();
+        return {std::move(origin), UnaryLike<Instruction>::prepare_children(access, std::move(raw_children))};
+    }
 public:
-    explicit Discard(Ptr condition) : UnaryLike<Instruction>(Children{std::move(condition)}) {}
-    const Ptr &condition() const final { return child(); }
+    Discard(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryLike<Instruction>(access, std::move(args.origin), std::move(args.children)) {}
+    Ptr condition() const final { return child(); }
     std::vector<Children> outputs() const final { return {}; }
     std::string node_name() const override { return "Discard"; }
     std::string arg_string(size_t max_fields) const override { return child()->simple_string(max_fields); }
     std::string code_arguments() const override { return child()->as_code(); }
     JsonFields json_fields() const override { return {}; }
 protected:
-    Ptr copy_with_children(Children children) const override { return std::make_shared<Discard>(children.at(0)); }
+    Ptr copy_with_children(Children children) const override {
+        auto access = CurrentAccess::get();
+        return NodeFactory<Discard>::make(access, children.at(0));
+    }
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
 };
 class MergeRows::Split final : public Instruction {
+private:
+    using StoredChildren = std::vector<cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin; std::tuple<size_t, StoredChildren> fields; };
+    friend struct NodeFactory<Split>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, Children, Children);
 public:
-    Split(Ptr condition, Children output, Children other_output);
-    const Children &children() const final { return children_; }
-    const Ptr &condition() const final { return children_[0]; }
+    Split(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningChildrenView<const Expression> children() const final { return this->member_view(fields_.get<1>()); }
+    Ptr condition() const final { return children()[0]; }
     Children output() const;
     Children other_output() const;
     std::vector<Children> outputs() const final { return {output(), other_output()}; }
+    void Trace(cppgc::Visitor *visitor) const override { Instruction::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Split"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
@@ -116,7 +157,8 @@ public:
 protected:
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const Expression &) const override;
-    size_t parameter_hash() const override { return output_count_; }
-private: const size_t output_count_; const Children children_;
+    size_t parameter_hash() const override { return fields_.get<0>(); }
+private:
+    PlanningFields<size_t, StoredChildren> fields_;
 };
 } // namespace cspark::catalyst

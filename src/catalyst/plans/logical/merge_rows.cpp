@@ -32,56 +32,187 @@ std::string expressions_string(const Expression::Children &expressions, size_t m
 }
 bool equal_expressions(const Expression::Children &a, const Expression::Children &b) { if (a.size() != b.size()) return false; for (size_t i = 0; i < a.size(); ++i) if (!a[i]->fast_equals(*b[i])) return false; return true; }
 }
-MergeRows::Keep::Keep(Ptr condition, Children output) : children_(combine(std::move(condition), std::move(output))) {}
-Expression::Ptr MergeRows::Keep::copy_with_children(Children c) const { return std::make_shared<Keep>(c.at(0), Children(c.begin() + 1, c.end())); }
-std::string MergeRows::Keep::arg_string(size_t max_fields) const { return expressions_string(children_, max_fields); }
-MergeRows::Split::Split(Ptr condition, Children output, Children other) : output_count_(output.size()), children_(combine(std::move(condition), std::move(output), other)) {}
-Expression::Children MergeRows::Split::output() const { return {children_.begin() + 1, children_.begin() + 1 + output_count_}; }
-Expression::Children MergeRows::Split::other_output() const { return {children_.begin() + 1 + output_count_, children_.end()}; }
-Expression::Ptr MergeRows::Split::copy_with_children(Children c) const { return std::make_shared<Split>(c.at(0), Children(c.begin() + 1, c.begin() + 1 + output_count_), Children(c.begin() + 1 + output_count_, c.end())); }
-bool MergeRows::Split::same_parameters(const Expression &e) const { return output_count_ == static_cast<const Split &>(e).output_count_; }
-std::string MergeRows::Split::arg_string(size_t max_fields) const { return expressions_string(children_, max_fields); }
-MergeRows::Split::JsonFields MergeRows::Split::json_fields() const { return {{"outputCount", std::to_string(output_count_)}}; }
-MergeRows::MergeRows(Expression::Ptr source, Expression::Ptr target, Instructions matched, Instructions not_matched, Instructions by_source, bool cardinality, Attributes output, Ptr child)
-    : MergeRows(std::move(source), std::move(target), std::move(matched), std::move(not_matched), std::move(by_source), cardinality, std::move(output), std::move(child), Options{}) {}
-MergeRows::MergeRows(Expression::Ptr source, Expression::Ptr target, Instructions matched, Instructions not_matched, Instructions by_source, bool cardinality, Attributes output, Ptr child, Options options)
-    : UnaryNode(std::move(child)), source_present_(std::move(source)), target_present_(std::move(target)), matched_(std::move(matched)), not_matched_(std::move(not_matched)), not_matched_by_source_(std::move(by_source)), cardinality_(cardinality), output_(std::move(output)), options_(options) {
-    if (!source_present_ || !target_present_) throw std::invalid_argument("null MergeRows presence expression");
-    for (const auto &i : instructions()) if (!i) throw std::invalid_argument("null MergeRows instruction");
-    for (const auto &a : output_) if (!a) throw std::invalid_argument("null MergeRows output");
+MergeRows::Keep::GCArgs MergeRows::Keep::prepare(PlanningOwnerAccess &access, Ptr condition, Children output) {
+    auto origin = capture_origin();
+    const auto children = combine(std::move(condition), std::move(output));
+    StoredChildren stored;
+    stored.reserve(children.size());
+    for (const auto &child : children) stored.push_back(access.member(child));
+    return {std::move(origin), {std::move(stored)}};
 }
-MergeRows::Instructions MergeRows::instructions() const { auto result = matched_; result.insert(result.end(), not_matched_.begin(), not_matched_.end()); result.insert(result.end(), not_matched_by_source_.begin(), not_matched_by_source_.end()); return result; }
-std::vector<LogicalPlan::Expressions> MergeRows::outputs() const { std::vector<Expressions> result; for (const auto &i : instructions()) { auto outputs = i->outputs(); result.insert(result.end(), outputs.begin(), outputs.end()); } return result; }
+MergeRows::Keep::Keep(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : Instruction(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+Expression::Children MergeRows::Keep::output() const {
+    const auto actual_children = children();
+    Children result;
+    for (size_t i=1; i<actual_children.size(); ++i) result.push_back(actual_children[i]);
+    return result;
+}
+Expression::Ptr MergeRows::Keep::copy_with_children(Children children) const {
+    auto condition = children.at(0);
+    auto access = CurrentAccess::get();
+    return NodeFactory<Keep>::make(access, std::move(condition), Children(children.begin()+1, children.end()));
+}
+std::string MergeRows::Keep::arg_string(size_t max_fields) const {
+    const auto actual_children = children();
+    return expressions_string(Children(actual_children.begin(), actual_children.end()), max_fields);
+}
+MergeRows::Split::GCArgs MergeRows::Split::prepare(PlanningOwnerAccess &access, Ptr condition, Children output, Children other) {
+    auto origin = capture_origin();
+    const auto output_count = output.size();
+    const auto children = combine(std::move(condition), std::move(output), other);
+    StoredChildren stored;
+    stored.reserve(children.size());
+    for (const auto &child : children) stored.push_back(access.member(child));
+    return {std::move(origin), {output_count, std::move(stored)}};
+}
+MergeRows::Split::Split(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : Instruction(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
+Expression::Children MergeRows::Split::output() const {
+    const auto actual_children = children();
+    Children result;
+    for (size_t i=1; i<1+fields_.get<0>(); ++i) result.push_back(actual_children[i]);
+    return result;
+}
+Expression::Children MergeRows::Split::other_output() const {
+    const auto actual_children = children();
+    Children result;
+    for (size_t i=1+fields_.get<0>(); i<actual_children.size(); ++i) result.push_back(actual_children[i]);
+    return result;
+}
+Expression::Ptr MergeRows::Split::copy_with_children(Children children) const {
+    auto condition = children.at(0);
+    auto access = CurrentAccess::get();
+    const auto middle = children.begin()+1+fields_.get<0>();
+    return NodeFactory<Split>::make(access, std::move(condition), Children(children.begin()+1, middle), Children(middle, children.end()));
+}
+bool MergeRows::Split::same_parameters(const Expression &e) const { return fields_.get<0>() == static_cast<const Split &>(e).fields_.get<0>(); }
+std::string MergeRows::Split::arg_string(size_t max_fields) const {
+    const auto actual_children = children();
+    return expressions_string(Children(actual_children.begin(), actual_children.end()), max_fields);
+}
+MergeRows::Split::JsonFields MergeRows::Split::json_fields() const { return {{"outputCount", std::to_string(fields_.get<0>())}}; }
+MergeRows::GCArgs MergeRows::prepare(PlanningOwnerAccess &access, Expression::Ptr source, Expression::Ptr target,
+        Instructions matched, Instructions not_matched, Instructions by_source, bool cardinality, Attributes output, Ptr child, Options options) {
+    Children raw_children{std::move(child)};
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, std::move(raw_children));
+    if (!source || !target) throw std::invalid_argument("null MergeRows presence expression");
+    // Keep the original matched / not-matched / by-source null-check order.
+    for (const auto *instructions : {&matched, &not_matched, &by_source})
+        for (const auto &instruction : *instructions) if (!instruction) throw std::invalid_argument("null MergeRows instruction");
+    for (const auto &a : output) if (!a) throw std::invalid_argument("null MergeRows output");
+    const auto store_instructions = [&](const Instructions &instructions) {
+        StoredInstructions stored;
+        stored.reserve(instructions.size());
+        for (const auto &instruction : instructions) stored.push_back(access.member(instruction));
+        return stored;
+    };
+    StoredOutput stored_output;
+    stored_output.reserve(output.size());
+    for (const auto &a : output) stored_output.push_back(access.member(a));
+    return {std::move(origin), std::move(children), {access.member(source), access.member(target),
+        store_instructions(matched), store_instructions(not_matched), store_instructions(by_source),
+        cardinality, std::move(stored_output), options.case_sensitive}};
+}
+MergeRows::MergeRows(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)),
+      cache_(std::tuple<std::optional<AttributeSetStored>, std::optional<AttributeSetStored>>{}) {}
+void MergeRows::Trace(cppgc::Visitor *visitor) const { UnaryNode::Trace(visitor); fields_.Trace(visitor); cache_.Trace(visitor); }
+Expression::Ptr MergeRows::is_source_row_present() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+Expression::Ptr MergeRows::is_target_row_present() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
+MergeRows::Instructions MergeRows::matched_instructions() const { auto access = CurrentAccess::get(); return FieldRead<StoredInstructions>::read(access, fields_.get<2>()); }
+MergeRows::Instructions MergeRows::not_matched_instructions() const { auto access = CurrentAccess::get(); return FieldRead<StoredInstructions>::read(access, fields_.get<3>()); }
+MergeRows::Instructions MergeRows::not_matched_by_source_instructions() const { auto access = CurrentAccess::get(); return FieldRead<StoredInstructions>::read(access, fields_.get<4>()); }
+LogicalPlan::Attributes MergeRows::output() const { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<6>()); }
+MergeRows::Instructions MergeRows::instructions() const {
+    auto result = matched_instructions();
+    const auto not_matched = not_matched_instructions(), by_source = not_matched_by_source_instructions();
+    result.insert(result.end(), not_matched.begin(), not_matched.end()); result.insert(result.end(), by_source.begin(), by_source.end());
+    return result;
+}
+std::vector<LogicalPlan::Expressions> MergeRows::outputs() const {
+    std::vector<Expressions> result;
+    for (const auto &instruction : instructions()) { auto outputs = instruction->outputs(); result.insert(result.end(), outputs.begin(), outputs.end()); }
+    return result;
+}
 AttributeSet MergeRows::produced_attributes() const {
-    std::call_once(produced_once_, [&] { const auto input = input_set(); for (const auto &a : output_) if (!input.contains(*a)) produced_ = produced_.added(a); }); return produced_;
+    auto access = CurrentAccess::get();
+    auto &cached = cache_.get<0>();
+    if (!cached) {
+        const auto input = input_set();
+        AttributeSet produced;
+        for (const auto &a : output()) if (!input.contains(*a)) produced = produced.added(a);
+        auto stored = FieldCodec<AttributeSet>::store(access, std::move(produced));
+        cached.emplace(std::move(stored));
+    }
+    return FieldRead<AttributeSetStored>::read(access, *cached);
 }
 AttributeSet MergeRows::references() const {
-    std::call_once(references_once_, [&] {
+    auto access = CurrentAccess::get();
+    auto &cached = cache_.get<1>();
+    if (!cached) {
         Expressions used;
-        if (cardinality_) {
+        if (check_cardinality()) {
             AttributePtr row;
-            for (const auto &a : child()->output()) if (options_.case_sensitive ? a->name() == row_id : duckdb::StringUtil::Lower(a->name()) == row_id) { row = a; break; }
-            if (!row) throw std::logic_error("Cannot find row ID attr"); used.push_back(row);
+            for (const auto &a : child()->output())
+                if (options().case_sensitive ? a->name() == row_id : duckdb::StringUtil::Lower(a->name()) == row_id) { row = a; break; }
+            if (!row) throw std::logic_error("Cannot find row ID attr");
+            used.push_back(row);
         }
-        const auto &exprs = expressions(); used.insert(used.end(), exprs.begin(), exprs.end());
-        references_ = AttributeSet::from_expressions(used).difference(produced_attributes());
-    }); return references_;
+        const auto exprs = expressions(); used.insert(used.end(), exprs.begin(), exprs.end());
+        auto result = AttributeSet::from_expressions(used).difference(produced_attributes());
+        auto stored = FieldCodec<AttributeSet>::store(access, std::move(result));
+        cached.emplace(std::move(stored));
+    }
+    return FieldRead<AttributeSetStored>::read(access, *cached);
 }
 LogicalPlan::Expressions MergeRows::expression_arguments() const {
-    Expressions result{source_present_, target_present_}; for (const auto &i : instructions()) result.push_back(i);
-    result.insert(result.end(), output_.begin(), output_.end()); return result;
+    Expressions result{is_source_row_present(), is_target_row_present()};
+    for (const auto &instruction : instructions()) result.push_back(instruction);
+    const auto attributes = output(); result.insert(result.end(), attributes.begin(), attributes.end());
+    return result;
 }
-LogicalPlan::Ptr MergeRows::copy_with_children(Children children) const { return std::make_shared<MergeRows>(source_present_, target_present_, matched_, not_matched_, not_matched_by_source_, cardinality_, output_, children.at(0), options_); }
+LogicalPlan::Ptr MergeRows::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
+    return NodeFactory<MergeRows>::make(access, is_source_row_present(), is_target_row_present(), matched_instructions(),
+        not_matched_instructions(), not_matched_by_source_instructions(), check_cardinality(), output(), children.at(0), options());
+}
 LogicalPlan::Ptr MergeRows::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != expression_arguments().size()) throw std::invalid_argument("MergeRows expression field arity"); size_t offset = 2;
-    auto take = [&](size_t count) { Instructions result; for (size_t i = 0; i < count; ++i) { auto instruction = std::dynamic_pointer_cast<const Instruction>(expressions.at(offset++)); if (!instruction) throw std::invalid_argument("MergeRows requires Instruction"); result.push_back(std::move(instruction)); } return result; };
-    auto matched = take(matched_.size()); auto not_matched = take(not_matched_.size()); auto by_source = take(not_matched_by_source_.size()); Attributes output;
-    for (; offset < expressions.size(); ++offset) { auto a = std::dynamic_pointer_cast<const Attribute>(expressions[offset]); if (!a) throw std::invalid_argument("MergeRows requires output Attribute"); output.push_back(std::move(a)); }
-    return std::make_shared<MergeRows>(expressions[0], expressions[1], std::move(matched), std::move(not_matched), std::move(by_source), cardinality_, std::move(output), child(), options_);
+    if (expressions.size() != expression_arguments().size()) throw std::invalid_argument("MergeRows expression field arity");
+    size_t offset = 2;
+    auto access = CurrentAccess::get();
+    const auto take = [&](size_t count) {
+        Instructions result;
+        for (size_t i=0; i<count; ++i) {
+            auto instruction = access.cast<const Instruction>(expressions.at(offset++));
+            if (!instruction) throw std::invalid_argument("MergeRows requires Instruction");
+            result.push_back(std::move(instruction));
+        }
+        return result;
+    };
+    auto matched = take(fields_.get<2>().size()), not_matched = take(fields_.get<3>().size()), by_source = take(fields_.get<4>().size());
+    Attributes output;
+    for (; offset<expressions.size(); ++offset) {
+        auto a = access.cast<const Attribute>(expressions[offset]);
+        if (!a) throw std::invalid_argument("MergeRows requires output Attribute");
+        output.push_back(std::move(a));
+    }
+    return NodeFactory<MergeRows>::make(access, expressions[0], expressions[1], std::move(matched), std::move(not_matched),
+        std::move(by_source), check_cardinality(), std::move(output), child(), options());
 }
-bool MergeRows::same_parameters(const LogicalPlan &p) const { const auto &o = static_cast<const MergeRows &>(p); return cardinality_ == o.cardinality_ && matched_.size() == o.matched_.size() && not_matched_.size() == o.not_matched_.size() && not_matched_by_source_.size() == o.not_matched_by_source_.size() && equal_expressions(expression_arguments(), o.expression_arguments()); }
-size_t MergeRows::parameter_hash() const { size_t hash = cardinality_; for (const auto &e : expression_arguments()) hash ^= e->hash_code() + (hash << 6) + (hash >> 2); hash ^= matched_.size() + (not_matched_.size() << 4); return hash; }
-std::string MergeRows::arg_string(size_t max_fields) const { return expressions_string(Expressions(output_.begin(), output_.end()), max_fields); }
+bool MergeRows::same_parameters(const LogicalPlan &p) const {
+    const auto &other = static_cast<const MergeRows &>(p);
+    return check_cardinality()==other.check_cardinality() && fields_.get<2>().size()==other.fields_.get<2>().size() &&
+        fields_.get<3>().size()==other.fields_.get<3>().size() && fields_.get<4>().size()==other.fields_.get<4>().size() &&
+        equal_expressions(expression_arguments(), other.expression_arguments());
+}
+size_t MergeRows::parameter_hash() const {
+    size_t hash = check_cardinality();
+    for (const auto &e : expression_arguments()) hash ^= e->hash_code() + (hash << 6) + (hash >> 2);
+    hash ^= fields_.get<2>().size() + (fields_.get<3>().size() << 4); return hash;
+}
+std::string MergeRows::arg_string(size_t max_fields) const { const auto attributes = output(); return expressions_string(Expressions(attributes.begin(), attributes.end()), max_fields); }
 std::string MergeRows::simple_string(size_t max_fields) const { return "MergeRows" + arg_string(max_fields); }
-MergeRows::JsonFields MergeRows::json_fields() const { return {{"checkCardinality", cardinality_ ? "true" : "false"}, {"matchedCount", std::to_string(matched_.size())}, {"notMatchedCount", std::to_string(not_matched_.size())}, {"notMatchedBySourceCount", std::to_string(not_matched_by_source_.size())}}; }
+MergeRows::JsonFields MergeRows::json_fields() const { return {{"checkCardinality", check_cardinality() ? "true" : "false"}, {"matchedCount", std::to_string(fields_.get<2>().size())}, {"notMatchedCount", std::to_string(fields_.get<3>().size())}, {"notMatchedBySourceCount", std::to_string(fields_.get<4>().size())}}; }
 } // namespace cspark::catalyst
