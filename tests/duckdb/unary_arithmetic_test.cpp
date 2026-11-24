@@ -1,4 +1,6 @@
 #include <cmath>
+#include "cspark/execution/planning_heap.hpp"
+#include "../planning_fixture.hpp"
 #include "cspark/native_planning/catalyst_arithmetic.hpp"
 
 #include "cspark/catalyst/expressions/complex_type_extractors.hpp"
@@ -28,39 +30,78 @@
 #include <iostream>
 namespace {
 namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+using cspark::test::planning_node;
+using cspark::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
-auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return std::make_shared<c::AttributeReference>(name,type,nullable);}
-Expr literal(d::Value value){return std::make_shared<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
-auto project(Expr value,Plan child){return std::make_shared<c::Project>(c::Project::ProjectList{std::make_shared<c::Alias>(value,"result")},child);}
-Expr value(Plan plan){return std::dynamic_pointer_cast<const c::Alias>(std::dynamic_pointer_cast<const c::Project>(plan)->project_list()[0])->child();}
+auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType::INTEGER){return planning_node<c::AttributeReference>(name,type,nullable);}
+Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}Expr null(){return literal(d::Value(d::LogicalType::INTEGER));}
+auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
+Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
     d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
+    using Stored = typename c::FieldCodec<Attrs>::Stored;
+    struct GCArgs { GCBase base; c::PlanningFields<Stored> fields; };
+    friend struct c::NodeFactory<Input>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Attrs output) {
+        auto base = prepare_base(access);
+        auto stored = c::FieldCodec<Attrs>::store(access, output);
+        return {std::move(base), c::PlanningFields<Stored>(std::make_tuple(std::move(stored)))};
+    }
 public:
-    explicit Input(Attrs output):output_(std::move(output)){}
-    Attributes output()const override{return output_;}c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
+    Input(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
+    Attributes output()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+    c::PartitioningPtr output_partitioning()const override{return c::SinglePartition::instance();}
     std::string node_name()const override{return "PushdownTaskInput";}std::string arg_string(size_t)const override{return {};}
     std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return std::make_shared<Input>(output_);}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"input leaf arity");return planning_node<Input>(output());}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"input expressions");return copy_with_children({});}
-    bool same_parameters(const e::SparkPlan &other)const override{return output_==static_cast<const Input&>(other).output_;}
-    size_t parameter_hash()const override{return output_.size();}
-    BatchRDDPtr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
-private:const Attrs output_;
+    bool same_parameters(const e::SparkPlan &other)const override{return output()==static_cast<const Input&>(other).output();}
+    size_t parameter_hash()const override{return output().size();}
+    e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
+private:const c::PlanningFields<Stored> fields_;
 };
 class Inputs final:public e::SparkStrategy{
 public:
-    std::vector<std::pair<Plan,e::SparkPlan::Ptr>> bindings;
-    Candidates apply(const Plan &logical)const override{for(const auto &binding:bindings)if(binding.first==logical)return {binding.second};return {};}
+    using Bindings=std::vector<std::pair<Plan,e::SparkPlan::Ptr>>;
+private:
+    using Stored=typename c::FieldCodec<Bindings>::Stored;
+    struct GCArgs { c::PlanningFields<Stored> fields; };
+    friend struct c::NodeFactory<Inputs>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,const Bindings &bindings){
+        return {c::PlanningFields<Stored>(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};
+    }
+public:
+    Inputs(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{SparkStrategy::Trace(visitor);fields_.Trace(visitor);}
+    Candidates apply(const Plan &logical)const override{
+        auto access=e::CurrentAccess::get();
+        for(const auto &binding:c::FieldRead<Stored>::read(access,fields_.get<0>()))if(binding.first==logical)return {binding.second};
+        return {};
+    }
+private:const c::PlanningFields<Stored> fields_;
 };
 class Planner final:public e::SparkPlanner{
-public:std::vector<StrategyPtr> configured;std::vector<StrategyPtr> strategies()const override{return configured;}
+    using Strategies=std::vector<StrategyPtr>;
+    using Stored=typename c::FieldCodec<Strategies>::Stored;
+    struct GCArgs { c::PlanningFields<Stored> fields; };
+    friend struct c::NodeFactory<Planner>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,const Strategies &strategies){
+        return {c::PlanningFields<Stored>(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};
+    }
+public:
+    Planner(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
+    std::vector<StrategyPtr> strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
+private:const c::PlanningFields<Stored> fields_;
 };
 d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
@@ -72,8 +113,8 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
-    auto input_plan=std::make_shared<Input>(leaf->output());auto inputs=std::make_shared<Inputs>();inputs->bindings={{leaf,input_plan}};
-    auto planner=std::make_shared<Planner>();planner->configured={inputs,std::make_shared<e::BasicOperators>()};auto prepared=e::exchange::EnsureRequirements().apply(planner->plan(logical).next());
+    auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
+    auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
     uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
     cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
     auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
@@ -85,7 +126,7 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 
 
-auto bind_arithmetic(Fixture &f, const std::shared_ptr<const c::UnaryArithmeticExpression> &expression) {
+auto bind_arithmetic(Fixture &f, const e::PlanningBorrow<const c::UnaryArithmeticExpression> &expression) {
     return cspark::bind_native_unary_arithmetic(f.connection, expression);
 }
 void matrix(Fixture &f) {
@@ -94,9 +135,9 @@ void matrix(Fixture &f) {
         const auto values = "(VALUES (CAST(1 AS " + type_sql + ")),(CAST(NULL AS " + type_sql + ")),(CAST(0 AS " + type_sql + ")),(CAST(1 AS " + type_sql + "))) t(v)";
         auto input = f.connection.Query("SELECT v FROM " + values); check(!input->HasError(), "native input fixture");
         const auto type = input->GetTypes()[0]; auto v = attr("v", true, type);
-        Plan leaf = std::make_shared<c::LocalRelation>(Attrs{v}); Rows rows;
+        Plan leaf = planning_node<c::LocalRelation>(Attrs{v}); Rows rows;
         for (size_t i=0;i<input->RowCount();++i) rows.push_back({input->Collection().GetValue(0,i)});
-        std::vector<Expr> expressions{bind_arithmetic(f,std::make_shared<c::UnaryMinus>(v)),bind_arithmetic(f,std::make_shared<c::Abs>(v)),std::make_shared<c::UnaryPositive>(v)};
+        std::vector<Expr> expressions{bind_arithmetic(f,planning_node<c::UnaryMinus>(v)),bind_arithmetic(f,planning_node<c::Abs>(v)),planning_node<c::UnaryPositive>(v)};
         const std::vector<std::string> sql{"-v","abs(v)","+v"};
         for (size_t n=0;n<expressions.size();++n) {
             auto oracle = f.connection.Query("SELECT " + sql[n] + " FROM " + values); oracle->Complete();
@@ -115,70 +156,77 @@ void matrix(Fixture &f) {
     }
 }
 class Lookalike final : public c::NativeUnaryArithmeticDefinition {
+    using Fields=c::PlanningFields<cppgc::Member<const c::NativeUnaryArithmeticDefinition>>;
+    struct GCArgs{Fields fields;};
+    friend struct c::NodeFactory<Lookalike>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,e::PlanningBorrow<const c::NativeUnaryArithmeticDefinition> original){
+        return {Fields(std::make_tuple(access.member(original)))};
+    }
+    auto original()const{auto access=e::CurrentAccess::get();return access.local(fields_.get<0>());}
 public:
-    explicit Lookalike(std::shared_ptr<const c::NativeUnaryArithmeticDefinition> original) : original_(std::move(original)) {}
-    c::UnaryArithmeticKind kind() const override { return original_->kind(); }
-    bool fail_on_error() const override { return original_->fail_on_error(); }
-    bool null_intolerant() const override { return original_->null_intolerant(); }
-    std::vector<c::AnnotatedType> input_types() const override { return original_->input_types(); }
-    const c::AnnotatedType &result_type() const override { return original_->result_type(); }
-    const std::string &debug_name() const override { return original_->debug_name(); }
-    bool deterministic() const override { return original_->deterministic(); }
-    bool throwable() const override { return original_->throwable(); }
+    Lookalike(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:NativeUnaryArithmeticDefinition(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *visitor)const override{NativeUnaryArithmeticDefinition::Trace(visitor);fields_.Trace(visitor);}
+    c::UnaryArithmeticKind kind() const override { return original()->kind(); }
+    bool fail_on_error() const override { return original()->fail_on_error(); }
+    bool null_intolerant() const override { return original()->null_intolerant(); }
+    std::vector<c::AnnotatedType> input_types() const override { return original()->input_types(); }
+    const c::AnnotatedType &result_type() const override { return original()->result_type(); }
+    const std::string &debug_name() const override { return original()->debug_name(); }
+    bool deterministic() const override { return original()->deterministic(); }
+    bool throwable() const override { return original()->throwable(); }
     bool equals(const c::NativeScalarFunction &other) const override { return this == &other; }
-    size_t hash_code() const override { return original_->hash_code(); }
-private:
-    const std::shared_ptr<const c::NativeUnaryArithmeticDefinition> original_;
+    size_t hash_code() const override { return original()->hash_code(); }
+private:const Fields fields_;
 };
 void boundaries(Fixture &f) {
-    auto v=attr("v",false);auto raw=std::make_shared<c::Abs>(v);check(!raw->resolved(),"unbound arithmetic is unresolved");
+    auto v=attr("v",false);auto raw=planning_node<c::Abs>(v);check(!raw->resolved(),"unbound arithmetic is unresolved");
     auto abs=bind_arithmetic(f,raw);check(abs->resolved()&&abs->nullable()&&abs->null_intolerant()&&abs->deterministic(),"native unary facts");
-    check(!abs->fast_equals(*bind_arithmetic(f,std::make_shared<c::UnaryMinus>(v))),"arithmetic kinds have distinct identities");
-    auto stale=std::dynamic_pointer_cast<const c::UnaryArithmeticExpression>(abs->with_new_children({attr("different",true,d::LogicalType::DOUBLE)}));
+    check(!abs->fast_equals(*bind_arithmetic(f,planning_node<c::UnaryMinus>(v))),"arithmetic kinds have distinct identities");
+    auto stale=planning_cast<const c::UnaryArithmeticExpression>(abs->with_new_children({attr("different",true,d::LogicalType::DOUBLE)}));
     check(!stale->resolved()&&!stale->binding_matches_input(),"changed type invalidates binding");
     rejects([&]{cspark::restore_native_unary_arithmetic(f.connection,*stale);},"valid native definition provider");
-    auto legacy=std::make_shared<c::Abs>(v,false);check(!legacy->fast_equals(*raw),"failOnError participates in identity");
+    auto legacy=planning_node<c::Abs>(v,false);check(!legacy->fast_equals(*raw),"failOnError participates in identity");
     rejects([&]{bind_arithmetic(f,legacy);},"legacy unary overflow mode");
-    check(!std::make_shared<c::Abs>(v,false,abs->function())->binding_matches_input(),"native error mode cannot be reused for legacy descriptor");
-    rejects([&]{bind_arithmetic(f,std::make_shared<c::UnaryMinus>(attr("text",true,d::LogicalType::VARCHAR)));},"prepared numeric or interval");
-    auto alias=std::make_shared<c::UnaryMinus>(number(3));alias->set_tag_value(c::UnaryMinus::FUNC_ALIAS,std::string("negative"));
+    check(!planning_node<c::Abs>(v,false,abs->function())->binding_matches_input(),"native error mode cannot be reused for legacy descriptor");
+    rejects([&]{bind_arithmetic(f,planning_node<c::UnaryMinus>(attr("text",true,d::LogicalType::VARCHAR)));},"prepared numeric or interval");
+    auto alias=planning_node<c::UnaryMinus>(number(3));alias->set_tag_value(c::UnaryMinus::FUNC_ALIAS,std::string("negative"));
     check(alias->sql()=="negative(3)","source alias SQL rendering");
     check(bind_arithmetic(f,alias)->get_tag_value(c::UnaryMinus::FUNC_ALIAS)==std::optional<std::string>("negative"),"binding preserves tags");
-    auto positive=std::make_shared<c::UnaryPositive>(v);check(positive->replacement()==v&&positive->data_type()==v->data_type()&&!positive->nullable(),"source RuntimeReplaceable identity");
+    auto positive=planning_node<c::UnaryPositive>(v);check(positive->replacement()==v&&positive->data_type()==v->data_type()&&!positive->nullable(),"source RuntimeReplaceable identity");
     check(positive->canonicalized()->semantic_equals(*v->canonicalized()),"UnaryPositive canonicalizes to child");
-    auto fake = std::make_shared<c::Abs>(v, true, std::make_shared<Lookalike>(abs->function()));
+    auto fake = planning_node<c::Abs>(v, true, planning_node<Lookalike>(abs->function()));
     check(fake->resolved(), "lookalike can describe public planning facts");
     cspark::CatalystExpressionCompiler matching(f.connection, c::AttributeSeq({v}));
     rejects([&] { matching.compile(fake); }, "valid native definition provider");
     auto negative_zero = f.connection.Query("SELECT '-0.0'::DOUBLE")->Collection().GetValue(0,0);
     check(std::signbit(negative_zero.GetValue<double>()), "native negative-zero fixture");
-    auto absolute_zero = f.compiler.evaluate_constant(bind_arithmetic(f, std::make_shared<c::Abs>(std::make_shared<c::Literal>(negative_zero))));
+    auto absolute_zero = f.compiler.evaluate_constant(bind_arithmetic(f, planning_node<c::Abs>(planning_node<c::Literal>(negative_zero))));
     check(!std::signbit(absolute_zero.GetValue<double>()), "native abs clears negative-zero sign");
 
     for (const auto &type : std::vector<d::LogicalType>{d::LogicalType::TINYINT,d::LogicalType::SMALLINT,d::LogicalType::INTEGER,d::LogicalType::BIGINT}) {
-        auto minimum=d::Value::MinimumValue(type);auto literal=std::make_shared<c::Literal>(minimum);
-        auto negated=bind_arithmetic(f,std::make_shared<c::UnaryMinus>(literal));
-        check(dynamic_cast<const c::Cast *>(negated->child().get()),"constant minimum negation publishes native widening as LP Cast");
+        auto minimum=d::Value::MinimumValue(type);auto literal=planning_node<c::Literal>(minimum);
+        auto negated=bind_arithmetic(f,planning_node<c::UnaryMinus>(literal));
+        check(dynamic_cast<const c::Cast *>(negated->child().operator->()),"constant minimum negation publishes native widening as LP Cast");
         auto oracle=f.connection.Query("SELECT -CAST("+minimum.ToSQLString()+" AS "+type.ToString()+")");check(!oracle->HasError(),"native constant widening oracle");
         check(negated->data_type().EqualsIncludingCollation(oracle->GetTypes()[0])&&d::Value::NotDistinctFrom(f.compiler.evaluate_constant(negated),oracle->Collection().GetValue(0,0)),"native minimum literal type/value follows engine resolver");
-        auto column=attr("minimum",true,type);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{column});
-        for(const auto &expression:std::vector<Expr>{bind_arithmetic(f,std::make_shared<c::UnaryMinus>(column)),bind_arithmetic(f,std::make_shared<c::Abs>(column))})
+        auto column=attr("minimum",true,type);Plan leaf=planning_node<c::LocalRelation>(Attrs{column});
+        for(const auto &expression:std::vector<Expr>{bind_arithmetic(f,planning_node<c::UnaryMinus>(column)),bind_arithmetic(f,planning_node<c::Abs>(column))})
             rejects([&]{execute_branch(f,project(expression,leaf),leaf,Rows{{minimum}});},"Overflow");
     }
     // Replacement of a bound slot by a composite child must not rewrite that
     // child's own input references a second time.
-    auto condition=attr("condition",true,d::LogicalType::BOOLEAN);Plan leaf=std::make_shared<c::LocalRelation>(Attrs{condition,v});
-    auto nested=bind_arithmetic(f,std::make_shared<c::Abs>(std::make_shared<c::If>(condition,v,number(-5))));
+    auto condition=attr("condition",true,d::LogicalType::BOOLEAN);Plan leaf=planning_node<c::LocalRelation>(Attrs{condition,v});
+    auto nested=bind_arithmetic(f,planning_node<c::Abs>(planning_node<c::If>(condition,v,number(-5))));
     Rows rows{{d::Value(true),d::Value::INTEGER(-3)},{d::Value(false),d::Value::INTEGER(-3)}};
     check(execute_branch(f,project(nested,leaf),leaf,rows)==std::vector<std::string>{"3","5"},"composite child uses actual Task input slots");
     auto interval=f.connection.Query("SELECT INTERVAL '-2 days'")->Collection().GetValue(0,0);
-    auto interval_literal=std::make_shared<c::Literal>(interval);
-    check(f.compiler.evaluate_constant(std::make_shared<c::UnaryPositive>(interval_literal))==interval,"source positive replacement supports interval without native plus overload");
-    rejects([&]{bind_arithmetic(f,std::make_shared<c::Abs>(interval_literal));},"No function matches");
-    auto negate_interval=bind_arithmetic(f,std::make_shared<c::UnaryMinus>(interval_literal));
+    auto interval_literal=planning_node<c::Literal>(interval);
+    check(f.compiler.evaluate_constant(planning_node<c::UnaryPositive>(interval_literal))==interval,"source positive replacement supports interval without native plus overload");
+    rejects([&]{bind_arithmetic(f,planning_node<c::Abs>(interval_literal));},"No function matches");
+    auto negate_interval=bind_arithmetic(f,planning_node<c::UnaryMinus>(interval_literal));
     check(f.compiler.evaluate_constant(negate_interval)==f.connection.Query("SELECT -INTERVAL '-2 days'")->Collection().GetValue(0,0),"native interval negation");
-    Expr frozen;{Fixture producer;frozen=bind_arithmetic(producer,std::make_shared<c::Abs>(number(-2)));}
-    Fixture consumer;check(frozen->fast_equals(*bind_arithmetic(consumer,std::make_shared<c::Abs>(number(-2))))&&consumer.compiler.evaluate_constant(frozen)==d::Value::INTEGER(2),"cross-instance frozen arithmetic restore and identity");
+    Expr frozen;{Fixture producer;frozen=bind_arithmetic(producer,planning_node<c::Abs>(number(-2)));}
+    Fixture consumer;check(frozen->fast_equals(*bind_arithmetic(consumer,planning_node<c::Abs>(number(-2))))&&consumer.compiler.evaluate_constant(frozen)==d::Value::INTEGER(2),"cross-instance frozen arithmetic restore and identity");
     auto setting=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"native arithmetic dialect fixture");
     rejects([&]{cspark::restore_native_unary_arithmetic(consumer.connection,static_cast<const c::UnaryArithmeticExpression &>(*frozen));},"binding environment changed");
 
@@ -186,4 +234,4 @@ void boundaries(Fixture &f) {
     rejects([&]{consumer.compiler.compile(frozen);},"binding environment changed");
 }
 } // namespace
-int main(){try{Fixture f;matrix(f);boundaries(f);std::cout<<"Unary arithmetic source descriptions and native Tasks passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){Fixture f;matrix(f);boundaries(f);});host.close();std::cout<<"Unary arithmetic source descriptions and native Tasks passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
