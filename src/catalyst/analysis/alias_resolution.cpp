@@ -58,7 +58,7 @@ Expression::Ptr AliasResolution::resolve(const PlanningBorrow<const UnresolvedAl
     }
     if (dynamic_cast<const ExtractValue *>(&*child) && extract_only(child))
         return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, to_pretty_sql(child)); }();
-    if (alias->alias_function()) return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, (*alias->alias_function())(child)); }();
+    if (alias->alias_function()) return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, alias->alias_function()(child)); }();
     if (dynamic_cast<const Literal *>(&*child)) return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, to_pretty_sql(child)); }();
     return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Alias>::make(planning_access, child, to_pretty_sql(child), ExprId::new_expr_id(), std::vector<std::string>{},
         MetadataBuilder().put(auto_generated_alias, std::string("true")).build()); }();
