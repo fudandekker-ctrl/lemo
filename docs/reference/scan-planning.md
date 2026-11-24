@@ -2,6 +2,8 @@
 
 > 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](../design/README.md)为准，不据本文旧实现另定架构。
 
+整图隔离迁移中的 [fixed Scan provider](../../src/native_planning/fixed_scan.cpp)使用显式 owner 参数与 `NativeFixedSplitProvider` typed closure；默认分片和显式空策略拒绝仍分开。NativeFixedInput、Scan、Batch 与 InputPartition 是同一真实规划图内的 managed 实例，原固定目录仅从纯值 TableCatalog 创建内部原生 payload，Scan/partition 以 Member 保留同一个 input。范围只派生一次，策略结果仍先完整覆盖验证再发布 partition，失败不缓存；成功缓存仍归 BatchScanExec。此处不更改分片算法、reader 或 Task wire；规划外消费者继续从既有 `native_fixed_uri_input` 导出纯值 artifact，不跨 GC 持有规划 Borrow。源码尚未构建或运行，不能把历史扫描结果当作该存储迁移的验证。
+
 ## 数据流与接口
 
 生产 NativeQuery 经 PhysicalPlan 的固定范围 provider 生成来源分区。默认启用固定 Parquet row group 分片和已知大小整文件打包：`TableDefinition.file_row_groups/file_statistics` 已有页脚事实进入 `SourceRange.row_groups`，master 的 `parquet_source_partitions` 先将同一文件 occurrence 内连续、完整的 row group 按压缩字节目标组合，再保持该文件原切片数、按累计压缩字节的均分位置选择最近合法行组边界；仅在最大切片减小，或最大值不变而最小值增大时采用新边界。新最大值不超过原最大值，单个超目标行组仍不可分；累计字节溢出、无改善或容量超限保持原切法/既有回退。不跨文件合并行范围，不改变扫描并行度参考或资源配额。随后 `pack_source_partitions` 对同一Source中大小已知的完整文件按大小稳定降序、Next Fit Decreasing装箱，再沿现有 SourceSplitProvider、RDD、Stage/Task 展开。`SourceRange.file_bytes`只来自已有固定文件存储大小；未知不置零，也不以解码内存或行数推导文件大小。不在规划时追加业务扫描或重新加载 latest；不新增执行阶段、Task 线协议或 Worker 扫描内核。
