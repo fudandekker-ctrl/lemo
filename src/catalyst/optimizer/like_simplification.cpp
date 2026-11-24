@@ -217,7 +217,8 @@ private:
 
 LogicalPlan::Ptr LikeSimplification::apply(const LogicalPlan::Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null LikeSimplification plan");
-    const Rewriter rewriter(bindings());
+    const auto binding_snapshot = bindings();
+    const Rewriter rewriter(binding_snapshot);
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::LIKE_FAMLIY);
     }, rule_id(), [&](const Expression::Ptr &expression) { return rewriter.rewrite(expression); });
