@@ -19,9 +19,9 @@
 #include "cspark/catalyst/analysis/analysis_exception.hpp"
 #include <unordered_set>
 namespace cspark::catalyst {
-void ExpressionIdAssigner::create_mapping(const LogicalPlan::Attributes &output,std::optional<LogicalPlan::Attributes> old) {
-    auto &entry=mapping_stack_.back();
-    if (entry.mapping) throw CatalystInternalError("Attempt to overwrite existing mapping",{});
+void ExpressionIdAssigner::create_mapping(const LogicalPlan::Attributes &output,std::optional<LogicalPlan::Attributes> old) const {
+    auto &entry=fields_.get<0>().back();
+    if (std::get<0>(entry)) throw CatalystInternalError("Attempt to overwrite existing mapping",{});
     Mapping mapping;
     if (old) {
         if (old->size()!=output.size()) throw CatalystInternalError("Outputs have different lengths",{});
@@ -30,24 +30,24 @@ void ExpressionIdAssigner::create_mapping(const LogicalPlan::Attributes &output,
             mapping.insert_or_assign(output[i]->expr_id(),output[i]->expr_id());
         }
     } else for (const auto &a:output) mapping.insert_or_assign(a->expr_id(),a->expr_id());
-    entry.mapping=std::move(mapping);
+    std::get<0>(entry)=std::move(mapping);
 }
-std::shared_ptr<const NamedExpression> ExpressionIdAssigner::reassign_expression_id(const std::shared_ptr<const NamedExpression> &e,Mapping &mapping) {
+PlanningBorrow<const NamedExpression> ExpressionIdAssigner::reassign_expression_id(const PlanningBorrow<const NamedExpression> &e,Mapping &mapping) {
     auto result=e->new_instance();
     mapping.insert_or_assign(e->expr_id(),result->expr_id());
     mapping.insert_or_assign(result->expr_id(),result->expr_id());return result;
 }
-std::shared_ptr<const NamedExpression> ExpressionIdAssigner::map_expression(const std::shared_ptr<const NamedExpression> &e) {
+PlanningBorrow<const NamedExpression> ExpressionIdAssigner::map_expression(const PlanningBorrow<const NamedExpression> &e) const {
     if (!e) throw std::invalid_argument("null expression ID assignment");
-    auto &entry=mapping_stack_.back();
-    if (!entry.mapping) throw CatalystInternalError("Expression ID mapping doesn't exist. Please call createMapping(...) first.",e->origin());
-    auto &mapping=*entry.mapping;
-    std::shared_ptr<const NamedExpression> result;
-    if (dynamic_cast<const Alias *>(e.get()) && is_leftmost_branch()) {
+    auto &entry=fields_.get<0>().back();
+    if (!std::get<0>(entry)) throw CatalystInternalError("Expression ID mapping doesn't exist. Please call createMapping(...) first.",e->origin());
+    auto &mapping=*std::get<0>(entry);
+    PlanningBorrow<const NamedExpression> result;
+    if (CurrentAccess::get().cast<const Alias>(e) && is_leftmost_branch()) {
         result=mapping.count(e->expr_id())?e->new_instance():e;
         mapping.insert_or_assign(result->expr_id(),result->expr_id());
-    } else if (dynamic_cast<const Alias *>(e.get())) result=reassign_expression_id(e,mapping);
-    else if (const auto *a=dynamic_cast<const AttributeReference *>(e.get())) {
+    } else if (CurrentAccess::get().cast<const Alias>(e)) result=reassign_expression_id(e,mapping);
+    else if (const auto a=CurrentAccess::get().cast<const AttributeReference>(e)) {
         const auto found=mapping.find(e->expr_id());
         result=found==mapping.end()?reassign_expression_id(e,mapping):a->with_expr_id(found->second);
     } else throw AnalysisException("UNSUPPORTED_SINGLE_PASS_ANALYZER_FEATURE","0A000",{{"feature",e->node_name()+" expression ID assignment"}},e->origin(),"Unsupported single-pass expression ID assignment: "+e->node_name());

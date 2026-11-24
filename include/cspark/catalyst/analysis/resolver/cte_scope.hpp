@@ -20,46 +20,43 @@
 #include "cspark/catalyst/plans/logical/cte_operators.hpp"
 #include <functional>
 namespace cspark::catalyst {
-class CteScope {
-public:
-    using Definition=std::shared_ptr<const CTERelationDef>;
-    CteScope(bool is_root,bool is_opaque) : is_root_(is_root),is_opaque_(is_opaque) {}
-    bool is_root() const { return is_root_; }
-    bool is_opaque() const { return is_opaque_; }
-    void register_cte(const std::string &,Definition);
-    std::optional<Definition> get_cte(const std::string &name) const { return visible_ctes_.get(name); }
-    void merge_child_scope(const CteScope &);
-    std::vector<Definition> get_known_ctes() const { return known_ctes_; }
+class CteScope final : public execution::PlanningHeapObject {
+public:using Definition=PlanningBorrow<const CTERelationDef>;
 private:
-    const bool is_root_,is_opaque_;
-    std::vector<Definition> known_ctes_;
-    IdentifierMap<Definition> visible_ctes_;
-};
-class CteRegistry {
+    using Definitions=std::vector<cppgc::Member<const CTERelationDef>>;
+    using Visible=std::unordered_map<std::string,cppgc::Member<const CTERelationDef>>;
+    struct GCArgs { std::tuple<bool,bool,Definitions,Visible> fields; };
+    friend struct NodeFactory<CteScope>;
+    static GCArgs prepare(PlanningOwnerAccess &,bool root,bool opaque){return {{root,opaque,Definitions{},Visible{}}};}
 public:
-    CteRegistry() : stack_{std::make_shared<CteScope>(true,true)} {}
-    std::shared_ptr<CteScope> current_scope() const { return stack_.back(); }
-    template<class F> decltype(auto) with_new_scope(bool is_root,bool is_opaque,F &&body) {
-        stack_.push_back(std::make_shared<CteScope>(is_root,is_opaque));
-        // Merge may allocate: perform finally outside active unwinding, allowing
-        // a merge failure to replace the body failure as in Scala's finally.
-        bool closed=false;
-        const auto finish=[&] {
-            if (closed) return;
-            const auto child=stack_.back();stack_.pop_back();closed=true;
-            current_scope()->merge_child_scope(*child);
-        };
-        try {
-            if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
-                std::forward<F>(body)();finish();
-            } else {
-                decltype(auto) result=std::forward<F>(body)();finish();return result;
-            }
-        } catch (...) { finish();throw; }
+    CteScope(PlanningOwnerAccess &access,GCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v) const override {PlanningHeapObject::Trace(v);fields_.Trace(v);}
+    bool is_root()const{return fields_.get<0>();}bool is_opaque()const{return fields_.get<1>();}
+    void register_cte(const std::string &,Definition)const;
+    std::optional<Definition> get_cte(const std::string &name)const {
+        auto access=CurrentAccess::get();const auto key=IdentifierMap<bool>{}.map_key(name);const auto &visible=fields_.get<3>();const auto found=visible.find(key);
+        if(found==visible.end())return {};auto value=access.local(found->second);return value?std::optional<Definition>(value):std::nullopt;
     }
-    template<class F> decltype(auto) with_new_scope(F &&body) { return with_new_scope(false,false,std::forward<F>(body)); }
-    std::optional<CteScope::Definition> resolve_cte_name(const std::string &) const;
-private:
-    std::vector<std::shared_ptr<CteScope>> stack_;
+    void merge_child_scope(const CteScope &)const;
+    std::vector<Definition> get_known_ctes()const {auto access=CurrentAccess::get();return FieldRead<Definitions>::read(access,fields_.get<2>());}
+private:mutable PlanningFields<bool,bool,Definitions,Visible> fields_;
+};
+class CteRegistry final : public execution::PlanningHeapObject {
+    using Stack=std::vector<cppgc::Member<const CteScope>>;
+    struct GCArgs { std::tuple<Stack> fields; };
+    friend struct NodeFactory<CteRegistry>;
+    static GCArgs prepare(PlanningOwnerAccess &access){auto initial=NodeFactory<CteScope>::make(access,true,true);return {{Stack{access.member(initial)}}};}
+public:
+    CteRegistry(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}
+    PlanningBorrow<const CteScope> current_scope()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>().back());}
+    template<class F>decltype(auto) with_new_scope(bool root,bool opaque,F &&body)const{
+        auto access=CurrentAccess::get();auto next=NodeFactory<CteScope>::make(access,root,opaque);auto &stack=fields_.get<0>();stack.push_back(access.member(next));
+        bool closed=false;const auto finish=[&]{if(closed)return;auto child=access.local(stack.back());stack.pop_back();closed=true;current_scope()->merge_child_scope(*child);};
+        try{if constexpr(std::is_void_v<std::invoke_result_t<F>>){std::forward<F>(body)();finish();}else{decltype(auto)result=std::forward<F>(body)();finish();return result;}}catch(...){finish();throw;}
+    }
+    template<class F>decltype(auto)with_new_scope(F &&body)const{return with_new_scope(false,false,std::forward<F>(body));}
+    std::optional<CteScope::Definition> resolve_cte_name(const std::string &)const;
+private:mutable PlanningFields<Stack> fields_;
 };
 } // namespace cspark::catalyst

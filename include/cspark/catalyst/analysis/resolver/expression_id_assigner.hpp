@@ -18,24 +18,30 @@
 #pragma once
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 #include <unordered_map>
+#include "cspark/catalyst/expressions/planning_native_values.hpp"
 namespace cspark::catalyst {
-class ExpressionIdAssigner {
+class ExpressionIdAssigner final : public execution::PlanningHeapObject {
 public:
     using Mapping=std::unordered_map<ExprId,ExprId,ExprIdHash>;
-    struct StackEntry { std::optional<Mapping> mapping;bool is_leftmost_branch=false; };
+    using StackEntry=std::tuple<std::optional<Mapping>,bool>;
     using Stack=std::vector<StackEntry>;
-    bool is_leftmost_branch() const { return mapping_stack_.back().is_leftmost_branch; }
-    template<class F> decltype(auto) with_new_mapping(bool is_leftmost_child,F &&body) {
-        mapping_stack_.push_back({{},is_leftmost_child && is_leftmost_branch()});
-        struct Pop { Stack &stack;~Pop() { stack.pop_back(); } } pop{mapping_stack_};
-        return std::forward<F>(body)();
+private:
+    struct GCArgs{std::tuple<Stack> fields;};friend struct NodeFactory<ExpressionIdAssigner>;
+    static GCArgs prepare(PlanningOwnerAccess &){return {{Stack{StackEntry{std::nullopt,true}}}};}
+public:
+    ExpressionIdAssigner(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
+    void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}
+    bool is_leftmost_branch()const{return std::get<1>(fields_.get<0>().back());}
+    template<class F>decltype(auto)with_new_mapping(bool leftmost,F &&body)const{
+        auto &stack=fields_.get<0>();stack.emplace_back(std::nullopt,leftmost&&is_leftmost_branch());
+        struct Pop{Stack &stack;~Pop(){stack.pop_back();}}pop{stack};return std::forward<F>(body)();
     }
-    template<class F> decltype(auto) with_new_mapping(F &&body) { return with_new_mapping(false,std::forward<F>(body)); }
-    void create_mapping(const LogicalPlan::Attributes &new_output={},std::optional<LogicalPlan::Attributes> old_output={});
-    std::shared_ptr<const NamedExpression> map_expression(const std::shared_ptr<const NamedExpression> &);
+    template<class F>decltype(auto)with_new_mapping(F &&body)const{return with_new_mapping(false,std::forward<F>(body));}
+    void create_mapping(const LogicalPlan::Attributes &new_output={},std::optional<LogicalPlan::Attributes> old_output={})const;
+    PlanningBorrow<const NamedExpression> map_expression(const PlanningBorrow<const NamedExpression> &)const;
     static void assert_outputs_have_no_conflicting_expression_ids(const std::vector<LogicalPlan::Attributes> &);
 private:
-    static std::shared_ptr<const NamedExpression> reassign_expression_id(const std::shared_ptr<const NamedExpression> &,Mapping &);
-    Stack mapping_stack_{StackEntry{{},true}};
+    static PlanningBorrow<const NamedExpression> reassign_expression_id(const PlanningBorrow<const NamedExpression> &,Mapping &);
+    mutable PlanningFields<Stack> fields_;
 };
 } // namespace cspark::catalyst
