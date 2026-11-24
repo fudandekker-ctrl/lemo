@@ -43,11 +43,16 @@ std::vector<d::LogicalType> targets(const c::NativeInputType &requirement) {
     return result;
 }
 }
-c::ImplicitTypeCoercion::NativeBindings native_implicit_type_coercion_bindings(d::Connection &connection) {
-    c::CastSupport::CastFactory cast = [&connection](c::Expression::Ptr child, d::LogicalType target) {
-        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(std::make_shared<c::Cast>(std::move(child), std::move(target)));
-    };
-    c::ImplicitTypeCoercion::FindTightestCommonType common = [&connection](const c::AnnotatedType &left, const c::AnnotatedType &right) -> std::optional<c::AnnotatedType> {
+c::ImplicitTypeCoercion::NativeBindings native_implicit_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner) {
+    const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
+    c::CastSupport::CastFactory cast = c::CastSupport::CastFactory::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, c::Expression::Ptr child, d::LogicalType target) {
+        auto &connection = *std::get<0>(stored).get().get();
+        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
+    });
+    c::ImplicitTypeCoercion::FindTightestCommonType common = c::ImplicitTypeCoercion::FindTightestCommonType::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::AnnotatedType &left, const c::AnnotatedType &right) -> std::optional<c::AnnotatedType> {
+        auto &connection = *std::get<0>(stored).get().get();
         require_qualified(left); require_qualified(right);
         std::optional<c::AnnotatedType> result;
         connection.context->RunFunctionInTransaction([&] {
@@ -59,8 +64,11 @@ c::ImplicitTypeCoercion::NativeBindings native_implicit_type_coercion_bindings(d
             result.emplace(std::move(type));
         });
         return result;
-    };
-    c::ImplicitTypeCoercion::ImplicitCast implicit = [&connection, cast](const c::Expression::Ptr &input, const c::NativeInputType &requirement) -> std::optional<c::Expression::Ptr> {
+    });
+    c::ImplicitTypeCoercion::ImplicitCast implicit = c::ImplicitTypeCoercion::ImplicitCast::make(access, std::make_tuple(std::get<0>(captures), cast),
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>, c::CastSupport::CastFactory> &stored, const c::Expression::Ptr &input, const c::NativeInputType &requirement) -> std::optional<c::Expression::Ptr> {
+        auto &connection = *std::get<0>(stored).get().get();
+        const auto &cast = std::get<1>(stored);
         if (requirement.accepts_type(input->data_type())) return input;
         require_qualified(c::AnnotatedType(input->data_type(), input->type_annotations()));
         const auto candidates = targets(requirement);
@@ -82,34 +90,35 @@ c::ImplicitTypeCoercion::NativeBindings native_implicit_type_coercion_bindings(d
         });
         if (!target) return {};
         return cast(input, *target);
-    };
-    c::ImplicitTypeCoercion::DefaultConcreteType concrete = [](const c::NativeInputType &requirement) {
+    });
+    c::ImplicitTypeCoercion::DefaultConcreteType concrete = c::ImplicitTypeCoercion::DefaultConcreteType::make(access, std::tuple<>{},
+        [](c::PlanningOwnerAccess &access, const std::tuple<> &stored, const c::NativeInputType &requirement) {
         const auto candidates = targets(requirement);
         const c::AnnotatedType result(candidates.front());
         require_qualified(result);
         return result;
-    };
+    });
     return {std::move(common), std::move(implicit), std::move(concrete), std::move(cast)};
 }
 namespace {
 d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, const c::Expression::Ptr &expression) {
-    if (const auto *alias = dynamic_cast<const c::Alias *>(expression.get())) return coercion_binding_probe(connection, alias->child());
-    if (const auto *positive = dynamic_cast<const c::UnaryPositive *>(expression.get())) return coercion_binding_probe(connection, positive->child());
+    if (const auto *alias = dynamic_cast<const c::Alias *>(&*expression)) return coercion_binding_probe(connection, alias->child());
+    if (const auto *positive = dynamic_cast<const c::UnaryPositive *>(&*expression)) return coercion_binding_probe(connection, positive->child());
     const auto type = expression->data_type();
-    if (const auto *literal = dynamic_cast<const c::Literal *>(expression.get())) {
+    if (const auto *literal = dynamic_cast<const c::Literal *>(&*expression)) {
         return d::make_uniq<d::BoundConstantExpression>(literal->value());
     }
     if (!type.IsIntegral() && type.id() != d::LogicalTypeId::VARCHAR) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
-    if (dynamic_cast<const c::AttributeReference *>(expression.get()) || dynamic_cast<const c::BoundReference *>(expression.get()) ||
-        dynamic_cast<const c::If *>(expression.get()) || dynamic_cast<const c::CaseWhen *>(expression.get()) || dynamic_cast<const c::Coalesce *>(expression.get())) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
+    if (dynamic_cast<const c::AttributeReference *>(&*expression) || dynamic_cast<const c::BoundReference *>(&*expression) ||
+        dynamic_cast<const c::If *>(&*expression) || dynamic_cast<const c::CaseWhen *>(&*expression) || dynamic_cast<const c::Coalesce *>(&*expression)) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     // AddCastExpressionInternal compares the native binding type, not merely
     // the computational type. An integral/string constant cast therefore
     // remains a cast function; never unwrap it using type-only identity facts.
-    if (dynamic_cast<const c::Cast *>(expression.get())) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
+    if (dynamic_cast<const c::Cast *>(&*expression)) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     d::unique_ptr<d::Expression> native;
-    if (const auto *function = dynamic_cast<const c::ApplyFunctionExpression *>(expression.get())) native = restore_native_scalar_function(connection, *function->function());
-    else if (const auto *unary = dynamic_cast<const c::UnaryArithmeticExpression *>(expression.get())) native = restore_native_unary_arithmetic(connection, *unary);
-    else if (const auto *binary = dynamic_cast<const c::BinaryArithmetic *>(expression.get())) native = restore_native_binary_arithmetic(connection, *binary);
+    if (const auto *function = dynamic_cast<const c::ApplyFunctionExpression *>(&*expression)) native = restore_native_scalar_function(connection, *function->function());
+    else if (const auto *unary = dynamic_cast<const c::UnaryArithmeticExpression *>(&*expression)) native = restore_native_unary_arithmetic(connection, *unary);
+    else if (const auto *binary = dynamic_cast<const c::BinaryArithmetic *>(&*expression)) native = restore_native_binary_arithmetic(connection, *binary);
     else throw c::UnsupportedAnalysisPath("native conditional literal-sensitive binding probe requires qualified provider");
     if (const auto *reference = dynamic_cast<const d::BoundReferenceExpression *>(native.get())) {
         if (reference->Index() >= expression->children().size()) throw std::logic_error("native conditional binding probe slot is invalid");
@@ -122,8 +131,11 @@ d::LogicalType conditional_binding_type(d::Connection &connection, const c::Expr
     return d::ExpressionBinder::GetExpressionReturnType(*probe);
 }
 }
-c::ConditionalTypeCoercionBindings native_conditional_type_coercion_bindings(d::Connection &connection, c::FieldNameEquality names_equal) {
-    auto common = [&connection](const c::Expression::Children &values, bool has_else) -> std::optional<c::AnnotatedType> {
+c::ConditionalTypeCoercionBindings native_conditional_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner, c::PlanningFieldNameEquality names_equal) {
+    const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
+    c::ConditionalTypeCoercionBindings::FindWiderCommonType common = c::ConditionalTypeCoercionBindings::FindWiderCommonType::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression::Children &values, bool has_else) -> std::optional<c::AnnotatedType> {
+        auto &connection = *std::get<0>(stored).get().get();
         if (values.empty()) throw std::invalid_argument("native conditional merge requires inputs");
         std::vector<d::LogicalType> binding_types;
         for (const auto &value : values) {
@@ -145,27 +157,36 @@ c::ConditionalTypeCoercionBindings native_conditional_type_coercion_bindings(d::
             result.emplace(std::move(target));
         });
         return result;
-    };
-    c::ConditionalTypeCoercionBindings::FindWiderTypeForTwo two = [common](const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
+    });
+    c::ConditionalTypeCoercionBindings::FindWiderTypeForTwo two = c::ConditionalTypeCoercionBindings::FindWiderTypeForTwo::make(access, std::make_tuple(common),
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::ConditionalTypeCoercionBindings::FindWiderCommonType> &stored, const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
+        const auto &common = std::get<0>(stored);
         return common({left, right}, true);
-    };
-    c::CastSupport::CastFactory cast = [&connection](c::Expression::Ptr child, d::LogicalType target) {
-        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(std::make_shared<c::Cast>(std::move(child), std::move(target)));
-    };
+    });
+    c::CastSupport::CastFactory cast = c::CastSupport::CastFactory::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, c::Expression::Ptr child, d::LogicalType target) {
+        auto &connection = *std::get<0>(stored).get().get();
+        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
+    });
     return {std::move(two), std::move(common), std::move(cast), std::move(names_equal)};
 }
-c::InTypeCoercionBindings native_in_type_coercion_bindings(d::Connection &connection) {
-    const auto probe = [&connection](const c::Expression::Ptr &expression) {
+namespace {
+d::LogicalType native_in_binding_probe(d::Connection &connection, const c::Expression::Ptr &expression) {
         const auto type = expression->data_type();
         require_qualified(c::AnnotatedType(type, expression->type_annotations()));
         if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())
             throw c::UnsupportedAnalysisPath("native IN collation requires qualified provider");
         return conditional_binding_type(connection, expression);
-    };
-    c::InTypeCoercionBindings::FindWiderCommonType common = [&connection, probe](const c::Expression::Children &values) -> std::optional<c::AnnotatedType> {
+    }
+}
+c::InTypeCoercionBindings native_in_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner) {
+    const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
+    c::InTypeCoercionBindings::FindWiderCommonType common = c::InTypeCoercionBindings::FindWiderCommonType::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression::Children &values) -> std::optional<c::AnnotatedType> {
+        auto &connection = *std::get<0>(stored).get().get();
         if (values.empty()) throw std::invalid_argument("native IN common type requires operands");
         std::vector<d::LogicalType> types;
-        for (const auto &value : values) types.push_back(probe(value));
+        for (const auto &value : values) types.push_back(native_in_binding_probe(connection, value));
         std::optional<c::AnnotatedType> result;
         connection.context->RunFunctionInTransaction([&] {
             auto target = types.front();
@@ -177,9 +198,11 @@ c::InTypeCoercionBindings native_in_type_coercion_bindings(d::Connection &connec
             result.emplace(std::move(target));
         });
         return result;
-    };
-    c::InTypeCoercionBindings::FindWiderTypeForTwo two = [&connection, probe](const c::Expression::Ptr &left, const c::Expression::Ptr &right) -> std::optional<c::AnnotatedType> {
-        const auto left_type = probe(left), right_type = probe(right);
+    });
+    c::InTypeCoercionBindings::FindWiderTypeForTwo two = c::InTypeCoercionBindings::FindWiderTypeForTwo::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression::Ptr &left, const c::Expression::Ptr &right) -> std::optional<c::AnnotatedType> {
+        auto &connection = *std::get<0>(stored).get().get();
+        const auto left_type = native_in_binding_probe(connection, left), right_type = native_in_binding_probe(connection, right);
         std::optional<c::AnnotatedType> result;
         connection.context->RunFunctionInTransaction([&] {
             d::LogicalType target;
@@ -189,14 +212,19 @@ c::InTypeCoercionBindings native_in_type_coercion_bindings(d::Connection &connec
             result.emplace(std::move(target));
         });
         return result;
-    };
-    c::CastSupport::CastFactory cast = [&connection](c::Expression::Ptr child, d::LogicalType target) {
-        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(std::make_shared<c::Cast>(std::move(child), std::move(target)));
-    };
+    });
+    c::CastSupport::CastFactory cast = c::CastSupport::CastFactory::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, c::Expression::Ptr child, d::LogicalType target) {
+        auto &connection = *std::get<0>(stored).get().get();
+        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
+    });
     return {std::move(two), std::move(common), std::move(cast)};
 }
-c::WindowFrameTypeCoercionBindings native_window_frame_type_coercion_bindings(d::Connection &connection) {
-    c::WindowFrameTypeCoercionBindings::CanCast can_cast = [&connection](const c::AnnotatedType &source, const c::AnnotatedType &target) -> std::optional<bool> {
+c::WindowFrameTypeCoercionBindings native_window_frame_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner) {
+    const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
+    c::WindowFrameTypeCoercionBindings::CanCast can_cast = c::WindowFrameTypeCoercionBindings::CanCast::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::AnnotatedType &source, const c::AnnotatedType &target) -> std::optional<bool> {
+        auto &connection = *std::get<0>(stored).get().get();
         require_qualified(source); require_qualified(target);
         std::optional<bool> result;
         connection.context->RunFunctionInTransaction([&] {
@@ -213,14 +241,19 @@ c::WindowFrameTypeCoercionBindings native_window_frame_type_coercion_bindings(d:
                 d::BoundCastExpression::CastIsInvertible(source.native_type, target.native_type)) result = true;
         });
         return result;
-    };
-    c::CastSupport::CastFactory cast = [&connection](c::Expression::Ptr child, d::LogicalType target) {
-        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(std::make_shared<c::Cast>(std::move(child), std::move(target)));
-    };
+    });
+    c::CastSupport::CastFactory cast = c::CastSupport::CastFactory::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, c::Expression::Ptr child, d::LogicalType target) {
+        auto &connection = *std::get<0>(stored).get().get();
+        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
+    });
     return {std::move(can_cast), std::move(cast)};
 }
-c::FunctionArgumentTypeCoercionBindings native_function_argument_type_coercion_bindings(d::Connection &connection, c::FieldNameEquality names_equal) {
-    c::FunctionArgumentTypeCoercionBindings::FindWiderType common = [&connection](const c::Expression &owner, const c::Expression::Children &values) -> std::optional<c::AnnotatedType> {
+c::FunctionArgumentTypeCoercionBindings native_function_argument_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner, c::PlanningFieldNameEquality names_equal) {
+    const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
+    c::FunctionArgumentTypeCoercionBindings::FindWiderType common = c::FunctionArgumentTypeCoercionBindings::FindWiderType::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression &owner, const c::Expression::Children &values) -> std::optional<c::AnnotatedType> {
+        auto &connection = *std::get<0>(stored).get().get();
         if (!dynamic_cast<const c::CreateArray *>(&owner) && !dynamic_cast<const c::CreateMap *>(&owner) &&
             !dynamic_cast<const c::Coalesce *>(&owner) && !dynamic_cast<const c::Least *>(&owner))
             throw c::UnsupportedAnalysisPath("native function argument operator context requires qualified provider");
@@ -246,20 +279,27 @@ c::FunctionArgumentTypeCoercionBindings native_function_argument_type_coercion_b
             require_qualified(c::AnnotatedType(target));result.emplace(std::move(target));
         });
         return result;
-    };
-    c::FunctionArgumentTypeCoercionBindings::FindWiderType without_string = [common](const c::Expression &owner, const c::Expression::Children &values) {
+    });
+    c::FunctionArgumentTypeCoercionBindings::FindWiderType without_string = c::FunctionArgumentTypeCoercionBindings::FindWiderType::make(access, std::make_tuple(common),
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::FunctionArgumentTypeCoercionBindings::FindWiderType> &stored, const c::Expression &owner, const c::Expression::Children &values) {
+        const auto &common = std::get<0>(stored);
         if (!dynamic_cast<const c::Least *>(&owner)) throw std::logic_error("unexpected native no-string-promotion coercion owner");
         // Native Least uses its own TryGetMaxLogicalType fold, without a Spark
         // string-promotion table. Its execution qualification is separate.
         return common(owner,values);
-    };
-    c::CastSupport::CastFactory cast = [&connection](c::Expression::Ptr child,d::LogicalType target){
-        return CatalystExpressionCompiler(connection,c::AttributeSeq({})).bind_cast(std::make_shared<c::Cast>(std::move(child),std::move(target)));
-    };
+    });
+    c::CastSupport::CastFactory cast = c::CastSupport::CastFactory::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, c::Expression::Ptr child,d::LogicalType target){
+        auto &connection = *std::get<0>(stored).get().get();
+        return CatalystExpressionCompiler(connection,c::AttributeSeq({})).bind_cast(c::NodeFactory<c::Cast>::make(access, std::move(child),std::move(target)));
+    });
     return {std::move(common),std::move(without_string),std::move(cast),std::move(names_equal)};
 }
-c::ConcatTypeCoercion::ImplicitCast native_concat_type_coercion_cast(d::Connection &connection) {
-    return [&connection](const c::Expression::Ptr &child, const c::NativeInputType &target) -> std::optional<c::Expression::Ptr> {
+c::ConcatTypeCoercion::ImplicitCast native_concat_type_coercion_cast(c::PlanningOwnerAccess &access, NativePlanningConnection owner) {
+    const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
+    return c::ConcatTypeCoercion::ImplicitCast::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression::Ptr &child, const c::NativeInputType &target) -> std::optional<c::Expression::Ptr> {
+        auto &connection = *std::get<0>(stored).get().get();
         if (!target.native_type() || *target.native_type() != d::LogicalType::VARCHAR)
             throw std::logic_error("native Concat coercion requires the string target");
         const auto source = child->data_type();
@@ -294,11 +334,15 @@ c::ConcatTypeCoercion::ImplicitCast native_concat_type_coercion_cast(d::Connecti
             allowed = !casts.GetCastFunction(source, d::LogicalType::VARCHAR, cast_input).IsNullCast();
         });
         if (!allowed) return {};
-        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(std::make_shared<c::Cast>(child, d::LogicalType::VARCHAR));
-    };
+        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(c::NodeFactory<c::Cast>::make(access, child, d::LogicalType::VARCHAR));
+    });
 }
-c::StringPromotionTypeCoercionBindings native_string_promotion_type_coercion_bindings(d::Connection &connection, bool cast_datetime_to_string) {
-    c::StringPromotionTypeCoercionBindings::CommonType common = [&connection, cast_datetime_to_string](const std::shared_ptr<const c::BinaryComparison> &comparison) -> std::optional<c::AnnotatedType> {
+c::StringPromotionTypeCoercionBindings native_string_promotion_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner, bool cast_datetime_to_string) {
+    const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
+    c::StringPromotionTypeCoercionBindings::CommonType common = c::StringPromotionTypeCoercionBindings::CommonType::make(access, std::make_tuple(std::get<0>(captures), cast_datetime_to_string),
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>, bool> &stored, const c::PlanningBorrow<const c::BinaryComparison> &comparison) -> std::optional<c::AnnotatedType> {
+        auto &connection = *std::get<0>(stored).get().get();
+        const bool cast_datetime_to_string = std::get<1>(stored);
         if (!comparison) throw std::invalid_argument("native string promotion requires comparison context");
         const auto l = comparison->left()->data_type(), r = comparison->right()->data_type();
         const bool ls = l.id() == d::LogicalTypeId::VARCHAR, rs = r.id() == d::LogicalTypeId::VARCHAR;
@@ -324,12 +368,12 @@ c::StringPromotionTypeCoercionBindings native_string_promotion_type_coercion_bin
             if (type.id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(type).empty())
                 throw c::UnsupportedAnalysisPath("native string promotion collation requires qualified provider");
         d::ExpressionType operation;
-        if (dynamic_cast<const c::EqualTo *>(comparison.get())) operation = d::ExpressionType::COMPARE_EQUAL;
-        else if (dynamic_cast<const c::EqualNullSafe *>(comparison.get())) operation = d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
-        else if (dynamic_cast<const c::LessThan *>(comparison.get())) operation = d::ExpressionType::COMPARE_LESSTHAN;
-        else if (dynamic_cast<const c::LessThanOrEqual *>(comparison.get())) operation = d::ExpressionType::COMPARE_LESSTHANOREQUALTO;
-        else if (dynamic_cast<const c::GreaterThan *>(comparison.get())) operation = d::ExpressionType::COMPARE_GREATERTHAN;
-        else if (dynamic_cast<const c::GreaterThanOrEqual *>(comparison.get())) operation = d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+        if (dynamic_cast<const c::EqualTo *>(&*comparison)) operation = d::ExpressionType::COMPARE_EQUAL;
+        else if (dynamic_cast<const c::EqualNullSafe *>(&*comparison)) operation = d::ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+        else if (dynamic_cast<const c::LessThan *>(&*comparison)) operation = d::ExpressionType::COMPARE_LESSTHAN;
+        else if (dynamic_cast<const c::LessThanOrEqual *>(&*comparison)) operation = d::ExpressionType::COMPARE_LESSTHANOREQUALTO;
+        else if (dynamic_cast<const c::GreaterThan *>(&*comparison)) operation = d::ExpressionType::COMPARE_GREATERTHAN;
+        else if (dynamic_cast<const c::GreaterThanOrEqual *>(&*comparison)) operation = d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
         else throw c::UnsupportedAnalysisPath("native string promotion comparison class requires qualified provider");
         const auto lt = conditional_binding_type(connection, comparison->left());
         const auto rt = conditional_binding_type(connection, comparison->right());
@@ -344,8 +388,10 @@ c::StringPromotionTypeCoercionBindings native_string_promotion_type_coercion_bin
             result.emplace(std::move(target));
         });
         return result;
-    };
-    c::CastSupport::CastFactory cast = [&connection](c::Expression::Ptr child, d::LogicalType target) {
+    });
+    c::CastSupport::CastFactory cast = c::CastSupport::CastFactory::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, c::Expression::Ptr child, d::LogicalType target) {
+        auto &connection = *std::get<0>(stored).get().get();
         require_qualified(c::AnnotatedType(child->data_type(), child->type_annotations()));
         require_qualified(c::AnnotatedType(target));
         if (child->data_type().id() == d::LogicalTypeId::VARCHAR && !d::StringType::GetCollation(child->data_type()).empty())
@@ -355,8 +401,8 @@ c::StringPromotionTypeCoercionBindings native_string_promotion_type_coercion_bin
             if (casts.CanOverrideDefaultCast(child->data_type(), target))
                 throw c::UnsupportedAnalysisPath("native string promotion custom cast requires qualified provider");
         });
-        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(std::make_shared<c::Cast>(std::move(child), std::move(target)));
-    };
+        return CatalystExpressionCompiler(connection, c::AttributeSeq({})).bind_cast(c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
+    });
     return {std::move(common), std::move(cast)};
 }
 namespace {
@@ -382,9 +428,12 @@ void ansi_string_session(d::Connection &connection) {
         throw c::UnsupportedAnalysisPath("native ANSI string session collation requires qualified provider");
 }
 }
-c::AnsiStringPromotionTypeCoercionBindings native_ansi_string_promotion_type_coercion_bindings(d::Connection &connection) {
-    auto ordinary = native_string_promotion_type_coercion_bindings(connection);
-    c::AnsiStringPromotionTypeCoercionBindings::WiderType wider = [&connection](const c::AnnotatedType &left, const c::AnnotatedType &right) -> std::optional<c::AnnotatedType> {
+c::AnsiStringPromotionTypeCoercionBindings native_ansi_string_promotion_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner) {
+    const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
+    auto ordinary = native_string_promotion_type_coercion_bindings(access, std::get<0>(captures).get());
+    c::AnsiStringPromotionTypeCoercionBindings::WiderType wider = c::AnsiStringPromotionTypeCoercionBindings::WiderType::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::AnnotatedType &left, const c::AnnotatedType &right) -> std::optional<c::AnnotatedType> {
+        auto &connection = *std::get<0>(stored).get().get();
         if (!ansi_string_pair(left, right)) return {};
         std::optional<c::AnnotatedType> result;
         connection.context->RunFunctionInTransaction([&] {
@@ -396,13 +445,16 @@ c::AnsiStringPromotionTypeCoercionBindings native_ansi_string_promotion_type_coe
             result.emplace(std::move(target));
         });
         return result;
-    };
-    c::AnsiStringPromotionTypeCoercionBindings::BinaryType binary = [&connection, comparison_type = ordinary.comparison_type](const std::shared_ptr<const c::BinaryOperator> &expression) -> std::optional<c::AnnotatedType> {
+    });
+    c::AnsiStringPromotionTypeCoercionBindings::BinaryType binary = c::AnsiStringPromotionTypeCoercionBindings::BinaryType::make(access, std::make_tuple(std::get<0>(captures), ordinary.comparison_type),
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>, c::StringPromotionTypeCoercionBindings::CommonType> &stored, const c::PlanningBorrow<const c::BinaryOperator> &expression) -> std::optional<c::AnnotatedType> {
+        auto &connection = *std::get<0>(stored).get().get();
+        const auto &comparison_type = std::get<1>(stored);
         if (!expression) throw std::invalid_argument("native ANSI string binary context missing");
         if (!ansi_string_pair(c::AnnotatedType(expression->left()->data_type(), expression->left()->type_annotations()),
                               c::AnnotatedType(expression->right()->data_type(), expression->right()->type_annotations()))) return {};
-        if (auto comparison = std::dynamic_pointer_cast<const c::BinaryComparison>(expression)) return comparison_type(comparison);
-        auto arithmetic = std::dynamic_pointer_cast<const c::BinaryArithmetic>(expression);
+        if (auto comparison = c::CurrentAccess::get().cast<const c::BinaryComparison>(expression)) return comparison_type(comparison);
+        auto arithmetic = c::CurrentAccess::get().cast<const c::BinaryArithmetic>(expression);
         if (!arithmetic) throw c::UnsupportedAnalysisPath("native ANSI string BinaryOperator kind requires qualified provider");
         connection.context->RunFunctionInTransaction([&] { ansi_string_session(connection); });
         d::vector<d::unique_ptr<d::Expression>> probes;
@@ -418,12 +470,15 @@ c::AnsiStringPromotionTypeCoercionBindings native_ansi_string_promotion_type_coe
             throw c::UnsupportedAnalysisPath("native ANSI string heterogeneous arithmetic signature requires dedicated lowering");
         require_qualified((*types)[0]);
         return (*types)[0];
-    };
+    });
     return {std::move(wider), std::move(binary), std::move(ordinary.cast)};
 }
-c::StringLiteralTypeCoercion::NativeBindings native_string_literal_type_coercion_bindings(d::Connection &connection) {
-    auto cast = native_string_promotion_type_coercion_bindings(connection).cast;
-    c::StringLiteralTypeCoercion::Evaluator evaluate = [&connection](const c::Expression::Ptr &expression, const std::string &function) {
+c::StringLiteralTypeCoercion::NativeBindings native_string_literal_type_coercion_bindings(c::PlanningOwnerAccess &access, NativePlanningConnection owner) {
+    const std::tuple<c::QualifiedNative<NativePlanningConnection>> captures{c::qualify_native(std::move(owner))};
+    auto cast = native_string_promotion_type_coercion_bindings(access, std::get<0>(captures).get()).cast;
+    c::StringLiteralTypeCoercion::Evaluator evaluate = c::StringLiteralTypeCoercion::Evaluator::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const std::tuple<c::QualifiedNative<NativePlanningConnection>> &stored, const c::Expression::Ptr &expression, const std::string &function) {
+        auto &connection = *std::get<0>(stored).get().get();
         // Compile and validate outside the conversion-error translation boundary.
         auto native = CatalystExpressionCompiler(connection, c::AttributeSeq({})).compile(expression);
         try {
@@ -433,7 +488,7 @@ c::StringLiteralTypeCoercion::NativeBindings native_string_literal_type_coercion
             throw c::AnalysisException("SECOND_FUNCTION_ARGUMENT_NOT_INTEGER", "22023", {{"functionName", function}},
                 expression->origin(), "The second argument of " + function + " function needs to be an integer.", std::current_exception());
         }
-    };
+    });
     return {std::move(cast), std::move(evaluate)};
 }
 } // namespace cspark

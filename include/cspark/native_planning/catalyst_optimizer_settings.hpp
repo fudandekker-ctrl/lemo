@@ -17,7 +17,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/sql/internal/sql_conf.hpp"
+#include "cspark/catalyst/planning_sql_conf.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 #include <duckdb.hpp>
 namespace cspark {
 // Uses the original Optimizer/SparkOptimizer assembly. Caller must explicitly
@@ -34,8 +35,9 @@ namespace cspark {
 // private connection for this scope; this factory does not synchronize shared
 // connection access.
 catalyst::OptimizerSettings make_native_read_optimizer_settings(
-    std::shared_ptr<duckdb::Connection>,
-    std::shared_ptr<catalyst::CatalogManager>,
-    std::shared_ptr<catalyst::HintErrorHandler>,
-    std::shared_ptr<sql::internal::SQLConf>);
+    catalyst::PlanningOwnerAccess &,
+    NativePlanningConnection,
+    catalyst::PlanningBorrow<const catalyst::CatalogManager>,
+    catalyst::PlanningBorrow<const catalyst::HintErrorHandler>,
+    catalyst::NativeSQLConfLease);
 } // namespace cspark

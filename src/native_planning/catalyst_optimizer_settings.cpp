@@ -36,11 +36,29 @@
 #include <cmath>
 namespace cspark {
 namespace c = catalyst;
-c::OptimizerSettings make_native_read_optimizer_settings(std::shared_ptr<duckdb::Connection> connection,
-        std::shared_ptr<c::CatalogManager> manager, std::shared_ptr<c::HintErrorHandler> hints,
-        std::shared_ptr<sql::internal::SQLConf> query_conf) {
-    if (!connection || !manager || !hints || !query_conf)
+namespace {
+void check_native_optimizer_exclusions(const sql::internal::SQLConf &query_conf) {
+        std::set<std::string> configured;
+        if (const auto raw = query_conf.optimizer_excluded_rules()) {
+            const auto names = internal::config::ConfigHelpers::string_to_seq(*raw);
+            configured.insert(names.begin(), names.end());
+        }
+        for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
+                "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"})
+            if (!configured.count(std::string("org.apache.spark.sql.catalyst.optimizer.") + name))
+                throw c::UnsupportedOptimizerPath(std::string("native read caller must explicitly exclude ") + name);
+
+}
+} // namespace
+c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess &access,
+        NativePlanningConnection connection_lease, c::PlanningBorrow<const c::CatalogManager> manager,
+        c::PlanningBorrow<const c::HintErrorHandler> hints, c::NativeSQLConfLease conf_lease) {
+    (void)connection_lease.get();
+    const auto query_conf = conf_lease.get();
+    if (!manager || !hints)
         throw std::invalid_argument("native read optimizer requires connection, catalog, hints and SQLConf");
+    using Captures = std::tuple<c::QualifiedNative<NativePlanningConnection>>;
+    const Captures captures{c::qualify_native(connection_lease)};
     const auto case_sensitive = query_conf->case_sensitive_analysis();
     const auto ansi = query_conf->ansi_enabled();
     const auto cbo_enabled = query_conf->cbo_enabled();
@@ -49,101 +67,121 @@ c::OptimizerSettings make_native_read_optimizer_settings(std::shared_ptr<duckdb:
     const auto card_weight = query_conf->join_reorder_card_weight();
     const auto dp_star_filter = query_conf->join_reorder_dp_star_filter();
     const auto fact_ratio = query_conf->star_schema_ft_ratio();
-    const auto check_exclusions = [query_conf] {
-        std::set<std::string> configured;
-        if (const auto raw = query_conf->optimizer_excluded_rules()) {
-            const auto names = internal::config::ConfigHelpers::string_to_seq(*raw);
-            configured.insert(names.begin(), names.end());
-        }
-        for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
-                "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"})
-            if (!configured.count(std::string("org.apache.spark.sql.catalyst.optimizer.") + name))
-                throw c::UnsupportedOptimizerPath(std::string("native read caller must explicitly exclude ") + name);
-    };
-    check_exclusions();
+    check_native_optimizer_exclusions(*query_conf);
     c::OptimizerSettings result;
-    result.rule_executor = c::rule_executor_settings_from_sql_conf(query_conf);
-    auto native = std::make_shared<c::OptimizerServices>();
-    native->constant_evaluator = [connection](const c::Expression::Ptr &expression) {
+    result.rule_executor = c::planning_rule_executor_settings_from_sql_conf(access, conf_lease);
+    c::OptimizerServices::Arguments native;
+    native.constant_evaluator = decltype(native.constant_evaluator)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &expression) {
+        const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).evaluate_for_folding(expression);
-    };
-    native->bind_least = [connection](const std::shared_ptr<const c::Least> &expression) {
+    });
+    native.bind_least = decltype(native.bind_least)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::PlanningBorrow<const c::Least> &expression) {
+        const auto connection = std::get<0>(stored).get().get();
         return bind_native_least(*connection, expression);
-    };
-    native->empty_aggregate = [connection](const c::AggregateFunction &function) {
+    });
+    native.empty_aggregate = decltype(native.empty_aggregate)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::AggregateFunction &function) {
+        const auto connection = std::get<0>(stored).get().get();
         const auto *native_function = dynamic_cast<const c::NativeAggregateFunction *>(&function);
         if (!native_function)
             throw c::UnsupportedOptimizerPath("native empty aggregate evaluator requires NativeAggregateFunction");
         return evaluate_native_aggregate_empty_result(*connection, *native_function);
-    };
-    result.grouping_type_check = [connection](const duckdb::LogicalType &type) {
+    });
+    result.grouping_type_check = decltype(result.grouping_type_check)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const duckdb::LogicalType &type) {
+        const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).check_grouping_type(type);
-    };
-    native->cast = [connection](c::Expression::Ptr child, duckdb::LogicalType target) {
+    });
+    native.cast = decltype(native.cast)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, c::Expression::Ptr child, duckdb::LogicalType target) {
+        const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_cast(
-            std::make_shared<c::Cast>(std::move(child), std::move(target)));
-    };
-    native->eliminate_offsets.evaluate = native->constant_evaluator;
-    native->eliminate_offsets.arithmetic_mode = ansi ? c::EvalMode::Ansi : c::EvalMode::Legacy;
-    native->eliminate_offsets.bind_add = [connection](const std::shared_ptr<const c::Add> &expression) {
-        return std::dynamic_pointer_cast<const c::Add>(bind_native_binary_arithmetic(*connection, expression));
-    };
-    native->limit_push_down.bind_add = native->eliminate_offsets.bind_add;
-    native->limit_push_down.arithmetic_mode = native->eliminate_offsets.arithmetic_mode;
-    native->limit_push_down.projection = native->alias_projection;
-    native->collapse_project.constant_evaluator = native->constant_evaluator;
-    native->collapse_project.equality = [connection](const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
-        return std::dynamic_pointer_cast<const c::EqualTo>(
-            CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_equality(std::make_shared<c::EqualTo>(left, right)));
-    };
-    native->collapse_project.null_safe_equality = [connection](const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
-        return std::dynamic_pointer_cast<const c::EqualNullSafe>(
-            CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_equality(std::make_shared<c::EqualNullSafe>(left, right)));
-    };
-    native->collapse_project.map_keys = [connection](const c::CreateMap &map, const c::Expression::Ptr &key) {
+            c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
+    });
+    native.eliminate_offsets.evaluate = native.constant_evaluator;
+    native.eliminate_offsets.arithmetic_mode = ansi ? c::EvalMode::Ansi : c::EvalMode::Legacy;
+    native.eliminate_offsets.bind_add = decltype(native.eliminate_offsets.bind_add)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::PlanningBorrow<const c::Add> &expression) {
+        const auto connection = std::get<0>(stored).get().get();
+        return access.cast<const c::Add>(bind_native_binary_arithmetic(*connection, expression));
+    });
+    native.limit_push_down.bind_add = native.eliminate_offsets.bind_add;
+    native.limit_push_down.arithmetic_mode = native.eliminate_offsets.arithmetic_mode;
+    native.limit_push_down.projection = native.alias_projection;
+    native.collapse_project.constant_evaluator = native.constant_evaluator;
+    native.collapse_project.equality = decltype(native.collapse_project.equality)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
+        const auto connection = std::get<0>(stored).get().get();
+        return access.cast<const c::EqualTo>(
+            CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_equality(c::NodeFactory<c::EqualTo>::make(access, left, right)));
+    });
+    native.collapse_project.null_safe_equality = decltype(native.collapse_project.null_safe_equality)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
+        const auto connection = std::get<0>(stored).get().get();
+        return access.cast<const c::EqualNullSafe>(
+            CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_equality(c::NodeFactory<c::EqualNullSafe>::make(access, left, right)));
+    });
+    native.collapse_project.map_keys = decltype(native.collapse_project.map_keys)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::CreateMap &map, const c::Expression::Ptr &key) {
+        const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).map_lookup_rewrite_keys_safe(map, key);
-    };
-    native->infer_filters.constraints.null_safe_equality = native->collapse_project.null_safe_equality;
-    native->prune_filters.constraints = native->infer_filters.constraints;
-    native->prune_filters.conjunction = native->predicate_comparisons;
-    native->infer_filters.conjunction = native->predicate_comparisons;
-    native->infer_filters.projection = native->alias_projection;
-    native->join_condition_equality = native->collapse_project.null_safe_equality;
-    native->scalar_subqueries.evaluator = native->constant_evaluator;
-    native->eliminate_outer_join.evaluate = native->constant_evaluator;
-    native->local_relations = std::make_shared<NativeLocalRelationEvaluator>(connection);
-    native->set_operations = std::make_shared<NativeSetOperationBackend>(connection);
-    native->window_functions = make_native_window_functions_backend(connection);
-    native->update_fields_binder = [connection](const std::shared_ptr<const c::UpdateFields> &expression) {
+    });
+    native.infer_filters.constraints.null_safe_equality = native.collapse_project.null_safe_equality;
+    native.prune_filters.constraints = native.infer_filters.constraints;
+    native.prune_filters.conjunction = native.predicate_comparisons;
+    native.infer_filters.conjunction = native.predicate_comparisons;
+    native.infer_filters.projection = native.alias_projection;
+    native.join_condition_equality = native.collapse_project.null_safe_equality;
+    native.scalar_subqueries.evaluator = native.constant_evaluator;
+    native.eliminate_outer_join.evaluate = native.constant_evaluator;
+    native.local_relations = c::NodeFactory<NativeLocalRelationEvaluator>::make(access, connection_lease);
+    native.set_operations = c::NodeFactory<NativeSetOperationBackend>::make(access, connection_lease);
+    native.window_functions = make_native_window_functions_backend(access, connection_lease);
+    native.update_fields_binder = decltype(native.update_fields_binder)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::PlanningBorrow<const c::UpdateFields> &expression) {
+        const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_update_fields(expression);
-    };
-    native->finish_analysis.hint_errors = std::move(hints);
-    native->finish_analysis.map_sort = std::make_shared<NativeMapSortBackend>(connection);
-    native->finish_analysis.current_time = std::make_shared<NativeCurrentTimeProvider>(connection);
-    native->finish_analysis.special_datetime = std::make_shared<NativeSpecialDatetimeConverter>(connection);
-    native->finish_analysis.as_of_join = std::make_shared<NativeAsOfJoinBackend>(connection);
-    native->finish_analysis.inline_tables = std::make_shared<NativeInlineTableEvaluator>(connection);
-    native->finish_analysis.collation_join = std::make_shared<NativeCollationJoinBackend>(connection);
-    result.subquery_collapse_project = native->collapse_project;
+    });
+    native.finish_analysis.hint_errors = std::move(hints);
+    native.finish_analysis.map_sort = c::NodeFactory<NativeMapSortBackend>::make(access, connection_lease);
+    native.finish_analysis.current_time = c::NodeFactory<NativeCurrentTimeProvider>::make(access, connection_lease);
+    native.finish_analysis.special_datetime = c::NodeFactory<NativeSpecialDatetimeConverter>::make(access, connection_lease);
+    native.finish_analysis.as_of_join = c::NodeFactory<NativeAsOfJoinBackend>::make(access, connection_lease);
+    native.finish_analysis.inline_tables = c::NodeFactory<NativeInlineTableEvaluator>::make(access, connection_lease);
+    native.finish_analysis.collation_join = c::NodeFactory<NativeCollationJoinBackend>::make(access, connection_lease);
+    result.subquery_collapse_project = native.collapse_project;
     // One query snapshot reaches every first reader of the LP stats cache.
     // Install it after native evaluators/projection evidence are complete.
-    auto statistics = native->statistics;
+    auto statistics = native.statistics;
     statistics.cbo_enabled = cbo_enabled;
-    statistics.constant_evaluator = native->constant_evaluator;
-    statistics.distinct_keys = native->distinct_keys;
-    native->statistics = statistics;
-    native->join_reorder.star_schema.statistics = statistics;
-    native->reorder_join.star_schema.statistics = statistics;
-    native->join_reorder.join_reorder_enabled = join_reorder_enabled;
-    native->join_reorder.dp_threshold = dp_threshold;
-    native->join_reorder.cardinality_weight = card_weight;
-    native->join_reorder.dp_star_filter = dp_star_filter;
-    native->join_reorder.star_schema.fact_table_ratio = fact_ratio;
-    native->reorder_join.star_schema.fact_table_ratio = fact_ratio;
-    result.services = std::move(native);
-    result.validate_read_plan = [connection, query_conf, case_sensitive, ansi, check_exclusions, cbo_enabled, join_reorder_enabled,
-            dp_threshold, card_weight, dp_star_filter, fact_ratio](
-            const c::LogicalPlan::Ptr &plan, c::OptimizerReadPhase phase) {
+    statistics.constant_evaluator = native.constant_evaluator;
+    statistics.distinct_keys = native.distinct_keys;
+    native.statistics = statistics;
+    native.join_reorder.star_schema.statistics = statistics;
+    native.reorder_join.star_schema.statistics = statistics;
+    native.join_reorder.join_reorder_enabled = join_reorder_enabled;
+    native.join_reorder.dp_threshold = dp_threshold;
+    native.join_reorder.cardinality_weight = card_weight;
+    native.join_reorder.dp_star_filter = dp_star_filter;
+    native.join_reorder.star_schema.fact_table_ratio = fact_ratio;
+    native.reorder_join.star_schema.fact_table_ratio = fact_ratio;
+    result.services = c::NodeFactory<c::OptimizerServices>::make(access, std::move(native));
+    using ProofCaptures = std::tuple<c::QualifiedNative<NativePlanningConnection>, c::QualifiedNative<c::NativeSQLConfLease>,
+        bool, bool, bool, bool, int32_t, double, bool, double>;
+    const ProofCaptures proof{c::qualify_native(connection_lease), c::qualify_native(conf_lease), case_sensitive, ansi,
+        cbo_enabled, join_reorder_enabled, dp_threshold, card_weight, dp_star_filter, fact_ratio};
+    result.validate_read_plan = decltype(result.validate_read_plan)::make(access, proof,
+        [](c::PlanningOwnerAccess &, const ProofCaptures &stored, const c::LogicalPlan::Ptr &plan, c::OptimizerReadPhase phase) {
+        const auto connection = std::get<0>(stored).get().get();
+        const auto query_conf = std::get<1>(stored).get().get();
+        const auto case_sensitive = std::get<2>(stored), ansi = std::get<3>(stored);
+        const auto cbo_enabled = std::get<4>(stored), join_reorder_enabled = std::get<5>(stored);
+        const auto dp_threshold = std::get<6>(stored);
+        const auto card_weight = std::get<7>(stored);
+        const auto dp_star_filter = std::get<8>(stored);
+        const auto fact_ratio = std::get<9>(stored);
         if (sql::internal::SQLConf::get() != query_conf)
             throw c::UnsupportedOptimizerPath("native read optimizer requires its query SQLConf scope");
         if (query_conf->case_sensitive_analysis() != case_sensitive || query_conf->ansi_enabled() != ansi)
@@ -155,9 +193,9 @@ c::OptimizerSettings make_native_read_optimizer_settings(std::shared_ptr<duckdb:
             !(query_conf->star_schema_ft_ratio() == fact_ratio ||
                 (std::isnan(query_conf->star_schema_ft_ratio()) && std::isnan(fact_ratio))))
             throw c::UnsupportedOptimizerPath("native read optimizer CBO SQLConf changed after assembly");
-        check_exclusions();
+        check_native_optimizer_exclusions(*query_conf);
         validate_native_optimizer_read_plan(*connection, plan, phase);
-    };
+    });
     return result;
 }
 } // namespace cspark

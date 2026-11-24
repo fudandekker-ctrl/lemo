@@ -19,7 +19,45 @@
 #include "cspark/catalyst/rules/rule.hpp"
 #include "cspark/catalyst/plans/logical/logical_plan.hpp"
 namespace cspark::catalyst {
-struct SubstituteUnresolvedOrdinalsSettings { bool order_by_ordinal = true, group_by_ordinal = true; };
+struct SubstituteUnresolvedOrdinalsSettings {
+    bool order_by_ordinal = true, group_by_ordinal = true;
+};
+class SubstituteUnresolvedOrdinalsSettingsStored {
+    friend struct FieldCodec<SubstituteUnresolvedOrdinalsSettings>;
+    friend struct FieldRead<SubstituteUnresolvedOrdinalsSettingsStored>;
+    using S0 = typename FieldCodec<decltype(SubstituteUnresolvedOrdinalsSettings::order_by_ordinal)>::Stored;
+    using S1 = typename FieldCodec<decltype(SubstituteUnresolvedOrdinalsSettings::group_by_ordinal)>::Stored;
+    using Fields = PlanningFields<S0, S1>;
+    explicit SubstituteUnresolvedOrdinalsSettingsStored(std::tuple<S0, S1> &&values) noexcept : fields_(std::move(values)) {}
+public:
+    SubstituteUnresolvedOrdinalsSettingsStored(SubstituteUnresolvedOrdinalsSettingsStored &&) noexcept = default;
+    SubstituteUnresolvedOrdinalsSettingsStored(const SubstituteUnresolvedOrdinalsSettingsStored &) = default;
+    void Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
+    void pin_into(PlanningOwnerAccess &access) const { PlanningFieldTraits<Fields>::pin_into(access, fields_); }
+private:
+    Fields fields_;
+};
+template<> struct PlanningFieldTraits<SubstituteUnresolvedOrdinalsSettingsStored> {
+    static constexpr bool allowed = true;
+    static void trace(cppgc::Visitor *visitor, const SubstituteUnresolvedOrdinalsSettingsStored &value) { value.Trace(visitor); }
+    static void pin_into(PlanningOwnerAccess &access, const SubstituteUnresolvedOrdinalsSettingsStored &value) { value.pin_into(access); }
+};
+template<> struct FieldCodec<SubstituteUnresolvedOrdinalsSettings> {
+    using Stored = SubstituteUnresolvedOrdinalsSettingsStored;
+    static Stored store(PlanningOwnerAccess &access, SubstituteUnresolvedOrdinalsSettings value) {
+        return Stored({FieldCodec<decltype(SubstituteUnresolvedOrdinalsSettings::order_by_ordinal)>::store(access, std::move(value.order_by_ordinal)),
+            FieldCodec<decltype(SubstituteUnresolvedOrdinalsSettings::group_by_ordinal)>::store(access, std::move(value.group_by_ordinal))});
+    }
+};
+template<> struct FieldRead<SubstituteUnresolvedOrdinalsSettingsStored> {
+    using Local = SubstituteUnresolvedOrdinalsSettings;
+    static Local read(PlanningOwnerAccess &access, const SubstituteUnresolvedOrdinalsSettingsStored &value) {
+        value.pin_into(access);
+        return {FieldRead<typename FieldCodec<decltype(SubstituteUnresolvedOrdinalsSettings::order_by_ordinal)>::Stored>::read(access, value.fields_.get<0>()),
+            FieldRead<typename FieldCodec<decltype(SubstituteUnresolvedOrdinalsSettings::group_by_ordinal)>::Stored>::read(access, value.fields_.get<1>())};
+    }
+};
+
 class SubstituteUnresolvedOrdinals final : public Rule<LogicalPlan> {
 private:
     struct GCArgs { std::string rule_name; std::tuple<bool, bool> fields; };

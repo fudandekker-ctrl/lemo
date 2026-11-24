@@ -2,6 +2,20 @@
 
 本页维护通用 RuleExecutor、指标和查询级跟踪的实际合同。[固定移植清单](spark-porting.md#rules)维护上游定位，[框架设计](../design/planning/spark-framework.md)维护长期职责。通用执行器与多个实际逻辑规则已在独立测试中消费；Analyzer/Optimizer基类和Resolver后处理已有内部消费者；完整默认批次、正式SQLConf供给与生产规划入口仍待接通。
 
+## 全图所有权迁移状态（实现中，未验证）
+
+隔离全图分支已将 [Analyzer](../../include/cspark/catalyst/analysis/analyzer.hpp)、[Optimizer](../../include/cspark/catalyst/optimizer/optimizer.hpp) 基座、查询级 Settings 与 [AnalyzerResolutionServices](../../include/cspark/catalyst/analysis/analyzer_resolution_services.hpp) / [OptimizerServices](../../include/cspark/catalyst/optimizer/optimizer_services.hpp) 改为受 owner frame 约束的图：派生基座消费 protected `BaseGCArgs`，构造链只作 `noexcept` 移动；实际字段是 `PlanningFields` tuple，图边为 `cppgc::Member`，公开读取返回当前帧 Borrow 或局部 recipe。基座继续允许缺失 Catalog 的独立派生实现，仅真正访问 Catalog 时拒绝。
+
+[原生 Analyzer](../../src/native_planning/catalyst_analyzer_settings.cpp)、[原生 Optimizer](../../src/native_planning/catalyst_optimizer_settings.cpp) 与[类型转换供给](../../src/native_planning/catalyst_type_coercion.cpp) 的持久回调已改为 `PlanningClosure` 的 typed captures 与无捕获函数指针。捕获的是实际 Catalog/Hint 图边，以及来源受控的同一 Connection / SQLConf lease；没有把开放的 `std::function`、外来 shared control block 或整个 Settings 宣布为 native-safe。SQLConf 标量/过滤器仍在组装时读取，lightweight validation 仍经同一 SQLConf 的实时 getter；CBO 六项快照及原 NaN-aware ratio drift 检查保留。`ResolveSubquery` 对 Analyzer 的回链也通过闭合捕获存为 Member。
+
+具体规则 `EliminateDistinct`、`RemoveRedundantAggregates`、`ReplaceNullWithFalseInPredicate`、`EliminateResolvedHint`、`RewriteLateralSubquery`、`ReplaceCurrentLike` 与 `OptimizeOneRowRelationSubquery` 的实际字段、工厂及其源码消费者已随同转为闭合存储；warning 回调有独立 typed closure，Hints/Catalog 依赖是 Borrow/Member。这些是源码实现状态，尚无本轮构建或执行结果。
+
+`ResolveRandomSeed` 将可调用的 SeedGenerator 单独存为 traced closure；其私有 native RNG payload 只有 mutex 与延迟初始化的引擎。调用仍在锁内，默认随机熵仍到首次需要种子时才取得。[FinishAnalysisServices](../../include/cspark/catalyst/optimizer/finish_analysis_services.hpp) 是原有协作者描述的独立头，避免基座与内嵌 FinishAnalysis 声明的 include 回环；规则仍在 prepare 阶段按原顺序建好后发布为 Member 序列。
+
+失败域仍须单独核实：开放异常派生不因继承受支持的 base 自动获得 native 资格；原生字符串转换把 DuckDB conversion 异常作为 AnalysisException cause 的路径仍需 failure owner 的精确 engine-leaf 配套，不能由回调已闭合推导失败记录全域已闭合。
+
+本轮源码仅完成静态核对和 `git diff --check`，**未构建、未运行测试**。其余具体 Rule、目录/表达式角色及生产调用方仍在同一全图隔离队列；节点工厂、角色定义和实际消费者全部汇合后，才能构建该制品并核验默认入口、关闭排空、失败重放及 collector。下文既有测试入口或迁移前报告不作为本轮制品已通过的证据。
+
 ## 固定来源和对应
 
 底稿统一为 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际读取固定归档中的以下源码及测试，不以名字或概念代替源码核对。
@@ -45,9 +59,9 @@ RuleExecutor.execute与execute_and_track已保留源动态覆盖合同：继承�
 
 CTE准备现已调用真实[InlineCTE](#inline-cte)的 `always_inline=true, keep_dangling_relations=true` 配置：保留未引用原定义供检查，不以引用替换或NoOp代替。准备发生在延迟错误清理之前；准备阶段的AnalysisException附原计划，检查阶段的AnalysisException附内联后计划，普通异常保留原类型。准备失败不进入检查体或清理阶段；检查体收到内联后计划；全部成功后递归标记原计划。该接线闭合准备生命周期，检查体见[当前实现](#check-analysis-body)；默认Analyzer与生产装配仍未完成。
 
-PreemptedError保留源CheckAnalysis.scala末尾的单个最高优先级错误：INTERNAL_ERROR前缀默认1、其他结构化错误默认2，显式优先级可覆盖，严格更高才替换，平级保留先到者。C++以exception_ptr保留实际异常类型，接口要求现有结构化错误家族；clear删除当前错误。该可变对象沿源checker实例所有，不据此宣称共享checker跨查询并发已验证。
+PreemptedError保留源CheckAnalysis.scala末尾的单个最高优先级错误：INTERNAL_ERROR前缀默认1、其他结构化错误默认2，显式优先级可覆盖，严格更高才替换，平级保留先到者。C++内部以 `Member<const PlanningFailure>` 保留受支持异常的实际记录身份，接口要求现有结构化错误家族；clear删除当前图边。该可变对象沿源checker实例所有，不据此宣称共享checker跨查询并发已验证。
 
-[ExtendedAnalysisException](../../include/cspark/catalyst/extended_analysis_exception.hpp)保留结构化condition/sql_state/parameters/Origin与owned plan，plan不在构造异常时格式化。C++what/get_simple_message保留原简单消息，显式get_message按源附加plan文本；避免在noexcept what中运行树渲染，也不会重新包装时把旧plan写入简单消息。AnalysisException现在持有optional exception_ptr cause，Extended包装保留该cause；JVM stack/QueryContext的完整对接尚不由当前基础接口提供，未声称这些已迁入。
+[ExtendedAnalysisException](../../include/cspark/catalyst/extended_analysis_exception.hpp)保留结构化condition/sql_state/parameters/Origin与owned plan，plan不在构造异常时格式化。C++what/get_simple_message保留原简单消息，显式get_message按源附加plan文本；避免在noexcept what中运行树渲染，也不会重新包装时把旧plan写入简单消息。AnalysisException 对外持有显式 Root 的 failure/cause handle，Extended 包装保留同一 cause 记录；内部延迟槽仅保存 Member，不持久保存该外部 facade 或 exception_ptr；JVM stack/QueryContext的完整对接尚不由当前基础接口提供，未声称这些已迁入。
 
 ### 固定Analyzer批次对应（完整通用域仍待装配）
 

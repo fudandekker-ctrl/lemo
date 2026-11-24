@@ -21,19 +21,25 @@
 #include "cspark/catalyst/expressions/scalar_subquery.hpp"
 #include "cspark/catalyst/expressions/boolean_expressions.hpp"
 namespace cspark::catalyst {
+Optimizer::OptimizeSubqueries::GCArgs Optimizer::OptimizeSubqueries::prepare(PlanningOwnerAccess &access, const Optimizer &owner) {
+    return {"org.apache.spark.sql.catalyst.optimizer.Optimizer$OptimizeSubqueries", {access.member(owner.local_self<Optimizer>())}};
+}
+void Optimizer::OptimizeSubqueries::Trace(cppgc::Visitor *visitor) const { Rule<LogicalPlan>::Trace(visitor); fields_.Trace(visitor); }
+PlanningBorrow<const Optimizer> Optimizer::OptimizeSubqueries::owner() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+
 LogicalPlan::Ptr Optimizer::OptimizeSubqueries::remove_top_level_sort(const Ptr &plan) {
     if (!plan->tree_pattern_bits().contains_pattern(TreePattern::SORT)) return plan;
-    if (const auto sort = std::dynamic_pointer_cast<const Sort>(plan)) return sort->child();
-    if (const auto project = std::dynamic_pointer_cast<const Project>(plan)) {
+    if (const auto sort = CurrentAccess::get().cast<const Sort>(plan)) return sort->child();
+    if (const auto project = CurrentAccess::get().cast<const Project>(plan)) {
         auto options = project->projection_options();
         options.empty_to_null_ordering_compatible = false;
-        return std::make_shared<Project>(project->project_list(), remove_top_level_sort(project->child()), options);
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, project->project_list().to_vector(), remove_top_level_sort(project->child()), options); }();
     }
     return plan;
 }
 LogicalPlan::Ptr Optimizer::OptimizeSubqueries::optimize_subquery(const SubqueryExpression<LogicalPlan> &subquery) const {
-    const auto optimized = owner_.execute(Subquery::from_expression(subquery));
-    const auto boundary = std::dynamic_pointer_cast<const Subquery>(optimized);
+    const auto optimized = owner()->execute(Subquery::from_expression(subquery));
+    const auto boundary = CurrentAccess::get().cast<const Subquery>(optimized);
     if (!boundary) throw CatalystInternalError("Optimizer did not retain the Subquery boundary", subquery.origin());
     return boundary->child();
 }
@@ -42,20 +48,20 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::PLAN_EXPRESSION);
     }, rule_id(), [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-        const auto sub = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(e);
+        const auto sub = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(e);
         if (!sub) return {};
         // DynamicPruningSubquery is not yet a defined C++ expression domain.
         // Its typed source skip must be installed when that descriptor is ported.
-        const auto scalar = std::dynamic_pointer_cast<const ScalarSubquery>(e);
-        if (scalar && owner_.configuration_.prevent_constant_folding_for_count_bug && scalar->may_have_count_bug().value_or(false)) {
+        const auto scalar = CurrentAccess::get().cast<const ScalarSubquery>(e);
+        if (scalar && owner()->configuration().prevent_constant_folding_for_count_bug && scalar->may_have_count_bug().value_or(false)) {
             auto access = CurrentAccess::get();
-            const auto operation = NodeFactory<PhysicalOperation>::make(access, owner_.configuration_.subquery_collapse_project)->unapply(scalar->plan());
-            const auto aggregate = operation ? std::dynamic_pointer_cast<const Aggregate>(operation->child) : nullptr;
+            const auto operation = NodeFactory<PhysicalOperation>::make(access, owner()->configuration().subquery_collapse_project)->unapply(scalar->plan());
+            const auto aggregate = operation ? CurrentAccess::get().cast<const Aggregate>(operation->child) : nullptr;
             if (aggregate) {
                 const auto refs = aggregate->references();
                 const auto attributes = refs.to_seq();
-                const auto projected = std::make_shared<Project>(Project::ProjectList(attributes.begin(), attributes.end()), aggregate->child());
-                const auto replaced = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(scalar->with_new_plan(projected));
+                const auto projected = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(attributes.begin(), attributes.end()), aggregate->child()); }();
+                const auto replaced = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(scalar->with_new_plan(projected));
                 const auto optimized_input = optimize_subquery(*replaced);
                 const auto expected = projected->output(), actual = optimized_input->output();
                 if (actual.size() != expected.size()) throw CatalystInternalError("Subquery optimization changed aggregate input arity", scalar->origin());
@@ -64,19 +70,19 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
                 LogicalPlan::Ptr optimized_aggregate;
                 if (needs_project) {
                     Project::ProjectList aliases;
-                    for (size_t i = 0; i < expected.size(); ++i) aliases.push_back(std::make_shared<Alias>(actual[i], actual[i]->name(), expected[i]->expr_id()));
-                    optimized_aggregate = aggregate->with_new_children({std::make_shared<Project>(std::move(aliases), optimized_input)});
-                } else if (const auto project = std::dynamic_pointer_cast<const Project>(optimized_input);
-                    project && std::all_of(project->project_list().begin(), project->project_list().end(), [](const auto &v) { return dynamic_cast<const Attribute *>(v.get()) != nullptr; })) {
+                    for (size_t i = 0; i < expected.size(); ++i) aliases.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, actual[i], actual[i]->name(), expected[i]->expr_id()); }());
+                    optimized_aggregate = aggregate->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(aliases), optimized_input); }()});
+                } else if (const auto project = CurrentAccess::get().cast<const Project>(optimized_input);
+                    project && [&] { const auto planning_range_0 = project->project_list(); return std::all_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &v) { return dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = v; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr; }); }()) {
                     optimized_aggregate = aggregate->with_new_children({project->child()});
                 } else optimized_aggregate = aggregate->with_new_children({optimized_input});
                 LogicalPlan::Ptr filtered = optimized_aggregate;
                 if (!operation->filters.empty()) {
                     auto predicate = operation->filters.front();
-                    for (size_t i = 1; i < operation->filters.size(); ++i) predicate = std::make_shared<And>(predicate, operation->filters[i]);
-                    filtered = std::make_shared<Filter>(predicate, optimized_aggregate);
+                    for (size_t i = 1; i < operation->filters.size(); ++i) predicate = [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, predicate, operation->filters[i]); }();
+                    filtered = [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, predicate, optimized_aggregate); }();
                 }
-                const auto top = std::make_shared<Project>(operation->projects, filtered);
+                const auto top = [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, operation->projects, filtered); }();
                 const auto output = top->output(), agg_output = optimized_aggregate->output();
                 bool needs_top = false;
                 for (size_t i = 0; i < std::min(output.size(), agg_output.size()); ++i) if (output[i]->expr_id() != agg_output[i]->expr_id()) needs_top = true;

@@ -32,13 +32,16 @@
 #include "cspark/catalyst/analysis/rewrite_collation_join.hpp"
 #include "cspark/catalyst/plans/logical/subquery.hpp"
 namespace cspark::catalyst {
-Optimizer::FinishAnalysis::FinishAnalysis(const Optimizer &owner, FinishAnalysisServices services)
-    : Rule("org.apache.spark.sql.catalyst.optimizer.Optimizer$FinishAnalysis"), hint_errors_(services.hint_errors), rules_([&] {
-        if (!hint_errors_ || !services.map_sort || !services.current_time || !services.special_datetime || !services.as_of_join ||
-            !services.inline_tables || !services.collation_join)
-            throw std::invalid_argument("FinishAnalysis requires all native semantic services");
+Optimizer::FinishAnalysis::GCArgs Optimizer::FinishAnalysis::prepare(PlanningOwnerAccess &access,
+    const Optimizer &owner, FinishAnalysisServices services) {
+    auto name = std::string("org.apache.spark.sql.catalyst.optimizer.Optimizer$FinishAnalysis");
+    const auto hint_errors = services.hint_errors;
+    if (!hint_errors || !services.map_sort || !services.current_time || !services.special_datetime || !services.as_of_join ||
+        !services.inline_tables || !services.collation_join)
+        throw std::invalid_argument("FinishAnalysis requires all native semantic services");
+    const auto rules = [&] {
         return RuleList{
-            [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateResolvedHint>::make(access, *hint_errors_, services.pull_hints_into_subqueries); }(),
+            [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateResolvedHint>::make(access, hint_errors, services.pull_hints_into_subqueries); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSubqueryAliases>::make(access); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminatePipeOperators>::make(access); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateView>::make(access); }(),
@@ -56,11 +59,16 @@ Optimizer::FinishAnalysis::FinishAnalysis(const Optimizer &owner, FinishAnalysis
             [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceTranspose>::make(access); }(),
             [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteCollationJoin>::make(access, services.collation_join); }()
         };
-    }()) {}
+    }();
+    std::vector<cppgc::Member<const Rule<LogicalPlan>>> stored_rules;
+    stored_rules.reserve(rules.size());
+    for (const auto &rule : rules) stored_rules.push_back(access.member(rule));
+    return {std::move(name), {access.member(hint_errors), std::move(stored_rules)}};
+}
 LogicalPlan::Ptr Optimizer::FinishAnalysis::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null FinishAnalysis plan");
     Ptr result = plan;
-    for (const auto &rule : rules_) result = rule->apply(result);
+    for (const auto &rule : rules()) result = rule->apply(result);
     return result->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::PLAN_EXPRESSION);
     }, unknown_rule_id, [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {

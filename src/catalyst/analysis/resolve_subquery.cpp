@@ -26,16 +26,12 @@
 #include "cspark/catalyst/plans/logical/supports_subquery.hpp"
 #include <limits>
 namespace cspark::catalyst {
-ResolveSubquery::ResolveSubquery(ExecuteSameContext execute)
-    : Rule("org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveSubquery"), execute_same_context_(std::move(execute)) {
-    if (!execute_same_context_) throw std::invalid_argument("ResolveSubquery requires Analyzer executeSameContext");
-}
-std::shared_ptr<const ResolveSubquery::Subquery> ResolveSubquery::resolve_sub_query(
-    const std::shared_ptr<const Subquery> &expression, const Ptr &outer, const Rebuild &rebuild) const {
-    auto plan = AnalysisContext::with_outer_plan(outer, [&] { return execute_same_context_(expression->plan()); });
+PlanningBorrow<const ResolveSubquery::Subquery> ResolveSubquery::resolve_sub_query(
+    const PlanningBorrow<const Subquery> &expression, const Ptr &outer, const Rebuild &rebuild) const {
+    auto plan = AnalysisContext::with_outer_plan(outer, [&] { return execute_same_context()(expression->plan()); });
     if (!plan) throw std::logic_error("Analyzer executeSameContext returned null");
     if (plan->resolved()) return rebuild(plan, SubExprUtils::get_outer_references(*plan));
-    const auto pending = std::dynamic_pointer_cast<const Subquery>(expression->with_new_plan(plan));
+    const auto pending = CurrentAccess::get().cast<const Subquery>(expression->with_new_plan(plan));
     if (!pending) throw std::logic_error("subquery withNewPlan lost subquery expression");
     return pending;
 }
@@ -43,32 +39,32 @@ LogicalPlan::Ptr ResolveSubquery::resolve_sub_queries(const Ptr &plan, const Ptr
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::PLAN_EXPRESSION);
     }, rule_id(), [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if (const auto scalar = std::dynamic_pointer_cast<const ScalarSubquery>(expression); scalar && !scalar->plan()->resolved()) {
+        if (const auto scalar = CurrentAccess::get().cast<const ScalarSubquery>(expression); scalar && !scalar->plan()->resolved()) {
             return resolve_sub_query(scalar, outer, [&](const Ptr &p, const Expression::Children &refs) {
-                return std::make_shared<ScalarSubquery>(p, refs, scalar->expr_id());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<ScalarSubquery>::make(access, p, refs, scalar->expr_id()); }();
             });
         }
-        if (const auto exists = std::dynamic_pointer_cast<const Exists>(expression); exists && !exists->plan()->resolved()) {
+        if (const auto exists = CurrentAccess::get().cast<const Exists>(expression); exists && !exists->plan()->resolved()) {
             return resolve_sub_query(exists, outer, [&](const Ptr &p, const Expression::Children &refs) {
-                return std::make_shared<Exists>(p, refs, exists->expr_id());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<Exists>::make(access, p, refs, exists->expr_id()); }();
             });
         }
-        if (const auto in = std::dynamic_pointer_cast<const InSubquery>(expression); in && !in->query()->resolved() &&
-            std::all_of(in->values().begin(), in->values().end(), [](const auto &e) { return e->resolved(); })) {
+        if (const auto in = CurrentAccess::get().cast<const InSubquery>(expression); in && !in->query()->resolved() &&
+            [&] { const auto planning_range_0 = in->values(); return std::all_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &e) { return e->resolved(); }); }()) {
             auto query = resolve_sub_query(in->query(), outer, [&](const Ptr &p, const Expression::Children &refs) {
                 const auto count = p->output().size();
                 if (count > size_t(std::numeric_limits<int32_t>::max())) throw std::overflow_error("ListQuery column count exceeds Int32");
-                return std::make_shared<ListQuery>(p, refs, in->query()->expr_id(), int32_t(count),
-                    Expression::Children{}, nullptr, in->query()->legacy_in_subquery_nullability());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<ListQuery>::make(access, p, refs, in->query()->expr_id(), int32_t(count),
+                    Expression::Children{}, nullptr, in->query()->legacy_in_subquery_nullability()); }();
             });
-            const auto list = std::dynamic_pointer_cast<const ListQuery>(query);
+            const auto list = CurrentAccess::get().cast<const ListQuery>(query);
             if (!list) throw std::logic_error("resolved ListQuery lost expression type");
             // Native comparison/row binding is re-established after child rewrite.
-            return std::make_shared<InSubquery>(in->values(), list, in->legacy_in_subquery_nullability());
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<InSubquery>::make(access, in->values().to_vector(), list, in->legacy_in_subquery_nullability()); }();
         }
-        if (const auto lateral = std::dynamic_pointer_cast<const LateralSubquery>(expression); lateral && !lateral->plan()->resolved()) {
+        if (const auto lateral = CurrentAccess::get().cast<const LateralSubquery>(expression); lateral && !lateral->plan()->resolved()) {
             return resolve_sub_query(lateral, outer, [&](const Ptr &p, const Expression::Children &refs) {
-                return std::make_shared<LateralSubquery>(p, refs, lateral->expr_id());
+                return [&] { auto access = CurrentAccess::get(); return NodeFactory<LateralSubquery>::make(access, p, refs, lateral->expr_id()); }();
             });
         }
         // FunctionTableSubqueryArgumentExpression is not defined yet; its branch
@@ -81,14 +77,14 @@ LogicalPlan::Ptr ResolveSubquery::apply(const Ptr &plan) const {
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::PLAN_EXPRESSION);
     }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto lateral = std::dynamic_pointer_cast<const LateralJoin>(node); lateral && lateral->left()->resolved()) {
-            return resolve_sub_queries(node, std::make_shared<Project>(Project::ProjectList{}, lateral->left()));
+        if (const auto lateral = CurrentAccess::get().cast<const LateralJoin>(node); lateral && lateral->left()->resolved()) {
+            return resolve_sub_queries(node, [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList{}, lateral->left()); }());
         }
-        if (std::dynamic_pointer_cast<const UnaryNode>(node) && node->children_resolved()) return resolve_sub_queries(node, node);
-        if (const auto join = std::dynamic_pointer_cast<const Join>(node); join && join->children_resolved() && join->duplicate_resolved()) {
+        if (CurrentAccess::get().cast<const UnaryNode>(node) && node->children_resolved()) return resolve_sub_queries(node, node);
+        if (const auto join = CurrentAccess::get().cast<const Join>(node); join && join->children_resolved() && join->duplicate_resolved()) {
             return resolve_sub_queries(node, node);
         }
-        if (std::dynamic_pointer_cast<const SupportsSubquery>(node) && node->children_resolved()) return resolve_sub_queries(node, node);
+        if (dynamic_cast<const SupportsSubquery *>(&*node) && node->children_resolved()) return resolve_sub_queries(node, node);
         // RelationTimeTravel / UnresolvedTableValuedFunction have no node yet.
         return {};
     });

@@ -17,7 +17,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/sql/internal/sql_conf.hpp"
+#include "cspark/catalyst/planning_sql_conf.hpp"
+#include "cspark/native_planning/planning_connection.hpp"
 #include <duckdb.hpp>
 namespace cspark {
 // Builds collaborators for the original Analyzer and its original batches.
@@ -28,10 +29,11 @@ namespace cspark {
 // of this query connection. No views, catalog implementation or stage overrides
 // are manufactured. Optional internal registry is shared with FunctionResolution.
 catalyst::AnalyzerSettings make_native_read_analyzer_settings(
-    std::shared_ptr<duckdb::Connection> connection,
-    std::shared_ptr<catalyst::CatalogManager> catalog_manager,
-    std::shared_ptr<catalyst::HintErrorHandler> hint_error_handler,
-    std::shared_ptr<sql::internal::SQLConf> query_conf,
-    catalyst::AttributeSeq::Resolver names,
-    std::shared_ptr<const catalyst::FunctionRegistry> internal_registry = {});
+    catalyst::PlanningOwnerAccess &,
+    NativePlanningConnection,
+    catalyst::PlanningBorrow<const catalyst::CatalogManager>,
+    catalyst::PlanningBorrow<const catalyst::HintErrorHandler>,
+    catalyst::NativeSQLConfLease,
+    catalyst::PlanningClosure<bool(const std::string &, const std::string &)> names,
+    catalyst::PlanningBorrow<const catalyst::FunctionRegistry> internal_registry = {});
 } // namespace cspark

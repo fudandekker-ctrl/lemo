@@ -18,13 +18,18 @@
 #include "cspark/catalyst/optimizer/optimizer.hpp"
 #include "cspark/catalyst/plans/logical/subquery.hpp"
 namespace cspark::catalyst {
+Optimizer::BaseGCArgs Optimizer::prepare_base(PlanningOwnerAccess &access,
+    PlanningBorrow<const CatalogManager> catalog, OptimizerSettings settings) {
+    return {{access.member(catalog), FieldCodec<OptimizerSettings>::store(access, std::move(settings))}};
+}
+
 Optimizer::~Optimizer() = default;
 Optimizer::Ptr Optimizer::execute(const Ptr &plan) const {
-    if (configuration_.validate_read_plan)
-        configuration_.validate_read_plan(plan, OptimizerReadPhase::Before);
+    if (configuration().validate_read_plan)
+        configuration().validate_read_plan(plan, OptimizerReadPhase::Before);
     const auto result = RuleExecutor<LogicalPlan>::execute(plan);
-    if (configuration_.validate_read_plan)
-        configuration_.validate_read_plan(result, OptimizerReadPhase::After);
+    if (configuration().validate_read_plan)
+        configuration().validate_read_plan(result, OptimizerReadPhase::After);
     return result;
 }
 std::vector<Optimizer::Batch> Optimizer::flatten_batches(const std::vector<NestedBatch> &nested) {
@@ -39,10 +44,10 @@ std::set<std::string> Optimizer::excluded_once_batches() const {
     return {"PartitionPruning", "RewriteSubquery", "Extract Python UDFs", "Infer Filters"};
 }
 std::optional<std::string> Optimizer::validate_plan_changes(const Ptr &previous, const Ptr &current) const {
-    return LogicalPlanIntegrity::validate_optimized_plan(previous, current, false, configuration_.grouping_type_check);
+    return LogicalPlanIntegrity::validate_optimized_plan(previous, current, false, configuration().grouping_type_check);
 }
 std::optional<std::string> Optimizer::validate_plan_changes_lightweight(const Ptr &previous, const Ptr &current) const {
-    return LogicalPlanIntegrity::validate_optimized_plan(previous, current, true, configuration_.grouping_type_check);
+    return LogicalPlanIntegrity::validate_optimized_plan(previous, current, true, configuration().grouping_type_check);
 }
 std::vector<std::string> Optimizer::non_excludable_rules() const {
     const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
@@ -103,7 +108,7 @@ std::vector<Optimizer::Batch> Optimizer::batches() const {
     for (const auto &rule : parse_excluded_rules(conf()->optimizer_excluded_rules())) {
         const auto protected_rules = non_excludable_rules();
         if (std::find(protected_rules.begin(), protected_rules.end(), rule) != protected_rules.end()) {
-            if (configuration_.log_sink) configuration_.log_sink(PlanChangeLogLevel::Warn,
+            if (configuration().log_sink) configuration().log_sink(PlanChangeLogLevel::Warn,
                 "Optimization rule '" + rule + "' was not excluded from the optimizer because this rule is a non-excludable rule.");
         } else excluded.push_back(rule);
     }
@@ -116,33 +121,33 @@ std::vector<Optimizer::Batch> Optimizer::batches() const {
         for (const auto &rule : batch.rules) {
             if (!rule) throw std::invalid_argument("null Catalyst rule");
             if (std::find(excluded.begin(), excluded.end(), rule->rule_name()) == excluded.end()) kept.push_back(rule);
-            else if (configuration_.log_sink) configuration_.log_sink(PlanChangeLogLevel::Info,
+            else if (configuration().log_sink) configuration().log_sink(PlanChangeLogLevel::Info,
                 "Optimization rule '" + rule->rule_name() + "' is excluded from the optimizer.");
         }
         if (batch.rules == kept) result.push_back(batch);
         else if (!kept.empty()) result.push_back({batch.name, batch.strategy, std::move(kept)});
-        else if (configuration_.log_sink) configuration_.log_sink(PlanChangeLogLevel::Info,
+        else if (configuration().log_sink) configuration().log_sink(PlanChangeLogLevel::Info,
             "Optimization batch '" + batch.name + "' is excluded from the optimizer as all enclosed rules have been excluded.");
     }
     return result;
 }
 LogicalPlan::Ptr Optimizer::UpdateCTERelationStats::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null UpdateCTERelationStats plan");
-    if (dynamic_cast<const Subquery *>(plan.get()) || !plan->tree_pattern_bits().contains_pattern(TreePattern::CTE)) return plan;
+    if (dynamic_cast<const Subquery *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || !plan->tree_pattern_bits().contains_pattern(TreePattern::CTE)) return plan;
     StatsMap stats;
     return update_cte_stats(plan, stats);
 }
 LogicalPlan::Ptr Optimizer::UpdateCTERelationStats::update_cte_stats(const Ptr &plan, StatsMap &stats) const {
-    if (const auto cte = std::dynamic_pointer_cast<const WithCTE>(plan)) {
+    if (const auto cte = CurrentAccess::get().cast<const WithCTE>(plan)) {
         WithCTE::Definitions definitions;
         for (const auto &definition : cte->cte_defs()) {
-            auto updated = std::dynamic_pointer_cast<const CTERelationDef>(update_cte_stats(definition, stats));
-            stats.insert_or_assign(updated->id(), updated->stats(options_));
+            auto updated = CurrentAccess::get().cast<const CTERelationDef>(update_cte_stats(definition, stats));
+            stats.insert_or_assign(updated->id(), updated->stats(options()));
             definitions.push_back(std::move(updated));
         }
-        return std::make_shared<WithCTE>(update_cte_stats(cte->plan(), stats), std::move(definitions));
+        return [&] { auto access = CurrentAccess::get(); return NodeFactory<WithCTE>::make(access, update_cte_stats(cte->plan(), stats), std::move(definitions)); }();
     }
-    if (const auto ref = std::dynamic_pointer_cast<const CTERelationRef>(plan)) {
+    if (const auto ref = CurrentAccess::get().cast<const CTERelationRef>(plan)) {
         const auto found = stats.find(ref->cte_id());
         return found == stats.end() ? plan : ref->with_new_stats(found->second);
     }
@@ -150,7 +155,7 @@ LogicalPlan::Ptr Optimizer::UpdateCTERelationStats::update_cte_stats(const Ptr &
     return plan->map_children([&](const Ptr &child) { return update_cte_stats(child, stats); })
         ->transform_expressions_with_pruning([](const TreePatternBits &bits) { return bits.contains_all_patterns({TreePattern::PLAN_EXPRESSION, TreePattern::CTE}); },
             unknown_rule_id, [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
-                if (const auto sub = std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(e)) return sub->with_new_plan(update_cte_stats(sub->plan(), stats));
+                if (const auto sub = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(e)) return sub->with_new_plan(update_cte_stats(sub->plan(), stats));
                 return {};
             });
 }

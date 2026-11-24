@@ -16,6 +16,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/native_planning/catalyst_analyzer_settings.hpp"
+#include "cspark/catalyst/planning_sql_conf.hpp"
+#include "cspark/catalyst/rules/planning_rules_settings.hpp"
 #include "cspark/native_planning/catalyst_analyzer_read.hpp"
 #include "cspark/native_planning/catalyst_collation.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
@@ -29,26 +31,21 @@
 namespace cspark {
 namespace {
 namespace c = catalyst;
-// Preserve typed callbacks rather than retaining an untyped owner beside them.
-// A helper copied out of AnalyzerSettings therefore remains independently safe.
-template<class Result, class... Args>
-std::function<Result(Args...)> own_connection(const std::shared_ptr<duckdb::Connection> &owner,
-        std::function<Result(Args...)> callback) {
-    if (!callback) throw std::invalid_argument("native Analyzer helper callback is unavailable");
-    return [owner, callback = std::move(callback)](Args... args) -> Result {
-        return callback(std::forward<Args>(args)...);
-    };
-}
 } // namespace
 c::AnalyzerSettings make_native_read_analyzer_settings(
-        std::shared_ptr<duckdb::Connection> connection,
-        std::shared_ptr<c::CatalogManager> catalog_manager,
-        std::shared_ptr<c::HintErrorHandler> hint_error_handler,
-        std::shared_ptr<sql::internal::SQLConf> query_conf,
-        c::AttributeSeq::Resolver names,
-        std::shared_ptr<const c::FunctionRegistry> internal_registry) {
-    if (!connection || !catalog_manager || !hint_error_handler || !query_conf || !names)
+        c::PlanningOwnerAccess &access,
+        NativePlanningConnection connection_lease,
+        c::PlanningBorrow<const c::CatalogManager> catalog_manager,
+        c::PlanningBorrow<const c::HintErrorHandler> hint_error_handler,
+        c::NativeSQLConfLease conf_lease,
+        c::PlanningClosure<bool(const std::string &, const std::string &)> names,
+        c::PlanningBorrow<const c::FunctionRegistry> internal_registry) {
+    (void)connection_lease.get();
+    const auto query_conf = conf_lease.get();
+    if (!catalog_manager || !hint_error_handler || !names)
         throw std::invalid_argument("native read Analyzer requires connection, catalog, hints, SQLConf and resolver");
+    using Captures = std::tuple<c::QualifiedNative<NativePlanningConnection>>;
+    const Captures captures{c::qualify_native(connection_lease)};
     const auto case_sensitive = query_conf->case_sensitive_analysis();
     const auto ansi = query_conf->ansi_enabled();
     if (!names("a", "a") || names("a", "A") == case_sensitive)
@@ -58,24 +55,30 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     c::AnalyzerSettings result;
     // Uses the real host testing observation and original registered entries;
     // a missing runtime fails here, never by installing a fabricated runtime.
-    result.rule_executor = c::rule_executor_settings_from_sql_conf(query_conf);
+    result.rule_executor = c::planning_rule_executor_settings_from_sql_conf(access, conf_lease);
     result.hint_error_handler = std::move(hint_error_handler);
     result.internal_function_registry = internal_registry;
     result.resolver_guard.case_sensitive_analysis = case_sensitive;
     result.single_pass_resolver.name_scope.name_comparator = names;
     result.hints.resolver = names;
     result.check_analysis.name_comparator = names;
-    result.check_analysis.grouping_type_check = [connection](const duckdb::LogicalType &type) {
+    result.check_analysis.grouping_type_check = decltype(result.check_analysis.grouping_type_check)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const duckdb::LogicalType &type) {
+        const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).check_grouping_type(type);
-    };
-    result.check_analysis.ordering_type_check = [connection](const duckdb::LogicalType &type) -> c::TypeCheckResult {
+    });
+    result.check_analysis.ordering_type_check = decltype(result.check_analysis.ordering_type_check)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const duckdb::LogicalType &type) -> c::TypeCheckResult {
+        const auto connection = std::get<0>(stored).get().get();
         // Real native type dispatch/collation preparation over zero rows. This
         // proves ordering capability without evaluating a query expression.
         (void)prepare_native_order_key(*connection,duckdb::make_uniq<duckdb::BoundReferenceExpression>(type,0));
         return {};
-    };
-    result.check_analysis.set_operation_types_compatible = [connection](
+    });
+    result.check_analysis.set_operation_types_compatible = decltype(result.check_analysis.set_operation_types_compatible)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored,
             const duckdb::LogicalType &left, const duckdb::LogicalType &right, bool is_union) {
+        const auto connection = std::get<0>(stored).get().get();
         // CheckAnalysis.scala compares Union columns after resolution, without
         // widening them here. The read profile only admits exactly aligned
         // native types; other set operators still require their own proof.
@@ -84,60 +87,64 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
         if (!left.IsComplete() || !right.IsComplete() || !left.EqualsIncludingCollation(right)) return false;
         const auto common = find_native_set_operation_type(*connection, {left, right}, true);
         return common.EqualsIncludingCollation(left);
-    };
-    result.check_analysis.constant_evaluator = [connection](const c::Expression::Ptr &expression) {
+    });
+    result.check_analysis.constant_evaluator = decltype(result.check_analysis.constant_evaluator)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &expression) {
+        const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).evaluate_for_folding(expression);
-    };
-    result.update_fields_binder = [connection](const std::shared_ptr<const c::UpdateFields> &expression) {
+    });
+    result.update_fields_binder = decltype(result.update_fields_binder)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, const c::PlanningBorrow<const c::UpdateFields> &expression) {
+        const auto connection = std::get<0>(stored).get().get();
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_update_fields(expression);
-    };
-    auto services = std::make_shared<c::AnalyzerResolutionServices>();
-    services->columns.name_comparator = names;
+    });
+    c::AnalyzerResolutionServices::Arguments services;
+    services.columns.name_comparator = names;
     c::RelationResolutionSettings relation_settings;
     // No time-travel or unresolved relation enters this proven read domain.
     // Do not eagerly query an unavailable timezone qualifier or substitute UTC.
     // Expansion of this domain must supply the real query-conf zone provider.
     relation_settings.session_time_zone.clear();
-    services->relations = std::make_shared<c::RelationResolution>(catalog_manager, names,
+    services.relations = c::NodeFactory<c::RelationResolution>::make(access, catalog_manager, names,
         c::LookupCatalogSettings{}, std::move(relation_settings));
-    services->functions = std::make_shared<c::FunctionResolution>(catalog_manager, services->relations, internal_registry);
-    services->default_collation = std::make_shared<c::ApplyDefaultCollationToStringType>();
-    services->collation_type_casts = std::make_shared<c::CollationTypeCasts>(
-        own_connection(connection, make_native_collation_type_coercion(*connection)));
-    services->collation = std::make_shared<c::CollationRulesRunner>(services->default_collation, services->collation_type_casts);
-    services->cast = [connection](c::Expression::Ptr child, duckdb::LogicalType target) {
+    services.functions = c::NodeFactory<c::FunctionResolution>::make(access, catalog_manager, services.relations, internal_registry);
+    services.default_collation = c::NodeFactory<c::ApplyDefaultCollationToStringType>::make(access);
+    services.collation_type_casts = c::NodeFactory<c::CollationTypeCasts>::make(access,
+        make_native_collation_type_coercion(access, connection_lease));
+    services.collation = c::NodeFactory<c::CollationRulesRunner>::make(access, services.default_collation, services.collation_type_casts);
+    services.cast = decltype(services.cast)::make(access, captures,
+        [](c::PlanningOwnerAccess &access, const Captures &stored, c::Expression::Ptr child, duckdb::LogicalType target) {
+        const auto connection = std::get<0>(stored).get().get();
         // bind_cast uses a native type-only reference probe. Empty AttributeSeq
         // does not bind/evaluate the child's actual references or hide scope errors;
         // the mandatory read verifier proves those against each logical input.
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_cast(
-            std::make_shared<c::Cast>(std::move(child), std::move(target)));
-    };
-    auto implicit = native_implicit_type_coercion_bindings(*connection);
-    implicit.common = own_connection(connection, std::move(implicit.common));
-    implicit.implicit = own_connection(connection, std::move(implicit.implicit));
-    implicit.concrete = own_connection(connection, std::move(implicit.concrete));
-    implicit.cast = own_connection(connection, std::move(implicit.cast));
-    services->implicit_casts = std::make_shared<c::ImplicitTypeCoercion>(std::move(implicit));
+            c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
+    });
+    auto implicit = native_implicit_type_coercion_bindings(access, connection_lease);
+    services.implicit_casts = c::NodeFactory<c::ImplicitTypeCoercion>::make(access, std::move(implicit));
     // The first read domain excludes mixed-type/temporal coercion producers.
     // Both actual source helper variants are available; no coercion is faked.
-    auto ordinary = native_string_promotion_type_coercion_bindings(*connection);
-    ordinary.comparison_type = own_connection(connection, std::move(ordinary.comparison_type));
-    ordinary.cast = own_connection(connection, std::move(ordinary.cast));
-    services->string_promotion = std::make_shared<c::StringPromotionTypeCoercion>(std::move(ordinary));
-    auto strict = native_ansi_string_promotion_type_coercion_bindings(*connection);
-    strict.wider_type = own_connection(connection, std::move(strict.wider_type));
-    strict.binary_type = own_connection(connection, std::move(strict.binary_type));
-    strict.cast = own_connection(connection, std::move(strict.cast));
-    services->ansi_string_promotion = std::make_shared<c::AnsiStringPromotionTypeCoercion>(std::move(strict));
-    services->validate_read_plan = [connection, query_conf, case_sensitive, ansi](const c::LogicalPlan::Ptr &plan) {
+    auto ordinary = native_string_promotion_type_coercion_bindings(access, connection_lease);
+    services.string_promotion = c::NodeFactory<c::StringPromotionTypeCoercion>::make(access, std::move(ordinary));
+    auto strict = native_ansi_string_promotion_type_coercion_bindings(access, connection_lease);
+    services.ansi_string_promotion = c::NodeFactory<c::AnsiStringPromotionTypeCoercion>::make(access, std::move(strict));
+    using ProofCaptures = std::tuple<c::QualifiedNative<NativePlanningConnection>, c::QualifiedNative<c::NativeSQLConfLease>, bool, bool>;
+    const ProofCaptures proof{c::qualify_native(connection_lease), c::qualify_native(conf_lease), case_sensitive, ansi};
+    services.validate_read_plan = decltype(services.validate_read_plan)::make(access, proof,
+        [](c::PlanningOwnerAccess &, const ProofCaptures &stored, const c::LogicalPlan::Ptr &plan) {
+        const auto connection = std::get<0>(stored).get().get();
+        const auto query_conf = std::get<1>(stored).get().get();
+        const auto case_sensitive = std::get<2>(stored);
+        const auto ansi = std::get<3>(stored);
         if (sql::internal::SQLConf::get() != query_conf)
             throw c::UnsupportedAnalysisPath("native read Analyzer requires its query SQLConf scope");
         if (query_conf->case_sensitive_analysis() != case_sensitive ||
             query_conf->ansi_enabled() != ansi)
             throw c::UnsupportedAnalysisPath("native read Analyzer semantic SQLConf changed after assembly");
         validate_native_analyzer_read_plan(*connection, plan);
-    };
-    result.resolution_services = std::move(services);
+    });
+    result.resolution_services = c::NodeFactory<c::AnalyzerResolutionServices>::make(access, std::move(services));
     return result;
 }
 } // namespace cspark
