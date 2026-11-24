@@ -96,24 +96,37 @@ struct JoinReorderDPFilters {
 // Source OrderedJoin marker is a real BinaryNode, not another planner model.
 // It intentionally has no INNER_LIKE_JOIN own pattern and is removed by apply.
 class OrderedJoin final : public BinaryNode {
+    using StoredCondition = std::optional<cppgc::Member<const Expression>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        BinaryLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<cppgc::Member<const JoinType>, StoredCondition> fields;
+    };
+    friend struct NodeFactory<OrderedJoin>;
+    static GCArgs prepare(PlanningOwnerAccess &, Ptr, Ptr, JoinType::Ptr, std::optional<Expression::Ptr>);
 public:
-    OrderedJoin(Ptr left, Ptr right, JoinType::Ptr type, std::optional<Expression::Ptr> condition);
-    const JoinType::Ptr &join_type() const { return join_type_; }
-    const std::optional<Expression::Ptr> &condition() const { return condition_; }
+    OrderedJoin(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : BinaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    JoinType::Ptr join_type() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    std::optional<Expression::Ptr> condition() const {
+        auto access = CurrentAccess::get();
+        const auto &value = fields_.get<1>();
+        return value ? std::optional<Expression::Ptr>(access.local(*value)) : std::nullopt;
+    }
     Attributes output() const override;
     std::string node_name() const override { return "OrderedJoin"; }
     std::string arg_string(size_t) const override;
     std::string code_arguments() const override { return arg_string(25); }
     JsonFields json_fields() const override;
+    void Trace(cppgc::Visitor *visitor) const override { BinaryNode::Trace(visitor); fields_.Trace(visitor); }
 protected:
-    Expressions expression_arguments() const override { return condition_ ? Expressions{*condition_} : Expressions{}; }
+    Expressions expression_arguments() const override { auto value = condition(); return value ? Expressions{*value} : Expressions{}; }
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
 private:
-    const JoinType::Ptr join_type_;
-    const std::optional<Expression::Ptr> condition_;
+    PlanningFields<cppgc::Member<const JoinType>, StoredCondition> fields_;
 };
 class JoinReorderDP final : public PredicateHelper {
 public:

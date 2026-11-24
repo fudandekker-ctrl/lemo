@@ -103,31 +103,44 @@ void CostBasedJoinReorderOptions::validate() const {
     if (dp_threshold <= 0) throw std::invalid_argument("The maximum number must be a positive integer.");
     if (!(cardinality_weight >= 0 && cardinality_weight <= 1)) throw std::invalid_argument("The weight value must be in [0, 1].");
 }
-OrderedJoin::OrderedJoin(Ptr left, Ptr right, JoinType::Ptr type, std::optional<Expression::Ptr> condition)
-    : BinaryNode(std::move(left), std::move(right)), join_type_(std::move(type)), condition_(std::move(condition)) {
-    if (!join_type_ || (condition_ && !*condition_)) throw std::invalid_argument("null OrderedJoin parameter");
+OrderedJoin::GCArgs OrderedJoin::prepare(PlanningOwnerAccess &access, Ptr left, Ptr right,
+        JoinType::Ptr type, std::optional<Expression::Ptr> condition) {
+    auto origin = capture_origin();
+    auto children = BinaryLike<LogicalPlan>::prepare_children(access, {std::move(left), std::move(right)});
+    if (!type || (condition && !*condition)) throw std::invalid_argument("null OrderedJoin parameter");
+    StoredCondition stored;
+    if (condition) stored = access.member(*condition);
+    return {std::move(origin), std::move(children), {access.member(type), std::move(stored)}};
 }
 LogicalPlan::Attributes OrderedJoin::output() const {
     auto result = left()->output(); const auto right_output = right()->output();
     result.insert(result.end(), right_output.begin(), right_output.end()); return result;
 }
 LogicalPlan::Ptr OrderedJoin::copy_with_children(Children children) const {
-    return [&] { auto access = CurrentAccess::get(); return NodeFactory<OrderedJoin>::make(access, children.at(0), children.at(1), join_type_, condition_); }();
+    auto access = CurrentAccess::get();
+    return NodeFactory<OrderedJoin>::make(access, children.at(0), children.at(1), join_type(), condition());
 }
 LogicalPlan::Ptr OrderedJoin::copy_with_expressions(Expressions expressions) const {
-    if (expressions.size() != size_t(bool(condition_))) throw std::invalid_argument("OrderedJoin expression arity");
-    return [&] { auto access = CurrentAccess::get(); return NodeFactory<OrderedJoin>::make(access, left(), right(), join_type_, expressions.empty() ? std::optional<Expression::Ptr>{} : expressions.front()); }();
+    if (expressions.size() != size_t(bool(condition()))) throw std::invalid_argument("OrderedJoin expression arity");
+    auto access = CurrentAccess::get();
+    return NodeFactory<OrderedJoin>::make(access, left(), right(), join_type(),
+        expressions.empty() ? std::optional<Expression::Ptr>{} : expressions.front());
 }
 bool OrderedJoin::same_parameters(const LogicalPlan &other) const {
     const auto &join = static_cast<const OrderedJoin &>(other);
-    return *join_type_ == *join.join_type_ && bool(condition_) == bool(join.condition_) &&
-        (!condition_ || (*condition_)->fast_equals(**join.condition_));
+    const auto own_condition = condition(), other_condition = join.condition();
+    return *join_type() == *join.join_type() && bool(own_condition) == bool(other_condition) &&
+        (!own_condition || (*own_condition)->fast_equals(**other_condition));
 }
-size_t OrderedJoin::parameter_hash() const { return join_type_->hash_code() ^ (condition_ ? (*condition_)->hash_code() + 1 : 0); }
+size_t OrderedJoin::parameter_hash() const {
+    const auto value = condition();
+    return join_type()->hash_code() ^ (value ? (*value)->hash_code() + 1 : 0);
+}
 std::string OrderedJoin::arg_string(size_t fields) const {
-    return join_type_->to_string() + (condition_ ? ", " + (*condition_)->simple_string(fields) : "");
+    const auto value = condition();
+    return join_type()->to_string() + (value ? ", " + (*value)->simple_string(fields) : "");
 }
-OrderedJoin::JsonFields OrderedJoin::json_fields() const { return {{"joinType", "\"" + join_type_->to_string() + "\""}}; }
+OrderedJoin::JsonFields OrderedJoin::json_fields() const { return {{"joinType", "\"" + join_type()->to_string() + "\""}}; }
 Cost JoinReorderDP::JoinPlan::root_cost(const CostBasedJoinReorderOptions &options) const {
     if (item_ids.size() <= 1) return {0, 0};
     const auto stats = plan->stats(options.star_schema.statistics);
