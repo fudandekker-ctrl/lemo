@@ -557,3 +557,5 @@ Worker 保留一个原生多文件扫描的集合绑定；对每个完整文件�
 上游依据为固定 Spark 4.0.1 `BlockManager.scala` 的 `stop`、`releaseLockAndDispose` 与 `BlockManagerSuite.scala` 的 `afterEach`：保留停止活动及在所有者存活期间释放块资源的约束；C++ 本地租约回调与 receipts 析构顺序属于本项目适配，未执行 JVM suite。通用外部调用方跨 NetworkServer 寿命持有 LocalArtifact 不在本次已证实的 Worker 生产路径范围内。
 
 本次三项验证首轮在测试编译阶段停止、零测试执行：`multi_fetch_contracts.cpp` 单次 fetch 仍传旧 `&budget`，现按已有 `ShuffleReadBudget &` 合同传入原 budget，不改重试、配额或断言。首轮报告保留在 collector 的 `runs/test-runner/20261125-worker-resident-lease-shutdown-r1/report.json`；待同组三项重验。
+
+collector d4ab814bc 的[三项正式重验报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-worker-resident-lease-shutdown-r2/report.json)全部构建及执行通过：原 native_global_window_dynamic_tails（15.71s）、worker_input_budget（1.69s）、worker_publication_cleanup（3.57s）。本轮关闭已证实的驻留本地租约退出触发；未更改原场景断言，未新增独立审查，不外推为所有 Worker 或整图迁移已验收。
