@@ -24,26 +24,26 @@ LogicalPlan::Ptr KeepLegacyOutputs::apply(const Ptr &plan) const {
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::COMMAND);
     }, unknown_rule_id, [](const Ptr &node) -> std::optional<Ptr> {
-        if (const auto *show = dynamic_cast<const ShowTables *>(node.get())) {
+        if (const auto *show = dynamic_cast<const ShowTables *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             auto output = show->output();
             if (output.size() != 3) throw std::logic_error("ShowTables output must have three attributes");
             output[0] = output[0]->with_name("database");
             return show->with_output(std::move(output));
         }
-        if (const auto *show = dynamic_cast<const ShowNamespaces *>(node.get())) {
+        if (const auto *show = dynamic_cast<const ShowNamespaces *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             auto output = show->output();
             if (output.size() != 1) throw std::logic_error("ShowNamespaces output must have one attribute");
             output[0] = output[0]->with_name("databaseName");
             return show->with_output(std::move(output));
         }
-        if (const auto *describe = dynamic_cast<const DescribeNamespace *>(node.get())) {
+        if (const auto *describe = dynamic_cast<const DescribeNamespace *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
             auto output = describe->output();
             if (output.size() != 2) throw std::logic_error("DescribeNamespace output must have two attributes");
             output[0] = output[0]->with_name("database_description_item");
             output[1] = output[1]->with_name("database_description_value");
             return describe->with_output(std::move(output));
         }
-        if (const auto *show = dynamic_cast<const ShowTableProperties *>(node.get()); show && show->property_key()) {
+        if (const auto *show = dynamic_cast<const ShowTableProperties *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); show && show->property_key()) {
             const auto output = show->output();
             if (output.empty()) throw std::logic_error("ShowTableProperties output must not be empty");
             return show->with_output({output.back()});

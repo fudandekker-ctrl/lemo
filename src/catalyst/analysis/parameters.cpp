@@ -30,9 +30,9 @@ using Expr = Expression::Ptr;
 using Binder = std::function<std::optional<Expr>(const Expr &)>;
 bool not_allowed(const Expr &expression) {
     return expression->exists([](const Expr &e) {
-        if (dynamic_cast<const Literal *>(e.get()) || dynamic_cast<const CreateArray *>(e.get()) || dynamic_cast<const CreateNamedStruct *>(e.get()) ||
-            dynamic_cast<const CreateMap *>(e.get()) || dynamic_cast<const MapFromArrays *>(e.get())) return false;
-        if (const auto *a=dynamic_cast<const Alias *>(e.get())) return not_allowed(a->child());
+        if (dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const CreateArray *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const CreateNamedStruct *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+            dynamic_cast<const CreateMap *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const MapFromArrays *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return false;
+        if (const auto *a=dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return not_allowed(a->child());
         return true;
     });
 }
@@ -44,12 +44,12 @@ Plan bind_parameters(const Plan &plan,const Binder &binder) {
     return plan->resolve_operators_down_with_pruning([&](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::PARAMETER)&&!stop;
     },unknown_rule_id,[&](const Plan &node)->std::optional<Plan> {
-        stop=dynamic_cast<const ParameterizedQuery *>(node.get())!=nullptr;
+        stop=dynamic_cast<const ParameterizedQuery *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())!=nullptr;
         return node->transform_expressions_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_pattern(TreePattern::PARAMETER);
         },unknown_rule_id,[&](const Expr &e)->std::optional<Expr> {
             if (auto result=binder(e)) return result;
-            if (const auto sub=std::dynamic_pointer_cast<const SubqueryExpression<LogicalPlan>>(e))
+            if (const auto sub=CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(e))
                 return sub->with_new_plan(bind_parameters(sub->plan(),binder));
             return {};
         });
@@ -60,15 +60,15 @@ bool resolved(const LogicalPlan::Expressions &args) { return std::all_of(args.be
 LogicalPlan::Ptr MoveParameterizedQueriesDown::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null parameter movement plan");
     return plan->resolve_operators_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::PARAMETERIZED_QUERY);},unknown_rule_id,[](const Ptr &node)->std::optional<Ptr> {
-        const auto pq=std::dynamic_pointer_cast<const ParameterizedQuery>(node);
-        if (!pq || !pq->exists([](const Ptr &p){return p->tree_pattern_bits().contains_pattern(TreePattern::COMMAND)&&dynamic_cast<const SupervisingCommand *>(p.get());})) return {};
+        const auto pq=CurrentAccess::get().cast<const ParameterizedQuery>(node);
+        if (!pq || !pq->exists([](const Ptr &p){return p->tree_pattern_bits().contains_pattern(TreePattern::COMMAND)&&dynamic_cast<const SupervisingCommand *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());})) return {};
         std::function<Ptr(const Ptr &)> transform;
         transform=[&](const Ptr &p)->Ptr {
-            if (const auto *command=dynamic_cast<const SupervisingCommand *>(p.get())) return command->with_transformed_supervised_plan(transform);
+            if (const auto *command=dynamic_cast<const SupervisingCommand *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return command->with_transformed_supervised_plan(transform);
             return pq->with_new_children({p});
         };
         return pq->child()->resolve_operators_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::COMMAND);},unknown_rule_id,[&](const Ptr &p)->std::optional<Ptr> {
-            if (dynamic_cast<const SupervisingCommand *>(p.get())) return transform(p);
+            if (dynamic_cast<const SupervisingCommand *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return transform(p);
             return {};
         });
     });
@@ -76,26 +76,28 @@ LogicalPlan::Ptr MoveParameterizedQueriesDown::apply(const Ptr &plan) const {
 LogicalPlan::Ptr BindParameters::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null parameter binding plan");
     return plan->resolve_operators_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::PARAMETERIZED_QUERY);},unknown_rule_id,[](const Ptr &node)->std::optional<Ptr> {
-        if (const auto *pq=dynamic_cast<const NameParameterizedQuery *>(node.get()); pq &&
+        if (const auto *pq=dynamic_cast<const NameParameterizedQuery *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); pq &&
             !pq->child()->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_WITH)&&resolved(pq->arg_values())) {
-            if (pq->arg_names().size()!=pq->arg_values().size()) throw CatalystInternalError("parameter argument name/value counts differ",node->origin());
+            const auto arg_values=pq->arg_values();
+            if (pq->arg_names().size()!=arg_values.size()) throw CatalystInternalError("parameter argument name/value counts differ",node->origin());
             std::unordered_map<std::string,Expr> args;
-            for (size_t i=0;i<pq->arg_names().size();++i) args.insert_or_assign(pq->arg_names()[i],pq->arg_values()[i]);
+            for (size_t i=0;i<pq->arg_names().size();++i) args.insert_or_assign(pq->arg_names()[i],arg_values[i]);
             for (const auto &entry:args) check_arg(entry.first,entry.second);
             return bind_parameters(pq->child(),[&](const Expr &e)->std::optional<Expr> {
-                if (const auto *p=dynamic_cast<const NamedParameter *>(e.get())) { const auto it=args.find(p->name());if (it!=args.end()) return it->second; }
+                if (const auto *p=dynamic_cast<const NamedParameter *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) { const auto it=args.find(p->name());if (it!=args.end()) return it->second; }
                 return {};
             });
         }
-        if (const auto *pq=dynamic_cast<const PosParameterizedQuery *>(node.get()); pq &&
+        if (const auto *pq=dynamic_cast<const PosParameterizedQuery *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); pq &&
             !pq->child()->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_WITH)&&resolved(pq->args())) {
-            for (size_t i=0;i<pq->args().size();++i) check_arg("_"+std::to_string(i),pq->args()[i]);
+            const auto arg_values=pq->args();
+            for (size_t i=0;i<arg_values.size();++i) check_arg("_"+std::to_string(i),arg_values[i]);
             std::set<int32_t> positions;
-            bind_parameters(pq->child(),[&](const Expr &e)->std::optional<Expr> {if (const auto *p=dynamic_cast<const PosParameter *>(e.get())) {positions.insert(p->pos());return e;}return {};});
+            bind_parameters(pq->child(),[&](const Expr &e)->std::optional<Expr> {if (const auto *p=dynamic_cast<const PosParameter *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {positions.insert(p->pos());return e;}return {};});
             std::unordered_map<int32_t,size_t> indexes;
             for (const auto pos:positions) indexes.emplace(pos,indexes.size());
             return bind_parameters(pq->child(),[&](const Expr &e)->std::optional<Expr> {
-                if (const auto *p=dynamic_cast<const PosParameter *>(e.get())) {const auto it=indexes.find(p->pos());if (it!=indexes.end()&&it->second<pq->args().size()) return pq->args()[it->second];}
+                if (const auto *p=dynamic_cast<const PosParameter *>([&] { const auto planning_checked_borrow = e; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {const auto it=indexes.find(p->pos());if (it!=indexes.end()&&it->second<arg_values.size()) return arg_values[it->second];}
                 return {};
             });
         }
