@@ -62,9 +62,9 @@ Expression::Ptr InTypeCoercion::apply(const Expression::Ptr &expression) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<InSubquery>::make(access, std::move(values), std::move(query), in->legacy_in_subquery_nullability()); }();
     }
     if (const auto *in = dynamic_cast<const In *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); in &&
-        std::any_of(in->list().begin(), in->list().end(), [&](const auto &item) { return !(type_of(item) == type_of(in->value())); })) {
+        [&] { const auto planning_range_0 = in->list(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), [&](const auto &item) { return !(type_of(item) == type_of(in->value())); }); }()) {
         if (!wider_common_value()) throw UnsupportedAnalysisPath("InTypeCoercion native common type service unavailable");
-        const auto target = wider_common_value()([&] { const auto view = in->children(); return Expression::Children(view.begin(), view.end()); }());
+        const auto target = wider_common_value()(in->children().to_vector());
         if (!target) return expression;
         require_complete(*target);
         Expression::Children children;

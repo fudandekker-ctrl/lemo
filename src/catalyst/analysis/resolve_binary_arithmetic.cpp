@@ -24,8 +24,8 @@ LogicalPlan::Ptr ResolveBinaryArithmetic::apply(const Ptr &plan) const {
     return plan->resolve_expressions_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::BINARY_ARITHMETIC);
     }, rule_id(), [](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
-        if ((dynamic_cast<const Add *>(expression.get()) || dynamic_cast<const Subtract *>(expression.get()) ||
-             dynamic_cast<const Multiply *>(expression.get()) || dynamic_cast<const Divide *>(expression.get())) && expression->children_resolved())
+        if ((dynamic_cast<const Add *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Subtract *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||
+             dynamic_cast<const Multiply *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Divide *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) && expression->children_resolved())
             return BinaryArithmeticWithDatetimeResolver::resolve(expression);
         return {};
     });

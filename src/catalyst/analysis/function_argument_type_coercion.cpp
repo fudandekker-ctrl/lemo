@@ -49,13 +49,13 @@ Expression::Children FunctionArgumentTypeCoercion::convert(const Expression &own
 }
 Expression::Ptr FunctionArgumentTypeCoercion::apply(const Expression::Ptr &expression) const {
     if (!expression) throw std::invalid_argument("null FunctionArgumentTypeCoercion expression");
-    if (const auto *array=dynamic_cast<const CreateArray *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); array && !have_same_type([&] { const auto view = array->children(); return Expression::Children(view.begin(), view.end()); }()))
-        return array->with_new_children(convert(*array,[&] { const auto view = array->children(); return Expression::Children(view.begin(), view.end()); }(),wider_value()));
+    if (const auto *array=dynamic_cast<const CreateArray *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); array && !have_same_type(array->children().to_vector()))
+        return array->with_new_children(convert(*array,array->children().to_vector(),wider_value()));
     if (const auto *concat=dynamic_cast<const Concat *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); concat &&
-        std::all_of(concat->children().begin(),concat->children().end(),array_type) && !have_same_type([&] { const auto view = concat->children(); return Expression::Children(view.begin(), view.end()); }()))
+        [&] { const auto planning_range_0 = concat->children(); return std::all_of(planning_range_0.begin(),planning_range_0.end(),array_type); }() && !have_same_type(concat->children().to_vector()))
         // The C++-only native definition retains the original Operator/Function
         // kind; its existing signature validation guards stale preparation.
-        return concat->with_new_children(convert(*concat,[&] { const auto view = concat->children(); return Expression::Children(view.begin(), view.end()); }(),wider_value()));
+        return concat->with_new_children(convert(*concat,concat->children().to_vector(),wider_value()));
     if (const auto *map=dynamic_cast<const CreateMap *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); map && map->keys().size()==map->values().size() &&
         (!have_same_type(map->keys()) || !have_same_type(map->values()))) {
         // Source evaluates keys (including Cast construction), then values,
@@ -66,10 +66,10 @@ Expression::Ptr FunctionArgumentTypeCoercion::apply(const Expression::Ptr &expre
         for (size_t i=0;i<keys.size();++i) {children.push_back(keys[i]);children.push_back(values[i]);}
         return map->with_new_children(std::move(children));
     }
-    if (const auto *coalesce=dynamic_cast<const Coalesce *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); coalesce && !have_same_type([&] { const auto view = coalesce->children(); return Expression::Children(view.begin(), view.end()); }()))
-        return coalesce->with_new_children(convert(*coalesce,[&] { const auto view = coalesce->children(); return Expression::Children(view.begin(), view.end()); }(),wider_value()));
-    if (const auto *least=dynamic_cast<const Least *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); least && !have_same_type([&] { const auto view = least->children(); return Expression::Children(view.begin(), view.end()); }()))
-        return least->with_new_children(convert(*least,[&] { const auto view = least->children(); return Expression::Children(view.begin(), view.end()); }(),without_string_value()));
+    if (const auto *coalesce=dynamic_cast<const Coalesce *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); coalesce && !have_same_type(coalesce->children().to_vector()))
+        return coalesce->with_new_children(convert(*coalesce,coalesce->children().to_vector(),wider_value()));
+    if (const auto *least=dynamic_cast<const Least *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); least && !have_same_type(least->children().to_vector()))
+        return least->with_new_children(convert(*least,least->children().to_vector(),without_string_value()));
     // Other fixed-source cases require their permanent expression roles;
     // no generic scalar-function name is treated as ArrayJoin/Sequence/etc.
     return expression;
