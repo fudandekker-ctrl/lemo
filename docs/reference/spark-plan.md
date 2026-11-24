@@ -223,6 +223,8 @@ DISTINCT 标记依 source 不在该内核重新去重，但入口只在调用方
 [spark_native_aggregate](../../tests/duckdb/spark_aggregate_phase_test.cpp) 由真实 AggUtils 请求逐阶段构造原生树并执行，覆盖普通两层、单 DISTINCT 四层的 PartialMerge/Partial、Final/Complete 混合、原结果属性与 fresh wrapper 身份区别、global/grouped 空输入、grouping-only 结果投影、offset/不同状态身份及未准备 DISTINCT/非法 mode 拒绝；另执行真实永久 LP→PhysicalAggregation→Aggregation→AggUtils→原生阶段编译交接。SQL 仅用于夹具输入。阶段测试在一个本地原生树中组成，不构成跨 Task/Worker 分区、Shuffle、失败恢复、物理 SortAggregate 输出排序或生产 whole-Task 执行证明。SortAggregate.execute 及默认生产入口仍未接通该 helper，不能据本节将完整 Task backend 标为完成。
 
 <a id="native-unary-operators"></a>
+规划图迁移分支已完整适配原spark_native_aggregate注册夹具：AggUtils/真实Aggregation共用受管Backend，阶段观察保实际SortAggregateExec Member，编译前在同owner从实际节点读回Request；不在native回调容器持有长期Borrow。原9处check、5处rejects及全部字符串预期保持，包括普通两阶段、DISTINCT四阶段、global/grouped空域、Complete混合及offset/状态身份拒绝。未改产品聚合phase与状态合同，尚未构建运行，留剩余执行消费者组集中验证，新独立审查未执行。
+
 ## ProjectExec / FilterExec / SortExec 与原生连续树
 
 [ProjectExec / FilterExec](../../include/cspark/execution/basic_physical_operators.hpp)及[实现](../../src/execution/basic_physical_operators.cpp)对应固定 Spark 4.0.1 `basicPhysicalOperators.scala`；[SortExec](../../include/cspark/execution/sort_exec.hpp)及[实现](../../src/execution/sort_exec.cpp)对应 `SortExec.scala`。实际核读各类全文、PredicateHelper 的 isNullIntolerant/outputWithNullability、SortSuite 的基本/NULL 排序，以及 DataFrameSuite 的 SPARK-17957 和 PlannerSuite 的 Project 别名/Shuffle 用例。上游 JVM suite 未执行。
