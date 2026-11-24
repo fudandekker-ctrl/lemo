@@ -10,6 +10,8 @@
 
 具体规则 `EliminateDistinct`、`RemoveRedundantAggregates`、`ReplaceNullWithFalseInPredicate`、`EliminateResolvedHint`、`RewriteLateralSubquery`、`ReplaceCurrentLike` 与 `OptimizeOneRowRelationSubquery` 的实际字段、工厂及其源码消费者已随同转为闭合存储；warning 回调有独立 typed closure，Hints/Catalog 依赖是 Borrow/Member。这些是源码实现状态，尚无本轮构建或执行结果。
 
+具体规则已按同一构造合同闭合的源码还包括 distinct/冗余聚合、resolved hint、当前目录/用户上下文、NULL predicate、lateral/单行子查询，以及 LookupFunctions、ResolveCatalogs、ResolveRelations、ResolveAggregateFunctions、ResolveInlineTables 和 RewriteCollationJoin。目录、collation 和 inline evaluator 的实际协作者以 Member 保存，长期 warning/cast/类型服务以精确 closed Stored 保存；同步 BuildOperator 等局部回调仍限于当前调用帧。EvaluateUnresolvedInlineTable 是被实际规则引用的同一个 managed helper，没有第二套 native helper 图。NULL predicate 的原 native volatility/error 资格、未支持的分支及既有错误顺序保持；这里的已实现状态不代表默认装配已可构建或测试通过。
+
 `ResolveRandomSeed` 将可调用的 SeedGenerator 单独存为 traced closure；其私有 native RNG payload 只有 mutex 与延迟初始化的引擎。调用仍在锁内，默认随机熵仍到首次需要种子时才取得。[FinishAnalysisServices](../../include/cspark/catalyst/optimizer/finish_analysis_services.hpp) 是原有协作者描述的独立头，避免基座与内嵌 FinishAnalysis 声明的 include 回环；规则仍在 prepare 阶段按原顺序建好后发布为 Member 序列。
 
 失败域仍须单独核实：开放异常派生不因继承受支持的 base 自动获得 native 资格；原生字符串转换把 DuckDB conversion 异常作为 AnalysisException cause 的路径仍需 failure owner 的精确 engine-leaf 配套，不能由回调已闭合推导失败记录全域已闭合。
