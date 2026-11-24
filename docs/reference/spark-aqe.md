@@ -162,6 +162,11 @@ factory保留实际NativeShuffledRDD.region中的detached Exchange PP及其Nativ
 
 这只是机制参考，不是“cppgc可直接接入”的结论。未审完整collector实现、平台/线程归属、构建与依赖闭包、许可交付、finalization约束及本项目多线程兼容性；尚未选择引入cppgc还是其它成熟实现，亦不授权自造一个只通过局部样例的collector。当前DuckDB LogicalOperator的unique_ptr children/expressions已核读；它表达的独占树不直接满足本处同对象共享与回链，因此不能只照搬其指针类型。
 
+后继已读取固定commit的实际collector/platform实现及测试，证据保存于[manifest](../../runs/spark-porting-source/cppgc-runtime-evidence/manifest.json)。same-thread pointer policies核heap创建线程，cross-thread-persistent.h:434–443明确不支持其它线程沿对象图传递访问且根不阻止heap Terminate；heap-base仅登记owner栈，background concurrent marking不等于多mutator。BUILD.gn cppgc_base仍依赖heap_base/libbase/libplatform及平台task runner，未核完C++17/GN/ABI闭包，未安装或构建。因此不能用现metadata mutex包装后声称可直接采用。最小兼容候选是整张受管图在单一owner executor访问、异步线程仅消息/opaque根交接，并由非GC host控制heap终止；它会改变现同步getter/跨线程访问合同，尚未获本项具体确认。另一选择保留当前保护继续寻找适合多线程访问的成熟实现。当前不自造简化collector。
+
+实际AQE主干的下一依赖也已核实：当前AdaptiveSparkPlanExec只forward/friend，AdaptiveExecutionContext和InsertAdaptiveSparkPlan尚无真实实现。固定ASPE.scala:275–405/875–909的current/final plan和失败取消依赖真实wrapper当前图及阶段事件；InsertAdaptiveSparkPlan.scala:44–157成功出口依赖共享context/subquery和wrapper。三者没有可绕开规划寿命门槛而完整交付的独立helper包，不能拿现受限observer替代新的控制权威。
+
+
 #### 采纳前必须闭合的基础接口
 
 本候选的可达性模型可表达源关系，但目前还不足以直接批准句柄迁移。独立静态审查明确了以下三项；它们是方案成立条件，不是可以推迟到节点细节待办的事项。
@@ -255,3 +260,5 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 源码测试依据来自AdaptiveQueryExecSuite中的SPARK-30291（同步物化异常）、SPARK-47148（取消后不迟到提交Shuffle）、SPARK-33933（Broadcast先启动）、SPARK-42778（supportsRowBased）、SPARK-44040（全局聚合空输入）、SPARK-49979（失败计划再次collect仍失败）及Result/TableCache相关测试。旧报告只验证本页声明的抽象接口/统计行为；新增具体Shuffle/observer与网络断言已通过限定验证，见上节，未运行JVM suite。实际异步Broadcast、AQE重规划、真实网络取消尚未验证；受限observer的file-backed单块失效重算已有上节具名证据，不扩成所有介质/恢复验收。
 
 固定Spark Stage/ActiveJob另有运行回链，正常DAGScheduler cleanup会解除，但停服/onError不能由该证据推定同样闭合。具体源码、共享map反例及待确认的终态适配归[运行Stage/Job唯一owner](spark-scheduler.md#runtime-job-lifetime)。规划图本页门槛继续保留；运行环既不能随意weak化，也不默认要求由PlanningHeap管理。当前C++未建立该运行图，不以元数据析构样例放行。
+
+已实现未验证前置：planning_failure_value.hpp提供exact四类分析错误的独立结构值，Origin逐字段深复制、不保plan/cause/exception_ptr或规划根；未知派生/native错误明确拒绝自动归类。它仅为未来失败记录的结构字段，不替代完整记录/原异常身份，也尚未接生产失败缓存。独立测试已登记planning_failure_value，未编译/运行；错误type/params/Origin/simple message和拒绝域来自固定Spark AnalysisException/ExtendedAnalysisException/HybridAnalyzer及本项目实际错误类。

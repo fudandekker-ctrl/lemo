@@ -444,3 +444,7 @@ Native Job结果交付恢复的Remote retain分支已通过[实际网络](../../
 下一核心里程碑暂定“真实QueryExecution失败链具备可追踪plan/cause/cache/closure拥有边”，粗估4–7个完整包：固定collector/thread/dependency核证、纯值错误描述、受限payload/closure、统一Root/Member/Access与工厂、失败记录/typedfacade及分析器调用、lazy/Iterator消费、真实回链/外部根验收（按耦合可合并）。collector/线程协议确定后暂估2–4个集中迭代轮次，不直接折成人日；公共Ptr工厂迁移面与成熟库线程归属为主要不确定性，发现必要扩展及时修订，不将该预算当交付承诺或完成比例。
 
 当前并行分工：collector成熟实现/平台闭包取证；错误纯值结构独立实现；受限payload/closure隔离草稿；下一AQE控制层可独立包取证。主线程统一heap/错误/闭包公共合同并优先集成已交付包，积压时收缩并发。失败/heap未接的草稿不计已实现或运行闭合，不以metadata/test数量衡量总进度。
+
+滚动取证收敛：固定cppgc实际线程/collector/platform源码不支持任意多线程沿受管对象图访问，不能直接替换现shared_ptr；单owner executor候选需另明确跨线程API影响，GN/C++17/ABI依赖尚未闭合。下一ASPE/currentPlan/Insert规则均无现真实生产owner且受heap门槛约束，不为并发造helper。此前4–7包/2–4轮估计保持低置信度，collector/thread决定是前置、尚不能给可靠日程；已交付纯值/闭包包优先整合，当前不继续扩旁支。
+
+滚动前置包planning_failure_value两文件与测试登记已集成，先本地提交、未构建/测试/独立审查。四类exact错误结构/Origin深复制可组合到未来record，不含规划拥有边；不计已接生产失败句柄或heap。collector线程取证与受限payload草稿继续并行，下一集中验证放到完整接口里程碑，不为本提交启动测试。

@@ -318,6 +318,7 @@ cspark_label_tests(resource_1
   catalyst_cte_substitution
   catalyst_resolve_with_cte
   catalyst_analyzer_hybrid_entry
+  planning_failure_value
   catalyst_hybrid_analyzer
   catalyst_resolver_guard
   catalyst_resolver_runner
