@@ -17,42 +17,55 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/plans/logical/transpose.hpp"
 namespace cspark::catalyst {
-Transpose::Transpose(Attributes output, std::shared_ptr<const LocalRelationData> data)
-    : output_(std::move(output)), data_(std::move(data)) {
-    for (const auto &a : output_) if (!a) throw std::invalid_argument("null Transpose output attribute");
+Transpose::GCArgs Transpose::prepare(PlanningOwnerAccess &access, Attributes output, Data data) {
+    auto origin = capture_origin();
+    auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
+    for (const auto &attribute : output) if (!attribute) throw std::invalid_argument("null Transpose output attribute");
+    StoredOutput stored;
+    stored.reserve(output.size());
+    for (const auto &attribute : output) stored.push_back(access.member(attribute));
+    return {std::move(origin), std::move(children), {std::move(stored), access.member(data)}};
 }
+Transpose::Transpose(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    : LeafNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
 LogicalPlan::Ptr Transpose::copy_with_expressions(Expressions expressions) const {
+    auto access = CurrentAccess::get();
     Attributes output;
     for (const auto &e : expressions) {
-        auto a = std::dynamic_pointer_cast<const Attribute>(e);
+        auto a = access.cast<const Attribute>(e);
         if (!a) throw std::invalid_argument("Transpose output requires Attribute");
         output.push_back(std::move(a));
     }
-    return std::make_shared<Transpose>(std::move(output),data_);
+    return NodeFactory<Transpose>::make(access, std::move(output),data());
 }
 LogicalPlan::Ptr Transpose::copy_with_children(Children children) const {
+    auto access = CurrentAccess::get();
     if (!children.empty()) throw std::invalid_argument("Transpose has no children");
-    return std::make_shared<Transpose>(output_,data_);
+    return NodeFactory<Transpose>::make(access, output(),data());
 }
 bool Transpose::same_parameters(const LogicalPlan &p) const {
-    const auto &o = static_cast<const Transpose &>(p);
-    const uint64_t rows = data_ ? data_->row_count() : 0;
-    if (rows != (o.data_ ? o.data_->row_count() : 0) || output_.size() != o.output_.size()) return false;
-    for (size_t i = 0; i < output_.size(); ++i) if (!output_[i]->fast_equals(*o.output_[i])) return false;
-    return rows == 0 || data_ == o.data_ || data_->equals(*o.data_);
+    const auto &other = static_cast<const Transpose &>(p);
+    const auto own_data = data(), other_data = other.data();
+    const uint64_t rows = own_data ? own_data->row_count() : 0;
+    if (rows != (other_data ? other_data->row_count() : 0) || fields_.get<0>().size()!=other.fields_.get<0>().size()) return false;
+    const auto attributes = output(), other_attributes = other.output();
+    for (size_t i=0; i<attributes.size(); ++i) if (!attributes[i]->fast_equals(*other_attributes[i])) return false;
+    auto access = CurrentAccess::get();
+    return rows==0 || access.same_identity(own_data, other_data) || own_data->equals(*other_data);
 }
 size_t Transpose::parameter_hash() const {
-    size_t h = std::hash<uint64_t>{}(data_ ? data_->row_count() : 0);
-    for (const auto &a : output_) h ^= a->hash_code() + (h << 6) + (h >> 2);
+    size_t h = std::hash<uint64_t>{}(data() ? data()->row_count() : 0);
+    for (const auto &a : output()) h ^= a->hash_code() + (h << 6) + (h >> 2);
     return h;
 }
 std::string Transpose::arg_string(size_t max_fields) const {
+    const auto attributes = output();
     std::string result = "[";
-    for (size_t i = 0; i < output_.size() && i < max_fields; ++i) {
+    for (size_t i = 0; i < attributes.size() && i < max_fields; ++i) {
         if (i) result += ", ";
-        result += output_[i]->simple_string(max_fields);
+        result += attributes[i]->simple_string(max_fields);
     }
-    if (output_.size() > max_fields) result += "...";
-    return result + "], nativeRows=" + std::to_string(data_ ? data_->row_count() : 0);
+    if (attributes.size() > max_fields) result += "...";
+    return result + "], nativeRows=" + std::to_string(data() ? data()->row_count() : 0);
 }
 } // namespace cspark::catalyst

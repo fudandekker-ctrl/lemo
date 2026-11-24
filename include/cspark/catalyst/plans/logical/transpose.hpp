@@ -21,23 +21,33 @@ namespace cspark::catalyst {
 // Spark's completed transpose result: no input plans or computation remain here.
 // Data uses the same immutable native collection contract as LocalRelation.
 class Transpose final : public LeafNode {
+private:
+    using Data = PlanningBorrow<const LocalRelationData>;
+    using StoredOutput = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<LogicalPlan>::PreparedChildren children;
+        std::tuple<StoredOutput, cppgc::Member<const LocalRelationData>> fields;
+    };
+    friend struct NodeFactory<Transpose>;
+    static GCArgs prepare(PlanningOwnerAccess &, Attributes, Data = {});
 public:
-    explicit Transpose(Attributes output, std::shared_ptr<const LocalRelationData> data = {});
-    Attributes output() const override { return output_; }
-    const std::shared_ptr<const LocalRelationData> &data() const { return data_; }
+    Transpose(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Attributes output() const override { auto access = CurrentAccess::get(); return FieldRead<StoredOutput>::read(access, fields_.get<0>()); }
+    Data data() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    void Trace(cppgc::Visitor *visitor) const override { LeafNode::Trace(visitor); fields_.Trace(visitor); }
     std::string node_name() const override { return "Transpose"; }
     std::string arg_string(size_t) const override;
-    std::string code_arguments() const override { return arg_string(output_.size()); }
-    JsonFields json_fields() const override { return {{"nativeRows",std::to_string(data_ ? data_->row_count() : 0)}}; }
+    std::string code_arguments() const override { return arg_string(fields_.get<0>().size()); }
+    JsonFields json_fields() const override { return {{"nativeRows",std::to_string(data() ? data()->row_count() : 0)}}; }
 protected:
-    Expressions expression_arguments() const override { return {output_.begin(),output_.end()}; }
+    Expressions expression_arguments() const override { const auto attrs = output(); return {attrs.begin(),attrs.end()}; }
     Ptr copy_with_expressions(Expressions) const override;
     Ptr copy_with_children(Children) const override;
     bool same_parameters(const LogicalPlan &) const override;
     size_t parameter_hash() const override;
     std::vector<TreePattern> node_patterns() const final { return {TreePattern::TRANSPOSE}; }
 private:
-    const Attributes output_;
-    const std::shared_ptr<const LocalRelationData> data_;
+    PlanningFields<StoredOutput, cppgc::Member<const LocalRelationData>> fields_;
 };
 } // namespace cspark::catalyst
