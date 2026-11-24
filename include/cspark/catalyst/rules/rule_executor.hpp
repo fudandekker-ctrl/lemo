@@ -119,7 +119,7 @@ public:
         std::string name;
         Strategy strategy;
         using RulePtr = PlanningBorrow<const Rule<TreeType>>;
-        using StoredStrategy = std::tuple<Strategy::Kind, int, bool, std::optional<std::string>>;
+        using StoredStrategy = std::tuple<typename Strategy::Kind, int, bool, std::optional<std::string>>;
         using Stored = std::tuple<std::string, StoredStrategy, std::vector<cppgc::Member<const Rule<TreeType>>>>;
         std::vector<RulePtr> rules;
         Stored store(PlanningOwnerAccess &access) const {
