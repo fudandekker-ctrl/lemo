@@ -13,6 +13,7 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include <duckdb.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -214,6 +215,11 @@ void exercise(const fs::path &root){
             rejects([&]{serialize_native_collection_fragment(verify->connection(),plan,fragment.collection_partitions,pipeline,limits);},
                 "scan every input column");
         };
+        rejects([&]{backend->limit(test::native_rdd::make<e::GlobalLimitExec>(2,multi->region()),multi);},
+            "unmet physical requirements");
+        rejects([&]{backend->shuffle_exchange(test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
+            test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{multi->region()->output()[0]},3),multi->region()),multi);},
+            "requires SinglePartition");
         const auto compiled=compile_native_rdd_region(*multi);
         check_collection_domain(compiled.computation->fragment());
         check(compiled.computation->fragment().collection_partitions==3 &&

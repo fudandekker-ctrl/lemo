@@ -638,7 +638,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 原生适配差异：Spark 的 ParallelCollectionPartition 携带该片集合，并由 ResultTask 调用 `rdd.iterator(partition,context)`；本项目保留有界 native-owned 集合的完整序列化快照作为共享计算定义，Worker 恢复后用 DuckDB ColumnDataCollection 的 Scan/Slice/Copy 仅选择当前片供执行。这里传递原生集合快照和分片索引，不移植 JVM 闭包/UnsafeRow 或自建逐行 serde；不宣称与 Spark 的数据传输成本相同。既有单片格式保持不变，多片使用 [format68/Task84](protocols/task.md#parallel-collection-partition)。单机计算、集合分配及 Task 清理仍归 DuckDB/既有 NativeTaskIterator；无外部 Source、伪文件或 input lease。
 
-非空 LocalTableScan 的 P/F 接入见[分片 evaluator](#native-partition-input-pipeline)，LocalLimit/CollectLimit 见 [LIMIT 链路](#native-partition-input-limit)；聚合、Sort、显式 Shuffle、Union 组合及 PG ingress 沿原有资格限制。空集合及其组合见[零域合同](spark-plan.md#source-free-zero-partition-boundary)，OneRow 独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)。保留原生集合的 10000 cell、payload 和 Task 域容量限制，分片数不受 native_variants 的 128 个变体限制。
+非空 LocalTableScan 的 P/F 接入见[分片 evaluator](#native-partition-input-pipeline)，LocalLimit/CollectLimit 见 [LIMIT 链路](#native-partition-input-limit)；聚合、Sort、Hash Shuffle、Union 组合及 PG ingress 沿原有资格限制；Single Exchange 见[非终端 LIMIT](#native-partition-global-limit)。空集合及其组合见[零域合同](spark-plan.md#source-free-zero-partition-boundary)，OneRow 独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)。保留原生集合的 10000 cell、payload 和 Task 域容量限制，分片数不受 native_variants 的 128 个变体限制。
 
 源码依据实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 LocalTableScanExec.scala:54–69、ParallelCollectionRDD.scala:96–127、DAGScheduler.scala:1654–1718、ResultTask.scala:78–93，及 ParallelCollectionSplitSuite 的等分、非等分、单元素分片和非法分片数断言；DuckDB 2.0.0 的 ColumnDataCollection Scan/Append、LogicalColumnDataGet 和原生批次 Slice/Copy。采用分片公式、真实 Partition→Task 绑定和分片计算约束，不修改 Stage 定义或选中 Attempt 的唯一权威。
 
@@ -936,3 +936,14 @@ LocalTable/Range 经实际 P/F 后可接 LocalLimit，保留父 Partition 对象
 原生适配把源分片选择、P/F、LocalLimit 或 Collect Candidate 合入同一 DuckDB pipeline，单片 Collect Final 也直接合入；只有真实 Shuffle 产生物化边界。多片新增 [format74/75、Task89](protocols/task.md#partition-input-limit-evaluator)，复用已有 source recipe 和 Task 分片索引；Worker 先选本片，再执行原有逻辑算子顺序。新证明仅允许 P/F 和常量、无 offset 的局部 LogicalLimit 落到原受证叶子，允许嵌套局部截取；offset 留给已有 Single Final。单片采用既有完整 Single 能力，零域沿既有空域。未增加 Stage 类型、Protobuf 字段、C++ 逐行运算或通用 serde。Spark UnsafeRow/迭代器由 DuckDB 原生列批次/LogicalLimit 适配；LocalTable 全量共享快照、Range ordinal 容量和现有分片数限制仍保留。
 
 实现配套的测试源码包括 LocalTable/Range 逐片 LocalLimit 0/正值/重试、旧 P/F 格式拒绝 Limit、Task89 缓存/快照/Remote/结果包装/降级拒绝，以及 Range Session/双 Worker 的单片、多片、空片、过滤全空、Collect offset/offset-only、零输入与重放。多片 Collect 无 ORDER BY，断言数量、成员与唯一性，不要求不受保证的全局前缀顺序。本次按用户要求未编译、未运行任何测试；这些场景尚无运行验证证据。 LocalTable 分片载荷的集合能力冲突已按[原生集合合同](#native-local-table-rdd)完成代码修复，仍未编译或复测，不据此宣称 LocalTable 分片链运行验收通过。
+
+<a id="native-partition-global-limit"></a>
+### 分片来源的非终端 GlobalLimit
+
+LocalTable/Range 的实际 P/F/LocalLimit 链可通过既有 SinglePartition Exchange 接入 GlobalLimit，并在 GlobalLimit 之后继续 P/F。来源 Exchange 仅开放 SinglePartition，Hash/Range Exchange、Sort、聚合等相邻族仍沿原资格限制；OneRow 原限制不变。GlobalLimit 复用原 immutable NativeLimitBinding，严格校验实际父 RDD 的一个分片及 PP AllTuples 要求，不能仅凭属性或行数推测完整输入。
+
+沿固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `limit.scala:GlobalLimitExec.requiredChildDistribution/doExecute`、`exchange/EnsureRequirements.scala:ensureDistributionAndOrdering`：AllTuples 已满足则保留原父链，否则插入 SinglePartition Shuffle。Range 单片发布 SinglePartition，可将 GlobalLimit 及上方 P/F 与源合入同一 DuckDB 完整 Single pipeline；LocalTable 仍发布 UnknownPartitioning，不因实际只有一片或已知行数就绕过 EnsureRequirements。其余情况复用原 NativeBatchShuffleDependency/ConstantPartitioner 及一个 reducer，在完整 Single 输入上执行 `slice(offset,limit)` 或 offset-only `drop(offset)`。LocalLimit 仍逐片处理，Filter 不移到截取之前。零源保留零 map 和 Single reducer；LocalLimit(0) 保留原有源分片，不改成零 Task。PP 的可选优化仍可合法重写为空叶子，与强制保留实际节点的路径分别处理。
+
+实际核读 Spark `PlannerSuite` 的 “Limit and offset should not drop LocalLimitExec operator” 与 “Offset and limit should not drop LocalLimitExec operator” 断言，以及 EnsureRequirementsSuite 的 SinglePartition 兼容/需要 Shuffle 场景；未运行 JVM suite。仅采用既有 AllTuples、窄依赖、Single Shuffle、单片 offset 与属性约束；不移植 JVM codegen/UnsafeRow，局部 LogicalLimit 和上方 P/F 仍交 DuckDB。不新增 wire 格式、协议版本、Stage 类型、状态权威或 C++ 逐行计算，来源片段继续使用原 format68/70/74（Range 为69/71/75），汇合后沿既有全局 Limit 与 region 能力。
+
+本轮未编译、未运行任何测试。新增测试源码覆盖 LocalTable/Range 的 prepared PP→EnsureRequirements→backend→EP→双 Worker 重放场景、Range 默认 Session 的非终端 logical Limit/offset→上方 P/F、单片 Range 无 Shuffle、LocalTable 单片仍需 Shuffle、多片/空片/零 map/LocalLimit(0)/offset-only；直接 RDD 以 `Range(0,10)→GlobalLimit(4,offset=1)→Filter(id>1)` 的 `{2,3}` 独立预期约束过滤不得前移，并覆盖单片 offset 与重试，未汇合 GlobalLimit 和来源 Hash Exchange 拒绝。多片无全局 ORDER BY，不断言任意 Gather 顺序；Range 核数量与输入成员，LocalTable 用相同重复行的独立 SQL 袋 oracle，现有 NULL/重复/schema/owner 释放断言保留。预期依据为上述 Spark 源码及独立 SQL，不将测试存在或静态 review 写成运行通过。

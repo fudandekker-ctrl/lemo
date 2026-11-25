@@ -4,10 +4,12 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/native_planning/fragment.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/spark_task/range.hpp"
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb.hpp>
@@ -227,6 +229,32 @@ int main() {
                 while(stream->has_next()) {auto chunk=stream->next();for(d::idx_t row=0;row<chunk->size();++row)actual.push_back(chunk->GetValue(0,row).GetValue<int64_t>());}
                 check(actual==expected[i],"Range LocalLimit crossed partition bounds or changed retry output");task->mark_task_completed();
             }
+        }
+        std::shared_ptr<NativeBatchRDD> global_core;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto thread_root=util::ThreadContext::bind_root();auto backend=test::native_rdd::backend(services);
+            auto multi=make_range(services,0,10,1,3);
+            rejects([&]{backend->limit(test::native_rdd::make<e::GlobalLimitExec>(4,multi->region(),1),multi);},
+                "unmet physical requirements");
+            auto hash=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(
+                test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{multi->region()->output()[0]},3),multi->region());
+            rejects([&]{backend->shuffle_exchange(hash,multi);},"requires SinglePartition");
+            auto single=make_range(services,0,10,1,1);
+            auto global=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->limit(
+                test::native_rdd::make<e::GlobalLimitExec>(4,single->region(),1),single));
+            auto filtered=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(
+                test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::GreaterThan>(global->region()->output()[0],
+                    test::native_rdd::make<c::Literal>(d::Value::BIGINT(1))),global->region()),global));
+            check(*filtered->partitions()==*single->partitions(),"Single GlobalLimit/Filter changed actual narrow partitions");
+            check(compile_native_rdd_region(*filtered).computation->fragment().sources.empty(),"Single GlobalLimit fabricated a Task boundary");
+            global_core=test::native_rdd::export_core<NativeBatchRDD>(filtered);
+        });
+        heap.collect();
+        for(int attempt=0;attempt<2;++attempt) {
+            auto task=std::make_shared<Context>();auto stream=global_core->iterator(*global_core->partitions()->front(),*task);
+            std::vector<int64_t> values;
+            while(stream->has_next()) {auto chunk=stream->next();for(d::idx_t row=0;row<chunk->size();++row)values.push_back(chunk->GetValue(0,row).GetValue<int64_t>());}
+            check(values==std::vector<int64_t>{2,3},"Single GlobalLimit moved its upper Filter before offset/limit");task->mark_task_completed();
         }
         std::shared_ptr<NativeBatchRDD> empty_filtered;
         heap.invoke([&](e::PlanningOwnerAccess &) {

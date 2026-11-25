@@ -92,8 +92,12 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         const auto partition_input=find_native_partition_input(*inputs[i]);
         if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
             require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
-                bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::CollectLimitExec>(region)),
-                "partition input supports actual Project/Filter/LocalLimit/CollectLimit consumers only");
+                bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
+                bool(access.cast<const execution::CollectLimitExec>(region)) ||
+                (access.cast<const execution::exchange::ShuffleExchangeExec>(region) &&
+                 access.cast<const catalyst::SinglePartition>(region->output_partitioning()) &&
+                 !access.cast<const NativeCollectLimitPlanningRDD>(inputs[i])),
+                "partition input supports actual P/F, Limit or Single Exchange consumers only");
         if (find_native_one_row_input(*inputs[i]))
             require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)),
                 "OneRowRelation supports actual Project/Filter consumers only");
@@ -216,7 +220,9 @@ NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlannin
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
         if(!access.cast<const execution::ProjectExec>(narrow->region()) &&
             !access.cast<const execution::FilterExec>(narrow->region()) &&
-            !access.cast<const execution::LocalLimitExec>(narrow->region()))return {};
+            !access.cast<const execution::LocalLimitExec>(narrow->region()) &&
+            !(access.cast<const execution::GlobalLimitExec>(narrow->region()) && narrow->parent()->get_num_partitions()==1 &&
+              access.cast<const catalyst::SinglePartition>(narrow->parent()->region()->output_partitioning())))return {};
         current=narrow->parent();
     }
     return access.cast<const NativeLocalTablePlanningRDD>(current) || access.cast<const NativeRangePlanningRDD>(current)?current:NativeBatchPlanningRDD::Ptr{};

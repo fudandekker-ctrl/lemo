@@ -1,5 +1,6 @@
 #include <spawn.h>
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/client/cluster.hpp"
 #include "lemo/common/environment.hpp"
@@ -189,7 +190,7 @@ public:
     }
     bool equals(const c::LocalRelationData &other) const override { return this==&other; }
 };
-enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project, EmptyRelation, CollectZero, CollectEmpty, ZeroProject, ZeroFilter, ZeroLimit, ZeroBaseLimit, OneRow, OneRowNull, OneRowFalse, Filter, Pipeline, FalsePipeline };
+enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project, EmptyRelation, CollectZero, CollectEmpty, ZeroProject, ZeroFilter, ZeroLimit, ZeroBaseLimit, OneRow, OneRowNull, OneRowFalse, Filter, Pipeline, FalsePipeline, GlobalLimit, GlobalOffset };
 struct Built {
     NativeRDDExecution execution;
     std::weak_ptr<d::Connection> session_connection;
@@ -200,7 +201,7 @@ struct Built {
     std::string oracle;
     bool planning_heap_closed = false;
 };
-Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative negative=Negative::None) {
+Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative negative=Negative::None,int32_t upper=2) {
     std::optional<Built> built;
     e::PlanningHeapHost host;
     host.invoke([&](e::PlanningOwnerAccess &access) {
@@ -240,7 +241,7 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     if(negative==Negative::Shuffle)logical=make<c::Repartition>(1,true,logical);
     if(negative==Negative::Project || negative==Negative::Pipeline || negative==Negative::FalsePipeline)logical=make<c::Project>(c::Project::ProjectList{
         make<c::Alias>(attributes.at(0),"renamed"),attributes.at(1)},logical);
-    if(negative==Negative::Filter || negative==Negative::Pipeline)
+    if(negative==Negative::Filter || negative==Negative::Pipeline || negative==Negative::GlobalLimit || negative==Negative::GlobalOffset)
         logical=make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
     if(negative==Negative::FalsePipeline)logical=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),logical);
     if(negative==Negative::ZeroProject)logical=make<c::Project>(c::Project::ProjectList{make<c::Alias>(attributes[0],"changed"),attributes[1]},logical);
@@ -253,7 +254,7 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     if(singleton)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
         ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
-    if(negative==Negative::Project || negative==Negative::Filter || negative==Negative::Pipeline || negative==Negative::FalsePipeline)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+    if(negative==Negative::Project || negative==Negative::Filter || negative==Negative::Pipeline || negative==Negative::FalsePipeline || negative==Negative::GlobalLimit || negative==Negative::GlobalOffset)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or(std::string{})+",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
     NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=parallelism;
     NativeReadSession::Ptr session;
@@ -312,6 +313,27 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
             "empty PP/optional-off chain changed Spark partition semantics");
         built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,{},sql,false});
         return;
+    }
+    if(negative==Negative::GlobalLimit || negative==Negative::GlobalOffset) {
+        auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
+        const auto parent=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
+        e::SparkPlan::Ptr physical=parent->region();
+        const bool offset_only=negative==Negative::GlobalOffset;
+        if(!offset_only)physical=make<e::LocalLimitExec>(upper,physical);
+        physical=make<e::GlobalLimitExec>(offset_only?-1:upper,physical,offset_only || upper>0?1:0);
+        physical=make<e::exchange::EnsureRequirements>()->apply(physical);
+        physical=make<e::FilterExec>(make<c::IsNotNull>(physical->output()[0]),physical);
+        physical=make<e::ProjectExec>(c::Project::ProjectList{physical->output()[0],physical->output()[1]},physical);
+        physical->bind_rdd_backend(backend);wrapper=make<e::SQLPlanningRDD>(physical->execute(),*conf);
+        auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(170),0},p::SessionId(171),storage);
+        check(execution.query.stages.size()==2 && execution.query.stages.front().tasks.size()==size_t(parent->get_num_partitions()) &&
+            execution.query.stages.back().tasks.size()==1 && !execution.query.stages.front().exchanges.empty(),
+            "LocalTable GlobalLimit omitted its actual Single Exchange or changed map/reducer counts");
+        // Identical rows make the independent bag oracle exact even when
+        // unordered Gather chooses an arbitrary source partition first.
+        const auto oracle="SELECT * FROM ("+sql+") t WHERE k IS NOT NULL LIMIT "+
+            std::to_string(offset_only?10000:std::max(0,upper-1))+" OFFSET "+std::to_string(offset_only || upper>0?1:0);
+        built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,{},oracle,false});return;
     }
     if(negative==Negative::Shuffle) {
         try { (void)lower_native_rdd_execution(wrapper,{p::PlanId(170),0},p::SessionId(171),storage); }
@@ -524,7 +546,10 @@ void run(const Directory &directory,const fs::path &cli) {
     rejects(Phase::ToRDD,"native LocalTableScan zero-column output is not yet supported",[&]{(void)compile(three,1,Negative::ZeroColumns);});
     rejects(Phase::ToRDD,"unported LocalRelation data provider",[&]{(void)compile(three,1,Negative::Foreign);});
     rejects(Phase::ToRDD,"native read LocalRelation has a streaming source",[&]{(void)compile(three,1,Negative::Streaming);});
-    rejects(Phase::ToRDD,"native Gather requires its actual same-query parent RDD",[&]{(void)compile(three,1,Negative::Shuffle);});
+    for(int32_t slices:{1,3,6})for(int32_t bound:{0,2,20})
+        plans.push_back(compile("SELECT 1::BIGINT k,'x'::VARCHAR v FROM range(4)",slices,Negative::GlobalLimit,bound));
+    plans.push_back(compile("SELECT 1::BIGINT k,'x'::VARCHAR v FROM range(4)",3,Negative::GlobalOffset));
+    plans.push_back(compile("SELECT 1::BIGINT k,'x'::VARCHAR v WHERE FALSE",3,Negative::GlobalLimit));
     for(auto kind:{Negative::Project,Negative::Filter,Negative::Pipeline,Negative::FalsePipeline}) {
         plans.push_back(compile(three,1,kind));
         plans.push_back(compile(three,3,kind));
@@ -582,10 +607,13 @@ void run(const Directory &directory,const fs::path &cli) {
             "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Worker restored LocalTable native collection differs from independent DuckDB row bag");
         unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
-            ++selected;check(attempt.identity.stage_id==built.execution.query.result_stage && attempt.identity.task_id<built.execution.query.stages.front().tasks.size(),
+            ++selected;const auto stage=std::find_if(built.execution.query.stages.begin(),built.execution.query.stages.end(),
+                [&](const auto &value){return value.id==attempt.identity.stage_id;});
+            check(stage!=built.execution.query.stages.end() && attempt.identity.task_id<stage->tasks.size(),
                 "source-free LocalTable selected a false Task identity");
         }
-        check(selected==built.execution.query.stages.front().tasks.size(),"source-free LocalTable did not dispatch one actual Task per Partition");
+        size_t tasks=0;for(const auto &stage:built.execution.query.stages)tasks+=stage.tasks.size();
+        check(selected==tasks,"source-free LocalTable did not dispatch its actual map/reducer Tasks");
     }
 }
 }
