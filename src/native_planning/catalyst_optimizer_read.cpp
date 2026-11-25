@@ -35,6 +35,9 @@
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/in_set.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include <typeinfo>
 #include <unordered_set>
 namespace lemo {
@@ -182,6 +185,24 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if ((mixed_distinct_scope && exact<c::Coalesce>(*expression)) || exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::If>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // Permanent PG/native inputs plus the real optimizer boolean closure.
+    } else if (exact<c::In>(*expression)) {
+        const auto in = c::CurrentAccess::get().cast<const c::In>(expression);
+        require(in->legacy_null_in_empty_behavior() == sql::internal::SQLConf::get()->legacy_null_in_empty_behavior(),
+            "native read IN legacy mode differs from query SQLConf");
+        require(in->binding_matches_input(), "native read IN requires its analyzed native binding");
+        const auto rebound = compiler.bind_in(in);
+        require(rebound->native_binding() == in->native_binding(),
+            "native read IN binding differs from the actual backend");
+        (void)compiler.compile(in);
+    } else if (exact<c::InSet>(*expression)) {
+        const auto in = c::CurrentAccess::get().cast<const c::InSet>(expression);
+        require(in->legacy_null_in_empty_behavior() == sql::internal::SQLConf::get()->legacy_null_in_empty_behavior(),
+            "native read InSet legacy mode differs from query SQLConf");
+        require(in->binding_matches_input(), "native read InSet requires its analyzed native binding");
+        const auto rebound = compiler.bind_in_set(in);
+        require(rebound->native_binding() == in->native_binding(),
+            "native read InSet binding differs from the actual backend");
+        (void)compiler.compile(in);
     } else if (exact<c::Cast>(*expression)) {
         const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
         require(cast->binding_matches_input() && !cast->is_try_cast() &&

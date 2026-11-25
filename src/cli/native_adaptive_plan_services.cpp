@@ -18,6 +18,29 @@ namespace {
 void require(bool value, const char *message) {
     if (!value) throw e::UnsupportedQueryExecutionPath(message);
 }
+e::PlanningBorrow<const NativeShuffledPlanningRDD> source_final_reader(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr source) {
+    auto sql = access.cast<const e::SQLPlanningRDD>(source);
+    require(bool(sql),"source AQE entry requires the actual SQLPlanningRDD");
+    auto root = access.cast<const NativeBatchPlanningRDD>(sql->sql_rdd());
+    while (auto narrow = access.cast<const NativeNarrowPlanningRDD>(root)) {
+        require(access.cast<const e::ProjectExec>(narrow->region()) || access.cast<const e::FilterExec>(narrow->region()),
+            "source AQE terminal prefix supports Project/Filter only");
+        for (const auto &expression : narrow->region()->expressions())
+            require(expression && expression->deterministic(),"source AQE terminal prefix must be deterministic");
+        root = narrow->parent();
+    }
+    auto final = access.cast<const NativeAggregatePlanningRDD>(root);
+    require(final && final->phase_binding()->phase() == c::AggregateMode::Final &&
+        !final->phase_binding()->group_input_ordinals().empty(),"source AQE entry requires a grouped Final aggregate");
+    root = final->parent();
+    while (auto sort = access.cast<const NativeNarrowPlanningRDD>(root)) {
+        require(bool(access.cast<const e::SortExec>(sort->region())),"source AQE Final input supports ordering-only Shuffle wrappers");
+        root = sort->parent();
+    }
+    auto reader = access.cast<const NativeShuffledPlanningRDD>(root);
+    require(reader && reader->hash_binding(),"source AQE entry requires its actual Hash reader");
+    return reader;
+}
 // The original Task compiler consumes native columnar batches. These are real
 // capability/physical checks replacing JVM-local transitions/codegen, rather
 // than Rule subclasses impersonating those JVM mechanisms.
@@ -119,26 +142,7 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_coales
     require(definition.stages.size() == 2,"source AQE entry supports one terminal Hash consumer only");
     for (const auto &stage : definition.stages)
         require(!stage.table_output,"source AQE entry does not execute table actions");
-    auto sql = access.cast<const e::SQLPlanningRDD>(source);
-    require(bool(sql),"source AQE entry requires the actual SQLPlanningRDD");
-    auto root = access.cast<const NativeBatchPlanningRDD>(sql->sql_rdd());
-    while (auto narrow = access.cast<const NativeNarrowPlanningRDD>(root)) {
-        require(access.cast<const e::ProjectExec>(narrow->region()) || access.cast<const e::FilterExec>(narrow->region()),
-            "source AQE terminal prefix supports Project/Filter only");
-        for (const auto &expression : narrow->region()->expressions())
-            require(expression && expression->deterministic(),"source AQE terminal prefix must be deterministic");
-        root = narrow->parent();
-    }
-    auto final = access.cast<const NativeAggregatePlanningRDD>(root);
-    require(final && final->phase_binding()->phase() == c::AggregateMode::Final &&
-        !final->phase_binding()->group_input_ordinals().empty(),"source AQE entry requires a grouped Final aggregate");
-    root = final->parent();
-    while (auto sort = access.cast<const NativeNarrowPlanningRDD>(root)) {
-        require(bool(access.cast<const e::SortExec>(sort->region())),"source AQE Final input supports ordering-only Shuffle wrappers");
-        root = sort->parent();
-    }
-    auto reader = access.cast<const NativeShuffledPlanningRDD>(root);
-    require(reader && reader->hash_binding(),"source AQE entry requires its actual Hash reader");
+    auto reader = source_final_reader(access,source);
     auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(reader->region());
     require(exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
         !exchange->advisory_partition_size(),"source AQE entry requires an ordinary requirements Hash Exchange");
@@ -150,5 +154,38 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_coales
     require(exchanges == 1,"source AQE entry requires a single exact Exchange cut");
     return make_native_adaptive_result_action_factory(access,lowered,source,query,
         make_native_row_adaptive_plan_services(access,query),{binding},make_native_coalesced_revision_driver_factory(),std::move(request));
+}
+std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_chained_hash_result_action(
+        const NativeRDDExecution &lowered,e::QueryExecution::Ptr query,PlanningRequestContext request) const {
+    auto access = e::CurrentAccess::get();
+    require(query && query->session() == local_self<NativeReadSession>(),"chained source entry requires this Session's exact QueryExecution");
+    auto active = activate_query();
+    const auto source = query->to_rdd();
+    require(lowered.query.native_job && lowered.result_plan.matches(access,source->region(),lowered.query),
+        "chained source entry requires its actual native lowering");
+    if (!sql_conf()->adaptive_execution_enabled())
+        return make_native_result_action_factory(access,lowered,source,local_self<NativeReadSession>(),std::move(request));
+    require(lowered.query.stages.size() == 3,"chained source entry requires two Hash cuts and three EP Stages");
+    for (const auto &stage : lowered.query.stages)
+        require(!stage.table_output,"chained source entry does not execute table actions");
+    const auto outer = source_final_reader(access,source);
+    const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(outer->region());
+    require(exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
+        !exchange->advisory_partition_size(),"chained source Final requires its ordinary requirements Hash Exchange");
+    const auto partial = access.cast<const NativeAggregatePlanningRDD>(outer->parent());
+    require(partial && partial->phase_binding()->phase() == c::AggregateMode::Partial,
+        "chained source Final requires its actual Partial producer");
+    const auto inner = access.cast<const NativeShuffledPlanningRDD>(partial->parent());
+    const auto inner_exchange = inner ? access.cast<const e::exchange::ShuffleExchangeExec>(inner->region()) :
+        e::PlanningBorrow<const e::exchange::ShuffleExchangeExec>{};
+    require(inner && inner->hash_binding() && inner_exchange && !inner_exchange->advisory_partition_size(),
+        "chained source Partial requires its original upstream Hash reader");
+    size_t cuts = 0;
+    source->region()->foreach([&](const auto &node) { cuts += bool(access.cast<const e::exchange::Exchange>(node)); });
+    require(cuts == 2,"chained source entry requires exactly two Exchange cuts");
+    (void)lowered.result_plan.source_shuffle(access,inner,lowered.query);
+    (void)lowered.result_plan.source_shuffle(access,outer,lowered.query);
+    return make_native_adaptive_result_action_factory(access,lowered,source,query,
+        make_native_row_adaptive_plan_services(access,query),{},make_native_conservative_revision_driver_factory(),std::move(request));
 }
 } // namespace lemo

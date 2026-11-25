@@ -725,7 +725,7 @@ LP 使用 transformWithPruning(IN,ruleId)，每个 LP 的表达式使用 transfo
 
 源分支顺序保持为：空列表当前模式直接 false，legacy 构造 If(IsNotNull(value),false,NULL:Boolean)；然后仅在列表全部 Literal 时构造 ExpressionSet 去重；去重后单项且 value/该项都不是 CreateNamedStruct **实例**时优先 EqualTo；否则去重后数量严格大于阈值才取 Literal 存储值构成 InSet；否则仅在数量减少时重建 In；其余保留原表达式。STRUCT 类型的 Literal 不因类型本身而被排除。非 Literal 的 foldable、Attribute 或 volatile 表达式不会由本规则求值或去重，volatile probe 本身也不会被擅自当作禁止结构改写的理由。
 
-配置依据为固定 `SQLConf.scala:346–352`：conversion threshold 是 Int，默认10，**没有非负校验**。C++ 保存 int32_t 并显式处理负数，不能先转 unsigned；阈值0、负数和 Int 极值仍服从前置空列表/单项分支。legacy 源配置是 optional Boolean（5258–5267），getter（6444–6445）默认 `!ansiEnabled`；本规则消费已捕获在 In 节点上的 legacy 值，不再引入第二份独立配置或在规则里推导 DuckDB 转换规则。完整查询配置装配仍待接入。
+配置依据为固定 `SQLConf.scala:346–352`：conversion threshold 是 Int，默认10，**没有非负校验**。C++ 保存 int32_t 并显式处理负数，不能先转 unsigned；阈值0、负数和 Int 极值仍服从前置空列表/单项分支。legacy 源配置是 optional Boolean（5258–5267），getter（6444–6445）默认 `!ansiEnabled`；本规则消费已捕获在 In 节点上的 legacy 值，不再引入第二份独立配置或在规则里推导 DuckDB 转换规则。默认原生工厂现读取查询 SQLConf 的 conversion threshold（保留有符号 Int）；legacy optional Boolean 及其 `!ansiEnabled` 默认 getter 已登记，原生 In/InSet 描述继续携带在构造时明确捕获的 legacy 值，规则及 binder 不覆盖描述中的语义。查询装配前后检测阈值和 legacy getter 漂移并拒绝继续，避免复用无效规则标记时改变配置。
 
 Bindings 只为新 EqualTo、去重 In、InSet 提供查询级原生准备。规则先决定完整目标描述，再校验回调保留实际操作数指针、列表代表/顺序、原始 hset backing 和 legacy 配置，以及 binding_matches_input。原生服务缺失、错误返回或抛错均明确失败并向上传播，不能吞成“不适用”或改变语义；无需改写和空列表分支不要求这些服务。原 Literal.eval(EmptyRow) 在此只是读取 Literal.value，不调用任意 evaluator。[原始集合身份的 DuckDB 适配](catalyst-expressions.md#in-set-native)继续适用；此规则不实现 JVM HashSet、比较内核或 Gather。
 
@@ -733,7 +733,7 @@ Bindings 只为新 EqualTo、去重 In、InSet 提供查询级原生准备。规
 
 RuleExecutor 组合夹具验证 OptimizeIn→ConstantFolding 的后续效果，及首次保留非 Literal、ConstantFolding 将其变成 Literal、下一轮 OptimizeIn 转换的固定点链。源 OptimizeInSuite:32–40 还包含 NullPropagation/BooleanSimplification，因此其中 NULL probe 简化、legacy 非 nullable 空列表最终 false 不能归功于 OptimizeIn 单独执行。本地直接规则测试明确保留 legacy If，组合测试才将常量 If 折为 false。固定 `EmptyInSuite:35–77` 的开关/legacy 与 ANSI 默认矩阵只作来源依据，没有运行 JVM suites。
 
-[NullPropagation](#null-propagation) 的测试另补源 OptimizeInSuite 的原四规则 FixedPoint 批次及前置 EliminateSubqueryAliases，验证 NULL/空列表/legacy 和重复单项收敛，不等于源 suite 全量移植。当前只有独立规则及所列组合验证；完整默认 Optimizer/SQLConf/BindingEnvironment、其余未迁批次、完整生产 CBO、生产 adapter/Stage/AQE/恢复仍未闭合。原生向量测试不等于经完整 Task 优化后的任意 UDF 副作用/求值次数或真实集群验收；本节不宣称这些已完成。
+[NullPropagation](#null-propagation) 的测试另补源 OptimizeInSuite 的原四规则 FixedPoint 批次及前置 EliminateSubqueryAliases，验证 NULL/空列表/legacy 和重复单项收敛，不等于源 suite 全量移植。默认 `make_native_read_optimizer_settings` 已装配真实 EqualTo/In/InSet 绑定并读取阈值，保留两个 Operator Optimization FixedPoint 批次的规则位置与顺序。前后置 read proof 对 In/InSet 检查所捕获 legacy 模式与查询 SQLConf 一致，再核对已有绑定、重新取得 DuckDB 事实并编译，随后递归校验所有子表达式；未绑定、过期或被篡改的描述明确失败。原生编译继续由 DuckDB 完成，不新增逐值求值或 JVM 执行。`tests/native_planning/optimizer_read_test.cpp::optimize_in_default_profile` 补写默认工厂/完整默认批次的阈值、去重、单项优先、legacy×规则开关、原生 NULL 结果、原式消费者和配置/绑定损坏边界；本次新增代码未编译、未运行，不能复用旧独立规则证据宣称默认链已验收。其余未迁批次、完整 BindingEnvironment、完整生产 CBO、生产 adapter/Stage/AQE/恢复仍未闭合。原生向量测试不等于经完整 Task 优化后的任意 UDF 副作用/求值次数或真实集群验收；本节不宣称这些已完成。
 
 <a id="star-schema-detection"></a>
 原OptimizeIn注册夹具已迁移NodeFactory/Member：原Connection与输入属性作为显式闭包捕获，FixedPoint executor通过FieldCodec保存实际绑定及ConstantEvaluator，遍历记录由受管Visits保存。原37处check、11处rejects文本计数和全部字符串预期保持，包括有符号阈值、空列表legacy矩阵、原生NULL等价、错误绑定与LP向下遍历；不改产品规则。 新独立审查未执行，不代表全部注册族闭合。

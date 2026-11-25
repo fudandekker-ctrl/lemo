@@ -92,6 +92,8 @@ public:
     // Explicit bounded source-AQE entry; default Result actions are unchanged.
     std::shared_ptr<const ResultActionFactory> make_source_coalesced_result_action(
         const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;
+    std::shared_ptr<const ResultActionFactory> make_source_chained_hash_result_action(
+        const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;
     std::unique_ptr<ActiveScope> activate() const override;
     execution::PlanningBorrow<const catalyst::Analyzer> analyzer() const override;
     execution::PlanningBorrow<const catalyst::Optimizer> optimizer() const override;

@@ -1155,7 +1155,7 @@ typed_execution 增写 actual native Range→Hash RDD/原 EP lowering→source c
 
 `make_native_coalesced_revision_driver_factory` 为显式 source Result action 提供实际候选适配器：仅接受一个 terminal Hash consumer、一个已声明普通 read group、完整原始 map 域和有序连续全覆盖的 CoalescedPartitionSpec。Spark 已翻译规则选择 reducer 区间；entry 不再运行 native 字节/并行度策略。`coalesce_shuffle_reads_to_boundaries` 只按该区间合并原 Task 输入，保留计算、producer Exchange、原 TaskId/Attempt 和 table/result 契约，输出 SourceAdaptiveRevision 交原 Coordinator→AdaptivePlanState→Worker TaskBase admission。非 terminal、双输入、skew/local-read、带空区间/省略空 reducer 的 specs 及其它计算改写保留原合法计划，不扩成本批已支持域。
 
-实际 lowering 在 NativeResultPlanBinding 中额外签发不保活的原 reader/Exchange 身份及最终 EP exchange/stage/port 映射，独立于可选 coalescing 开关。source factory 沿同一次实际 PlanningRDD 的 child 位置递归收集 Hash cuts，再通过同一 registry 重组物理祖先；每一 child 必须与真实父 RDD 的原 region 相符，禁止按名称、canonical hash、schema 或 Task 数猜映射。首次入口仍先验证原 Result 计划/EP 同次 lowering。基础装配已接两级串联 Hash（不在第一层停止）；无精确 child 对应、未降低的 Exchange 类型或重复共享绑定仍拒绝。显式 Session Result 入口和 coalesced revision adapter 仍只接单 Hash，不据此开放多 Shuffle SQL/Worker 执行。Native reader generation 仅额外保存实际物化的 weak ownership 标记，以拒绝等值拷贝；不保活全量 Master snapshot，不产生新的输出选择权。
+实际 lowering 在 NativeResultPlanBinding 中额外签发不保活的原 reader/Exchange 身份及最终 EP exchange/stage/port 映射，独立于可选 coalescing 开关。source factory 沿同一次实际 PlanningRDD 的 child 位置递归收集 Hash cuts，再通过同一 registry 重组物理祖先；每一 child 必须与真实父 RDD 的原 region 相符，禁止按名称、canonical hash、schema 或 Task 数猜映射。首次入口仍先验证原 Result 计划/EP 同次 lowering。基础装配已接两级串联 Hash（不在第一层停止）；无精确 child 对应、未降低的 Exchange 类型或重复共享绑定仍拒绝。原 coalesced Session 入口和候选适配器仍限单 Hash；两级链的专用保守 Result 接线见[两级 Hash Result](#native-chained-hash-result)，不据此开放多 Shuffle 联合修订。Native reader generation 仅额外保存实际物化的 weak ownership 标记，以拒绝等值拷贝；不保活全量 Master snapshot，不产生新的输出选择权。
 
 两级链中，source 仍按下层完成后创建上层的原顺序提交 Stage；registry 只将各 producer 的已认证 completion 投递到对应原队列。派生 Exchange runtime 认证实际 source 对象，同时以单独的不保活身份核对原 lowering reader，不能将任意同 schema reader 接入。子节点替换要求计算结构保持，内含的 Shuffle 边必须已有精确签发身份，QueryStage 必须持有该域未撤销的 runtime/outcome。生产 Stage 内新增 AQEShuffleRead 尚无对应 native Task 修订/准入，native `optimize_query_stage` 调用完整源规则后保留该 Stage 的原保守读域；final Result 继续走既有门控。
 
@@ -1189,6 +1189,19 @@ source CoalesceShufflePartitions 的 defaultParallelism 沿 source controller �
 
 native_aqe_rdd_execution 新增/更新断言：真实 row services 及 PlanAdaptiveSubqueries 装配、缺失 Hash 分布/columnar 输出/foreign context 拒绝、parallelismFirst、Coordinator 与 SQL 开关、Session exact QE、公开 application 配置到实际 Result action/原 Coordinator/Oracle、单 terminal Task 域与 Runtime 释放。所有断言未编译、未运行；未执行 --list、文档/模块检查器，无本批测试报告。非 row 输出、子查询/DPP/broadcast、其它 candidate 家族、默认 source AQE 安装及其它读域的 Result 提交后恢复仍未闭合，不能据显式入口代码宣称完整生产 AQE 或运行正确性已验证。
 
+
+<a id="native-chained-hash-result"></a>
+### 两级 Hash 的保守 Result（代码已接，未编译/运行）
+
+`NativeReadSession::make_source_chained_hash_result_action` 是显式有界入口：实际 Session/QE/同次 lowering、三 EP Stage、两个 Hash cut、grouped Final/requirements Hash、实际 Partial 及其直接 upstream Hash reader；终端确定性 Project/Filter 和 Final 输入 ordering-only Sort 沿用单 Hash 的资格校验。table action、缺失/外来 lowering 或第三个 Exchange 拒绝。SQL adaptive.enabled 关闭时与原入口一样跳过 source 包装，使用原 Result action。该 API 未接到默认 application 配置，不改变单 Hash coalesced 入口的范围。
+
+`make_native_conservative_revision_driver_factory` 复用现有候选适配器的实际 Result 门控和校验，以显式保守模式运行。它通过 registry 的原 Exchange 对象将原计算中每个可见 cut 绑定到当前已物化 source Stage，再核对原 reader/dependency 和规范化后的实际计算；派生 outer Exchange 不用 PP 指针相等或结构相等猜 producer。回执只产生一次 no-change/rejected，永不返回 EP revision；未知 finish 回执、未消费回执、provisional/coalesced PP 或等值复制的 fallback 不能提交为其 Result。原单 Hash 候选路径也沿该精确原域映射重建 fallback。
+
+消费 Stage 准备后，同一 `NativeAdaptiveResultAction` 消费回执，完成必需 post-stage 准备，再调用唯一的 source Result handler。执行保留原 EP、native Job、consumer Task 数、调度器和 OutputTracker；Coordinator AQE 开关关闭时由已有 disabled-admission 分支完成同样保守提交，SQL coalescing 关闭也不移除必要准备。source 的最终值仍只能来自原 execute_native_result_handler 返回、同一 Future/Submission/队列的 publication，不以 Shuffle 完成冒充 Result。此模式的 `result_submitted` 不声明多 Shuffle 读恢复资格，Result 提交后失效以及已隐藏历史上游的恢复仍明确拒绝。
+
+固定依据为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ASPE.createQueryStages/newResultQueryStage（子阶段全部就绪后创建 Result）、withFinalPlanUpdate 的 handler/Future→队列→resultOption，以及 AdaptiveQueryExecSuite 的 SPARK-30291/SPARK-47148 失败/取消边界。native 差异是原 EP 无可安装修订时先认证保守 PP 并消费 no-change 回执，不引入第二个 Job 或 JVM 执行后端。
+
+`native_aqe_rdd_execution_test` 新增元数据门控断言（一次回执、foreign/equal-copy PP 和未知 finish 拒绝），并写入实际 Worker 执行场景：独立关闭 SQL coalescing/Coordinator AQE、真实 Session API、SQL AQE 关闭，共五种模式检查原 Task 数、单 Job、NULL/重复值结果袋等价；带记录的 source 模式检查单 Result 提交、两次 producer completion、同一最终 publication、单次 close 和 Runtime 释放。旧元数据链夹具仍在 provisional Result 停止。所有新增/修改断言未编译、未运行；未执行 --list、文档/模块检查器，无本批运行报告。完整多 Shuffle 修订、历史依赖恢复和生产默认安装仍未闭合。
 
 <a id="native-result-read-recovery"></a>
 ### 普通读域的 Result 读取恢复（代码已接，未编译/运行）
