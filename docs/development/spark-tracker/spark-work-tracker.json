@@ -2423,9 +2423,9 @@
       "goal": "保两遍状态、传递references、ordered grouping、属性/ExprId映射和CTE引用恢复，复用native struct绑定。",
       "acceptance": "Source完整规则和批次接入；unknown native实现不假定Sort，不将临时引用或缓存当执行结果。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "894462702已推送main；仅源码发布，未编译/测试/review。",
       "next": "按固定源继续剩余SparkOptimizer模块；native聚合分类/实际collection及图寿命验证待后续。",
       "note": "Once批次现为真实MergeScalarSubqueries→RewriteDistinctAggregates；struct绑定复用，缺binder保原计划，分类provider未装不做未知实现的结构聚合合并。仅源码，非生产复用闭合。",
       "documents": [
