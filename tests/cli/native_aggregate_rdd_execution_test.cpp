@@ -117,7 +117,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         });
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
-    const bool two_column = two_distinct && mixed_distinct == 2;
+    const bool two_column = two_distinct && mixed_distinct >= 2;
     const size_t ordinary_count_size = mixed_distinct == 0 ? 0 : mixed_distinct <= 2 ? 1 : mixed_distinct - 1;
     auto access=e::CurrentAccess::get();
     auto runtime=NativePlanningRuntime::create_native_safe();
@@ -201,11 +201,13 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         check(sum->data_type().id()==d::LogicalTypeId::HUGEINT,"negative case is not actual native BIGINT SUM -> HUGEINT");
         results.push_back(make<c::Alias>(sum->to_aggregate_expression(),"sum_result"));
     } else if (two_distinct) {
-        check(distinct_only && !projected && !expanded && mixed_distinct <= 2, "two DISTINCT fixture scope");
+        check(distinct_only && !projected && !expanded && mixed_distinct <= 5, "two DISTINCT fixture scope");
         results.push_back(make<c::Alias>(bind_native_count(*connection,attributes[0])->to_aggregate_expression(true),"distinct_key"));
         results.push_back(make<c::Alias>(count,"distinct_value"));
-        if (mixed_distinct) results.push_back(make<c::Alias>(two_column ?
-            bind_native_count(*connection,attributes.back())->to_aggregate_expression() : star,"ordinary_rows"));
+        if (mixed_distinct == 1 || mixed_distinct >= 3) results.push_back(make<c::Alias>(star,"ordinary_rows"));
+        if (two_column) results.push_back(make<c::Alias>(bind_native_count(*connection,attributes.back())->to_aggregate_expression(),"ordinary_values"));
+        if (mixed_distinct >= 4) results.push_back(make<c::Alias>(bind_native_count(*connection,attributes[1])->to_aggregate_expression(),"ordinary_second"));
+        if (mixed_distinct >= 5) results.push_back(make<c::Alias>(bind_native_count(*connection,attributes[0])->to_aggregate_expression(),"ordinary_first"));
     } else if (distinct_only) {
         check(!projected && !expanded, "DISTINCT fixture is single-column");
         results.push_back(make<c::Alias>(count, "distinct_count"));
@@ -278,11 +280,12 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             if (grouped) outputs.push_back({"group_key",test::query_column(descriptor,1,"group_key")});
             outputs.push_back({"distinct_key",test::aggregate_reference({TypeKind::BigInt},1)});
             outputs.push_back({"distinct_value",test::aggregate_reference({TypeKind::BigInt},2)});
-            if (mixed_distinct) {
-                if (two_column) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"regular_value")}});
-                else block.aggregates.push_back({"count_star",{TypeKind::BigInt},{}});
-                outputs.push_back({"ordinary_rows",test::aggregate_reference({TypeKind::BigInt},3)});
-            }
+            if (mixed_distinct == 1 || mixed_distinct >= 3) block.aggregates.push_back({"count_star",{TypeKind::BigInt},{}});
+            if (two_column) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"regular_value")}});
+            if (mixed_distinct >= 4) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"value")}});
+            if (mixed_distinct >= 5) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"key")}});
+            for (size_t i = 0; i < ordinary_count_size; ++i)
+                outputs.push_back({"ordinary_"+std::to_string(i),test::aggregate_reference({TypeKind::BigInt},uint32_t(i+3))});
             test::query_outputs(descriptor,outputs);
         }
         logical = build_catalyst_query(*connection, descriptor, provider);
@@ -399,12 +402,12 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             hash->hash_binding()->input_ordinals().size() == (grouped?4U:3U) &&
             local->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
             global->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
-            local->phase_binding()->states().size() == (mixed_distinct?1U:0U) && global->phase_binding()->states().size() == (mixed_distinct?1U:0U) &&
+            local->phase_binding()->states().size() == ordinary_count_size && global->phase_binding()->states().size() == ordinary_count_size &&
             (mixed_distinct ? native_mixed_two_count_distinct_expansion(expand_node->projections(),expand_node->output(),expand_node->child()->output()) :
                 native_two_count_distinct_expansion(expand_node->projections(),expand_node->output(),expand_node->child()->output())),
             "two DISTINCT counts lost the certified (a,b,gid) Expand/Hash dedup path");
-        check(partial->phase_binding()->states().size() == (mixed_distinct?3U:2U) && final->phase_binding()->states().size() == (mixed_distinct?3U:2U) &&
-            (mixed_distinct ? native_mixed_two_count_distinct_filters(*connection,partial->phase_binding()->request().aggregate_expressions,global->region()->output()) :
+        check(partial->phase_binding()->states().size() == ordinary_count_size+2 && final->phase_binding()->states().size() == ordinary_count_size+2 &&
+            (mixed_distinct ? native_mixed_two_count_distinct_filters(*connection,partial->phase_binding()->request().aggregate_expressions,global->region()->output(),grouped?1U:0U) :
                 native_two_count_distinct_filters(partial->phase_binding()->request().aggregate_expressions,global->region()->output())),
             "two DISTINCT counts lost independent native COUNT states and gid filters");
         auto wrong_rows = expand_node->projections(); wrong_rows.back()[grouped?3:2] = make<c::Literal>(d::Value::INTEGER(1));
@@ -433,6 +436,20 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             check(final_groups.size() == 1 && final_groups[0]->semantic_equals(*global->region()->output()[0]),
                 "grouped DISTINCT Final lost the original grouping key");
         }
+        if (mixed_distinct >= 4) {
+            check(global->phase_binding()->states()[1]->equals(*global->phase_binding()->states()[2]),
+                "multiple COUNT swap fixture must share native state definitions");
+            auto swapped = global->phase_binding()->request();
+            const auto prefix = swapped.grouping_expressions.size();
+            std::swap(swapped.aggregate_expressions[1],swapped.aggregate_expressions[2]);
+            std::swap(swapped.aggregate_attributes[1],swapped.aggregate_attributes[2]);
+            std::swap(swapped.result_expressions[prefix+1],swapped.result_expressions[prefix+2]);
+            const auto actual = cast<e::aggregate::HashAggregateExec>(global->region());
+            const auto wrong = make<e::aggregate::HashAggregateExec>(swapped.required_child_distribution_expressions,
+                swapped.is_streaming,swapped.num_shuffle_partitions,swapped.grouping_expressions,swapped.aggregate_expressions,
+                swapped.aggregate_attributes,swapped.initial_input_buffer_offset,swapped.result_expressions,swapped.child,actual->native_support());
+            rejects([&] { make<NativeAggregatePhaseBinding>(*connection,wrong,global->parent(),native_rdd_task_output_schema(*global->parent())); });
+        }
         if (mixed_distinct) {
             auto incomplete = partial->phase_binding()->request();
             incomplete.child = local->region();
@@ -459,7 +476,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         auto execution = lower_native_rdd_execution(view,{p::PlanId(120),0},p::SessionId(121));
         const bool local_final = bool(final->phase_binding()->local_partial_producer());
         check(execution.query.validation && validate_plan(execution.query).size() == (local_final?2U:3U) &&
-            execution.public_schema.fields.size() == 2U + (grouped?1U:0U) + (mixed_distinct?1U:0U) && splits->value == (zero_domain?0U:1U),
+            execution.public_schema.fields.size() == 2U + (grouped?1U:0U) + ordinary_count_size && splits->value == (zero_domain?0U:1U),
             "two DISTINCT execution fabricated source maps or lost the scalar result stage");
         Built result{std::move(execution),false,runtime,grouped,false,empty};
         result.count_distinct = true; result.two_distinct = true; result.zero_domain = zero_domain;
@@ -987,19 +1004,30 @@ void run(const Directory &directory) {
         plans.push_back(compile(fixed_column32,grouped,false,false,false,false,false,false,false,0,true,false,4,2,true));
         plans.push_back(compile(fixed_column_nulls,grouped,false,false,false,false,false,false,false,0,true,false,4,2,true));
     }
+    const size_t multi_two_begin = plans.size();
+    for (bool grouped : {false,true}) for (unsigned ordinary : {3U,4U,5U}) {
+        for (bool empty : {false,true})
+            plans.push_back(compile(fixed_column,grouped,false,empty,false,false,false,false,false,0,true,false,4,ordinary,true));
+        plans.push_back(compile(fixed_column,grouped,false,true,false,false,false,false,true,0,true,false,4,ordinary,true));
+        plans.push_back(compile(fixed_column,grouped,false,false,false,false,false,false,false,0,true,false,1,ordinary,true));
+        plans.push_back(compile(fixed_column32,grouped,false,false,false,false,false,false,false,0,true,false,4,ordinary,true));
+        plans.push_back(compile(fixed_column_nulls,grouped,false,false,false,false,false,false,false,0,true,false,4,ordinary,true));
+    }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     // Reuse exactly the compiled artifact for replay; there is no live planner
     // or compile Connection when any Worker begins to execute it.
     const std::vector<size_t> replay{0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
-        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,mixed_distinct_begin-8,mixed_distinct_begin-4,mixed_distinct_begin-1,mixed_distinct_begin,mixed_distinct_begin+5,mixed_distinct_begin+6,global_mixed_begin,global_mixed_begin+5,global_mixed_begin+6,global_mixed_begin+8,multi_count_begin,multi_count_begin+9,multi_count_begin+10,multi_count_begin+11,two_begin,two_begin+2,two_begin+3,grouped_two_begin,grouped_two_begin+2,grouped_two_begin+3,mixed_two_begin,mixed_two_begin+2,mixed_two_begin+3,grouped_mixed_two_begin,grouped_mixed_two_begin+2,grouped_mixed_two_begin+3,column_two_begin,column_two_begin+2,column_two_begin+3,column_two_begin+6,column_two_begin+8,column_two_begin+9};
+        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,mixed_distinct_begin-8,mixed_distinct_begin-4,mixed_distinct_begin-1,mixed_distinct_begin,mixed_distinct_begin+5,mixed_distinct_begin+6,global_mixed_begin,global_mixed_begin+5,global_mixed_begin+6,global_mixed_begin+8,multi_count_begin,multi_count_begin+9,multi_count_begin+10,multi_count_begin+11,two_begin,two_begin+2,two_begin+3,grouped_two_begin,grouped_two_begin+2,grouped_two_begin+3,mixed_two_begin,mixed_two_begin+2,mixed_two_begin+3,grouped_mixed_two_begin,grouped_mixed_two_begin+2,grouped_mixed_two_begin+3,column_two_begin,column_two_begin+2,column_two_begin+3,column_two_begin+6,column_two_begin+8,column_two_begin+9,multi_two_begin,multi_two_begin+2,multi_two_begin+3,multi_two_begin+12,multi_two_begin+18,multi_two_begin+20,multi_two_begin+21,multi_two_begin+30};
     for(size_t iteration=0;iteration<plans.size()+replay.size();++iteration) {
         const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
         const auto &built=plans[plan_index];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
         const auto expected_source = built.all_null ? "read_parquet(["+sql_string(nulls.string())+","+
-            sql_string(nulls.string())+","+sql_string(nulls.string())+"])" : built.two_distinct && plan_index >= column_two_begin ?
+            sql_string(nulls.string())+","+sql_string(nulls.string())+"])" : built.two_distinct && plan_index >= multi_two_begin ?
+            ((plan_index-multi_two_begin)%6 == 5 ? "read_parquet("+sql_string(column_nulls.string())+")" : column_source) :
+            built.two_distinct && plan_index >= column_two_begin ?
             ((plan_index-column_two_begin)%6 == 5 ? "read_parquet("+sql_string(column_nulls.string())+")" : column_source) :
             built.two_distinct && plan_index >= grouped_mixed_two_begin ?
             (plan_index == grouped_mixed_two_begin+5 ? "read_parquet("+sql_string(grouped_two_nulls.string())+")" : two_source) :
@@ -1023,9 +1051,16 @@ void run(const Directory &directory) {
             expected = "SELECT " + (built.grouped ? "key," + distinct + "," + ordinary : ordinary + "," + distinct) +
                 " FROM " + expected_source + (built.empty ? " WHERE value < -1000" : "") + (built.grouped ? " GROUP BY key" : "");
         }
-        if (built.two_distinct) expected = std::string(built.grouped ? "SELECT group_key," : "SELECT ") +
-            "count(DISTINCT key),count(DISTINCT value)" + (built.mixed_distinct == 2 ? ",count(regular_value)" : built.mixed_distinct ? ",count(*)" : "") + " FROM " + expected_source +
-            (built.empty ? " WHERE value < -1000" : "") + (built.grouped ? " GROUP BY group_key" : "");
+        if (built.two_distinct) {
+            std::string ordinary;
+            if (built.mixed_distinct == 1 || built.mixed_distinct >= 3) ordinary += ",count(*)";
+            if (built.mixed_distinct >= 2) ordinary += ",count(regular_value)";
+            if (built.mixed_distinct >= 4) ordinary += ",count(value)";
+            if (built.mixed_distinct >= 5) ordinary += ",count(key)";
+            expected = std::string(built.grouped ? "SELECT group_key," : "SELECT ") +
+                "count(DISTINCT key),count(DISTINCT value)" + ordinary + " FROM " + expected_source +
+                (built.empty ? " WHERE value < -1000" : "") + (built.grouped ? " GROUP BY group_key" : "");
+        }
         if (built.expanded && built.expanded < 5) {
             auto seed = "SELECT key,value FROM " + source;
             if (built.empty) seed += " WHERE value < -1000";
