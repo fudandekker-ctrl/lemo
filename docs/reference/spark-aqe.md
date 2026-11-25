@@ -2,6 +2,8 @@
 
 本页维护固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AQE 移植合同与当前证据。[固定目录](spark-porting.md#adaptive)维护来源全集，[框架设计](../design/planning/spark-framework.md)维护长期职责；当前生产仍使用既有 master 运行设施，不以这些独立组件声明完整 AQE 或生产切换完成。
 
+完整交付目标及任务取舍见[AQE迁移原则](../design/planning/spark-framework.md#aqe-migration-goal)；[看板](../development/spark-tracker/index.html)中的 `EPIC-AQE` 同时跟踪控制链和具体自适应能力。规则、抽象Stage和真实控制链证据分别核实，沿既有运行时与owner/GC边界推进，不按局部通过数判断整体完成。
+
 本页按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。本文没有重新运行这些测试，LogicalQueryStage 回链保护保留。
 
 ## 来源、结构与当前实现
