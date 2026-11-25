@@ -367,6 +367,10 @@ class Contracts(unittest.TestCase):
             for name, data in {'duckdb.h': b'api', 'libduckdb': b'library',
                                'source/src/include/api.hpp': b'cpp', core_header: b'fixed core declarations',
                                'source/extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp': b'fixed aggregate declarations',
+                               'source/extension/json/include/json_common.hpp': b'fixed JSON common declarations',
+                               'source/extension/json/include/json_functions.hpp': b'fixed JSON function declarations',
+                               'source/third_party/yyjson/include/yyjson.hpp': b'fixed JSON parser declarations',
+                               'source/third_party/yyjson/include/yyjson_memory.hpp': b'fixed JSON allocator declarations',
                                'source/src/include/duckdb/third_party/yyjson.hpp': b'parser'}.items():
                 target = root / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
             pin = SimpleNamespace(VERSION='test', SOURCE_SHA256=environment.digest(source),
