@@ -103,7 +103,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_filter(d::Connection 
     d::unique_ptr<d::LogicalOperator> input){
     require(bool(input),"Native Filter requires its planned child subtree");check_input(*filter.child(),*input);
     require(filter.condition()->resolved() && filter.condition()->data_type()==d::LogicalType::BOOLEAN,"Native Filter requires a resolved BOOLEAN predicate");
-    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(filter.child()->output()));
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(filter.child()->output()), true);
     auto condition=rebase(compiler.compile(filter.condition()),input->GetColumnBindings());
     auto result=d::make_uniq<d::LogicalFilter>(std::move(condition));result->children.push_back(std::move(input));result->ResolveOperatorTypes();return result;
 }

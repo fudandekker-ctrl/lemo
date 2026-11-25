@@ -18,8 +18,11 @@ namespace lemo {
 // owns no global relational tree, SQL parser, rows, or execution state.
 class CatalystExpressionCompiler {
 public:
-    CatalystExpressionCompiler(duckdb::Connection &connection, const catalyst::AttributeSeq &input)
-        : connection_(connection), input_(input) {}
+    // Filter compilation protects checked BIGINT offsets from native affine
+    // comparison rewrites that could remove observable overflow errors.
+    CatalystExpressionCompiler(duckdb::Connection &connection, const catalyst::AttributeSeq &input,
+        bool preserve_checked_arithmetic = false)
+        : connection_(connection), input_(input), preserve_checked_arithmetic_(preserve_checked_arithmetic) {}
     duckdb::unique_ptr<duckdb::Expression> compile(const catalyst::Expression::Ptr &) const;
     // Query-native evaluation services for Spark UnwrapCastInBinaryComparison.
     bool can_unwrap_numeric_cast(const execution::PlanningBorrow<const catalyst::Cast> &) const;
@@ -84,5 +87,6 @@ private:
     duckdb::unique_ptr<duckdb::Expression> compile_bound(const catalyst::Expression::Ptr &, CompilationScope &) const;
     duckdb::Connection &connection_;
     const catalyst::AttributeSeq input_;
+    const bool preserve_checked_arithmetic_;
 };
 } // namespace lemo

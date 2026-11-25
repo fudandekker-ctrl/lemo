@@ -25,6 +25,7 @@
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -235,6 +236,162 @@ public:
     Ptr apply(const Ptr &plan) const override { ++calls; return plan; }
     mutable int calls = 0;
 };
+// SessionStateBuilder's extension slots retain managed rules/check captures;
+// callbacks still execute inside the real Analyzer's mandatory native proof.
+std::atomic<int> live_extension_traces{0};
+class AnalyzerExtensionTrace final : public e::PlanningHeapObject {
+    friend struct c::NodeFactory<AnalyzerExtensionTrace>;
+    using GCArgs = std::tuple<>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    AnalyzerExtensionTrace(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {
+        ++live_extension_traces;
+    }
+    ~AnalyzerExtensionTrace() override { --live_extension_traces; }
+    mutable std::vector<int> events;
+    mutable int fail_at = -1;
+    mutable bool unsupported_output = false;
+    void record(int event) const {
+        const auto session = NativeReadSession::active_session();
+        check(session && session->sql_conf() == sql::internal::SQLConf::get(),
+            "Analyzer extensions require the actual query Session and SQLConf");
+        events.push_back(event);
+        if (event == fail_at)
+            throw c::AnalysisException("SESSION_EXTENSION", "42000", {}, {}, "actual Analyzer extension failure");
+    }
+};
+class AnalyzerExtensionRule final : public c::Rule<c::LogicalPlan> {
+    friend struct c::NodeFactory<AnalyzerExtensionRule>;
+    using GCArgs = std::tuple<cppgc::Member<const AnalyzerExtensionTrace>, int>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Borrow<AnalyzerExtensionTrace> trace, int event) {
+        return {access.member(trace), event};
+    }
+public:
+    AnalyzerExtensionRule(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, "session.fixture.AnalyzerExtensionRule"), fields_(std::move(args)) {}
+    Ptr apply(const Ptr &plan) const override {
+        auto access = e::CurrentAccess::get();
+        const auto trace = access.local(fields_.get<0>());
+        trace->record(fields_.get<1>());
+        if (trace->unsupported_output && fields_.get<1>() == 20) {
+            trace->unsupported_output = false;
+            return make<c::Distinct>(plan);
+        }
+        return plan;
+    }
+    Borrow<AnalyzerExtensionTrace> trace() const {
+        auto access = e::CurrentAccess::get(); return access.local(fields_.get<0>());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor); fields_.Trace(visitor); }
+private:
+    c::PlanningFields<cppgc::Member<const AnalyzerExtensionTrace>, int> fields_;
+};
+NativeReadSessionOptions analyzer_extension_options(Borrow<AnalyzerExtensionTrace> trace) {
+    auto access = e::CurrentAccess::get();
+    NativeReadSessionOptions options;
+    options.hint_resolution_rules = {make<AnalyzerExtensionRule>(trace, 10), make<AnalyzerExtensionRule>(trace, 11)};
+    options.resolution_rules = {make<AnalyzerExtensionRule>(trace, 20), make<AnalyzerExtensionRule>(trace, 21)};
+    options.post_hoc_resolution_rules = {make<AnalyzerExtensionRule>(trace, 30), make<AnalyzerExtensionRule>(trace, 31)};
+    using Capture = std::tuple<Borrow<AnalyzerExtensionTrace>, int>;
+    for (int event : {40, 41})
+        options.extended_check_rules.push_back(c::CheckAnalysis::ExtendedCheck::make(access, Capture{trace, event},
+            [](e::PlanningOwnerAccess &, const Capture &captured, const LP &) {
+                std::get<0>(captured)->record(std::get<1>(captured));
+            }));
+    return options;
+}
+void check_analyzer_extension_order(const std::vector<int> &events) {
+    size_t offset = 0;
+    // Testing mode may repeat a Once batch to verify idempotence. Preserve
+    // its real behavior while requiring source phase and registration order.
+    for (int first : {10, 20, 30, 40}) {
+        const auto begin = offset;
+        while (offset < events.size() && events[offset] / 10 == first / 10) {
+            check(offset + 1 < events.size() && events[offset] == first && events[offset + 1] == first + 1,
+                "Analyzer extension registration order changed");
+            offset += 2;
+        }
+        check(offset > begin, "real Analyzer skipped a supplied extension phase");
+    }
+    check(offset == events.size(), "Analyzer extensions ran outside their source batch order");
+}
+void analyzer_session_extensions(const Directory &directory) {
+    Owner owner(directory.path/"analyzer-extensions");
+    auto access = e::CurrentAccess::get();
+    const auto create = [&](NativeReadSessionOptions options) {
+        return NativeReadSession::create(access, owner.connection, owner.manager, owner.hints, owner.conf_lease,
+            owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration, std::move(options));
+    };
+    auto plain = owner.session();
+    check(plain->analyzer()->extended_resolution_rules().empty() && plain->analyzer()->hint_resolution_rules().empty() &&
+        plain->analyzer()->post_hoc_resolution_rules().empty() && plain->analyzer()->extended_check_rules().empty(),
+        "default Session must not invent Analyzer extensions");
+    auto trace = make<AnalyzerExtensionTrace>();
+    auto options = analyzer_extension_options(trace);
+    auto restored = NativeReadSessionOptions::read(access, options.store(access));
+    check(restored.resolution_rules == options.resolution_rules && restored.hint_resolution_rules == options.hint_resolution_rules &&
+        restored.post_hoc_resolution_rules == options.post_hoc_resolution_rules && restored.extended_check_rules.size() == 2,
+        "Session options round trip must preserve actual extension identities and checks");
+    auto session = create(std::move(restored));
+    auto query = session->execute_plan(make<c::OneRowRelation>());
+    check(query->analyzed()->analyzed(), "extended Session did not complete real Analyzer analysis");
+    check_analyzer_extension_order(trace->events);
+    check(plain->analyzer()->extended_resolution_rules().empty(), "Analyzer extensions leaked into an independent Session");
+    const auto previous = sql::internal::SQLConf::get();
+    for (int failure : {10, 20, 30, 40}) {
+        trace->events.clear(); trace->fail_at = failure;
+        auto failed = session->execute_plan(make<c::OneRowRelation>());
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool observed = false;
+            try { (void)failed->analyzed(); }
+            catch (const c::AnalysisException &error) {
+                check(error.condition == "SESSION_EXTENSION" && error.sql_state == "42000",
+                    "Analyzer extension failure identity changed");
+                observed = true;
+            }
+            check(observed && !NativeReadSession::active_session() && sql::internal::SQLConf::get() == previous,
+                "Analyzer extension failure must restore query scope and remain a failure");
+        }
+        check(trace->events.back() == failure, "Analyzer continued after the failed extension");
+    }
+    trace->fail_at = -1;
+    trace->unsupported_output = true;
+    rejects<c::UnsupportedAnalysisPath>([&] { (void)session->execute_plan(make<c::OneRowRelation>())->analyzed(); });
+    check(!NativeReadSession::active_session(), "extension qualification failure leaked its Session");
+    for (int phase = 0; phase < 4; ++phase) {
+        NativeReadSessionOptions invalid;
+        if (phase == 0) invalid.resolution_rules.push_back({});
+        if (phase == 1) invalid.hint_resolution_rules.push_back({});
+        if (phase == 2) invalid.post_hoc_resolution_rules.push_back({});
+        if (phase == 3) invalid.extended_check_rules.emplace_back();
+        rejects<std::invalid_argument>([&] { (void)create(std::move(invalid)); });
+    }
+    check(owner.trace->compilations == 0, "Analyzer extension composition must not execute Tasks");
+}
+void analyzer_extensions_lifetime(const Directory &directory) {
+    e::PlanningHeapHost host;
+    const auto initial = live_extension_traces.load();
+    auto session = host.export_root([&](e::PlanningOwnerAccess &access) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        Owner owner(directory.path/"retained-analyzer-extensions");
+        auto options = analyzer_extension_options(make<AnalyzerExtensionTrace>());
+        return NativeReadSession::create(access, owner.connection, owner.manager, owner.hints, owner.conf_lease,
+            owner.extensions, owner.backend, owner.diagnostics, NativeReadCachePolicy::DisabledRegistration, std::move(options));
+    });
+    host.collect();
+    check(live_extension_traces == initial + 1, "Session must retain Analyzer rules and check captures across collection");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
+        auto retained = access.borrow(session);
+        auto query = retained->execute_plan(make<c::OneRowRelation>());
+        check(query->analyzed()->analyzed(), "retained Analyzer extensions failed in a new owner frame");
+        auto rule = access.cast<const AnalyzerExtensionRule>(retained->analyzer()->extended_resolution_rules().front());
+        check_analyzer_extension_order(rule->trace()->events);
+    });
+    session.reset(); host.collect();
+    check(live_extension_traces == initial, "Analyzer extension graph must be collectible after the Session root is released");
+    host.close();
+}
 void adaptive_session_dependencies(const Directory &directory) {
     Owner owner(directory.path/"adaptive-session");
     auto session = owner.session();
@@ -434,9 +591,9 @@ int main() {
         e::PlanningHeapHost host;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
-            adaptive_session_dependencies(directory); actual_query_execution(directory); scopes_and_owners(directory);
+            analyzer_session_extensions(directory); adaptive_session_dependencies(directory); actual_query_execution(directory); scopes_and_owners(directory);
         });
-        session_and_connection_lifetime(directory);
+        analyzer_extensions_lifetime(directory); session_and_connection_lifetime(directory);
         directory.success = true;
         std::cout << "Native read Session original QueryExecution composition contracts passed\n";
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

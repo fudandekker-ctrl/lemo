@@ -563,7 +563,12 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 // The production NativeQuery ingress builds the permanent LP here; no test
 // logical replacement or precomputed sample/boundaries are installed.
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers) {
-    for(int mode:{0,1,2,3,4,5,6,7,8,9,10,11})for(bool descending:{false,true})for(int projection:{0,1,2,3,4,5})for(int slice:{0,1,2,3,4,5})for(int arithmetic:{0,1,2}) {
+    for(int mode:{0,1,2,3,4,5,6,7,8,9,10,11})for(bool descending:{false,true})for(int projection:{0,1,2,3,4,5})for(int slice:{0,1,2,3,4,5})for(int arithmetic:{0,1,2})for(int predicate:{0,1,2,3}) {
+        if(predicate) {
+            if(descending || projection!=4 || !arithmetic || slice==1)continue;
+            if(predicate==2 && (mode!=0 || arithmetic!=2 || (slice!=0 && slice!=2)))continue;
+            if(predicate==3 && (mode!=0 || arithmetic!=1 || (slice!=0 && slice!=2)))continue;
+        }
         const bool computed=projection>=4;
         if(computed) {
             // Focus the additional output-expression dimension; preserve the
@@ -586,7 +591,7 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         const bool limited=slice && ordered;
         const bool topk=slice==1 || slice==2;
         const uint64_t skip=slice>=2?11:0, count=17, upper=count+skip;
-        const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+"-expr-"+std::to_string(arithmetic)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection)+"-slice-"+std::to_string(slice));fs::create_directories(root);
+        const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+"-expr-"+std::to_string(arithmetic)+"-predicate-"+std::to_string(predicate)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection)+"-slice-"+std::to_string(slice));fs::create_directories(root);
         auto runtime=NativePlanningRuntime::create_native_safe();d::Connection oracle(runtime->database());
         std::vector<fs::path> files;
         for(int part=0;part<(mode==8?1:4);++part) {
@@ -619,6 +624,26 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         }
         block.order={{ordering,descending,true},{value,!descending,false}};
         if(projection)block.order.push_back({ordering,descending,true});
+        std::string predicate_sql;
+        if(predicate) {
+            const auto expression=mode==11?arithmetic_expression(ExpressionKind::Add,value,integer_expression(1)):ordering;
+            const int64_t threshold=mode==11?0:arithmetic==1?2:int64_t{9223372036854775802LL};
+            auto comparison=predicate==2?comparison_expression("<",integer_expression(threshold),expression):
+                comparison_expression(">",expression,integer_expression(threshold));
+            if(predicate==3)comparison=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Or,
+                {TypeKind::Boolean},true,0,0,{},{},0,{comparison,boolean_expression(ExpressionKind::IsNull,{key})}});
+            block.filter=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::And,
+                {TypeKind::Boolean},true,0,0,{},{},0,{block.filter,comparison}});
+            const std::string sql_expression=mode==11?"(v+1)":arithmetic==1?"(k+(-1::BIGINT))":"(k-(-9223372036854775800::BIGINT))";
+            predicate_sql=predicate==2?std::to_string(threshold)+" < "+sql_expression:sql_expression+" > "+std::to_string(threshold);
+            if(predicate==3)predicate_sql="("+predicate_sql+" OR k IS NULL)";
+            if(mode==9 || mode==10) {
+                // Only the WHERE expression can overflow: output and ordering
+                // are direct attributes. AND text order is not a safety guard.
+                test::query_outputs(query,{{"payload",payload}});
+                block.order={{value,false,false}};
+            }
+        }
         if(!ordered)block.order.clear();
         if(limited){block.has_slice=true;block.limit=count;block.offset=skip;}
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
@@ -703,6 +728,7 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         const std::string public_columns=projection==0?"k,v":projection==1?"v":projection==2?"payload,payload":projection==3?"k":
             projection==4?oracle_key+",v,"+oracle_key:"payload+1,payload+1";
         const auto expected_sql=std::string("SELECT ")+public_columns+" FROM ("+oracle_input+") t WHERE v "+(mode==2?"<":">=")+" 0"+
+            (predicate?" AND ("+predicate_sql+")":"")+
             (ordered?" ORDER BY "+oracle_key+" "+(descending?"DESC":"ASC")+" NULLS FIRST, v "+(descending?"ASC":"DESC")+" NULLS LAST":"")+
             (limited?" LIMIT "+std::to_string(count)+" OFFSET "+std::to_string(skip):"");
         const auto expected=values(oracle,ordered?expected_sql:"SELECT * FROM ("+expected_sql+") q ORDER BY ALL");

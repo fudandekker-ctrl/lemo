@@ -11,6 +11,7 @@
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/cli/native_result_action.hpp"
 #include "lemo/cli/native_result_stage.hpp"
+#include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -505,6 +506,127 @@ void generation_recovery(const Directory &directory) {
 }
 #include "native_job_final_recovery.hpp"
 
+// This fixture admits only the exact already-lowered no-Shuffle PP. It does
+// not supply fake candidate lowering or qualify production preprocessing.
+class ResultDriverServices final : public NativeAdaptivePlanServices {
+    using GCArgs=cppgc::Member<const e::SparkPlan>; friend struct c::NodeFactory<ResultDriverServices>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) { return access.member(plan); }
+public:
+    ResultDriverServices(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : NativeAdaptivePlanServices(access),plan_(args) {}
+    Rules preprocessing_rules(e::adaptive::AdaptiveExecutionContext::Ptr) const override { throw std::logic_error("fixture has no replanning preprocessing"); }
+    e::SparkPlan::Ptr post_stage_creation(e::SparkPlan::Ptr plan,bool columnar) const override {
+        check(!columnar && plan==e::CurrentAccess::get().local(plan_),"driver fixture accepts only its exact prepared native source plan"); return plan;
+    }
+    BroadcastRuntime broadcast_runtime(Borrow<e::exchange::BroadcastExchangeLike>) const override { throw std::logic_error("fixture has no broadcast"); }
+    void register_non_shuffle_submission(e::adaptive::StageMaterializationSubmission::Ptr) const override { throw std::logic_error("Result must be registered by its actual driver"); }
+    void Trace(cppgc::Visitor *v) const override { NativeAdaptivePlanServices::Trace(v);v->Trace(plan_); }
+private:
+    cppgc::Member<const e::SparkPlan> plan_;
+};
+struct ResultDriverFacts {
+    size_t adapters=0, validated=0, closed=0, jobs=0;
+    bool reject_result=false, source_final=false, fail_close=false;
+    std::exception_ptr error;
+    e::PlanningObjectIdentity previous_context;
+};
+class ResultDriverRevision final : public NativeAdaptiveRevisionDriver {
+public:
+    ResultDriverRevision(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr plan,
+            NativeRDDExecution execution,std::shared_ptr<ResultDriverFacts> facts)
+        : plan_(access.export_root(plan)),execution_(std::move(execution)),facts_(std::move(facts)) {
+        check(!access.matches_identity(facts_->previous_context,plan->context()),"factory replay must have a fresh query context");
+        facts_->previous_context=access.identity_key(plan->context());++facts_->adapters;
+    }
+    std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &,NativeAdaptiveSparkPlanExec::NativePtr,
+            std::shared_ptr<const ExecutionPlanSnapshot>,uint32_t,uint32_t) override { throw std::logic_error("fixture has no source candidate lowering"); }
+    void finish(e::PlanningOwnerAccess &,NativeAdaptiveSparkPlanExec::NativePtr,std::shared_ptr<const ExecutionPlanSnapshot>,
+            std::shared_ptr<const ExecutionPlanSnapshot>,bool) override { throw std::logic_error("fixture has no source candidate outcome"); }
+    void validate_result_plan(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) override {
+        ++facts_->validated;
+        if(facts_->reject_result)throw std::runtime_error("actual Result plan admission rejected");
+        check(execution_.result_plan.matches(access,plan,execution_.query),"source Result must retain its real lowering identity");
+    }
+    void close(std::exception_ptr error) override {
+        auto access=e::CurrentAccess::get();auto plan=access.borrow(plan_);
+        check(NativeReadSession::active_session()==access.cast<const NativeReadSession>(plan->context()->session()) &&
+            util::ThreadContext::is_bound(),"terminal cleanup must retain the actual Session and captured request on success and failure");
+        ++facts_->closed;facts_->error=error;facts_->source_final=plan->is_final_plan();
+        if(facts_->fail_close)throw std::runtime_error("fixture terminal cleanup failed");
+    }
+private:
+    e::PlanningRoot<const NativeAdaptiveSparkPlanExec> plan_;
+    const NativeRDDExecution execution_;
+    const std::shared_ptr<ResultDriverFacts> facts_;
+};
+void source_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap) {
+    std::optional<NativeRDDExecution> execution;
+    std::shared_ptr<const ResultActionFactory> factory;
+    auto facts=std::make_shared<ResultDriverFacts>();
+    std::weak_ptr<NativePlanningRuntime> runtime_probe;
+    heap.invoke([&](e::PlanningOwnerAccess &access) {
+        auto thread=util::ThreadContext::bind_root();
+        auto runtime=NativePlanningRuntime::create_native_safe();runtime_probe=runtime;
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto services=Services::create(runtime,context);
+        auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+        auto session=NativeReadSession::create(access,connection,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+            make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),
+            make_native_read_log_diagnostics(access),NativeReadCachePolicy::DisabledRegistration,{});
+        auto query=test::scan_query_fixture("orders",fixed);
+        test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
+        auto provider=make_native_fixed_read_builder(access,{{"orders",fixed}});
+        auto qe=session->execute_plan(build_catalyst_query(*connection.get(),query,provider));
+        auto view=qe->to_rdd();
+        execution=lower_native_rdd_execution(view,{p::PlanId(165),0},p::SessionId(166),{},access.dispatcher());
+        check(execution->query.stages.size()==1,"source Result driver fixture must have no Shuffle");
+        auto job=std::make_shared<NativeJobCompilation>(*execution->query.native_job);
+        job->registered=[facts](const auto &) { ++facts->jobs; };execution->query.native_job=std::move(job);
+        auto plan_services=make<ResultDriverServices>(view->region());
+        auto revisions=[copy=*execution,facts](e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr plan,auto) {
+            return std::make_unique<ResultDriverRevision>(access,plan,copy,facts);
+        };
+        factory=make_native_adaptive_result_action_factory(access,*execution,view,qe,plan_services,{},revisions,PlanningRequestContext::capture(context,conf));
+        rejects([&] { (void)make_native_adaptive_result_action_factory(access,*execution,view,qe,plan_services,{}, {},PlanningRequestContext::capture(context,conf)); });
+        rejects([&] { (void)make_native_adaptive_result_action_factory(access,*execution,view,qe,plan_services,{},revisions,
+            PlanningRequestContext::capture(context,sql::internal::SQLConf::create_native_safe())); });
+        auto foreign_qe=session->execute_plan(qe->logical());
+        rejects([&] { (void)make_native_adaptive_result_action_factory(access,*execution,view,foreign_qe,plan_services,{},revisions,
+            PlanningRequestContext::capture(context,conf)); });
+    });
+    for(size_t run=0;run<4;++run) {
+        const bool cancel=run==2,reject=run==3;
+        facts->reject_result=reject;facts->error={};facts->source_final=false;facts->fail_close=run==1;
+        const auto delivery=run==1?QueryResultDelivery::RemotePartitions:QueryResultDelivery::LocalFile;
+        auto action=factory->create();
+        NetworkOptions options;options.aqe_enabled=false; // No fake revision adapter is exercised.
+        test::RegisteredCoordinator coordinator(directory.path/("source-result-driver-"+std::to_string(run)),workers,options);
+        if(cancel)check(coordinator.request_cancel(),"native owner accepts source driver cancellation");
+        auto definition=CompiledQuery(execution->query).bind_execution(coordinator.query_id());
+        const auto jobs_before=facts->jobs;
+        if(cancel || reject) {
+            bool actual=false;
+            try { (void)action->execute(coordinator,std::move(definition),delivery); }
+            catch(const Cancelled &) { actual=cancel; }
+            catch(const std::runtime_error &error) { actual=reject && std::string(error.what()).find("actual Result plan admission rejected")!=std::string::npos; }
+            check(actual && facts->error && !facts->source_final,"native/source failure must reach actual Result Future and adapter close");
+            if(reject)check(coordinator.attempts().empty() && facts->jobs==jobs_before,"Result-plan rejection precedes native Job registration and dispatch");
+        } else {
+            const auto value=action->execute(coordinator,std::move(definition),delivery);
+            check(facts->source_final && !facts->error,"success must consume the source Result event after native observer detach");
+            check(facts->jobs==jobs_before+1,"one source Result action must execute exactly one native Job");
+            if(delivery==QueryResultDelivery::LocalFile)
+                check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(value.artifact.string())+") EXCEPT ALL SELECT * FROM "+source+") UNION ALL (SELECT * FROM "+source+" EXCEPT ALL SELECT * FROM read_parquet("+sql_string(value.artifact.string())+")))").rows==0,"source driver result differs from oracle");
+            else for(const auto &file:value.remote_files)NetworkClient(file.owner,30000).release_result(file.incarnation,file.key);
+        }
+        check(facts->adapters==run+1 && facts->validated==run+1 && facts->closed==run+1,"each source action has one actual adapter, Result submission and close");
+        rejects([&] { (void)action->execute(coordinator,{},delivery); });
+        heap.collect();
+    }
+    factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
+}
+
 void run(const Directory &directory) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
@@ -532,6 +654,7 @@ void run(const Directory &directory) {
     rejects([&] { planning_heap->close(); }); // Actual factory roots, without the caller's dispatcher lease.
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    source_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
     // Separate real Stage -> handler -> Future -> publication executions.
     // Keep every original sealed-artifact Runtime-release assertion above.
     for (const auto &mode : std::vector<std::pair<bool, QueryResultDelivery>>{
