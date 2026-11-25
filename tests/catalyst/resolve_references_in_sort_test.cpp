@@ -77,6 +77,18 @@ int main() {
         check(inner->child()->output().size() == 2 && inner->order()[0]->child()->fast_equals(*b) && inner->hint() == hint,
               "descendant key propagated only through the sort child");
         check(helper->apply(inner)->fast_equals(*inner), "reanalysis preserves recovered sort");
+        auto frontend_bound = make_node<Sort>(SortOrder::Ordering{make_node<SortOrder>(b, SortDirection::ascending())}, true, project, hint);
+        check(b->resolved() && !frontend_bound->order()[0]->resolved(),
+              "frontend value identity is resolved before a native ordering certificate exists");
+        const auto bound_recovered = CurrentAccess::get().cast<const Project>(ResolveReferencesInSort::apply_bound(frontend_bound));
+        check(bound_recovered && bound_recovered->fast_equals(*recovered),
+              "frontend-bound identities share the analyzer missing-attribute propagation and public output");
+        check(ResolveReferencesInSort::apply_bound(inner)->fast_equals(*inner),
+              "bound propagation does not add a second public projection when no key is missing");
+        bool unresolved_rejected = false;
+        try { (void)ResolveReferencesInSort::apply_bound(missing); }
+        catch (const std::invalid_argument &) { unresolved_rejected = true; }
+        check(unresolved_rejected, "bound entry never performs name resolution for an unresolved key");
         for (bool ascending : {false,true}) for (bool first : {false,true}) {
             const auto direction = ascending ? SortDirection::ascending() : SortDirection::descending();
             const auto nulls = first ? NullOrdering::nulls_first() : NullOrdering::nulls_last();

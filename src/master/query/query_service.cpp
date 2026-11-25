@@ -1489,15 +1489,19 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     }
                 }
                 DeliveredQueryResult run_job(CompiledQuery compiled) override {
+                    struct ReadGuard {
+                        std::shared_ptr<ExecutionLifecycle> lifecycle;
+                        ~ReadGuard() {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}}
+                    } read_guard{compiled.lifecycle};
                     check_cancelled();
-                    require(compiled.validation && !compiled.lifecycle && compiled.snapshots.empty(),
-                        "preparation Job requires a validated source-free plan without an independent read lifecycle");
+                    require(compiled.validation,"preparation Job requires a validated definition");
                     for (const auto &stage : compiled.stages) {
                         require(stage.exchanges.empty() && !stage.table_output,
                             "source preparation Job cannot acquire Shuffle or table-write responsibilities");
-                        for (const auto &task : stage.tasks)
-                            require(task.inputs.empty() && task.input_ports.empty(),
-                                "source preparation Job cannot dispatch an external input without its read lifecycle");
+                        require(stage.native_fragment && is_native_range_sample(*stage.native_fragment),
+                            "preparation Job must be a checked Range sampling action");
+                        for (const auto &task : stage.tasks)for(const auto &input:task.inputs)
+                            require(!input.producer && !input.shuffle,"preparation Job cannot consume another execution");
                     }
                     auto hooks = service.scheduling_queue.scheduling(query->ticket, service.registry.scheduling());
                     hooks.trace_parent = query->trace_parent;
@@ -1506,6 +1510,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     const auto directory = service.root / (query->id + "-prepare-" + std::to_string(next++));
                     auto execution = std::make_shared<NetworkCoordinator>(directory, options, std::move(hooks),
                         service.task_scheduler, service.root / ".query-logs", service.query_history);
+                    execution->attach_lifecycle(read_guard.lifecycle);
                     auto definition = std::move(compiled).bind_execution(execution->query_id());
                     {
                         std::lock_guard<std::mutex> guard(service.mutex);
@@ -1536,6 +1541,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     completed.push_back(std::move(execution));
                     directories.push_back(directory);
                     check_cancelled();
+                    if(read_guard.lifecycle)read_guard.lifecycle->finish(true);
                     return result;
                 }
             } preparation_jobs(*this, q, check_cancelled);

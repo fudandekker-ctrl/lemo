@@ -87,6 +87,7 @@ SQLConfModule::SQLConfModule()
       adaptive_execution_enabled(declaration("spark.sql.adaptive.enabled", "When true, enable adaptive query execution, which re-optimizes the query plan in the middle of query execution, based on accurate runtime statistics.", "1.6.0", false)->boolean_conf().create_with_default(true)),
       adaptive_apply_final_stage_shuffle_optimizations(declaration("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "Whether adaptive query execution applies shuffle coalescing and local shuffle read optimization for the final query stage.", "3.4.2", true)->boolean_conf().create_with_default(true)),
       adaptive_force_optimize_skewed_join(declaration("spark.sql.adaptive.forceOptimizeSkewedJoin", "When true, force enable OptimizeSkewedJoin even if it introduces extra shuffle.", "3.3.0", false)->boolean_conf().create_with_default(false)),
+      dynamic_partition_pruning_enabled(declaration("spark.sql.optimizer.dynamicPartitionPruning.enabled", "Generate partition pruning predicates when partition columns are join keys.", "3.0.0", false)->boolean_conf().create_with_default(true)),
       bucketing_enabled(declaration("spark.sql.sources.bucketing.enabled", "Use bucket metadata for eligible file scans.", "2.0.0", false)->boolean_conf().create_with_default(true)),
       auto_bucketed_scan_enabled(declaration("spark.sql.sources.bucketing.autoBucketedScan.enabled", "Disable bucketed scans when their partitioning is unnecessary.", "3.1.0", false)->boolean_conf().create_with_default(true)),
       legacy_bucketed_table_scan_output_ordering(declaration("spark.sql.legacy.bucketedTableScan.outputOrdering", "Derive legacy scan ordering from sorted single-file buckets.", "3.0.0", true)->boolean_conf().create_with_default(false)),
@@ -166,6 +167,7 @@ bool SQLConf::subquery_reuse_enabled() const { return get_conf(*SQLConfModule::g
 bool SQLConf::adaptive_execution_enabled() const { return get_conf(*SQLConfModule::get().adaptive_execution_enabled); }
 bool SQLConf::adaptive_apply_final_stage_shuffle_optimizations() const { return get_conf(*SQLConfModule::get().adaptive_apply_final_stage_shuffle_optimizations); }
 bool SQLConf::adaptive_force_optimize_skewed_join() const { return get_conf(*SQLConfModule::get().adaptive_force_optimize_skewed_join); }
+bool SQLConf::dynamic_partition_pruning_enabled() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_enabled); }
 bool SQLConf::bucketing_enabled() const { return get_conf(*SQLConfModule::get().bucketing_enabled); }
 bool SQLConf::auto_bucketed_scan_enabled() const { return get_conf(*SQLConfModule::get().auto_bucketed_scan_enabled); }
 bool SQLConf::legacy_bucketed_table_scan_output_ordering() const { return get_conf(*SQLConfModule::get().legacy_bucketed_table_scan_output_ordering); }

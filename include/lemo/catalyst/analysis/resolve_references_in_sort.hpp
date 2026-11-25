@@ -34,7 +34,12 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); ColumnResolutionHelper::Trace(visitor); }
 
     LogicalPlan::Ptr apply(const PlanningBorrow<const Sort> &) const;
+    // PG has already resolved source occurrences. Share Spark's propagation and
+    // final projection without resolving those identities by display name again.
+    static LogicalPlan::Ptr apply_bound(const PlanningBorrow<const Sort> &);
 private:
+    static LogicalPlan::Ptr project_original_output(const PlanningBorrow<const Sort> &,
+        SortOrder::Ordering, const LogicalPlan::Ptr &);
     SortOrder::Ordering resolve_order_by_all(bool global, const LogicalPlan::Ptr &, const SortOrder::Ordering &) const;
 };
 } // namespace lemo::catalyst

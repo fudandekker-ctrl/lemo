@@ -72,7 +72,7 @@ void failure_roundtrip() {
 }
 void result_port_roundtrip(TaskSpec task) {
     static bool mapped_checked=false;
-    if(!mapped_checked && !task.inputs.empty()) {
+    if(!mapped_checked && !task.inputs.empty() && !is_native_range_external(*task_native_fragment(task))) {
         mapped_checked=true;auto mapped=task;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{TypeKind::BigInt},true}};
         const auto wire=encode_task_spec(mapped);
         if(mapped.computation_base) {const auto parts=task_text_parts(mapped);require(parts.prefix+*parts.computation+parts.suffix==wire,"mapped replay parts lost wrapper");}
@@ -154,6 +154,37 @@ void range_transform_roundtrip(const TaskSpec &seed) {
     require(decode_native_range_sample(make_native_range_sample(*seed.native_fragment,bernoulli)).sample.fraction==1,
         "Bernoulli full sampling rate drift");
     bernoulli.fraction=0;rejects([&]{make_native_range_sample(*seed.native_fragment,bernoulli);});
+}
+void range_external_roundtrip(const TaskSpec &seed,const NativeTaskFragment &input) {
+    require(input.sources.size()==1,"external Range fixture requires one real source");
+    NativeRangeSampleSpec sample;sample.partitions=7;sample.sample_size=3;sample.seed=31;sample.keys={{0,false,true}};
+    NativeRangeMapSpec map;map.input_partitions=7;map.buckets=3;map.keys=sample.keys;map.bounds={std::string("a\0",2),"b"};
+    for(bool route:{false,true})for(bool mapped:{false,true}) {
+        auto task=seed;task.native_fragment=route?make_native_range_map(input,map):make_native_range_sample(input,sample);
+        task.input_partition=0;TaskInput empty;empty.empty=true;if(mapped)empty.parquet_read_schema=input.sources.front().schema;task.inputs={empty};task.input_ports={{input.sources[0].port,{0}}};
+        if(route)task.output_ports={{0,OutputLayout::Range,3,0,input.output_schema.front().id}};
+        require(task.native_fragment->format_version==(route?87u:86u) && required_task_protocol(task)==(route?97u:96u) &&
+            !task_protocol_compatible(task,route?96:95),"external Range capability must be distinct from source-free/Expand");
+        const auto encoded=encode_task_spec(task);
+        require(encode_task_spec(make_task_spec_snapshot(task))==encoded,"uncached external Range snapshot drift");
+        RemoteTask raw_remote;raw_remote.spec=task;
+        require(encode_remote_task(make_remote_task_snapshot(raw_remote))==encode_remote_task(raw_remote),"uncached external Range Remote drift");
+        task.computation_base=make_task_computation_base(*task.native_fragment);task.native_fragment.reset();
+        const auto parts=task_text_parts(task);
+        require(parts.prefix+*parts.computation+parts.suffix==encoded,"external mapped Range replay parts drift");
+        require(encode_task_spec(task)==encoded && encode_task_spec(make_task_spec_snapshot(task))==encoded &&
+            encode_task_spec(protobuf::from_wire(protobuf::to_wire(task)))==encoded &&
+            encode_task_spec(decode_task_spec(encoded))==encoded,"external Range lost checked child or original split zero");
+        RemoteTask remote;remote.spec=task;
+        require(encode_remote_task(make_remote_task_snapshot(remote))==encode_remote_task(remote) &&
+            encode_remote_task(decode_remote_task(encode_remote_task(remote)))==encode_remote_task(remote),"external Range Remote drift");
+        auto wrong=task;wrong.input_partition=7;rejects([&]{validate_task_spec(wrong);});
+        wrong=task;wrong.input_ports.clear();rejects([&]{validate_task_spec(wrong);});
+        auto old=*task_native_fragment(task);old.format_version=route?85:84;rejects([&]{validate_native_task_fragment(old);});
+        if(route)sparse_roundtrip(task);else result_port_roundtrip(task);
+    }
+    auto repeated=input;auto second=input.sources.front();++second.port;second.identity+="-second";repeated.sources.push_back(second);
+    rejects([&]{make_native_range_sample(repeated,sample);});
 }
 void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     static_assert(!std::is_copy_constructible_v<TaskComputationBase> &&
@@ -536,6 +567,7 @@ int main() {
             const auto query = test::scan_query_fixture("region_input",definition);
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
+            range_external_roundtrip(task,identity);
             {
                 // Metadata-only fixture. spark_native_expand independently
                 // proves the payload's generated row shape and builtin identities.

@@ -1604,6 +1604,8 @@ alias匹配按查询name comparator，普通孩子列先于select alias；groupB
 
 顺序保留为孩子output解析→Aggregate或Filter(Aggregate)的聚合候选→后代缺列恢复→ORDER BY ALL→outer/变量last resort。只有缺列恢复改变孩子output时才插入Project恢复原输出，否则保留原child。所有重建保留global/hint，SortOrder保留direction/nullOrdering/sameOrderExpressions。这里不新增Exchange、Gather或执行阶段。
 
+[已绑定NativeQuery普通Sort](planning-kernel.md#native-pg-terminal-clauses)通过 `apply_bound` 共用ColumnResolutionHelper的同一缺列传播函数和本规则的原输出恢复函数，不再以字符串重解PG身份；输入仍有未解析表达式时拒绝。原apply的名称解析、聚合候选、ALL及outer/变量顺序不变，不新增规则批次。新增helper源码断言比较两种入口的真实计划、无缺列幂等和未解析输入拒绝；本次未编译、未运行测试。该接缝不生成native ordering证明，入口在补列后对真实扩宽孩子另行bind_order。
+
 ALL仅匹配global、单个排序项、单段未解析名称，大小写不敏感；按恢复后的孩子output展开。真实列ALL及隐藏后代列ALL先于语法展开；语法展开又先于outer ALL。local排序、多项排序和qualified ALL不走该展开。上游证据为上述源文件全文及`sql/core/src/test/resources/sql-tests/inputs/order-by-all.sql`；实际核读，未运行JVM SQL。
 
 引用绑定不生成DuckDB排序能力证明：SortOrder即使key已绑定，也仍须后续native ordering binding，不能据此宣称Sort整体resolved或Task计算已完成。共享helper的TempResolvedColumn已按[聚合候选解析](#resolve-aggregate-functions)接通；特殊列/函数、非空变量等未支持路径仍明确拒绝；不为本规则补齐全部细节。

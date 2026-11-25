@@ -11,6 +11,22 @@
 - 覆盖范围：Catalyst main/test、SQL execution/internal 与其 SQL 测试/结果资源、SQL API 的 types/catalyst 支撑，以及 core RDD/scheduler/shuffle 和显式依赖/任务上下文入口。精确目录和额外文件候选由 JSON 的 coverage 唯一定义。其他目录不在本次索引，不等于已证明无依赖；每个模块实施前补核被引用的范围外依赖。
 - 模块是按职责形成的核对单元，不等于新增 C++ 库。源码文件可以包含多个职责；初始归组不能代替逐类适配决策。Parser/Streaming/Python 等保留边界复核记录，不按目录直接删除混合依赖。
 
+### 候选源码范围与工作量口径
+
+目录索引定义需要检查的候选源码范围，不定义必须逐行改写的实现量。按固定源的具体职责，在对应设计/参考 owner 及原任务卡记录以下处置；同一文件可以拆分职责，不能用文件归组直接裁定整项范围：
+
+| 处置 | 必须明确的边界 |
+|---|---|
+| 直接移植 | 保留的 Spark 机制、接口、状态转换和正确性约束 |
+| 等价适配 | 由 DuckDB、PG 等承接的职责，等价依据、差异及真实消费者 |
+| 已有设施复用 | 现有 RDD、Stage/Task、Shuffle、调度或恢复实现所承接的具体合同与缺口 |
+| 范围外 | 已明确排除的职责及决定依据；不计作实现完成 |
+| 待裁定 | 尚未核清的依赖或适配边界，以及需要补充的证据；不自动计作未实现 |
+
+流处理排除与批处理跨语言必做沿用[算子范围合同](../design/planning/spark-framework.md#算子翻译范围流处理排除跨语言必须承接)。按路径或名称剔除 streaming 得到的“约35万行”只是候选源码量级：可能包含混合职责、待裁定依赖及已有设施承接部分，也不能证明所有流式职责已排净或跨语言依赖已穷尽。最终实现范围须按上述职责核定，不以该估数作为验收或完成率分母。
+
+行数统计须同时注明固定版本、文件/职责集合、去重方式、注释和空行口径，以及测试、资源和生成文件的处理。上游参考源码量、当前 C++ 实现量、适配代码量和测试量分别说明；两种语言的行数比例不能换算功能完成率。职责范围和验收条件仍由原 owner 与任务卡维护，不在本页建立第二份进度表。
+
 当前 [InlineCTE及逻辑Subquery/检查准备](catalyst-rules.md#inline-cte)、[原CTE最终降低/身份与物理复用交接](catalyst-rules.md#replace-cte-ref-with-repartition)、analysis 输出身份规则的机制、当前节点覆盖及未定义分支登记见 [DeduplicateRelations](catalyst-rules.md#deduplicate-relations)；不由目录覆盖推导规则全家族完成。
 
 双路分析比较的 [NormalizePlan与共享ReplaceExpressions](catalyst-query-plan.md#normalize-plan)已按固定源核对当前节点域，未定义分支及非空LocalRelation原生比较能力由该owner维护；现已由[Hybrid](catalyst-rules.md#hybrid-analyzer)消费，默认Analyzer尚未装配。
@@ -82,7 +98,7 @@ NameScope前置的 [LateralColumnAliasRegistry三类](catalyst-rules.md#lateral-
 
 **对应测试入口：** [TreeNodeSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/trees/TreeNodeSuite.scala)。
 
-**当前结构与必要适配：** 正式基础模块已开始落在 [catalyst/trees/tree_node.hpp](../../include/lemo/catalyst/trees/tree_node.hpp)，实际机制、来源和验证边界见 [Catalyst 通用树](catalyst-trees.md)。C++ 显式复制代替 Product/反射；尚未接入生产 LP/PP。早期小型 LP 原型已退役，规划树直接采用永久 Catalyst 模型。
+**当前结构与必要适配：** 正式基础模块位于 [catalyst/trees/tree_node.hpp](../../include/lemo/catalyst/trees/tree_node.hpp)，实际机制、来源和验证边界见 [Catalyst 通用树](catalyst-trees.md)。C++ 显式复制代替 Product/反射；永久 LP/PP 已在[显式 Spark 读入口](../../src/cli/native_read_planning.cpp)的限定查询域接入，默认入口及完整覆盖边界见[规划框架](../design/planning/spark-framework.md)。早期小型 LP 原型已退役，接入不表示全部树合同或查询组合已验收。
 
 <a id="expressions-core"></a>
 ### 表达式与身份（expressions-core）
@@ -93,7 +109,7 @@ NameScope前置的 [LateralColumnAliasRegistry三类](catalyst-rules.md#lateral-
 
 **对应测试入口：** [AttributeSetSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/expressions/AttributeSetSuite.scala)、[ExpressionSetSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/expressions/ExpressionSetSuite.scala)。
 
-**当前结构与必要适配：** [正式表达式基础](catalyst-expressions.md)已移植 Expression/NamedExpression/ExprId、Attribute/Alias/OuterReference 及引用容器的首批合同；类型直接采用 DuckDB。完整 trait、子查询与语义桥接仍待补齐，未接入生产。[common/expression.hpp](../../include/lemo/common/expression.hpp) 是入口描述，不是永久 Catalyst 表达式树，不能以原生槽替代全局身份。
+**当前结构与必要适配：** [正式表达式基础](catalyst-expressions.md)已移植 Expression/NamedExpression/ExprId、Attribute/Alias/OuterReference 及引用容器的首批合同；类型直接采用 DuckDB。永久表达式已随[显式 Spark 读入口](../../src/cli/native_read_planning.cpp)的限定 LP/PP 查询域接入，完整 trait、子查询与语义桥接仍按原 owner 补齐；不据此声明全部表达式或生产组合已支持。[common/expression.hpp](../../include/lemo/common/expression.hpp) 是入口描述，不是永久 Catalyst 表达式树，不能以原生槽替代全局身份。
 
 <a id="query-plan"></a>
 ### QueryPlan（query-plan）
@@ -104,7 +120,7 @@ NameScope前置的 [LateralColumnAliasRegistry三类](catalyst-rules.md#lateral-
 
 **对应测试入口：** [QueryPlanSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/test/scala/org/apache/spark/sql/catalyst/plans/QueryPlanSuite.scala)。
 
-**当前结构与必要适配：** [正式 QueryPlan 基础](catalyst-query-plan.md)已移植输出/引用、表达式与子查询遍历、输出映射和规范化主体机制，尚未接入生产 LP/PP。旧 [physical_nodes.hpp](../../include/lemo/plan/physical_nodes.hpp) 仍需核对，端口/Dataset 身份归 lowering 映射，不作为 QueryPlan 的替代。
+**当前结构与必要适配：** [正式 QueryPlan 基础](catalyst-query-plan.md)已移植输出/引用、表达式与子查询遍历、输出映射和规范化主体机制；永久 LP/PP 已在[显式 Spark 读入口](../../src/cli/native_read_planning.cpp)的限定查询域接入，完整组合和验证边界归原 owner。旧 [physical_nodes.hpp](../../include/lemo/plan/physical_nodes.hpp) 仍需核对，端口/Dataset 身份归 lowering 映射，不作为 QueryPlan 的替代。
 
 <a id="rules"></a>
 ### 规则执行（rules）
@@ -210,7 +226,7 @@ AnalysisContext的查询状态/scope与RuleExecutor动态入口已按[独立合�
 
 **对应测试入口：** [DataFrameAggregateSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/DataFrameAggregateSuite.scala)、[JoinSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala)、[SQLWindowFunctionSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/SQLWindowFunctionSuite.scala)。
 
-**当前结构与必要适配：** [PartitioningPreserving/OrderPreservingUnaryExecNode](spark-plan.md#物理单输入节点的别名与属性传播)已按固定 execution/AliasAwareOutputExpression.scala 传播分区/排序属性，复用永久别名投影、canonical 去重与惰性上下限；ProjectedOrderingAndPartitioningSuite 全文已核读，具体 Project/Filter 数据执行未接入。[BaseJoinExec/ShuffledJoin 规划合同](spark-plan.md#basejoinexec-与-shuffledjoin-规划合同)已接入永久物理树，保持普通双侧 Clustered、skew Unspecified、JoinType 对应输出与两侧分区保留；没有按类型不一致制造 AllTuples。[HashJoin 公共规划合同](spark-plan.md#hashjoin-公共规划合同)已接入 BuildSide、三组惰性映射、原生键类型校验及流式侧属性；固定两 trait/JoinCodegenSupport 全文、HashJoin 规划段及 JoinSuite 的保留两侧分区/ordering 主题已核读，具体 Join 算法与完整 Task 尚未实现。其余候选位置为 [src/native_planning/physical.cpp](../../src/native_planning/physical.cpp)、[include/cspark/plan/physical_node_list.inc](../../include/lemo/plan/physical_node_list.inc)、[src/native_planning/physical_aggregate.cpp](../../src/native_planning/physical_aggregate.cpp)。移植描述/要求和策略；完整本地计算区域统一降低到 DuckDB，不搬逐行执行器。候选存在不表示已经符合上游合同。
+**当前结构与必要适配：** [PartitioningPreserving/OrderPreservingUnaryExecNode](spark-plan.md#物理单输入节点的别名与属性传播)已按固定 execution/AliasAwareOutputExpression.scala 传播分区/排序属性，复用永久别名投影、canonical 去重与惰性上下限；ProjectedOrderingAndPartitioningSuite 全文已核读；Project/Filter 已由[原生连续树](spark-plan.md#projectexec--filterexec--sortexec-与原生连续树)及[封闭 Task 区域](spark-plan.md#native-task-region)编译消费，限定真实查询交接、支持表达式及剩余边界归[算子登记](spark-plan.md#operator-migration-register)。[BaseJoinExec/ShuffledJoin 规划合同](spark-plan.md#basejoinexec-与-shuffledjoin-规划合同)已接入永久物理树，保持普通双侧 Clustered、skew Unspecified、JoinType 对应输出与两侧分区保留；没有按类型不一致制造 AllTuples。[HashJoin 公共规划合同](spark-plan.md#hashjoin-公共规划合同)已接入 BuildSide、三组惰性映射、原生键类型校验及流式侧属性；固定两 trait/JoinCodegenSupport 全文、HashJoin 规划段及 JoinSuite 的保留两侧分区/ordering 主题已核读，[普通 Join 原生 Task 编译](spark-plan.md#native-shuffled-join)及限定 RDD/Stage/Worker 交接已有实现；各 JoinType、build side、键/类型、分布/排序及失败边界分别按[算子 owner](spark-plan.md#operator-migration-register)说明，不外推为全部 Join、广播物化或恢复机制已闭合。其余候选位置为 [src/native_planning/physical.cpp](../../src/native_planning/physical.cpp)、[include/cspark/plan/physical_node_list.inc](../../include/lemo/plan/physical_node_list.inc)、[src/native_planning/physical_aggregate.cpp](../../src/native_planning/physical_aggregate.cpp)。移植描述/要求和策略；完整本地计算区域统一降低到 DuckDB，不搬逐行执行器。候选存在不表示已经符合上游合同。
 
 <a id="distribution"></a>
 ### 分布与排序模型（distribution）

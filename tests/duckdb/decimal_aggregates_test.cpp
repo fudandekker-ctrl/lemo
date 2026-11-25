@@ -20,6 +20,8 @@
 #include "lemo/catalyst/optimizer/decimal_aggregates.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/window_expressions.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/native_planning/catalyst_decimal_aggregates.hpp"
@@ -171,7 +173,10 @@ void ordinary_sums() {
         check(backend->qualify(*partial, false) == c::DecimalAggregateKind::None, "state phases must not change aggregate family");
     }
     const auto filter = planning_node<c::Literal>(d::Value::BOOLEAN(true));
-    check(backend->qualify(*sum->to_aggregate_expression(false, filter), false) == c::DecimalAggregateKind::None, "FILTER is outside this increment");
+    check(backend->qualify(*sum->to_aggregate_expression(false, filter), false) == c::DecimalAggregateKind::Sum, "Complete decimal SUM must qualify a Boolean FILTER");
+    const auto invalid_filter = planning_node<c::Literal>(d::Value::INTEGER(1));
+    check(backend->qualify(*sum->to_aggregate_expression(false, invalid_filter), false) == c::DecimalAggregateKind::None,
+        "a non-Boolean FILTER must not receive an optimization qualification");
     const auto spec = planning_node<c::WindowSpecDefinition>(c::Expression::Children{}, c::SortOrder::Ordering{},
         planning_node<c::SpecifiedWindowFrame>(c::RowFrame, planning_node<c::UnboundedPreceding>(), planning_node<c::UnboundedFollowing>()));
     const auto window = planning_node<c::WindowExpression>(sum->to_aggregate_expression(), spec);
@@ -200,12 +205,120 @@ void ordinary_sums() {
         check(overflow, "native decimal SUM finalization must preserve OUT_OF_RANGE at both signed boundaries");
     }
 }
+void filtered_sums() {
+    d::DuckDB database(nullptr);
+    const auto owner = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto &connection = *owner.get();
+    const auto backend = planning_node<lemo::NativeDecimalAggregateBackend>(owner);
+    const auto rule = planning_node<c::DecimalAggregates>(backend);
+    for (int precision : {4, 8}) for (int scale : {0, precision}) for (bool grouped : {false, true}) {
+        const auto type = d::LogicalType::DECIMAL(precision, scale);
+        const auto group = planning_node<c::AttributeReference>("g", d::LogicalType::INTEGER, false);
+        const auto amount = planning_node<c::AttributeReference>("v", type, true);
+        const auto keep = planning_node<c::AttributeReference>("keep", d::LogicalType::BOOLEAN, true);
+        const auto leaf = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{group, amount, keep});
+        const auto sum = lemo::bind_native_sum(connection, amount);
+        const auto present = planning_node<c::IsNotNull>(amount);
+        const std::vector<std::pair<c::Expression::Ptr, std::string>> predicates{
+            {planning_node<c::Literal>(d::Value::BOOLEAN(true)), "true"},
+            {planning_node<c::Literal>(d::Value::BOOLEAN(false)), "false"},
+            {planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN)), "NULL::BOOLEAN"},
+            {keep, "keep"}, {present, "v IS NOT NULL"},
+            {planning_node<c::And>(keep, present), "keep AND v IS NOT NULL"}};
+        const auto literal = [&](int value) {
+            return (precision <= 4 ? d::Value::DECIMAL(int16_t(value), precision, scale) :
+                d::Value::DECIMAL(int32_t(value), precision, scale)).ToSQLString();
+        };
+        const auto seed = "SELECT g, CAST(v AS " + type.ToString() + ") AS v, keep FROM (VALUES (1," + literal(3) +
+            ",true),(1," + literal(7) + ",false),(1,NULL,true),(1," + literal(-2) + ",true),(1," + literal(19) +
+            ",NULL),(2," + literal(9) + ",false),(2,NULL,true),(3," + literal(1) + ",NULL),(3," + literal(2) + ",false)) t(g,v,keep)";
+        for (const auto &predicate : predicates) {
+            const auto call = sum->to_aggregate_expression(false, predicate.first);
+            check(backend->qualify(*call, false) == c::DecimalAggregateKind::Sum, "eligible filtered SUM must qualify");
+            c::LogicalPlan::Expressions groups;
+            c::Aggregate::AggregateList results;
+            if (grouped) { groups.push_back(group); results.push_back(group); }
+            results.push_back(planning_node<c::Alias>(call, "total"));
+            const auto original = planning_node<c::Aggregate>(groups, results, leaf);
+            const auto optimized = planning_cast<const c::Aggregate>(rule->apply(original));
+            check(optimized && !optimized->fast_equals(*original) && optimized->same_output(*original),
+                "filtered decimal SUM must rewrite with the complete original output contract");
+            const auto decimal = planning_cast<const c::MakeDecimal>(planning_cast<const c::Alias>(optimized->aggregate_expressions().back())->child());
+            const auto reduced = decimal ? planning_cast<const c::AggregateExpression>(decimal->child()) : c::PlanningBorrow<const c::AggregateExpression>{};
+            check(reduced && !decimal->null_on_overflow() && reduced->filter() == call->filter() &&
+                reduced->result_id() == call->result_id() && reduced->mode() == call->mode() && !reduced->is_distinct(),
+                "filtered SUM must retain its exact predicate, result id, mode and checked finalization");
+            check(planning_node<c::DecimalAggregates>()->apply(original)->fast_equals(*original),
+                "filtered SUM without a backend must preserve the legal original aggregate");
+            // Spark copies FILTER unchanged. The fixed DuckDB FILTER selects
+            // only true rows; NULL/false select none, and groups still exist.
+            // SQL with the complete original DECIMAL SUM is an independent oracle.
+            for (int shape : {0, 1, 2}) {
+                const auto input = shape == 0 ? seed : shape == 1 ? seed + " WHERE false" :
+                    "SELECT g, NULL::" + type.ToString() + " AS v, keep FROM (" + seed + ") t";
+                const auto oracle_sql = "SELECT " + std::string(grouped ? "g, " : "") + "SUM(v) FILTER (WHERE " +
+                    predicate.second + ") FROM (" + input + ") t" + (grouped ? " GROUP BY g" : "");
+                auto oracle = connection.Query(oracle_sql); oracle->Complete(); oracle->ThrowIfError();
+                auto before = execute_grouped(connection, original, input);
+                auto after = execute_grouped(connection, optimized, input);
+                same_rows(*before, *oracle); same_rows(*after, *oracle);
+            }
+            check(backend->qualify(*call, true) == c::DecimalAggregateKind::None, "filtered windows remain outside the qualification");
+            check(backend->qualify(*sum->to_aggregate_expression(true, predicate.first), false) == c::DecimalAggregateKind::None,
+                "a FILTER must not enable DISTINCT");
+            for (const auto mode : {c::AggregateMode::Partial, c::AggregateMode::PartialMerge, c::AggregateMode::Final}) {
+                const auto phase = planning_node<c::AggregateExpression>(sum, mode, false, predicate.first);
+                check(backend->qualify(*phase, false) == c::DecimalAggregateKind::None,
+                    "a FILTER must not enable rewrites in state phases");
+            }
+        }
+    }
+}
+void filtered_failures() {
+    d::DuckDB database(nullptr);
+    const auto owner = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto &connection = *owner.get();
+    const auto backend = planning_node<lemo::NativeDecimalAggregateBackend>(owner);
+    const auto rule = planning_node<c::DecimalAggregates>(backend);
+    for (int precision : {4, 8}) for (bool grouped : {false, true}) {
+        const auto type = d::LogicalType::DECIMAL(precision, 1);
+        const auto group = planning_node<c::AttributeReference>("g", d::LogicalType::INTEGER, false);
+        const auto amount = planning_node<c::AttributeReference>("v", type, true);
+        const auto text = planning_node<c::AttributeReference>("predicate_text", d::LogicalType::VARCHAR, false);
+        const auto leaf = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{group, amount, text});
+        const auto predicate = lemo::CatalystExpressionCompiler(connection, c::AttributeSeq(leaf->output())).bind_cast(
+            planning_node<c::Cast>(text, d::LogicalType::BOOLEAN));
+        const auto call = lemo::bind_native_sum(connection, amount)->to_aggregate_expression(false, predicate);
+        c::LogicalPlan::Expressions groups;
+        c::Aggregate::AggregateList results;
+        if (grouped) { groups.push_back(group); results.push_back(group); }
+        results.push_back(planning_node<c::Alias>(call, "total"));
+        const auto original = planning_node<c::Aggregate>(groups, results, leaf);
+        const auto optimized = planning_cast<const c::Aggregate>(rule->apply(original));
+        check(optimized && !optimized->fast_equals(*original), "fallible Boolean FILTER must retain the qualified rewrite");
+        const auto input = "SELECT 1::INTEGER AS g, 1::" + type.ToString() + " AS v, 'bad'::VARCHAR AS predicate_text";
+        // DuckDB's strict VARCHAR -> BOOLEAN cast must retain its conversion
+        // failure in FILTER. This tests the original SQL independently too.
+        const auto conversion_error = [&](const auto &query) {
+            bool observed = false;
+            try {
+                auto result = query(); result->Complete();
+                observed = result->HasError() && result->GetErrorType() == d::ExceptionType::CONVERSION;
+            } catch (const std::exception &error) { observed = d::ErrorData(error).Type() == d::ExceptionType::CONVERSION; }
+            check(observed, "decimal SUM optimization must preserve the original FILTER conversion error");
+        };
+        conversion_error([&] { return connection.Query("SELECT " + std::string(grouped ? "g, " : "") +
+            "SUM(v) FILTER (WHERE CAST(predicate_text AS BOOLEAN)) FROM (" + input + ") t" + (grouped ? " GROUP BY g" : "")); });
+        conversion_error([&] { return execute_grouped(connection, original, input); });
+        conversion_error([&] { return execute_grouped(connection, optimized, input); });
+    }
+}
 } // namespace
 int main() {
     try {
         lemo::test::initialize_planner_conf();
         e::PlanningHeapHost heap;
-        heap.invoke([](e::PlanningOwnerAccess &) { ordinary_sums(); });
+        heap.invoke([](e::PlanningOwnerAccess &) { ordinary_sums(); filtered_sums(); filtered_failures(); });
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

@@ -22,7 +22,7 @@
 
 永久 LogicalPlan 已按原继承/组合职责使用 QueryPlan、AnalysisHelper、LogicalPlanStats、LogicalPlanDistinctKeys 和 QueryPlanConstraints。AnalysisHelper 的 C++ self-type 用计划家族模板表达，测试夹具可以实例化它；这不是另一套 LP 模型，不替代旧临时 LP，也不会让生产入口先消费缺少组成合同的框架。
 
-隔离全图迁移中的 Filter/Project/SubqueryAlias 通过 NodeFactory 显式接收当前 Access，private prepare 先形成原 children vector、捕获 Origin、校验原 Unary children，再按原次序检查 condition/投影字段；private GCArgs 仅保存已准备的原生值与 Member。AnalysisHelper/LogicalPlan/Unary/OrderPreserving/AliasAware 的 noexcept 父链只消费这些字段，不在 GC 构造期间查询孩子或分配。Ptr/公开图 getter 使用当前帧 Borrow/view，真实持久字段与缓存用 PlanningFields/Member，未保留 shared 图桥。copy_with_children 仍保原 at(0) 失败，以及 child 身份改变时清除 empty-to-null 排序证明；clone/tag/canonical 继续作用于真实节点。此批尚未构建或运行；旧 prepared 记录仅为之前制品的历史证据。
+当前 Filter/Project/SubqueryAlias 通过 NodeFactory 显式接收当前 Access，private prepare 先形成原 children vector、捕获 Origin、校验原 Unary children，再按原次序检查 condition/投影字段；private GCArgs 仅保存已准备的原生值与 Member。AnalysisHelper/LogicalPlan/Unary/OrderPreserving/AliasAware 的 noexcept 父链只消费这些字段，不在 GC 构造期间查询孩子或分配。Ptr/公开图 getter 使用当前帧 Borrow/view，真实持久字段与缓存用 PlanningFields/Member，未保留 shared 图桥。copy_with_children 仍保原 at(0) 失败，以及 child 身份改变时清除 empty-to-null 排序证明；clone/tag/canonical 继续作用于真实节点。这些节点已由[显式 Spark 读入口](../../src/cli/native_read_planning.cpp)的限定查询域消费；旧 prepared 记录只证明对应历史制品，当前家族及生产组合的验证仍须核对匹配报告，不能从节点结构推导完整 LP 或整图验收。
 
 ## AnalysisHelper 的分析状态合同
 

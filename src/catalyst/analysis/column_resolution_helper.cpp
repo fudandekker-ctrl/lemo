@@ -270,8 +270,11 @@ ColumnResolutionHelper::Exprs ColumnResolutionHelper::resolve_lateral_column_ali
     }
     return result;
 }
-std::pair<ColumnResolutionHelper::Exprs, LogicalPlan::Ptr> ColumnResolutionHelper::resolve_exprs_and_add_missing_attrs(
-        const Exprs &exprs, const LogicalPlan::Ptr &plan) const {
+namespace {
+using MissingExprs = std::vector<Expression::Ptr>;
+using ResolveMissing = std::function<Expression::Ptr(const Expression::Ptr &, const LogicalPlan::Ptr &)>;
+std::pair<MissingExprs, LogicalPlan::Ptr> propagate_missing_attrs(
+        const MissingExprs &exprs, const LogicalPlan::Ptr &plan, const ResolveMissing &resolve) {
     if (!plan) throw std::invalid_argument("null missing-attribute plan");
     const bool complete = std::all_of(exprs.begin(), exprs.end(), [&](const Expression::Ptr &e) {
         return e->resolved() && e->references().subset_of(plan->output_set());
@@ -280,9 +283,9 @@ std::pair<ColumnResolutionHelper::Exprs, LogicalPlan::Ptr> ColumnResolutionHelpe
     const auto unary = dynamic_cast<const UnaryNode *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (unary && !dynamic_cast<const Distinct *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) && !dynamic_cast<const SubqueryAlias *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) &&
         !dynamic_cast<const PipeOperator *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
-        Exprs resolved;
-        for (const auto &e : exprs) resolved.push_back(resolve_expression_by_plan_output(e, plan));
-        auto resolved_inputs = resolve_exprs_and_add_missing_attrs(resolved, unary->child());
+        MissingExprs resolved;
+        for (const auto &e : exprs) resolved.push_back(resolve(e, plan));
+        auto resolved_inputs = propagate_missing_attrs(resolved, unary->child(), resolve);
         auto &new_exprs = resolved_inputs.first;
         auto &new_child = resolved_inputs.second;
         const auto missing = AttributeSet::from_expressions(new_exprs).difference(plan->output_set()).intersect(new_child->output_set());
@@ -305,8 +308,23 @@ std::pair<ColumnResolutionHelper::Exprs, LogicalPlan::Ptr> ColumnResolutionHelpe
                 generate->outer(), generate->qualifier(), generate->generator_output(), new_child); }()};
         return {std::move(new_exprs), plan->with_new_children({new_child})};
     }
-    Exprs resolved;
-    for (const auto &e : exprs) resolved.push_back(resolve_expression_by_plan_output(e, plan));
+    MissingExprs resolved;
+    for (const auto &e : exprs) resolved.push_back(resolve(e, plan));
     return {std::move(resolved), plan};
+}
+} // namespace
+std::pair<ColumnResolutionHelper::Exprs, LogicalPlan::Ptr> ColumnResolutionHelper::resolve_exprs_and_add_missing_attrs(
+        const Exprs &exprs, const LogicalPlan::Ptr &plan) const {
+    return propagate_missing_attrs(exprs, plan, [this](const Expression::Ptr &expression, const LogicalPlan::Ptr &input) {
+        return resolve_expression_by_plan_output(expression, input);
+    });
+}
+std::pair<ColumnResolutionHelper::Exprs, LogicalPlan::Ptr> ColumnResolutionHelper::add_missing_attrs_for_bound_exprs(
+        const Exprs &exprs, const LogicalPlan::Ptr &plan) {
+    for (const auto &expression : exprs)
+        if (!expression || !expression->resolved()) throw std::invalid_argument("missing-attribute propagation requires bound expressions");
+    return propagate_missing_attrs(exprs, plan, [](const Expression::Ptr &expression, const LogicalPlan::Ptr &) {
+        return expression;
+    });
 }
 } // namespace lemo::catalyst

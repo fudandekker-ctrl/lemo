@@ -24,4 +24,22 @@ private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };
+// Entry-owned version bindings for preparation Jobs. Each Job receives an
+// independent existing read scope, pinned to these already selected versions;
+// no fixed input files or partitions are replanned by this adapter.
+struct MetadataReadJobVersion {
+    MetadataTable table;
+    SourceSnapshot snapshot;
+    Schema schema;
+};
+class MetadataReadPlanningJobs final : public PlanningJobExecutor {
+public:
+    MetadataReadPlanningJobs(PlanningJobExecutor &, MetadataReadManager *, std::vector<MetadataReadJobVersion>);
+    DeliveredQueryResult run_job(CompiledQuery) override;
+private:
+    PlanningJobExecutor &jobs_;
+    MetadataReadManager *manager_;
+    const std::vector<MetadataReadJobVersion> versions_;
+};
+
 }

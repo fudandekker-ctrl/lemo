@@ -982,17 +982,30 @@ LocalTable/Range 的实际 P/F 窄依赖可接 `SortExec(global=false)`，父 Pa
 <a id="native-ordinary-global-sort"></a>
 ### 普通全局 Sort 与构造期 RangePartitioner
 
-LocalTable/Range → 实际 P/F → `SortExec(global=true)` 沿 Spark 的 `OrderedDistribution` 检查：已满足时保留真实分片和片内 Sort；未满足时由必要的 EnsureRequirements 插入真实 Range Shuffle，随后每个 reducer 使用 DuckDB 原生 Order。`global` 是分布要求，计算本身始终为 mapPartitions 内的局部排序。关闭 RemoveRedundantSorts、EliminateSorts 等可选优化仍保留这条必要路径。最终 collect 按实际 Task/分区索引消费，Range 分区属性不代表片内已排序。多键方向、NULL 次序使用同一实际 Sort binding 和 DuckDB native sort key；仍只开放既有 direct scalar AttributeReference 域，不扩展排序表达式、collation 或复杂键类型。
+LocalTable/Range 或已固定单来源 Scan → 实际 P/F → `SortExec(global=true)` 沿 Spark 的 `OrderedDistribution` 检查：已满足时保留真实分片和片内 Sort；未满足时由必要的 EnsureRequirements 插入真实 Range Shuffle，随后每个 reducer 使用 DuckDB 原生 Order。`global` 是分布要求，计算本身始终为 mapPartitions 内的局部排序。关闭 RemoveRedundantSorts、EliminateSorts 等可选优化仍保留这条必要路径。最终 collect 按实际 Task/分区索引消费，Range 分区属性不代表片内已排序。多键方向、NULL 次序使用同一实际 Sort binding 和 DuckDB native sort key；仍只开放既有 direct scalar AttributeReference 域，不扩展排序表达式、collation 或复杂键类型。
 
 `RangePartitioner` 构造时先运行 sketch Job，按需要再对偏斜源片运行 Bernoulli resample Job，完成后固定边界及实际 `bounds.size()+1` 个 reducer，才继续生成 ShuffleDependency、handle 和主执行计划。SQL hint `spark.sql.execution.rangeExchange.sampleSizePerPartition` 默认 100；总采样目标上限 1,000,000，sketch 每片预算为 `ceil(3*sampleSize/inputPartitions)`。计数与样本权重、偏斜判定、Float 权重、加权选界、跳过重复边界以及 inclusive upper bound 均沿固定 Spark 源码；实际桶数允许小于请求值。空输入没有 sketch Task，完成为空边界、一 reducer；非零空片仍运行其真实 Task。
 
-准备 Job 通过 `PlanningJobExecutor` 临时借用查询执行所有者，退出 planning owner 回调后才执行。QueryService 复用现有 Registry、调度队列、Coordinator、取消和清理；准备期间仍是同一查询的 Planning 状态。暂只允许无外部输入、无 snapshots/read lifecycle、无 Shuffle、无表写入的来源 Job。完成的 Job 保活本地样本结果直到读取结束，成功临时目录在桥释放时回收；失败目录保留诊断。边界以无 callback、无 planning Borrow 的不可变 Partitioner 回传托管 continuation；重采样通过真实 PartitionPruningRDD 保留原 parent split，dense Task 编号与源分片索引分开。
+准备 Job 通过 `PlanningJobExecutor` 临时借用查询执行所有者，退出 planning owner 回调后才执行。QueryService 复用现有 Registry、调度队列、Coordinator、取消和清理；准备期间仍是同一查询的 Planning 状态。只允许无 Shuffle、无表写入的 checked sampling Job；无源 Job 保留原限制，固定外部输入沿[单来源读取接缝](#native-fixed-source-global-sort)携带原输入与独立读取生命周期。完成的 Job 保活本地样本结果直到读取结束，成功临时目录在桥释放时回收；失败目录保留诊断。边界以无 callback、无 planning Borrow 的不可变 Partitioner 回传托管 continuation；重采样通过真实 PartitionPruningRDD 保留原 parent split，dense Task 编号与源分片索引分开。
 
 DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetTuplesSeen()` 输入计数，避免用 COUNT window 缓存整片。Bernoulli 委托原生 LogicalSample。样本和路由共享 `create_sort_key` 编码；master 只收样本键和计数，不收整行。Task94/95 封套及原分片字段见[协议合同](protocols/task.md#ordinary-sort-range-shuffle)。Shuffle 写出保持原业务 schema，借用 native key batch 生成 partition sidecar，复用现有 DuckDB Shuffle writer、内存和文件回收。既有 legacy SampledRangeV1 的静态分阶段 Bounds/Route 流程保持独立；本链路的 driver 完成边界用 `fixed_range_bounds` 表达，不伪造 BoundsId。
 
 实际核读的上游：Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SortExec.scala`、`ShuffleExchangeExec.scala:prepareShuffleDependency`、`Partitioner.scala:RangePartitioner/sketch/determineBounds`、`PartitionPruningRDD.scala`、`SparkContext.scala:runJob`、`SQLConf.scala`，及 `PartitioningSuite.scala`、`SortSuite.scala`、`RemoveRedundantSortsSuite.scala`；Scala 2.13.16 `scala.util.hashing.byteswap32` 的 multiply/reverse/multiply 用于源 seed。DuckDB 2.0.0 核读 LogicalOrder/PhysicalOrder、LogicalSample/PhysicalStreamingSample、ReservoirSample/BaseReservoirSampling 及排序测试，源码归档与 checksum 沿[集合合同](#native-local-table-rdd)。保留的适配是 DuckDB 向量、采样 RNG、排序及 spill 所有权；不保证抽样结果与 JVM 随机数逐位相同，也不声明 JVM sorter/codegen/指标实现已迁移。
 
-本次源码接入及测试源码待运行：Range 已满足/相反方向、LocalTable 双键 NULL/重复、P/F 后全空、零源片、实际桶数缩减、必要准备保留与可选优化关闭，真实 Worker Job、准确行序 oracle、协议/缓存/protobuf/Remote/旧 Worker 拒绝，以及控制 Partitioner/剪枝和 native reservoir/路由批次。**未编译、未运行测试，不据此声明运行验收通过或性能等价。** PG 的 VALUES/generate_series ingress、外部表来源的普通 Range Shuffle、Range AQE/coalescing、任意相邻聚合/Join/Limit 组合和故障恢复压力验证仍不在本次范围；内部 typed plan 的接入不扩大 PG 前端支持。
+本次源码接入及测试源码待运行：Range 已满足/相反方向、LocalTable 双键 NULL/重复、P/F 后全空、零源片、实际桶数缩减、必要准备保留与可选优化关闭，真实 Worker Job、准确行序 oracle、协议/缓存/protobuf/Remote/旧 Worker 拒绝，以及控制 Partitioner/剪枝和 native reservoir/路由批次。**未编译、未运行测试，不据此声明运行验收通过或性能等价。** PG 的 VALUES/generate_series ingress、Range AQE/coalescing、任意相邻聚合/Join/Limit 组合和故障恢复压力验证仍不在本次范围；内部 typed plan 的接入不扩大 PG 前端支持。
+
+<a id="native-fixed-source-global-sort"></a>
+### 固定单来源 Scan 的普通全局排序
+
+单个已绑定 `NativeFixedInput`/`NativeDataSourceRDD` 的确定性 P/F 可以接普通全局 Sort。[NativeQuery terminal入口](planning-kernel.md#native-pg-terminal-clauses)允许已直接投影属性及隐藏直接列的无LIMIT ORDER BY；隐藏键沿原Spark补列机制保留至Sort，末端Project恢复公开输出，不添加Limit。采用上一节同一 RangePartitioner/实际 reducer 数/Range Shuffle/DuckDB Order；sketch、偏斜重采样及主 map 均引用已缓存的真实 InputPartition 和原 PlanInput，保留文件 occurrence、URI、行组范围、parquet_read_schema 和原分片索引。不会重新解析目录、读取 latest 或重新划片；重采样 dense Task index 与原分片索引分开。普通输入要求不满足时仍由必要 EnsureRequirements 补 Range Exchange，可选优化关闭不改变此路径。
+
+外部来源使用独立 [format86/87、Task96/97](protocols/task.md#fixed-source-range-shuffle)，旧无源 format84/85 保持严格。原 native source pipeline 与采样键投影在同一 Task 恢复、执行，不增加来源物化；源码界面沿真实单 source port 传递既有输入。原生 Source reader/Task iterator、局部排序、采样状态、编码及 spill 保持既有所有者。多来源/Join/Aggregate/Expand/Union/Coalesce 的输入不获得这项资格。
+
+元信息来源由入口的 `MetadataReadPlanningJobs` 给每个采样 Job 创建独立的现有 MetadataReadScope，以同一已固定 table ID、正 revision、metadata URI、snapshot ID 和 Schema 核对 snapshot-only 读取；不重新规划文件。主查询原 scope 在整个构造期持续持有。准备 Job 以自己的执行 query ID 登记精确 Worker，沿既有 execution_started/before_dispatch/local_drained/finish 交接退出；未知远端退出保留自己的持有，不因主查询编译失败或另一个 Job 完成而释放。QueryService 复用同一调度票据、取消路由和 Coordinator，并在执行结果返回后结束该 Job 的读取；失败走独立 scope 的取消收尾。持久日志、Registry drain 和 TM pin 算法均不修改。额外成本是每个采样 Job 再建立一次固定版本的读取持有；固定普通文件仍依赖其查询期间不可变的原约定，不伪造 TM pin。
+
+上游沿固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`BatchScanExec.scala:inputPartitions/inputRDD` 缓存实际分片，`DataSourceRDD.scala:getPartitions/compute` 按实际分片创建 reader、使用 InterruptibleIterator 并在 Task completion 关闭 reader；`ShuffleExchangeExec.scala:prepareShuffleDependency` 在同一 child RDD 上投影采样键并构造 RangePartitioner。核读 `DataSourceV2Suite.scala` 的普通/列式 InputPartition、投影过滤与有序扫描断言，以及上一节的 Partitioner/Sort 对照。独立 TM 读取持有是 lemo 既有读取架构的适配，不能声称它是 Spark 的 pin 协议；DuckDB RNG 与 JVM 的逐位差异保持原说明。
+
+测试源码扩展已有 `native_range_rdd_execution`、`task_protocol`：真实 NativeQuery→原默认阶段→sampling Job→Source/Range Exchange→双 Worker 排序及重放，ASC/DESC、双键/NULL/重复、非空同键缩桶、全过滤/空文件、偏斜重采样、行组分片及固定输入逐字段相等；新格式经过 text/protobuf/cache/snapshot/Remote，旧版本及 source-free 伪装拒绝。读取适配的独立 RPC 夹具核对固定版本请求、不同 Job 的持有、主持有保留、失败/取消、远端退出未知和版本错配的派发前拒绝；夹具不是实际 Iceberg GC 运行证明。**本次未编译、未运行测试，以上为源码覆盖，尚无运行验收。** 普通Sort的[隐藏直接键](planning-kernel.md#native-pg-terminal-clauses)复用相同Range输入、Task和读取生命周期；新增末端Project不向结果暴露隐藏列，删除键后的输出不伪造已不存在的排序/Range属性。网络测试源码新增可见/隐藏混排、多隐藏键、误导标签及重复输出与同一计划重放；未运行。不扩展外部 Catalog/格式连接器、PG source-free ingress、任意表达式排序或 Range AQE。
 
 <a id="native-expand-rdd"></a>
 ## Expand 的真实窄依赖

@@ -136,6 +136,52 @@ void shuffle_read_contract(const fs::path &root) {
         const auto candidate = coalesce_shuffle_reads(plan,3,source,nullptr,64ULL*1024*1024,nullptr,&proof);
         require(candidate && candidate->snapshot && candidate->task_groups == std::vector<std::vector<uint32_t>>{{0,1,2,3,4}},
             "Shuffle read did not coalesce with original snapshot proof");
+        // Source supplies the decision; admission must not re-run native selection.
+        {
+            AdaptivePlanState source_state(proof.snapshot());
+            auto selected = std::make_shared<const Materialization>(source);
+            auto current = selected;
+            const AdaptivePlanState::CurrentMaterialization lookup = [&](uint32_t id) {
+                return current && current->statistics.stage_id == id ? current : std::shared_ptr<const Materialization>{};
+            };
+            const auto proposal = [&] {
+                return SourceAdaptiveRevision{proof.snapshot(), *candidate, {}, {selected}};
+            };
+            const auto rejects_source = [&](auto action) {
+                bool rejected = false; try { action(); } catch (const std::exception &) { rejected = true; }
+                require(rejected, "invalid source candidate crossed admission/commit boundary");
+            };
+            AdaptiveDecisionDiagnostic diagnostic;
+            size_t admissions = 0;
+            auto denied = source_state.prepare_source_revision(proposal(), lookup,
+                [&](const auto &) { ++admissions; return false; }, &diagnostic);
+            require(!denied && admissions == 1 && std::string(diagnostic.outcome) == "worker-capability-rejected" &&
+                source_state.validated_plan().snapshot() == proof.snapshot(), "worker rejection neither installs nor falls back to another decision");
+            auto foreign_base = proposal(); foreign_base.base = make_plan_snapshot(plan, query);
+            rejects_source([&] { (void)source_state.prepare_source_revision(std::move(foreign_base), lookup, {}); });
+            auto copied_source = proposal(); copied_source.sources = {std::make_shared<const Materialization>(source)};
+            rejects_source([&] { (void)source_state.prepare_source_revision(std::move(copied_source), lookup, {}); });
+            auto wrong_generation = proposal(); ++wrong_generation.decision.producer_generation;
+            rejects_source([&] { (void)source_state.prepare_source_revision(std::move(wrong_generation), lookup, {}); });
+            auto hidden_stage = proposal(); hidden_stage.decision.revised_stages.clear();
+            rejects_source([&] { (void)source_state.prepare_source_revision(std::move(hidden_stage), lookup, {}); });
+            rejects_source([&] { (void)source_state.prepare_source_revision(proposal(), lookup, [&](const auto &) {
+                current = std::make_shared<const Materialization>(source); return true;
+            }); });
+            current = selected;
+            auto prepared = source_state.prepare_source_revision(proposal(), lookup, [](const auto &) { return true; });
+            require(bool(prepared), "source candidate passes unchanged existing Worker admission");
+            size_t installations = 0;
+            current.reset();
+            rejects_source([&] { source_state.commit_revision(std::move(*prepared), [&](const auto &) { ++installations; }, lookup); });
+            require(installations == 0 && source_state.validated_plan().snapshot() == proof.snapshot(), "invalidation before commit cannot install");
+            current = selected;
+            auto final_prepared = source_state.prepare_source_revision(proposal(), lookup, {});
+            source_state.commit_revision(std::move(*final_prepared), [&](const auto &) { ++installations; }, lookup);
+            require(installations == 1 && source_state.validated_plan().snapshot() == candidate->snapshot,
+                "only existing admission owner installs exact source candidate once");
+            rejects_source([&] { (void)source_state.prepare_source_revision(proposal(), lookup, {}); });
+        }
         if (shared) {
             // Concrete QueryStage numeric view must remain anchored to the actual
             // selected snapshot; stale metadata cannot become a new authority.

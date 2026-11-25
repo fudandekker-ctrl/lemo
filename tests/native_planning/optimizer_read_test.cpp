@@ -580,33 +580,42 @@ void json_pruning_profile(Fixture &f) {
     rejects<std::invalid_argument>([&] { validate_native_optimizer_read_plan(*f.connection, forged, c::OptimizerReadPhase::Before); });
 }
 void decimal_sum_profile(Fixture &f) {
-    const auto input = f.scan({TypeKind::Decimal, 8, 2});
-    const auto sum = bind_native_sum(*f.connection, input->output()[0])->to_aggregate_expression();
-    const auto plan = node<c::Aggregate>(c::LogicalPlan::Expressions{},
-        c::Aggregate::AggregateList{node<c::Alias>(sum, "total")}, input);
-    validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
-    const auto optimized = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
-    validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
-    const auto aggregate = cast_node<const c::Aggregate>(optimized);
-    check(aggregate && same_output(plan, optimized), "default decimal SUM must preserve its output contract");
-    const auto output = cast_node<const c::Alias>(aggregate->aggregate_expressions()[0]);
-    check(output && bool(cast_node<const c::MakeDecimal>(output->child())),
-        "default native read optimizer must consume its qualified decimal SUM rewrite");
-    const auto prior = f.conf->get_conf_string("spark.sql.optimizer.excludedRules");
-    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior +
-        ",org.apache.spark.sql.catalyst.optimizer.DecimalAggregates");
-    const auto disabled = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
-    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior);
-    const auto preserved = cast_node<const c::Aggregate>(disabled);
-    check(preserved && same_output(plan, disabled) && bool(cast_node<const c::AggregateExpression>(
-        cast_node<const c::Alias>(preserved->aggregate_expressions()[0])->child())),
-        "excluding DecimalAggregates must retain the legal original native SUM");
-    // An unbound permanent primitive cannot borrow the optimizer's admission.
-    const auto forged = node<c::Aggregate>(c::LogicalPlan::Expressions{},
-        c::Aggregate::AggregateList{node<c::Alias>(node<c::MakeDecimal>(sum, 38, 2, false), "total")}, input);
-    rejects<std::invalid_argument>([&] {
-        validate_native_optimizer_read_plan(*f.connection, forged, c::OptimizerReadPhase::After);
-    });
+    for (bool filtered : {false, true}) {
+        const auto input = f.scan({TypeKind::Decimal, 8, 2});
+        const auto predicate = filtered ? std::optional<c::Expression::Ptr>(input->output()[2]) : std::nullopt;
+        const auto sum = bind_native_sum(*f.connection, input->output()[0])->to_aggregate_expression(false, predicate);
+        const auto plan = node<c::Aggregate>(c::LogicalPlan::Expressions{},
+            c::Aggregate::AggregateList{node<c::Alias>(sum, "total")}, input);
+        validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
+        const auto optimized = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
+        validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+        const auto aggregate = cast_node<const c::Aggregate>(optimized);
+        check(aggregate && same_output(plan, optimized), "default decimal SUM must preserve its output contract");
+        const auto output = cast_node<const c::Alias>(aggregate->aggregate_expressions()[0]);
+        check(output && bool(cast_node<const c::MakeDecimal>(output->child())),
+            "default native read optimizer must consume its qualified decimal SUM rewrite");
+        const auto decimal = cast_node<const c::MakeDecimal>(output->child());
+        const auto reduced = cast_node<const c::AggregateExpression>(decimal->child());
+        check(reduced && bool(reduced->filter()) == bool(sum->filter()) &&
+            (!sum->filter() || (*reduced->filter())->semantic_equals(**sum->filter())) &&
+            reduced->result_id() == sum->result_id(),
+            "default decimal SUM must preserve its FILTER and result identity");
+        const auto prior = f.conf->get_conf_string("spark.sql.optimizer.excludedRules");
+        f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior +
+            ",org.apache.spark.sql.catalyst.optimizer.DecimalAggregates");
+        const auto disabled = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
+        f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior);
+        const auto preserved = cast_node<const c::Aggregate>(disabled);
+        check(preserved && same_output(plan, disabled) && bool(cast_node<const c::AggregateExpression>(
+            cast_node<const c::Alias>(preserved->aggregate_expressions()[0])->child())),
+            "excluding DecimalAggregates must retain the legal original native SUM");
+        // An unbound permanent primitive cannot borrow the optimizer's admission.
+        const auto forged = node<c::Aggregate>(c::LogicalPlan::Expressions{},
+            c::Aggregate::AggregateList{node<c::Alias>(node<c::MakeDecimal>(sum, 38, 2, false), "total")}, input);
+        rejects<std::invalid_argument>([&] {
+            validate_native_optimizer_read_plan(*f.connection, forged, c::OptimizerReadPhase::After);
+        });
+    }
 }
 void original_default_chain(Fixture &f) {
     auto settings = f.settings();

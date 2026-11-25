@@ -24,8 +24,16 @@
 namespace lemo {
 namespace c = catalyst;
 c::DecimalAggregateKind NativeDecimalAggregateBackend::qualify(const c::AggregateExpression &expression, bool window) const {
-    if (window || expression.mode() != c::AggregateMode::Complete || expression.is_distinct() || expression.filter())
+    if (window || expression.mode() != c::AggregateMode::Complete || expression.is_distinct())
         return c::DecimalAggregateKind::None;
+    if (expression.filter()) {
+        const auto predicate = *expression.filter();
+        if (!predicate->resolved() || predicate->data_type().HasAlias() ||
+            !predicate->data_type().EqualsIncludingCollation(duckdb::LogicalType::BOOLEAN))
+            return c::DecimalAggregateKind::None;
+    }
+    // DecimalAggregates preserves the exact predicate and result identity.
+    // DuckDB continues to own FILTER evaluation and aggregate input selection.
     return native_decimal_sum_qualified(connection(), *expression.aggregate_function()) ?
         c::DecimalAggregateKind::Sum : c::DecimalAggregateKind::None;
 }

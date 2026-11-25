@@ -26,6 +26,13 @@ public:
         ValidatedAdaptivePlan proof_;
         uint64_t bytes_;
         uint32_t base_revision_;
+        struct SourceFence {
+            std::shared_ptr<const Materialization> source;
+            uint32_t stage;
+            uint64_t generation;
+            std::vector<TaskIdentity> selected;
+        };
+        std::vector<SourceFence> source_fences_;
     };
 
     AdaptivePlanState(const ExecutionPlan &original, std::string query);
@@ -37,10 +44,15 @@ public:
         const AdaptiveOptimizationOptions &options, AdaptiveDecisionDiagnostic *diagnostic,
         const AdaptivePhysicalPlan *physical, const std::function<bool(AdaptivePlanRevision)> &admit,
         const AdaptiveShuffleStatistics *statistics = nullptr) const;
+    using CurrentMaterialization = std::function<std::shared_ptr<const Materialization>(uint32_t)>;
+    std::optional<PreparedRevision> prepare_source_revision(SourceAdaptiveRevision,
+        const CurrentMaterialization &, const std::function<bool(AdaptivePlanRevision)> &admit,
+        AdaptiveDecisionDiagnostic * = nullptr) const;
     // Install on the same serialized control turn. The callback must not
     // prepare or commit another revision. Publication after it returns cannot throw.
     void commit_revision(PreparedRevision prepared,
-        const std::function<void(const PreparedRevision &)> &install);
+        const std::function<void(const PreparedRevision &)> &install,
+        const CurrentMaterialization &current_source = {});
 private:
     std::string query_, original_sha256_;
     std::shared_ptr<const ExecutionPlanSnapshot> current_state_, previous_state_;
