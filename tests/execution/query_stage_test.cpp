@@ -26,6 +26,8 @@
 #include "lemo/execution/adaptive/logical_query_stage_strategy.hpp"
 #include "lemo/execution/adaptive/aqe_propagate_empty_relation.hpp"
 #include "lemo/execution/adaptive/dynamic_join_selection.hpp"
+#include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
+#include "lemo/catalyst/planning_sql_conf.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/empty_relation.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
@@ -547,6 +549,211 @@ void concrete_broadcast_stage() {
         "Broadcast metadata contract must not execute its child or change canonical identity");
 }
 
+// The fixture only supplies the untranslated stage optimization/runtime
+// dependencies. It never stands in for a production AQE controller.
+class CreationSession final : public e::QueryExecutionSession {
+    using GCArgs = std::tuple<c::QualifiedNative<c::NativeSQLConfLease>>;
+    friend struct c::NodeFactory<CreationSession>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {c::qualify_native(c::NativeSQLConfLease::create())}; }
+public:
+    CreationSession(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
+    void Trace(cppgc::Visitor *visitor) const override { QueryExecutionSession::Trace(visitor); fields_.Trace(visitor); }
+    auto configuration() const { return fields_.get<0>().get().get(); }
+    std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override { return configuration(); }
+    class Scope final : public ActiveScope {
+        lemo::sql::internal::SQLConf::ExistingScope scope_;
+    public:
+        explicit Scope(lemo::sql::internal::SQLConf::Ptr conf) : scope_(std::move(conf)) {}
+    };
+    std::unique_ptr<ActiveScope> activate() const override { return std::make_unique<Scope>(configuration()); }
+    e::PlanningBorrow<const c::Analyzer> analyzer() const override { throw Error("unused creation fixture analyzer"); }
+    e::PlanningBorrow<const c::Optimizer> optimizer() const override { throw Error("unused creation fixture optimizer"); }
+    e::PlanningBorrow<const e::SparkPlanner> planner() const override { throw Error("unused creation fixture planner"); }
+    LogicalRules plan_normalization_rules() const override { return {}; }
+    LogicalPtr use_cached_data(LogicalPtr plan) const override { return plan; }
+    bool unsupported_operation_check_enabled() const override { return false; }
+    void check_for_batch(LogicalPtr) const override { throw Error("unused creation fixture batch checker"); }
+    void analysis_error(e::PlanningBorrow<const e::QueryExecution>, c::PlanningFailure::Ptr) const override { throw Error("unused creation fixture analysis error"); }
+private:
+    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>> fields_;
+};
+class CreationPlan final : public aq::AdaptiveSparkPlanExec {
+    struct GCArgs { BaseGCArgs base; std::tuple<std::vector<int>, cppgc::Member<const aq::ExchangeQueryStageExec>, bool> fields; };
+    friend struct c::NodeFactory<CreationPlan>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PP plan, aq::AdaptiveExecutionContext::Ptr context, aq::QueryStageIdGenerator::Ptr ids) {
+        return {prepare_base(access, plan, context, ids, true), {{}, {}, false}};
+    }
+public:
+    CreationPlan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : AdaptiveSparkPlanExec(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { AdaptiveSparkPlanExec::Trace(visitor); fields_.Trace(visitor); }
+    using AdaptiveSparkPlanExec::create_query_stages;
+    using AdaptiveSparkPlanExec::create_non_result_query_stages;
+    using AdaptiveSparkPlanExec::new_query_stage;
+    using AdaptiveSparkPlanExec::set_logical_link_for_new_query_stage;
+    const auto &events() const { return fields_.get<0>(); }
+    void bad_post(bool value) const { fields_.get<2>() = value; }
+    void competitor(e::PlanningBorrow<const aq::ExchangeQueryStageExec> value) const { fields_.get<1>() = e::CurrentAccess::get().member(value); }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    PP optimize_query_stage(PP plan, bool final) const override { fields_.get<0>().push_back(final ? 11 : 10); return plan; }
+    PP apply_post_stage_creation_rules(PP plan, bool columnar) const override {
+        fields_.get<0>().push_back(columnar ? 21 : 20);
+        return fields_.get<2>() ? PP(make<Input>(plan->output())) : plan;
+    }
+    ShuffleStageRuntime shuffle_stage_runtime(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> shuffle) const override {
+        auto access = e::CurrentAccess::get(); fields_.get<0>().push_back(30);
+        if (fields_.get<1>()) context()->cache_stage(shuffle->canonicalized(), access.local(fields_.get<1>()));
+        auto runtime = ShuffleRuntime::create(shuffle->id());
+        auto outcome = aq::MaterializationOutcome::from_signal(access, runtime->signal(), close_failure(access));
+        auto producer = aq::MaterializationProducerGuard::create(access, outcome);
+        producer.success(native(aq::NativeMaterializationMapStats::create(shuffle->id(), {1,2})));
+        return {aq::NativeShuffleRuntime::make(c::qualify_native(runtime)), outcome};
+    }
+    BroadcastStageRuntime broadcast_stage_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> broadcast) const override {
+        auto access = e::CurrentAccess::get(); fields_.get<0>().push_back(31);
+        auto runtime = BroadcastRuntime::create(broadcast->id());
+        auto outcome = aq::MaterializationOutcome::from_signal(access, runtime->signal(), close_failure(access));
+        auto producer = aq::MaterializationProducerGuard::create(access, outcome);
+        producer.success(native(e::NativeBroadcastPayload::make(c::qualify_native(TestValue{17}))));
+        return {aq::NativeBroadcastRuntime::make(c::qualify_native(runtime)), outcome};
+    }
+    PP copy_with_children(Children) const override { throw Error("creation fixture wrapper is not copied"); }
+    PP copy_with_expressions(Expressions) const override { throw Error("creation fixture wrapper is not copied"); }
+    e::PlanningRDD::Ptr do_execute() const override { throw Error("creation fixture must not execute"); }
+private:
+    mutable c::PlanningFields<std::vector<int>, cppgc::Member<const aq::ExchangeQueryStageExec>, bool> fields_;
+};
+void adaptive_stage_creation() {
+    static_assert(std::is_abstract_v<aq::AdaptiveSparkPlanExec>);
+    lemo::test::initialize_planner_conf();
+    auto access = e::CurrentAccess::get();
+    auto k = attribute(); auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+    auto input = make<Input>(e::SparkPlan::Attributes{k}); input->set_logical_link(logical);
+    auto session = make<CreationSession>();
+    auto query = make<e::QueryExecution>(session, logical);
+    auto context = make<aq::AdaptiveExecutionContext>(session, query);
+    auto ids = make<aq::QueryStageIdGenerator>();
+    auto shuffle = [&](PP child) {
+        auto result = make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(c::Expression::Children{k}, 2),
+            child, e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS, 64);
+        result->set_logical_link(logical); return result;
+    };
+    auto inner = shuffle(input); auto outer = shuffle(inner);
+    auto controller = make<CreationPlan>(outer, context, ids);
+    auto outcome = aq::MaterializationOutcome::from_signal(access, aq::NativeMaterializationSignal::create(), close_failure(access));
+    auto producer = aq::MaterializationProducerGuard::create(access, outcome); producer.success(native(TestValue{17}));
+    using Captures = std::tuple<e::PlanningBorrow<const aq::MaterializationOutcome>>;
+    auto handler = aq::ResultQueryStageExec::Handler::make(access, Captures{outcome},
+        +[](e::PlanningOwnerAccess &access, const Captures &captures, PP) {
+            return aq::MaterializationFuture(std::get<0>(captures));
+        });
+    auto result = controller->create_query_stages(handler, outer, true);
+    check(!result.all_child_stages_materialized && result.new_stages.size() == 1 && ids->current_id() == 1,
+        "only the innermost ready Exchange is created; no Result Stage yet");
+    auto first = cast<aq::ShuffleQueryStageExec>(result.new_stages[0]);
+    check(first && first->id() == 0 && first->plan()->children()[0] == input && !first->is_materialized(),
+        "ready source outcome does not imply published Stage materialization");
+    check(controller->events() == std::vector<int>({10,20,30}), "source optimize/post/runtime order");
+    auto next = controller->create_query_stages(handler, result.new_plan, false);
+    check(next.new_stages.empty() && !next.all_child_stages_materialized && ids->current_id() == 1,
+        "pending existing Stage prevents parent creation and is not returned as new");
+    auto publish = [&](e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) {
+        aq::ShuffleQueryStageCompletion::success(*stage, stage->outcome()->get_ready().get<aq::NativeMaterializationMapStats>());
+    };
+    publish(first);
+    result = controller->create_query_stages(handler, result.new_plan, false);
+    auto second = cast<aq::ShuffleQueryStageExec>(result.new_plan);
+    check(second && second->id() == 1 && result.new_stages.size() == 1 && !result.all_child_stages_materialized,
+        "parent Exchange is created after its child publication");
+    publish(second);
+    result = controller->create_query_stages(handler, result.new_plan, false);
+    auto final = cast<aq::ResultQueryStageExec>(result.new_plan);
+    check(final && final->id() == 2 && result.new_stages.size() == 1 && !result.all_child_stages_materialized,
+        "Result Stage is created only after no new Exchange stages and all children ready");
+    check(controller->events() == std::vector<int>({10,20,30,10,20,30,11,21}),
+        "final stage optimization uses the wrapper output mode");
+    auto submission = aq::ResultQueryStageSubmission::start(access, final); submission.publish();
+    next = controller->create_query_stages(handler, final, false);
+    check(next.all_child_stages_materialized && next.new_stages.empty() && next.new_plan == final,
+        "settled Result Stage is returned unchanged during the same action");
+    auto fresh = controller->create_query_stages(handler, final, true);
+    check(fresh.new_plan != final && fresh.new_stages[0]->id() == 3 && bool(fresh.new_plan->logical_link()),
+        "firstRun allocates a fresh Result Stage for a repeated action");
+    check(controller->events().size() == 8, "repeat Result creation bypasses re-optimizing its already optimized plan");
+    auto missing = shuffle(make<Input>(e::SparkPlan::Attributes{k}));
+    missing->unset_tag_value(e::SparkPlan::LOGICAL_PLAN_TAG);
+    // Remove the inherited tag from the child as well, so no source mapping exists.
+    missing->children()[0]->unset_tag_value(e::SparkPlan::LOGICAL_PLAN_INHERITED_TAG);
+    const auto before_missing = ids->current_id();
+    rejects([&] { controller->new_query_stage(missing); });
+    check(ids->current_id() == before_missing + 1, "source increments ID after construction and before logical-link assertion");
+    controller->bad_post(true); const auto before_bad = ids->current_id();
+    rejects([&] { controller->new_query_stage(inner); });
+    check(ids->current_id() == before_bad, "invalid post-stage root is rejected before allocating an ID");
+    controller->bad_post(false);
+    auto alternate = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
+    inner->set_tag_value(aq::AdaptiveSparkPlanExec::TEMP_LOGICAL_PLAN_TAG, LP(alternate));
+    auto temp = controller->new_query_stage(inner);
+    check(temp->logical_link() == alternate, "temporary logical link wins over ordinary link");
+    inner->unset_tag_value(aq::AdaptiveSparkPlanExec::TEMP_LOGICAL_PLAN_TAG);
+    auto failed = make_stage(500, input, c::Statistics(1));
+    auto failure = c::PlanningFailure::capture(access, std::make_exception_ptr(Error("creation failure identity")));
+    failed->publish_failure(failure);
+    bool preserved = false;
+    try { controller->create_non_result_query_stages(failed); }
+    catch (const Error &error) { preserved = std::string(error.what()) == "creation failure identity"; }
+    check(preserved, "failed existing Stage rethrows the original typed error before readiness");
+    // Fast reuse must avoid traversing the failed child at all.
+    auto reusable = cast<aq::ExchangeQueryStageExec>(controller->new_query_stage(inner));
+    auto reuse_context = make<aq::AdaptiveExecutionContext>(session, query);
+    auto reuse_controller = make<CreationPlan>(inner, reuse_context, make<aq::QueryStageIdGenerator>());
+    reuse_context->cache_stage(inner->canonicalized(), reusable);
+    auto cached_exchange = shuffle(failed);
+    check(cached_exchange->canonicalized()->fast_equals(*inner->canonicalized()), "failed child has the cached original canonical plan");
+    auto reused = reuse_controller->create_non_result_query_stages(cached_exchange);
+    check(reused.new_plan != reusable && reused.new_stages.size() == 1 &&
+        cast<aq::ShuffleQueryStageExec>(reused.new_plan)->runtime() == cast<aq::ShuffleQueryStageExec>(reusable)->runtime(),
+        "cache reuse allocates a new metadata Stage sharing the actual runtime and publication");
+    session->configuration()->set_conf_string("spark.sql.exchange.reuse", "false");
+    auto standalone = reuse_controller->create_non_result_query_stages(inner);
+    check(cast<aq::ShuffleQueryStageExec>(standalone.new_plan)->runtime() != cast<aq::ShuffleQueryStageExec>(reusable)->runtime(),
+        "disabled exchange reuse creates a distinct real Stage binding");
+    session->configuration()->set_conf_string("spark.sql.exchange.reuse", "true");
+    // A provider can insert a competing cache value after the initial miss.
+    auto context2 = make<aq::AdaptiveExecutionContext>(session, query);
+    auto ids2 = make<aq::QueryStageIdGenerator>();
+    auto racing = make<CreationPlan>(inner, context2, ids2); racing->competitor(reusable);
+    auto raced = racing->create_non_result_query_stages(inner);
+    check(ids2->current_id() == 2 && raced.new_stages[0]->id() == 1 &&
+        cast<aq::ShuffleQueryStageExec>(raced.new_plan)->runtime() == cast<aq::ShuffleQueryStageExec>(reusable)->runtime(),
+        "second cache check discards the fresh Stage then allocates the reuse ID in source order");
+    publish(cast<aq::ShuffleQueryStageExec>(reusable));
+    auto ready_reuse = reuse_controller->create_non_result_query_stages(inner);
+    check(ready_reuse.all_child_stages_materialized && ready_reuse.new_stages.empty(),
+        "already published cached Stage returns no new materialization work");
+    auto immediate_result = reuse_controller->create_query_stages(handler, inner, true);
+    check(bool(cast<aq::ResultQueryStageExec>(immediate_result.new_plan)) && immediate_result.new_stages.size() == 1,
+        "immediately materialized reuse creates Result Stage in the same source pass");
+    auto broadcast = make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(), input);
+    broadcast->set_logical_link(logical);
+    auto b = controller->create_non_result_query_stages(broadcast);
+    check(bool(cast<aq::BroadcastQueryStageExec>(b.new_plan)) && b.new_stages.size() == 1,
+        "Broadcast follows the same source readiness path with its typed runtime");
+    auto sibling_context = make<aq::AdaptiveExecutionContext>(session, query);
+    auto sibling_ids = make<aq::QueryStageIdGenerator>();
+    auto siblings = make<Input>(e::SparkPlan::Attributes{k}, e::SparkPlan::Children{inner, broadcast});
+    auto sibling_controller = make<CreationPlan>(siblings, sibling_context, sibling_ids);
+    auto accumulated = sibling_controller->create_non_result_query_stages(siblings);
+    check(accumulated.new_stages.size() == 2 && accumulated.new_stages[0]->id() == 0 &&
+        accumulated.new_stages[1]->id() == 1 && !accumulated.all_child_stages_materialized &&
+        bool(cast<aq::ShuffleQueryStageExec>(accumulated.new_stages[0])) &&
+        bool(cast<aq::BroadcastQueryStageExec>(accumulated.new_stages[1])),
+        "generic parent visits all siblings and preserves child/new Stage order");
+}
+
 // Upstream AdaptiveQueryExecSuite: empty-partition broadcast, SPARK-37753,
 // SPARK-35264. These are rule-level fixtures, not an adaptive execution oracle.
 void dynamic_join_selection() {
@@ -982,7 +1189,7 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
+        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
         stage_fixture::query_stage_id_scope();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

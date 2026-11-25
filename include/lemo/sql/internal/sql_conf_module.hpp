@@ -43,6 +43,7 @@ public:
     const Entry<double> join_reorder_card_weight;
     const Entry<bool> join_reorder_dp_star_filter;
     const Entry<double> star_schema_ft_ratio;
+    const Entry<bool> exchange_reuse_enabled;
     const Entry<bool> adaptive_execution_enabled;
     const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
     const Entry<int64_t> advisory_partition_size_in_bytes;
