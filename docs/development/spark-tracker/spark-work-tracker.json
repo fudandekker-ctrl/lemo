@@ -1662,6 +1662,47 @@
           "scope": "documentation passed；module_boundaries pre-existing two include violations；no C++ compile/product execution"
         }
       ]
+    },
+    {
+      "id": "CORE-COMMAND-SQL-EXECUTION",
+      "title": "翻译完整Command/完成结果/SQLMetrics/SQLExecution源码依赖包",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "AQE",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-COMMAND-SQL-EXECUTION",
+      "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：SQLExecution.scala、commands.scala、DataWritingCommand.scala、V2CommandExec.scala、CommandResult.scala/CommandResultExec.scala、SQLMetrics.scala、BasicWriteStatsTracker.scala及SparkPlan collection职责。",
+      "goal": "保留源执行ID/root/registry、命令成功lazy与QE失败缓存的不同边界、完成原生结果、真实Context事件及Task指标身份；DuckDB承担计算和批次。",
+      "acceptance": "固定整合制品完成集中编译、匹配产品场景与独立review；实现/验证/生产适用域分别记录，通用collector/Union/PG缺口不得由fixture关闭。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "共享工作区未commit/push；远端main新增8提交待merge，本批未发布。",
+      "next": "先修正正式prepare的SDK聚合builtin头准备，再合并远端变动并对固定制品集中验证。",
+      "note": "SQLExecution ID/root/registry/配置/事件及QE eager ALL/NON_ROOT/SKIP已落；CommandResult/Executed/DataWriting/V2、SQLMetric与写统计、真实native完成结果/分区RDD及独立测试已落。本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。 非默认shuffle cleanup、Session tags/artifacts、完整UI/监听consumer及具体V1/V2 writer/provider仍保留缺口。",
+      "documents": [
+        "docs/reference/spark-plan.md#sql-command-execution",
+        "docs/reference/spark-plan.md#command-execution-validation"
+      ],
+      "related_task_ids": [
+        "OPERATOR-CommandResultExec",
+        "OPERATOR-ExecutedCommandExec",
+        "OPERATOR-DataWritingCommandExec"
+      ],
+      "depends_on": [
+        "CORE-EXECUTION-PREPARATIONS"
+      ],
+      "reports": [
+        {
+          "path": "runs/dev-prepare/20261125-spark-command-batch-build/report.json",
+          "status": "environment-failure",
+          "scope": "正式prepare配置失败；SDK缺聚合builtin头；零产品C++编译、零产品测试执行。"
+        }
+      ]
     }
   ],
   "states": [
@@ -5045,15 +5086,15 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "修正正式SDK聚合头准备后，对固定整合制品集中编译、测试与独立review；保留具体provider/通用collector/Union/PG缺口。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：CommandResult包装已执行命令的结果；ExecutedCommand仅一次运行副作用并缓存结果；MultiResult只执行最后child（无child为空）。；实际已有：PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。；确认缺口：QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。；待核：对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。；依据：src/execution/query_execution.cpp:523、src/execution/spark_planner.cpp:34、src/execution/spark_plan.cpp:126、src/frontend/pg/runtime.c:207；本轮静态复核，未修改实现或运行测试。",
+        "note": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "本批共享工作区未commit/push；远端main新增8个提交待合并，未发布本批。",
         "accepted": false,
         "documents": [
-          "/Users/dekker/.codex/worktrees/d3da/cspark/docs/reference/spark-plan.md#operator-migration-register",
+          "docs/reference/spark-plan.md#sql-command-execution",
           "https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/CommandResultExec.scala#L34"
         ],
         "depends_on": [],
@@ -5061,32 +5102,35 @@
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/CommandResultExec.scala:34",
         "implementation_files": [
-          "src/execution/query_execution.cpp",
-          "src/execution/spark_planner.cpp",
-          "src/execution/spark_plan.cpp",
-          "src/frontend/pg/runtime.c"
+          "src/execution/command_result.cpp",
+          "src/execution/command_result_exec.cpp",
+          "src/spark_task/completed_result.cpp"
         ],
-        "completed_scope": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。",
+        "completed_scope": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。",
         "goal": "承接 CommandResultExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。"
+          "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。"
         ],
         "pending_verification": [
-          "对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。"
+          "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
         ],
         "consumers": [
-          "src/execution/query_execution.cpp:523",
-          "src/execution/spark_planner.cpp:34",
-          "src/execution/spark_plan.cpp:126",
-          "src/frontend/pg/runtime.c:207"
+          "src/execution/query_execution.cpp",
+          "src/execution/spark_strategies.cpp",
+          "src/execution/command_result.cpp",
+          "src/execution/command_result_exec.cpp",
+          "src/spark_task/completed_result.cpp"
         ],
         "existing_validation": [],
-        "test_sources": [],
+        "test_sources": [
+          "tests/execution/command_result_test.cpp",
+          "tests/duckdb/completed_plan_result_test.cpp"
+        ],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "HEAD 产品源码；文档包含已有未提交修改，未改产品实现",
+          "snapshot": "当前未提交Command/结果/SQLExecution源码批次；非产品验收",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -5128,8 +5172,8 @@
             ]
           },
           "previous_status": "待讨论",
-          "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "已有底座，算子主链未接：PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。 尚缺：QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
+          "method": "对照实际源码与正式prepare报告维护状态；未新增构建/测试/review",
+          "status_basis": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
           "name_search": {
             "src": [],
             "include": [],
@@ -5139,75 +5183,37 @@
           "upstream_test_navigation": []
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。 QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "已确认源码主体，未编译验收",
+          "at": "2026-11-25",
+          "basis": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。",
+          "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
         },
         "status_revision": {
-          "at": "2026-11-25T18:35:47+08:00",
-          "previous": "方案成型",
-          "current": "待讨论",
-          "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
+          "at": "2026-11-25",
+          "previous": "待讨论",
+          "current": "方案成型",
+          "reason": "实际源码主体及调用方已落地，本批未发布/未验收。"
         },
         "basic_followup": {
-          "kind": "已有底座，算子主链未接",
+          "kind": "源码包已落地，生产完整域未闭合",
           "source_contract": "CommandResult包装已执行命令的结果；ExecutedCommand仅一次运行副作用并缓存结果；MultiResult只执行最后child（无child为空）。",
-          "existing": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。",
-          "confirmed_gap": "QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
+          "existing": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。",
+          "confirmed_gap": "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "evidence": [
             {
-              "path": "src/execution/query_execution.cpp",
-              "line": 523,
-              "symbol_or_gate": "eager CommandResult/native command collection unavailable",
-              "excerpt": "    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))\n        throw UnsupportedQueryExecutionPath(\"eager CommandResult/native command collection unavailable\");\n    return plan;\n}\nPlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }\nQueryExecution::PhysicalRules QueryExecution::preparations() const {",
-              "file_sha256": "66dfa8d0916f597cae94ff9176d52b12856329e31593cf29ee537cafe9853659"
+              "path": "src/execution/command_result.cpp",
+              "symbol_or_gate": "本批实际源码，未编译"
             },
             {
-              "path": "src/execution/spark_planner.cpp",
-              "line": 34,
-              "symbol_or_gate": "SparkPlanner::prepare_planner",
-              "excerpt": "}\nSparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, SparkPlannerSettings settings,\n        SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {\n    if (!experimental) throw std::invalid_argument(\"SparkPlanner requires ExperimentalMethods\");\n    if (settings.join_selection.join_selection.num_shuffle_partitions <= 0 ||\n        (settings.leaf_node_default_parallelism && *settings.leaf_node_default_parallelism <= 0))",
-              "file_sha256": "c531a676a33a4a35e8df69f45479bf6b425c929e9ed831a55ec265ef8b301332"
+              "path": "src/execution/command_result_exec.cpp",
+              "symbol_or_gate": "本批实际源码，未编译"
             },
             {
-              "path": "src/execution/spark_plan.cpp",
-              "line": 126,
-              "symbol_or_gate": "PlanningRDD::Ptr SparkPlan::execute()",
-              "excerpt": "}\nPlanningRDD::Ptr SparkPlan::execute() const {\n    return execute_query([&] { reject_canonicalized_execution(); return execute_rdd_.get([&] { fields_.get<2>() = true; return do_execute(); }); });\n}\nPlanningRDD::Ptr SparkPlan::execute_columnar() const {\n    return execute_query([&] { reject_canonicalized_execution(); return execute_columnar_rdd_.get([&] { fields_.get<2>() = true; return do_execute_columnar(); }); });",
-              "file_sha256": "fb352196ae762247e8e973fd1352cff1c1f9c483505649c37ff4c7be7110f25b"
-            },
-            {
-              "path": "src/frontend/pg/runtime.c",
-              "line": 207,
-              "symbol_or_gate": "static const PortalEngineMethods methods",
-              "excerpt": "}\nstatic const PortalEngineMethods methods={.start=start,.run=run,.cleanup=portal_cleanup,.explain=explain};\nvoid lemo_pg_register_runtime(void) {portal_engine_methods=&methods;}",
-              "file_sha256": "ad74a6c47c558ea9c07733ccafec2c00b2f98c9f5455c90827ef89ce4d4b9a08"
+              "path": "src/spark_task/completed_result.cpp",
+              "symbol_or_gate": "本批实际源码，未编译"
             }
           ],
-          "pending": "对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/CommandResultExec.scala",
-          "upstream_line": 34,
-          "upstream_body_sha256": "8b0d97869b006852abe062aaed2aee03a6367bb83c90bfe97fbc2541d1e574a5",
-          "upstream_entry_points": [
-            {
-              "line": 40,
-              "text": "\"numOutputRows\" -> SQLMetrics.createMetric(sparkContext, \"number of output rows\"))"
-            },
-            {
-              "line": 48,
-              "text": "val proj = UnsafeProjection.create(output, output)"
-            },
-            {
-              "line": 63,
-              "text": "override def doExecute(): RDD[InternalRow] = {"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "pending": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
         }
       },
       {
@@ -6648,9 +6654,9 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "next": "按固定MultiResultExec源码形成独立完整模块；本批Command包不包含其实现。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：CommandResult包装已执行命令的结果；ExecutedCommand仅一次运行副作用并缓存结果；MultiResult只执行最后child（无child为空）。；实际已有：PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。；确认缺口：QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。；待核：对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。；依据：src/execution/query_execution.cpp:523、src/execution/spark_planner.cpp:34、src/execution/spark_plan.cpp:126、src/frontend/pg/runtime.c:207；本轮静态复核，未修改实现或运行测试。",
+        "note": "SQL scripting/MultiResultExec尚缺最后child执行、空children及失败重入合同。通用CommandResult/Executed/QE eager骨架本批已落地，未编译验收；不能再据旧COMMAND拒绝判定所有命令未接。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -6672,7 +6678,7 @@
         "goal": "承接 MultiResultExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。"
+          "MultiResultExec本体及其SQL scripting消费者尚未翻译。"
         ],
         "pending_verification": [
           "对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。"
@@ -6712,7 +6718,7 @@
           },
           "previous_status": "待讨论",
           "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "已有底座，算子主链未接：PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。 尚缺：QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
+          "status_basis": "SQL scripting/MultiResultExec尚缺最后child执行、空children及失败重入合同。通用CommandResult/Executed/QE eager骨架本批已落地，未编译验收；不能再据旧COMMAND拒绝判定所有命令未接。",
           "name_search": {
             "src": [],
             "include": [],
@@ -6724,7 +6730,7 @@
         "basic_implementation": {
           "classification": "已有底座，算子主链未接",
           "at": "2026-11-25T18:44:55+08:00",
-          "basis": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。 QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
+          "basis": "SQL scripting/MultiResultExec尚缺最后child执行、空children及失败重入合同。通用CommandResult/Executed/QE eager骨架本批已落地，未编译验收；不能再据旧COMMAND拒绝判定所有命令未接。",
           "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
         },
         "status_revision": {
@@ -6737,37 +6743,8 @@
           "kind": "已有底座，算子主链未接",
           "source_contract": "CommandResult包装已执行命令的结果；ExecutedCommand仅一次运行副作用并缓存结果；MultiResult只执行最后child（无child为空）。",
           "existing": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。",
-          "confirmed_gap": "QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
-          "evidence": [
-            {
-              "path": "src/execution/query_execution.cpp",
-              "line": 523,
-              "symbol_or_gate": "eager CommandResult/native command collection unavailable",
-              "excerpt": "    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))\n        throw UnsupportedQueryExecutionPath(\"eager CommandResult/native command collection unavailable\");\n    return plan;\n}\nPlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }\nQueryExecution::PhysicalRules QueryExecution::preparations() const {",
-              "file_sha256": "66dfa8d0916f597cae94ff9176d52b12856329e31593cf29ee537cafe9853659"
-            },
-            {
-              "path": "src/execution/spark_planner.cpp",
-              "line": 34,
-              "symbol_or_gate": "SparkPlanner::prepare_planner",
-              "excerpt": "}\nSparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, SparkPlannerSettings settings,\n        SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {\n    if (!experimental) throw std::invalid_argument(\"SparkPlanner requires ExperimentalMethods\");\n    if (settings.join_selection.join_selection.num_shuffle_partitions <= 0 ||\n        (settings.leaf_node_default_parallelism && *settings.leaf_node_default_parallelism <= 0))",
-              "file_sha256": "c531a676a33a4a35e8df69f45479bf6b425c929e9ed831a55ec265ef8b301332"
-            },
-            {
-              "path": "src/execution/spark_plan.cpp",
-              "line": 126,
-              "symbol_or_gate": "PlanningRDD::Ptr SparkPlan::execute()",
-              "excerpt": "}\nPlanningRDD::Ptr SparkPlan::execute() const {\n    return execute_query([&] { reject_canonicalized_execution(); return execute_rdd_.get([&] { fields_.get<2>() = true; return do_execute(); }); });\n}\nPlanningRDD::Ptr SparkPlan::execute_columnar() const {\n    return execute_query([&] { reject_canonicalized_execution(); return execute_columnar_rdd_.get([&] { fields_.get<2>() = true; return do_execute_columnar(); }); });",
-              "file_sha256": "fb352196ae762247e8e973fd1352cff1c1f9c483505649c37ff4c7be7110f25b"
-            },
-            {
-              "path": "src/frontend/pg/runtime.c",
-              "line": 207,
-              "symbol_or_gate": "static const PortalEngineMethods methods",
-              "excerpt": "}\nstatic const PortalEngineMethods methods={.start=start,.run=run,.cleanup=portal_cleanup,.explain=explain};\nvoid lemo_pg_register_runtime(void) {portal_engine_methods=&methods;}",
-              "file_sha256": "ad74a6c47c558ea9c07733ccafec2c00b2f98c9f5455c90827ef89ce4d4b9a08"
-            }
-          ],
+          "confirmed_gap": "MultiResultExec本体及其SQL scripting消费者尚未翻译。",
+          "evidence": [],
           "pending": "对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。",
           "at": "2026-11-25T18:44:55+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
@@ -11628,15 +11605,15 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "修正正式SDK聚合头准备后，对固定整合制品集中编译、测试与独立review；保留具体provider/通用collector/Union/PG缺口。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：CommandResult包装已执行命令的结果；ExecutedCommand仅一次运行副作用并缓存结果；MultiResult只执行最后child（无child为空）。；实际已有：PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。；确认缺口：QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。；待核：对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。；依据：src/execution/query_execution.cpp:523、src/execution/spark_planner.cpp:34、src/execution/spark_plan.cpp:126、src/frontend/pg/runtime.c:207；本轮静态复核，未修改实现或运行测试。",
+        "note": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "本批共享工作区未commit/push；远端main新增8个提交待合并，未发布本批。",
         "accepted": false,
         "documents": [
-          "/Users/dekker/.codex/worktrees/d3da/cspark/docs/reference/spark-plan.md#operator-migration-register",
+          "docs/reference/spark-plan.md#sql-command-execution",
           "https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala#L64"
         ],
         "depends_on": [],
@@ -11644,32 +11621,35 @@
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:64",
         "implementation_files": [
+          "src/execution/command/executed_command_exec.cpp",
           "src/execution/query_execution.cpp",
-          "src/execution/spark_planner.cpp",
-          "src/execution/spark_plan.cpp",
-          "src/frontend/pg/runtime.c"
+          "src/execution/spark_strategies.cpp"
         ],
-        "completed_scope": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。",
+        "completed_scope": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。",
         "goal": "承接 ExecutedCommandExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。"
+          "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。"
         ],
         "pending_verification": [
-          "对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。"
+          "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
         ],
         "consumers": [
-          "src/execution/query_execution.cpp:523",
-          "src/execution/spark_planner.cpp:34",
-          "src/execution/spark_plan.cpp:126",
-          "src/frontend/pg/runtime.c:207"
+          "src/execution/query_execution.cpp",
+          "src/execution/spark_strategies.cpp",
+          "src/execution/command/executed_command_exec.cpp",
+          "src/execution/query_execution.cpp",
+          "src/execution/spark_strategies.cpp"
         ],
         "existing_validation": [],
-        "test_sources": [],
+        "test_sources": [
+          "tests/execution/command_exec_test.cpp",
+          "tests/execution/sql_execution_test.cpp"
+        ],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "HEAD 产品源码；文档包含已有未提交修改，未改产品实现",
+          "snapshot": "当前未提交Command/结果/SQLExecution源码批次；非产品验收",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -11708,8 +11688,8 @@
             ]
           },
           "previous_status": "待讨论",
-          "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "已有底座，算子主链未接：PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。 尚缺：QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
+          "method": "对照实际源码与正式prepare报告维护状态；未新增构建/测试/review",
+          "status_basis": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
           "name_search": {
             "src": [],
             "include": [],
@@ -11719,75 +11699,37 @@
           "upstream_test_navigation": []
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。 QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "已确认源码主体，未编译验收",
+          "at": "2026-11-25",
+          "basis": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。",
+          "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
         },
         "status_revision": {
-          "at": "2026-11-25T18:35:47+08:00",
-          "previous": "方案成型",
-          "current": "待讨论",
-          "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
+          "at": "2026-11-25",
+          "previous": "待讨论",
+          "current": "方案成型",
+          "reason": "实际源码主体及调用方已落地，本批未发布/未验收。"
         },
         "basic_followup": {
-          "kind": "已有底座，算子主链未接",
+          "kind": "源码包已落地，生产完整域未闭合",
           "source_contract": "CommandResult包装已执行命令的结果；ExecutedCommand仅一次运行副作用并缓存结果；MultiResult只执行最后child（无child为空）。",
-          "existing": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。",
-          "confirmed_gap": "QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
+          "existing": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。",
+          "confirmed_gap": "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "evidence": [
             {
+              "path": "src/execution/command/executed_command_exec.cpp",
+              "symbol_or_gate": "本批实际源码，未编译"
+            },
+            {
               "path": "src/execution/query_execution.cpp",
-              "line": 523,
-              "symbol_or_gate": "eager CommandResult/native command collection unavailable",
-              "excerpt": "    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))\n        throw UnsupportedQueryExecutionPath(\"eager CommandResult/native command collection unavailable\");\n    return plan;\n}\nPlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }\nQueryExecution::PhysicalRules QueryExecution::preparations() const {",
-              "file_sha256": "66dfa8d0916f597cae94ff9176d52b12856329e31593cf29ee537cafe9853659"
+              "symbol_or_gate": "本批实际源码，未编译"
             },
             {
-              "path": "src/execution/spark_planner.cpp",
-              "line": 34,
-              "symbol_or_gate": "SparkPlanner::prepare_planner",
-              "excerpt": "}\nSparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, SparkPlannerSettings settings,\n        SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {\n    if (!experimental) throw std::invalid_argument(\"SparkPlanner requires ExperimentalMethods\");\n    if (settings.join_selection.join_selection.num_shuffle_partitions <= 0 ||\n        (settings.leaf_node_default_parallelism && *settings.leaf_node_default_parallelism <= 0))",
-              "file_sha256": "c531a676a33a4a35e8df69f45479bf6b425c929e9ed831a55ec265ef8b301332"
-            },
-            {
-              "path": "src/execution/spark_plan.cpp",
-              "line": 126,
-              "symbol_or_gate": "PlanningRDD::Ptr SparkPlan::execute()",
-              "excerpt": "}\nPlanningRDD::Ptr SparkPlan::execute() const {\n    return execute_query([&] { reject_canonicalized_execution(); return execute_rdd_.get([&] { fields_.get<2>() = true; return do_execute(); }); });\n}\nPlanningRDD::Ptr SparkPlan::execute_columnar() const {\n    return execute_query([&] { reject_canonicalized_execution(); return execute_columnar_rdd_.get([&] { fields_.get<2>() = true; return do_execute_columnar(); }); });",
-              "file_sha256": "fb352196ae762247e8e973fd1352cff1c1f9c483505649c37ff4c7be7110f25b"
-            },
-            {
-              "path": "src/frontend/pg/runtime.c",
-              "line": 207,
-              "symbol_or_gate": "static const PortalEngineMethods methods",
-              "excerpt": "}\nstatic const PortalEngineMethods methods={.start=start,.run=run,.cleanup=portal_cleanup,.explain=explain};\nvoid lemo_pg_register_runtime(void) {portal_engine_methods=&methods;}",
-              "file_sha256": "ad74a6c47c558ea9c07733ccafec2c00b2f98c9f5455c90827ef89ce4d4b9a08"
+              "path": "src/execution/spark_strategies.cpp",
+              "symbol_or_gate": "本批实际源码，未编译"
             }
           ],
-          "pending": "对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala",
-          "upstream_line": 64,
-          "upstream_body_sha256": "c6b65144615b195bc920b8ccd090c7aac0c210cabb3f8d48332d607c5000b81b",
-          "upstream_entry_points": [
-            {
-              "line": 78,
-              "text": "val converter = CatalystTypeConverters.createToCatalystConverter(schema)"
-            },
-            {
-              "line": 79,
-              "text": "cmd.run(session).map(converter(_).asInstanceOf[InternalRow])"
-            },
-            {
-              "line": 98,
-              "text": "protected override def doExecute(): RDD[InternalRow] = {"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "pending": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
         }
       },
       {
@@ -11797,16 +11739,15 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "修正正式SDK聚合头准备后，对固定整合制品集中编译、测试与独立review；保留具体provider/通用collector/Union/PG缺口。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源写入/行级操作有各自query→writer task→commit/abort或row-level/cardinality合同；CTAS/RTAS还包含建表或staged publication。；实际已有：现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。；确认缺口：SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。；待核：按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。；依据：src/frontend/pg/plan_adapter.c:1913、src/frontend/pg/plan_adapter.c:1914、src/execution/spark_plan.cpp:167、src/cli/cluster.cpp:1220、src/worker/fragment_execution.cpp:48、src/execution/query_execution.cpp:523、src/execution/spark_planner.cpp:34；本轮静态复核，未修改实现或运行测试。",
+        "note": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "本批共享工作区未commit/push；远端main新增8个提交待合并，未发布本批。",
         "accepted": false,
         "documents": [
-          "/Users/dekker/.codex/worktrees/d3da/cspark/docs/reference/spark-plan.md#operator-migration-register",
-          "https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala#L110",
+          "docs/reference/spark-plan.md#sql-command-execution",
           "/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-registered-consumers-r5/report.json"
         ],
         "depends_on": [],
@@ -11814,31 +11755,25 @@
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:110",
         "implementation_files": [
-          "src/frontend/pg/plan_adapter.c",
-          "src/execution/spark_plan.cpp",
-          "src/cli/cluster.cpp",
-          "src/worker/fragment_execution.cpp",
-          "src/execution/query_execution.cpp",
-          "src/execution/spark_planner.cpp"
+          "src/execution/command/data_writing_command.cpp",
+          "src/execution/command/data_writing_command_exec.cpp",
+          "src/execution/datasources/basic_write_job_stats_tracker.cpp"
         ],
-        "completed_scope": "现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。 实际写入回调将输入规划显式固定为PlanningEngine::DuckDB（受管表与旧internal分支均如此），未走当前Spark读规划。",
+        "completed_scope": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。",
         "goal": "承接 DataWritingCommandExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。"
+          "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。"
         ],
         "pending_verification": [
-          "按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。"
+          "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
         ],
         "consumers": [
-          "src/frontend/pg/plan_adapter.c:1913",
-          "src/frontend/pg/plan_adapter.c:1914",
-          "src/execution/spark_plan.cpp:167",
-          "src/cli/cluster.cpp:1220",
-          "src/worker/fragment_execution.cpp:48",
-          "src/execution/query_execution.cpp:523",
-          "src/execution/spark_planner.cpp:34",
-          "src/cli/cluster.cpp:1298"
+          "src/execution/query_execution.cpp",
+          "src/execution/spark_strategies.cpp",
+          "src/execution/command/data_writing_command.cpp",
+          "src/execution/command/data_writing_command_exec.cpp",
+          "src/execution/datasources/basic_write_job_stats_tracker.cpp"
         ],
         "existing_validation": [
           {
@@ -11850,12 +11785,13 @@
           }
         ],
         "test_sources": [
-          "tests/cli/native_insert_contract_test.cpp"
+          "tests/execution/command_exec_test.cpp",
+          "tests/execution/sql_metrics_test.cpp"
         ],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "HEAD 产品源码；文档包含已有未提交修改，未改产品实现",
+          "snapshot": "当前未提交Command/结果/SQLExecution源码批次；非产品验收",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -11896,8 +11832,8 @@
             ]
           },
           "previous_status": "待讨论",
-          "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "已有底座，算子主链未接：现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。 尚缺：SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。",
+          "method": "对照实际源码与正式prepare报告维护状态；未新增构建/测试/review",
+          "status_basis": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
           "name_search": {
             "src": [],
             "include": [],
@@ -11912,103 +11848,37 @@
           ]
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。 SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "已确认源码主体，未编译验收",
+          "at": "2026-11-25",
+          "basis": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。",
+          "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
         },
         "status_revision": {
-          "at": "2026-11-25T18:35:47+08:00",
-          "previous": "方案成型",
-          "current": "待讨论",
-          "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
+          "at": "2026-11-25",
+          "previous": "待讨论",
+          "current": "方案成型",
+          "reason": "实际源码主体及调用方已落地，本批未发布/未验收。"
         },
         "basic_followup": {
-          "kind": "已有底座，算子主链未接",
+          "kind": "源码包已落地，生产完整域未闭合",
           "source_contract": "源写入/行级操作有各自query→writer task→commit/abort或row-level/cardinality合同；CTAS/RTAS还包含建表或staged publication。",
-          "existing": "现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。 实际写入回调将输入规划显式固定为PlanningEngine::DuckDB（受管表与旧internal分支均如此），未走当前Spark读规划。",
-          "confirmed_gap": "SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。",
+          "existing": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。",
+          "confirmed_gap": "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "evidence": [
             {
-              "path": "src/frontend/pg/plan_adapter.c",
-              "line": 1913,
-              "symbol_or_gate": "if(q->commandType==CMD_DELETE",
-              "excerpt": "    check_function_permissions(q->externalFunctionChecks);\n    if(q->commandType==CMD_DELETE || q->commandType==CMD_UPDATE)return plan_cow_write(q);\n    if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);\n    if(XactIsoLevel!=XACT_READ_COMMITTED)lemo_pg_unsupported(\"native business reads require READ COMMITTED\");\n    if(IsTransactionBlock() && !XactReadOnly)\n        ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg(\"lemo business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data\")));",
-              "file_sha256": "1be822d05363c5a2e5952e8110aec71652429b50bc1dcaafcf39aeade8422ef7"
+              "path": "src/execution/command/data_writing_command.cpp",
+              "symbol_or_gate": "本批实际源码，未编译"
             },
             {
-              "path": "src/frontend/pg/plan_adapter.c",
-              "line": 1914,
-              "symbol_or_gate": "return plan_insert",
-              "excerpt": "    if(q->commandType==CMD_DELETE || q->commandType==CMD_UPDATE)return plan_cow_write(q);\n    if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);\n    if(XactIsoLevel!=XACT_READ_COMMITTED)lemo_pg_unsupported(\"native business reads require READ COMMITTED\");\n    if(IsTransactionBlock() && !XactReadOnly)\n        ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg(\"lemo business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data\")));\n    ExecCheckPermissions(q->rtable,q->rteperminfos,true);",
-              "file_sha256": "1be822d05363c5a2e5952e8110aec71652429b50bc1dcaafcf39aeade8422ef7"
+              "path": "src/execution/command/data_writing_command_exec.cpp",
+              "symbol_or_gate": "本批实际源码，未编译"
             },
             {
-              "path": "src/execution/spark_plan.cpp",
-              "line": 167,
-              "symbol_or_gate": "SparkPlan::do_execute_write",
-              "excerpt": "std::any SparkPlan::do_execute_broadcast() const { throw std::logic_error(\"doExecuteBroadcast is not implemented for \" + node_name()); }\nSparkPlan::WriteRDDPtr SparkPlan::do_execute_write(const WriteFilesSpec &) const { throw c::CatalystInternalError(\"Write support mismatch: \" + node_name(), origin()); }\nvoid SparkPlan::cleanup_resources() const { for (const auto &child : children()) child->cleanup_resources(); }\nstd::string SparkPlan::format_field(const std::string &name, const Attributes &attributes) {\n    if (attributes.empty()) return name + \": []\";\n    std::string result = name + \" [\" + std::to_string(attributes.size()) + \"]: [\";",
-              "file_sha256": "fb352196ae762247e8e973fd1352cff1c1f9c483505649c37ff4c7be7110f25b"
-            },
-            {
-              "path": "src/cli/cluster.cpp",
-              "line": 1220,
-              "symbol_or_gate": "const auto &target=*statement.insert_target",
-              "excerpt": "                check_cancelled();authorize(principal);lemo::validate_statement(statement);\n                const auto &target=*statement.insert_target;\n                if (!iceberg_metadata && (pg_receipt || statement.cow_delete || !statement.rewrite_files.empty()))\n                    throw lemo::ClusterQueryError(\"0A000\", \"client write operation requires managed Iceberg\");\n                if(!iceberg_metadata && (!statement.overwrite_partitions.empty() || statement.overwrite_scope))\n                    throw lemo::ClusterQueryError(\"0A000\",\"partition overwrite requires a managed Iceberg table\");",
-              "file_sha256": "bdc8a227e72e6c0d7e55b855e63e23abb4b431eafb82d2521eb91f472a0a3d5c"
-            },
-            {
-              "path": "src/worker/fragment_execution.cpp",
-              "line": 48,
-              "symbol_or_gate": "class IdentityTableWriter",
-              "excerpt": "// Iceberg partition value. Partition values come from the validated Parquet.\nclass IdentityTableWriter {\n    using BatchKey = std::variant<std::monostate, int64_t, uint64_t, duckdb::hugeint_t, std::string_view>;\n    using Key = std::variant<std::monostate, int64_t, uint64_t, duckdb::hugeint_t, std::string>;\n    struct Active {\n        uint32_t index;",
-              "file_sha256": "7d33d4297774a8d0582c97ec9461f0fc6f189c1c643c4a7d3e30e846df202daa"
-            },
-            {
-              "path": "src/execution/query_execution.cpp",
-              "line": 523,
-              "symbol_or_gate": "eager CommandResult/native command collection unavailable",
-              "excerpt": "    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))\n        throw UnsupportedQueryExecutionPath(\"eager CommandResult/native command collection unavailable\");\n    return plan;\n}\nPlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }\nQueryExecution::PhysicalRules QueryExecution::preparations() const {",
-              "file_sha256": "66dfa8d0916f597cae94ff9176d52b12856329e31593cf29ee537cafe9853659"
-            },
-            {
-              "path": "src/execution/spark_planner.cpp",
-              "line": 34,
-              "symbol_or_gate": "SparkPlanner::prepare_planner",
-              "excerpt": "}\nSparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, SparkPlannerSettings settings,\n        SparkPlannerBackend::Ptr backend, PlanningBorrow<const sql::ExperimentalMethods> experimental) {\n    if (!experimental) throw std::invalid_argument(\"SparkPlanner requires ExperimentalMethods\");\n    if (settings.join_selection.join_selection.num_shuffle_partitions <= 0 ||\n        (settings.leaf_node_default_parallelism && *settings.leaf_node_default_parallelism <= 0))",
-              "file_sha256": "c531a676a33a4a35e8df69f45479bf6b425c929e9ed831a55ec265ef8b301332"
-            },
-            {
-              "path": "src/cli/cluster.cpp",
-              "line": 1298,
-              "symbol_or_gate": "principal, check_cancelled, delete_equality, statement.rewrite_files,false,PlanningEngine::DuckDB);",
-              "excerpt": "                    auto plan = lower_with_scope(statement.query, statement.rewrite_files.empty() ? partitions : 1,\n                        principal, check_cancelled, delete_equality, statement.rewrite_files,false,PlanningEngine::DuckDB);\n                    const auto lifecycle=plan.lifecycle;\n                    try {\n                    lemo::plan_table_output(plan, base.schema, statement.cow_update);",
-              "file_sha256": "bdc8a227e72e6c0d7e55b855e63e23abb4b431eafb82d2521eb91f472a0a3d5c"
+              "path": "src/execution/datasources/basic_write_job_stats_tracker.cpp",
+              "symbol_or_gate": "本批实际源码，未编译"
             }
           ],
-          "pending": "按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala",
-          "upstream_line": 110,
-          "upstream_body_sha256": "8b9b9337ad798211a004b29bf1cb0dedca672e0bfc08084e6eb05e17d827b790",
-          "upstream_entry_points": [
-            {
-              "line": 116,
-              "text": "val converter = CatalystTypeConverters.createToCatalystConverter(schema)"
-            },
-            {
-              "line": 117,
-              "text": "val rows = cmd.run(session, child)"
-            },
-            {
-              "line": 139,
-              "text": "protected override def doExecute(): RDD[InternalRow] = {"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "pending": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
         }
       },
       {
@@ -28577,6 +28447,47 @@
             "scope": "documentation passed；module_boundaries pre-existing two include violations；no C++ compile/product execution"
           }
         ]
+      },
+      {
+        "id": "CORE-COMMAND-SQL-EXECUTION",
+        "title": "翻译完整Command/完成结果/SQLMetrics/SQLExecution源码依赖包",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-AQE",
+        "component": "AQE",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-COMMAND-SQL-EXECUTION",
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：SQLExecution.scala、commands.scala、DataWritingCommand.scala、V2CommandExec.scala、CommandResult.scala/CommandResultExec.scala、SQLMetrics.scala、BasicWriteStatsTracker.scala及SparkPlan collection职责。",
+        "goal": "保留源执行ID/root/registry、命令成功lazy与QE失败缓存的不同边界、完成原生结果、真实Context事件及Task指标身份；DuckDB承担计算和批次。",
+        "acceptance": "固定整合制品完成集中编译、匹配产品场景与独立review；实现/验证/生产适用域分别记录，通用collector/Union/PG缺口不得由fixture关闭。",
+        "status": "方案成型",
+        "published": false,
+        "accepted": false,
+        "delivery": "共享工作区未commit/push；远端main新增8提交待merge，本批未发布。",
+        "next": "先修正正式prepare的SDK聚合builtin头准备，再合并远端变动并对固定制品集中验证。",
+        "note": "SQLExecution ID/root/registry/配置/事件及QE eager ALL/NON_ROOT/SKIP已落；CommandResult/Executed/DataWriting/V2、SQLMetric与写统计、真实native完成结果/分区RDD及独立测试已落。本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。 非默认shuffle cleanup、Session tags/artifacts、完整UI/监听consumer及具体V1/V2 writer/provider仍保留缺口。",
+        "documents": [
+          "docs/reference/spark-plan.md#sql-command-execution",
+          "docs/reference/spark-plan.md#command-execution-validation"
+        ],
+        "related_task_ids": [
+          "OPERATOR-CommandResultExec",
+          "OPERATOR-ExecutedCommandExec",
+          "OPERATOR-DataWritingCommandExec"
+        ],
+        "depends_on": [
+          "CORE-EXECUTION-PREPARATIONS"
+        ],
+        "reports": [
+          {
+            "path": "runs/dev-prepare/20261125-spark-command-batch-build/report.json",
+            "status": "environment-failure",
+            "scope": "正式prepare配置失败；SDK缺聚合builtin头；零产品C++编译、零产品测试执行。"
+          }
+        ]
       }
     ],
     "legacy_entries": [
@@ -28887,11 +28798,15 @@
           "source_line": 34,
           "source_blob": "348927bc71708956a4e658ed801ea34c5eedac1f",
           "group": "关系/执行节点",
-          "implementation_files": [],
-          "translation": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。",
-          "execution": "src/execution/query_execution.cpp:523；src/execution/spark_planner.cpp:34；src/execution/spark_plan.cpp:126；src/frontend/pg/runtime.c:207",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。 待核：对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。",
+          "implementation_files": [
+            "src/execution/command_result.cpp",
+            "src/execution/command_result_exec.cpp",
+            "src/spark_task/completed_result.cpp"
+          ],
+          "translation": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。",
+          "execution": "src/execution/command_result.cpp；src/execution/command_result_exec.cpp；src/spark_task/completed_result.cpp",
+          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "remaining": "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "issue": "OPERATOR-CommandResultExec",
           "parents": [
             "LeafExecNode",
@@ -28901,12 +28816,11 @@
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
           "scope": "required",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。 QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "已确认源码主体，未编译验收",
+            "basis": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。",
+            "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "源码包已落地，生产完整域未闭合"
         },
         {
           "name": "RowDataSourceScanExec",
@@ -29172,10 +29086,10 @@
           "source_blob": "c2b12b053c9279d08340a3276acabcc77a7c3093",
           "group": "关系/执行节点",
           "implementation_files": [],
-          "translation": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。",
+          "translation": "本体未翻译；不能将新CommandResult/Executed源码包外推到SQL scripting/MultiResult。",
           "execution": "src/execution/query_execution.cpp:523；src/execution/spark_planner.cpp:34；src/execution/spark_plan.cpp:126；src/frontend/pg/runtime.c:207",
           "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。 待核：对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。",
+          "remaining": "SQL scripting/MultiResultExec源最后child执行及空children语义尚未翻译；本批QE命令分类/基础exec已接入，不再沿用通用COMMAND明确拒绝作为缺口依据。本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
           "issue": "OPERATOR-MultiResultExec",
           "parents": [
             "SparkPlan"
@@ -29186,7 +29100,7 @@
           "basic_implementation": {
             "classification": "已有底座，算子主链未接",
             "at": "2026-11-25T18:44:55+08:00",
-            "basis": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。 QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
+            "basis": "PG utility已有底座；本批CommandResult/Executed骨架已接，MultiResultExec本体和消费者仍未交付。",
             "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
           },
           "followup_kind": "已有底座，算子主链未接"
@@ -30109,11 +30023,15 @@
           "source_line": 64,
           "source_blob": "ee21d7e970dfdadb8062d70725350b94ae0ae4ed",
           "group": "来源/命令（PG或存储承接待核）",
-          "implementation_files": [],
-          "translation": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。",
-          "execution": "src/execution/query_execution.cpp:523；src/execution/spark_planner.cpp:34；src/execution/spark_plan.cpp:126；src/frontend/pg/runtime.c:207",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。 待核：对本卡分别核side-effect-once、结果缓存/Schema、空children/最后child与失败重入，不能把副作用当普通数据查询重跑。",
+          "implementation_files": [
+            "src/execution/command/executed_command_exec.cpp",
+            "src/execution/query_execution.cpp",
+            "src/execution/spark_strategies.cpp"
+          ],
+          "translation": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。",
+          "execution": "src/execution/command/executed_command_exec.cpp；src/execution/query_execution.cpp；src/execution/spark_strategies.cpp",
+          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "remaining": "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "issue": "OPERATOR-ExecutedCommandExec",
           "parents": [
             "LeafExecNode"
@@ -30122,12 +30040,11 @@
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
           "scope": "required",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "PG utility/QueryCompletion/Portal结果与SparkPlan执行LazyTry已有基础；不能等同三种源编排。 QueryExecution.eagerly_execute_commands明确拒绝native command collection；默认策略没有三节点选择，源单次副作用/最后child结果组织没有真实消费者。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "已确认源码主体，未编译验收",
+            "basis": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。",
+            "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "源码包已落地，生产完整域未闭合"
         },
         {
           "name": "DataWritingCommandExec",
@@ -30135,11 +30052,15 @@
           "source_line": 110,
           "source_blob": "ee21d7e970dfdadb8062d70725350b94ae0ae4ed",
           "group": "来源/命令（PG或存储承接待核）",
-          "implementation_files": [],
-          "translation": "现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。 实际写入回调将输入规划显式固定为PlanningEngine::DuckDB（受管表与旧internal分支均如此），未走当前Spark读规划。",
-          "execution": "src/frontend/pg/plan_adapter.c:1913；src/frontend/pg/plan_adapter.c:1914；src/execution/spark_plan.cpp:167；src/cli/cluster.cpp:1220；src/worker/fragment_execution.cpp:48；src/execution/query_execution.cpp:523；src/execution/spark_planner.cpp:34",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。 待核：按本节点具体mode、原operation、选中Attempt集合与源staged/row-level语义逐项接线；旧链写入及Task codec报告只保原适用范围。",
+          "implementation_files": [
+            "src/execution/command/data_writing_command.cpp",
+            "src/execution/command/data_writing_command_exec.cpp",
+            "src/execution/datasources/basic_write_job_stats_tracker.cpp"
+          ],
+          "translation": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。",
+          "execution": "src/execution/command/data_writing_command.cpp；src/execution/command/data_writing_command_exec.cpp；src/execution/datasources/basic_write_job_stats_tracker.cpp",
+          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "remaining": "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "issue": "OPERATOR-DataWritingCommandExec",
           "parents": [
             "UnaryExecNode"
@@ -30148,12 +30069,11 @@
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
           "scope": "required",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "现PG INSERT、限定copy-on-write DELETE/UPDATE、plan_table_output→Worker原生写出→独立metadata commit/回执已存在；不是产品没有写入。 SparkPlan::do_execute_write默认拒绝；默认物理策略无V1/V2 writer/MergeRows消费者，COMMAND未接。对write source的普通SELECT规划成功不等于上述写入算子已翻译；CTAS还被PG utility_guard显式拒绝。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "已确认源码主体，未编译验收",
+            "basis": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。",
+            "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "源码包已落地，生产完整域未闭合"
         },
         {
           "name": "CreateVariableExec",
@@ -33685,11 +33605,13 @@
           "source_line": 32,
           "source_blob": "7a6db856692e742ae43e653f3307df5a0bdb4c9d",
           "group": "抽象基础合同",
-          "implementation_files": [],
-          "translation": "未发现同名声明；等价实现待核，不等同未实现",
-          "execution": "待核对实际消费者",
-          "verification": "未对齐专项报告",
-          "remaining": "核职责归属、直接翻译或DuckDB等价方式及匹配验证",
+          "implementation_files": [
+            "src/execution/datasources/v2/v2_command_exec.cpp"
+          ],
+          "translation": "V2 run/成功lazy结果缓存、schema校验、collect/iterator/take/tail和单片RDD合同已翻译；LeafV2保持叶子角色。",
+          "execution": "src/execution/datasources/v2/v2_command_exec.cpp",
+          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "remaining": "具体V2命令provider和写入/commit链仍待接；真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "issue": "OP-INVENTORY",
           "parents": [
             "SparkPlan"
@@ -33706,11 +33628,13 @@
           ],
           "abstract": true,
           "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
-          "implementation_files": [],
+          "translation": "V2 run/成功lazy结果缓存、schema校验、collect/iterator/take/tail和单片RDD合同已翻译；LeafV2保持叶子角色。",
+          "execution": "src/execution/datasources/v2/v2_command_exec.cpp",
+          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "remaining": "具体V2命令provider和写入/commit链仍待接；真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
+          "implementation_files": [
+            "src/execution/datasources/v2/v2_command_exec.cpp"
+          ],
           "issue": "OP-INVENTORY"
         },
         {
