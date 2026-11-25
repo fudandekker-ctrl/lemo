@@ -956,3 +956,5 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `cli/native_source_aqe_observer.hpp` 及 `native_aqe_observer.cpp` 的显式 source registry/observer 归 `lemo_entry`，沿原 selected Materialization 认证、原 source Submission 队列和同一规划 owner；不在 execution/rdd 底层引入 master 或 entry 依赖。仅已有 typed_execution 测试目标新增 lemo_entry 以消费实际适配，合同与未安装边界见[同实例投递](spark-aqe.md#source-shuffle-stage-registry)。
 
 `cli/native_adaptive_spark_plan.hpp/.cpp` 的 concrete controller/factory 归 `lemo_entry`，通过 managed services 适配 preprocessing/post-stage、广播和非 Shuffle 提交；完整默认规则和成本采用仍由 `lemo_spark_execution` 的 AdaptiveSparkPlanExec 拥有。execution 层仅增加提交钩子、同 action 的失效 Stage 退休和 context cache eviction，不反向依赖 entry。实际组合与恢复限制见[controller factory](spark-aqe.md#native-source-controller-factory)。
+
+`cli/native_adaptive_result_action.hpp/.cpp` 归 `lemo_entry`，沿原 ResultActionFactory/Coordinator/execute_native_result_handler 组合非阻塞 source action 驱动。managed DriverServices 仅保留原 services 的 Member 和经签发的 native signal outbox；外部 action 持有 Root/ProducerGuard/候选适配器，不进入 native RDD 或 execution 底层。实际生命周期及未安装边界见[source Result driver](spark-aqe.md#native-source-result-driver)。
