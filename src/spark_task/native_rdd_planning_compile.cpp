@@ -131,8 +131,8 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
     }
     if (const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(rdd)) {
         join->validate();
-        result.push_back({node->children()[0],join->stream()});
-        result.push_back({node->children()[1],join->build()});return;
+        result.push_back({node->children()[0],join->logical_input(false)});
+        result.push_back({node->children()[1],join->logical_input(true)});return;
     }
     if (const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(rdd)) {
         require(node->children().size()==2,"native Join physical child arity differs");
@@ -703,8 +703,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             const auto aggregate=dynamic_cast<const NativeAggregatePlanningRDD *>(&rdd);
             const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(&rdd);
             const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
-            const bool broadcast_input=broadcast && ((broadcast->stream()==input.owner && rdd.region()->children()[0]==input.boundary) ||
-                (broadcast->build()==input.owner && rdd.region()->children()[1]==input.boundary));
+            const bool broadcast_input=broadcast && ((broadcast->logical_input(false)==input.owner && rdd.region()->children()[0]==input.boundary) ||
+                (broadcast->logical_input(true)==input.owner && rdd.region()->children()[1]==input.boundary));
             const bool selected_parent=broadcast_input || (aggregate && aggregate->parent()==input.owner) ||
                 (narrow && (e::CurrentAccess::get().cast<const e::SortExec>(rdd.region()) ||
                     e::CurrentAccess::get().cast<const e::BaseLimitExec>(rdd.region())) && narrow->parent()==input.owner) ||
@@ -781,8 +781,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                     "native TopK consumer ordering requires its qualified immediate input");
             }
             const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
-            const bool broadcast_input=broadcast && ((broadcast->stream()==input.owner && rdd.region()->children()[0]==input.boundary) ||
-                (broadcast->build()==input.owner && rdd.region()->children()[1]==input.boundary));
+            const bool broadcast_input=broadcast && ((broadcast->logical_input(false)==input.owner && rdd.region()->children()[0]==input.boundary) ||
+                (broadcast->logical_input(true)==input.owner && rdd.region()->children()[1]==input.boundary));
             require(e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
                 immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk ||
@@ -962,8 +962,9 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto window_hash=window?window->window_binding()->hash_binding():NativeHashShuffleBinding::Ptr{};
     const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
     if(broadcast)broadcast->validate();
-    auto fragment=ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,NativeBroadcastJoin{2,1}) :
-        serialize_native_broadcast_fragment(connection,plan,NativeBroadcastJoin{2,1})) :
+    const auto broadcast_roles=broadcast && broadcast->build_left()?NativeBroadcastJoin{1,2}:NativeBroadcastJoin{2,1};
+    auto fragment=ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+        serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
         window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :

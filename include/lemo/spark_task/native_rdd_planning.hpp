@@ -298,6 +298,9 @@ public:
     Ptr stream() const;
     Ptr build() const;
     bool is_nested_loop() const;
+    bool build_left() const;
+    // Logical left/right order is independent of the streamed/build roles.
+    Ptr logical_input(bool right) const;
     std::vector<uint32_t> key_ordinals(bool build_side) const;
     const NativeBroadcastBuild &declaration() const { return fields_.get<1>().get(); }
     void validate() const;

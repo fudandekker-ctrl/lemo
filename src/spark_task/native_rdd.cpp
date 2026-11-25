@@ -182,7 +182,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
         e::PlanningBorrow<const e::joins::BroadcastHashJoinExec> node, BatchRDDPtr input, const std::any &payload) const {
     auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
     require(node && payload.type()==typeid(NativeBroadcastBuild),"native BHJ requires its closed build declaration");
-    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->right());
+    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->build_side()==c::BuildLeft?node->left():node->right());
     require(bool(exchange),"native BHJ requires the actual BroadcastExchange");
     // execute is lazy/cached on this same child: recover its owner-local view,
     // never a new source plan or another build evaluation.

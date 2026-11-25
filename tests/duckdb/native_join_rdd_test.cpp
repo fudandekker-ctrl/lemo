@@ -251,6 +251,35 @@ void exercise(const TableDefinition &fixed) {
         foreign_exchange->bind_rdd_backend(backend);
         rejects([&]{backend->broadcast_hash_join(bhj,broadcast->stream(),foreign_exchange->execute_broadcast_value());},
             "ownership or schema");
+        auto right_hash=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
+            test::native_rdd::make<c::RightOuter>(),c::BuildLeft,std::nullopt,probe_scan,build_scan);
+        const auto right_requirements=right_hash->required_child_distribution();
+        const auto left_distribution=test::native_rdd::cast<c::BroadcastDistribution>(right_requirements[0]);
+        check(bool(left_distribution),"RightOuter BHJ must broadcast logical left");
+        auto left_exchange=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(left_distribution->mode(),probe_scan);
+        right_hash=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(right_hash->left_keys(),right_hash->right_keys(),
+            right_hash->join_type(),c::BuildLeft,std::nullopt,left_exchange,build_scan);
+        right_hash->bind_rdd_backend(backend);
+        auto right_broadcast=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(right_hash->execute());
+        right_broadcast->validate();
+        check(right_broadcast->build_left() && right_broadcast->logical_input(false)==right_broadcast->build() &&
+            right_broadcast->logical_input(true)==right_broadcast->stream() && right_broadcast->dependencies()->size()==1 &&
+            *right_broadcast->partitions()==*right_broadcast->stream()->partitions(),"RightOuter BHJ lost right streamed dependency");
+        check(right_broadcast->declaration().parent()==right_broadcast->build()->native_core(),"RightOuter BHJ lost actual left build");
+        const auto right_bhj_output=right_hash->output(),right_bhj_left=probe_scan->output(),right_bhj_right=build_scan->output();
+        check(*right_hash->output_partitioning()==*build_scan->output_partitioning(),"RightOuter BHJ changed right partitioning");
+        for(size_t i=0;i<right_bhj_left.size();++i)check(right_bhj_output[i]->fast_equals(*right_bhj_left[i]->with_nullability(true)),"RightOuter BHJ lost left NULL extension");
+        for(size_t i=0;i<right_bhj_right.size();++i)check(right_bhj_output[right_bhj_left.size()+i]->fast_equals(*right_bhj_right[i]),"RightOuter BHJ changed right identity");
+        const auto right_compiled=compile_native_rdd_region(*right_broadcast);
+        const auto &right_contract=right_compiled.computation->fragment().partitioning;
+        check(right_contract.scope==NativePartitionScope::BroadcastJoin && right_contract.broadcast &&
+            *right_contract.broadcast==NativeBroadcastJoin{1,2},"RightOuter BHJ lost logical left build/right probe Task ports");
+        auto right_invalid=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
+            test::native_rdd::make<c::RightOuter>(),c::BuildRight,std::nullopt,probe_scan,exchange);
+        right_invalid->bind_rdd_backend(backend);
+        rejects([&]{right_invalid->execute();},"RightOuter BuildLeft");
+        rejects([&]{backend->broadcast_hash_join(right_hash,right_broadcast->stream(),exchange->execute_broadcast_value());},
+            "ownership or schema");
         auto invalid_build=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             bhj->join_type(),c::BuildLeft,std::nullopt,probe_scan,exchange);
         invalid_build->bind_rdd_backend(backend);
