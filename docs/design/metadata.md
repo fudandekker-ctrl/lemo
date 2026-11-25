@@ -174,6 +174,17 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 
 目录描述及内表事务可以共享目录注册锁，目录管理变更独占该锁。受管内表的当前及历史描述、布局描述和存在性查询使用表级共享锁。已有的同表独占路径继续独占，包括 Schema 更新、删表发布和快照过期发布。描述在文件读取和解析完成前持有共享锁，与这些发布操作互斥。表级读写互斥参考固定 Doris 版本的 [Table.readLock/writeLock](https://github.com/apache/doris/blob/96abadcc8fd3887847b45ee3858e5e8e62907af8/fe/fe-core/src/main/java/org/apache/doris/catalog/Table.java#L165)。元信息 RPC 使用有界执行线程，慢请求或等待同表锁的请求可能占满线程，使其他表排队。外部 Hudi 描述同步运行桥接进程，慢描述仍可能延迟目录管理变更。未测量执行队列饱和或批量慢描述的影响。
 
+<a id="metadata-read-initialization"></a>
+#### 数据库初始化与普通观察请求
+
+服务取得原 root 独占锁后，通过 `SqliteStore::InitializeSchema` 完成 WAL 设置、建表、Schema 升级和旧读取身份回填，失败则不接纳请求。每个操作仍拥有独立连接和不可变 `CommitContext`；`Initialize` 仅配置连接并校验数据库已就绪，不启动写事务、不重新迁移数据库。普通表描述、历史版本、布局、存在性和列表查询不因初始化申请 SQLite 写事务；内部 provider 的观察连接额外启用 `query_only`。同表 Schema 发布等操作的原有互斥和不可变元信息文件保护仍保持，不能据此宣称同表读写完全不等待。
+
+建立或结束读取 pin、提交操作和回收状态仍使用原写事务。旧活跃读取缺少身份记录时，在原获取事务内按 catalog/transaction ID 定点恢复，只接受原不可变元信息能唯一证明的身份；无法证明或已有身份冲突时继续拒绝，不用普通描述请求触发全库回填。服务重启仍在接纳请求前执行迁移，不使用跨 root 的进程全局“已初始化”标志。
+
+固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 [SqlCatalog::Make](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/sql_catalog.cc) 会调用 store 的 `Initialize`；[SqlCatalogTest.SetUp](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/sql_catalog_test.cc) 创建并持有 Catalog/Store。Lemo 保留就绪检查和原生加载、提交合同，将持久 Schema 的初始化放到已有服务生命周期。SQLite 的 [事务合同](https://www.sqlite.org/lang_transaction.html#read_transactions_versus_write_transactions) 允许多个读事务，但 `BEGIN IMMEDIATE` 会申请唯一写事务；启用 WAL 不会把这个写事务变成并发读。
+
+`iceberg_store` 核对冷连接及上游 `SqlCatalog::Make` 在另一连接持有写事务时仍可读取，并拒绝在 query-only 连接创建 pin；`metadata_runtime` 通过真实 RPC 在持有 SQLite 写事务期间观察另一张表的当前/历史 Schema、布局、存在性及目录列表，另保留读取身份回填、冲突和重启断言。该验证只说明这些请求不依赖写事务，不代表线程池饱和、存储延迟或端到端吞吐已测量；上游测试未运行。
+
 ### 外部事务表与既有实现
 
 第三方 Iceberg 来源保留其 Catalog、快照及提交权威；外部 provider 当前只开放本地 Hadoop 表发现与描述，不能通过受管内表注册取得远端写入权。独立服务自己的受管 Iceberg 表属于内表，与第三方来源分开。既有其他 Iceberg 读写适配按原入口保留，不能据此声明任意远程 Catalog 已支持；外部目录范围见[连接器指南](../guides/tables/external-catalog.md)。

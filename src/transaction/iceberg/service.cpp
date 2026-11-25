@@ -1044,7 +1044,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         maintenance_warehouse=warehouse->independent_reader(true);
         manager = std::make_unique<CatalogManager>(database);
         auto initialized = std::make_shared<SqliteStore>(database, manager->list().front().id);
-        take(initialized->Initialize());
+        take(initialized->InitializeSchema());
         receipt_reader = std::move(initialized);
         take(receipt_reader->enable_query_only());
         sync_dir(root);

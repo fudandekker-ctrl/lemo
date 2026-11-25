@@ -1,5 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "service.hpp"
+#include "sqlite_write_transaction.hpp"
 #include "../../src/catalog/catalog_manager.hpp"
 #include "lemo/transport/server.hpp"
 #include "lemo/transport/grpc.hpp"
@@ -106,6 +107,50 @@ template <class F> void rejects(MetadataErrorCode code, F fn) {
     catch (const MetadataError &e) { check(e.code == code, e.what()); return; }
     throw std::runtime_error("request unexpectedly accepted");
 }
+void metadata_observation_write_lock_contract(const fs::path &root) {
+    fs::create_directories(root);
+    metadata::Service service(root);
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    service.install_rpc(server); server.start();
+    MetadataClient client(server.endpoint());
+    const Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    const MetadataTable first{"local","default","writer_target"};
+    const MetadataTable second{"local","default","reader_target"};
+    client.create(first,"observation-create-first",schema);
+    const auto original = client.create(second,"observation-create-second",schema);
+    const MetadataAddColumn add{second,"observation-add",original.table_id,original.metadata,
+        original.schema_id,"note",{TypeKind::Varchar}};
+    const auto current = client.add_nullable_column(add);
+    const auto database = root / "catalog.db";
+    const auto observations = [&] {
+        // Cold connections exercise both provider initialization and public RPCs.
+        MetadataClient reader(server.endpoint());
+        const auto table = reader.describe_table(second);
+        check(table.metadata==current.metadata && table.schema==current.schema,
+              "ordinary description did not read the committed definition");
+        check(reader.describe_table_version(second,original.metadata).table.schema==original.schema,
+              "historical description changed its immutable version");
+        check(reader.describe_layout(second,current.metadata).table.metadata==current.metadata,
+              "layout description changed its immutable version");
+        check(reader.table_exists(second) && !reader.table_exists({"local","default","missing"}),
+              "existence query failed while another connection owned writes");
+        check(reader.list_tables("local","default").size()==2,
+              "table list failed while another connection owned writes");
+        check(reader.list_namespaces("local").size()==1 &&
+              reader.describe_namespace("local","default").name=="default" &&
+              !reader.describe_catalog("local").id.empty(),
+              "directory observation required a write transaction");
+    };
+    observations();
+    lemo::test::SqliteWriteTransaction held(database);
+    auto pending = std::async(std::launch::async,observations);
+    const bool ready = pending.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    // Release before get/assert so a failing implementation can still drain.
+    held.release(); pending.get();
+    check(ready,"metadata observations waited for SQLite's writer to be released");
+    observations();
+    server.stop(); server.join();
+}
 void catalog_reload_rpc_contract(const fs::path &root) {
     fs::create_directories(root);
     metadata::Service service(root);
@@ -197,8 +242,25 @@ void drop_contract(const fs::path &root) {
         rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge");});
         c.abort(pending);
         sql(root,"DELETE FROM ice_read_identity WHERE transaction_id='drop-reader-a'");
-        check(c.begin_read_transaction(t,"drop-reader-a",0,original.table_id).metadata==original.metadata,"legacy read identity was not uniquely backfilled");
         const auto catalog_id=c.describe_catalog("local").id;
+        check(c.describe_table(t).metadata==original.metadata &&
+              scalar(root,"SELECT count(*) FROM ice_read_identity WHERE transaction_id='drop-reader-a'")==0,
+              "ordinary description migrated a legacy read identity");
+        sql(root,"INSERT INTO ice_commits SELECT catalog,'legacy-ambiguous','fixture','different-table-id',ns,name,metadata "
+            "FROM ice_commits WHERE operation='drop-create-a'");
+        rejects(MetadataErrorCode::Validation,[&]{c.begin_read_transaction(t,"drop-reader-a",0,original.table_id);});
+        check(scalar(root,"SELECT count(*) FROM ice_read_identity WHERE transaction_id='drop-reader-a'")==0,
+              "ambiguous legacy proof created a read identity");
+        sql(root,"DELETE FROM ice_commits WHERE operation='legacy-ambiguous'");
+        check(c.begin_read_transaction(t,"drop-reader-a",0,original.table_id).metadata==original.metadata,"legacy read identity was not uniquely backfilled");
+        sql(root,"INSERT INTO ice_reads VALUES('"+catalog_id+"','legacy-unproven-pin','default','replaceable','unproven.metadata.json',0);"
+            "INSERT INTO ice_read_transactions VALUES('"+catalog_id+"','legacy-unproven','default','replaceable','legacy-unproven-pin','active')");
+        rejects(MetadataErrorCode::Validation,[&]{c.begin_read_transaction(t,"legacy-unproven",0,original.table_id);});
+        check(scalar(root,"SELECT count(*) FROM ice_read_identity WHERE transaction_id='legacy-unproven'")==0 &&
+              scalar(root,"SELECT count(*) FROM ice_reads WHERE read_id='legacy-unproven-pin'")==1,
+              "unproven identity was invented or its protection was removed");
+        sql(root,"DELETE FROM ice_read_transactions WHERE transaction_id='legacy-unproven';"
+            "DELETE FROM ice_reads WHERE read_id='legacy-unproven-pin'");
         sql(root,"INSERT INTO ice_reads VALUES('"+catalog_id+"','unknown-old-pin','default','replaceable','unregistered.metadata.json',0)");
         rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge");});
         sql(root,"DELETE FROM ice_reads WHERE read_id='unknown-old-pin'");
@@ -854,6 +916,7 @@ int main(int argc, char **argv) {
         check(argc==2,"metadata service executable required");
         fs::create_directories(root);
         catalog_reload_contract(root);
+        metadata_observation_write_lock_contract(root / "observation-write-lock");
         drop_contract(root / "drop-contract");
         schema_contract(root / "schema-contract");
         seal_budget_contract(root / "seal-budget-contract");
