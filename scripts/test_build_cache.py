@@ -189,6 +189,9 @@ class Contracts(unittest.TestCase):
                 self.assertFalse((base / 'wrong-archive').exists())
 
     def duckdb_fixture(self, base, name):
+        import gzip
+        import io
+        import tarfile
         import bootstrap_duckdb as bootstrap
         import bootstrap_duckdb_cancel as adapter
         from bootstrap_provenance import write_receipt
@@ -203,6 +206,20 @@ class Contracts(unittest.TestCase):
             path.write_text('fixed input')
         source = root / '.deps/test-runner/duckdb-2.0.0'
         library = bootstrap.ARTIFACTS[bootstrap.native_target()][2]
+        data = b'fixed artifact'
+        headers = {relative: hashlib.sha256(data).hexdigest() for relative in native_package.DUCKDB_CORE_HEADERS}
+        archive_data = io.BytesIO()
+        with tarfile.open(fileobj=archive_data, mode='w') as bundle:
+            for relative in headers:
+                member = tarfile.TarInfo(f'duckdb-{bootstrap.VERSION}/extension/core_functions/include/{relative}')
+                member.size = len(data)
+                bundle.addfile(member, io.BytesIO(data))
+        archive_bytes = gzip.compress(archive_data.getvalue(), mtime=0)
+        for field, value in [('DUCKDB_CORE_HEADERS', headers),
+                             ('DUCKDB_SOURCE_SHA256', hashlib.sha256(archive_bytes).hexdigest())]:
+            override = patch.object(native_package, field, value)
+            override.start()
+            self.addCleanup(override.stop)
         def build(*args):
             for name in adapter.outputs(library):
                 path = source / name
@@ -210,6 +227,7 @@ class Contracts(unittest.TestCase):
                     path /= 'duckdb.hpp'
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('fixed artifact')
+            (source / f'v{bootstrap.VERSION}-source.tar.gz').write_bytes(archive_bytes)
             (source / 'cancel-build.json').write_text(json.dumps({
                 'httpfs_commit': adapter.HTTPFS_COMMIT, 'httpfs_static': True,
                 'machine': adapter.platform.machine(), 'toolchain': {'compiler': 'fixed'}}))
@@ -233,6 +251,11 @@ class Contracts(unittest.TestCase):
                     patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)):
                 install = package.acquire(first, cache, True)
                 first.bootstrap.assert_called_once()
+                for relative in native_package.DUCKDB_CORE_HEADERS:
+                    header = Path('source/extension/core_functions/include') / relative
+                    self.assertEqual((install / header).read_bytes(), b'fixed artifact')
+                    if relative.endswith(('math_functions.hpp', 'list_functions.hpp')):
+                        self.assertFalse((first.duckdb / header).exists())
                 shutil.rmtree(first.root)
                 self.assertEqual(package.acquire(second, cache, False), install)
                 second.bootstrap.assert_not_called()
@@ -397,6 +420,45 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(list(cache.glob('*-preparing-*')), [])
                 with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'changed'}):
                     self.assertIsNone(package.lookup(env.root, cache))
+
+    def test_shared_duckdb_header_export_reuses_sealed_binary_and_rejects_corruption(self):
+        import shutil
+        import duckdb_package as package
+        import bootstrap_duckdb_cancel as adapter
+        for corrupt in (False, True):
+            with self.subTest(corrupt=corrupt), tempfile.TemporaryDirectory() as temp:
+                base = Path(temp)
+                env, library = self.duckdb_fixture(base, 'repo')
+                env.bootstrap()
+                env.bootstrap.reset_mock()
+                with patch.object(adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
+                        patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)):
+                    previous = dict(package.identity(env.root), recipe='previous SDK layout')
+                    previous.pop('core_headers')
+                    cache = base / 'cache'
+                    old = cache / package.key_for(previous)
+                    shutil.copytree(env.duckdb, old)
+                    package.seal(old, previous)
+                    shutil.rmtree(env.duckdb)
+                    before = (old / 'package.json').read_bytes()
+                    if corrupt:
+                        (old / library).chmod(0o644)
+                        (old / library).write_bytes(b'corrupt binary')
+                        with self.assertRaisesRegex(package.PackageError, 'integrity'):
+                            package.acquire(env, cache, True)
+                    else:
+                        current = package.acquire(env, cache, True)
+                        self.assertEqual((current / library).read_bytes(), (old / library).read_bytes())
+                        header = 'source/extension/core_functions/include/core_functions/scalar/math_functions.hpp'
+                        self.assertEqual((current / header).read_bytes(), b'fixed artifact')
+                        self.assertFalse((old / header).exists())
+                        self.assertTrue(package.verify(old, previous))
+                        (current / header).chmod(0o644)
+                        (current / header).write_bytes(b'corrupt header')
+                        with self.assertRaisesRegex(package.PackageError, 'modified'):
+                            package.lookup(env.root, cache)
+                    env.bootstrap.assert_not_called()
+                    self.assertEqual((old / 'package.json').read_bytes(), before)
 
     def test_shared_duckdb_concurrent_consumers_publish_once(self):
         import duckdb_package as package

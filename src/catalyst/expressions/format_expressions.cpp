@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/format_expressions.hpp"
+#include "lemo/catalyst/expressions/planning_native_values.hpp"
 namespace lemo::catalyst {
 FormatExpression::PreparedBase FormatExpression::prepare_base(PlanningOwnerAccess &access, AnnotatedType schema,
         FormatOptions options, Ptr child, std::optional<std::string> zone, std::optional<AnnotatedType> required,

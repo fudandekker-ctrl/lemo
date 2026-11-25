@@ -222,6 +222,7 @@ class NativeTakeOrderedBinding final : public execution::PlanningHeapObject {
     struct GCArgs { Stored fields; };
     friend struct catalyst::NodeFactory<NativeTakeOrderedBinding>;
     friend class NativeSparkPlanRDDBackend;
+    friend class NativeEmptyPlanningRDD;
     static void validate_source(const execution::TakeOrderedAndProjectExec &, const NativeBatchPlanningRDD &);
     static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
         execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>, NativeTakeOrderedScope,

@@ -16,7 +16,8 @@ std::shared_ptr<SparkConf> require_conf(std::shared_ptr<SparkConf> conf) {
 }
 LiveListenerBusMetrics::LiveListenerBusMetrics(std::shared_ptr<SparkConf> conf)
     : conf_(require_conf(std::move(conf))), registry_(std::make_shared<metrics::MetricRegistry>()),
-      num_events_posted(registry_->counter(metrics::MetricRegistry::name({"numEventsPosted"}))) {}
+      num_events_posted(registry_->counter(metrics::MetricRegistry::name(
+          std::vector<std::optional<std::string>>{"numEventsPosted"}))) {}
 std::shared_ptr<metrics::Timer> LiveListenerBusMetrics::get_timer_for_listener_class(const std::type_info &type) {
     std::lock_guard<std::recursive_mutex> lock(timers_mutex_);
     const std::string class_name=type.name();

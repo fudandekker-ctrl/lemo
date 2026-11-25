@@ -20,7 +20,7 @@ StageMaterializationException::StageMaterializationException(const std::vector<c
     : std::runtime_error("Multiple failures in stage materialization.") {
     if (errors.size()<2) throw std::invalid_argument("aggregate AQE materialization error requires multiple failures");
     for (auto error:errors) if(!error) throw std::invalid_argument("aggregate AQE error must retain every actual failure");
-    auto access=catalyst::CurrentAccess::get();
+    auto access=execution::CurrentAccess::get();
     std::vector<catalyst::PlanningFailure::Ptr> suppressed(errors.begin()+1,errors.end());
     catalyst::PlanningFailureValue value(catalyst::PlanningFailureKind::StageMaterialization,
         "_LEGACY_ERROR_TEMP_2235","",{}, {},what());

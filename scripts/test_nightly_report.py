@@ -93,6 +93,7 @@ class NightlyReport(unittest.TestCase):
                        with_hdfspp=False, diagnostics=False, duckdb_cache='/shared')
         with tempfile.TemporaryDirectory() as temp, \
                 patch('duckdb_package.lookup', return_value=None), \
+                patch('duckdb_package.cached_source', return_value=None), \
                 patch('duckdb_package.identity', return_value={'toolchain': {}}), \
                 patch('duckdb_package.source_compatible', return_value=False), \
                 patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')):
@@ -603,6 +604,7 @@ class NightlyReport(unittest.TestCase):
         from unittest.mock import Mock
         from nightly_remote import Deployment
         from start_role import launch_spec
+        from parameter_names import NAMES
         for object_source, has_extensions in ((None, False), ({'prefix': 'hdfs://fixture/tpcds/'}, True),
                                               ({'prefix': 'hdfs://fixture/tpcds/'}, False)):
             with self.subTest(object_source=object_source, extensions=has_extensions), tempfile.TemporaryDirectory() as temp:
@@ -625,6 +627,7 @@ class NightlyReport(unittest.TestCase):
                 events.attach_mock(deployment.launch, 'launch')
                 mounts = [('/remote/run', '/work', False), ('/data', '/work/dataset', True)]
                 if has_extensions:
+                    deployment.site['planning_engine'] = 'spark'
                     deployment.site['extensions'] = '/extensions-cache'
                     mounts += [('/extensions-cache', '/extensions', True)]
                 config = {'runtime_filter': 'on'} if has_extensions else {}
@@ -648,25 +651,50 @@ class NightlyReport(unittest.TestCase):
                     args, native_env = launch_spec(role, json.loads(local.read_text()), Path('/work/release'))
                     self.assertEqual(native_env['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'], '360000')
                     self.assertIn(f'192.0.2.10:{33190 + index}', args)
+                    if not index:
+                        self.assertEqual(args[args.index('--planning-engine') + 1],
+                                         'spark' if has_extensions else 'duckdb')
                     if index:
-                        self.assertEqual(args[-2:], ['--heartbeat-ms', '1000'])
+                        self.assertEqual(args[-2:], [NAMES['cli']['worker']['--heartbeat-ms'], '1000'])
                         self.assertIn(f'/work/worker/state{index - 1}', args)
                         self.assertEqual(native_env['LEMO_WORKER_SLOTS'], '3')
                         self.assertEqual(native_env['LEMO_WORKER_ENGINE_THREADS'], '5')
                         self.assertEqual(native_env['LEMO_WORKER_ENGINE_MEMORY_BYTES'], '123456789')
                     else:
-                        self.assertEqual(args[args.index('--aqe')+1], 'off' if has_extensions else 'on')
-                        self.assertEqual(args[args.index('--task-timeout-ms')+1], '300000')
-                        self.assertEqual(args[args.index('--admission-timeout-ms')+1], '300000')
+                        option = lambda name: NAMES['cli']['master'].get(name, name)
+                        self.assertEqual(args[args.index(option('--aqe'))+1], 'off' if has_extensions else 'on')
+                        self.assertEqual(args[args.index(option('--task-timeout-ms'))+1], '300000')
+                        self.assertEqual(args[args.index(option('--admission-timeout-ms'))+1], '300000')
                         prefix = object_source['prefix'] if object_source else '/work/dataset/'
-                        table_option = '--object-table' if object_source else '--shared-table'
+                        table_option = option('--object-table' if object_source else '--shared-table')
                         self.assertEqual([args[i+1] for i, arg in enumerate(args) if arg == table_option],
                                          [f'orders={prefix}orders/a.parquet', f'orders={prefix}orders/b.parquet'])
                         if has_extensions:
                             self.assertIn('runtime-filter=on', args)
-                            self.assertEqual(args[args.index('--extensions')+1], '/extensions')
+                            self.assertEqual(args[args.index(option('--extensions'))+1], '/extensions')
                         else:
-                            self.assertNotIn('--extensions', args)
+                            self.assertNotIn(option('--extensions'), args)
+
+    def test_nightly_planning_engine_is_validated_and_separates_sampling_identity(self):
+        from unittest.mock import patch
+        from nightly_remote import ROOT, make_config, site_config
+        site = site_config(ROOT/'scripts/nightly/site.json')
+        facts = {'time': '2026-11-25T00:00:00+00:00', 'hardware': 'Model name: fixture\nCPU(s): 48\n',
+                 'memory': 'MemTotal: 1024\n', 'os_release': 'fixture', 'hdfs_rpc_endpoint': '192.0.2.1:8020'}
+        with patch('nightly_remote.subprocess.check_output', return_value='fixture'):
+            original = make_config(ROOT, site, ROOT/'runs/fixture', 'fixture', 'fixture', facts)['nightly']
+            site['planning_engine'] = 'spark'
+            selected = make_config(ROOT, site, ROOT/'runs/fixture', 'fixture', 'fixture', facts)['nightly']
+        self.assertEqual(original['planning_engine'], 'duckdb')
+        self.assertEqual(selected['planning_engine'], 'spark')
+        self.assertNotEqual(original['series'], selected['series'])
+        self.assertNotEqual(original['procedure'], selected['procedure'])
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/'site.json'
+            site['planning_engine'] = 'invalid'
+            write(path, site)
+            with self.assertRaisesRegex(ValueError, 'planning_engine'):
+                site_config(path)
 
     def test_nightly_hdfs_preflight_pins_the_active_endpoint_and_files(self):
         from unittest.mock import Mock
@@ -701,8 +729,8 @@ class NightlyReport(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
             deployment.execute({'mode': 'cspark-trace', 'shuffle_output_budgets': {'memory': 0}})
         deployment.docker.assert_called_once_with(
-            'exec', '-d', '-e', 'CSPARK_PG_RPC_TIMEOUT_MS=360000',
-            '-e', 'CSPARK_SHUFFLE_PARQUET_EXPERIMENT=baseline', '-e', 'CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES=0',
+            'exec', '-d', '-e', 'LEMO_FRONTEND_PG_RPC_TIMEOUT_MS=360000',
+            '-e', 'LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT=baseline', '-e', 'LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0',
             'control', 'sh', '-c',
             'exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1',
         )
@@ -722,7 +750,7 @@ class NightlyReport(unittest.TestCase):
         _, mounts, env, actual_source = deployment.start_compute.call_args.args
         self.assertEqual(actual_source, source)
         self.assertIn(('/pinned-extensions', '/extensions', True), mounts)
-        self.assertEqual(env['CSPARK_EXTENSION_DIRECTORY'], '/extensions')
+        self.assertEqual(env['LEMO_EXTENSION_DIRECTORY'], '/extensions')
 
     def test_nightly_preflight_requires_the_packaged_role_launcher(self):
         from nightly_remote import digest, prepared_input
@@ -1211,7 +1239,40 @@ class AllocationReporting(unittest.TestCase):
             preview_cspark_once(current,baseline)
             self.assertTrue((current/'nightly.html').is_file())
             self.assertTrue((current/'spark-reuse/manifest.json').is_file())
+            previous['nightly']['environment']['images']['build'] = 'previous-builder'
+            config['nightly']['environment']['images']['build'] = 'current-builder'
+            write(baseline/'nightly-config.json',previous)
+            original_baseline = (baseline/'nightly-config.json').read_bytes()
+            write(current/'nightly-config.json',config)
+            with self.assertRaisesRegex(ValueError, 'environment differs: images'):
+                preview_cspark_once(current,baseline)
+            config['spark_baseline_allow_build_image_difference'] = True
+            write(current/'nightly-config.json',config)
+            report = preview_cspark_once(current,baseline)
+            self.assertEqual(report['metadata']['spark_reuse']['environment_differences']['build_image']['current'],
+                             'current-builder')
+            self.assertIn('构建镜像不同', (current/'nightly.html').read_text())
+            self.assertEqual((baseline/'nightly-config.json').read_bytes(), original_baseline)
+            config['nightly']['environment']['images']['cspark'] = 'different-runtime'
+            write(current/'nightly-config.json',config)
+            with self.assertRaisesRegex(ValueError, 'environment differs: images'):
+                preview_cspark_once(current,baseline)
+            config['nightly']['environment']['images']['cspark'] = 'fixed'
             config['nightly']['resources']['allocation']['cpus']=[2,3]
+            previous['nightly']['resources'].update(control_cpus='0', worker_cpus=['1'], spark_worker_cpus='1')
+            config['nightly']['resources'].update(control_cpus='2', worker_cpus=['3'], spark_worker_cpus='3')
+            write(baseline/'nightly-config.json',previous)
+            write(current/'nightly-config.json',config)
+            with self.assertRaisesRegex(ValueError,'baseline differs: resources'):
+                preview_cspark_once(current,baseline)
+            config['spark_baseline_allow_cpu_affinity_difference'] = True
+            write(current/'nightly-config.json',config)
+            report = preview_cspark_once(current,baseline)
+            self.assertIn('cpu_affinity', report['metadata']['spark_reuse']['environment_differences'])
+            self.assertIn('CPU 亲和性不同', (current/'nightly.html').read_text())
+            config['nightly']['resources']['worker_cpus'] = ['3,4']
+            config['nightly']['resources']['spark_worker_cpus'] = '3,4'
+            config['nightly']['resources']['allocation']['cpus'] = [2,3,4]
             write(current/'nightly-config.json',config)
             with self.assertRaisesRegex(ValueError,'baseline differs: resources'):
                 preview_cspark_once(current,baseline)
