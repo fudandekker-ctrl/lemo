@@ -109,6 +109,9 @@ public:
     virtual catalyst::Statistics runtime_statistics(const ShufflePtr &) const = 0;
     // Source shuffleDependency.rdd/partitioner counts, not reducer-byte-vector
     // length or a planner parallelism guess. Unknown providers fail closed.
+    virtual int32_t shuffle_id(const ShufflePtr &) const {
+        throw std::logic_error("actual Shuffle ID provider unavailable");
+    }
     virtual int32_t num_mappers(const ShufflePtr &) const {
         throw std::logic_error("actual Shuffle numMappers provider unavailable");
     }

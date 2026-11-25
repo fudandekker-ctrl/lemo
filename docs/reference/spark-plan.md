@@ -1000,7 +1000,7 @@ DuckDB侧实际核读固定2.0.0的`LogicalColumnDataGet`、`plan_column_data_ge
 | LP保留原计划 | EmptyRelation(logical)是Leaf，logical是retained字段而非普通child/表达式；output委托原logical，isStreaming/outputOrdering在构造时冻结，maxRows/maxRowsPerPartition及Statistics的bytes/rowCount均精确0，不咨询被消除计划的统计 |
 | PP冻结schema | BasicOperators选择EmptyRelationExec(empty.logical)，原logical保留为非孩子字段；output在构造时冻结，以便原计划作为transient字段离开driver后仍可用。PP默认Unknown(0)、空排序、无孩子要求，不把0解释成已建立分区或单Task |
 | 身份与canonical | LP/PP复制保留原logical，普通字段比较/hash包含其结构身份；PP canonical按源换成LocalRelation(frozenOutput).canonicalized，丢弃原计划provenance身份但保留schema资格。不把原计划当作待执行子树或PlanLater |
-| 必要生命周期保护 | [SparkPlan.set_logical_link](../../src/execution/spark_plan.cpp)在改动任何自身/继承tag之前，用visited遍历普通children、表达式子查询及EmptyRelation.logical字段；其中typed LogicalQueryStage仍明确拒绝。不能用新Leaf的隐藏原计划绕过既有[AQE回链保护](spark-aqe.md#planning-graph-lifetime)，本批不改变GC/所有权方案 |
+| 必要生命周期保护 | [SparkPlan.set_logical_link](../../src/execution/spark_plan.cpp)在改动任何自身/继承tag之前，用visited遍历普通children、表达式子查询及EmptyRelation.logical字段；其中typed LogicalQueryStage在普通入口仍明确拒绝；仅[原AQE reOptimize私有scope](spark-aqe.md#adaptive-replanning-core-translation)允许本次optimized图内的精确同owner对象。不能用新Leaf的隐藏原计划绕过既有[AQE回链保护](spark-aqe.md#planning-graph-lifetime)，本批不改变GC/所有权方案 |
 | 原生空结果 | compile_native_empty_relation只消费PP冻结schema与Task分配的TableIndex，构造固定DuckDB2.0.0 LogicalEmptyResult及精确ColumnBinding；PhysicalEmptyResult返回FINISHED，不读取/绑定/规划/计算原logical。支持原生零列零行，不补虚假列、丢行数或新建全局任务 |
 | Task边界 | DuckDB空结果默认GetTableIndex为空但保留列绑定；输入注册因此也从该节点bindings收集并去重TableIndex，外部binder索引同样必须经过冲突校验。由既有NativeTaskInputBinding和共享allocator安装选定的空输入；Project/Filter/LocalLimit等继续同一棵完整原生树。不另造Stage分区选择或在普通节点间物化。无RDD后端时row/columnar doExecute均明确拒绝，不伪造emptyRDD/driver action |
 
@@ -1011,7 +1011,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 | 所属模块 / 待办或真正阻塞 | 影响与完成条件 |
 |---|---|
 | TreeNode/execution / 原计划树展示 | 当前C++树渲染缺少源generateTreeString覆盖钩子；普通tree_string尚不追加原logical。logical()/JSON可查provenance；后续恢复原覆盖合同与缩进并验收，不能用innerChildren或普通child改变遍历语义。本细节不阻塞schema/空输入接口 |
-| AQE / 空关系推导与图生命周期 | 必须按源AQE规则证明空关系并接LogicalQueryStage/重优化；强引用图公共合同仍待确认，现guard继续拒绝而非偷偷放行。新增guard遍历只补已知隐藏LP字段，不是通用GC或全部捕获的图跟踪器，性能尚未测量 |
+| AQE / 空关系推导与图生命周期 | 必须按源AQE规则证明空关系并接LogicalQueryStage/重优化；普通入口guard继续拒绝；AQE重规划的精确对象私有scope及受管回链见[核心方法组](spark-aqe.md#adaptive-replanning-core-translation)，不代表默认执行已开放。新增guard遍历只补已知隐藏LP字段，不是通用GC或全部捕获的图跟踪器，性能尚未测量 |
 | RDD/QueryExecution / emptyRDD与driver动作 | 源emptyRDD、inputRDD、executeCollect/Take/Tail及原cleanup运行边界尚未接通；Task内零行结果不能代替零分区RDD、driver收集或AQE完整运行证明 |
 | validation / 生产入口 | 当前实际证据为原生Task编译与本地DuckDB空结果；PG适配、自动Stage展开、跨Worker、恢复与源AQE suite仍未验证 |
 

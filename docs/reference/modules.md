@@ -942,3 +942,7 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `execution/collected_subquery_result.hpp` 及 BaseSubqueryExec.execute_collect/ReusedSubqueryExec 委托归既有 `lemo_spark_execution`；只保留既有 plans 层 LocalRelationData 抽象，不链接 DuckDB backend。`cli/native_subquery_result.hpp` 是上层组合适配头，复用 `lemo_catalyst_duckdb` 既有 native snapshot；不将 execution 依赖放进后者。详见[结果接口边界](spark-aqe.md#collected-subquery-result-interface)。
 
 `execution/in_subquery_exec.hpp/.cpp` 归 `lemo_spark_execution`，按源保存 InSubqueryExec 状态与受管 native/broadcast 依赖角色；`cli/native_in_subquery_runtime.hpp` 只在上层组合既有 execution 和 native DuckDB 接口，不向 `lemo_catalyst_duckdb` 加 execution 反向依赖。详见[状态与原生边界](spark-aqe.md#in-subquery-exec-state)，生产广播/默认安装未接。
+
+`execution/adaptive/cost_evaluator.hpp/.cpp`、`invalid_aqe_plan_exception.hpp/.cpp` 及 AdaptiveSparkPlanExec 核心重规划方法组归 `lemo_spark_execution`，复用原 plans/optimizer/Stage 与 planning owner。InvalidAQE 的结构化字段/actual plan 由原 planning failure 记录保存；SparkPlan 私有同frame回链scope不增加native长期图字段。详见[核心重规划合同](spark-aqe.md#adaptive-replanning-core-translation)。
+
+`execution/adaptive/stage_materialization_event.hpp/.cpp`、`stage_materialization_exception.hpp/.cpp` 归原 `lemo_spark_execution`；阶段完成队列沿 planning owner 的 Member/Trace 保存，复用原 PlanningFailure 的 cause/suppressed 记录，不新增 wire 或执行权威。真实回调/生产安装尚未接，见[阶段事件推进](spark-aqe.md#adaptive-stage-event-processing)。

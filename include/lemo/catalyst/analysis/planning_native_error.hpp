@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/catalyst/trees/planning_native.hpp"
+#include "lemo/common/cancelled.hpp"
 #include <typeinfo>
 #include <exception>
 #include <memory>
@@ -14,6 +15,12 @@ class NativePlanningError;
 // Here allows() must certify the original thrown object's entire payload.
 // There is deliberately no default eligibility or engine/base specialization.
 template<class Exact> struct ExternalPlanningNativeErrorQualification;
+// Exact Cancelled owns only runtime_error text. Share this existing native
+// materialization qualification with AQE eager cleanup; generic planning
+// capture still propagates cancellation instead of caching it.
+template<> struct ExternalPlanningNativeErrorQualification<lemo::Cancelled> {
+    static bool allows(const lemo::Cancelled &) { return true; }
+};
 
 // Native planning errors opt in at their owning concrete type. The private
 // constructor prevents an arbitrary payload from implementing this interface;

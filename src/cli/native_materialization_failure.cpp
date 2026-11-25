@@ -18,7 +18,6 @@ namespace lemo::catalyst {
 template<> struct ExternalPlanningNativeErrorQualification<Type> { \
     static bool allows(const Type &) { return true; } \
 };
-LEMO_MATERIALIZATION_NATIVE_TEXT(Cancelled)
 LEMO_MATERIALIZATION_NATIVE_TEXT(WorkerCapabilityError)
 LEMO_MATERIALIZATION_NATIVE_TEXT(NetworkError)
 LEMO_MATERIALIZATION_NATIVE_TEXT(RetryableNetworkError)

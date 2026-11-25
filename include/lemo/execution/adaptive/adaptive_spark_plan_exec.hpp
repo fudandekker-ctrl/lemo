@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-// C++ adaptation of Spark 4.0.1 AdaptiveSparkPlanExec.scala:223-234,531-728,863-870,
+// C++ adaptation of Spark 4.0.1 AdaptiveSparkPlanExec.scala:223-234,349-380,531-728,759-844,863-870,
 // commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/adaptive/adaptive_execution_context.hpp"
@@ -23,6 +23,9 @@
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/result_query_stage_exec.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/execution/adaptive/aqe_optimizer.hpp"
+#include "lemo/execution/adaptive/cost_evaluator.hpp"
+#include "lemo/execution/adaptive/stage_materialization_event.hpp"
 namespace lemo::execution::adaptive {
 // Incremental translation of the source controller, not an executable fallback.
 // Stage optimization/post-creation rules, native runtime binding and execution
@@ -32,6 +35,7 @@ public:
     inline static const catalyst::TreeNodeTag<catalyst::LogicalPlan::Ptr> TEMP_LOGICAL_PLAN_TAG{"temp_logical_plan"};
     SparkPlan::Ptr input_plan() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     AdaptiveExecutionContext::Ptr context() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
+    SparkPlan::Ptr executed_plan() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
     Attributes output() const override { return input_plan()->output(); }
     bool supports_columnar() const override { return fields_.get<3>(); }
     std::string node_name() const override { return "AdaptiveSparkPlan"; }
@@ -40,7 +44,8 @@ protected:
     struct BaseGCArgs {
         LeafExecNode::GCBase base;
         std::tuple<cppgc::Member<const SparkPlan>, cppgc::Member<const AdaptiveExecutionContext>,
-            cppgc::Member<const QueryStageIdGenerator>, bool> fields;
+            cppgc::Member<const QueryStageIdGenerator>, bool, cppgc::Member<const SparkPlan>,
+            cppgc::Member<const catalyst::LogicalPlan>, std::vector<cppgc::Member<const QueryStageExec>>,cppgc::Member<const StageMaterializationQueue>> fields;
     };
     static BaseGCArgs prepare_base(PlanningOwnerAccess &, SparkPlan::Ptr, AdaptiveExecutionContext::Ptr,
         QueryStageIdGenerator::Ptr, bool supports_columnar = false);
@@ -62,11 +67,45 @@ protected:
     // Source optimizeQueryStage implementation and required rule/post-stage dependencies. No identity
     // implementations stand in for the unported source rules or JVM codegen.
     virtual SparkPlan::Ptr optimize_query_stage(SparkPlan::Ptr, bool is_final_stage) const;
+    using LogicalPtr = catalyst::LogicalPlan::Ptr;
+    using StageList = std::vector<PlanningBorrow<const QueryStageExec>>;
+    struct ReoptimizedPlan { SparkPlan::Ptr physical; LogicalPtr logical; };
+    // These are the source withFinalPlanUpdate locals retained by this same
+    // controller for owner-serialized turns, not an external controller.
+    void initialize_replanning_state(SparkPlan::Ptr initial_plan) const;
+    void record_created_stages(const CreateStageResult &) const;
+    LogicalPtr current_logical_plan() const { return catalyst::CurrentAccess::get().local(fields_.get<5>()); }
+    StageList stages_to_replace() const;
+    LogicalPtr replace_with_query_stages_in_logical_plan(LogicalPtr, const StageList &) const;
+    std::optional<ReoptimizedPlan> re_optimize(LogicalPtr) const;
+    bool replan_and_adopt() const;
+    std::vector<StageMaterializationSubmission::Ptr> materialize_new_stages(const CreateStageResult &) const;
+    // Non-blocking owner turn: no event means no state advance. The external
+    // completion adapter, not this owner, waits/wakes and dispatches delivery.
+    std::optional<CreateStageResult> process_materialization_events(ResultQueryStageExec::Handler) const;
+    [[noreturn]] void clean_up_and_throw_exception(const std::vector<catalyst::PlanningFailure::Ptr> &,
+        std::optional<int32_t> early_failed_stage) const;
+    virtual void log_stage_cancellation_error(SparkPlan::Ptr,const std::exception &) const {}
+    static void set_temp_tag_recursive(SparkPlan::Ptr, LogicalPtr);
+    static void clean_up_temp_tags(SparkPlan::Ptr);
+    // Required source collaborators. Missing defaults must fail; no empty
+    // rule lists stand in for the not-yet-installed complete assembly.
+    virtual PlanningBorrow<const AQEOptimizer> replanning_optimizer() const {
+        throw std::logic_error("actual AQEOptimizer unavailable");
+    }
+    virtual CostEvaluator::Ptr replanning_cost_evaluator() const {
+        throw std::logic_error("actual AQE cost evaluator unavailable");
+    }
+    virtual PlanningBorrow<const SparkPlanner> replanning_planner() const;
     using PhysicalRules = std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>>;
     // Return the retained source val assembled at controller construction:
     // the complete default list + Session extensions, never a reduced default.
     // Its production assembly remains a required dependency of this slice.
     virtual PhysicalRules query_stage_optimizer_rules() const = 0;
+    virtual PhysicalRules query_post_planner_strategy_rules() const { throw std::logic_error("AQE post-planner strategy rules unavailable"); }
+    virtual PhysicalRules preprocessing_rules() const { throw std::logic_error("AQE preprocessing rules unavailable"); }
+    virtual PhysicalRules query_stage_preparation_rules() const { throw std::logic_error("complete AQE stage preparation rules unavailable"); }
+    virtual void log_replanning_rejection(const std::string &, catalyst::AnyTreeNode::AnyPtr) const {}
     virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const = 0;
     virtual SparkPlan::Ptr apply_post_stage_creation_rules(SparkPlan::Ptr, bool outputs_columnar) const = 0;
     struct ShuffleStageRuntime { NativeShuffleRuntime runtime; MaterializationOutcome::Ptr outcome; };
@@ -81,7 +120,8 @@ protected:
     size_t parameter_hash() const override { return input_plan()->hash_code(); }
 private:
     QueryStageIdGenerator::Ptr stage_ids() const { return catalyst::CurrentAccess::get().local(fields_.get<2>()); }
-    catalyst::PlanningFields<cppgc::Member<const SparkPlan>, cppgc::Member<const AdaptiveExecutionContext>,
-        cppgc::Member<const QueryStageIdGenerator>, bool> fields_;
+    mutable catalyst::PlanningFields<cppgc::Member<const SparkPlan>, cppgc::Member<const AdaptiveExecutionContext>,
+        cppgc::Member<const QueryStageIdGenerator>, bool, cppgc::Member<const SparkPlan>,
+        cppgc::Member<const catalyst::LogicalPlan>, std::vector<cppgc::Member<const QueryStageExec>>,cppgc::Member<const StageMaterializationQueue>> fields_;
 };
 } // namespace lemo::execution::adaptive

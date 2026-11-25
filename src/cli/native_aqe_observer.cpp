@@ -49,6 +49,7 @@ public:
         require(bool(statistics_), "native Shuffle statistics are not materialized");
         return c::Statistics(statistics_->first, statistics_->second, {}, true);
     }
+    int32_t shuffle_id(const ShufflePtr &exchange) const override { check(exchange); return shuffle_id_; }
     int32_t num_mappers(const ShufflePtr &exchange) const override { check(exchange); return mappers_; }
     int32_t num_partitions(const ShufflePtr &exchange) const override { check(exchange); return reducers_; }
     std::vector<int64_t> map_sizes_for_reduce_id(const ShufflePtr &exchange, int32_t shuffle, int32_t reducer) const override {

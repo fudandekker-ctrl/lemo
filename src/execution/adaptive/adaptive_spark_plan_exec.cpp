@@ -18,6 +18,10 @@
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_rule.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
+#include "lemo/execution/adaptive/stage_materialization_exception.hpp"
+#include "lemo/execution/spark_planner.hpp"
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
 SparkPlan::Ptr AdaptiveSparkPlanExec::optimize_query_stage(SparkPlan::Ptr plan, bool final) const {
@@ -49,7 +53,7 @@ SparkPlan::Ptr AdaptiveSparkPlanExec::optimize_query_stage(SparkPlan::Ptr plan, 
 AdaptiveSparkPlanExec::BaseGCArgs AdaptiveSparkPlanExec::prepare_base(PlanningOwnerAccess &access,
         SparkPlan::Ptr input, AdaptiveExecutionContext::Ptr context, QueryStageIdGenerator::Ptr ids, bool columnar) {
     if (!input || !context || !ids) throw std::invalid_argument("AdaptiveSparkPlan requires input, query context and controller Stage IDs");
-    return {LeafExecNode::prepare_base(access), {access.member(input), access.member(context), access.member(ids), columnar}};
+    return {LeafExecNode::prepare_base(access), {access.member(input), access.member(context), access.member(ids), columnar, access.member(input), {}, {}, {}}};
 }
 AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_query_stages(
         ResultQueryStageExec::Handler handler, SparkPlan::Ptr plan, bool first_run) const {
@@ -176,6 +180,204 @@ void AdaptiveSparkPlanExec::assert_stage_not_failed(PlanningBorrow<const QuerySt
         auto access = c::CurrentAccess::get();
         c::PlanningFailure::rethrow(access, stage->error());
     }
+}
+void AdaptiveSparkPlanExec::initialize_replanning_state(SparkPlan::Ptr initial) const {
+    auto logical = input_plan()->logical_link();
+    if (!initial || !logical) throw std::logic_error("AQE initial input requires its actual logical link and prepared plan");
+    auto access = c::CurrentAccess::get();
+    auto queue = c::NodeFactory<StageMaterializationQueue>::make(access);
+    fields_.get<4>() = access.member(initial);
+    fields_.get<7>() = access.member(queue);
+    fields_.get<5>() = access.member(logical);
+    fields_.get<6>().clear();
+}
+void AdaptiveSparkPlanExec::record_created_stages(const CreateStageResult &result) const {
+    if (!result.new_plan) throw std::logic_error("AQE stage creation produced no physical plan");
+    auto access = c::CurrentAccess::get();
+    auto stored_plan = access.member(result.new_plan);
+    std::vector<cppgc::Member<const QueryStageExec>> stages;
+    for (auto stage : result.new_stages) {
+        if (!stage) throw std::invalid_argument("null created AQE stage");
+        stages.push_back(access.member(stage));
+    }
+    stages.insert(stages.end(),fields_.get<6>().begin(),fields_.get<6>().end());
+    fields_.get<4>() = stored_plan; fields_.get<6>() = std::move(stages);
+}
+AdaptiveSparkPlanExec::StageList AdaptiveSparkPlanExec::stages_to_replace() const {
+    auto access = c::CurrentAccess::get(); StageList result;
+    for (auto stage : fields_.get<6>()) result.push_back(access.local(stage));
+    return result;
+}
+void AdaptiveSparkPlanExec::set_temp_tag_recursive(SparkPlan::Ptr plan, LogicalPtr logical) {
+    plan->set_tag_value(TEMP_LOGICAL_PLAN_TAG,logical);
+    for (auto child : plan->children()) set_temp_tag_recursive(child,logical);
+}
+void AdaptiveSparkPlanExec::clean_up_temp_tags(SparkPlan::Ptr plan) {
+    plan->foreach([](const SparkPlan::Ptr &node) {
+        if (node->get_tag_value(TEMP_LOGICAL_PLAN_TAG)) node->unset_tag_value(TEMP_LOGICAL_PLAN_TAG);
+    });
+}
+AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stages_in_logical_plan(
+        LogicalPtr plan, const StageList &stages) const {
+    auto access = c::CurrentAccess::get();
+    auto logical_plan = plan;
+    const auto current = executed_plan();
+    if (!logical_plan || !current) throw std::invalid_argument("AQE logical stage replacement requires current plans");
+    for (auto stage : stages) {
+        if (!stage) throw std::invalid_argument("null replacement AQE stage");
+        if (!current->exists([&](const SparkPlan::Ptr &node) { return node == stage; })) continue;
+        auto logical = stage->get_tag_value(TEMP_LOGICAL_PLAN_TAG);
+        if (!logical) if (auto link = stage->logical_link()) logical = link;
+        if (!logical) throw std::logic_error("AQE stage replacement requires actual logical node");
+        auto physical = current->collect_first<SparkPlan::Ptr>([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+            if (node == stage) return node;
+            if (auto tag = node->get_tag_value(TEMP_LOGICAL_PLAN_TAG); tag && *tag == *logical) return node;
+            if (node->logical_link() == *logical) return node;
+            return {};
+        });
+        if (!physical) throw std::logic_error("AQE stage replacement physical node not found");
+        set_temp_tag_recursive(*physical,*logical);
+        auto replacement = c::NodeFactory<LogicalQueryStage>::make(access,*logical,*physical);
+        logical_plan = logical_plan->transform_down([&](const LogicalPtr &node) -> std::optional<LogicalPtr> {
+            if (node == *logical) return replacement;
+            return {};
+        });
+    }
+    return logical_plan;
+}
+PlanningBorrow<const SparkPlanner> AdaptiveSparkPlanExec::replanning_planner() const { return context()->session()->planner(); }
+std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_optimize(LogicalPtr logical) const {
+    auto active = context()->session()->activate();
+    try {
+        if (!logical) throw std::invalid_argument("AQE reOptimize requires a logical plan");
+        logical->invalidate_stats_cache();
+        auto optimizer = replanning_optimizer();
+        if (!optimizer) throw std::logic_error("AQE reOptimize requires its actual optimizer");
+        auto optimized = optimizer->execute(logical);
+        // Only this optimized graph's actual LogicalQueryStage nodes are
+        // admitted to back-links during planner/preparation on this frame.
+        SparkPlan::AdaptiveLogicalLinkScope links(optimized);
+        auto planner = replanning_planner();
+        if (!planner) throw std::logic_error("AQE reOptimize requires its actual planner");
+        auto physical = QueryExecution::create_spark_plan(*planner,optimized);
+        const auto conf = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
+        c::PlanChangeLogger<SparkPlan> logger(c::rule_executor_settings_from_sql_conf(conf).plan_change_log);
+        const auto apply = [&](SparkPlan::Ptr current, const PhysicalRules &rules, const std::string &batch) {
+            auto initial = current;
+            for (auto rule : rules) {
+                if (!rule) throw std::logic_error("null AQE physical rule");
+                auto next = rule->apply(current);
+                if (!next) throw std::logic_error("AQE physical rule returned no plan");
+                logger.log_rule(rule->rule_name(),current,next); current = next;
+            }
+            logger.log_batch(batch,initial,current); return current;
+        };
+        physical = apply(physical,query_post_planner_strategy_rules(),"AQE Query Post Planner Strategy Rules");
+        auto rules = preprocessing_rules(); auto preparations = query_stage_preparation_rules();
+        rules.insert(rules.end(),preparations.begin(),preparations.end());
+        physical = apply(physical,rules,"AQE Replanning");
+        auto access = c::CurrentAccess::get();
+        if (auto broadcast = access.cast<const exchange::BroadcastExchangeLike>(input_plan()); broadcast &&
+                !access.cast<const exchange::BroadcastExchangeLike>(physical))
+            physical = broadcast->with_new_children({physical});
+        return ReoptimizedPlan{physical,optimized};
+    } catch (const InvalidAQEPlanException &error) {
+        log_replanning_rejection(error.what(),error.plan()); return {};
+    }
+}
+bool AdaptiveSparkPlanExec::replan_and_adopt() const {
+    auto access = c::CurrentAccess::get();
+    auto active = context()->session()->activate();
+    auto old_physical = executed_plan(); auto old_logical = current_logical_plan();
+    if (!old_physical || !old_logical) throw std::logic_error("AQE replanning state not initialized");
+    if (access.cast<const ResultQueryStageExec>(old_physical)) return false;
+    auto logical = replace_with_query_stages_in_logical_plan(old_logical,stages_to_replace());
+    auto candidate = re_optimize(logical);
+    if (!candidate) return false;
+    auto evaluator = replanning_cost_evaluator();
+    if (!evaluator) throw std::logic_error("AQE replanning cost evaluator unavailable");
+    auto original_cost = evaluator->evaluate_cost(old_physical);
+    auto new_cost = evaluator->evaluate_cost(candidate->physical);
+    if (!original_cost || !new_cost) throw std::logic_error("AQE cost evaluator returned no cost");
+    const auto comparison = new_cost->compare(original_cost);
+    if (comparison < 0 || (new_cost->equals(original_cost) && !old_physical->fast_equals(*candidate->physical))) {
+        auto stored_physical = access.member(candidate->physical);
+        auto stored_logical = access.member(candidate->logical);
+        clean_up_temp_tags(candidate->physical);
+        fields_.get<4>() = stored_physical; fields_.get<5>() = stored_logical; fields_.get<6>().clear();
+        return true;
+    }
+    return false;
+}
+std::vector<StageMaterializationSubmission::Ptr> AdaptiveSparkPlanExec::materialize_new_stages(
+        const CreateStageResult &result) const {
+    auto access=c::CurrentAccess::get();
+    if (!fields_.get<7>() || !current_logical_plan()) throw std::logic_error("AQE event action not initialized");
+    auto active=context()->session()->activate();
+    record_created_stages(result);
+    auto stages=result.new_stages;
+    std::stable_partition(stages.begin(),stages.end(),[&](const auto &stage) {
+        return bool(access.cast<const BroadcastQueryStageExec>(stage));
+    });
+    std::vector<StageMaterializationSubmission::Ptr> submissions;
+    for (auto stage : stages) {
+        try {
+            auto future=stage->materialize();
+            if (!future.valid()) throw std::logic_error("AQE materialize returned no actual future");
+            auto submission=c::NodeFactory<StageMaterializationSubmission>::make(access,
+                StageMaterializationSubmission::Source{stage,future.outcome()},access.local(fields_.get<7>()),context());
+            submissions.push_back(submission);
+        } catch (const std::bad_alloc &) { throw; }
+        catch (const lemo::Cancelled &) {
+            // Generic planning capture deliberately propagates cancellation.
+            // The source eager-failure path must still publish and cancel
+            // previously submitted stages before rethrowing this exact error.
+            auto error = std::current_exception();
+            auto witness = c::PlanningNativeErrorWitness::certify<lemo::Cancelled>(error);
+            auto failure = c::PlanningFailure::capture_native(access, error, witness);
+            stage->publish_error(failure);
+            clean_up_and_throw_exception({failure}, stage->id());
+        }
+        catch (...) {
+            auto failure=c::PlanningFailure::capture_current(access);
+            stage->publish_error(failure);
+            clean_up_and_throw_exception({failure},stage->id());
+        }
+    }
+    return submissions;
+}
+std::optional<AdaptiveSparkPlanExec::CreateStageResult> AdaptiveSparkPlanExec::process_materialization_events(
+        ResultQueryStageExec::Handler handler) const {
+    auto access=c::CurrentAccess::get();
+    if (!fields_.get<7>()) throw std::logic_error("AQE event action not initialized");
+    auto events=access.local(fields_.get<7>())->drain();
+    if (events.empty()) return {};
+    auto active=context()->session()->activate();
+    std::vector<c::PlanningFailure::Ptr> errors;
+    for (auto event : events) {
+        auto stage=event->stage();
+        if (auto error=event->failure()) { stage->publish_error(error);errors.push_back(error); }
+        else stage->publish_result(event->result());
+    }
+    if (!errors.empty()) clean_up_and_throw_exception(errors,{});
+    if (!access.cast<const ResultQueryStageExec>(executed_plan())) (void)replan_and_adopt();
+    return create_query_stages(handler,executed_plan(),false);
+}
+[[noreturn]] void AdaptiveSparkPlanExec::clean_up_and_throw_exception(
+        const std::vector<c::PlanningFailure::Ptr> &errors,std::optional<int32_t> early) const {
+    if (errors.empty()) throw std::invalid_argument("AQE cleanup requires actual stage failures");
+    executed_plan()->foreach([&](const SparkPlan::Ptr &node) {
+        if (auto stage=c::CurrentAccess::get().cast<const ExchangeQueryStageExec>(node);stage &&
+                (!early || stage->id()!=*early)) {
+            try { stage->cancel("The corresponding SQL query has failed."); }
+            catch (const std::bad_alloc &) { throw; }
+            catch (const std::exception &error) { log_stage_cancellation_error(stage,error); }
+        }
+    });
+    if (errors.size()==1) {
+        auto access=c::CurrentAccess::get();c::PlanningFailure::rethrow(access,errors[0]);
+    }
+    throw StageMaterializationException(errors);
 }
 bool AdaptiveSparkPlanExec::same_parameters(const SparkPlan &other) const {
     return input_plan()->fast_equals(*static_cast<const AdaptiveSparkPlanExec &>(other).input_plan());
