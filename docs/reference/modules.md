@@ -34,6 +34,8 @@ GroupBasedRowLevelOperation 纯 extractor 归 `lemo_catalyst_plans`；依赖 Phy
 
 RowLevelOperationRuntimeGroupFiltering 归 `lemo_spark_execution`，纯引用解析复用 plans；SQLConf 角色归 core，实际物化/scan callback 仍由运行时承担，见[runtime group filtering owner](spark-aqe.md#row-level-runtime-group-filtering)。
 
+V2 connector 聚合描述、对象比较及 SupportsPushDownAggregates 归 `lemo_catalyst_expressions` 的纯元信息角色，不依赖 plans/execution/native binding，见[聚合描述 owner](catalyst-expressions.md#v2-connector-aggregates)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

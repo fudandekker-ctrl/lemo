@@ -2276,6 +2276,38 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V2-CONNECTOR-AGGREGATES",
+      "title": "翻译完整 V2 connector 聚合描述包与下推角色",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V2-CONNECTOR-AGGREGATES",
+      "source": "固定Spark4.0.1 aggregate Java包全部10类、SupportsPushDownAggregates、共享connector值比较及SQLBuilder相关诊断。",
+      "goal": "保原字段、DISTINCT、组内排序、canonicalName、输出顺序及对象比较，计算仍由DuckDB承担。",
+      "acceptance": "描述与AST转换/AVG改写/七阶段扫描driver分开；无假聚合或provider成功。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "沿固定V2ScanRelationPushDown依赖继续ScanBuilderHolder、聚合native转换/改写及七阶段driver。",
+      "note": "完整connector依赖已翻译，原简单聚合保身份、通用/UDAF保源字段比较；未扩大保守V2Scan规则或启用生产聚合下推。",
+      "documents": [
+        "docs/reference/catalyst-expressions.md#v2-connector-aggregates"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V2-PUSH-DOWN-UTILS",
+        "CORE-V2-PREDICATE-CONVERSION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

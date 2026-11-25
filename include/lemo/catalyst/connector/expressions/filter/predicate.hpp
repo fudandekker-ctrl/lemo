@@ -32,6 +32,8 @@ public:
     PredicateValue(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Predicate(access), name_(std::move(args.name)), children_(std::move(args.children)) {}
     const std::string &name() const override { return name_; }
+    bool equals(const connector::Expression &) const override;
+    size_t hash_code() const override;
     Children children() const override { auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, children_); }
     std::string describe() const override {
         std::string text = name() + '(';

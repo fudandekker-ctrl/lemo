@@ -17,8 +17,6 @@
 #include "lemo/catalyst/expressions/in.hpp"
 #include "lemo/catalyst/expressions/in_set.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
-#include <duckdb/planner/expression/bound_constant_expression.hpp>
-#include <typeinfo>
 
 namespace lemo::catalyst {
 namespace con = connector;
@@ -57,27 +55,7 @@ const char *unary_math_name(UnaryMathKind kind) {
     }
 }
 bool descriptor_equals(V left, V right) {
-    if (left == right) return true;
-    if (!left || !right || typeid(*left) != typeid(*right)) return false;
-    auto access = CurrentAccess::get();
-    if (const auto reference = access.cast<const con::FieldReference>(left))
-        return reference->field_names() == access.cast<const con::FieldReference>(right)->field_names();
-    if (const auto literal = access.cast<const con::LiteralValue>(left)) {
-        const auto other = access.cast<const con::LiteralValue>(right);
-        return literal->data_type() == other->data_type() &&
-            duckdb::BoundConstantExpression(literal->value()).Equals(duckdb::BoundConstantExpression(other->value()));
-    }
-    std::string left_name, right_name;
-    if (const auto filter = access.cast<const f::PredicateValue>(left)) {
-        left_name = filter->name(); right_name = access.cast<const f::PredicateValue>(right)->name();
-    } else if (const auto scalar = access.cast<const con::GeneralScalarExpression>(left)) {
-        left_name = scalar->name(); right_name = access.cast<const con::GeneralScalarExpression>(right)->name();
-    } else return false; // Cast and unknown provider descriptors retain identity, as in source.
-    if (left_name != right_name) return false;
-    const auto a = left->children(), b = right->children();
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) if (!descriptor_equals(a[i], b[i])) return false;
-    return true;
+    return left == right || (left && right && left->equals(*right));
 }
 }
 std::optional<std::vector<std::string>> ColumnOrField::unapply(Expression::Ptr expression) {

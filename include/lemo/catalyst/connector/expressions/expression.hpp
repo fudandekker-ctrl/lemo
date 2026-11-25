@@ -2,6 +2,7 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e; Apache-2.0.
 #pragma once
 #include "lemo/catalyst/expressions/literal.hpp"
+#include <functional>
 
 namespace lemo::catalyst::connector {
 
@@ -13,9 +14,16 @@ public:
     using Children = std::vector<Ptr>;
     virtual Children children() const = 0;
     virtual std::string describe() const = 0;
+    // Java Object identity remains the default. Source value descriptors
+    // override these; providers can retain their own equality contract.
+    virtual bool equals(const Expression &other) const { return this == &other; }
+    virtual size_t hash_code() const { return std::hash<const void *>{}(this); }
 protected:
     explicit Expression(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
+
+bool expression_arrays_equal(const Expression::Children &, const Expression::Children &);
+size_t expression_array_hash(const Expression::Children &);
 
 class NamedReference : public Expression {
 public:
@@ -37,6 +45,8 @@ public:
     FieldReference(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NamedReference(access), parts_(std::move(args.parts)) {}
     const std::vector<std::string> &field_names() const override { return parts_; }
+    bool equals(const Expression &) const override;
+    size_t hash_code() const override;
     std::string describe() const override {
         std::string result;
         for (const auto &part : parts_) {
@@ -81,6 +91,8 @@ public:
         : Literal(access), fields_(std::move(args.fields)) {}
     const duckdb::Value &value() const override { return fields_.get<0>().get(); }
     const catalyst::AnnotatedType &data_type() const override { return fields_.get<1>().get(); }
+    bool equals(const Expression &) const override;
+    size_t hash_code() const override;
     std::string describe() const override { return value().ToSQLString(); }
     void Trace(cppgc::Visitor *visitor) const override {
         Literal::Trace(visitor);
@@ -179,6 +191,8 @@ public:
     Ptr expression() const override { return catalyst::CurrentAccess::get().local(expression_); }
     SortDirection direction() const override { return direction_; }
     NullOrdering null_ordering() const override { return nulls_; }
+    bool equals(const Expression &) const override;
+    size_t hash_code() const override;
     void Trace(cppgc::Visitor *visitor) const override {
         SortOrder::Trace(visitor);
         visitor->Trace(expression_);

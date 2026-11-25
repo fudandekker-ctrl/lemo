@@ -121,6 +121,8 @@ target_link_libraries(lemo_duckdb_types PUBLIC lemo_common "${DUCKDB_LIBRARY}")
 lemo_module(lemo_duckdb_semantics src/duckdb/lambda.cpp src/duckdb/local_relation_data.cpp src/duckdb/expression_definition.cpp src/duckdb/semantic.cpp src/duckdb/array_item.cpp src/duckdb/order.cpp src/duckdb/grouping.cpp)
 target_link_libraries(lemo_duckdb_semantics PUBLIC lemo_duckdb_types)
 lemo_module(lemo_catalyst_expressions
+  src/catalyst/connector/expressions/expression.cpp
+  src/catalyst/connector/expressions/aggregate/aggregate_func.cpp
   src/catalyst/catalog/functions/function.cpp
   src/catalyst/expressions/transform_expression.cpp
   src/catalyst/expressions/element_at.cpp

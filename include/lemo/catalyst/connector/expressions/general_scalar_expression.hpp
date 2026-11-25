@@ -23,6 +23,8 @@ public:
     GeneralScalarExpression(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Expression(access), name_(std::move(args.name)), children_(std::move(args.children)) {}
     const std::string &name() const { return name_; }
+    bool equals(const Expression &) const override;
+    size_t hash_code() const override;
     Children children() const override { auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, children_); }
     std::string describe() const override {
         std::string text = name() + '(';
