@@ -116,11 +116,13 @@ private:
             (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
              block.joins[0].source==1 && !block.joins[0].condition)),
             "Catalyst ingress terminal clauses require one nonaggregate fixed input");
-        require(block.has_slice && block.limit && *block.limit>0,
-            "Catalyst ingress terminal clauses require a positive LIMIT");
-        const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
-        require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
-            "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
+        if(block.has_slice) {
+            require(block.limit && *block.limit>0,
+                "Catalyst ingress terminal clauses require a positive LIMIT");
+            const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
+            require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
+                "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
+        }
         c::LogicalPlan::Ptr result=project;
         if(!block.order.empty()) {
             const auto input=project->child()->output();const auto output=project->output();
@@ -146,6 +148,7 @@ private:
             }
             result=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
         }
+        if(!block.has_slice)return result;
         // Spark AstBuilder.withQueryResultClauses: query Project, global Sort,
         // Offset, then Limit.apply (GlobalLimit(LocalLimit(...))). The original
         // strategy owns upper=limit+offset and its fallback threshold.

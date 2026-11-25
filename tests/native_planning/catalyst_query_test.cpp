@@ -178,7 +178,14 @@ void terminal_clauses(d::Connection &connection) {
         rejects([&]{build_catalyst_query(connection,unbounded);},"positive LIMIT");
     }
     auto order_only=query;order_only.native_blocks[0].has_slice=false;order_only.native_blocks[0].limit.reset();order_only.native_blocks[0].offset=0;
-    rejects([&]{build_catalyst_query(connection,order_only);},"positive LIMIT");
+    const auto ordinary=planning_cast<const c::Sort>(build_catalyst_query(connection,order_only));
+    const auto ordinary_project=ordinary?planning_cast<const c::Project>(ordinary->child()):execution::PlanningBorrow<const c::Project>{};
+    check(ordinary && ordinary_project && ordinary->global() && ordinary->resolved() && ordinary->order().size()==2,
+        "ordinary ORDER BY is global Sort(Project) without an invented Limit or Offset");
+    const auto ordinary_key=planning_cast<const c::AttributeReference>(ordinary->order()[0]->child());
+    check(ordinary_key && ordinary_key->expr_id()==ordinary_project->output()[1]->expr_id() &&
+        ordinary->order()[0]->native_binding() && ordinary->order()[0]->binding_matches_input(),
+        "ordinary ORDER BY retains the actual projected key identity and native binding");
     auto hidden=query;test::query_outputs(hidden,{{"payload",value}});hidden.native_blocks[0].order={{key,false,false}};
     rejects([&]{build_catalyst_query(connection,hidden);},"hidden ORDER BY");
     auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
