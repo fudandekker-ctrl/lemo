@@ -12,6 +12,8 @@
 
 同一正式验证首轮配置又发现PG兼容target/self-symlink被命名替换：已恢复cspark_pg→lemo_pg，与main原兼容入口一致。CMake配置已通过，完整所选测试仍在构建，不能把配置恢复当产品验证通过。
 
+浮点WIP收尾：三份原夹具及LIST/MAP实现已适配现有owner/Member/Root，旧LIST/MAP拒绝测试按固定源分支改为同输入正向资格检查，STRUCT/固定ARRAY/未知附件和原错误门槛保留。按用户最新指示停止编译构建；[正式九项r2](../../runs/test-runner/20261125-normalize-wip-r2/report.json)中断、零产品测试执行，原±0代表值与DISTINCT生产证明未决，详情和来源归原owner。仅静态自检，不宣称独立审查或整包验收通过。
+
 ## 阶段与依赖
 
 | 阶段/方向 | 状态与范围 | 依赖与验收条件 |
