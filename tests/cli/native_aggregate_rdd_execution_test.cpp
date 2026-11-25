@@ -100,6 +100,7 @@ struct Built {
     bool grouped=false,projected=false,empty=false,star_only=false,mixed_false=false,zero_domain=false;
     unsigned expanded=0;
     bool grouping=false;
+    unsigned grouping_syntax=0;
 };
 Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false,bool zero_domain=false,unsigned expanded=0) {
     if (!owner_call) {
@@ -392,11 +393,11 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         check(field.type.kind!=TypeKind::Uuid,"ordinary COUNT result leaked a private UUID carrier");
     return {std::move(execution),false,runtime,grouped,projected,empty,star_only,mixed_false,zero_domain,expanded};
 }
-Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descriptor,bool owner_call=false,bool with_grouping=false) {
+Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descriptor,bool owner_call=false,bool with_grouping=false,unsigned grouping_syntax=0) {
     if (!owner_call) {
         e::PlanningHeapHost host;std::optional<Built> result;
         host.invoke([&](e::PlanningOwnerAccess &) {
-            auto scope=util::ThreadContext::bind_root();result.emplace(compile_grouping_sets(fixed,empty,descriptor,true,with_grouping));
+            auto scope=util::ThreadContext::bind_root();result.emplace(compile_grouping_sets(fixed,empty,descriptor,true,with_grouping,grouping_syntax));
         });
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
@@ -446,7 +447,10 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
     auto logical=build_catalyst_query(*connection,query,provider);
     if(!descriptor) {
         const auto input=logical->output();
-        const auto sets=make<c::GroupingSets>(c::BaseGroupingSets::Groups{{input[0]}, {}});
+        c::Expression::Ptr sets;
+        if(grouping_syntax==1)sets=make<c::Rollup>(c::BaseGroupingSets::Groups{{input[0]}});
+        else if(grouping_syntax==2)sets=make<c::Cube>(c::BaseGroupingSets::Groups{{input[0]}});
+        else sets=make<c::GroupingSets>(c::BaseGroupingSets::Groups{{input[0]}, {}});
         logical=make<c::Aggregate>(c::LogicalPlan::Expressions{sets},c::Aggregate::AggregateList{input[0],
             make<c::Alias>(make<c::GroupingID>(c::Expression::Children{input[0]}),"gid"),
             make<c::Alias>(bind_native_count(*connection,input[1])->to_aggregate_expression(),"nonnull_count"),
@@ -463,6 +467,15 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
         const auto invalid=make<c::Aggregate>(c::LogicalPlan::Expressions{make<c::GroupingSets>(c::BaseGroupingSets::Groups{{input[0]}, {}, {}})},
             cast<c::Aggregate>(logical)->aggregate_expressions(),cast<c::Aggregate>(logical)->child());
         rejects([&] { session->execute_plan(invalid); });
+        if(grouping_syntax) {
+            for(const auto &raw:std::vector<c::BaseGroupingSets::Groups>{{},{{input[0]},{input[1]}},{{input[0],input[1]}},{{input[0]},{}}}) {
+                c::Expression::Ptr refused=grouping_syntax==1?c::Expression::Ptr(make<c::Rollup>(raw)):
+                    c::Expression::Ptr(make<c::Cube>(raw));
+                const auto candidate=make<c::Aggregate>(c::LogicalPlan::Expressions{refused},
+                    cast<c::Aggregate>(logical)->aggregate_expressions(),cast<c::Aggregate>(logical)->child());
+                rejects([&] { session->execute_plan(candidate); });
+            }
+        }
         if(input[0]->nullable()) {
             const auto unsafe=input[0]->with_nullability(false);
             const auto malformed=make<c::Aggregate>(c::LogicalPlan::Expressions{
@@ -490,7 +503,7 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
         check(execution.public_schema.fields.at(flag).data_type == (descriptor?d::LogicalType::INTEGER:d::LogicalType::BIGINT),
             "GROUPING lost its DuckDB result type or explicit PG INTEGER conversion");
     }
-    Built result{std::move(execution),false,runtime,true,false,empty};result.expanded=descriptor?6:5;result.grouping=with_grouping;return result;
+    Built result{std::move(execution),false,runtime,true,false,empty};result.expanded=descriptor?6:5;result.grouping=with_grouping;result.grouping_syntax=grouping_syntax;return result;
 }
 std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty,bool star_only,bool mixed_false=false,bool composite=false) {
     std::string sql="SELECT ";if(grouped)sql+=composite?"key,grouping_id,":"key,";
@@ -560,12 +573,17 @@ void run(const Directory &directory) {
         plans.push_back(compile_grouping_sets(fixed,empty,descriptor,false,true));
         check(plans.back().owner_closed && plans.back().runtime.expired(), "GROUPING flag retained planning owners");
     }
+    const size_t rollup_cube_begin=plans.size();
+    for(unsigned syntax:{1U,2U})for(bool flag:{false,true})for(bool empty:{false,true}) {
+        plans.push_back(compile_grouping_sets(fixed,empty,false,false,flag,syntax));
+        check(plans.back().owner_closed && plans.back().runtime.expired(), "ROLLUP/CUBE retained planning owners");
+    }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     // Reuse exactly the compiled artifact for replay; there is no live planner
     // or compile Connection when any Worker begins to execute it.
     const std::vector<size_t> replay{0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
-        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3};
+        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7};
     for(size_t iteration=0;iteration<plans.size()+replay.size();++iteration) {
         const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
         const auto &built=plans[plan_index];
@@ -588,7 +606,8 @@ void run(const Directory &directory) {
             auto seed="SELECT key,value FROM "+source;if(built.empty)seed+=" WHERE value < -1000";
             expected="SELECT key,"+std::string(built.expanded==5?"grouping_id(key),":"")+
                 std::string(built.grouping?(built.expanded==5?"grouping(key),":"CAST(grouping(key) AS INTEGER),"):"")+
-                "count(value),count(*) FROM ("+seed+") GROUP BY GROUPING SETS ((key), ())";
+                "count(value),count(*) FROM ("+seed+") GROUP BY "+
+                std::string(built.grouping_syntax==1?"ROLLUP(key)":built.grouping_syntax==2?"CUBE(key)":"GROUPING SETS ((key), ())");
         }
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
