@@ -135,6 +135,8 @@ public:
     int64_t max_single_partition_bytes() const;
     bool require_all_cluster_keys_for_co_partition() const;
     bool allow_non_empty_location_in_ctas() const;
+    bool planned_write_enabled() const;
+    int32_t max_concurrent_output_file_writers() const;
     bool remove_redundant_projects() const;
     bool remove_redundant_sorts() const;
     bool replace_hash_with_sort_agg() const;

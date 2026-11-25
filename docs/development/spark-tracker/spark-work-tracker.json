@@ -609,10 +609,12 @@
       "acceptance": "输入固定、选中写集合、事务提交与恢复保持原职责并按约定验收。",
       "published": false,
       "delivery": "",
-      "note": "",
+      "note": " V1准备/job/task完整源码包见CORE-V1-FILE-WRITES；原生provider与公共写协议适配尚未接通，未验证。",
       "package": "P7",
       "record_type": "具体任务",
-      "related_task_ids": [],
+      "related_task_ids": [
+        "CORE-V1-FILE-WRITES"
+      ],
       "depends_on": [],
       "source_id": "T18",
       "scope_note": "输入固定、选中写集合、事务提交与恢复保持原职责并按约定验收。",
@@ -1768,6 +1770,39 @@
         "OPERATOR-CacheTableExec",
         "OPERATOR-CacheTableAsSelectExec",
         "OPERATOR-UncacheTableExec"
+      ],
+      "depends_on": [
+        "CORE-COMMAND-SQL-EXECUTION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V1-FILE-WRITES",
+      "title": "翻译完整V1文件写入准备与job/task生命周期源码包",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "SparkPlan",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V1-FILE-WRITES",
+      "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：V1Writes、WriteFiles、FileFormatWriter、FileFormatDataWriter、FileFormat/FileCommitProtocol/WriterCommitMessage及固定配置/策略。",
+      "goal": "保持V1准备、字段身份/局部排序、真实写RDD、driver/job/task文件生命周期和原输出选择/元信息提交权威。",
+      "acceptance": "源码包与生产原生适配分开验收；待实际命令、文件格式、Task host和延迟元信息提交adapter接入后按另行授权验证，不用空宿主或假文件冒充成功。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码包待提交与发布；未编译、测试或review。",
+      "next": "沿固定源码依赖继续写入命令与实际provider；先讨论现有TableOutput/空Task manifest合同差异，不自行变更公共协议。当前仅写代码。",
+      "note": "V1Writes、WriteFiles/Exec、FileFormatWriter/WriteJobDescription、四类DataWriter及配置/策略已成完整源码包。保唯一Attempt/输出选择与原元信息提交权威；通用execution层无旧Task协议依赖。缺具体V1命令、FileFormat/OutputWriterFactory、桶表达式factory、driver运行时与Task宿主适配，不能宣称PG/多Worker写入可用。本包未build、未测试、未新增tests、未review、未验收。",
+      "documents": [
+        "docs/reference/spark-plan.md#v1-file-writes"
+      ],
+      "related_task_ids": [
+        "T18"
       ],
       "depends_on": [
         "CORE-COMMAND-SQL-EXECUTION"

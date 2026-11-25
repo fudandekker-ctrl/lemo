@@ -989,6 +989,26 @@ CacheStatisticsCounters/CacheScanCounters是专属native工厂产生的typed附�
 
 
 <a id="physical-preparation-rules"></a>
+<a id="v1-file-writes"></a>
+
+## V1 文件写入准备与文件生命周期
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的本包源码已落入 `execution/datasources`，与生产写入适配分开记录。按用户要求，本包只写代码，未编译、未测试、未新增测试、未执行独立 review，不能据此宣称 PG 写入或多 Worker 表提交可用。
+
+| 原职责 | 当前翻译与适配 |
+|---|---|
+| `V1Writes` / `V1WriteCommand` | 保留 plannedWrite 开关、transformUp、已包 WriteFiles 的幂等判断；动态字符串分区插入现有 Empty2Null，维护新 ExprId 与命令/排序引用映射，仅在实际 ordering 不满足时插入局部 Sort。桶表达式由明确的 Spark/Hive factory 供给，不用 DuckDB hash 冒充。 |
+| `WriteFiles` / `WriteFilesExec` | 保留六个源字段、逻辑输出与物理空输出、普通 doExecute 拒绝和专用 executeWrite。先封闭 child 原生 RDD，再建立真正的写 Task RDD 与 OneToOneDependency；零分区替换为实际单分区空输入，每 Task 返回一个实际 WriterCommitMessage。Task 只持原生值和已封闭输入，不持受管计划、owner 回调或行序列化层。 |
+| `FileFormatWriter` / `WriteJobDescription` | 保准备/schema与字段校验、原桶和排序、最终 AQE plan、planned/legacy 两条源分支、逐分区 onTaskCommit、commitJob、统计转置与失败 abortJob 时序。原 OutputTracker 选择的实际结果在同一 driver owner 栈同步消费；不能先由旧 Coordinator 提交元信息再回放源 commitJob。 |
+| `FileFormatDataWriter` | 保 EmptyDirectory、SingleDirectory、动态单 writer 与有界并发 writer/排序回退、maxRecordsPerFile、分区/桶文件计数、custom locations、实际 Task stats、commit/abort/close。数据投影、分区路由、文件编码、排序及 spill 仍委托 DuckDB/native host；C++ 管理批次范围和 writer 元信息。 |
+| 配置与策略 | typed plannedWrite 默认 true、maxConcurrentOutputFileWriters 默认 0；BasicOperators 接 WriteFiles。限定 read profile 中 V1Writes 位于 V2ScanRelationPushDown 之前，完整通用 early-pushdown group 仍有其他未移植依赖并明确拒绝，不能把规则注册等同完整写入口。 |
+
+**未接入的生产边界：**具体 V1 写命令生产者、FileFormat/OutputWriterFactory、Spark/Hive 桶表达式 factory、driver FileFormatWriterRuntime、与现有 TaskSpec/Attempt 身份认证一致的 FileWriteTaskHost 和延迟最终元信息提交的 scheduler adapter 尚未安装。NativeFileWriteProgram 仅保存原生 recipe 身份/定义及完整输入输出 schema；解析、恢复和实际 Task 校验属于原生适配层。TaskCommitMessage 仅携带候选引用/摘要及可选原生执行身份，不新增传输 wire、Attempt 选择器或 snapshot 提交权威。
+
+当前 TableOutput 的单 identity 分区字段、位置与候选输出合同不足以直接承接任意动态多列/桶/custom locations/并发策略；原 Coordinator 的非空 manifest 要求还未承接 Spark 非首个空 Task 的合法无文件结果。上述涉及现有公共写协议的具体适配须另行讨论，不能伪造文件或静默放宽合同。缺实际宿主时明确拒绝，未接全链路。
+
+本包实读固定 `V1Writes.scala`、`WriteFiles.scala`、`FileFormatWriter.scala`、`FileFormatDataWriter.scala`、`FileFormat.scala`、`FileCommitProtocol.scala`、`WriterCommitMessage.java`、BucketingUtils、SQLConf、SparkOptimizer/SparkStrategies 及 Empty2Null 对应段；测试源码实读 FileFormatWriterSuite 与 V1WriteCommandSuite 的相关机制，不代表测试运行；未读独立 FileFormatDataWriterSuite。FileCommitProtocol 固定官方源码已读但未在当前 inventory 命中，不宣称其 inventory 摘要已核验。FileFormat 仅迁移本包 writer 依赖合同，reader/metadata/TextBased scanner 家族仍归扫描 owner。来源沿[固定源码索引](spark-porting.md)，未声称已翻译全部 V1/V2 写命令、Hadoop committer 或全部文件格式。
+
 ## 物理准备：Project、聚合替换与Sort清理
 
 [RemoveRedundantProjects](../../include/lemo/execution/remove_redundant_projects.hpp)、[ReplaceHashWithSortAgg](../../include/lemo/execution/replace_hash_with_sort_agg.hpp)及[RemoveRedundantSorts](../../include/lemo/execution/remove_redundant_sorts.hpp)归既有`cspark_spark_execution`；[实现](../../src/execution/remove_redundant_projects.cpp)、[聚合替换实现](../../src/execution/replace_hash_with_sort_agg.cpp)、[排序清理实现](../../src/execution/remove_redundant_sorts.cpp)按固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的三个同名源文件迁入当前PP节点域。源QueryExecution.scala:531–563的相对位置为RemoveRedundantProjects→EnsureRequirements→InsertSortForLimitAndOffset→ReplaceHashWithSortAgg→RemoveRedundantSorts；当前测试只组合已具备的规则，未据此放行完整默认preparations。

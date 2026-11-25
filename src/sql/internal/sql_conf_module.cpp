@@ -104,6 +104,8 @@ SQLConfModule::SQLConfModule()
       max_single_partition_bytes(declaration("spark.sql.maxSinglePartitionBytes", "Maximum single-partition bytes before introducing shuffle for parallelism.", "3.4.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default_string("128m")),
       require_all_cluster_keys_for_co_partition(declaration("spark.sql.requireAllClusterKeysForCoPartition", "Require all clustering keys when proving children are co-partitioned.", "3.3.0", true)->boolean_conf().create_with_default(true)),
       allow_non_empty_location_in_ctas(declaration("spark.sql.legacy.allowNonEmptyLocationInCTAS", "When false, CTAS with LOCATION throws an analysis exception if the location is not empty.", "3.2.0", true)->boolean_conf().create_with_default(false)),
+      planned_write_enabled(declaration("spark.sql.optimizer.plannedWrite.enabled", "Add logical sorting to V1 writes when needed, avoiding FileFormatWriter physical sorting.", "3.4.0", true)->boolean_conf().create_with_default(true)),
+      max_concurrent_output_file_writers(declaration("spark.sql.maxConcurrentOutputFileWriters", "Maximum concurrent output writers; reaching the limit sorts remaining output before writing.", "3.2.0", true)->int_conf().create_with_default(0)),
       remove_redundant_projects(declaration("spark.sql.execution.removeRedundantProjects", "Remove redundant physical Project operators.", "3.1.0", true)->boolean_conf().create_with_default(true)),
       remove_redundant_sorts(declaration("spark.sql.execution.removeRedundantSorts", "Remove physical Sort operators whose requirements are already satisfied.", "2.4.8", true)->boolean_conf().create_with_default(true)),
       replace_hash_with_sort_agg(declaration("spark.sql.execution.replaceHashWithSortAgg", "Replace eligible hash aggregates with sort aggregates.", "3.3.0", true)->boolean_conf().create_with_default(false)),
@@ -191,6 +193,8 @@ std::optional<int32_t> SQLConf::coalesce_partitions_initial_partition_num() cons
 int64_t SQLConf::max_single_partition_bytes() const { return get_conf(*SQLConfModule::get().max_single_partition_bytes); }
 bool SQLConf::require_all_cluster_keys_for_co_partition() const { return get_conf(*SQLConfModule::get().require_all_cluster_keys_for_co_partition); }
 bool SQLConf::allow_non_empty_location_in_ctas() const { return get_conf(*SQLConfModule::get().allow_non_empty_location_in_ctas); }
+bool SQLConf::planned_write_enabled() const { return get_conf(*SQLConfModule::get().planned_write_enabled); }
+int32_t SQLConf::max_concurrent_output_file_writers() const { return get_conf(*SQLConfModule::get().max_concurrent_output_file_writers); }
 bool SQLConf::remove_redundant_projects() const { return get_conf(*SQLConfModule::get().remove_redundant_projects); }
 bool SQLConf::remove_redundant_sorts() const { return get_conf(*SQLConfModule::get().remove_redundant_sorts); }
 bool SQLConf::replace_hash_with_sort_agg() const { return get_conf(*SQLConfModule::get().replace_hash_with_sort_agg); }

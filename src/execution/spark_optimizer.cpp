@@ -32,6 +32,7 @@
 #include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "lemo/execution/datasources/v1_writes.hpp"
 namespace lemo::execution {
 SparkOptimizer::GCBase SparkOptimizer::prepare_optimizer(PlanningOwnerAccess &access,
         PlanningBorrow<const catalyst::CatalogManager> manager,
@@ -46,11 +47,14 @@ SparkOptimizer::SparkOptimizer(PlanningOwnerAccess &access, GCBase &&args) noexc
 SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
     auto access = catalyst::CurrentAccess::get();
     if (has_read_profile()) {
-        // Exact read proof excludes V1 files, row-level operations, writes,
-        // variant extraction and scans implementing report-partition/order.
-        return {catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access)};
+        // The source V1 rule precedes V2 scan pushdown. In the qualified read
+        // domain it has no write command to transform; it is the real rule,
+        // not a substitute identity. Other missing source rules remain excluded
+        // only by this exact read proof, never by a general write fallback.
+        return {catalyst::NodeFactory<datasources::V1Writes>::make(access),
+            catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access)};
     }
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: SchemaPruning, GroupBasedRowLevelOperationScanPlanning, V1Writes, V2ScanRelationPushDown, V2ScanPartitioningAndOrdering, V2Writes, PruneFileSourcePartitions, PushVariantIntoScan are not assembled");
+    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: SchemaPruning, GroupBasedRowLevelOperationScanPlanning, V2ScanRelationPushDown, V2ScanPartitioningAndOrdering, V2Writes, PruneFileSourcePartitions, PushVariantIntoScan are not assembled");
 }
 SparkOptimizer::RuleList SparkOptimizer::pre_cbo_rules() const {
     if (has_read_profile()) return {}; // No DeleteFromTable producer.

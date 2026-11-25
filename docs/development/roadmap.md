@@ -160,6 +160,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 完整 V1 文件写入准备与 job/task writer 源码包已接入，职责、状态机和未接入生产边界统一见[写入 owner](../reference/spark-plan.md#v1-file-writes)。本包只写代码，未 build/test/review，完整写命令生产者与原生提交适配未接通；公共写协议差异留待讨论，不登记运行验收或完成比例。
+
 2026-11-26 完整 SQL 缓存生命周期源码包已集成：CacheManager/Builder/Relation/Serializer/Scan、策略、LP/PP 命令、AQE TableCache 与 Session 的职责和必要适配统一归[缓存 owner](../reference/spark-plan.md#sql-cache-lifecycle)，不在路线图重复机制全文。当前仅源码存在；生产持久化、跨 query 分区持有/输入与释放、Session clone、catalog/hint、count/tempview、path/FileIndex、columnstats 和全 partition Stage submit provider 全部尚缺，不能由已有 Shuffle/结果保留推导缓存可用。本包未新增 wire 或另选 Attempt/输出权威。依用户“只写代码”要求，本包未 build/test、未新增 tests、未 review，未验收，不登记通过或完成比例。完整源码包已本地 commit `17c440990`，pending publication，已随 `9e00f975e` push 到远端 main/发布；同一完整包及相关原 operator 卡在[进度总表](spark-tracker/index.html)同步，后续先沿原职责供给生产 provider。
 
 2026-11-25 Command/完成结果/SQLMetrics/SQLExecution 源码批次：按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 已落 CommandResult LP/PP、Executed/DataWriting/V2 成功 lazy 结果、QE ALL/NON_ROOT/SKIP/eager、SQLExecution ID/root/registry/配置与事件、Context 指标和 native 完成结果切片 RDD；必要适配及完整缺口归[原 owner](../reference/spark-plan.md#sql-command-execution)。源码及本轮接缝修正已随 `af15980ba` 推送远端 main，并保留同期聚合、Expand、AQE 改动。独立源码审查发现的 Task 写统计共享 driver 指标已修正并复核；此为静态证据，整批未验收。
