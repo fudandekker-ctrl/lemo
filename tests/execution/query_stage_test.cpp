@@ -28,6 +28,10 @@
 #include "lemo/execution/adaptive/dynamic_join_selection.hpp"
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
+#include "lemo/execution/adaptive/coalesce_shuffle_partitions.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/empty_relation.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
@@ -598,6 +602,8 @@ public:
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
 protected:
+    PhysicalRules query_stage_optimizer_rules() const override { throw Error("creation-only fixture does not supply stage optimizer defaults"); }
+    std::optional<e::PlanningBorrow<const c::Distribution>> required_distribution() const override { throw Error("creation-only fixture does not optimize"); }
     PP optimize_query_stage(PP plan, bool final) const override { fields_.get<0>().push_back(final ? 11 : 10); return plan; }
     PP apply_post_stage_creation_rules(PP plan, bool columnar) const override {
         fields_.get<0>().push_back(columnar ? 21 : 20);
@@ -626,6 +632,155 @@ protected:
 private:
     mutable c::PlanningFields<std::vector<int>, cppgc::Member<const aq::ExchangeQueryStageExec>, bool> fields_;
 };
+// Executes the real source optimizeQueryStage method with an explicit fixture
+// rule sequence. This is not a replacement production default rule assembly.
+class OptimizeStagePlan final : public aq::AdaptiveSparkPlanExec {
+    using Rules = std::vector<cppgc::Member<const c::Rule<e::SparkPlan>>>;
+    struct GCArgs { BaseGCArgs base; std::tuple<Rules, cppgc::Member<const c::Distribution>> fields; };
+    friend struct c::NodeFactory<OptimizeStagePlan>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PP input, aq::AdaptiveExecutionContext::Ptr context,
+            PhysicalRules rules, e::PlanningBorrow<const c::Distribution> required = {}) {
+        Rules stored;
+        for (const auto &rule : rules) stored.push_back(access.member(rule));
+        return {prepare_base(access, input, context, make<aq::QueryStageIdGenerator>()), {std::move(stored), access.member(required)}};
+    }
+public:
+    OptimizeStagePlan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : AdaptiveSparkPlanExec(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    PP run(PP plan, bool final) const { return optimize_query_stage(plan, final); }
+    void Trace(cppgc::Visitor *visitor) const override { AdaptiveSparkPlanExec::Trace(visitor); fields_.Trace(visitor); }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    PhysicalRules query_stage_optimizer_rules() const override {
+        auto access = e::CurrentAccess::get(); PhysicalRules rules;
+        for (const auto &rule : fields_.get<0>()) rules.push_back(access.local(rule));
+        return rules;
+    }
+    std::optional<e::PlanningBorrow<const c::Distribution>> required_distribution() const override {
+        if (!fields_.get<1>()) return {};
+        return e::CurrentAccess::get().local(fields_.get<1>());
+    }
+    PP apply_post_stage_creation_rules(PP, bool) const override { throw Error("optimization-only fixture does not create stages"); }
+    ShuffleStageRuntime shuffle_stage_runtime(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike>) const override { throw Error("unused optimization runtime"); }
+    BroadcastStageRuntime broadcast_stage_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike>) const override { throw Error("unused optimization runtime"); }
+    PP copy_with_children(Children) const override { throw Error("optimization fixture is not copied"); }
+    PP copy_with_expressions(Expressions) const override { throw Error("optimization fixture is not copied"); }
+    e::PlanningRDD::Ptr do_execute() const override { throw Error("optimization fixture must not execute"); }
+private:
+    c::PlanningFields<Rules, cppgc::Member<const c::Distribution>> fields_;
+};
+void aqe_shuffle_coalescing() {
+    lemo::test::initialize_planner_conf();
+    auto access = e::CurrentAccess::get();
+    auto k = attribute(); auto input = make<Input>(e::SparkPlan::Attributes{k});
+    auto session = make<CreationSession>(); auto conf = session->configuration();
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst", "false");
+    conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "100");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize", "1");
+    int32_t id = 600;
+    auto stage = [&](std::vector<uint64_t> bytes, e::exchange::ShuffleOrigin origin = e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS,
+            c::PartitioningPtr partitioning = {}, std::optional<int64_t> advisory = {}) {
+        if (!partitioning) partitioning = make<c::HashPartitioning>(c::Expression::Children{k}, static_cast<int32_t>(bytes.size()));
+        auto shuffle = make<e::exchange::ShuffleExchangeExec>(partitioning, input, origin, advisory);
+        ShuffleSource source(id++, shuffle, shuffle->canonicalized());
+        auto stats = aq::NativeMaterializationMapStats::create(shuffle->id(), std::move(bytes));
+        source.finish(stats); aq::ShuffleQueryStageCompletion::success(*source.stage, stats);
+        return source.stage;
+    };
+    auto rule = make<aq::CoalesceShufflePartitions>(session);
+    auto source = stage({10,0,20,0,0});
+    auto read = cast<aq::AQEShuffleReadExec>(rule->apply(source));
+    check(read && read->child() == source && read->is_coalesced_read() && read->has_coalesced_partition() &&
+        !read->is_local_read() && !read->has_skewed_partition(), "coalesce rule wraps the actual published Shuffle Stage");
+    auto hash = cast<c::CoalescedHashPartitioning>(read->output_partitioning());
+    check(hash && hash->num_partitions() == 1 && hash->partitions() == std::vector<c::CoalescedBoundary>{{0,5}} &&
+        read->output() == source->output(), "coalesced hash retains keys and source boundaries");
+    check(read->partition_data_sizes() == std::optional<std::vector<int64_t>>(std::vector<int64_t>{30}), "original attached dataSize is consumed");
+    rejects([&] { make<aq::AQEShuffleReadExec>(source, e::PartitionSpecs{}); });
+    rejects([&] { make<aq::AQEShuffleReadExec>(source, e::PartitionSpecs{
+        std::make_shared<const e::PartialMapperPartitionSpec>(0,0,1), std::make_shared<const e::CoalescedPartitionSpec>(0,1,10)}); });
+    auto local = make<aq::AQEShuffleReadExec>(source, e::PartitionSpecs{
+        std::make_shared<const e::PartialMapperPartitionSpec>(0,0,5), std::make_shared<const e::PartialMapperPartitionSpec>(1,0,5)});
+    check(local->is_local_read() && !local->is_coalesced_read() &&
+        (*local->output_partitioning() == *input->output_partitioning()) && !local->partition_data_sizes(),
+        "one task per mapper preserves pre-shuffle partitioning and has no size metrics");
+    auto nested_shuffle = make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(c::Expression::Children{k}, 5),
+        source->shuffle(), e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS);
+    ShuffleSource nested(id++, nested_shuffle, nested_shuffle->canonicalized());
+    auto replacement = make<c::AttributeReference>("renamed", duckdb::LogicalType::INTEGER);
+    auto reused = nested.stage->new_reuse_instance(id++, {replacement});
+    auto reused_local = make<aq::AQEShuffleReadExec>(reused, e::PartitionSpecs{std::make_shared<const e::PartialMapperPartitionSpec>(0,0,5)});
+    auto reused_hash = cast<c::HashPartitioning>(reused_local->output_partitioning());
+    check(reused_hash && reused_hash->expressions()[0] == replacement, "local reused read rewrites pre-shuffle partitioning attributes");
+    auto range_stage = stage({10,10,10,10,10}, e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_COL,
+        make<c::RangePartitioning>(input->output_ordering(), 5));
+    auto range_read = cast<aq::AQEShuffleReadExec>(rule->apply(range_stage));
+    check(range_read && cast<c::RangePartitioning>(range_read->output_partitioning())->num_partitions() == 1,
+        "coalesced range partitioning retains ordering with the new count");
+    auto round_robin = stage({10,10,10,10,10}, e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE,
+        make<c::RoundRobinPartitioning>(5));
+    auto round_read = cast<aq::AQEShuffleReadExec>(rule->apply(round_robin));
+    check(round_read && cast<c::RoundRobinPartitioning>(round_read->output_partitioning())->num_partitions() == 1,
+        "coalesced round robin updates its count");
+    auto overlapping = make<aq::AQEShuffleReadExec>(source, e::PartitionSpecs{
+        std::make_shared<const e::CoalescedPartitionSpec>(0,2,10), std::make_shared<const e::CoalescedPartitionSpec>(1,3,20)});
+    check(!overlapping->is_coalesced_read() && bool(cast<c::UnknownPartitioning>(overlapping->output_partitioning())),
+        "overlapping reducer ranges do not advertise coalesced distribution");
+    auto canonical = cast<aq::AQEShuffleReadExec>(read->canonicalized());
+    check(canonical && !cast<aq::ShuffleQueryStageExec>(canonical->child()), "canonicalization removes the Stage wrapper");
+    rejects([&] { canonical->execute(); });
+    rejects([&] { read->execute(); }); // Existing runtime has no partition-spec RDD provider, never silently delegates static execute.
+    auto copied = cast<aq::AQEShuffleReadExec>(read->clone());
+    check(copied && copied->fast_equals(*read), "copy/canonical metadata retains all specs");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", "false");
+    check(rule->apply(source) == source, "disabled coalescing leaves the original legal plan");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled", "true");
+    auto fixed = stage({10,10,10}, e::exchange::ShuffleOrigin::REPARTITION_BY_NUM);
+    auto single = stage({30}, e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS, c::SinglePartition::instance());
+    check(rule->apply(fixed) == fixed && rule->apply(single) == single, "explicit repartition count and SinglePartition are excluded");
+    auto mixed = make<Input>(e::SparkPlan::Attributes{k}, e::SparkPlan::Children{source, fixed});
+    auto non_stage_leaf = make<Input>(e::SparkPlan::Attributes{k}, e::SparkPlan::Children{source, input});
+    check(rule->apply(mixed) == mixed && rule->apply(non_stage_leaf) == non_stage_leaf,
+        "whole compatible group is skipped for unsupported Shuffle or a non-Exchange leaf");
+    auto other = stage({10,20,30});
+    auto union_plan = make<e::UnionExec>(e::SparkPlan::Children{source, other});
+    auto union_result = rule->apply(union_plan);
+    check(bool(cast<aq::AQEShuffleReadExec>(union_result->children()[0])) &&
+        bool(cast<aq::AQEShuffleReadExec>(union_result->children()[1])), "Union groups coalesce independently despite unequal reducer counts");
+    auto dense = stage({30,30,30,30});
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize", "40");
+    auto test_read = cast<aq::AQEShuffleReadExec>(rule->apply(dense));
+    check(test_read && test_read->partition_specs().size() == 2, "testing-only minimum size clamp is advisory/5");
+    auto exploding = make<e::joins::CartesianProductExec>(dense, dense);
+    check(rule->apply(exploding) == exploding, "exploding join uses minimum partition size as advisory target");
+    class ProductionHost final : public lemo::sql::internal::SQLConfRuntime {
+    public:
+        bool is_testing() const override { return false; }
+        bool is_scheduler_event_loop_thread() const override { return false; }
+    };
+    lemo::sql::internal::SQLConf::set_runtime(std::make_shared<ProductionHost>());
+    auto production_read = cast<aq::AQEShuffleReadExec>(rule->apply(dense));
+    check(production_read && production_read->partition_specs().size() == 1, "production minimum may force merge beyond advisory target");
+    lemo::test::initialize_planner_conf();
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize", "1");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst", "true");
+    rejects([&] { rule->apply(dense); });
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionNum", "2");
+    auto two = cast<aq::AQEShuffleReadExec>(rule->apply(dense));
+    check(two && two->partition_specs().size() == 2, "explicit minimum avoids querying absent defaultParallelism adapter");
+    rejects([&] { conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionNum", "0"); });
+    auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, make<c::LocalRelation>(c::LogicalPlan::Attributes{k})));
+    auto required = make<c::ClusteredDistribution>(c::Expression::Children{k}, false, std::optional<int32_t>(4));
+    auto optimizer = make<OptimizeStagePlan>(dense, context, std::vector<e::PlanningBorrow<const c::Rule<e::SparkPlan>>>{rule}, required);
+    check(optimizer->run(dense, true) == dense, "final required distribution rejection retains the old plan");
+    check(bool(cast<aq::AQEShuffleReadExec>(optimizer->run(dense, false))), "non-final stage uses UnspecifiedDistribution");
+    conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "false");
+    check(optimizer->run(dense, true) == dense, "final-stage switch filters AQEShuffleReadRules");
+    check(bool(cast<aq::AQEShuffleReadExec>(optimizer->run(dense, false))), "final-stage switch does not filter non-final stages");
+}
+
 void adaptive_stage_creation() {
     static_assert(std::is_abstract_v<aq::AdaptiveSparkPlanExec>);
     lemo::test::initialize_planner_conf();
@@ -1189,7 +1344,7 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
+        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::aqe_shuffle_coalescing();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
         stage_fixture::query_stage_id_scope();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

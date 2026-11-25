@@ -22,6 +22,7 @@
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "lemo/execution/adaptive/result_query_stage_exec.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 namespace lemo::execution::adaptive {
 // Incremental translation of the source controller, not an executable fallback.
 // Stage optimization/post-creation rules, native runtime binding and execution
@@ -58,9 +59,15 @@ protected:
         PlanningBorrow<const ExchangeQueryStageExec>, PlanningBorrow<const exchange::Exchange>) const;
     static void set_logical_link_for_new_query_stage(PlanningBorrow<const QueryStageExec>, SparkPlan::Ptr);
     static void assert_stage_not_failed(PlanningBorrow<const QueryStageExec>);
-    // Source optimizeQueryStage/postStageCreationRules dependencies. No identity
+    // Source optimizeQueryStage implementation and required rule/post-stage dependencies. No identity
     // implementations stand in for the unported source rules or JVM codegen.
-    virtual SparkPlan::Ptr optimize_query_stage(SparkPlan::Ptr, bool is_final_stage) const = 0;
+    virtual SparkPlan::Ptr optimize_query_stage(SparkPlan::Ptr, bool is_final_stage) const;
+    using PhysicalRules = std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>>;
+    // Return the retained source val assembled at controller construction:
+    // the complete default list + Session extensions, never a reduced default.
+    // Its production assembly remains a required dependency of this slice.
+    virtual PhysicalRules query_stage_optimizer_rules() const = 0;
+    virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const = 0;
     virtual SparkPlan::Ptr apply_post_stage_creation_rules(SparkPlan::Ptr, bool outputs_columnar) const = 0;
     struct ShuffleStageRuntime { NativeShuffleRuntime runtime; MaterializationOutcome::Ptr outcome; };
     struct BroadcastStageRuntime { NativeBroadcastRuntime runtime; MaterializationOutcome::Ptr outcome; };
