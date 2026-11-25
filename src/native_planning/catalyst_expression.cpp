@@ -1202,6 +1202,15 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         result = std::move(native);
     } else if (auto empty = access.cast<const c::Empty2Null>(expression)) {
         const auto type = empty->data_type();
+        if (type.id() != d::LogicalTypeId::VARCHAR)
+            throw std::invalid_argument("Empty2Null requires an analyzed STRING child");
+        auto child = compile_child(empty->child());
+        if (!child->GetReturnType().EqualsIncludingCollation(type))
+            throw std::invalid_argument("Empty2Null native child type differs from its analyzed type");
+        // Spark stringExpressions.scala:3663-3681 checks UTF8String.numBytes,
+        // independent of collation. DuckDB strlen checks string_t::GetSize();
+        // comparing strings to '' would incorrectly involve trim collations.
+        // Invoke evaluates the child once, then CASE references that value.
         auto input = [&] { return d::make_uniq<d::BoundReferenceExpression>(type,0); };
         d::vector<d::unique_ptr<d::Expression>> arguments;
         arguments.push_back(input());
@@ -1211,8 +1220,10 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto body = d::make_uniq<d::BoundCaseExpression>(std::move(condition),d::make_uniq<d::BoundConstantExpression>(d::Value(type)),input());
         auto lambda = d::make_uniq<d::BoundLambdaExpression>(d::ExpressionType::LAMBDA,d::LogicalType::LAMBDA,std::move(body),1);
         d::vector<d::unique_ptr<d::Expression>> invoke;
-        invoke.push_back(std::move(lambda));invoke.push_back(compile_child(empty->child()));
+        invoke.push_back(std::move(lambda));invoke.push_back(std::move(child));
         result = bind_native_scalar(connection_,"main","invoke",std::move(invoke));
+        if (!result->GetReturnType().EqualsIncludingCollation(type))
+            throw std::invalid_argument("Empty2Null native binding changed the output type");
     } else if (auto comparison = access.cast<const c::BinaryComparison>(expression)) {
         auto rebound = bind_comparison(comparison);
         if (!(rebound->native_binding() == comparison->native_binding())) throw std::invalid_argument("Native comparison properties changed since analysis");

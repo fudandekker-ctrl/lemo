@@ -46,6 +46,7 @@ public:
     Empty2Null(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : String2StringExpression<UnaryExpression>(access, std::move(args.origin), std::move(args.children)) {}
     bool nullable() const override { return true; }
+    TypeAnnotationsPtr type_annotations() const override { return child()->type_annotations(); }
     std::string node_name() const override { return "Empty2Null"; }
     std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
     std::string code_arguments() const override { return child()->as_code(); }
