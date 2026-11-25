@@ -10,6 +10,9 @@ import subprocess
 import tarfile
 import urllib.request
 import uuid
+import tempfile
+
+import repository_downloads
 
 from bootstrap_provenance import verify_receipt, write_receipt
 
@@ -105,12 +108,66 @@ def prefill(archive, module, cache):
         pass  # Missing objects still require individually verified downloads.
 
 
-def install(root, destination, archive_cache, fetch=download):
+def source_objects(root, archive_cache, extra_caches=()):
+    caches = [] if repository_downloads.configured_directory() else [Path(archive_cache), *map(Path, extra_caches)]
+    with tempfile.TemporaryDirectory(prefix='boost-archive-check-') as temporary:
+        staged = Path(temporary)
+        for module in manifest(root)['modules']:
+            name = module['repository'].split('/')[-1] + '-' + module['commit']
+            for cache in caches:
+                archive = cache / (name + '.tar.gz')
+                if archive.is_file(): prefill(archive, module, staged / name)
+        return _source_objects(root, [*caches, staged])
+
+
+def _source_objects(root, caches):
+    """Resolve every pinned object locally before installing any headers."""
+    result, pending = {}, []
+    for module in manifest(root)['modules']:
+        name = module['repository'].split('/')[-1] + '-' + module['commit']
+        for entry in module['files']:
+            key = (module['repository'], entry['path'])
+            candidates = [cache / name / entry['path'] for cache in caches]
+            source = next((p for p in candidates if p.exists() or p.is_symlink()), candidates[0])
+            if source.is_symlink():
+                raise RuntimeError('Boost source object is a symlink: ' + str(source))
+            if source.is_file():
+                data = source.read_bytes(); validate_bytes(entry, data); result[key] = data
+            else:
+                pending.append((module, entry))
+    if repository_downloads.configured_directory():
+        result, pending = {}, [(module, entry) for module in manifest(root)['modules'] for entry in module['files']]
+    if not pending:
+        return result
+    archive = repository_downloads.archive(root, 'boost.tar.bz2')
+    # Extract only manifest-selected paths from the checksum-verified official
+    # release. No arbitrary archive path or installed SDK is a source object.
+    names = {('boost_' + VERSION.replace('.', '_') + '/' +
+              (entry['path'][len('include/'):] if entry['path'].startswith('include/') else entry['path']))
+             for _, entry in pending}
+    with tempfile.TemporaryDirectory(prefix='boost-source-check-') as temporary:
+        command = ['tar', '-xjf', str(archive), '-C', temporary, '--', *sorted(names)]
+        extraction = subprocess.run(command, text=True, capture_output=True)
+        errors = []
+        for module, entry in pending:
+            relative = entry['path'][len('include/'):] if entry['path'].startswith('include/') else entry['path']
+            source = Path(temporary) / ('boost_' + VERSION.replace('.', '_')) / relative
+            if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(Path(temporary).resolve()):
+                errors.append(entry['path']); continue
+            data = source.read_bytes(); validate_bytes(entry, data)
+            result[(module['repository'], entry['path'])] = data
+        if errors or extraction.returncode:
+            raise RuntimeError('Boost repository archive incomplete: ' + ', '.join(errors) + '; ' + extraction.stderr.strip())
+    return result
+
+
+def install(root, destination, archive_cache, fetch=None):
     root, destination, archive_cache = Path(root), Path(destination), Path(archive_cache)
     if destination.exists():
         if verified(root, destination):
             return
         raise RuntimeError('Preserving unverified Boost destination: ' + str(destination))
+    objects = source_objects(root, archive_cache) if fetch is None else None
     staging = destination.with_name(destination.name + '.preparing-' + uuid.uuid4().hex[:8])
     staging.mkdir(parents=True)
     try:
@@ -119,11 +176,15 @@ def install(root, destination, archive_cache, fetch=download):
             cache = archive_cache / (name + '-' + module['commit'])
             cache.mkdir(parents=True, exist_ok=True)
             archive = archive_cache / (name + '-' + module['commit'] + '.tar.gz')
-            if archive.exists():
+            if objects is None and archive.exists():
                 prefill(archive, module, cache)
 
             def obtain(entry):
                 source = cache / entry['path']
+                if objects is not None:
+                    data = objects[(module['repository'], entry['path'])]
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    if not source.exists(): source.write_bytes(data)
                 if not source.exists():
                     source.parent.mkdir(parents=True, exist_ok=True)
                     url = 'https://raw.githubusercontent.com/' + module['repository'] + '/' + module['commit'] + '/' + entry['path']

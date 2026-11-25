@@ -458,7 +458,8 @@ class Contracts(unittest.TestCase):
                      patch.object(runner, 'Environment', return_value=env), \
                      patch.object(instance, 'prepare_build') as prepare, \
                      patch.object(instance, 'execute', return_value=True) as run, \
-                     patch.object(runner, 'source_fingerprint', return_value='fixture'):
+                     patch.object(runner, 'source_fingerprint', return_value='fixture'), \
+                     patch('native_preflight.inspect', return_value={'status': 'ready', 'components': [], 'errors': []}):
                     self.assertEqual(instance.run(), 0)
                 env.ensure.assert_called_once_with({'native'}, prepare=prepare_environment)
                 self.assertEqual(instance.report['cppgc_package'], env.cppgc_package_info)
@@ -1241,6 +1242,10 @@ lemo_label_tests(tooling ok bad)
                 pass
         self.environment = patch('run_tests.Environment', EmptyEnvironment)
         self.environment.start(); self.addCleanup(self.environment.stop)
+        # This fixture deliberately has no dependency inputs. Material-gate
+        # behavior is exercised by test_native_preflight's real Runner cases.
+        gate = patch('native_preflight.inspect', return_value={'status': 'ready', 'components': [], 'errors': []})
+        gate.start(); self.addCleanup(gate.stop)
 
     def invoke(self, *arguments):
         args = runner.parser().parse_args(['--suite', 'ut', '--jobs', '2', *arguments])
