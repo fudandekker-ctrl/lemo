@@ -1,3 +1,4 @@
+#include "lemo/catalyst/plans/logical/object.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -635,6 +636,13 @@ void adaptive_empty_propagation() {
         e::aggregate::SortAggregateExec::NamedList{k}, stage);
     auto grouped_bridge = make<aq::LogicalQueryStage>(logical, grouped);
     check(bool(cast<c::EmptyRelation>(rule->apply(grouped_bridge))), "grouped aggregate immediately above zero-row Stage can be eliminated");
+    e::aggregate::HashAggregateSupport metadata{{}, {}, "metadata fixture; no backend execution", 0, true};
+    metadata.grouping_types.emplace_back(k->data_type(), k->type_annotations());
+    auto hash_grouped = make<e::aggregate::HashAggregateExec>(std::nullopt, false, std::nullopt,
+        e::aggregate::HashAggregateExec::NamedList{k}, e::aggregate::HashAggregateExec::AggregateList{}, e::SparkPlan::Attributes{}, 0,
+        e::aggregate::HashAggregateExec::NamedList{k}, stage, metadata);
+    check(bool(cast<c::EmptyRelation>(rule->apply(make<aq::LogicalQueryStage>(logical, hash_grouped)))),
+        "source BaseAggregateExec grouped branch covers the Hash family too");
     auto global = make<e::aggregate::SortAggregateExec>(std::nullopt, false, std::nullopt,
         e::aggregate::SortAggregateExec::NamedList{}, e::aggregate::SortAggregateExec::AggregateList{}, e::SparkPlan::Attributes{}, 0,
         e::aggregate::SortAggregateExec::NamedList{}, stage);
@@ -649,6 +657,12 @@ void adaptive_empty_propagation() {
     auto root_project = make<c::Project>(c::Project::ProjectList{k}, root_repartition);
     check(rule->apply(root_project) == root_project && root_repartition->get_tag_value(c::PropagateEmptyRelationBase::root_repartition),
         "user-specified root Shuffle repartition remains despite zero runtime rows");
+
+    auto object_stage = make<aq::LogicalQueryStage>(make<c::Repartition>(3, true, logical), partitioned.stage);
+    auto decoded = make<c::DeserializeToObject>(k, k, object_stage);
+    check(rule->apply(decoded) == decoded &&
+        object_stage->get_tag_value(c::PropagateEmptyRelationBase::root_repartition),
+        "AQE root Shuffle repartition tagging walks through DeserializeToObject");
 
     auto live = make_stage(94, input, c::Statistics(10, c::BigInt(3))); live->publish(native(TestValue{3}));
     auto left = make<aq::LogicalQueryStage>(logical, live);
@@ -679,8 +693,17 @@ void adaptive_empty_propagation() {
             throw Error("native all-NULL fact failure");
         });
     rejects([&] { (void)make<aq::AQEPropagateEmptyRelation>(throwing_fact)->apply(anti); });
-    auto semi = make<c::Join>(right, left, make<c::LeftSemi>(), c::Expression::Ptr{}, c::JoinHint::NONE);
+    auto semi = make<c::Join>(right, left, make<c::LeftSemi>(), std::nullopt, c::JoinHint::NONE);
     check(rule->apply(semi) == semi, "broadcast Stage cannot be returned as an executable standalone surviving join side");
+    auto right_outer = make<c::Join>(bridge, right, make<c::RightOuter>(), std::nullopt, c::JoinHint::NONE);
+    auto full_outer = make<c::Join>(bridge, right, make<c::FullOuter>(), std::nullopt, c::JoinHint::NONE);
+    check(rule->apply(right_outer) == right_outer && rule->apply(full_outer) == full_outer,
+        "SPARK-48155 must not expose a surviving Broadcast Stage in outer joins");
+    BroadcastSource pending(broadcast);
+    auto pending_right = make<aq::LogicalQueryStage>(right_logical, pending.stage);
+    auto pending_anti = make<c::Join>(left, pending_right, make<c::LeftAnti>(), condition, c::JoinHint::NONE);
+    check(make<aq::AQEPropagateEmptyRelation>(throwing_fact)->apply(pending_anti) == pending_anti,
+        "unpublished Broadcast Stage must not read the all-NULL fact provider");
     check(source.runtime->jobs == 1 && input->rows == 0 && input->columns == 0,
         "AQE logical rewrite must not resubmit materialization or execute payload computation");
 }

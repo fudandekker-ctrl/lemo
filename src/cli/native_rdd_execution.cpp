@@ -183,10 +183,10 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
         left->hash_binding()->hash().equals(right->hash_binding()->hash()),"native Join requires one qualified Hash family");
     const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
     require(physical && (e::CurrentAccess::get().cast<const c::Inner>(physical->join_type()) ||
-        e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())) && !physical->is_skew_join() &&
+        e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type()) || ((e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type()) || e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type())) && physical->build_side()==c::BuildRight)) && !physical->is_skew_join() &&
         physical->left()->fast_equals(*left->region()) && physical->right()->fast_equals(*right->region()) &&
         same_attributes(physical->left()->output(),left->region()->output()) &&
-        same_attributes(physical->right()->output(),right->region()->output()),"native Join differs from selected ordinary Inner/LeftOuter SHJ");
+        same_attributes(physical->right()->output(),right->region()->output()),"native Join differs from selected ordinary Inner/LeftOuter/LeftSemi/LeftAnti SHJ");
     const auto deps=join->dependencies();require(deps->size()==2,"native Join requires two real dependencies");
     const auto parts=join->partitions(),lp=left->partitions(),rp=right->partitions();
     require(parts->size()==lp->size() && lp->size()==rp->size(),"native Join reducer domain differs");
@@ -571,7 +571,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     auto captured_conf = sql->captured_execution_conf_scope();
     unmaterialized(sql);
     const auto root = access.cast<const NativeBatchPlanningRDD>(sql_view->sql_rdd());
-    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-SHJ/Sort/Partial-Final parent");
+    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-Semi-Anti-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root->native_core());
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
     const auto conf=::lemo::sql::internal::SQLConf::get();
@@ -634,7 +634,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     }
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
-    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
+    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
     // Only actual qualified Hash keys acquire native comparison metadata.
@@ -1466,7 +1466,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             } else if(join_body) {
                 const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
                 p::JoinSpec spec;
-                spec.type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
+                if(e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type()))spec.type=p::JoinType::LeftSemi;
+                else if(e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type()))spec.type=p::JoinType::LeftAnti;
+                else spec.type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
                 spec.buckets=uint32_t(join->get_num_partitions());
                 spec.hash=join->left()->hash_binding()->hash().physical_contract();
                 spec.predicate={session,p::RegionId(next_region++)};description.regions.push_back(spec.predicate);

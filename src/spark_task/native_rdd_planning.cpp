@@ -35,8 +35,8 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
         require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
             (join && (execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) ||
-                execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type())) && !join->is_skew_join()),
-            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/LeftOuter ShuffledHashJoin regions");
+                execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join()),
+            "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/LeftOuter/LeftSemi/LeftAnti ShuffledHashJoin regions");
         require(node->children().size() == (join ? 2U : 1U), "native physical region arity differs");
         for (const auto &child : node->children()) self(self,child);
     };
@@ -580,8 +580,8 @@ void qualify_join(const e::joins::ShuffledHashJoinExec &join,
     require(left && right && left->context()==right->context() && left->services()==right->services(),
         "native Join requires its actual same-query shuffled parents");
     require((execution::CurrentAccess::get().cast<const c::Inner>(join.join_type()) ||
-        execution::CurrentAccess::get().cast<const c::LeftOuter>(join.join_type())) && !join.is_skew_join(),
-        "native Join RDD currently requires ordinary Inner/LeftOuter ShuffledHashJoin");
+        execution::CurrentAccess::get().cast<const c::LeftOuter>(join.join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join.join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join.join_type())) && join.build_side()==c::BuildRight)) && !join.is_skew_join(),
+        "native Join RDD currently requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti ShuffledHashJoin");
     require(join.left()->fast_equals(*left->region()) && join.right()->fast_equals(*right->region()) &&
         same_attributes(join.left()->output(),left->region()->output()) && same_attributes(join.right()->output(),right->region()->output()),
         "native Join parents differ from its actual physical children");

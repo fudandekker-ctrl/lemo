@@ -312,13 +312,3 @@ Datum lemo_count_transition(PG_FUNCTION_ARGS) {
     lemo_pg_unsupported("multi-argument COUNT requires the lemo business execution path");
     PG_RETURN_NULL();
 }
-
-/* Legacy SQL function bindings retain their C entry points. */
-PG_FUNCTION_INFO_V1(cspark_source_ddl);
-Datum cspark_source_ddl(PG_FUNCTION_ARGS) { return lemo_source_ddl(fcinfo); }
-PG_FUNCTION_INFO_V1(cspark_write_receipt);
-Datum cspark_write_receipt(PG_FUNCTION_ARGS) { return lemo_write_receipt(fcinfo); }
-PG_FUNCTION_INFO_V1(cspark_count_transition);
-Datum cspark_count_transition(PG_FUNCTION_ARGS) { return lemo_count_transition(fcinfo); }
-PG_FUNCTION_INFO_V1(cspark_compile);
-Datum cspark_compile(PG_FUNCTION_ARGS) { return lemo_compile(fcinfo); }

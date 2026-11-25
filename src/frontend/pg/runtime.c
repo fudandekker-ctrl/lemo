@@ -206,7 +206,3 @@ static void explain(PlannedStmt *stmt,ExplainState *es,const char *text,ParamLis
 }
 static const PortalEngineMethods methods={.start=start,.run=run,.cleanup=portal_cleanup,.explain=explain};
 void lemo_pg_register_runtime(void) {portal_engine_methods=&methods;}
-
-/* Legacy SQL function bindings retain their C entry points. */
-PG_FUNCTION_INFO_V1(cspark_execution_stats);
-Datum cspark_execution_stats(PG_FUNCTION_ARGS) { return lemo_execution_stats(fcinfo); }
