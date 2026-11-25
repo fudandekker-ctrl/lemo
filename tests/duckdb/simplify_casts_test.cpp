@@ -647,6 +647,47 @@ void unwrap_integral_comparisons(Fixture &f) {
                 "Decimal proof rejects either custom edge before unused bind callback");
         }
     }
+    auto boolean_numeric_order=Rule::BooleanFloatingOrder::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,e::PlanningBorrow<const c::Literal> literal)
+            -> std::optional<std::pair<int,int>> {return compiler_for(capture).boolean_numeric_literal_order(conversion,literal);});
+    auto boolean_decimal_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_numeric_order,decimal,decimal_qualification,decimal_rounding);
+    for(const auto &target:std::vector<d::LogicalType>{d::LogicalType::DECIMAL(4,2),d::LogicalType::DECIMAL(4,4),d::LogicalType::DECIMAL(18,18),d::LogicalType::DECIMAL(38,38),d::LogicalType::DECIMAL(38,4)}) {
+        auto column=attr("boolean_decimal",true,d::LogicalType::BOOLEAN);auto local=planning_node<c::LocalRelation>(Attrs{column});auto conversion=cast(f,column,target);
+        check(conversion->throwable() && f.compiler.is_lossless_boolean_numeric_cast(conversion),"Boolean Decimal proves actual two-value mapping without changing global throwable");
+        lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));
+        const auto low=compiler.evaluate_constant(cast(f,literal(d::Value::BOOLEAN(false)),target));
+        const auto high=compiler.evaluate_constant(cast(f,literal(d::Value::BOOLEAN(true)),target));
+        check(!low.IsNull() && !high.IsNull() && low!=high,"native Boolean Decimal endpoints are distinct");
+        d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+        input.SetValue(0,0,d::Value(d::LogicalType::BOOLEAN));input.SetValue(0,1,d::Value::BOOLEAN(false));input.SetValue(0,2,d::Value::BOOLEAN(true));input.SetCardinality(3);
+        const auto execute=[&](const Expr &expression) {
+            auto native=compiler.compile(expression);auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+            f.connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*f.connection.context,*native);executor.Execute(input,*output);});return output;
+        };
+        const auto half=d::Value("0.5").DefaultCastAs(target);const auto negative=d::Value("-0.5").DefaultCastAs(target);
+        for(const auto &constant:std::vector<d::Value>{low,high,half,negative,d::Value(target)})for(int op=0;op<6;++op)for(bool reverse:{false,true}) {
+            const Expr bound=literal(constant),before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
+            const auto original=project(before,local);const auto rewritten=boolean_decimal_rule->apply(original);const auto after=value(rewritten);
+            check(constant.IsNull()?after==before:!after->fast_equals(*before),"Boolean Decimal uses actual endpoints and retains NULL literal");
+            const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size() && after->resolved() && original->same_output(*rewritten),"Boolean Decimal comparison metadata");
+            for(size_t row=0;row<3;++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),"Boolean Decimal comparison preserves actual native p=s mapping");
+        }
+        const std::vector<std::vector<d::Value>> lists{{},{d::Value(target)},{low,high,high},{half},{negative},{d::Value(target),half,low,high}};
+        for(const auto &items:lists)for(bool hashed:{false,true})for(bool legacy:{false,true})for(bool negate:{false,true}) {
+            Expr membership;
+            if(hashed)membership=f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
+            else {c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));membership=f.compiler.bind_in(planning_node<c::In>(conversion,values,legacy));}
+            const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
+            const auto original=project(before,local);const auto rewritten=boolean_decimal_rule->apply(original);const auto after=value(rewritten);
+            check(items.empty()?after==before:!after->fast_equals(*before),"nonempty Boolean Decimal membership actually rewrites");
+            const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size() && after->resolved() && original->same_output(*rewritten),"Boolean Decimal membership metadata");
+            for(size_t row=0;row<3;++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),"Boolean Decimal IN/INSET/NOT preserves actual native endpoints");
+            size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*column))++uses;});check(uses==1,"Boolean Decimal membership retains one source use");
+            check(boolean_decimal_rule->apply(rewritten)->fast_equals(*rewritten),"Boolean Decimal membership converges");
+        }
+        const auto original=project(comparison(0,conversion,literal(high)),local);
+        check(endpoint_rule->apply(original)==original,"Boolean Decimal without optional proof retains original");
+    }
     const std::vector<std::pair<d::LogicalType,d::LogicalType>> pairs{
         {d::LogicalType::TINYINT,d::LogicalType::FLOAT},{d::LogicalType::SMALLINT,d::LogicalType::FLOAT},
         {d::LogicalType::TINYINT,d::LogicalType::DOUBLE},{d::LogicalType::SMALLINT,d::LogicalType::DOUBLE},

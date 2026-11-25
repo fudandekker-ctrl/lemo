@@ -30,6 +30,9 @@ public:
         const execution::PlanningBorrow<const catalyst::Cast> &,
         const execution::PlanningBorrow<const catalyst::Literal> &) const;
     bool is_lossless_boolean_numeric_cast(const execution::PlanningBorrow<const catalyst::Cast> &) const;
+    std::optional<std::pair<int,int>> boolean_numeric_literal_order(
+        const execution::PlanningBorrow<const catalyst::Cast> &,
+        const execution::PlanningBorrow<const catalyst::Literal> &) const;
     std::optional<std::pair<int,int>> boolean_floating_literal_order(
         const execution::PlanningBorrow<const catalyst::Cast> &,
         const execution::PlanningBorrow<const catalyst::Literal> &) const;

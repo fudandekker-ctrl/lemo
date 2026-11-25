@@ -72,7 +72,11 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     const auto decimal_cast=access.cast<const Cast>(access.cast<const Literal>(comparison->left())?comparison->right():comparison->left());
     if (decimal_cast && decimal_cast->data_type().id()==Id::DECIMAL && decimal_cast->child()->data_type().id()==Id::DECIMAL)
         return unwrap_decimal(comparison);
-    if (comparison->throwable()) return expression;
+    const bool boolean_decimal=decimal_cast && decimal_cast->data_type().id()==Id::DECIMAL &&
+        decimal_cast->child()->data_type()==duckdb::LogicalType::BOOLEAN;
+    if (boolean_decimal) {
+        if (decimal_cast->child()->throwable() || comparison->native_binding()->can_throw) return expression;
+    } else if (comparison->throwable()) return expression;
     const bool reversed = bool(access.cast<const Literal>(comparison->left()));
     const auto conversion = access.cast<const Cast>(reversed ? comparison->right() : comparison->left());
     const auto literal = access.cast<const Literal>(reversed ? comparison->left() : comparison->right());
@@ -89,7 +93,7 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     const bool le = bool(access.cast<const LessThanOrEqual>(comparison));
     if (!eq && !safe && !gt && !ge && !lt && !le) return expression;
     const bool floating_target = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
-    if (floating_target && source->data_type()==duckdb::LogicalType::BOOLEAN) {
+    if ((floating_target || boolean_decimal) && source->data_type()==duckdb::LogicalType::BOOLEAN) {
         const auto qualification=FieldRead<BooleanStored>::read(access,fields_.get<7>());
         const auto classify=FieldRead<BooleanOrderStored>::read(access,fields_.get<8>());
         if (!qualification || !classify || !qualification(conversion)) return expression;
@@ -276,14 +280,15 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
             conversion->child()->foldable()) return expression;
     const auto source = conversion->child();
     const bool decimal=source->data_type().id()==Id::DECIMAL && conversion->data_type().id()==Id::DECIMAL;
-    if (decimal) {
+    const bool boolean_decimal=source->data_type()==duckdb::LogicalType::BOOLEAN && conversion->data_type().id()==Id::DECIMAL;
+    if (decimal || boolean_decimal) {
         if (source->throwable() || (in?in->native_binding()->can_throw:set->native_binding()->can_throw)) return expression;
     } else if (expression->throwable()) return expression;
     const int width = signed_width(source->data_type());
     const bool floating = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
     const bool boolean_source = source->data_type() == duckdb::LogicalType::BOOLEAN;
     if (boolean_source) {
-        if (!signed_width(conversion->data_type()) && !floating) return expression;
+        if (!signed_width(conversion->data_type()) && !floating && !boolean_decimal) return expression;
     } else if (!floating && !decimal && (!width || signed_width(conversion->data_type()) <= width ||
             !conversion->native_binding()->safe_numeric_widening)) return expression;
     std::vector<duckdb::Value> values;
@@ -305,7 +310,7 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     }
     const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
     const auto boolean_order=FieldRead<BooleanOrderStored>::read(access,fields_.get<8>());
-    if (boolean_source && floating && !boolean_order) return expression;
+    if (boolean_source && (floating || boolean_decimal) && !boolean_order) return expression;
     if (floating && !boolean_source) {
         const auto qualification = FieldRead<QualificationStored>::read(access, fields_.get<4>());
         // A failed constant round trip is not proof that the column domain is
@@ -321,7 +326,7 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
             if (!inverse) continue;
             if (inverse->IsNull() || !inverse->type().EqualsIncludingCollation(source->data_type())) throw std::logic_error("incompatible Decimal literal proof");
             narrowed.push_back(*inverse);
-        } else if (floating && boolean_source) {
+        } else if ((floating || boolean_decimal) && boolean_source) {
             const auto order=boolean_order(conversion,NodeFactory<Literal>::make(access,value));
             if (!order) return expression;
             if (!valid_boolean_order(*order)) throw std::logic_error("invalid Boolean floating order proof");
