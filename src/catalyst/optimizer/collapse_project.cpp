@@ -123,7 +123,10 @@ bool CollapseProject::can_collapse_expressions(const Expression::Children &consu
     for (const auto &entry : counts) {
         const auto &reference = entry.first;
         const auto producer = producers.get_or_else(*reference, [&]() -> Expression::Ptr { return reference; });
-        if (!producer->deterministic()) return false;
+        // A single use can be under an unselected CASE branch. Inlining a
+        // throwing producer there removes its original eager evaluation.
+        // always_inline overrides cost, never native error qualification.
+        if (!producer->deterministic() || producer->throwable()) return false;
         if (entry.second == 1 || always_inline) continue;
         const auto trimmed = trim_aliases(producer);
         if (dynamic_cast<const CreateNamedStruct *>([&] { const auto planning_checked_borrow = trimmed; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const UpdateFields *>([&] { const auto planning_checked_borrow = trimmed; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ||

@@ -35,7 +35,10 @@ FoldablePropagation::Foldables FoldablePropagation::collect_foldables(const Logi
     Foldables::Entries entries;
     for (const auto &expression : expressions)
         if (auto alias = CurrentAccess::get().cast<const Alias>(expression))
-            if (alias->child()->foldable()) entries.emplace_back(alias->to_attribute(), alias);
+            // Propagation duplicates the value into consumers, where later
+            // pruning/inlining can remove the original eager evaluation.
+            if (alias->child()->foldable() && alias->child()->deterministic() &&
+                    !alias->child()->throwable()) entries.emplace_back(alias->to_attribute(), alias);
     return Foldables(std::move(entries));
 }
 LogicalPlan::Ptr FoldablePropagation::replace_foldable(const Ptr &plan, const Foldables &foldables) {

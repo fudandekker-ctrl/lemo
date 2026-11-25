@@ -405,6 +405,8 @@ apply 保留向上遍历、PROJECT pattern/RuleId 和源分支顺序：相邻 Pr
 
 isRenaming 保留源逐位置条件：semanticEquals，或上层 Alias(Attribute) 的 child.metadata 为空且 child.name 等于对应 lower 输出名；第二分支不额外要求 ExprId/type 相等。输入计划的作用域/类型合法性仍由分析与完整性合同保证。alwaysInline 为查询级固定快照；原 RuleId 无效标记不会因对同一树临时换参数而自动失效，跨配置测试使用独立计划。
 
+原生异常资格：被引用 producer 除 deterministic 外还须 nonthrowing，单次引用、廉价 foldable 与 alwaysInline 都不能绕过。原下层 Project 必求值的坏 CAST 内联到上层未选中的 If/CaseWhen 后可能不再求值；引用次数只能判断成本，不能证明异常义务不变。当前新增结构保护和原生两段 Project/直接 If 的独立对照案例，尚未编译/运行。此限制不扩大到未引用输出的裁剪，也不修改仅重命名跨 Limit/Repartition/Sample 的原路径；后者没有把表达式移过 wrapper。 固定 DuckDB v2.0.0 的 `projection_pullup.cpp:280–294` 与 `projection_placement.cpp:282–287/759–764` 同样将 IsVolatile/CanThrow 作为表达式移动门禁；`execute_case.cpp:35–88` 为分支选择的独立依据，均从项目固定归档核读。
+
 后端差异：Spark PythonUDF 的专门廉价分支依赖 ExtractPythonUDFs，不替换成“所有 DuckDB UDF 廉价”；PythonUDF/其配置不在当前 native 执行范围，非 foldable 原生调用仍按普通非廉价表达式处理。集合探测实际使用前述原生异常/等式兼容门禁，证明不足时维持原投影，不能通过强制单 task 补偿。
 
 依赖 AliasHelper 的 trimAliases 已按固定源码校正：CreateNamedStruct 中直接携带非空 metadata 的 Alias 整个子树保持原引用，不再继续裁剪其内部 Alias；普通节点和 metadata 为空的 Alias 仍按原规则裁剪。[AliasHelper 测试](../../tests/catalyst/alias_helper_test.cpp)保留嵌套子树反例。
@@ -1068,7 +1070,9 @@ DuckDB 资格适配有两个独立条件：binary 比较不可抛错，避免 FI
 
 Expand 只遍历 projections，保留显式 output，并返回原 child map；特殊替换直接保留保存的 Alias，不调用 withName。普通替换仅匹配 AttributeReference，以 AttributeMap/ExprId 查找保存的 Alias.withName(reference.name)，保留 producer ExprId 及 Alias 字段。映射左后右合并、相同 ExprId 右侧胜出；该冲突行为的对抗断言不冒充合法 duplicate-resolved SQL。
 
-Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅两侧均流式时阻断该分支。先用完整左右 map 改写 ON，再删除向上传播中来自 nullable 一侧的项：LeftOuter/LeftSingle 右侧、RightOuter 左侧、FullOuter 双侧；InnerLike/LeftExistence 不剔除。最后统一调用 CleanupAliases 清理非顶层 Alias；不在传播规则里提前展开 literal 或运行计算。foldable 事实来自永久表达式/native 函数绑定，不额外加入源不存在的 throwable 门禁。
+Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅两侧均流式时阻断该分支。先用完整左右 map 改写 ON，再删除向上传播中来自 nullable 一侧的项：LeftOuter/LeftSingle 右侧、RightOuter 左侧、FullOuter 双侧；InnerLike/LeftExistence 不剔除。最后统一调用 CleanupAliases 清理非顶层 Alias；不在传播规则里提前展开 literal 或运行计算。foldable 事实来自永久表达式/native 函数绑定；收集 Alias 时额外要求 child deterministic 且 nonthrowing，避免将坏转换复制进条件或跨 Limit 等消费者，并被后续裁列/合并改变原求值义务。这是原生保守资格适配；单独 FoldablePropagation 仍保留下层输出，本批不将所有原传播形状都认定为已证实的运行缺陷。
+
+新增资格案例覆盖可能抛错的 foldable CAST 被直接/条件引用，以及 LocalLimit 两侧传播屏障；安全 literal/Coalesce、Join/NULL/Union 的原案例保留。新增断言尚未编译/运行，历史通过记录不覆盖当前补丁；没有修改默认规则排除、引入计算或改变 Limit 位置。
 
 原FoldablePropagation注册夹具已迁移同owner NodeFactory/Member，两个真实FixedPoint executor、LP/PP输入策略及JoinSelection backend保原合同。原Join/streaming矩阵、Union Alias屏障、名字/NULL/重复/空输入Task对照保留；原Fixture三个NullPropagation helper在该TU从未调用，删除这些失效旧接口便捷方法，不把它们登记为NullPropagation迁移证据，相关规则另有原owner。collector `73f433a7b` 的四项集中构建通过，本Foldable项实际运行通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-relation-rules-r2/report.json`），原38处check、2处rejects文本计数与全部字符串预期保留；不认证NullPropagation或完整默认规则族。
 
