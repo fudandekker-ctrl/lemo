@@ -1040,6 +1040,20 @@ RowLevelOperation/SupportsDelta/RowLevelOperationTable 和投影描述保持 DEL
 
 来源：固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` v2Commands 58–207/213–417/714–731、RowLevelOperationTable 与 row-level projections，以及 WriteBuilder/LogicalWriteInfo/SupportsWrite/Overwrite/Delete 相关 Java/Scala 角色已实际阅读；QueryPlan 的 inputSet/missingInput 原段亦已核读。测试源码实读 DataSourceV2SQLSuite 的 by-name/hidden partition/overwrite、GroupBasedDeleteFromTableSuite 25–55 与 DeltaBasedDeleteFromTableSuite 25–85 的 row/row-id/metadata 投影主题；仅源对照，未运行。本包未编译、测试、新增 tests 或 review，batch 逻辑模型存在不等于 DML 生产者、物理写执行或数据源 provider 已迁移。
 
+<a id="static-file-partition-pruning"></a>
+
+## 静态文件分区裁剪与索引依赖包
+
+固定 PruneFileSourcePartitions、CatalogFileIndex、InMemoryFileIndex、PartitioningAwareFileIndex、FileStatusCache、pathFilters 与必要 PartitionSpec/PartitioningUtils 已成包接入。裁剪仅匹配实际 CatalogFileIndex 与非空分区 schema；选 deterministic、非 subquery 的原谓词，归一名字并拆分 partition/data 过滤，实际取得 InMemoryFileIndex 后更新关系和目录统计。原 LogicalRelation 输出身份和全部原始过滤保留给物理规划，未用目录裁剪替代残余计算。PythonUDF 在本 native 树没有 producer，未造名字 marker 冒充源分类。
+
+CatalogFileIndex 保 metastore-pruning 开/关路径：开时查询真实 catalog.byFilter，关时列原 partitions 并用 actual native predicate 选取；不把策略全藏给任意 listing 回调。InMemoryFileIndex 保 root 次序、重复数/排序相等语义、leaf 快照、成功后发布/refresh 与 lazy partitionSpec；PartitioningAwareFileIndex 保 base paths、隐藏路径、空文件、recursive lookup 和分区过滤，必要字段/类型常量由明确 provider 绑定，不产生 C++ 业务表达式计算器。
+
+FileStatusCache 是单独的应用级文件元信息缓存，client key 域隔离、共享容量和 expire-after-write TTL 保留；不是 SQL 缓存或表提交权威。JVM Guava/SizeEstimator 适配为封闭 native 元信息状态、C++ footprint 权重与加锁容量/TTL，不能宣称字节估计或并发淘汰细节逐项等同 JVM。source 配置关闭才用 Noop；开启却无应用共享服务时拒绝。静态 metadataCacheTTLSeconds 默认 -1、秒单位和正数过期保留，初始化使用既有 SQLConf 的 raw 注册路径，避免模块构造递归。
+
+FS qualification/listing、并行 listing、glob/时间、partition value inference/cast、目录/文件 metadata predicate 和实际 catalog 仍由 typed provider 提供，当前未装配生产实现；缺并行调度适配不能发明新 Action 或阻塞 owner 等待。目录 parser 管路径/元信息，局部类型计算交 native codec；不是业务行 serde。ColumnStat→CatalogColumnStat 保原计数/长度/hist/version，已支持标量及现代日期的原生字符串格式，legacy v1/带时区等不等价格式明确拒绝，未补完整 JVM 时间格式策略。
+
+实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的上述索引/规则全文与 ExternalCatalogUtils 162–213、Statistics 113–124、CatalogColumnStat.toExternalString 及 StaticSQLConf 276–286。测试源码阅读沿 FileIndexSuite 的路径/刷新/目录主题，主线程补读 PruneFileSourcePartitionsSuite 50–100 的输出身份与统计更新场景；不称全部索引/缓存/故障主题已审。并行 agent 额度终止后，主线程补齐 Prune 规则与逆向统计绑定并集成，本包未编译、测试、新增 tests 或独立 review，不能据源码登记实际目录裁剪/并行 listing 已运行。
+
 <a id="v2-write-distribution-preparation"></a>
 
 ## V2 写入分布与排序准备

@@ -207,6 +207,13 @@ lemo_module(lemo_spark_execution
   src/execution/datasources/file_format.cpp
   src/execution/datasources/data_source_utils.cpp
   src/execution/datasources/file_index.cpp
+  src/execution/datasources/file_status_cache.cpp
+  src/execution/datasources/path_filters.cpp
+  src/execution/datasources/partition_spec.cpp
+  src/execution/datasources/partitioning_aware_file_index.cpp
+  src/execution/datasources/in_memory_file_index.cpp
+  src/execution/datasources/catalog_file_index.cpp
+  src/execution/datasources/prune_file_source_partitions.cpp
   src/execution/datasources/hadoop_fs_relation.cpp
   src/execution/datasources/logical_relation.cpp
   src/execution/datasources/schema_pruning.cpp

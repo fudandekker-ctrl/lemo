@@ -160,11 +160,13 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 V2Writes五个batch分支和metadata-delete整规则按[写准备owner](../reference/spark-plan.md#v2-batch-write-preparation)接入同一模型/转换器；微批分支与实际write/Task/commit未迁，未编译/测试/review。
+2026-11-26 静态文件分区裁剪、索引/缓存/路径与分区元信息依赖按[原owner](../reference/spark-plan.md#static-file-partition-pruning)成包，主线程补齐并行额度中断后的规则/统计接缝；真实provider未装，本轮只写代码，不编译/测试/review。
 
-2026-11-26 V2 batch/row-level LP、写builder/投影/能力与纯引用解析按[模型owner](../reference/spark-plan.md#v2-batch-write-model)成包，保源作用域；实际DML/Task/commit未接，不编译/测试/review。
+2026-11-26 V2Writes源码 `b36cdf512` 已随 `c18ca05e1` 推送main，五个batch分支和metadata-delete整规则按[写准备owner](../reference/spark-plan.md#v2-batch-write-preparation)接入同一模型/转换器；微批分支与实际write/Task/commit未迁，未编译/测试/review。
 
-2026-11-26 V2 公共predicate转换框架与当前typed AST模式、字段归一/分区拆分沿[表达式owner](../reference/catalyst-expressions.md#v2-expression-builder)接入，缺生产节点与策略域明确未迁；不编译/测试/review。
+2026-11-26 V2 batch/row-level源码 `d8c23004c` 已随 `c18ca05e1` 推送main，LP、写builder/投影/能力与纯引用解析按[模型owner](../reference/spark-plan.md#v2-batch-write-model)成包，保源作用域；实际DML/Task/commit未接，不编译/测试/review。
+
+2026-11-26 V2 公共predicate源码 `4aff562e1` 已随 `c18ca05e1` 推送main，转换框架与当前typed AST模式、字段归一/分区拆分沿[表达式owner](../reference/catalyst-expressions.md#v2-expression-builder)接入，缺生产节点与策略域明确未迁；不编译/测试/review。
 
 2026-11-26 元信息查询规则与具体DuckDB目录常量物化源码 `233a4774e` 已推送 main，沿[原owner](../reference/optimizer-framework.md#metadata-only-query)成包，保固定源默认关闭；真实Hive目录provider/时区资格缺口明确，本轮只写代码，未编译/测试/review。
 

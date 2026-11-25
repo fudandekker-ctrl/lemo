@@ -2072,9 +2072,9 @@
       "goal": "保持转换递归、全量资格与字段身份，未知表达式None不代替成功，复用单一Predicate描述。",
       "acceptance": "框架/当前typed分支和未迁source模式分开；不推导生产write/pushdown通过。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码待提交发布，未编译/测试/review。",
+      "delivery": "4aff562e1，已随c18ca05e1推送main；仅源码发布，未编译/测试/review。",
       "next": "按同一converter接完整batch写准备和静态裁剪，后续表达式策略扩展保source资格。",
       "note": "公共predicate/scalar框架、Strategy委派、normalize和filter拆分已接。缺producer模式及Cast完整策略明确未迁，未编译/测试/newtests/review。并行额度中断后主线程收拢，不登记运行证明。",
       "documents": [
@@ -2101,9 +2101,9 @@
       "goal": "保字段身份、query/table/analyzed作用域及操作投影合同，源默认builder真实委派。",
       "acceptance": "逻辑模型与实际DML生产者/物理Task/commit分开验收，不引入JVM或新wire权威。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码待发布，未编译/测试/review。",
+      "delivery": "d8c23004c，已随c18ca05e1推送main；仅源码发布，未编译/测试/review。",
       "next": "同一模型供V2Writes和metadata-delete消费；实际写执行仍后续完整模块。",
       "note": "query唯一child和source非child字段均Member；inputSet可覆写恢复table绑定域；投影仅metadata，实际计算交DuckDB。源码未编译/测试/新增tests/review，不登记执行闭合。",
       "documents": [
@@ -2132,9 +2132,9 @@
       "goal": "保持options/build/能力/分布准备与all-or-nothing delete过滤，复用原唯一提交权威。",
       "acceptance": "逻辑源码与实际DML/数据源/Task/提交provider分开；microbatch明确未迁，generic默认仍缺其他模块。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码待发布，未编译/测试/review。",
+      "delivery": "b36cdf512，已随c18ca05e1推送main；仅源码发布，未编译/测试/review。",
       "next": "剩余early分区/rowlevel扫描规则与具体写provider按原依赖推进；当前只写代码。",
       "note": "五batch case与metadata-delete原序已接，Session可显式供给完整类型规则角色。实际native类型provider/物理write/Task/commit未装；不编译/测试/新增tests/review，不宣称stream版全部迁移。",
       "documents": [
@@ -2144,6 +2144,38 @@
       "depends_on": [
         "CORE-V2-BATCH-WRITE-MODEL",
         "CORE-V2-WRITE-DISTRIBUTION",
+        "CORE-V2-PREDICATE-CONVERSION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-STATIC-FILE-PARTITION-PRUNING",
+      "title": "翻译静态文件分区裁剪与完整索引依赖源码包",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-STATIC-FILE-PARTITION-PRUNING",
+      "source": "固定Spark4.0.1 PruneFileSourcePartitions/CatalogFileIndex/InMemoryFileIndex/PartitioningAwareFileIndex/FileStatusCache/pathFilters及分区元信息。",
+      "goal": "保目录选择、字段身份/残余过滤、缓存client/TTL/刷新及统计合同，IO/native运算分工不变。",
+      "acceptance": "源码与实际FS/catalog/nativepredicate/并行listing消费者分开；无provider不伪结果，无新增调度或提交权威。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码待提交发布，未编译/测试/review。",
+      "next": "实际provider与generic early组剩余依赖按固定源继续，当前只写代码。",
+      "note": "索引依赖及实际Prune规则/统计逆向映射已成包，原过滤与output identity保留，真实IO/nativeprovider未装。并行额度停止后主线程接手补齐。不编译/测试/新增tests/review，不登记生产裁剪已通过。",
+      "documents": [
+        "docs/reference/spark-plan.md#static-file-partition-pruning"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V1-FILE-RELATION",
         "CORE-V2-PREDICATE-CONVERSION"
       ],
       "reports": [],

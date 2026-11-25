@@ -48,6 +48,29 @@ ColumnStat CatalogColumnStat::to_plan_stat(const std::string &name, const duckdb
     };
     return ColumnStat{distinct_count,parse(min),parse(max),null_count,avg_len,max_len,histogram,version};
 }
+CatalogColumnStat ColumnStat::to_catalog_column_stat(const std::string &name, const duckdb::LogicalType &type) const {
+    // Statistics.scala:113-124 / CatalogColumnStat.toExternalString. This is
+    // catalog metadata serialization, never a Task value transport format.
+    const auto external = [&](const std::optional<duckdb::Value> &value) -> std::optional<std::string> {
+        if (!value) return {};
+        if (!value->type().EqualsIncludingCollation(type) || value->IsNull())
+            throw std::invalid_argument("column statistics bound/type mismatch: " + name);
+        using Id = duckdb::LogicalTypeId;
+        switch (type.id()) {
+        case Id::BOOLEAN: case Id::TINYINT: case Id::SMALLINT: case Id::INTEGER: case Id::BIGINT:
+        case Id::FLOAT: case Id::DOUBLE: case Id::DECIMAL:
+            return value->ToString();
+        case Id::DATE: case Id::TIMESTAMP:
+            if (version == 1) throw std::logic_error("legacy JVM statistics formatting provider unavailable: " + name);
+            return value->ToString();
+        default:
+            // Do not invent Spark timestamp-zone/rebase or extension-type
+            // formatting, nor serialize ignored binary/string min/max.
+            throw std::logic_error("column statistics external formatting provider unavailable: " + name + " (" + type.ToString() + ")");
+        }
+    };
+    return CatalogColumnStat{distinct_count,external(min),external(max),null_count,avg_len,max_len,histogram,version};
+}
 std::map<std::string,std::string> CatalogColumnStat::to_map(const std::string &) const {
     throw std::logic_error("CatalogColumnStat property encoding is not supported");
 }

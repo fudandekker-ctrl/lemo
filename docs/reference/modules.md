@@ -26,6 +26,8 @@ V2 batch/row-level LP、投影元信息、WriteBuilder 默认委托与纯 connec
 
 V2Writes batch 域与 metadata-delete 逻辑规则归 `lemo_spark_execution`，通过 Session 的受管类型规则服务接写分布准备；无新 Task/wire/提交能力，见[写准备 owner](spark-plan.md#v2-batch-write-preparation)。
 
+静态文件裁剪及 Catalog/InMemory/PartitioningAware 索引、FileStatusCache、路径/分区元信息算法归 `lemo_spark_execution`；原目录统计逆向映射仍归 Catalyst plans，文件 IO/native 运算由明确provider承担，见[静态裁剪 owner](spark-plan.md#static-file-partition-pruning)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

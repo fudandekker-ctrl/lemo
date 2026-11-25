@@ -24,6 +24,7 @@
 #include "lemo/catalyst/expressions/constant_evaluation.hpp"
 
 namespace lemo::catalyst {
+struct CatalogColumnStat;
 // Planning cardinalities/byte estimates only, never a computational SQL type.
 using BigInt = boost::multiprecision::cpp_int;
 struct HistogramBin {
@@ -44,6 +45,7 @@ struct ColumnStat {
     std::optional<int64_t> avg_len, max_len;
     std::optional<Histogram> histogram;
     int version = 2; // Pinned CatalogColumnStat.VERSION.
+    CatalogColumnStat to_catalog_column_stat(const std::string &, const duckdb::LogicalType &) const;
     bool has_count_stats() const { return distinct_count.has_value() && null_count.has_value(); }
     bool has_min_max_stats() const { return min.has_value() && max.has_value(); }
     bool has_len_stats() const { return avg_len.has_value() && max_len.has_value(); }
