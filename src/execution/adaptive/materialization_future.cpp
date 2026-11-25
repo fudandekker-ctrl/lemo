@@ -177,6 +177,13 @@ MaterializationProducerGuard MaterializationProducerGuard::create(PlanningOwnerA
     if (!outcome) throw std::invalid_argument("materialization producer requires its actual outcome");
     return MaterializationProducerGuard(std::make_shared<Envelope>(access.export_root(outcome), access.dispatcher()));
 }
+MaterializationProducerGuard MaterializationProducerGuard::create(PlanningOwnerAccess &access,
+        const MaterializationHandle &handle, NativeMaterializationSignal expected_source) {
+    const auto outcome = handle.owner_future(access).outcome();
+    if (!expected_source.same_source(outcome->signal()))
+        throw std::invalid_argument("materialization producer handle differs from its actual source request");
+    return create(access, outcome);
+}
 MaterializationProducerGuard::MaterializationProducerGuard(MaterializationProducerGuard &&other) noexcept
     : envelope_(std::atomic_exchange(&other.envelope_, std::shared_ptr<Envelope>{})) {}
 MaterializationProducerGuard &MaterializationProducerGuard::operator=(MaterializationProducerGuard &&other) noexcept {

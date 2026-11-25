@@ -146,6 +146,7 @@ public:
     NativeMaterializationResult get() const;
 private:
     friend class ResultQueryStageSubmission;
+    friend class MaterializationProducerGuard;
     MaterializationFuture owner_future(PlanningOwnerAccess &) const;
     explicit MaterializationHandle(std::shared_ptr<Envelope> value) : envelope_(std::move(value)) {}
     std::shared_ptr<Envelope> envelope_;
@@ -158,6 +159,7 @@ class MaterializationProducerGuard final {
 public:
     MaterializationProducerGuard();
     static MaterializationProducerGuard create(PlanningOwnerAccess &, MaterializationOutcome::Ptr);
+    static MaterializationProducerGuard create(PlanningOwnerAccess &, const MaterializationHandle &, NativeMaterializationSignal expected_source);
     ~MaterializationProducerGuard();
     MaterializationProducerGuard(MaterializationProducerGuard &&) noexcept;
     MaterializationProducerGuard &operator=(MaterializationProducerGuard &&) noexcept;

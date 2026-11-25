@@ -10,6 +10,7 @@
 #include "cspark/cli/native_read_planning.hpp"
 #include "cspark/cli/native_aqe_observer.hpp"
 #include "cspark/cli/native_result_action.hpp"
+#include "cspark/cli/native_result_stage.hpp"
 #include "cspark/execution/planning_heap.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
@@ -231,13 +232,14 @@ struct Built {
     std::shared_ptr<Observation> observed;
 };
 Built compile(const TableDefinition &fixed,Case scenario,
-        e::PlanningDispatcher planning_owner = {}, bool owner_call = false) {
+        e::PlanningDispatcher planning_owner = {}, bool owner_call = false,
+        NativeResultStageExecution *result_stage = nullptr) {
     if (!owner_call) {
         std::unique_ptr<e::PlanningHeapHost> local_host;
         if (!planning_owner) { local_host=std::make_unique<e::PlanningHeapHost>();planning_owner=local_host->dispatcher(); }
         std::optional<Built> result;
         planning_owner.invoke([&](e::PlanningOwnerAccess &) {
-            auto context=util::ThreadContext::bind_root();result.emplace(compile(fixed,scenario,planning_owner,true));
+            auto context=util::ThreadContext::bind_root();result.emplace(compile(fixed,scenario,planning_owner,true,result_stage));
         });
         if (local_host) {
             local_host->collect();planning_owner={};
@@ -350,6 +352,14 @@ Built compile(const TableDefinition &fixed,Case scenario,
             return std::make_unique<RecordingObserver>(std::move(next),observed,std::move(definition));
         };
         execution.query.adaptive=std::move(adaptive);
+    }
+    if (result_stage) {
+        *result_stage = NativeResultStageExecution::create(access, 0, execution, view, session,
+            PlanningRequestContext::capture(context, conf));
+        auto foreign_artifact = execution;
+        foreign_artifact.result_plan = {};
+        rejects([&] { (void)NativeResultStageExecution::create(access, 0, foreign_artifact, view, session,
+            PlanningRequestContext::capture(context, conf)); });
     }
     return {std::move(execution),runtime,scenario,std::move(observed)};
 }
@@ -511,6 +521,54 @@ void run(const Directory &directory) {
     rejects([&] { planning_heap->close(); }); // Actual factory roots, without the caller's dispatcher lease.
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    // Separate real Stage -> handler -> Future -> publication executions.
+    // Keep every original sealed-artifact Runtime-release assertion above.
+    for (bool cancel : {false, true}) {
+        NativeResultStageExecution result_stage;
+        auto live = compile(fixed, Case{}, planning_heap->dispatcher(), false, &result_stage);
+        check(!live.runtime.expired() && !result_stage.is_materialized() && !result_stage.has_failed(),
+            "external Result owner must retain the actual Session/PP until execution drains");
+        {
+            NetworkOptions options; options.aqe_enabled = true; options.aqe_rules.coalesce = true;
+            test::RegisteredCoordinator coordinator(directory.path/(cancel ? "result-stage-cancel" : "result-stage-success"),
+                {first.endpoint(), second.endpoint()}, options);
+            auto query = live.execution.query;
+            auto definition = std::move(query).bind_execution(coordinator.query_id());
+            auto foreign = definition;
+            foreign.native_job = std::make_shared<const NativeJobCompilation>(*definition.native_job);
+            rejects([&] { (void)result_stage.execute(coordinator, foreign, QueryResultDelivery::LocalFile); });
+            check(!result_stage.is_materialized() && !result_stage.has_failed(),
+                "foreign compilation is rejected before handler submission or Stage state mutation");
+            if (cancel) {
+                check(coordinator.request_cancel(), "cancel source accepts cancellation before Result dispatch");
+                std::exception_ptr actual;
+                try { (void)result_stage.execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile); }
+                catch (const Cancelled &) { actual = std::current_exception(); }
+                check(actual && result_stage.has_failed() && !result_stage.is_materialized(),
+                    "actual cancellation settles the handler Future and publishes Stage failure only");
+                auto failure = result_stage.failure();
+                std::exception_ptr retained;
+                try { failure.rethrow(); } catch (...) { retained = std::current_exception(); }
+                check(retained == actual, "actual Result Stage publishes the same execution cancellation record");
+            } else {
+                const auto value = result_stage.execute(coordinator, definition, QueryResultDelivery::LocalFile);
+                const auto &delivered = value.get<NativeResultHandlerValue>().result();
+                check(result_stage.is_materialized() && !result_stage.has_failed() && !result_stage.failure(),
+                    "actual handler success reaches the original Result Stage publication cells");
+                const auto expected = "SELECT key,count(value),count(*) FROM " + source;
+                const auto actual = "SELECT * FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
+                check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
+                    "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows == 0,
+                    "Result Stage handler changed complete NULL/duplicate result bag");
+                source_job_completed(*live.observed, coordinator.attempts(), 1);
+                rejects([&] { (void)result_stage.execute(coordinator, definition, QueryResultDelivery::LocalFile); });
+            }
+        }
+        result_stage = {};
+        planning_heap->collect();
+        check(live.runtime.expired(), "last external Result owner release must free the real Session/PP Runtime while sealed EP survives");
+        live.observed->jobs.clear();
+    }
     size_t selected_total=0;
     for(size_t iteration=0;iteration<plans.size()+1;++iteration) {
         const auto &built=plans[iteration%plans.size()];const auto &scenario=built.scenario;

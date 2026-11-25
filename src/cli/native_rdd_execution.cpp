@@ -1785,6 +1785,12 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     const auto sealed = e::export_execution_rdd(wrapped);
     require(sealed == sql, "native RDD export changed the actual SQLExecutionRDD core");
     query.native_job=capture_native_job_compilation(sql,query,job_shuffles);
-    return {std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids)};
+    auto result_binding = NativeResultPlanBinding(e::CurrentAccess::get().identity_key(wrapped->region()), query.validation);
+    return {std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids),std::move(result_binding)};
+}
+bool NativeResultPlanBinding::matches(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const execution::SparkPlan> plan, const CompiledQuery &query) const {
+    return validation_ && plan && query.validation == validation_ &&
+        access.matches_identity(plan_, plan) && execution_plan_matches_validation(query, validation_);
 }
 } // namespace cspark
