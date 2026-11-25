@@ -563,14 +563,27 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 // The production NativeQuery ingress builds the permanent LP here; no test
 // logical replacement or precomputed sample/boundaries are installed.
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers) {
-    for(int mode:{0,1,2,3,4,5,6,7,8,9,10,11})for(bool descending:{false,true})for(int projection:{0,1,2,3})for(int slice:{0,1,2,3,4})for(int arithmetic:{0,1,2}) {
-        if(mode>=9 && (descending || projection!=2 || arithmetic!=(mode==10?2:1) || (slice!=0 && slice!=2 && slice!=3)))continue;
-        if(arithmetic && (projection!=2 || (mode!=0 && mode!=2 && mode!=4 && mode<9)))continue;
-        // Keep all existing provenance/resampling cases; hidden-key variants
-        // add populated, fully filtered, empty-file and field-ID mapped inputs.
-        if(projection && mode!=0 && mode!=2 && mode!=4 && mode!=6 && mode!=8 && mode<9)continue;
-        if(mode==8 && (!slice || projection!=2))continue;
-        if(slice && !((mode==0 && (projection==1 || projection==2)) || ((mode==2 || mode==4 || mode==8 || mode>=9) && projection==2)))continue;
+    for(int mode:{0,1,2,3,4,5,6,7,8,9,10,11})for(bool descending:{false,true})for(int projection:{0,1,2,3,4,5})for(int slice:{0,1,2,3,4,5})for(int arithmetic:{0,1,2}) {
+        const bool computed=projection>=4;
+        if(computed) {
+            // Focus the additional output-expression dimension; preserve the
+            // original provenance matrix without multiplying all its cases.
+            if(!arithmetic || (slice!=0 && slice!=2 && slice!=3 && slice!=4 && slice!=5))continue;
+            if(mode==0) { if(slice==5 && (descending || projection!=4))continue; if(slice==4 && (descending || arithmetic!=1 || projection!=4))continue; }
+            else if(mode==2 || mode==4) { if(descending || arithmetic!=1 || projection!=4 || (slice!=0 && slice!=2 && slice!=5))continue; }
+            else if(mode==8) { if(descending || arithmetic!=1 || projection!=4 || (slice!=2 && slice!=3))continue; }
+            else if(mode>=9) { if(descending || projection!=4 || arithmetic!=(mode==10?2:1) || slice==4)continue; }
+            else continue;
+        } else {
+            if(slice==5)continue;
+            if(mode>=9 && (descending || projection!=2 || arithmetic!=(mode==10?2:1) || (slice!=0 && slice!=2 && slice!=3)))continue;
+            if(arithmetic && (projection!=2 || (mode!=0 && mode!=2 && mode!=4 && mode<9)))continue;
+            if(projection && mode!=0 && mode!=2 && mode!=4 && mode!=6 && mode!=8 && mode<9)continue;
+            if(mode==8 && (!slice || projection!=2))continue;
+            if(slice && !((mode==0 && (projection==1 || projection==2)) || ((mode==2 || mode==4 || mode==8 || mode>=9) && projection==2)))continue;
+        }
+        const bool ordered=slice!=5;
+        const bool limited=slice && ordered;
         const bool topk=slice==1 || slice==2;
         const uint64_t skip=slice>=2?11:0, count=17, upper=count+skip;
         const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+"-expr-"+std::to_string(arithmetic)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection)+"-slice-"+std::to_string(slice));fs::create_directories(root);
@@ -599,12 +612,18 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         if(projection==3)test::query_outputs(query,{{"result",key}});
         const auto ordering=arithmetic?arithmetic_expression(arithmetic==1?ExpressionKind::Add:ExpressionKind::Subtract,
             key,integer_expression(mode>=9?1:arithmetic==1?-1:std::numeric_limits<int64_t>::min()+8)):key;
+        if(projection==4)test::query_outputs(query,{{"v",ordering},{"k",value},{"again",ordering}});
+        if(projection==5) {
+            const auto other=arithmetic_expression(ExpressionKind::Add,payload,integer_expression(1));
+            test::query_outputs(query,{{"computed",other},{"again",other}});
+        }
         block.order={{ordering,descending,true},{value,!descending,false}};
         if(projection)block.order.push_back({ordering,descending,true});
-        if(slice){block.has_slice=true;block.limit=count;block.offset=skip;}
+        if(!ordered)block.order.clear();
+        if(limited){block.has_slice=true;block.limit=count;block.offset=skip;}
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.adaptive.enabled","false");
-        if(slice)conf->set_conf_string("spark.sql.execution.topKSortFallbackThreshold",std::to_string(topk?upper+1:slice==3?upper:0));
+        if(limited)conf->set_conf_string("spark.sql.execution.topKSortFallbackThreshold",std::to_string(topk?upper+1:slice==3?upper:0));
         conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
             ",org.apache.spark.sql.catalyst.optimizer.EliminateSorts,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation");
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -655,6 +674,9 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
                 fragment.topn->limit==upper && fragment.topn->offset==0:
                 fragment.topn->limit==count && fragment.topn->offset==skip,
                 "TopK candidates must not apply OFFSET before the final complete input");
+        } else if(!ordered) {
+            check(jobs.calls==0 && compiled.query.stages.size()==1 && compiled.query.stages.back().tasks.size()==4,
+                "plain computed Project must remain one parallel native Stage without sampling/Shuffle");
         } else if(mode==8) {
             check(jobs.calls==0 && compiled.query.stages.size()==1 && compiled.query.stages.back().tasks.size()==1,
                 "single-source fallback must not invent Range sampling or a Collect Shuffle");
@@ -677,17 +699,20 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         std::string paths="[";for(const auto &file:files){if(paths.size()>1)paths+=",";paths+=sql_string(file.string());}paths+="]";
         const auto oracle_input=mode==6?"SELECT physical_k AS k,physical_v AS v,physical_payload AS payload FROM read_parquet("+paths+")":
             "SELECT k,v,payload FROM read_parquet("+paths+")";
-        const auto public_columns=projection==0?"k,v":projection==1?"v":projection==2?"payload,payload":"k";
-        const auto expected=values(oracle,std::string("SELECT ")+public_columns+" FROM ("+oracle_input+") t WHERE v "+(mode==2?"<":">=")+" 0 ORDER BY "+(mode==11?"(k + (1::BIGINT))":arithmetic==1?"(k + (-1::BIGINT))":arithmetic==2?"(k - (-9223372036854775800::BIGINT))":"k")+" "+
-            (descending?"DESC":"ASC")+" NULLS FIRST, v "+(descending?"ASC":"DESC")+" NULLS LAST"+
-            (slice?" LIMIT "+std::to_string(count)+" OFFSET "+std::to_string(skip):""));
+        const std::string oracle_key=mode==11?"(k + (1::BIGINT))":arithmetic==1?"(k + (-1::BIGINT))":arithmetic==2?"(k - (-9223372036854775800::BIGINT))":"k";
+        const std::string public_columns=projection==0?"k,v":projection==1?"v":projection==2?"payload,payload":projection==3?"k":
+            projection==4?oracle_key+",v,"+oracle_key:"payload+1,payload+1";
+        const auto expected_sql=std::string("SELECT ")+public_columns+" FROM ("+oracle_input+") t WHERE v "+(mode==2?"<":">=")+" 0"+
+            (ordered?" ORDER BY "+oracle_key+" "+(descending?"DESC":"ASC")+" NULLS FIRST, v "+(descending?"ASC":"DESC")+" NULLS LAST":"")+
+            (limited?" LIMIT "+std::to_string(count)+" OFFSET "+std::to_string(skip):"");
+        const auto expected=values(oracle,ordered?expected_sql:"SELECT * FROM ("+expected_sql+") q ORDER BY ALL");
         auto unrelated=oracle.Query("COPY (SELECT -999::BIGINT k, -999::BIGINT v) TO "+sql_string((root/"later-file.parquet").string())+" (FORMAT PARQUET)");
         if(unrelated->HasError())unrelated->ThrowError();
         // A later unselected file cannot enter the fixed input domain.
         for(int replay=0;replay<2;++replay) {
             test::RegisteredCoordinator coordinator(root/("result-"+std::to_string(replay)),workers);
             const auto result=coordinator.execute_result(compiled.query,QueryResultDelivery::LocalFile);
-            check(!result.artifact.empty() && values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")")==expected,
+            check(!result.artifact.empty() && values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")"+(ordered?"":" ORDER BY ALL"))==expected,
                 "fixed-source global Sort and final projection must preserve exact ordered rows/NULLs/duplicates and hide sort keys");
         }
     }

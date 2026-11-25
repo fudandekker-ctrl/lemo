@@ -344,7 +344,7 @@ Worker 的 [native_plan.cpp](../../src/executor/native_plan.cpp) 通过 `Logical
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`依据：已核读basicLogicalOperators.scala的Project/Filter/Join/SubqueryAlias合同、LogicalPlanSuite的真实节点遍历/流标记、DataSourceV2Relation.scala:43–65及Table.java:43–85。此处是PG适配，未移植Spark parser；AstBuilder的查询结果/关系包装入口仅作分层参照，不宣称已搬完整parser或其suite。复用已有永久节点及DuckDB类型/比较绑定，不另造operator树。
 
-**目前覆盖：** 单SELECT block、Existing来源、Inner/Left/Right/Full Join树、Filter、Project和无来源OneRowRelation；标量为Column、整数字面量、typed NULL、Boolean/Text字面量、二元And/Or、IsNull/IsNotNull及=/< /<=/>/>=比较。比较操作数需已同型，由既有CatalystExpressionCompiler安装真实DuckDB类型事实。普通COUNT的限定Aggregate交接已有[独立合同及PG证据](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)；本次单固定源正LIMIT及直接输出属性ORDER BY的[terminal LP适配](#native-pg-terminal-clauses)已接入，产品构建及限定聚焦/PG运行已通过，d2bd3990独立固定快照审查未发现可操作问题。普通无LIMIT Sort、隐藏直接键及限定BIGINT加减排序表达式的新增源码范围与未运行状态见同一terminal owner，不复用上述运行证据。首global ranking Window的[兼容适配](#native-pg-ranking-window)已接入，限定真实PG验证及独立修订复审完成。其余函数/算术（除terminal限定BIGINT加减排序键）/Cast、类型协调、其余Window、未覆盖Aggregate/Sort/Limit、集合/子查询/Values/生成器等在该入口明确拒绝；其它模块已有同名节点不表示本adapter已支持。所有重建前先走现有NativeQuery验证，无旧planner或Gather回退。
+**目前覆盖：** 单SELECT block、Existing来源、Inner/Left/Right/Full Join树、Filter、Project和无来源OneRowRelation；标量为Column、整数字面量、typed NULL、Boolean/Text字面量、二元And/Or、IsNull/IsNotNull及=/< /<=/>/>=比较。比较操作数需已同型，由既有CatalystExpressionCompiler安装真实DuckDB类型事实。普通COUNT的限定Aggregate交接已有[独立合同及PG证据](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)；本次单固定源正LIMIT及直接输出属性ORDER BY的[terminal LP适配](#native-pg-terminal-clauses)已接入，产品构建及限定聚焦/PG运行已通过，d2bd3990独立固定快照审查未发现可操作问题。普通无LIMIT Sort、隐藏直接键及限定BIGINT加减排序表达式的新增源码范围与未运行状态见同一terminal owner，不复用上述运行证据。首global ranking Window的[兼容适配](#native-pg-ranking-window)已接入，限定真实PG验证及独立修订复审完成。其余函数/算术（除限定BIGINT加减 Project 输出及排序键）/Cast、类型协调、其余Window、未覆盖Aggregate/Sort/Limit、集合/子查询/Values/生成器等在该入口明确拒绝；其它模块已有同名节点不表示本adapter已支持。所有重建前先走现有NativeQuery验证，无旧planner或Gather回退。
 
 **身份与数据边界：** NativeQueryInput.source是全局来源描述ID；Join leaf source及BoundExpression.relation_id是当前block内的1-based occurrence，column_id是schema字段ID，三者不能混用。每个输入构造真实DataSourceV2Relation/SubqueryAlias和独立ExprId；列查找按occurrence/fieldID再校验当前可见ExprId，不重新按名称绑定。外连接之后从永久Join.output取其nullable属性。每个PG投影目标包装为永久Alias并分配输出身份；不同输入的同名列、同表多次出现及不同构建不合并身份。此为PG target输出映射，不声称与Spark parser的显式/隐式alias树完全相同。
 
@@ -399,7 +399,7 @@ db5e1c7e全6文件独立固定源码快照审查确认上述fixture P2、未发�
 
 2026-11-25 普通无LIMIT的ORDER BY支持已直接投影属性及单固定来源的隐藏直接列，不注入Offset或Limit，连接[固定单来源普通全局排序](rdd-core.md#native-fixed-source-global-sort)。有slice时继续要求正LIMIT及原INTEGER范围；offset-only/LIMIT ALL仍拒绝。新增ingress源码断言根节点、直接Project子节点及真实键身份，保留现有LIMIT与拒绝断言；本增量未编译、未运行测试，前述2026-11-24运行证据不覆盖该新增路径。
 
-PG已解析排序表达式的来源occurrence/column_id先经既有scalar映射取得真实源AttributeReference，再按ExprId匹配Project中直接Alias.child，绑定到对应Alias.to_attribute()。同源值有多个投影时选第一个真实直接输出，保留其它输出各自ExprId；不按输出名、相同类型或ordinal猜测排序列。原native bind_order对实际Project输出核验比较事实；本增量不重做PG名称解析。uint64计数在转换INTEGER literal前校验limit>0及limit+offset≤INT32_MAX，不在C++重算行值或实现候选排序。
+PG已解析排序表达式的来源occurrence/column_id先经既有scalar映射取得真实源AttributeReference，再按实际绑定表达式匹配 Project 的 Alias.child（直接列依据 ExprId），绑定到对应 Alias.to_attribute()。同源值有多个投影时选第一个真实直接输出，保留其它输出各自ExprId；不按输出名、相同类型或ordinal猜测排序列。原native bind_order对实际Project输出核验比较事实；本增量不重做PG名称解析。uint64计数在转换INTEGER literal前校验limit>0及limit+offset≤INT32_MAX，不在C++重算行值或实现候选排序。
 
 实际核读固定Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的AstBuilder.scala:1257–1268、1304–1323：query输出之后添加global Sort，再Offset，最后Limit；ResolveReferencesInSort.scala:53–69先按真实child.output解析，缺失属性才补列并在Sort外投影回原输出。这里复用已绑定PG源身份与永久节点，未移植Spark parser；普通无LIMIT直接列的缺列恢复见下段。复杂排序表达式、聚合/Join terminal、WITH TIES、offset-only/LIMIT ALL、零LIMIT、超INTEGER范围及source-free/零分区仍拒绝。相关后续归本adapter及[零域owner](spark-plan.md#source-free-zero-partition-boundary)，不能因隐藏直接键接通就宣称整个排序表达式族已支持。
 
@@ -409,13 +409,24 @@ PG已解析排序表达式的来源occurrence/column_id先经既有scalar映射�
 
 实际核读同一固定Spark的 `ColumnResolutionHelper.scala:43–100`、`ResolveReferencesInSort.scala:52–69`、`basicPhysicalOperators.scala:ProjectExec`、`ShuffleExchangeExec.scala:334–370`，以及 `AnalysisSuite.scala` 的“resolve sort references - filter/limit”两组补列断言与 `SQLQuerySuite.scala` 的SPARK-6145隐藏排序键案例。通用Analyzer保留名称解析/聚合/ALL/outer分派；新已绑定入口跳过这些PG已完成或本次未授权的解析，仅共用缺列传播与输出恢复。不新增执行阶段、消息字段或排序实现。新增ingress/共享helper源码断言及双Worker测试源码覆盖混合/多隐藏键、误导别名、重复键/输出、方向/NULL、非空/全过滤/空文件/field-ID映射及同一计划重放；完整结果期望由独立DuckDB SQL产生。**本增量未编译、未运行测试，未取得PG协议或Worker运行验收；关闭可选优化的必要Range Exchange/末端投影路径目前仅有源码覆盖。**
 
-2026-11-25 本轮新增 **BIGINT 列 + / - 整数常量** 的 terminal 排序键，可与直接列混排，支持可见/隐藏列、普通 Sort、正 LIMIT/OFFSET TopK 及原严格阈值回退。LP 保留实际 `SortOrder(Add/Subtract(attribute, literal))`；PG int4 常量先核对实际描述，再在该限定重载内拓宽到 BIGINT，由既有固定 DuckDB intrinsic 绑定 ANSI 检查溢出定义。只接单个固定源和确定性 P/F；不开放输出/过滤算术、嵌套算术、常量减列、乘除、函数、浮点/decimal、Legacy/TRY 或聚合/Join terminal。前述“复杂排序表达式拒绝”排除此限定加减形状，其余边界继续生效。
+2026-11-25 本轮新增 **BIGINT 列 + / - 整数常量** 的 terminal 排序键，可与直接列混排，支持可见/隐藏列、普通 Sort、正 LIMIT/OFFSET TopK 及原严格阈值回退。LP 保留实际 `SortOrder(Add/Subtract(attribute, literal))`；PG int4 常量先核对实际描述，再在该限定重载内拓宽到 BIGINT，由既有固定 DuckDB intrinsic 绑定 ANSI 检查溢出定义。只接单个固定源和确定性 P/F；Project 输出的同型表达式见下段；不开放过滤算术、嵌套算术、常量减列、乘除、函数、浮点/decimal、Legacy/TRY 或聚合/Join terminal。前述“复杂排序表达式拒绝”排除此限定加减形状，其余边界继续生效。
 
 必要物理准备在可选规则及 EnsureRequirements 之前处理已选 SortExec/TakeOrderedAndProjectExec：在原孩子（含 Filter）之后插入同 Task 的 DuckDB Project，生成新 ExprId 的内部键槽；现有排序/Range sampling、map routing 和 TopK 只消费这些真实槽。普通 Sort 外 Project 恢复原输出，TopK 保留原 final projectList/offset，候选阶段携带键。该适配不新增 Stage、协议或 C++ 行计算，不将 `b+1` 简化为 `b`；NULL 保留、BIGINT 溢出必须报错，过滤掉的行不提前计算排序表达式。准备幂等，关闭可选优化仍有此路径。
 
 上游核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SortExec.scala:createSorter`（RowOrdering/BindReferences 保留表达式）、`ShuffleExchangeExec.scala:prepareShuffleDependency`（sampling 与主 map 的 UnsafeProjection 均计算实际排序子表达式）、`limit.scala:TakeOrderedAndProjectExec.doExecute`（完整候选、最终 offset 后投影）；对照 `SortSuite.scala`、`TakeOrderedAndProjectSuite.scala`、`PlannerSuite.scala` 的排序/NULL、Sort+Limit 和阈值断言。与 Spark 的保留差异是本地表达式及排序由 DuckDB 2.0.0 执行，跨任务沿既有原生槽运输；不是移植 JVM comparator/codegen。现有 intrinsic kernel 拥有 NULL/溢出与恢复核验，本次不引入新算术实现。
 
 本轮仅完成测试源码：ingress 的实际表达式/身份/拒绝边界（含 int4 常量拓宽及越界描述拒绝）、必要准备的局部/全局 Sort 与 TopK 槽和幂等、双 Worker 完整有序结果与独立 DuckDB SQL 对照、NULL/重复键、空文件/全过滤、LIMIT/OFFSET/相等及零阈值回退、安全边界值、正负溢出及先过滤再算键。关键预期分别来自上述 Spark 调用链、既有检查溢出算术合同和独立 SQL，不以 actual 推 expected。**按用户要求未编译、未运行任何测试；本轮新增能力尚无运行验收，旧证据不覆盖。**
+
+<a id="native-pg-bigint-project"></a>
+#### BIGINT 计算列与排序的交接
+
+单个固定来源、确定性 P/F 的 Project 输出现也准入同一 **BIGINT 列加减整数常量**，可独立输出、排序、LIMIT/OFFSET；不开放嵌套算术、乘除、常量减列、函数/Cast 包装、其它数值域、WHERE 算术、Join/Aggregate/Window 或 source-free 的计算列。Builder 的同一 `column_offset` helper 负责形状、真实列作用域/类型、int4 常量校验后拓宽及固定 ANSI intrinsic 绑定；Project 保留真实 `Alias(Add/Subtract(...))`、各自公开 ExprId、类型及 NULL 属性。计算继续由原生 DuckDB Project 执行，不增加执行阶段、公共协议或行值求值器。
+
+PG 已将 ORDER BY 输出别名/序号展开成有源身份的表达式。adapter 按完整已绑定表达式的 `semantic_equals` 匹配 Project 中第一个真实 Alias.child，并使用其输出属性排序；不以输出标签猜测，也不因加减单调性改为按原列排序。相同计算值的多个公开输出保留不同 ExprId；常量/操作符/来源不同不被误配。未公开的排序表达式仍沿补源属性、内部键槽、最后恢复输出的原路径。SpecialLimits 保留原严格阈值、候选完整输出及 final offset/project，默认优化与关闭可选优化的必要执行路径一致。
+
+Analyzer 与 Optimizer 的入口校验均只在实际 Project 的根 Alias 子节点和 SortOrder 子树准入已绑定限定形状，再恢复 native definition、递归核查真实子属性与 literal；不将准入传播到 Filter。完整链核查发现原 Analyzer 独立门禁仍拒绝已绑定算术排序键，本次同步该必要门禁并新增直接 Analyzer 断言。上游依据沿固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`basicPhysicalOperators.scala:ProjectExec.doExecute` 用真实 projectList/child.output 创建 evaluator，`ResolveReferencesInSort.scala`/`ColumnResolutionHelper.scala` 保留输出属性和缺列恢复，`AnalysisSuite.scala` 的 sort references 及 SPARK-11863 别名/真实列混排，`SparkStrategies.scala:SpecialLimits` 的 Sort 与 Project(Sort) 分支，`TakeOrderedAndProjectSuite.scala` 的 final Project 与完整 Sort+Limit 对照。本项目适配 PG 已展开表达式的身份匹配、DuckDB 局部运算与既有槽运输，没有移植 JVM evaluator/codegen，也未新增恢复机制。
+
+本增量测试源码覆盖：Add/Subtract × BIGINT/int4 常量、公开重复计算列和误导标签、匹配计算列与不同常量隐藏键、无 ORDER BY/普通 Sort/TopK/相等及零阈值回退、单/多分片、NULL、空文件/全过滤、安全边界值、正负溢出及先过滤移除溢出行；真实 Worker 有序结果对独立 DuckDB SQL，无 ORDER BY 只比较袋结果。另直接核查 Analyzer/Optimizer 拒绝未绑定定义和 Filter 算术。**未编译、未运行测试、未取得 PG 或 Worker 运行验收；旧运行报告不覆盖新增路径。**
 
 [现有ingress单测](../../tests/native_planning/catalyst_query_test.cpp)新增LP形状/计数、误导标签下的真实ExprId、重复同值独立输出、方向/NULL、native order编译、无序LIMIT和拒绝边界；[正式spark-read场景](../../scripts/pg_spark_read.py)新增四条代表查询及拒绝后的有序读，保原双Worker、三源occurrence、NULL/重复数据与5s RPC预算。本次五项选择通过，其中ingress/native_read_planning/SpecialLimits/模块四主项及documentation六cases均通过；正式PG代表查询亦已通过，逐查询结果与限制归[应用owner](catalyst-catalog.md#pg-terminal-到现有-topkcollectlimit-执行链)。EXPLAIN的2Stage/3map+1Final只证明规划域，不是selected Attempt运行证据，region封装下也不能仅凭其顶层摘要声称实际TopK/Collect节点身份；该执行证明仍由原RDD/EP测试承担。
 

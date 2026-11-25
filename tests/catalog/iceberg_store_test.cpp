@@ -1,4 +1,5 @@
 #include "sqlite_store.hpp"
+#include "sqlite_write_transaction.hpp"
 #include "iceberg/catalog/sql/sql_catalog.h"
 #include "iceberg/file_io.h"
 #include "iceberg/schema.h"
@@ -22,6 +23,29 @@ namespace fs = std::filesystem;
 void check(bool value, const char *message) {
     if (!value)
         throw std::runtime_error(message);
+}
+void schema_initialization_contract(const fs::path &database) {
+    sqlite3 *db = nullptr;
+    check(sqlite3_open(database.c_str(), &db) == SQLITE_OK, "open schema fault fixture");
+    struct Close {sqlite3 *db;~Close(){sqlite3_close(db);}} close{db};
+    // A pre-existing view makes the later table/index setup fail, after earlier
+    // CREATE statements have run inside the startup transaction.
+    check(sqlite3_exec(db, "CREATE VIEW ice_write_attempts AS SELECT '' AS catalog,'' AS operation",
+                      nullptr, nullptr, nullptr) == SQLITE_OK, "configure schema fault");
+    SqliteStore store(database, "local");
+    check(!store.InitializeSchema(), "broken schema initialization unexpectedly succeeded");
+    sqlite3_stmt *statement = nullptr;
+    check(sqlite3_prepare_v2(db, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name LIKE 'ice_%'",
+                             -1, &statement, nullptr) == SQLITE_OK, "inspect failed schema migration");
+    const bool rolled_back = sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement,0) == 0;
+    sqlite3_finalize(statement);
+    check(rolled_back, "failed schema migration retained partially created tables");
+    check(!store.Initialize(), "connection accepted a partially initialized schema");
+    check(sqlite3_exec(db, "DROP VIEW ice_write_attempts", nullptr, nullptr, nullptr) == SQLITE_OK,
+          "remove schema initialization fault");
+    check(bool(store.InitializeSchema()) && bool(store.Initialize()), "schema initialization could not retry after rollback");
+    SqliteStore reopened(database, "local");
+    check(bool(reopened.Initialize()), "cold connection did not see successfully initialized schema");
 }
 template <class T> T unwrap(Result<T> result) {
     if (!result)
@@ -91,10 +115,12 @@ int main(int argc, char **argv) {
         }
         fs::path root = fs::temp_directory_path() / ("lemo-iceberg-store-" + std::to_string(getpid()));
         fs::create_directories(root);
+        schema_initialization_contract(root / "schema-failure.db");
         auto database = root / "catalog.db";
         CommitContext create{"create", "create-payload", "stable-table", "db", "t"};
         auto store = std::make_shared<SqliteStore>(database, "local", create);
-        ok(store->Initialize());
+        check(!store->Initialize(), "connection setup silently bootstrapped an empty database");
+        ok(store->InitializeSchema());
         prepare(*store, create);
         auto io = std::make_shared<MetadataIO>();
         sql::SqlCatalogConfig config{
@@ -110,6 +136,22 @@ int main(int argc, char **argv) {
         auto first = unwrap(store->receipt(create));
         check(first.has_value() && fs::exists(first->metadata_location), "create receipt missing");
         check(unwrap(catalog->LoadTable(id))->schema().has_value(), "load upstream metadata");
+        {
+            lemo::test::SqliteWriteTransaction held(database);
+            auto reader = std::make_shared<SqliteStore>(database, "local");
+            ok(reader->Initialize());
+            ok(reader->enable_query_only());
+            // Make calls Initialize again. Even a cold connection must remain
+            // usable with query_only and while another connection owns writes.
+            auto read_catalog = unwrap(sql::SqlCatalog::Make(config, io, reader));
+            check(unwrap(read_catalog->LoadTable(id))->metadata_file_location() == first->metadata_location,
+                  "read catalog needed a write transaction or changed the fixed version");
+            // Remove contention so rejection below proves query_only itself.
+            held.release();
+            check(!reader->begin_read_transaction("query-only-reader", "db", "t"),
+                  "query-only connection silently created a read pin");
+            check(unwrap(store->read_roots("db", "t")).empty(), "query-only failure left a read pin");
+        }
         CommitContext update{"update", "update-payload", "stable-table", "db", "t"};
         auto writer = std::make_shared<SqliteStore>(database, "local", update);
         auto writable = unwrap(sql::SqlCatalog::Make(config, io, writer));
