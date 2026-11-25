@@ -196,7 +196,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         check(sum->data_type().id()==d::LogicalTypeId::HUGEINT,"negative case is not actual native BIGINT SUM -> HUGEINT");
         results.push_back(make<c::Alias>(sum->to_aggregate_expression(),"sum_result"));
     } else if (two_distinct) {
-        check(distinct_only && !projected && !expanded && mixed_distinct <= 1 && (!mixed_distinct || !grouped), "two DISTINCT fixture scope");
+        check(distinct_only && !projected && !expanded && mixed_distinct <= 1, "two DISTINCT fixture scope");
         results.push_back(make<c::Alias>(bind_native_count(*connection,attributes[0])->to_aggregate_expression(true),"distinct_key"));
         results.push_back(make<c::Alias>(count,"distinct_value"));
         if (mixed_distinct) results.push_back(make<c::Alias>(star,"ordinary_rows"));
@@ -407,8 +407,15 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         if (grouped) {
             auto wrong_group = expand_node->projections();
             wrong_group[1][0] = make<c::Literal>(d::Value(expand_node->output()[0]->data_type()));
-            check(!native_two_count_distinct_expansion(wrong_group,expand_node->output(),expand_node->child()->output()),
+            check(!(mixed_distinct ? native_mixed_two_count_distinct_expansion(wrong_group,expand_node->output(),expand_node->child()->output()) :
+                native_two_count_distinct_expansion(wrong_group,expand_node->output(),expand_node->child()->output())),
                 "grouped DISTINCT accepted a nullified group key in one gid branch");
+            if (mixed_distinct) {
+                auto wrong_regular = expand_node->projections();
+                wrong_regular[0][0] = make<c::Literal>(d::Value(expand_node->output()[0]->data_type()));
+                check(!native_mixed_two_count_distinct_expansion(wrong_regular,expand_node->output(),expand_node->child()->output()),
+                    "grouped mixed DISTINCT lost the ordinary COUNT grouping key in gid=0");
+            }
             const auto final_groups = final->phase_binding()->request().grouping_expressions;
             check(final_groups.size() == 1 && final_groups[0]->semantic_equals(*global->region()->output()[0]),
                 "grouped DISTINCT Final lost the original grouping key");
@@ -439,7 +446,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         auto execution = lower_native_rdd_execution(view,{p::PlanId(120),0},p::SessionId(121));
         const bool local_final = bool(final->phase_binding()->local_partial_producer());
         check(execution.query.validation && validate_plan(execution.query).size() == (local_final?2U:3U) &&
-            execution.public_schema.fields.size() == (mixed_distinct?3U:grouped?3U:2U) && splits->value == (zero_domain?0U:1U),
+            execution.public_schema.fields.size() == 2U + (grouped?1U:0U) + (mixed_distinct?1U:0U) && splits->value == (zero_domain?0U:1U),
             "two DISTINCT execution fabricated source maps or lost the scalar result stage");
         Built result{std::move(execution),false,runtime,grouped,false,empty};
         result.count_distinct = true; result.two_distinct = true; result.zero_domain = zero_domain;
@@ -939,19 +946,28 @@ void run(const Directory &directory) {
     plans.push_back(compile(fixed32,false,false,false,false,false,false,false,false,0,true,false,4,1,true));
     plans.push_back(compile(fixed_nulls,false,false,false,false,false,false,false,false,0,true,false,4,1,true));
     plans.back().all_null = true;
+    const size_t grouped_mixed_two_begin = plans.size();
+    for (bool empty : {false,true})
+        plans.push_back(compile(fixed_two,true,false,empty,false,false,false,false,false,0,true,false,4,1,true));
+    plans.push_back(compile(fixed_two,true,false,true,false,false,false,false,true,0,true,false,4,1,true));
+    plans.push_back(compile(fixed_two,true,false,false,false,false,false,false,false,0,true,false,1,1,true));
+    plans.push_back(compile(fixed_grouped_two32,true,false,false,false,false,false,false,false,0,true,false,4,1,true));
+    plans.push_back(compile(fixed_grouped_two_nulls,true,false,false,false,false,false,false,false,0,true,false,4,1,true));
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     // Reuse exactly the compiled artifact for replay; there is no live planner
     // or compile Connection when any Worker begins to execute it.
     const std::vector<size_t> replay{0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
-        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,mixed_distinct_begin-8,mixed_distinct_begin-4,mixed_distinct_begin-1,mixed_distinct_begin,mixed_distinct_begin+5,mixed_distinct_begin+6,global_mixed_begin,global_mixed_begin+5,global_mixed_begin+6,global_mixed_begin+8,multi_count_begin,multi_count_begin+9,multi_count_begin+10,multi_count_begin+11,two_begin,two_begin+2,two_begin+3,grouped_two_begin,grouped_two_begin+2,grouped_two_begin+3,mixed_two_begin,mixed_two_begin+2,mixed_two_begin+3};
+        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,mixed_distinct_begin-8,mixed_distinct_begin-4,mixed_distinct_begin-1,mixed_distinct_begin,mixed_distinct_begin+5,mixed_distinct_begin+6,global_mixed_begin,global_mixed_begin+5,global_mixed_begin+6,global_mixed_begin+8,multi_count_begin,multi_count_begin+9,multi_count_begin+10,multi_count_begin+11,two_begin,two_begin+2,two_begin+3,grouped_two_begin,grouped_two_begin+2,grouped_two_begin+3,mixed_two_begin,mixed_two_begin+2,mixed_two_begin+3,grouped_mixed_two_begin,grouped_mixed_two_begin+2,grouped_mixed_two_begin+3};
     for(size_t iteration=0;iteration<plans.size()+replay.size();++iteration) {
         const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
         const auto &built=plans[plan_index];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
         const auto expected_source = built.all_null ? "read_parquet(["+sql_string(nulls.string())+","+
-            sql_string(nulls.string())+","+sql_string(nulls.string())+"])" : built.two_distinct && plan_index >= mixed_two_begin ? (plan_index < mixed_two_begin+4 ? two_source : source) :
+            sql_string(nulls.string())+","+sql_string(nulls.string())+"])" : built.two_distinct && plan_index >= grouped_mixed_two_begin ?
+            (plan_index == grouped_mixed_two_begin+5 ? "read_parquet("+sql_string(grouped_two_nulls.string())+")" : two_source) :
+            built.two_distinct && plan_index >= mixed_two_begin ? (plan_index < mixed_two_begin+4 ? two_source : source) :
             built.two_distinct && plan_index >= grouped_two_begin ?
             (plan_index == grouped_two_begin+5 ? "read_parquet("+sql_string(grouped_two_nulls.string())+")" : two_source) :
             built.two_distinct && plan_index < two_begin+4 ? two_source : source;
@@ -1035,7 +1051,7 @@ void run(const Directory &directory) {
             for(const auto &task:stage.tasks)check(found->second.count(task.id)==1,"selected Task IDs differ from actual plan domain");
             total+=unsigned(found->second.size());
         }
-        check((built.expanded>=5 || total==(built.count_distinct?((built.zero_domain?0U:built.source_maps)+built.distinct_buckets+(built.local_distinct_final?0U:(built.grouped?4U:1U))):((built.zero_domain?0U:3U)+(built.grouped?4U:1U)))) && selected_attempts==total,"Aggregate did not dispatch the complete source domain and all selected reducers");
+        check((built.expanded>=5 || total==(built.count_distinct?((built.zero_domain?0U:built.source_maps)+built.distinct_buckets+(built.local_distinct_final?0U:(built.grouped?built.distinct_buckets:1U))):((built.zero_domain?0U:3U)+(built.grouped?4U:1U)))) && selected_attempts==total,"Aggregate did not dispatch the complete source domain and all selected reducers");
     }
 }
 }

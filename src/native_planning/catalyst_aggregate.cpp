@@ -411,10 +411,15 @@ bool native_two_count_distinct_filters(const std::vector<c::PlanningBorrow<const
 }
 
 bool native_mixed_two_count_distinct_input(const c::Aggregate &node) {
-    if (!node.grouping_expressions().empty() || node.aggregate_expressions().size() != 3) return false;
+    const auto groups = node.grouping_expressions().size();
+    if (groups > 1 || node.aggregate_expressions().size() != groups + 3) return false;
+    if (groups && (!c::CurrentAccess::get().cast<const c::AttributeReference>(node.grouping_expressions()[0]) ||
+            !distinct_integer(node.grouping_expressions()[0]) ||
+            !node.aggregate_expressions()[0]->fast_equals(*node.grouping_expressions()[0]))) return false;
     c::Aggregate::AggregateList distinct;
     size_t stars = 0;
-    for (const auto &named : node.aggregate_expressions()) {
+    for (size_t i = groups; i < node.aggregate_expressions().size(); ++i) {
+        const auto named = node.aggregate_expressions()[i];
         c::Expression::Ptr result = named;
         while (const auto alias = c::CurrentAccess::get().cast<const c::Alias>(result)) result = alias->child();
         const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(result);
@@ -429,18 +434,23 @@ bool native_mixed_two_count_distinct_input(const c::Aggregate &node) {
 }
 bool native_mixed_two_count_distinct_expansion(const c::Expand::Projections &rows,
         const c::LogicalPlan::Attributes &output, const c::LogicalPlan::Attributes &input) {
-    if (rows.size() != 3 || output.size() != 3 || rows[0].size() != 3 || !integer_literal(rows[0][2],0)) return false;
+    if (rows.size() != 3 || (output.size() != 3 && output.size() != 4) || rows[0].size() != output.size()) return false;
+    const size_t groups = output.size() - 3;
+    if (!integer_literal(rows[0][groups+2],0) ||
+            (groups && (!rows[0][0] || !output[0] || !rows[0][0]->fast_equals(*output[0])))) return false;
     for (size_t i = 0; i < 2; ++i) {
-        const auto nil = c::CurrentAccess::get().cast<const c::Literal>(rows[0][i]);
-        if (!nil || !nil->value().IsNull() || !output[i] ||
-                !nil->data_type().EqualsIncludingCollation(output[i]->data_type())) return false;
+        const auto nil = c::CurrentAccess::get().cast<const c::Literal>(rows[0][groups+i]);
+        if (!nil || !nil->value().IsNull() || !output[groups+i] ||
+                !nil->data_type().EqualsIncludingCollation(output[groups+i]->data_type())) return false;
     }
     return native_two_count_distinct_expansion({rows[1],rows[2]},output,input);
 }
 bool native_mixed_two_count_distinct_filters(d::Connection &connection,
         const std::vector<c::PlanningBorrow<const c::AggregateExpression>> &calls, const c::LogicalPlan::Attributes &input) {
-    if (calls.size() != 3 || input.size() != 4 || !input[3] || input[3]->data_type() != d::LogicalType::BIGINT ||
-            input[3]->type_annotations() || input[3]->data_type().HasAlias()) return false;
+    if (calls.size() != 3 || (input.size() != 4 && input.size() != 5)) return false;
+    const size_t groups = input.size() - 4, gid = groups + 2, regular = groups + 3;
+    if (!input[regular] || input[regular]->data_type() != d::LogicalType::BIGINT ||
+            input[regular]->type_annotations() || input[regular]->data_type().HasAlias()) return false;
     std::vector<c::PlanningBorrow<const c::AggregateExpression>> counts;
     size_t firsts = 0;
     for (const auto &call : calls) {
@@ -451,22 +461,23 @@ bool native_mixed_two_count_distinct_filters(d::Connection &connection,
         const auto first = native_first_ignore_nulls(connection,*function);
         const auto equal = c::CurrentAccess::get().cast<const c::EqualTo>(*call->filter());
         if (!first || !*first || function->children().size() != 1 ||
-                !function->children()[0]->semantic_equals(*input[3]) || !equal || !equal->binding_matches_input() ||
-                !((equal->left()->semantic_equals(*input[2]) && integer_literal(equal->right(),0)) ||
-                  (equal->right()->semantic_equals(*input[2]) && integer_literal(equal->left(),0)))) return false;
+                !function->children()[0]->semantic_equals(*input[regular]) || !equal || !equal->binding_matches_input() ||
+                !((equal->left()->semantic_equals(*input[gid]) && integer_literal(equal->right(),0)) ||
+                  (equal->right()->semantic_equals(*input[gid]) && integer_literal(equal->left(),0)))) return false;
         ++firsts;
     }
-    return firsts == 1 && native_two_count_distinct_filters(counts,{input[0],input[1],input[2]});
+    const c::LogicalPlan::Attributes keys(input.begin(),input.begin()+regular);
+    return firsts == 1 && native_two_count_distinct_filters(counts,keys);
 }
 bool native_mixed_two_count_distinct_inner(const c::Aggregate &inner) {
     auto access = c::CurrentAccess::get();
     const auto expand = access.cast<const c::Expand>(inner.child());
     if (!expand || !native_mixed_two_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output()) ||
-            inner.grouping_expressions().size() != 3 || inner.aggregate_expressions().size() != 4) return false;
-    for (size_t i = 0; i < 3; ++i)
+            inner.grouping_expressions().size() != expand->output().size() || inner.aggregate_expressions().size() != expand->output().size() + 1) return false;
+    for (size_t i = 0; i < expand->output().size(); ++i)
         if (!inner.grouping_expressions()[i]->fast_equals(*expand->output()[i]) ||
                 !inner.aggregate_expressions()[i]->fast_equals(*expand->output()[i])) return false;
-    c::Expression::Ptr regular = inner.aggregate_expressions()[3];
+    c::Expression::Ptr regular = inner.aggregate_expressions().back();
     while (const auto alias = access.cast<const c::Alias>(regular)) regular = alias->child();
     const auto star = access.cast<const c::AggregateExpression>(regular);
     if (!star || star->mode() != c::AggregateMode::Complete || star->is_distinct() || star->filter() ||
@@ -475,12 +486,16 @@ bool native_mixed_two_count_distinct_inner(const c::Aggregate &inner) {
 }
 bool native_mixed_two_count_distinct_rewrite(d::Connection &connection, const c::Aggregate &outer) {
     auto access = c::CurrentAccess::get();
-    if (!outer.grouping_expressions().empty() || outer.aggregate_expressions().size() != 3) return false;
+    const auto groups = outer.grouping_expressions().size();
+    if (groups > 1 || outer.aggregate_expressions().size() != groups + 3) return false;
     const auto inner = access.cast<const c::Aggregate>(outer.child());
-    if (!inner || !native_mixed_two_count_distinct_inner(*inner)) return false;
+    if (!inner || !native_mixed_two_count_distinct_inner(*inner) || inner->output().size() != groups + 4) return false;
+    if (groups && (!outer.grouping_expressions()[0]->fast_equals(*inner->output()[0]) ||
+            !outer.aggregate_expressions()[0]->fast_equals(*inner->output()[0]))) return false;
     std::vector<c::PlanningBorrow<const c::AggregateExpression>> calls;
     size_t defaults = 0;
-    for (c::Expression::Ptr result : outer.aggregate_expressions()) {
+    for (size_t i = groups; i < outer.aggregate_expressions().size(); ++i) {
+        c::Expression::Ptr result = outer.aggregate_expressions()[i];
         while (const auto alias = access.cast<const c::Alias>(result)) result = alias->child();
         if (const auto coalesce = access.cast<const c::Coalesce>(result)) {
             const auto children = coalesce->children();

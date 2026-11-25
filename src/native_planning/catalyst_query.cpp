@@ -302,7 +302,7 @@ private:
             std::all_of(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
                 return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
             });
-        const bool mixed_two_distinct = block.groups.empty() && block.grouping_sets.empty() && block.aggregates.size() == 3 &&
+        const bool mixed_two_distinct = block.groups.size() <= 1 && block.grouping_sets.empty() && block.aggregates.size() == 3 &&
             std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
                 return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
             }) == 2 && std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
