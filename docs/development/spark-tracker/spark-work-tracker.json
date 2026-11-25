@@ -1860,9 +1860,9 @@
       "goal": "保持两次transformDown、分区引用作用域、ordering转换和实际FunctionCatalog绑定，不将LP报告当成物理布局证明。",
       "acceptance": "源码与生产Scan报告/物理SPJ支持分开验收；保实际DuckDB表达式编译边界与未支持分支拒绝；按后续授权验证。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "完整源码模块待提交发布；未编译/测试/review。",
+      "delivery": "9f0e3be7f已推送远端main；仅源码发布，未编译/测试/review。",
       "next": "继续固定源依赖模块，实际BatchScan/SPJ能力需完整物理实现后再启用。当前只写代码。",
       "note": "保分区/ordering报告traits、connector描述、resolved converter、TransformExpression身份/兼容/reducer与已有native scalar计算边界。纯BoundFunction默认实现拆至expressions库，避免反向依赖analysis。现BatchScan非空keyGrouped/ordering拒绝仍保留；未安装生产报告provider，未编译/测试/新增tests/review。",
       "documents": [

@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 V2 扫描分区/排序报告规则与必要表达式源码沿[报告属性 owner](../reference/spark-plan.md#v2-scan-reported-properties)接入，不启用未支持的 BatchScan/SPJ 属性执行；仍只写代码，未编译/测试/review。
+2026-11-26 V2 扫描分区/排序报告规则与必要表达式源码已随 `9f0e3be7f` 推送 main，沿[报告属性 owner](../reference/spark-plan.md#v2-scan-reported-properties)接入，不启用未支持的 BatchScan/SPJ 属性执行；仍只写代码，未编译/测试/review。
 
 2026-11-26 V1 文件写入命令源码已随 `a68530a64` 推送 main；完整模块沿[写入 owner](../reference/spark-plan.md#v1-file-writes)推进，保 SaveMode、覆盖范围、删除与写后刷新时序；目录/catalog adapter 不替代内部表提交权威。当前只写代码，未编译/测试/review，具体生产宿主尚未安装。
 
