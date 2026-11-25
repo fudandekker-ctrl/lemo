@@ -191,6 +191,26 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope);
     require(expression->resolved(), "native analysis expression is unresolved");
 }
+void check_window_group_limit(const c::WindowGroupLimit &node, duckdb::Connection &connection) {
+    auto access=c::CurrentAccess::get();
+    const auto function=access.cast<const c::RankingWindowFunction>(node.rank_like_function());
+    require(!node.is_streaming() && node.limit()>0 && node.limit()<=1000 && node.partition_spec().size()==1 &&
+        !node.order_spec().empty() && function && function->kind()==c::RankingWindowKind::RowNumber &&
+        function->binding_matches_input() && function->data_type()==duckdb::LogicalType::BIGINT && !function->nullable(),
+        "native WindowGroupLimit requires single-key bound ROW_NUMBER and N in [1,1000]");
+    const auto rebound=bind_native_ranking_window(connection,function);
+    require(rebound->definition()->equals(*function->definition()),"native WindowGroupLimit native function identity differs");
+    const auto input=node.child()->output();
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
+    for(const auto &key:node.partition_spec()) {
+        require(bool(access.cast<const c::AttributeReference>(key)),"native WindowGroupLimit requires direct partition keys");
+        check_expression(key,input,compiler,connection);
+    }
+    for(const auto &order:node.order_spec()) {
+        require(order && access.cast<const c::AttributeReference>(order->child()),"native WindowGroupLimit requires direct order keys");
+        check_expression(order,input,compiler,connection);
+    }
+}
 void check_window(const c::Window &node, const LP &root, duckdb::Connection &connection) {
     auto consumer=root;
     // Follow only the actual unary, row-local consumers. The ordinary visitor
@@ -213,6 +233,15 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         unsupported("native read Window requires its bound-ranking domain");
     const bool partitioned=!node.partition_spec().empty();
     auto leaf=node.child();
+    const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(leaf);
+    if(candidate) {
+        check_window_group_limit(*candidate,connection);
+        require(node.partition_spec().size()==1 && candidate->partition_spec()[0]->fast_equals(*node.partition_spec()[0]) &&
+            candidate->order_spec().size()==node.order_spec().size(),"native WindowGroupLimit differs from its Window specification");
+        for(size_t i=0;i<node.order_spec().size();++i)
+            require(candidate->order_spec()[i]->fast_equals(*node.order_spec()[i]),"native WindowGroupLimit ORDER differs from Window");
+        leaf=candidate->child();
+    }
     const auto hash_input=[&](const LP &input) {
         const auto hash=c::CurrentAccess::get().cast<const c::RepartitionByExpression>(input);
         require(hash && hash->shuffle() && hash->num_partitions()>0 &&
@@ -281,6 +310,9 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
         if(!function || !function->binding_matches_input())
             unsupported("native read Window requires an actual bound native ranking definition");
+        if(candidate)require(function->kind()==c::RankingWindowKind::RowNumber &&
+            function->definition()->equals(*c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->definition()),
+            "native WindowGroupLimit function differs from Window");
         for(const auto &argument:function->children()) check_expression(argument,input,compiler,connection);
         // The same verifier runs before and after the original Analyzer.
         // Rebinding this zero-SQL-argument function authenticates its private
@@ -389,6 +421,10 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                 }
             }
             return; // Declared output attributes are not references to seed columns.
+        }
+        if (const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(node)) {
+            check_window_group_limit(*candidate,connection);
+            visit(candidate->child());return;
         }
         if (const auto window=c::CurrentAccess::get().cast<const c::Window>(node)) {
             check_window(*window,plan,connection);
