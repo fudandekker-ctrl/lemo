@@ -185,8 +185,8 @@ SparkPlan::JsonFields BroadcastHashJoinExec::json_fields() const {
 }
 PlanningRDD::Ptr BroadcastHashJoinExec::do_execute() const {
     if (!(c::CurrentAccess::get().cast<const c::Inner>(join_type()) ||
-            c::CurrentAccess::get().cast<const c::LeftOuter>(join_type())) || !(build_side() == c::BuildRight) || is_null_aware_anti_join())
-        throw std::invalid_argument("native BroadcastHashJoin requires ordinary Inner/LeftOuter BuildRight");
+            c::CurrentAccess::get().cast<const c::LeftOuter>(join_type()) || c::LeftSemiOrAnti::unapply(join_type())) || !(build_side() == c::BuildRight) || is_null_aware_anti_join())
+        throw std::invalid_argument("native BroadcastHashJoin requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight");
     // Source evaluates executeBroadcast before the streamed execute. The native
     // value declares a complete build job; only the DAG materializes its data.
     auto build = right()->execute_broadcast_value();

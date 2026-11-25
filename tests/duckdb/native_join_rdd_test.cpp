@@ -236,7 +236,7 @@ void exercise(const TableDefinition &fixed) {
         auto invalid_build=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             bhj->join_type(),c::BuildLeft,std::nullopt,probe_scan,exchange);
         invalid_build->bind_rdd_backend(backend);
-        rejects([&]{invalid_build->execute();},"Inner/LeftOuter BuildRight");
+        rejects([&]{invalid_build->execute();},"BuildRight");
         auto broadcast_outer=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             test::native_rdd::make<c::LeftOuter>(),c::BuildRight,std::nullopt,probe_scan,exchange);
         broadcast_outer->bind_rdd_backend(backend);
@@ -254,11 +254,31 @@ void exercise(const TableDefinition &fixed) {
         auto outer_left=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             test::native_rdd::make<c::LeftOuter>(),c::BuildLeft,std::nullopt,probe_scan,exchange);
         outer_left->bind_rdd_backend(backend);
-        rejects([&]{outer_left->execute();},"Inner/LeftOuter BuildRight");
+        rejects([&]{outer_left->execute();},"BuildRight");
         auto full_broadcast=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             test::native_rdd::make<c::FullOuter>(),c::BuildRight,std::nullopt,probe_scan,exchange);
         full_broadcast->bind_rdd_backend(backend);
-        rejects([&]{full_broadcast->execute();},"Inner/LeftOuter BuildRight");
+        rejects([&]{full_broadcast->execute();},"BuildRight");
+        for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::LeftSemi>()),c::JoinType::Ptr(test::native_rdd::make<c::LeftAnti>())}) {
+            auto selected=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
+                type,c::BuildRight,std::nullopt,probe_scan,exchange);
+            selected->bind_rdd_backend(backend);
+            auto rdd=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(selected->execute());rdd->validate();
+            const auto output=rdd->region()->output(),left_output=probe_scan->output();
+            check(output.size()==left_output.size() && rdd->dependencies()->size()==1 &&
+                *rdd->partitions()==*rdd->stream()->partitions(),"Semi/Anti BHJ changed left output or stream dependency");
+            for(size_t i=0;i<output.size();++i)check(output[i]->fast_equals(*left_output[i]),"Semi/Anti BHJ changed left identity/type/nullable");
+            const auto fragment=compile_native_rdd_region(*rdd);
+            check(fragment.computation->fragment().partitioning.scope==NativePartitionScope::BroadcastJoin &&
+                fragment.computation->fragment().sources.size()==2 &&
+                fragment.computation->fragment().output_schema.size()==left_output.size(),"Semi/Anti BHJ leaked right output or lost broadcast role");
+            auto invalid=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
+                type,c::BuildLeft,std::nullopt,probe_scan,exchange);
+            invalid->bind_rdd_backend(backend);rejects([&]{invalid->execute();},"BuildRight");
+        }
+        auto null_aware=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
+            test::native_rdd::make<c::LeftAnti>(),c::BuildRight,std::nullopt,probe_scan,exchange,true);
+        null_aware->bind_rdd_backend(backend);rejects([&]{null_aware->execute();},"BuildRight");
         auto identity=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(test::native_rdd::make<c::IdentityBroadcastMode>(),build_scan);
         identity->bind_rdd_backend(backend);
         rejects([&]{identity->execute_broadcast_value();},"hashed build child");
