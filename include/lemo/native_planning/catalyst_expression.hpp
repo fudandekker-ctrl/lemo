@@ -24,6 +24,10 @@ public:
     std::optional<bool> qualify_up_cast(const duckdb::LogicalType &source, const duckdb::LogicalType &target) const;
     // Column-domain proof, distinct from failure to represent one constant.
     bool is_lossless_floating_widening(const execution::PlanningBorrow<const catalyst::Cast> &) const;
+    // Non-exact finite literal: narrowed value and compare(original, roundtrip).
+    std::optional<std::pair<duckdb::Value, int>> rounded_floating_literal(
+        const execution::PlanningBorrow<const catalyst::Cast> &,
+        const execution::PlanningBorrow<const catalyst::Literal> &) const;
     // Exact constant inverse under a separately proved, builtin floating widening.
     std::optional<duckdb::Value> unwrap_floating_literal(
         const execution::PlanningBorrow<const catalyst::Cast> &,

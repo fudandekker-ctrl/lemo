@@ -377,6 +377,12 @@ void unwrap_integral_comparisons(Fixture &f) {
             return compiler_for(capture).is_lossless_floating_widening(conversion);
         });
     auto floating_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification);
+    auto rounded=Rule::RoundedFloating::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,
+                e::PlanningBorrow<const c::Literal> literal) -> std::optional<std::pair<d::Value,int>> {
+            return compiler_for(capture).rounded_floating_literal(conversion,literal);
+        });
+    auto rounded_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded);
     const std::vector<std::pair<d::LogicalType,d::LogicalType>> pairs{
         {d::LogicalType::TINYINT,d::LogicalType::FLOAT},{d::LogicalType::SMALLINT,d::LogicalType::FLOAT},
         {d::LogicalType::TINYINT,d::LogicalType::DOUBLE},{d::LogicalType::SMALLINT,d::LogicalType::DOUBLE},
@@ -387,7 +393,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         auto conversion=cast(f,column,pair.second);
         check(!conversion->native_binding()->safe_numeric_widening,"floating qualification does not broaden generic SimplifyCasts widening fact");
         std::vector<d::Value> rows{d::Value(pair.first),d::Value::INTEGER(-1).DefaultCastAs(pair.first),
-            d::Value::INTEGER(0).DefaultCastAs(pair.first),d::Value::INTEGER(1).DefaultCastAs(pair.first)};
+            d::Value::INTEGER(0).DefaultCastAs(pair.first),d::Value::INTEGER(1).DefaultCastAs(pair.first),d::Value::INTEGER(2).DefaultCastAs(pair.first),d::Value::INTEGER(-2).DefaultCastAs(pair.first)};
         if(real) for(float v:{-0.0f,1.5f,std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
                 -std::numeric_limits<float>::infinity(),std::numeric_limits<float>::max(),std::numeric_limits<float>::denorm_min()})
             rows.push_back(d::Value::FLOAT(v));
@@ -416,6 +422,23 @@ void unwrap_integral_comparisons(Fixture &f) {
             check(expected->size()==actual->size(),"floating comparison retains native cardinality");
             for(size_t row=0;row<rows.size();++row) check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
                 "floating widening retains native comparison NULL/NaN/infinity/zero and boundary values");
+        }
+        for(double threshold:{0.1,-0.1,0.6,-0.6,1.4,-1.4,1.6,-1.6}) for(int op=0;op<6;++op) for(bool reverse:{false,true}) {
+            const Expr bound=literal(d::Value::DOUBLE(threshold).DefaultCastAs(pair.second));
+            const Expr before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
+            const auto original=project(before,local),rewritten=rounded_rule->apply(original);const auto after=value(rewritten);
+            check(!after->fast_equals(*before) && original->same_output(*rewritten) && after->resolved(),
+                "finite nonexact constants adjust comparison with valid output and binding");
+            const auto expected=execute(before),actual=execute(after);
+            check(expected->size()==actual->size(),"rounded comparison retains cardinality");
+            for(size_t row=0;row<rows.size();++row) check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                "rounding adjustment preserves native NULL, NaN and signed threshold comparisons in both directions");
+            check(rounded_rule->apply(rewritten)->fast_equals(*rewritten),"rounded comparison is stable");
+        }
+        if(pair.second==d::LogicalType::DOUBLE) {
+            const Expr before=comparison(2,conversion,literal(d::Value::DOUBLE(std::numeric_limits<double>::max())));
+            const auto original=project(before,local);
+            check(rounded_rule->apply(original)==original,"failed finite narrowing retains original comparison");
         }
         const auto target=[&](double v) {return d::Value::DOUBLE(v).DefaultCastAs(pair.second);};
         const d::Value missing(pair.second);
@@ -520,6 +543,17 @@ void unwrap_integral_comparisons(Fixture &f) {
         cast(f,literal(d::Value::SMALLINT(7)),d::LogicalType::BIGINT)}));
     const auto nonliteral_plan=project(nonliteral,leaf);
     check(unwrap->apply(nonliteral_plan)==nonliteral_plan,"foldable nonliteral IN item stays outside source literal-only rewrite");
+    const auto rounded_input=[&] { return project(comparison(0,cast(f,source,d::LogicalType::DOUBLE),literal(d::Value::DOUBLE(0.6))),leaf); };
+    for(int failure=0;failure<3;++failure) {
+        auto invalid_rounding=Rule::RoundedFloating::make(access,failure,
+            [](e::PlanningOwnerAccess &,const int &failure,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>)
+                    -> std::optional<std::pair<d::Value,int>> {
+                if(failure==2)throw std::runtime_error("rounding-proof-failure");
+                return std::make_pair(failure==0?d::Value::SMALLINT(1):d::Value::BIGINT(1),failure==0?0:-1);
+            });
+        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,invalid_rounding)->apply(rounded_input());},
+            failure==0?"invalid floating rounding direction":failure==1?"incompatible floating literal proof":"rounding-proof-failure");
+    }
     const auto floating_input=project(comparison(0,cast(f,source,d::LogicalType::DOUBLE),literal(d::Value::DOUBLE(7))),leaf);
     auto invalid_floating=Rule::FloatingLiteral::make(access,std::tuple<>{},
         [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>)

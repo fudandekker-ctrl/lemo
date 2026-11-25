@@ -85,13 +85,32 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
         const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
         // Missing optional qualification leaves the conservative original plan.
         if (!proof) return expression;
-        const auto value = proof(conversion, literal);
-        if (!value) return expression;
+        auto value = proof(conversion, literal);
+        int rounding = 0;
+        if (!value) {
+            const auto rounded = FieldRead<RoundedStored>::read(access, fields_.get<5>());
+            if (!rounded) return expression;
+            const auto result = rounded(conversion, literal);
+            if (!result) return expression;
+            if (result->second != -1 && result->second != 1)
+                throw std::logic_error("invalid floating rounding direction");
+            value = result->first; rounding = result->second;
+        }
         if (value->IsNull() || !value->type().EqualsIncludingCollation(source->data_type()))
             throw std::logic_error("UnwrapCastInBinaryComparison received incompatible floating literal proof");
         const auto narrowed = NodeFactory<Literal>::make(access, *value);
-        const auto request = access.cast<const BinaryComparison>(comparison->with_new_children(
+        if (rounding && safe) return Literal::false_literal();
+        if (rounding && eq) return null_preserving(source, false);
+        auto request = access.cast<const BinaryComparison>(comparison->with_new_children(
             reversed ? Expression::Children{narrowed, source} : Expression::Children{source, narrowed}));
+        if (rounding) {
+            const bool greater = reversed ? (lt || le) : (gt || ge);
+            const Expr left = reversed ? Expr(narrowed) : source, right = reversed ? source : Expr(narrowed);
+            if (greater && rounding < 0) request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<LessThanOrEqual>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThanOrEqual>::make(access,left,right));
+            else if (greater) request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<LessThan>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThan>::make(access,left,right));
+            else if (rounding < 0) request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThan>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<LessThan>::make(access,left,right));
+            else request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThanOrEqual>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<LessThanOrEqual>::make(access,left,right));
+        }
         const auto bind = binder();
         if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
         const auto result = bind(request);
