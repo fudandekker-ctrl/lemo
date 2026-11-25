@@ -12,7 +12,7 @@
 
 ### Spark RDD 组合的源码边界
 
-显式 Spark 规划链当前补充 Hash 重分区输入、Union/Coalesce、OneRow/内部零业务列、LIMIT/TopK 边界及 CollectTail，详细准入由 [RDD owner](../reference/rdd-core.md#native-single-shuffled-rdd) 与 [SparkPlan owner](../reference/spark-plan.md#special-limits)维护。Tail 使用 format86/Task96，通用 Coalesce 的同 Task 多父组合使用 Region V4/Task97；新增实现与测试源码未编译或运行，不扩大正常 PG ingress、公开零列结果或完整恢复的验收范围。
+显式 Spark 规划链当前补充 Hash 重分区输入、Union/Coalesce、OneRow/内部零业务列、LIMIT/TopK 边界及 CollectTail，详细准入由 [RDD owner](../reference/rdd-core.md#native-single-shuffled-rdd) 与 [SparkPlan owner](../reference/spark-plan.md#special-limits)维护。Tail 使用 format88/Task98，通用 Coalesce 的同 Task 多父组合使用 Region V4/Task99；新增实现与测试源码未编译或运行，不扩大正常 PG ingress、公开零列结果或完整恢复的验收范围。
 
 ### HDFS SELECT 结果生命周期
 

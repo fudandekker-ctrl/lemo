@@ -2590,7 +2590,7 @@
           "cross_language": "批处理跨语言必须承接；具体机制待形成，不再讨论是否需要。纯流式跨语言节点按 streaming 排除。",
           "implementation_authorization": "本轮只更新目标、任务卡及范围展示；不修改实现或运行测试。"
         },
-        "status_policy": "算子Feature状态以基本实现证据为门槛：没有或尚未确认本节点基本实现/等价承接者归待讨论，分别标明确认缺失与证据未知；已有主体仍需接线/完善者归方案成型。必做目标不等于已有基本实现。"
+        "status_policy": "算子Feature按用户确定的基本实现证据门槛细化统一流程前两级：没有或尚未确认本节点基本实现/等价承接者归待讨论，已确认主体或限定等价实现者归方案成型；其他Epic仍按统一流程。卡片同时展示实现证据分类，区分已有底座、确认缺失和待核实；待讨论不撤销跨语言必做目标。规则owner：docs/reference/spark-plan.md#operator-migration-register；统一入口：docs/README.md#issue-recording-workflow。"
       },
       {
         "id": "EPIC-OPTIMIZER",

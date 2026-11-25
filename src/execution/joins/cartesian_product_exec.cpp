@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 namespace lemo::execution::joins {
 namespace c = catalyst;
 CartesianProductExec::Prepared CartesianProductExec::prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, std::optional<c::Expression::Ptr> condition) {
@@ -57,6 +58,11 @@ std::string CartesianProductExec::code_arguments() const {
     return left()->as_code() + ',' + right()->as_code() + ',' + (condition() ? "Some(" + (*condition())->as_code() + ')' : "None");
 }
 PlanningRDD::Ptr CartesianProductExec::do_execute() const {
-    throw std::logic_error("CartesianProduct requires the Stage/Task Cartesian input-domain backend");
+    auto left_input = left()->execute();
+    auto right_input = right()->execute();
+    auto result = rdd_backend()->cartesian_product(c::CurrentAccess::get().cast<const CartesianProductExec>(self()),
+        std::move(left_input), std::move(right_input));
+    if (!result) throw std::logic_error("CartesianProduct backend returned null");
+    return result;
 }
 } // namespace lemo::execution::joins

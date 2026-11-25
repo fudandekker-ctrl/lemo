@@ -1,5 +1,6 @@
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
@@ -53,6 +54,10 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             require(e::joins::NativeBroadcastJoinSides(broadcast->build_side()).supports(broadcast->join_type()) && !broadcast->is_null_aware_anti_join(),
                 "native broadcast region requires Inner either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
             self(self,broadcast->left());self(self,broadcast->right());return;
+        }
+        if (const auto cartesian = execution::CurrentAccess::get().cast<const e::joins::CartesianProductExec>(node)) {
+            require(!cartesian->condition(), "native Cartesian supports conditionless CROSS JOIN only");
+            self(self, cartesian->left()); self(self, cartesian->right()); return;
         }
         const auto merge = execution::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node);
         if (merge) {
@@ -943,5 +948,41 @@ namespace lemo {
 void NativeCoalescedPlanningRDD::validate_input(const execution::CoalesceExec &node, Ptr parent,
         const std::shared_ptr<const NativeRDDPlanningServices> &services, const std::shared_ptr<SparkContext> &context) {
     qualify_coalesce_input(node, parent, services, context);
+}
+} // namespace lemo
+
+namespace lemo {
+NativeCartesianMapPlanningRDD::GCArgs NativeCartesianMapPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        Ptr parent, std::shared_ptr<NativeBatchShuffleDependency> dependency) {
+    require(bool(parent), "Cartesian map requires its actual source computation");
+    auto core = std::shared_ptr<NativeCartesianMapRDD>(new NativeCartesianMapRDD(parent->native_core(),
+        std::move(dependency), native_rdd_task_output_schema(*parent)));
+    return prepare_base(access, parent->region()->clone(), {parent}, NativeRDDCoreAttachment(std::move(core)));
+}
+NativeBatchPlanningRDD::Ptr NativeCartesianMapPlanningRDD::parent() const { return actual_parent(*this); }
+std::shared_ptr<NativeCartesianMapRDD> NativeCartesianMapPlanningRDD::typed_core() const {
+    return std::static_pointer_cast<NativeCartesianMapRDD>(native_core());
+}
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeCartesianMapPlanningRDD::source_rdd() const {
+    throw std::logic_error("Cartesian map is a Shuffle input, not a fixed-file source");
+}
+NativeCartesianPlanningRDD::GCArgs NativeCartesianPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr node, Ptr left, Ptr right) {
+    const auto cartesian = access.cast<const execution::joins::CartesianProductExec>(node);
+    require(cartesian && !cartesian->condition() && access.cast<const NativeCartesianMapPlanningRDD>(left) &&
+        access.cast<const NativeCartesianMapPlanningRDD>(right) && left->context() == right->context() &&
+        left->services() == right->services() && cartesian->left()->fast_equals(*left->region()) &&
+        cartesian->right()->fast_equals(*right->region()) && same_attributes(cartesian->left()->output(),left->region()->output()) &&
+        same_attributes(cartesian->right()->output(),right->region()->output()),
+        "Cartesian requires its two actual same-query map preparations");
+    auto core = std::shared_ptr<NativeCartesianRDD>(new NativeCartesianRDD(left->native_core(), right->native_core()));
+    return prepare_base(access, node->clone(), {left,right}, NativeRDDCoreAttachment(std::move(core)));
+}
+execution::PlanningBorrow<const NativeCartesianMapPlanningRDD> NativeCartesianPlanningRDD::input(size_t side) const {
+    require(side < 2, "Cartesian input side is out of bounds");
+    return execution::CurrentAccess::get().cast<const NativeCartesianMapPlanningRDD>(inputs()[side]);
+}
+execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeCartesianPlanningRDD::source_rdd() const {
+    throw std::logic_error("Cartesian has two actual Shuffle input domains");
 }
 } // namespace lemo

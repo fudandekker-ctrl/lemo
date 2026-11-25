@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95：v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95/v96/v97：v96/v97 对应[固定来源 Range Shuffle](#fixed-source-range-shuffle)；v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -927,9 +927,9 @@ Expand 上方确定性 P/F 的[限定组合](../spark-plan.md#native-expand-cons
 Expand 后普通 COUNT 的分阶段接入复用 Region26/format82/Task93，复合键 Final 的字段来源证明沿已有 format62，direct Partial 组合先展平已有 P/F Region；未新增 wire 格式，资格及未运行验证范围见 [Expand COUNT owner](../spark-plan.md#native-expand-count)。
 
 <a id="native-collect-tail"></a>
-### CollectTail 的显式原生封套：format86 / Task96
+### CollectTail 的显式原生封套：format88 / Task98
 
-`NativeTailProgram` 保存非负 `limit`、Candidate/Final 标记和一个独立验证的单输入计算。format86 的业务存储 Schema 与输入完整一致，包含零业务列时原有的私有行数载体；Candidate 是 RowLocal，Final 是 Single。封套不接受嵌套 Tail、Region 或 Range sample/map，不接受输入 schema/输出 schema、能力字段或 phase 被拼接替换；外层 3 MiB payload 限制不放宽内层原格式限制。计算最低要求 Task96，旧 Worker、降级文本头和错误 computation protocol 都明确拒绝。已有 protobuf fragment 的 format/payload 字段直接承接该封套，不增加逐行数据协议。包含 Tail 的 Region 取子计算要求的最高协议版本。
+`NativeTailProgram` 保存非负 `limit`、Candidate/Final 标记和一个独立验证的单输入计算。format88 的业务存储 Schema 与输入完整一致，包含零业务列时原有的私有行数载体；Candidate 是 RowLocal，Final 是 Single。封套不接受嵌套 Tail、Region 或 Range sample/map，不接受输入 schema/输出 schema、能力字段或 phase 被拼接替换；外层 3 MiB payload 限制不放宽内层原格式限制。计算最低要求 Task98，旧 Worker、降级文本头和错误 computation protocol 都明确拒绝。已有 protobuf fragment 的 format/payload 字段直接承接该封套，不增加逐行数据协议。包含 Tail 的 Region 取子计算要求的最高协议版本。
 
 RDD 执行沿 Spark 的每分区 `takeRight`、原有 Single Shuffle、最终 `takeRight`；零 bound 或零父分区返回一个 typed empty 分区，单父分区不增加 Shuffle。EP 用 `SliceSpec::from_end` 区分取尾与取头，比较与 Candidate/Final 配对包含该字段，通用旧 Limit encoder 拒绝把 Tail 当普通 LIMIT 编译。Tail 各 phase 消费认证的计算输出而非重新执行 PP 子树；具体 RDD 输入域见 [CollectTail](../rdd-core.md#native-collect-tail-rdd)。
 
@@ -941,12 +941,22 @@ Shuffle reader 沿现有 `ShuffleMetadataStore::page` 的固定 map ordinal 及 
 
 
 <a id="native-many-to-one-region"></a>
-### 多父窄依赖的原生组合：Region V4 / Task97
+### 多父窄依赖的原生组合：Region V4 / Task99
 
-`format26` 保留既有 Region 封套；普通单父图继续写 `LEMO_REGION 3`，有序多父端口或分片配方绑定使用 `LEMO_REGION 4`，最低 Task97。V4 的每个端口只能选择 `node`、`external`、有序 `nodes` 三者之一；多父引用必须严格拓扑、schema 一致，重复引用仍要求原生共享声明。没有外部文件或通用行值编解码层参与内部连接。
+`format26` 保留既有 Region 封套；普通单父图继续写 `LEMO_REGION 3`，有序多父端口或分片配方绑定使用 `LEMO_REGION 4`，最低 Task99。V4 的每个端口只能选择 `node`、`external`、有序 `nodes` 三者之一；多父引用必须严格拓扑、schema 一致，重复引用仍要求原生共享声明。没有外部文件或通用行值编解码层参与内部连接。
 
 每个源分片配方节点保存 `partition_id` 与原始 `computation_identity`。前者选择原 Range/LocalTable 切片，不改变外层 TaskContext；后者使 typed execution 能在整个真实任务域校验同一固定配方的全部分片完整且无重复。节点仍有独立编译 occurrence identity，不能把不同父分片误记成同一计算。Range 构造期 sample/map 包装、nested Region、offset/rank 包装仍不得嵌入；Range/collection 仅允许已有受检配方且 partition 索引合法。
 
 Coalesce 的通用父输入设置编译期 `require_inline_inputs`，所有窄父必须归属同一原生 Task，否则明确拒绝，不能退化为中间落盘。Worker 复制并重新绑定原生子图后，用 DuckDB `LogicalSetOperation(UNION ALL, allow_out_of_order=false)` 按端口的父发生次序连接；原生执行计划同时保留输入顺序设置。各父片内 Limit/Sort/投影先在各自子图求值，再拼接，不能移动到合并后的行域。真实 Shuffle 仍是原来的物化边界，没有新增 Stage 类别或输出选择权威。
 
 固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CoalescedRDD.compute/getDependencies` 与 `RDDSuite` 的 coalesced RDD 分片/依赖断言，约束多父委托、完整行袋和不扩宽分区域。实际核读 DuckDB v2.0.0 的 `logical_set_operation.cpp`、`plan_set_operation.cpp`、`physical_union.cpp`，采用其原生 UNION ALL 和显式有序 pipeline 依赖，保留由 DuckDB 管计算、内存与 spill 的边界；未读取完整 DuckDB UNION 测试族。现有 128 节点、片段 payload、Task variant 容量界限保持，超限拒绝，不以落盘绕过。本次仅修改源码与测试断言，未编译、未运行测试；不据静态接线宣称完整取消、恢复或 AQE 已验收。
+
+
+<a id="fixed-source-range-shuffle"></a>
+### 固定外部来源 Range Shuffle：format86/87 / Task96/97
+
+format86 是固定单外部来源的 Range sampling，最低 Task96；format87 是对应已完成固定边界的 Range map，最低 Task97。共享无源 sampling/map 的参数定义与 bounded payload/envelope 上限，但封套必须含一个与 checked child 完全相同的 source port/Schema/identity，child 为已校验的 RowLocal 原生来源计算，不接受 nested sample/map/Region、TopN/Offset/Rank 或多来源。旧 format84/85 仍只能是无外部来源，不能靠提高 Task header 获取新资格。Task96/97 与实际计算能力精确匹配，旧 Worker 拒绝；Expand82/Task93 和既有 collection/Range-input Task84/85 互不混用。
+
+沿用 `input_partition` 标记原 RDD split，且保留现有 TaskInput/PlanInput 的固定 URI、empty、行组 range、parquet_read_schema 和单 Source 输入端口，不新增 Task 消息字段。非空字段映射沿既有 Task77 外层承载，内层只额外准入本次 Task96/97，完整派发能力仍为96/97；旧 mapped-read 组合不因此取得新计算资格。Stage 的 sketch/map 覆盖原输入域；Bernoulli resample 允许真实剪枝子集但保留原索引；外部输入不得含 producer/shared shuffle，也不得携带表写入。sample 输出元数据、map 的业务 schema/partition sidecar、strict boundary/NUL 保真均沿原合同。TaskComputationBase 缓存 spec/checked child，恢复时将实际已解析的文件输入交给原 child，再构造原生键投影；不是传输用户 SQL 或新增通用行编码。
+
+读取版本、独立准备 Job 持有和源码/验证边界统一见[固定单来源排序](../rdd-core.md#native-fixed-source-global-sort)。本次已补测试源码，未编译、未运行测试。

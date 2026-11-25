@@ -42,6 +42,8 @@ private:
     friend class NativeCollectLimitPlanningRDD;
     friend class NativeCollectTailPlanningRDD;
     friend class NativeTakeOrderedPlanningRDD;
+    friend class NativeCartesianMapPlanningRDD;
+    friend class NativeCartesianPlanningRDD;
     friend class NativeShuffledPlanningRDD;
     friend class NativeJoinPlanningRDD;
     friend class NativeBroadcastJoinPlanningRDD;
@@ -261,6 +263,31 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); fields_.Trace(visitor); }
 private:
     catalyst::PlanningFields<cppgc::Member<const NativeWindowBinding>> fields_;
+};
+class NativeCartesianMapPlanningRDD final : public NativeBatchPlanningRDD {
+    using GCArgs = BaseGCArgs;
+    friend struct catalyst::NodeFactory<NativeCartesianMapPlanningRDD>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, Ptr, std::shared_ptr<NativeBatchShuffleDependency>);
+public:
+    NativeCartesianMapPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeBatchPlanningRDD(access, std::move(args)) {}
+    Ptr parent() const;
+    std::shared_ptr<NativeCartesianMapRDD> typed_core() const;
+    Ptr boundary_rdd() const override { return self(); }
+    execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override;
+    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); }
+};
+class NativeCartesianPlanningRDD final : public NativeBatchPlanningRDD {
+    using GCArgs = BaseGCArgs;
+    friend struct catalyst::NodeFactory<NativeCartesianPlanningRDD>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr, Ptr);
+public:
+    NativeCartesianPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeBatchPlanningRDD(access, std::move(args)) {}
+    execution::PlanningBorrow<const NativeCartesianMapPlanningRDD> input(size_t side) const;
+    Ptr boundary_rdd() const override { return self(); }
+    execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override;
+    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); }
 };
 class NativeShuffledPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeHashShuffleBinding>,

@@ -158,7 +158,7 @@ protected:
         : BinaryLike(access, std::move(origin), std::move(children)) {}
 };
 // basicPhysicalOperators.scala: shared subquery output/property delegation.
-// Concrete SubqueryExec futures and native scalar results are not implemented.
+// Concrete collection nodes adapt submission/completed results through the native backend.
 class BaseSubqueryExec : public SparkPlan {
 public:
     // Owner-local acquisition of an actual completed collection. Providers

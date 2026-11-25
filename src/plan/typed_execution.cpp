@@ -825,7 +825,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             std::set<uint32_t> partitions;
             for(const auto &task:stage.tasks) require(task.partition_id && *task.partition_id<sample.partitions &&
                 task.id<stage.tasks.size() && (sample.resample || task.id==*task.partition_id) &&
-                partitions.insert(*task.partition_id).second && !task.native_variant && task.inputs.empty() && task.input_ports.empty(),
+                partitions.insert(*task.partition_id).second && !task.native_variant &&
+                (is_native_range_external(*stage.native_fragment) ? task.input_ports.size()==1 &&
+                    task.input_ports.front().kind==PartitionReadKind::Source &&
+                    std::all_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.producer && !input.shuffle;}) :
+                    task.inputs.empty() && task.input_ports.empty()),
                 "Range sampling Stage repeats or changes an input Partition");
         }
         if(stage.native_fragment && stage.native_fragment->collection_partitions) {
@@ -1361,8 +1365,11 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 stage.tasks.size()==map.input_partitions,"fixed Range map has another actual input/output domain");
             std::set<uint32_t> source_parts;
             for(const auto &task:stage.tasks)require(task.partition_id && *task.partition_id==task.id &&
-                task.id<map.input_partitions && source_parts.insert(task.id).second && task.inputs.empty() &&
-                task.input_ports.empty() && !task.native_variant,"fixed Range map changed an actual source Partition");
+                task.id<map.input_partitions && source_parts.insert(task.id).second && !task.native_variant &&
+                (is_native_range_external(fragment) ? task.input_ports.size()==1 &&
+                    task.input_ports.front().kind==PartitionReadKind::Source &&
+                    std::all_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.producer && !input.shuffle;}) :
+                    task.inputs.empty() && task.input_ports.empty()),"fixed Range map changed an actual source Partition");
             continue;
         }
         if(range.role==NativeRangeRole::PartialBounds) {

@@ -3,6 +3,8 @@
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/plan/capacity.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -12,6 +14,7 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include <climits>
+#include <algorithm>
 namespace lemo {
 namespace e = execution;
 namespace c = catalyst;
@@ -342,5 +345,42 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::window(e::Plan
     auto session = services()->open_compile_session(); require(bool(session), "native Window metadata compile session unavailable");
     auto binding = c::NodeFactory<NativeWindowBinding>::make(access, session->connection(), node, parent);
     return c::NodeFactory<NativeWindowPlanningRDD>::make(access, node, parent, services_attachment(), binding);
+}
+} // namespace lemo
+
+namespace lemo {
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_product(
+        execution::PlanningBorrow<const execution::joins::CartesianProductExec> node, BatchRDDPtr l, BatchRDDPtr r) const {
+    auto access = e::CurrentAccess::get();
+    const auto left = access.cast<const NativeBatchPlanningRDD>(l), right = access.cast<const NativeBatchPlanningRDD>(r);
+    require(node && !node->condition() && left && right && left->context() == context() && right->context() == context() &&
+        left->services() == services() && right->services() == services(),
+        "Cartesian supports conditionless same-query fixed-source inputs only");
+    const auto qualify = [&](NativeBatchPlanningRDD::Ptr parent) {
+        require(parent->get_num_partitions() > 0 && !parent->region()->output().empty(),
+            "Cartesian requires a positive source partition domain and business columns");
+        auto current = parent;
+        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
+            const auto expressions = current->region()->expression_arguments();
+            require((access.cast<const e::ProjectExec>(current->region()) || access.cast<const e::FilterExec>(current->region())) &&
+                std::all_of(expressions.begin(), expressions.end(),
+                    [](const auto &expression) { return expression->deterministic(); }),
+                "Cartesian inputs support deterministic Project/Filter only");
+            current = narrow->parent();
+        }
+        require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)), "Cartesian requires fixed-source inputs");
+    };
+    qualify(left); qualify(right);
+    require(uint64_t(left->get_num_partitions()) * uint64_t(right->get_num_partitions()) <= max_execution_partitions,
+        "Cartesian partition product exceeds execution capacity");
+    const auto prepare = [&](NativeBatchPlanningRDD::Ptr parent) {
+        NativeBatchShuffleDependency::Options roles;
+        roles.serializer = std::shared_ptr<serializer::Serializer>{};
+        roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
+        auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::make_shared<rdd::ConstantPartitioner>(), roles);
+        return c::NodeFactory<NativeCartesianMapPlanningRDD>::make(access, parent, std::move(dependency));
+    };
+    auto left_maps = prepare(left), right_maps = prepare(right);
+    return c::NodeFactory<NativeCartesianPlanningRDD>::make(access, node, left_maps, right_maps);
 }
 } // namespace lemo

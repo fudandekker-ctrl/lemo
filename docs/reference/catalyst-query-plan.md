@@ -1,6 +1,6 @@
 # Catalyst QueryPlan
 
-本页维护逻辑/物理计划共用 QueryPlan 的实际移植合同。[框架设计](../design/planning/spark-framework.md)维护主链路目标，[固定清单](spark-porting.md#query-plan)维护来源与模块依赖。这里尚未接入生产查询，测试中的 Relation/Project/Filter/Join 是合同夹具，不是已经交付的 SQL 算子。
+本页维护逻辑/物理计划共用 QueryPlan 的实际移植合同。[框架设计](../design/planning/spark-framework.md)维护主链路目标，[固定清单](spark-porting.md#query-plan)维护来源与模块依赖。QueryPlan 已作为永久 LP/PP 基类由[显式 Spark 读入口](../../src/cli/native_read_planning.cpp)的限定查询域消费。下文测试中的 Relation/Project/Filter/Join 仍是合同夹具，其通过范围不能替代[真实算子交接](spark-plan.md)和完整生产组合的证据。
 
 ## 固定来源和永久接口
 
@@ -28,9 +28,9 @@ Scala Product 的自动字段发现改为显式 `expression_arguments` 与 `copy
 
 PlanSchemaField 复用表达式基础的 [StructField](../../include/lemo/catalyst/expressions/struct_field.hpp) 描述，其字段注释对应 Spark StructField 的名称、NULL 性和 Metadata，计算类型仍直接使用 DuckDB LogicalType，递归附件的传递与原生校验见[结构字段注释](catalyst-expressions.md#create-named-struct)。`data_type()` 生成原生结构视图（全空名字可为 native TUPLE），不登记另一份计算类型。schema_string 用 DuckDB 类型名称展示顶层字段，完整嵌套排版尚未迁移。outputOrdering 的永久返回类型为 [SortOrder](catalyst-expressions.md#排序描述与满足关系)，其描述/满足关系已移植，原生能力校验与正式排序算子仍未闭合，不用普通表达式列表替代。
 
-隔离全图迁移中的 QueryPlan 七项缓存（output_set、references、deterministic、expressions、subqueries、schema、canonicalized）实际保存在同一个 `PlanningFields` tuple：身份集合使用明确的 Stored 数据体，表达式/子查询序列及 canonical 计划用 Member，schema 用已归一化的 native 值。公开 expressions/subqueries 返回持父 pin 的当前帧 view；集合按其 FieldRead 接口恢复当前帧门面，不把 Borrow、Root 或 producer 闭包存入缓存。Trace 只遍历已发布值，不执行计算。 当前约束推导、distinct-key投影、聚合验证/alias提取与聚合统计消费者亦使用当前帧Borrow和实际NodeFactory；原同步遍历、native资格校验和未知统计处理顺序不变。这些消费者的迁移同样尚未构建或运行。
+当前 QueryPlan 七项缓存（output_set、references、deterministic、expressions、subqueries、schema、canonicalized）实际保存在同一个 `PlanningFields` tuple：身份集合使用明确的 Stored 数据体，表达式/子查询序列及 canonical 计划用 Member，schema 用已归一化的 native 值。公开 expressions/subqueries 返回持父 pin 的当前帧 view；集合按其 FieldRead 接口恢复当前帧门面，不把 Borrow、Root 或 producer 闭包存入缓存。Trace 只遍历已发布值，不执行计算。 当前约束推导、distinct-key投影、聚合验证/alias提取与聚合统计消费者亦使用当前帧Borrow和实际NodeFactory；原同步遍历、native资格校验和未知统计处理顺序不变。其实际支持和验证范围仍按各消费者 owner 及对应制品报告核对，不由缓存结构推定通过。
 
-计算和可能失败的分配先在 owner 帧内完成，再仅向仍为空的槽发布，保留第一次成功结果和失败重试；重入期间已有内部调用发布结果时，外层不覆盖它。跨线程调用由统一 owner executor 串行进入，不再让同一节点上的 shared_ptr CAS 承担并发入口。canonical 保留 self-result 时 make_copy、独立标记及原计划身份；clone 通过真实节点工厂重建空缓存。此包尚未构建或运行；此前 shared 实现的验证不能证明 Member/collector 闭包，后续应通过 [QueryPlan 测试](../../tests/catalyst/query_plan_test.cpp)验证。全局 BestEffort helper 的其他消费者及 JVM serializer/readObject 不在本类缓存改动中。
+计算和可能失败的分配先在 owner 帧内完成，再仅向仍为空的槽发布，保留第一次成功结果和失败重试；重入期间已有内部调用发布结果时，外层不覆盖它。跨线程调用由统一 owner executor 串行进入，不再让同一节点上的 shared_ptr CAS 承担并发入口。canonical 保留 self-result 时 make_copy、独立标记及原计划身份；clone 通过真实节点工厂重建空缓存。此前 shared 实现的验证不能证明当前 Member/collector 闭包；[QueryPlan 测试](../../tests/catalyst/query_plan_test.cpp)的既有结果须匹配具体制品，文档静态核对不构成整图通过结论。全局 BestEffort helper 的其他消费者及 JVM serializer/readObject 不在本类缓存改动中。
 
 canonical 计划始终是独立计划对象并带标记。[SparkPlan 执行入口](spark-plan.md)已在行、列式、广播及写出路径检查该标记并拒绝执行；[spark_plan_test.cpp](../../tests/execution/spark_plan_test.cpp)覆盖前三类入口的拒绝与执行回调不被调用。本节的 QueryPlan 测试验证标记和原对象隔离，不据此推定所有节点组合或完整生产执行均已验证。算子应把来源、模式等必要非表达式字段纳入结构相等/哈希，不能仅凭引用归一化宣称语义等价。日志 operator ID 使用同 host 的受控 service registry 实例；真实字段是按对象身份索引的 Member map，由 Explain 范围通过 set/lookup/clear 填充、读取和清理。不同 host 不共享该图，close 撤销服务角色后由 collector 回收；未清理的显式 ID 条目仍保留其节点，不用裸地址或全局 Borrow map冒充身份。
 

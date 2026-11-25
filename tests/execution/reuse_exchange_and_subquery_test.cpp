@@ -1,3 +1,5 @@
+#include "lemo/execution/subquery_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/cli/native_subquery_result.hpp"
@@ -362,6 +364,26 @@ void adaptive_broadcast_placeholder_lifetime() {
     });
     root.reset(); host.collect(); host.close();
 }
+// Already-completed fixture data exercises the collection interface only;
+// it neither runs an aggregate nor simulates native broadcast key extraction.
+class CollectionBackend final : public e::SparkPlanRDDBackend {
+    struct GCArgs { cppgc::Member<const e::CollectedSubqueryResult> result; };
+    friend struct c::NodeFactory<CollectionBackend>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::CollectedSubqueryResult::Ptr result) { return {access.member(result)}; }
+public:
+    CollectionBackend(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkPlanRDDBackend(access), result_(args.result) {}
+    void Trace(cppgc::Visitor *v) const override { SparkPlanRDDBackend::Trace(v); v->Trace(result_); }
+    void prepare_subquery(e::PlanningBorrow<const e::CollectedSubqueryExec>) const override { ++submissions; }
+    e::CollectedSubqueryResult::Ptr collect_subquery_ready(e::PlanningBorrow<const e::CollectedSubqueryExec>) const override {
+        ++collections; return c::CurrentAccess::get().local(result_);
+    }
+    BatchRDDPtr data_source(e::PlanningBorrow<const e::datasources::v2::BatchScanExec>) const override { throw std::logic_error("unused fixture scan"); }
+    BatchRDDPtr project(e::PlanningBorrow<const e::ProjectExec>, BatchRDDPtr) const override { throw std::logic_error("unused fixture project"); }
+    BatchRDDPtr filter(e::PlanningBorrow<const e::FilterExec>, BatchRDDPtr) const override { throw std::logic_error("unused fixture filter"); }
+    mutable int submissions = 0, collections = 0;
+private:
+    cppgc::Member<const e::CollectedSubqueryResult> result_;
+};
 void collected_subquery_results() {
     duckdb::DuckDB database(nullptr);
     auto lease = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
@@ -380,6 +402,30 @@ void collected_subquery_results() {
     auto typed_input = make<Plan>("collected-input",Children{},Expressions{},Attributes{
         make<c::AttributeReference>("i",duckdb::LogicalType::INTEGER),
         make<c::AttributeReference>("s",duckdb::LogicalType::VARCHAR)});
+    auto backend = make<CollectionBackend>(result);
+    auto concrete = make<e::SubqueryExec>("native", typed_input);
+    concrete->bind_rdd_backend(backend);
+    check(concrete->execute_collect() == result && concrete->execute_collect() == result &&
+        backend->submissions == 1 && backend->collections == 1, "concrete subquery submits once and retains completed native result");
+    auto limited = make<e::SubqueryExec>("limited", typed_input->clone(), 2);
+    limited->bind_rdd_backend(backend);
+    bool too_many = false; try { limited->execute_collect(); } catch (const std::logic_error &) { too_many = true; }
+    check(too_many, "concrete scalar collection enforces requested maximum rows");
+    const auto collected_output = typed_input->output();
+    auto broadcast_keys = Expressions(collected_output.begin(), collected_output.end());
+    auto broadcast_data = std::make_shared<lemo::NativeLocalRelationData>(lease,rows->GetTypes());
+    auto broadcast_result = lemo::collected_native_subquery_result(broadcast_data);
+    auto broadcast_backend = make<CollectionBackend>(broadcast_result);
+    auto broadcast = make<e::SubqueryBroadcastExec>("keys", std::vector<int32_t>{0,1}, broadcast_keys, typed_input->clone());
+    broadcast->bind_rdd_backend(broadcast_backend);
+    check(broadcast->output().size() == 2 && broadcast->output()[0]->name() == "i" && broadcast->execute_collect() == broadcast_result,
+        "broadcast subquery reports selected native slots and consumes completed result");
+    auto mismatch = make<e::SubqueryBroadcastExec>("mismatch", std::vector<int32_t>{0}, broadcast_keys, typed_input->clone());
+    mismatch->bind_rdd_backend(backend);
+    bool wrong_shape = false; try { mismatch->execute_collect(); } catch (const std::logic_error &) { wrong_shape = true; }
+    check(wrong_shape, "broadcast collection rejects result shape disagreement");
+    check(broadcast->same_result(*make<e::SubqueryBroadcastExec>("other-name", std::vector<int32_t>{0,1}, broadcast_keys, typed_input->clone())),
+        "broadcast canonicalization normalizes source diagnostic names");
     auto source = make<Subquery>(typed_input,make<State>(),result);
     auto reused = make<e::ReusedSubqueryExec>(source);
     auto clone = cast<e::ReusedSubqueryExec>(reused->make_copy({}));
@@ -416,7 +462,9 @@ void collected_result_lifetime() {
         auto data = std::make_shared<lemo::NativeLocalRelationData>(lease,duckdb::vector<duckdb::LogicalType>{duckdb::LogicalType::INTEGER});
         auto typed_input = make<Plan>("empty-collected-input",Children{},Expressions{},Attributes{
             make<c::AttributeReference>("i",duckdb::LogicalType::INTEGER)});
-        auto source = make<Subquery>(typed_input,make<State>(),lemo::collected_native_subquery_result(data));
+        auto source = make<e::SubqueryExec>("retained-native", typed_input);
+        source->bind_rdd_backend(make<CollectionBackend>(lemo::collected_native_subquery_result(data)));
+        (void)source->execute_collect();
         root = access.export_root(e::PlanningBorrow<const e::BaseSubqueryExec>(make<e::ReusedSubqueryExec>(source)));
     });
     host.collect(); check(!native_lifetime.expired(),"actual collect representative retains native backing across frame and GC");

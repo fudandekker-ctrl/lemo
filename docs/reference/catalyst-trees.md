@@ -1,6 +1,6 @@
 # Catalyst 通用树移植
 
-本页维护 `trees` 模块的实际 C++ 合同、源码对应和验证范围。总目标、模块依赖和切换条件分别归[框架设计](../design/planning/spark-framework.md)、[固定模块清单](spark-porting.md)及[路线图](../development/roadmap.md#spark-framework-migration)。这批基础设施尚未接入生产查询，不能据此宣称 LP、Optimizer 或 AQE 已完成移植。
+本页维护 `trees` 模块的实际 C++ 合同、源码对应和验证范围。总目标、模块依赖和切换条件分别归[框架设计](../design/planning/spark-framework.md)、[固定模块清单](spark-porting.md)及[路线图](../development/roadmap.md#spark-framework-migration)。永久树已由[显式 Spark 读入口](../../src/cli/native_read_planning.cpp)的限定 LP/PP 查询域消费；默认入口、完整 SQL 和运行覆盖仍见各模块 owner，不能据基础设施接入宣称 LP、Optimizer 或 AQE 整体完成。
 
 ## 固定源码与永久接口
 
@@ -21,11 +21,11 @@
 
 ## C++ 表达与适配边界
 
-节点必须由 `shared_ptr` 持有；`TreeNode<BaseType>` 的普通孩子同属一个树族，`AnyTreeNode` 仅给跨树族诊断提供公共面。结构字段不可变，标签与无效规则缓存是受保护的元数据。`copy_with_children` 是具体节点必须实现的构造复制合同，替代 Scala Product、反射构造和 `otherCopyArgs`；非 child 构造参数必须原样保留。不能把任意计划引用登记成普通孩子来扩大改写范围。
+节点继承 `PlanningHeapObject`，由统一规划 heap 管理；`TreeNode<BaseType>::Ptr` 是当前 owner 帧内的 `PlanningBorrow<const BaseType>`，不拥有节点，也不能作为跨帧持久字段。外部跨帧保存使用显式 Root，内部孩子、规划引用和闭包捕获使用可追踪 Member/Stored；具体寿命约束见[规划图合同](spark-aqe.md#planning-graph-api-proposal)。`TreeNode<BaseType>` 的普通孩子同属一个树族，`AnyTreeNode` 为跨树族诊断提供公共面。结构字段不可变，标签按 [TagCodec](../../include/lemo/catalyst/trees/planning_tags.hpp) 编码和追踪规划引用，无效规则缓存是受保护的元数据。`copy_with_children` 替代 Scala Product、反射构造和 `otherCopyArgs`；非 child 构造参数必须原样保留，不能把任意计划引用登记成普通孩子来扩大改写范围。
 
 固定 arity shape 从直接基类继承已有 Ptr/Children 树族，可组合 Expression 的多个规划 trait；不以中间 trait 类名重新实例化 TreeNode。If 的 TernaryLike + ConditionalExpression 组合由 `catalyst_conditional` 验证，普通树和规则叶子仍走同一 shape 实现。
 
-规则用 `optional<Ptr>` 表达 PartialFunction：空 optional 表示未匹配，命中空指针拒绝。MultiRule 用 `optional<LazySequence<Ptr>>` 保留未匹配、空集合和实际候选三种状态。只有不依赖可变外部状态的规则才能使用已知 RuleId；测试中带计数只用于观察执行次数，不作为生产规则范式。原 Spark canonical 名称保留作为移植对应身份，[规则执行器的当前实现](catalyst-rules.md)单独维护。
+规则用 `optional<Ptr>` 表达 PartialFunction：空 optional 表示未匹配，命中空指针拒绝。MultiRule 用闭合 `PlanningClosure` 返回 `optional<PlanningSequence<Ptr>>` 保留未匹配、空集合和实际候选三种状态。只有不依赖可变外部状态的规则才能使用已知 RuleId；测试中带计数只用于观察执行次数，不作为生产规则范式。原 Spark canonical 名称保留作为移植对应身份，[规则执行器的当前实现](catalyst-rules.md)单独维护。
 
 copy_tags_from 保留虚覆盖点，供 [SupportQueryContext](catalyst-expressions.md#表达式错误上下文) 先复制特殊上下文再执行普通标签规则；不能因通过 AnyTreeNode 基类调用而丢失具体表达式的元数据复制合同。
 
@@ -35,9 +35,9 @@ QueryContext 在不可变数据快照上构造；没有移植 JVM 自动栈捕�
 
 ### 现有节点的构造准备
 
-AnyTreeNode 的 Origin 复制与 FixedArityLike 的 legacy shared children 组装、arity/null 校验已有独立的内部准备值。准备期可以分配和抛出；protected consuming 父链只移动已准备字段，实际移动/默认成员均有 `nothrow` 静态约束。原 public 构造器及 `std::make_shared` 入口保留，And、Filter、Literal 的具体 prepared 值与 consuming 构造器均为 private，只在同一次构造委托中消费，未开放可重复移动的外部工厂。
+节点通过 [NodeFactory](../../include/lemo/catalyst/trees/planning_fields.hpp) 在同一 `PlanningOwnerAccess` 下调用具体节点的 `prepare`，再将精确 `GCArgs` 交给受 `nothrow` 静态约束的 consuming 构造器。Origin 复制、孩子 arity/null 校验、Member 转换和其他可能失败的分配在准备阶段完成；不再以 `std::make_shared` 构造规划节点。FixedArityLike 的孩子存于 `PlanningFields<vector<Member<...>>>`，`children()` 返回持父 pin 的当前帧 view，`Trace` 遍历实际持久字段。具体节点的其他字段仍须逐类遵守对应 FieldCodec/Trace 合同，不能从孩子已转换推定整图全部字段已闭合。
 
-Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验；clone、canonical、规则与 native parser 调用原构造器时自然经过此路径。children 仍是旧 shared_ptr 图边，这些准备值不是 GCArgs；TreeNode Ptr、tag 与完整 typed fields 尚未迁为 Member。QueryPlan 的无持久 producer 构造与原子缓存合同见[QueryPlan owner](catalyst-query-plan.md#c-字段与后端适配)。首批集中记录的 12 个 main 项及 documentation 已通过，包含 catalyst_trees、catalyst_expressions、catalyst_literal、catalyst_query_plan、catalyst_combine_filters 与真实 native 规划消费者；证据限定于该快照及这些场景，不以静态 `noexcept` 声明替代运行验收。source2 的原构造链验证及首轮失败/补验边界见[Project owner](catalyst-logical-plan.md#project-alias-ordering)，未外推到所有派生类、PG 或整图 Member 迁移。
+Origin 仍在原构造作用域捕获；clone、canonical、规则及 native parser 的复制路径须经过同一节点工厂，保留原节点字段和来源。QueryPlan 的缓存发布及失败重试归[QueryPlan owner](catalyst-query-plan.md#c-字段与后端适配)。早期 shared 图的首批记录包含 12 个 main 项及 documentation，通过范围仅限当时快照及其场景；source2 原构造链的首轮失败/补验边界见[Project owner](catalyst-logical-plan.md#project-alias-ordering)。这些历史结果不能直接认证当前 Member/collector 闭包，文档静态核对不新增引擎运行证据。
 
 ## 测试对应与剩余范围
 
@@ -52,7 +52,7 @@ Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验
 | treeString / numberedTreeString / JSON | 树形与 innerChildren 编号、元数据 JSON、有界字符串、引用身份 |
 | SQLQueryContext fragment / invalid interval | 正常 fragment/summary、越界不输出、UTF-16 代理对；SQL/DataFrame 类型与不适用访问器、外部 context 覆盖 |
 
-当前shared_ptr/children/Rule接口仍是已实现合同；下一次整图迁移的Root/内部Member/owner局部Borrow及prepared构造方案统一见[贯穿接口提案](spark-aqe.md#planning-graph-api-proposal)。Borrow 基础已在首批集中记录的 planning_heap 项通过限定场景验证；TreeNode Ptr 仍未切换，不能仅替换Ptr别名或把既有shared图装进GC wrapper便宣称树已迁移。
+当前源码已采用 Root/内部 Member/owner 局部 Borrow 及 prepared 构造接口，具体合同归[规划图 owner](spark-aqe.md#planning-graph-api-proposal)。局部同步规则仍可接收当前帧回调；需持久保存的规划闭包和惰性序列使用可追踪实现。Ptr 别名、孩子存储、tag、缓存及真实消费者须分别核对，不能仅因别名切换而宣称整个规划图已验收。既有报告仍按其制品和测试范围解释，本页静态核对不升级历史验收。
 
 依赖本树的[规则执行器](catalyst-rules.md)、[表达式与身份](catalyst-expressions.md)和[QueryPlan](catalyst-query-plan.md)独立维护当前范围。LogicalPlan/PhysicalPlan、具体子查询与完整语义绑定等继续按清单依赖推进。本模块是永久规划树基础；早期小型 LP 原型已退役。生产切换和完整 SQL、分布式故障验收仍是后续目标的一部分。
 
@@ -73,7 +73,7 @@ Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验
 <a id="planning-deferred"></a>
 ## 规划域闭合捕获、候选与延迟值
 
-**状态：整图隔离分支已有真实头和测试迁移，尚未构建或运行；不能据此声明 main 已接通。** 原生非规划 `Iterator`/`LazySequence`/`LazyTry` 保持原泛型行为；已知 Borrow/Root/Member 等规划图值拒绝进入其原生共享状态路径。规划使用显式 `PlanningIterator<T>`、`PlanningSequence<T>` 和 `PlanningLazyTry<T>`：局部 facade 只持当前帧 Borrow，持久 State 为 managed 对象，真实 graph 字段以 closed Stored/Member 追踪；跨帧保存必须由调用方显式 export Root，不能缓存含 Root 的异常 facade。它们不替代 QueryPlan 的具名普通属性缓存，也不强套 PP/QE 自身 owner 方法的 PlanningStageState。
+**状态：当前源码已采用以下规划域接口；具体家族和生产接入的验证范围归[规划图 owner](spark-aqe.md#planning-graph-api-proposal)，不能由接口存在推导 main、完整 SQL 或整图验收通过。** 原生非规划 `Iterator`/`LazySequence`/`LazyTry` 保持原泛型行为；已知 Borrow/Root/Member 等规划图值拒绝进入其原生共享状态路径。规划使用显式 `PlanningIterator<T>`、`PlanningSequence<T>` 和 `PlanningLazyTry<T>`：局部 facade 只持当前帧 Borrow，持久 State 为 managed 对象，真实 graph 字段以 closed Stored/Member 追踪；跨帧保存必须由调用方显式 export Root，不能缓存含 Root 的异常 facade。它们不替代 QueryPlan 的具名普通属性缓存，也不强套 PP/QE 自身 owner 方法的 PlanningStageState。
 
 [PlanningClosure](../../include/lemo/catalyst/trees/planning_callable.hpp)统一闭合 callback 协议：`make(access, local_captures, fn)`，fn 必须可转为精确的无捕获函数指针 `R(Access&, const Captures&, Args...)`。准备时 FieldCodec 编码 capture，State 仅保存实际 Stored 字段与代码指针；调用时 FieldRead 解回当前帧只读 local，没有可变临时捕获的写回镜像。索引、inner cursor 和其他可变状态放在实际 managed State；原生附件仍需各 owner 的具体 NativeQualification，不能豁免整个任意 std::function/options。默认空 closure、显式 bool 检查、空 field 往返和空调用拒绝保留原可选 callback 的错误时机。局部调用栈可以即时执行原生观察函数，但不得把它们持久化为未追踪的图拥有边。
 
@@ -94,4 +94,4 @@ Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验
 
 GC field 只接受具体 lease 的 NativeQualification；reader 保留原 settings 字符串表，未知 std::function/options 不整体豁免。规划图捕获的 warning 另存实际 PlanningClosure Member，激活时在当前 owner/frame 同步词法范围内创建 warning scope；scope 可以由局部 unique_ptr 持有，但不得越过其帧或线程，既不把 closure 写回 SQLConf，也不增加 Task wire。原 nonempty native Warning 仍先执行；没有它时才按同一 SQLConf 身份查找当前 scope 链，未匹配或 scope 退出仍走原 clog。ReadOnlySQLConf/Task 配置来源不因 lease 入口被替换。
 
-[原 SQLConf 测试](../../tests/configuration/sql_conf_test.cpp)保留 native suite，补工厂、弱 stamp、原设置动态可见、alias/custom deleter 和 native Warning 优先级断言；[规划配置测试](../../tests/catalyst/planning_sql_conf_test.cpp)准备了实际 Root 隐藏在非 canonical alias/deleter 的拒绝及释放反例、同身份 ExistingScope、typed warning 路由/嵌套恢复和 Target↔Closure 真循环回收。上述代码仍为隔离分支待验证，不以类型声明、资格检查或测试存在证明整图已完成。
+[原 SQLConf 测试](../../tests/configuration/sql_conf_test.cpp)保留 native suite，补工厂、弱 stamp、原设置动态可见、alias/custom deleter 和 native Warning 优先级断言；[规划配置测试](../../tests/catalyst/planning_sql_conf_test.cpp)准备了实际 Root 隐藏在非 canonical alias/deleter 的拒绝及释放反例、同身份 ExistingScope、typed warning 路由/嵌套恢复和 Target↔Closure 真循环回收。这些断言与当前源码接入应按对应制品的报告分别核对；不以类型声明、资格检查或测试存在证明整图已完成，运行结论以对应制品报告为准。

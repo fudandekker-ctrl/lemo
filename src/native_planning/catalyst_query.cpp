@@ -12,6 +12,7 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/analysis/resolve_references_in_sort.hpp"
 #include <map>
 #include <limits>
 #include <set>
@@ -116,16 +117,18 @@ private:
             (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
              block.joins[0].source==1 && !block.joins[0].condition)),
             "Catalyst ingress terminal clauses require one nonaggregate fixed input");
-        require(block.has_slice && block.limit && *block.limit>0,
-            "Catalyst ingress terminal clauses require a positive LIMIT");
-        const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
-        require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
-            "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
+        if(block.has_slice) {
+            require(block.limit && *block.limit>0,
+                "Catalyst ingress terminal clauses require a positive LIMIT");
+            const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
+            require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
+                "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
+        }
         c::LogicalPlan::Ptr result=project;
         if(!block.order.empty()) {
             const auto input=project->child()->output();const auto output=project->output();
-            CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(output));
             c::SortOrder::Ordering order;
+            bool missing=false;
             for(const auto &key:block.order) {
                 require(key.expression && key.expression->kind==ExpressionKind::Column && key.expression->children.empty(),
                     "Catalyst ingress ORDER BY requires an actual direct projected attribute");
@@ -137,15 +140,28 @@ private:
                     const auto reference=alias?access.cast<const c::AttributeReference>(alias->child()):execution::PlanningBorrow<const c::AttributeReference>{};
                     if(reference && reference->expr_id()==source->expr_id()) { selected=output[i];break; }
                 }
-                require(bool(selected),"Catalyst ingress hidden ORDER BY attributes are not yet supported");
+                if(!selected) {
+                    require(!block.has_slice,"Catalyst ingress hidden ORDER BY with LIMIT is not yet supported");
+                    selected=source;missing=true;
+                }
                 // PG has already resolved its source occurrence/column ID. Resolve
                 // that actual value to Project output, never an alias label/slot.
-                order.push_back(compiler.bind_order(c::NodeFactory<c::SortOrder>::make(access, selected,
+                order.push_back(c::NodeFactory<c::SortOrder>::make(access, selected,
                     key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
-                    key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
+                    key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));
             }
-            result=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
+            auto sort=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
+            result=missing?c::ResolveReferencesInSort::apply_bound(sort):c::LogicalPlan::Ptr(sort);
+            const auto final_project=access.cast<const c::Project>(result);
+            const auto actual=final_project?access.cast<const c::Sort>(final_project->child()):access.cast<const c::Sort>(result);
+            require(bool(actual),"Catalyst ingress missing-attribute resolution lost Sort");
+            CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(actual->child()->output()));
+            c::SortOrder::Ordering qualified;
+            for(const auto &key:actual->order())qualified.push_back(compiler.bind_order(key));
+            auto bound=c::NodeFactory<c::Sort>::make(access,std::move(qualified),true,actual->child(),actual->hint());
+            result=final_project?final_project->with_new_children({bound}):c::LogicalPlan::Ptr(bound);
         }
+        if(!block.has_slice)return result;
         // Spark AstBuilder.withQueryResultClauses: query Project, global Sort,
         // Offset, then Limit.apply (GlobalLimit(LocalLimit(...))). The original
         // strategy owns upper=limit+offset and its fallback threshold.
@@ -414,12 +430,25 @@ c::LogicalPlan::Ptr lower_native_count_grouping_sets(const c::LogicalPlan::Ptr &
         }
         const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(node);
         if (!aggregate || aggregate->grouping_expressions().size() != 1) return {};
-        const auto sets = c::CurrentAccess::get().cast<const c::GroupingSets>(aggregate->grouping_expressions()[0]);
+        const auto grouping = aggregate->grouping_expressions()[0];
+        const auto sets = c::CurrentAccess::get().cast<const c::BaseGroupingSets>(grouping);
         if (!sets) return {};
-        const auto selected = sets->grouping_sets();
-        require(selected.size() == 2 && selected[0].size() == 1 && selected[1].empty() &&
-            sets->user_given_group_by_exprs().empty() && !sets->legacy_appended_user_group_by(),
-            "native grouping sets requires exactly ((key), ())");
+        const auto raw = sets->grouping_sets();
+        if (const auto explicit_sets = c::CurrentAccess::get().cast<const c::GroupingSets>(grouping)) {
+            require(explicit_sets->user_given_group_by_exprs().empty() && !explicit_sets->legacy_appended_user_group_by(),
+                "native grouping sets excludes appended user grouping expressions");
+            require(raw.size() == 2 && raw[0].size() == 1 && raw[1].empty(),
+                "native grouping sets requires exactly ((key), ())");
+        } else {
+            require((c::CurrentAccess::get().cast<const c::Rollup>(grouping) ||
+                c::CurrentAccess::get().cast<const c::Cube>(grouping)) && raw.size() == 1 && raw[0].size() == 1,
+                "native ROLLUP/CUBE requires one grouping unit with one column");
+        }
+        // Bound the raw domain before Cube expands its power set. The original
+        // Spark node owns expansion; this adapter only admits the single-key case.
+        const auto selected = sets->selected_group_by_exprs();
+        require(selected.size() == 2 && selected[0].size() == 1 && selected[1].empty(),
+            "native grouping analytics requires exactly ((key), ()) after expansion");
         const auto key = c::CurrentAccess::get().cast<const c::AttributeReference>(selected[0][0]);
         require(key && key->resolved() && key->deterministic(), "native grouping sets requires one bound grouping column");
         auto seed = aggregate->child();

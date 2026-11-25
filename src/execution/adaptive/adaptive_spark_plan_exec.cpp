@@ -33,8 +33,51 @@
 #include "lemo/execution/adaptive/adjust_shuffle_exchange_position.hpp"
 #include "lemo/execution/adaptive/validate_spark_plan.hpp"
 #include "lemo/execution/adaptive/optimize_skewed_join.hpp"
+#include "lemo/execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp"
+#include "lemo/execution/adaptive/reuse_adaptive_subquery.hpp"
+#include "lemo/execution/adaptive/optimize_skew_in_rebalance_partitions.hpp"
+#include "lemo/execution/adaptive/coalesce_shuffle_partitions.hpp"
+#include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
+PlanningBorrow<const AdaptiveSparkPlanExec> AdaptiveSparkPlanExec::with_input_plan(SparkPlan::Ptr input) const {
+    if (!input) throw std::invalid_argument("adaptive copy requires an input plan");
+    auto next = copy_with_input_plan(input);
+    if (!next || next == local_self<AdaptiveSparkPlanExec>() || next->input_plan() != input ||
+            next->context() != context() || next->is_subquery_ != is_subquery_ ||
+            next->supports_columnar() != supports_columnar() || next->is_final_plan() ||
+            next->executed_plan() != input || next->action_active_ || next->action_turn_active_)
+        throw std::logic_error("native adaptive copy changed source constructor fields or reused mutable action state");
+    next->copy_tags_from(*this);
+    return next;
+}
+AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_optimizer_rules() const {
+    auto access = c::CurrentAccess::get();
+    if (!optimizer_rules_initialized_) {
+        auto active = context()->session()->activate();
+        const auto session = context()->session();
+        using Captures = std::tuple<QueryExecutionSession::Ptr>;
+        auto parallelism = CoalesceShufflePartitions::DefaultParallelism::make(access, Captures{session},
+            +[](PlanningOwnerAccess &, const Captures &captures) { return std::get<0>(captures)->adaptive_default_parallelism(); });
+        PhysicalRules rules{
+            c::NodeFactory<PlanAdaptiveDynamicPruningFilters>::make(access, local_self<AdaptiveSparkPlanExec>()),
+            c::NodeFactory<ReuseAdaptiveSubquery>::make(access, context()),
+            c::NodeFactory<OptimizeSkewInRebalancePartitions>::make(access),
+            c::NodeFactory<CoalesceShufflePartitions>::make(access, session, parallelism),
+            c::NodeFactory<OptimizeShuffleWithLocalRead>::make(access)};
+        const auto extensions = adaptive_extensions()->query_stage_optimizer_rules();
+        rules.insert(rules.end(), extensions.begin(), extensions.end());
+        std::vector<cppgc::Member<const c::Rule<SparkPlan>>> stored;
+        for (auto rule : rules) {
+            if (!rule) throw std::logic_error("null AQE stage optimizer extension");
+            stored.push_back(access.member(rule));
+        }
+        optimizer_rules_ = std::move(stored); optimizer_rules_initialized_ = true;
+    }
+    PhysicalRules result;
+    for (auto rule : optimizer_rules_) result.push_back(access.local(rule));
+    return result;
+}
 AdaptiveRulesHolder::Ptr AdaptiveSparkPlanExec::adaptive_extensions() const {
     auto access = c::CurrentAccess::get();
     if (!assembly_fields_.get<0>()) {
