@@ -117,6 +117,9 @@ public:
     bool subquery_reuse_enabled() const;
     bool adaptive_execution_enabled() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
+    bool adaptive_force_optimize_skewed_join() const;
+    bool require_all_cluster_keys_for_distribution() const;
+    std::optional<std::string> adaptive_custom_cost_evaluator_class() const;
     bool coalesce_shuffle_partitions_enabled() const;
     bool local_shuffle_reader_enabled() const;
     bool adaptive_optimize_skews_in_rebalance_partitions_enabled() const;

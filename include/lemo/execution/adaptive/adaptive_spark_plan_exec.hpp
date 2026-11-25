@@ -26,6 +26,7 @@
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/execution/adaptive/cost_evaluator.hpp"
 #include "lemo/execution/adaptive/stage_materialization_event.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 namespace lemo::execution::adaptive {
 // Incremental translation of the source controller, not an executable fallback.
 // Stage optimization/post-creation rules, native runtime binding and execution
@@ -54,7 +55,7 @@ public:
     bool supports_columnar() const override { return fields_.get<3>(); }
     std::string node_name() const override { return "AdaptiveSparkPlan"; }
     void Trace(cppgc::Visitor *visitor) const override {
-        LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor);
+        LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor); assembly_fields_.Trace(visitor);
     }
 protected:
     struct BaseGCArgs {
@@ -62,11 +63,12 @@ protected:
         std::tuple<cppgc::Member<const SparkPlan>, cppgc::Member<const AdaptiveExecutionContext>,
             cppgc::Member<const QueryStageIdGenerator>, bool, cppgc::Member<const SparkPlan>,
             cppgc::Member<const catalyst::LogicalPlan>, std::vector<cppgc::Member<const QueryStageExec>>,cppgc::Member<const StageMaterializationQueue>> fields;
+        bool is_subquery = false;
     };
     static BaseGCArgs prepare_base(PlanningOwnerAccess &, SparkPlan::Ptr, AdaptiveExecutionContext::Ptr,
-        QueryStageIdGenerator::Ptr, bool supports_columnar = false);
+        QueryStageIdGenerator::Ptr, bool supports_columnar = false, bool is_subquery = false);
     AdaptiveSparkPlanExec(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
-        : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+        : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)), is_subquery_(args.is_subquery) {}
     struct CreateStageResult {
         SparkPlan::Ptr new_plan;
         bool all_child_stages_materialized;
@@ -109,23 +111,19 @@ protected:
     static void clean_up_temp_tags(SparkPlan::Ptr);
     // Required source collaborators. Missing defaults must fail; no empty
     // rule lists stand in for the not-yet-installed complete assembly.
-    virtual PlanningBorrow<const AQEOptimizer> replanning_optimizer() const {
-        throw std::logic_error("actual AQEOptimizer unavailable");
-    }
-    virtual CostEvaluator::Ptr replanning_cost_evaluator() const {
-        throw std::logic_error("actual AQE cost evaluator unavailable");
-    }
+    virtual PlanningBorrow<const AQEOptimizer> replanning_optimizer() const;
+    virtual CostEvaluator::Ptr replanning_cost_evaluator() const;
     virtual PlanningBorrow<const SparkPlanner> replanning_planner() const;
     using PhysicalRules = std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>>;
     // Return the retained source val assembled at controller construction:
     // the complete default list + Session extensions, never a reduced default.
     // Its production assembly remains a required dependency of this slice.
     virtual PhysicalRules query_stage_optimizer_rules() const = 0;
-    virtual PhysicalRules query_post_planner_strategy_rules() const { throw std::logic_error("AQE post-planner strategy rules unavailable"); }
+    virtual PhysicalRules query_post_planner_strategy_rules() const;
     virtual PhysicalRules preprocessing_rules() const { throw std::logic_error("AQE preprocessing rules unavailable"); }
     virtual PhysicalRules query_stage_preparation_rules() const { throw std::logic_error("complete AQE stage preparation rules unavailable"); }
     virtual void log_replanning_rejection(const std::string &, catalyst::AnyTreeNode::AnyPtr) const {}
-    virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const = 0;
+    virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const;
     virtual SparkPlan::Ptr apply_post_stage_creation_rules(SparkPlan::Ptr, bool outputs_columnar) const = 0;
     struct ShuffleStageRuntime { NativeShuffleRuntime runtime; MaterializationOutcome::Ptr outcome; };
     struct BroadcastStageRuntime { NativeBroadcastRuntime runtime; MaterializationOutcome::Ptr outcome; };
@@ -136,8 +134,9 @@ protected:
     Ptr do_canonicalize() const override { return input_plan()->canonicalized(); }
     Expressions expression_arguments() const override { return {}; }
     bool same_parameters(const SparkPlan &) const override;
-    size_t parameter_hash() const override { return input_plan()->hash_code(); }
+    size_t parameter_hash() const override { return input_plan()->hash_code() * 31U + size_t(is_subquery_); }
 private:
+    AdaptiveRulesHolder::Ptr adaptive_extensions() const;
     SparkPlan::Ptr prepare_initial_plan() const;
     ResultQueryStageExec::Handler action_handler() const;
     ActionProgress continue_final_plan_update(const CreateStageResult &) const;
@@ -154,5 +153,13 @@ private:
     mutable bool action_turn_active_ = false;
     mutable bool is_final_plan_ = false;
     mutable bool final_plan_update_done_ = false;
+    // Source construction-time vals are initialized on first action, before
+    // initial preparation. These caches are per controller, on its one owner.
+    mutable catalyst::PlanningFields<cppgc::Member<const AdaptiveRulesHolder>, cppgc::Member<const AQEOptimizer>,
+        cppgc::Member<const CostEvaluator>, cppgc::Member<const catalyst::Distribution>> assembly_fields_{
+        std::tuple<cppgc::Member<const AdaptiveRulesHolder>, cppgc::Member<const AQEOptimizer>,
+            cppgc::Member<const CostEvaluator>, cppgc::Member<const catalyst::Distribution>>{}};
+    mutable bool distribution_initialized_ = false;
+    const bool is_subquery_;
 };
 } // namespace lemo::execution::adaptive

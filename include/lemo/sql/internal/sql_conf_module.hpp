@@ -50,6 +50,9 @@ public:
     const Entry<bool> subquery_reuse_enabled;
     const Entry<bool> adaptive_execution_enabled;
     const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
+    const Entry<bool> adaptive_force_optimize_skewed_join;
+    const Entry<bool> require_all_cluster_keys_for_distribution;
+    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> adaptive_custom_cost_evaluator_class;
     const Entry<int64_t> advisory_partition_size_in_bytes;
     const Entry<double> non_empty_partition_ratio_for_broadcast_join;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> adaptive_optimizer_excluded_rules;

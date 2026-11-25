@@ -24,6 +24,8 @@
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include "lemo/execution/spark_optimizer.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/spark_task/aggregate.hpp"
@@ -196,13 +198,38 @@ void NativeReadSession::Trace(cppgc::Visitor *visitor) const {
 }
 NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwnerAccess &access) const {
     return {e::SparkPlannerSettings::store(access, planner), e::NativeBatchPreparationOptions::store(access, preparations), c::FieldCodec<e::QueryExecutionSession::LogicalRules>::store(access, normalization_rules),
-        c::FieldCodec<std::optional<Warning>>::store(access, warning)};
+        c::FieldCodec<std::optional<Warning>>::store(access, warning), access.member(adaptive_rules)};
 }
 NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
     return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
         e::NativeBatchPreparationOptions::read(access, std::get<1>(stored)),
         c::FieldRead<std::decay_t<decltype(std::get<2>(stored))>>::read(access, std::get<2>(stored)),
-        c::FieldRead<std::decay_t<decltype(std::get<3>(stored))>>::read(access, std::get<3>(stored))};
+        c::FieldRead<std::decay_t<decltype(std::get<3>(stored))>>::read(access, std::get<3>(stored)),
+        access.local(std::get<4>(stored))};
+}
+e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
+    auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
+    return holder ? holder : QueryExecutionSession::adaptive_rules_holder();
+}
+e::adaptive::AQEOptimizerInputs NativeReadSession::adaptive_optimizer_inputs() const {
+    auto access = c::CurrentAccess::get();
+    auto settings = make_native_read_optimizer_settings(access, fields_.get<0>().get(),
+        access.local(fields_.get<1>()), access.local(fields_.get<2>()), fields_.get<3>().get());
+    auto native = settings.services->values();
+    e::adaptive::AQEOptimizerInputs result;
+    result.local_relations = native.local_relations;
+    result.cast = native.cast;
+    result.alias_projection = native.alias_projection;
+    result.limits = {native.constant_evaluator, native.bind_least};
+    result.grouping_type_check = settings.grouping_type_check;
+    result.log_sink = settings.log_sink;
+    // Same unsupported native key domain as NativeReadPlannerBackend; do not
+    // fabricate a Spark Literal.default for DuckDB NULL-safe key extraction.
+    result.default_literals = c::DefaultLiteralFactory::make(access, std::tuple<>{},
+        +[](e::PlanningOwnerAccess &, const std::tuple<> &, const c::Expression::Ptr &) -> e::PlanningBorrow<const c::Literal> {
+            throw e::UnsupportedQueryExecutionPath("native read has no NULL-safe key default factory");
+        });
+    return result;
 }
 NativeReadSession::Ptr NativeReadSession::create(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
         e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,

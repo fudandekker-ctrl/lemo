@@ -40,10 +40,12 @@ struct NativeReadSessionOptions {
     execution::QueryExecutionSession::LogicalRules normalization_rules;
     using Warning = catalyst::PlanningClosure<void(const std::string &)>;
     std::optional<Warning> warning;
+    execution::PlanningBorrow<const execution::adaptive::AdaptiveRulesHolder> adaptive_rules;
     using Stored = std::tuple<execution::SparkPlannerSettings::Stored,
         execution::NativeBatchPreparationOptions::Stored,
         std::vector<cppgc::Member<const catalyst::Rule<catalyst::LogicalPlan>>>,
-        typename catalyst::FieldCodec<std::optional<Warning>>::Stored>;
+        typename catalyst::FieldCodec<std::optional<Warning>>::Stored,
+        cppgc::Member<const execution::adaptive::AdaptiveRulesHolder>>;
     Stored store(execution::PlanningOwnerAccess &) const;
     static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);
 };
@@ -63,6 +65,8 @@ public:
     execution::PlanningBorrow<const catalyst::Optimizer> optimizer() const override;
     execution::PlanningBorrow<const execution::SparkPlanner> planner() const override;
     std::shared_ptr<const sql::internal::SQLConf> sql_conf() const override;
+    execution::PlanningBorrow<const execution::adaptive::AdaptiveRulesHolder> adaptive_rules_holder() const override;
+    execution::adaptive::AQEOptimizerInputs adaptive_optimizer_inputs() const override;
     std::optional<execution::NativeBatchPreparationOptions> native_batch_preparation_options() const override;
     execution::PlanningBorrow<const execution::SparkPlanRDDBackend> native_rdd_backend() const override;
     LogicalRules plan_normalization_rules() const override;

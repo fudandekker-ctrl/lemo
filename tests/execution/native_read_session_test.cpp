@@ -17,6 +17,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_session.hpp"
+#include "lemo/execution/adaptive/aqe_optimizer.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "native_query_services_fixture.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -185,10 +187,12 @@ struct Owner {
     Borrow<NativeSparkPlanRDDBackend> backend;
     explicit Owner(const fs::path &root) : tasks(Services::create(root)), trace(tasks->trace()),
         backend(make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(tasks)))) { configure(conf); }
-    NativeReadSession::Ptr session(NativeReadCachePolicy policy = NativeReadCachePolicy::DisabledRegistration) {
+    NativeReadSession::Ptr session(NativeReadCachePolicy policy = NativeReadCachePolicy::DisabledRegistration,
+            Borrow<e::adaptive::AdaptiveRulesHolder> adaptive_rules = {}) {
         auto access = e::CurrentAccess::get();
         NativeReadSessionOptions options;
         options.planner.join_selection.join_selection.num_shuffle_partitions = 2;
+        options.adaptive_rules = adaptive_rules;
         return NativeReadSession::create(access, connection, manager, hints, conf_lease, extensions, backend, diagnostics, policy, options);
     }
 };
@@ -222,6 +226,42 @@ LP input(const TableDefinition &fixed, Borrow<SplitCounter> splits) {
         make<c::Alias>(columns[0],"duplicate")}, filter);
 }
 
+class AdaptiveRuntimeRule final : public c::Rule<c::LogicalPlan> {
+    struct GCArgs {};
+    friend struct c::NodeFactory<AdaptiveRuntimeRule>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    AdaptiveRuntimeRule(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Rule(access, "session.fixture.RuntimeRule") {}
+    Ptr apply(const Ptr &plan) const override { ++calls; return plan; }
+    mutable int calls = 0;
+};
+void adaptive_session_dependencies(const Directory &directory) {
+    Owner owner(directory.path/"adaptive-session");
+    auto session = owner.session();
+    auto empty = session->adaptive_rules_holder();
+    check(empty == session->adaptive_rules_holder() && empty->runtime_optimizer_rules().empty(),
+        "native Session retains an actual empty extension holder");
+    auto rule = make<AdaptiveRuntimeRule>();
+    auto holder = make<e::adaptive::AdaptiveRulesHolder>(e::adaptive::AdaptiveRulesHolder::PhysicalRules{},
+        e::adaptive::AdaptiveRulesHolder::LogicalRules{rule});
+    auto extended = owner.session(NativeReadCachePolicy::DisabledRegistration, holder);
+    check(extended->adaptive_rules_holder() == holder && session->adaptive_rules_holder() == empty,
+        "native Session options preserve the supplied extension holder and isolate independent Sessions");
+    auto inputs = extended->adaptive_optimizer_inputs();
+    check(inputs.local_relations && inputs.cast && inputs.limits.evaluate && inputs.limits.bind_least &&
+        inputs.grouping_type_check && inputs.default_literals,
+        "native AQE collaborators use the existing controlled DuckDB planning services");
+    auto optimizer = make<e::adaptive::AQEOptimizer>(owner.conf_lease, inputs,
+        extended->adaptive_rules_holder()->runtime_optimizer_rules());
+    auto row = make<c::OneRowRelation>();
+    check(optimizer->execute(row)->fast_equals(*row) && rule->calls > 0,
+        "native Session runtime extension runs through the actual default AQEOptimizer");
+    bool unsupported_key = false;
+    try { inputs.default_literals(make<c::Literal>(d::Value::INTEGER(1))); }
+    catch (const e::UnsupportedQueryExecutionPath &) { unsupported_key = true; }
+    check(unsupported_key, "AQE does not invent a NULL-safe key default outside the current native planner domain");
+    check(owner.trace->compilations == 0, "constructing AQE dependencies does not compile or execute a Task");
+}
 void actual_query_execution(const Directory &directory) {
     DuckDBExecutor writer((directory.path/"writer").string());
     const auto a = directory.path/"a.parquet", b = directory.path/"b.parquet";
@@ -394,7 +434,7 @@ int main() {
         e::PlanningHeapHost host;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto root = util::ThreadContext::bind_root(); test::initialize_planner_conf();
-            actual_query_execution(directory); scopes_and_owners(directory);
+            adaptive_session_dependencies(directory); actual_query_execution(directory); scopes_and_owners(directory);
         });
         session_and_connection_lifetime(directory);
         directory.success = true;

@@ -21,9 +21,59 @@
 #include "lemo/execution/adaptive/logical_query_stage.hpp"
 #include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
 #include "lemo/execution/adaptive/stage_materialization_exception.hpp"
+#include "lemo/execution/adaptive/aqe_utils.hpp"
 #include "lemo/execution/spark_planner.hpp"
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
+AdaptiveRulesHolder::Ptr AdaptiveSparkPlanExec::adaptive_extensions() const {
+    auto access = c::CurrentAccess::get();
+    if (!assembly_fields_.get<0>()) {
+        auto holder = context()->session()->adaptive_rules_holder();
+        if (!holder) throw std::logic_error("AQE Session returned no adaptive extension holder");
+        assembly_fields_.get<0>() = access.member(holder);
+    }
+    return access.local(assembly_fields_.get<0>());
+}
+PlanningBorrow<const AQEOptimizer> AdaptiveSparkPlanExec::replanning_optimizer() const {
+    auto access = c::CurrentAccess::get();
+    if (!assembly_fields_.get<1>()) {
+        auto active = context()->session()->activate();
+        auto conf = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
+        auto optimizer = c::NodeFactory<AQEOptimizer>::make(access, c::NativeSQLConfLease::acquire(conf),
+            context()->session()->adaptive_optimizer_inputs(), adaptive_extensions()->runtime_optimizer_rules());
+        assembly_fields_.get<1>() = access.member(optimizer);
+    }
+    return access.local(assembly_fields_.get<1>());
+}
+CostEvaluator::Ptr AdaptiveSparkPlanExec::replanning_cost_evaluator() const {
+    auto access = c::CurrentAccess::get();
+    if (!assembly_fields_.get<2>()) {
+        auto active = context()->session()->activate();
+        const auto conf = context()->session()->sql_conf();
+        CostEvaluator::Ptr evaluator;
+        if (auto name = conf->adaptive_custom_cost_evaluator_class())
+            evaluator = context()->session()->adaptive_cost_evaluator(*name);
+        else evaluator = c::NodeFactory<SimpleCostEvaluator>::make(access, conf->adaptive_force_optimize_skewed_join());
+        if (!evaluator) throw std::logic_error("AQE Session returned no configured cost evaluator");
+        assembly_fields_.get<2>() = access.member(evaluator);
+    }
+    return access.local(assembly_fields_.get<2>());
+}
+AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_post_planner_strategy_rules() const {
+    return adaptive_extensions()->query_post_planner_strategy_rules();
+}
+std::optional<PlanningBorrow<const c::Distribution>> AdaptiveSparkPlanExec::required_distribution() const {
+    auto access = c::CurrentAccess::get();
+    if (!distribution_initialized_) {
+        auto active = context()->session()->activate();
+        auto required = is_subquery_ ? std::optional<PlanningBorrow<const c::Distribution>>(
+            c::NodeFactory<c::UnspecifiedDistribution>::make(access)) : AQEUtils::get_required_distribution(input_plan());
+        assembly_fields_.get<3>() = access.member(required ? *required : PlanningBorrow<const c::Distribution>{});
+        distribution_initialized_ = true;
+    }
+    if (!assembly_fields_.get<3>()) return {};
+    return access.local(assembly_fields_.get<3>());
+}
 SparkPlan::Ptr AdaptiveSparkPlanExec::prepare_initial_plan() const {
     auto access = c::CurrentAccess::get();
     if (action_fields_.get<1>()) return access.local(action_fields_.get<1>());
@@ -71,6 +121,11 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::begin_final_plan_up
     action_fields_.get<0>() = std::move(stored);
     try {
         auto active = context()->session()->activate();
+        // Capture source optimizer/cost/distribution vals before starting any
+        // initial physical rule or asynchronous materialization.
+        (void)replanning_optimizer();
+        (void)required_distribution();
+        (void)replanning_cost_evaluator();
         // Only the first action starts from initialPlan. Subsequent actions
         // retain currentPhysicalPlan and create a fresh ResultQueryStage with
         // the new handler, as in the source firstRun branch.
@@ -143,9 +198,9 @@ SparkPlan::Ptr AdaptiveSparkPlanExec::optimize_query_stage(SparkPlan::Ptr plan, 
     return optimized;
 }
 AdaptiveSparkPlanExec::BaseGCArgs AdaptiveSparkPlanExec::prepare_base(PlanningOwnerAccess &access,
-        SparkPlan::Ptr input, AdaptiveExecutionContext::Ptr context, QueryStageIdGenerator::Ptr ids, bool columnar) {
+        SparkPlan::Ptr input, AdaptiveExecutionContext::Ptr context, QueryStageIdGenerator::Ptr ids, bool columnar, bool subquery) {
     if (!input || !context || !ids) throw std::invalid_argument("AdaptiveSparkPlan requires input, query context and controller Stage IDs");
-    return {LeafExecNode::prepare_base(access), {access.member(input), access.member(context), access.member(ids), columnar, access.member(input), {}, {}, {}}};
+    return {LeafExecNode::prepare_base(access), {access.member(input), access.member(context), access.member(ids), columnar, access.member(input), {}, {}, {}}, subquery};
 }
 AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_query_stages(
         ResultQueryStageExec::Handler handler, SparkPlan::Ptr plan, bool first_run) const {
@@ -472,6 +527,7 @@ std::optional<AdaptiveSparkPlanExec::CreateStageResult> AdaptiveSparkPlanExec::p
     throw StageMaterializationException(errors);
 }
 bool AdaptiveSparkPlanExec::same_parameters(const SparkPlan &other) const {
-    return input_plan()->fast_equals(*static_cast<const AdaptiveSparkPlanExec &>(other).input_plan());
+    const auto &adaptive = static_cast<const AdaptiveSparkPlanExec &>(other);
+    return is_subquery_ == adaptive.is_subquery_ && input_plan()->fast_equals(*adaptive.input_plan());
 }
 } // namespace lemo::execution::adaptive

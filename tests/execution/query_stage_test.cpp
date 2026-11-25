@@ -29,6 +29,9 @@
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
 #include "lemo/execution/adaptive/stage_materialization_exception.hpp"
+#include "lemo/execution/adaptive/aqe_utils.hpp"
+#include "lemo/execution/adaptive/validate_spark_plan.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
@@ -585,14 +588,38 @@ void concrete_broadcast_stage() {
 // The fixture only supplies the untranslated stage optimization/runtime
 // dependencies. It never stands in for a production AQE controller.
 class CreationSession final : public e::QueryExecutionSession {
-    using GCArgs = std::tuple<c::QualifiedNative<c::NativeSQLConfLease>>;
+    using GCArgs = std::tuple<c::QualifiedNative<c::NativeSQLConfLease>, cppgc::Member<const c::LocalRelationEvaluator>,
+        cppgc::Member<const aq::AdaptiveRulesHolder>, cppgc::Member<const aq::CostEvaluator>>;
     friend struct c::NodeFactory<CreationSession>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {c::qualify_native(c::NativeSQLConfLease::create())}; }
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::LocalRelationEvaluator> evaluator = {},
+            aq::AdaptiveRulesHolder::Ptr rules = {}, aq::CostEvaluator::Ptr cost = {}) {
+        return {c::qualify_native(c::NativeSQLConfLease::create()), access.member(evaluator), access.member(rules), access.member(cost)};
+    }
 public:
     CreationSession(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
     void Trace(cppgc::Visitor *visitor) const override { QueryExecutionSession::Trace(visitor); fields_.Trace(visitor); }
     auto configuration() const { return fields_.get<0>().get().get(); }
     std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override { return configuration(); }
+    aq::AdaptiveRulesHolder::Ptr adaptive_rules_holder() const override {
+        auto rules = c::CurrentAccess::get().local(fields_.get<2>());
+        return rules ? rules : QueryExecutionSession::adaptive_rules_holder();
+    }
+    aq::AQEOptimizerInputs adaptive_optimizer_inputs() const override {
+        auto evaluator = c::CurrentAccess::get().local(fields_.get<1>());
+        if (!evaluator) return QueryExecutionSession::adaptive_optimizer_inputs();
+        ++input_calls;
+        aq::AQEOptimizerInputs inputs;
+        inputs.local_relations = evaluator;
+        return inputs;
+    }
+    aq::CostEvaluator::Ptr adaptive_cost_evaluator(const std::string &name) const override {
+        ++custom_calls;
+        custom_name = name;
+        auto cost = c::CurrentAccess::get().local(fields_.get<3>());
+        return cost ? cost : QueryExecutionSession::adaptive_cost_evaluator(name);
+    }
+    mutable size_t input_calls = 0, custom_calls = 0;
+    mutable std::string custom_name;
     class Scope final : public ActiveScope {
         lemo::sql::internal::SQLConf::ExistingScope scope_;
     public:
@@ -608,7 +635,8 @@ public:
     void check_for_batch(LogicalPtr) const override { throw Error("unused creation fixture batch checker"); }
     void analysis_error(e::PlanningBorrow<const e::QueryExecution>, c::PlanningFailure::Ptr) const override { throw Error("unused creation fixture analysis error"); }
 private:
-    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>> fields_;
+    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>, cppgc::Member<const c::LocalRelationEvaluator>,
+        cppgc::Member<const aq::AdaptiveRulesHolder>, cppgc::Member<const aq::CostEvaluator>> fields_;
 };
 class CreationPlan final : public aq::AdaptiveSparkPlanExec {
     struct GCArgs { BaseGCArgs base; std::tuple<std::vector<int>, cppgc::Member<const aq::ExchangeQueryStageExec>, bool> fields; };
@@ -811,6 +839,209 @@ private:
     mutable cppgc::Member<const aq::ShuffleQueryStageExec> shuffle_source_;
     c::PlanningFields<cppgc::Member<const aq::AQEOptimizer>,cppgc::Member<const ReplanPlanner>,cppgc::Member<const aq::CostEvaluator>,StoredRules> fields_;
 };
+// Supplies only execution-dependent roles, leaving the source default
+// optimizer/cost/distribution/extension accessors under test.
+class AssemblyPlan final : public aq::AdaptiveSparkPlanExec {
+    struct GCArgs { BaseGCArgs base; };
+    friend struct c::NodeFactory<AssemblyPlan>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PP input, aq::AdaptiveExecutionContext::Ptr context, bool subquery = false) {
+        return {prepare_base(access, input, context, make<aq::QueryStageIdGenerator>(), false, subquery)};
+    }
+public:
+    AssemblyPlan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : AdaptiveSparkPlanExec(access, std::move(args.base)) {}
+    auto optimizer() const { return replanning_optimizer(); }
+    auto cost() const { return replanning_cost_evaluator(); }
+    auto distribution() const { return required_distribution(); }
+    auto post_rules() const { return query_post_planner_strategy_rules(); }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    PhysicalRules query_stage_optimizer_rules() const override { throw Error("fixture has no default physical stage optimizer assembly"); }
+    PP apply_post_stage_creation_rules(PP, bool) const override { throw Error("fixture has no native post-stage runtime"); }
+    ShuffleStageRuntime shuffle_stage_runtime(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike>) const override { throw Error("fixture has no actual Shuffle binding"); }
+    BroadcastStageRuntime broadcast_stage_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike>) const override { throw Error("fixture has no actual Broadcast binding"); }
+    PP copy_with_children(Children) const override { throw Error("assembly fixture is not copied"); }
+    PP copy_with_expressions(Expressions) const override { throw Error("assembly fixture is not copied"); }
+    e::PlanningRDD::Ptr do_execute() const override { throw Error("assembly fixture does not execute rows"); }
+};
+class RuntimeExtension final : public c::Rule<c::LogicalPlan> {
+    struct GCArgs {};
+    friend struct c::NodeFactory<RuntimeExtension>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    RuntimeExtension(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Rule(access, "aqe.fixture.RuntimeExtension") {}
+    Ptr apply(const Ptr &plan) const override { ++calls; return plan; }
+    mutable size_t calls = 0;
+};
+void adaptive_assembly_dependencies() {
+    lemo::test::initialize_planner_conf();
+    auto access = c::CurrentAccess::get();
+    duckdb::DuckDB database(nullptr);
+    auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto k = attribute();
+    auto other = make<c::AttributeReference>("other", duckdb::LogicalType::INTEGER);
+    auto lp = make<c::LocalRelation>(c::LogicalPlan::Attributes{k, other});
+    auto input = make<Input>(Attributes{k, other}); input->set_logical_link(lp);
+    auto trace = make<ReplanTrace>();
+    auto prep = make<ReplanRule>(1, trace), stage = make<ReplanRule>(2, trace), post = make<ReplanRule>(3, trace);
+    auto runtime = make<RuntimeExtension>();
+    auto holder = make<aq::AdaptiveRulesHolder>(aq::AdaptiveRulesHolder::PhysicalRules{prep},
+        aq::AdaptiveRulesHolder::LogicalRules{runtime}, aq::AdaptiveRulesHolder::PhysicalRules{stage},
+        aq::AdaptiveRulesHolder::PhysicalRules{post});
+    check(holder->query_stage_prep_rules()[0] == prep && holder->runtime_optimizer_rules()[0] == runtime &&
+        holder->query_stage_optimizer_rules()[0] == stage && holder->query_post_planner_strategy_rules()[0] == post,
+        "source holder preserves the four distinct ordered extension groups");
+    rejects([&] { make<aq::AdaptiveRulesHolder>(aq::AdaptiveRulesHolder::PhysicalRules{{}}); });
+    auto evaluator = make<lemo::NativeLocalRelationEvaluator>(connection);
+    auto session = make<CreationSession>(evaluator, holder);
+    auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, lp));
+    auto controller = make<AssemblyPlan>(input, context);
+    auto optimizer = controller->optimizer();
+    check(controller->optimizer() == optimizer && session->input_calls == 1 &&
+        controller->post_rules() == aq::AdaptiveRulesHolder::PhysicalRules{post},
+        "default controller retains one actual optimizer and obtains post-planner extensions from its Session");
+    auto row = make<c::OneRowRelation>();
+    optimizer->execute(row);
+    check(runtime->calls > 0, "Session runtime extension is appended to the actual default AQEOptimizer batches");
+    auto cost = controller->cost();
+    check(cast<aq::SimpleCostEvaluator>(cost) && controller->cost() == cost && session->custom_calls == 0,
+        "unconfigured source default chooses and retains SimpleCostEvaluator");
+    auto skew_join = make<e::joins::SortMergeJoinExec>(Expressions{k}, Expressions{other},
+        c::Inner::instance(), std::nullopt, input, input, true);
+    auto forced_session = make<CreationSession>(evaluator, holder);
+    forced_session->configuration()->set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "true");
+    auto forced_context = make<aq::AdaptiveExecutionContext>(forced_session, make<e::QueryExecution>(forced_session, lp));
+    auto forced_controller = make<AssemblyPlan>(input, forced_context);
+    auto forced = forced_controller->cost();
+    check(cast<aq::SimpleCost>(forced->evaluate_cost(skew_join))->value() == -(int64_t(1) << 32) &&
+        cast<aq::SimpleCost>(cost->evaluate_cost(skew_join))->value() == 0,
+        "default evaluator construction consumes the actual force-skew SQLConf flag");
+    forced_session->configuration()->set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "false");
+    check(forced_controller->cost() == forced && cast<aq::SimpleCost>(forced->evaluate_cost(skew_join))->value() < 0,
+        "source evaluator captures its force-skew setting once per controller");
+    auto empty_session = make<CreationSession>();
+    check(empty_session->adaptive_rules_holder() == empty_session->adaptive_rules_holder() &&
+        empty_session->adaptive_rules_holder()->query_stage_prep_rules().empty(),
+        "empty Session extensions retain their stable holder without claiming empty default rules");
+    auto missing_context = make<aq::AdaptiveExecutionContext>(empty_session, make<e::QueryExecution>(empty_session, lp));
+    rejects([&] { make<AssemblyPlan>(input, missing_context)->optimizer(); });
+    empty_session->configuration()->set_conf_string("spark.sql.adaptive.customCostEvaluatorClass", "missing.CustomCost");
+    rejects([&] { make<AssemblyPlan>(input, missing_context)->cost(); });
+    check(empty_session->custom_calls == 1 && empty_session->custom_name == "missing.CustomCost",
+        "missing configured evaluator is requested exactly and never silently replaced by SimpleCostEvaluator");
+    auto custom = make<aq::SimpleCostEvaluator>(true);
+    auto custom_session = make<CreationSession>(evaluator, holder, custom);
+    custom_session->configuration()->set_conf_string("spark.sql.adaptive.customCostEvaluatorClass", "example.CustomCost");
+    auto custom_context = make<aq::AdaptiveExecutionContext>(custom_session, make<e::QueryExecution>(custom_session, lp));
+    auto custom_controller = make<AssemblyPlan>(input, custom_context);
+    check(custom_controller->cost() == custom && custom_controller->cost() == custom && custom_session->custom_calls == 1 &&
+        custom_session->custom_name == "example.CustomCost", "custom evaluator provider preserves its returned object and construction-once semantics");
+
+    auto hash = make<c::HashPartitioning>(c::Expression::Children{k}, 5);
+    const auto shuffle = [&](e::exchange::ShuffleOrigin origin) {
+        auto plan = make<e::exchange::ShuffleExchangeExec>(hash, input, origin); plan->set_logical_link(lp); return plan;
+    };
+    auto by_num = shuffle(e::exchange::ShuffleOrigin::REPARTITION_BY_NUM);
+    auto by_col = shuffle(e::exchange::ShuffleOrigin::REPARTITION_BY_COL);
+    auto required = aq::AQEUtils::get_required_distribution(by_num);
+    auto clustered = cast<c::ClusteredDistribution>(*required);
+    check(clustered && clustered->required_num_partitions() == std::optional<int32_t>(5) && clustered->clustering()[0] == k,
+        "explicit root Hash repartition count is retained in the required clustered distribution");
+    auto col_distribution = aq::AQEUtils::get_required_distribution(by_col);
+    check(cast<c::ClusteredDistribution>(*col_distribution) && !(*col_distribution)->required_num_partitions(),
+        "repartition by columns preserves keys without freezing a reducer count");
+    auto project = make<e::ProjectExec>(e::ProjectExec::NamedList{k}, by_num);
+    auto projected = aq::AQEUtils::get_required_distribution(project);
+    check(projected && cast<c::ClusteredDistribution>(*projected), "visible repartition keys survive a Project");
+    auto dropped = make<e::ProjectExec>(e::ProjectExec::NamedList{other}, by_num);
+    check(!aq::AQEUtils::get_required_distribution(dropped), "Project hiding any repartition key returns None, preserving user repartition in EnsureRequirements");
+    auto filter = make<e::FilterExec>(make<c::Literal>(duckdb::Value::BOOLEAN(true)), by_num);
+    auto sort = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(k)}, false, filter);
+    check(bool(cast<c::ClusteredDistribution>(*aq::AQEUtils::get_required_distribution(sort))),
+        "Filter and local Sort retain the effective user repartition");
+    auto global_sort = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(k)}, true, by_num);
+    check(cast<c::UnspecifiedDistribution>(*aq::AQEUtils::get_required_distribution(global_sort)) &&
+        cast<c::UnspecifiedDistribution>(*aq::AQEUtils::get_required_distribution(shuffle(e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS))),
+        "global Sort and non-user Exchange stop root repartition discovery");
+    auto dropped_controller = make<AssemblyPlan>(dropped, context);
+    check(!dropped_controller->distribution(), "default controller retains None separately from Unspecified");
+    auto subquery = make<AssemblyPlan>(dropped, context, true);
+    check(bool(cast<c::UnspecifiedDistribution>(*subquery->distribution())), "subquery always requests Unspecified distribution");
+    auto same_main = make<AssemblyPlan>(dropped, context);
+    check(dropped_controller->fast_equals(*same_main) && dropped_controller->hash_code() == same_main->hash_code() &&
+        !dropped_controller->fast_equals(*subquery) && dropped_controller->hash_code() != subquery->hash_code() &&
+        dropped_controller->canonicalized()->fast_equals(*subquery->canonicalized()),
+        "subquery flag participates in ordinary source case-class identity while canonicalization still delegates to inputPlan");
+    session->configuration()->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "true");
+    auto strict = make<AssemblyPlan>(by_num, context);
+    check(cast<c::ClusteredDistribution>(*strict->distribution())->require_all_cluster_keys(),
+        "required distribution captures the actual Session requireAllClusterKeys setting");
+    session->configuration()->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "false");
+    check(cast<c::ClusteredDistribution>(*strict->distribution())->require_all_cluster_keys(),
+        "controller retains its construction-time required distribution");
+
+    auto broadcast = make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(), input);
+    BroadcastSource source(broadcast);
+    auto validate = make<aq::ValidateSparkPlan>();
+    bool actual_invalid = false;
+    try { validate->apply(source.stage); }
+    catch (const aq::InvalidAQEPlanException &error) {
+        actual_invalid = error.plan() == source.stage && std::string(error.what()) == "Invalid broadcast query stage";
+    }
+    check(actual_invalid, "invalid broadcast stage throws the source typed error retaining the actual offending plan");
+    auto legal = make<e::joins::BroadcastNestedLoopJoinExec>(input, source.stage, c::BuildRight, c::Inner::instance());
+    check(validate->apply(legal) == legal, "direct broadcast build stage is accepted without descending into its internal plan");
+    auto illegal = make<e::joins::BroadcastNestedLoopJoinExec>(source.stage, input, c::BuildRight, c::Inner::instance());
+    rejects([&] { validate->apply(illegal); });
+    auto hidden = make<Input>(Attributes{k, other}, Children{source.stage});
+    rejects([&] { validate->apply(make<e::joins::BroadcastNestedLoopJoinExec>(input, hidden, c::BuildRight, c::Inner::instance())); });
+    auto direct_hash = make<e::joins::BroadcastHashJoinExec>(c::Expression::Children{k}, c::Expression::Children{k},
+        c::Inner::instance(), c::BuildRight, std::optional<c::Expression::Ptr>{}, input, source.stage);
+    check(validate->apply(direct_hash) == direct_hash, "direct BHJ build stage is also legal");
+    auto illegal_hash = direct_hash->with_new_children({source.stage, input});
+    rejects([&] { validate->apply(illegal_hash); });
+    check(input->rows == 0 && input->columns == 0 && source.runtime->jobs == 0,
+        "assembly dependencies and validation do not execute rows or submit broadcast jobs");
+}
+void adaptive_assembly_lifetime() {
+    lemo::test::initialize_planner_conf();
+    duckdb::DuckDB database(nullptr);
+    std::weak_ptr<duckdb::Connection> connection;
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const AssemblyPlan> root;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto lease = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        connection = lease.connection();
+        auto extension = make<RuntimeExtension>();
+        auto holder = make<aq::AdaptiveRulesHolder>(aq::AdaptiveRulesHolder::PhysicalRules{},
+            aq::AdaptiveRulesHolder::LogicalRules{extension});
+        auto session = make<CreationSession>(make<lemo::NativeLocalRelationEvaluator>(lease), holder);
+        auto k = attribute();
+        auto lp = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+        auto input = make<Input>(Attributes{k}); input->set_logical_link(lp);
+        auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, lp));
+        auto controller = make<AssemblyPlan>(input, context);
+        (void)controller->optimizer(); (void)controller->cost(); (void)controller->distribution();
+        root = access.export_root(controller);
+    });
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto controller = access.borrow(root);
+        auto session = cast<CreationSession>(controller->context()->session());
+        auto extension = cast<RuntimeExtension>(session->adaptive_rules_holder()->runtime_optimizer_rules()[0]);
+        auto row = make<c::OneRowRelation>();
+        check(controller->optimizer()->execute(row)->fast_equals(*row) && session->input_calls == 1 && extension->calls > 0,
+            "controller retains the same native optimizer and traced Session runtime extensions across collection");
+        check(bool(cast<aq::SimpleCost>(controller->cost()->evaluate_cost(controller->input_plan()))) &&
+            bool(cast<c::UnspecifiedDistribution>(*controller->distribution())),
+            "cached evaluator and required distribution remain usable across owner frames");
+    });
+    check(!connection.expired(), "live AQE assembly root retains its native collaborators");
+    root.reset(); host.collect();
+    check(connection.expired(), "last controller root releases Session, extensions, cached optimizer and native Connection");
+    host.close();
+}
 void adaptive_replanning_core() {
     lemo::test::initialize_planner_conf();auto access=c::CurrentAccess::get();
     duckdb::DuckDB database(nullptr);auto native_connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
@@ -2195,8 +2426,8 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::adaptive_replanning_core();stage_fixture::adaptive_materialization_events();stage_fixture::adaptive_final_plan_action();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::optimize_skew_in_rebalance_partitions();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
+        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::adaptive_assembly_dependencies();stage_fixture::adaptive_replanning_core();stage_fixture::adaptive_materialization_events();stage_fixture::adaptive_final_plan_action();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::optimize_skew_in_rebalance_partitions();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
-        stage_fixture::query_stage_id_scope();stage_fixture::adaptive_replanning_lifetime();stage_fixture::materialization_failure_group_lifetime();stage_fixture::adaptive_event_queue_lifetime();stage_fixture::adaptive_final_action_lifetime();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
+        stage_fixture::query_stage_id_scope();stage_fixture::adaptive_assembly_lifetime();stage_fixture::adaptive_replanning_lifetime();stage_fixture::materialization_failure_group_lifetime();stage_fixture::adaptive_event_queue_lifetime();stage_fixture::adaptive_final_action_lifetime();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -21,6 +21,9 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "lemo/execution/adaptive/aqe_optimizer.hpp"
+#include "lemo/execution/adaptive/cost_evaluator.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -50,6 +53,21 @@
 #include <unordered_set>
 namespace lemo::execution {
 namespace c = catalyst;
+PlanningBorrow<const adaptive::AdaptiveRulesHolder> QueryExecutionSession::adaptive_rules_holder() const {
+    auto access = c::CurrentAccess::get();
+    if (!adaptive_rules_) adaptive_rules_ = access.member(c::NodeFactory<adaptive::AdaptiveRulesHolder>::make(access));
+    return access.local(adaptive_rules_);
+}
+adaptive::AQEOptimizerInputs QueryExecutionSession::adaptive_optimizer_inputs() const {
+    throw UnsupportedQueryExecutionPath("native AQE optimizer collaborators unavailable");
+}
+PlanningBorrow<const adaptive::CostEvaluator> QueryExecutionSession::adaptive_cost_evaluator(const std::string &name) const {
+    throw UnsupportedQueryExecutionPath("custom AQE cost evaluator unavailable: " + name);
+}
+void QueryExecutionSession::Trace(cppgc::Visitor *visitor) const {
+    PlanningHeapObject::Trace(visitor);
+    visitor->Trace(adaptive_rules_);
+}
 namespace {
 std::atomic<int64_t> next_execution_id{0};
 template<class T, class U> PlanningBorrow<T> plan_cast(const PlanningBorrow<U> &value) {
