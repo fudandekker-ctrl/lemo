@@ -47,8 +47,9 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
             throw std::logic_error("native Count identity adapter is not configured");
         if (bindings().is_count && bindings().is_count(*function)) {
             const auto &args = function->children();
-            if (std::all_of(args.begin(), args.end(), null_literal) && (!aggregate->filter() || !(*aggregate->filter())->throwable())) return zero(expression);
-            if (!aggregate->is_distinct() && std::none_of(args.begin(), args.end(), [](const Expr &e) { return e->nullable() || e->throwable(); })) {
+            if (std::all_of(args.begin(), args.end(), null_literal) && (!aggregate->filter() ||
+                    ((*aggregate->filter())->deterministic() && !(*aggregate->filter())->throwable()))) return zero(expression);
+            if (!aggregate->is_distinct() && std::none_of(args.begin(), args.end(), [](const Expr &e) { return e->nullable() || !e->deterministic() || e->throwable(); })) {
                 if (!bindings().count) throw std::logic_error("native Count binding is not configured");
                 auto one = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(1)); }(); auto count = bindings().count(one);
                 if (!count || !count->resolved() || !bindings().is_count(*count) || count->children().size() != 1 ||
