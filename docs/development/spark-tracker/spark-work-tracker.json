@@ -2392,9 +2392,9 @@
       "goal": "保join选侧/超集提取、lineage、scan最大size、DPP/Bloom去重与实际注入计数，内核归DuckDB。",
       "acceptance": "真实规则替代空批次；原生kernel资格和实际执行分开，不伪造Bloom或消费预算。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "b14551173已推送main；仅源码发布，未编译/测试/review。",
       "next": "按固定源继续MergeScalarSubqueries完整模块及后续批次，nativeBloom/hash provider仍待绑定。",
       "note": "固定一轮批次真实组装；nativebackend未装，缺资格保原合法计划；无新Task/wire/状态权威，不登记生产Bloom闭合。",
       "documents": [
