@@ -26,6 +26,19 @@
 #include <set>
 namespace lemo::catalyst {
 namespace {
+// Match Alias's metadata inheritance without probing an unknown field.
+// Nonempty or unknown metadata conservatively keeps the original parser.
+bool round_trip_metadata_is_empty(const Expression::Ptr &expression) {
+    auto access = CurrentAccess::get();
+    if (const auto alias = access.cast<const Alias>(expression)) {
+        if (alias->explicit_metadata()) return alias->explicit_metadata()->empty();
+        return round_trip_metadata_is_empty(alias->child());
+    }
+    if (const auto attribute = access.cast<const AttributeReference>(expression)) return attribute->metadata().empty();
+    if (const auto field = access.cast<const GetStructField>(expression))
+        return field->child()->type_annotations() && field->metadata().empty();
+    return !access.cast<const NamedExpression>(expression);
+}
 AnnotatedType single_field(const AnnotatedType &schema, int32_t ordinal) {
     if (schema.native_type.id() != duckdb::LogicalTypeId::STRUCT || ordinal < 0 ||
         static_cast<size_t>(ordinal) >= duckdb::StructType::GetChildCount(schema.native_type))
@@ -99,6 +112,7 @@ Expression::Ptr OptimizeCsvJsonExprs::json_optimization(const Expression::Ptr &e
         if (write && parse->options().empty() && write->options().empty() && parse->time_zone_id() == write->time_zone_id() &&
             parse->binding_matches_input() && write->binding_matches_input() &&
             parse->data_type().EqualsIncludingCollation(write->child()->data_type()) &&
+            parse->nullable() == write->child()->nullable() && round_trip_metadata_is_empty(write->child()) &&
             same_type_annotations(parse->type_annotations(), write->child()->type_annotations()) &&
             parse->function()->can_eliminate_round_trip(*write->function())) return write->child();
     }

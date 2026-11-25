@@ -185,8 +185,8 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
-    } else if (exact<c::JsonToStructs>(*expression)) {
-        const auto parser = c::CurrentAccess::get().cast<const c::JsonToStructs>(expression);
+    } else if (exact<c::JsonToStructs>(*expression) || exact<c::StructsToJson>(*expression)) {
+        const auto parser = c::CurrentAccess::get().cast<const c::FormatExpression>(expression);
         require(parser->binding_matches_input(), "native read JSON parser requires its bound input/schema");
         (void)restore_native_format_expression(connection, *parser);
     } else if (exact<c::GetStructField>(*expression) || exact<c::GetArrayStructFields>(*expression) ||

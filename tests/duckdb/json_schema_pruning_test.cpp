@@ -206,11 +206,101 @@ void arrays_and_refusals(Fixture &f) {
     catch (const std::invalid_argument &) { forged = true; }
     check(forged, "an unbound JSON node cannot borrow a private native qualification");
 }
+auto round_trip(Fixture &f, Expr child, const d::LogicalType &schema) {
+    const auto writer = lemo::bind_native_format_expression(f.connection,
+        planning_node<c::StructsToJson>(c::FormatOptions{}, child));
+    return planning_cast<const c::JsonToStructs>(lemo::bind_native_format_expression(f.connection,
+        planning_node<c::JsonToStructs>(c::AnnotatedType(schema), c::FormatOptions{}, writer)));
+}
+void compare_round_trip(Fixture &f, const d::LogicalType &type, const std::string &sql) {
+    const auto value = planning_node<c::AttributeReference>("v", type, true);
+    const auto input = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{value});
+    const auto parser = round_trip(f, value, type);
+    const auto writer = planning_cast<const c::StructsToJson>(parser->child());
+    check(parser->function()->can_eliminate_round_trip(*writer->function()), "exact native JSON inverse pair must qualify");
+    check(!writer->function()->can_eliminate_round_trip(*parser->function()), "JSON inverse proof must remain directional");
+    const auto before = project(parser, input);
+    const auto after = f.rule->apply(before);
+    check(output(after) == value && after->same_output(*before), "JSON round-trip elimination must retain value and output identity");
+    auto original = execute(f.connection, output(before), input->output(), sql);
+    auto optimized = execute(f.connection, output(after), input->output(), sql);
+    auto oracle = f.connection.Query(sql); oracle->Complete();
+    same_rows(*original, *oracle); same_rows(*optimized, *oracle);
+    check(planning_node<c::OptimizeCsvJsonExprs>()->apply(before)->fast_equals(*before), "round trip without a backend must stay intact");
+    const auto conf = lemo::sql::internal::SQLConf::get();
+    conf->set_conf_string("spark.sql.optimizer.enableJsonExpressionOptimization", "false");
+    check(f.rule->apply(before)->fast_equals(*before), "disabling JSON optimization must retain the native round trip");
+    conf->set_conf_string("spark.sql.optimizer.enableJsonExpressionOptimization", "true");
+}
+void round_trips(Fixture &f) {
+    // Fixed writer CreateJSONValue/STRUCT/LIST and reader TransformNumerical/
+    // TransformObject/TransformArrayToList preserve these exact native values.
+    for (const auto &scalar : {d::LogicalType::BOOLEAN, d::LogicalType::TINYINT, d::LogicalType::SMALLINT,
+            d::LogicalType::INTEGER, d::LogicalType::BIGINT, d::LogicalType::UTINYINT, d::LogicalType::USMALLINT,
+            d::LogicalType::UINTEGER, d::LogicalType::UBIGINT, d::LogicalType::HUGEINT, d::LogicalType::UHUGEINT}) {
+        const auto type = d::LogicalType::STRUCT({{"n", scalar}});
+        const auto low = scalar == d::LogicalType::BOOLEAN ? d::Value::BOOLEAN(false) : d::Value::MinimumValue(scalar);
+        const auto high = scalar == d::LogicalType::BOOLEAN ? d::Value::BOOLEAN(true) : d::Value::MaximumValue(scalar);
+        const auto sql = "SELECT CAST(v AS " + type.ToString() + ") AS v FROM (VALUES (NULL::" + type.ToString() +
+            "),(struct_pack(n := " + low.ToSQLString() + ")),(struct_pack(n := " + high.ToSQLString() +
+            ")),(struct_pack(n := NULL::" + scalar.ToString() + "))) t(v)";
+        compare_round_trip(f, type, sql);
+    }
+    const auto strings = d::LogicalType::LIST(d::LogicalType::VARCHAR);
+    compare_round_trip(f, strings, "SELECT v FROM (VALUES (NULL::VARCHAR[]),([]::VARCHAR[]),(['', NULL, '中文', " +
+        d::Value("quote\" slash\\ newline\n").ToSQLString() + ", 'a' || chr(0) || 'b'])) t(v)");
+    const auto element = d::LogicalType::STRUCT({{"n", d::LogicalType::BIGINT}, {"s", d::LogicalType::VARCHAR}});
+    const auto list = d::LogicalType::LIST(element);
+    compare_round_trip(f, list, "SELECT CAST(v AS " + list.ToString() + ") AS v FROM (VALUES (NULL::" + list.ToString() +
+        "),([]::" + list.ToString() + "),([struct_pack(n := -1::BIGINT, s := 'x'), NULL, struct_pack(n := NULL::BIGINT, s := NULL::VARCHAR)])) t(v)");
+    const auto nested = d::LogicalType::STRUCT({{"child", element}, {"items", strings}});
+    compare_round_trip(f, nested, "SELECT CAST(v AS " + nested.ToString() + ") AS v FROM (VALUES (NULL::" + nested.ToString() +
+        "),(struct_pack(child := NULL::" + element.ToString() + ", items := ['x', NULL])),"
+        "(struct_pack(child := struct_pack(n := 9::BIGINT, s := '雪'), items := []::VARCHAR[]))) t(v)");
+    for (const auto &scalar : {d::LogicalType::DOUBLE, d::LogicalType::FLOAT, d::LogicalType::DECIMAL(8, 2),
+            d::LogicalType::DATE, d::LogicalType::MAP(d::LogicalType::VARCHAR, d::LogicalType::INTEGER)}) {
+        const auto type = d::LogicalType::STRUCT({{"n", scalar}});
+        const auto value = planning_node<c::AttributeReference>("v", type, true);
+        const auto plan = project(round_trip(f, value, type), planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{value}));
+        check(f.rule->apply(plan)->fast_equals(*plan), "unqualified JSON round-trip type must retain both native calls");
+    }
+    const auto type = d::LogicalType::STRUCT({{"n", d::LogicalType::INTEGER}});
+    const auto value = planning_node<c::AttributeReference>("v", type, true);
+    const auto input = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{value});
+    const auto other_case = d::LogicalType::STRUCT({{"N", d::LogicalType::INTEGER}});
+    const auto case_plan = project(round_trip(f, value, other_case), input);
+    check(f.rule->apply(case_plan)->fast_equals(*case_plan), "native case-insensitive STRUCT equality cannot prove JSON key identity");
+    const auto required = planning_node<c::AttributeReference>("v", type, false);
+    const auto required_plan = project(round_trip(f, required, type), planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{required}));
+    check(f.rule->apply(required_plan)->fast_equals(*required_plan), "round-trip elimination must retain declared output nullability");
+    const auto metadata = c::MetadataBuilder().put("origin", std::string("input")).build();
+    const auto described = planning_node<c::AttributeReference>("v", type, true, metadata);
+    const auto metadata_plan = project(round_trip(f, described, type), planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{described}));
+    check(f.rule->apply(metadata_plan)->fast_equals(*metadata_plan), "elimination must not introduce inherited Alias metadata");
+    // Field metadata can be unknown even for a fully bound native STRUCT.
+    // A metadata probe must not throw while considering this valid plan.
+    const auto outer_type = d::LogicalType::STRUCT({{"inner", type}});
+    const auto outer = planning_node<c::AttributeReference>("outer", outer_type, true);
+    const auto inner = planning_node<c::GetStructField>(outer, 0, "inner");
+    const auto field_plan = project(round_trip(f, inner, type),
+        planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{outer}));
+    check(f.rule->apply(field_plan)->fast_equals(*field_plan),
+        "unknown field metadata must conservatively retain a valid native round trip");
+    const auto aliased_inner = planning_node<c::Alias>(inner, "inner_alias");
+    const auto aliased_field_plan = project(round_trip(f, aliased_inner, type),
+        planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{outer}));
+    check(f.rule->apply(aliased_field_plan)->fast_equals(*aliased_field_plan),
+        "unknown inherited metadata must remain safe through an Alias chain");
+    const auto reverse = lemo::bind_native_format_expression(f.connection, planning_node<c::StructsToJson>(c::FormatOptions{},
+        f.parser(type)));
+    const auto reverse_plan = project(reverse, f.input);
+    check(f.rule->apply(reverse_plan)->fast_equals(*reverse_plan), "to_json(from_json(text)) must retain parsing and serialization");
+}
 } // namespace
 int main() {
     try {
         lemo::test::initialize_planner_conf(); e::PlanningHeapHost heap;
-        heap.invoke([](e::PlanningOwnerAccess &) { Fixture f; scalar_and_struct(f); arrays_and_refusals(f); });
+        heap.invoke([](e::PlanningOwnerAccess &) { Fixture f; scalar_and_struct(f); arrays_and_refusals(f); round_trips(f); });
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

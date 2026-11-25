@@ -29,7 +29,8 @@ BASE_PATCHES = {
                '0010-string-predicate-collation-serde.patch',
                '0011-bit-length-blob.patch',
                '0012-native-decimal-sum-primitives.patch',
-               '0013-export-json-transform-intrinsic.patch'),
+               '0013-export-json-transform-intrinsic.patch',
+               '0014-export-json-writer-intrinsic.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
 
