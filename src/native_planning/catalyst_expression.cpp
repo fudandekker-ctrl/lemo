@@ -111,18 +111,28 @@ std::optional<bool> CatalystExpressionCompiler::qualify_up_cast(const d::Logical
     });
     return qualification;
 }
+bool CatalystExpressionCompiler::is_lossless_decimal_widening(
+        const execution::PlanningBorrow<const c::Cast> &conversion) const {
+    if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
+            !conversion->deterministic() || conversion->child()->throwable() || conversion->child()->foldable() ||
+            !conversion->native_binding()->null_intolerant) return false;
+    const auto source=conversion->child()->data_type(), target=conversion->data_type();
+    if (source.id()!=d::LogicalTypeId::DECIMAL || target.id()!=d::LogicalTypeId::DECIMAL ||
+            source.HasAlias() || target.HasAlias() || source.EqualsIncludingCollation(target)) return false;
+    bool result=false;
+    connection_.context->RunFunctionInTransaction([&] {
+        const auto &casts=d::CastFunctionSet::Get(*connection_.context);
+        result=!casts.CanOverrideDefaultCast(source,target) && !casts.CanOverrideDefaultCast(target,source) &&
+            d::BoundCastExpression::CastIsInvertible(source,target);
+    });
+    return result;
+}
 std::optional<d::Value> CatalystExpressionCompiler::unwrap_decimal_literal(
         const execution::PlanningBorrow<const c::Cast> &conversion,
         const execution::PlanningBorrow<const c::Literal> &literal) const {
-    // CastCanThrow conservatively marks DECIMAL targets as throwable. Prove
-    // just this builtin widening edge; never suppress errors in its input.
-    if (!conversion || !literal || !conversion->binding_matches_input() || conversion->is_try_cast() ||
-            !conversion->deterministic() || conversion->child()->throwable() || conversion->child()->foldable() ||
-            !conversion->native_binding()->null_intolerant || literal->value().IsNull()) return {};
+    if (!literal || literal->value().IsNull() || !is_lossless_decimal_widening(conversion)) return {};
     const auto source=conversion->child()->data_type(), target=conversion->data_type();
-    if (source.id()!=d::LogicalTypeId::DECIMAL || target.id()!=d::LogicalTypeId::DECIMAL ||
-            source.HasAlias() || target.HasAlias() || source.EqualsIncludingCollation(target) ||
-            !target.EqualsIncludingCollation(literal->data_type())) return {};
+    if (!target.EqualsIncludingCollation(literal->data_type())) return {};
     std::optional<d::Value> result;
     connection_.context->RunFunctionInTransaction([&] {
         const auto &casts=d::CastFunctionSet::Get(*connection_.context);

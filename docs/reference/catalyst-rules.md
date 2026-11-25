@@ -1134,11 +1134,15 @@ Comparison 按固定 Spark Boolean getRange 的0/1端点机制，内部非整数
 
 依据复用固定 Spark Boolean canUnwrapCast/getRange、SPARK-36607 和 simplifyIn，以及本批核读固定 DuckDB v2.0.0 numeric_casts.cpp 的bool→FLOAT/DOUBLE NumericTryCast dispatch及已有ValueOperations机制。新增FLOAT/DOUBLE两目标的六比较双方向、非整数/NaN/±Inf/±0/NULL与IN/InSet/NOT矩阵，检查实际改写、输出、绑定、source引用及固定点，补缺range服务和非法关系反例。只编写未编译/运行；Decimal及unsigned仍未纳入，默认排除不变，不宣称生产SQL路径已验收。
 
-Decimal→Decimal 的首批候选仅支持无损扩宽、常量精确往返的六比较与双方向。native unwrap_decimal_literal 直接复用固定 DuckDB CastIsInvertible 的 scale 不缩小/整数位容量不减少约束，并在同一查询中排除正反自定义 Cast，以 TryCastAs 窄化及往返、ValueOperations::Equals 证明常量可精确表示；不复制 Spark Decimal 运算或舍入内核。NULL、TRY、同型 Cast、非精确/溢出常量及未知域保持原式，IN/InSet、Boolean→Decimal 另列后续。
+Decimal→Decimal 的首批候选仅支持无损扩宽、常量精确往返的六比较与双方向。native unwrap_decimal_literal 直接复用固定 DuckDB CastIsInvertible 的 scale 不缩小/整数位容量不减少约束，并在同一查询中排除正反自定义 Cast，以 TryCastAs 窄化及往返、ValueOperations::Equals 证明常量可精确表示；不复制 Spark Decimal 运算或舍入内核。NULL、TRY、同型 Cast、非精确/溢出常量及未知域保持原式，IN/InSet 的后续候选见下段，Boolean→Decimal 仍列后续。
 
 固定 DuckDB CastCanThrow 对不同类型的 DECIMAL 目标保守返回 true，因此本路径不修改该全局标记，也不简单取消 throw 门禁：仅在原比较已绑定/确定、比较算子自身不抛错、source 不抛错及 native 独立证明这个 builtin widening edge 后，移除该 Cast。新比较必须重新取得原生绑定、同一类与原 operand 身份，结果仍要求 nonthrowing。缺少可选服务保留原式；证明类型损坏、绑定或服务错误明确传播。
 
 依据为固定 Spark simplifyNumericComparison 的 Decimal 精确 roundtrip（无范围信息时不作 min/max 常量折叠）及固定 DuckDB bound_cast_expression.cpp 的 CastIsInvertible/CastCanThrow、comparison_simplification.cpp 的 Decimal constant roundtrip。新增三组跨存储宽度的六比较×双方向、NULL及正负值原生向量对照，补非精确/溢出常量、scale/容量缩小、TRY、来源错误、独立比较错误事实、缺服务、无效证明及正反自定义 Cast 不调用案例；代码和断言未编译/运行，不把原 SimplifyCasts 的 Decimal 链历史证据当成本规则验证。默认排除不变，来源表达式/算子其它错误及生产执行未由此证明。
+
+Decimal IN/InSet 现另接 DecimalQualification（native is_lossless_decimal_widening），与单常量无法精确表示的 nullopt 明确分开。仅在列资格、原生成员算子 can_throw=false、source nonthrowing、非空 literal-only/常量集合均成立后，复用 DecimalLiteral 精确往返筛选；NULL 不调用常量服务但仍要求列资格。不能通过放松整个表达式 throwable 开放其它域：仅独立消除已证明安全的 Decimal Cast，比较/成员自身和来源错误仍保留。
+
+精确项窄化，舍入/超界项剔除；NULL、IN 重复项、InSet常量描述身份与 legacy 快照沿既有 native binder 重建/校验，空集保持原式，全部不可表示且无 NULL 仍用 falseIfNotNull。依据复用固定 Spark simplifyIn 与 DuckDB CastIsInvertible/Decimal roundtrip/IN 三值执行，未新增Decimal计算。新增三类宽度×两legacy×IN/InSet/NOT、NULL-only/重复/非精确/溢出/混合/空集向量对照，检查资格分离、绑定、source引用和固定点；缺列服务与列资格异常单列反例。仅编写未编译/运行，默认排除不变；Boolean→Decimal、非精确比较调整及生产执行继续独立处理。
 
 ## SimplifyCasts
 
