@@ -706,6 +706,15 @@ void inner_join_profile(Fixture &f) {
             check(output[i]->with_qualifier({})->fast_equals(*left->output()[i]->with_qualifier({})),
                 "existence optimizer changed left identity/type/nullable");
     }
+    const auto right_outer=node<c::Join>(left,right,node<c::RightOuter>(),equality);
+    validate_native_optimizer_read_plan(*f.connection,right_outer,c::OptimizerReadPhase::Before);
+    const auto optimized_right=optimizer->execute(right_outer);
+    validate_native_optimizer_read_plan(*f.connection,optimized_right,c::OptimizerReadPhase::After);
+    const auto right_output=right_outer->output(),optimized_right_output=optimized_right->output();
+    check(right_output.size()==optimized_right_output.size(),"RightOuter optimizer changed output width");
+    for(size_t i=0;i<right_output.size();++i)
+        check(right_output[i]->with_qualifier({})->fast_equals(*optimized_right_output[i]->with_qualifier({})),
+            "RightOuter optimizer changed identity/type/nullable");
     const auto unsupported_outer=node<c::Join>(left,right,node<c::FullOuter>(),equality);
     for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After})
         rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,unsupported_outer,phase);});
