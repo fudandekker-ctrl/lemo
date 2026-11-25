@@ -153,6 +153,10 @@ DUCKDB_SOURCE_HEADERS = {
         '43fcfe52cf1a09f2aa077037cb7ccfd4c20ab4063d6df457426c1de635a502fe',
     'third_party/yyjson/include/yyjson_memory.hpp':
         '4a12382e02bbac5b11350f571064d0fef233159cc7457c44486f02562e7192fe',
+    'third_party/fmt/include/fmt/format.h':
+        'd46b3545a555e6504e67649d251fc9e0d0b73451bc605e8321be6265cabb562b',
+    'third_party/fmt/include/fmt/core.h':
+        'cf340ee9da54079e1646ae1627edcc186028e806958cd18ebc13f6b593beb416',
 }
 
 

@@ -777,7 +777,7 @@ class Contracts(unittest.TestCase):
         import re
         import bootstrap_duckdb_cancel as adapter
         cmake = (Path(__file__).resolve().parents[1] / 'CMakeLists.txt').read_text()
-        explicit = set(re.findall(r'\$\{DUCKDB_ROOT\}/source/([^"$]+\.hpp)', cmake))
+        explicit = set(re.findall(r'\$\{DUCKDB_ROOT\}/source/([^"$]+\.h(?:pp)?)', cmake))
         json_headers = re.search(r'foreach\(JSON_NATIVE_HEADER\s+([^)]*)\)', cmake)
         self.assertIsNotNone(json_headers)
         required = explicit | set(json_headers.group(1).split())
@@ -785,6 +785,13 @@ class Contracts(unittest.TestCase):
         self.assertTrue(required)
         exports = set(native_package.DUCKDB_SOURCE_HEADERS)
         self.assertLessEqual(required, exports)
+        # json_common.hpp -> cast_helpers.hpp -> fmt/format.h -> fmt/core.h.
+        # These are DuckDB's renamed duckdb_fmt declarations, not system fmt.
+        fmt_headers = {'third_party/fmt/include/fmt/format.h',
+                       'third_party/fmt/include/fmt/core.h'}
+        self.assertLessEqual(fmt_headers, exports)
+        self.assertLessEqual(fmt_headers, required)
+        self.assertIn('"${DUCKDB_ROOT}/source/third_party/fmt/include"', cmake)
         receipt_headers = {path.removeprefix('source/') for path in adapter.outputs('libduckdb')
                            if path.startswith('source/') and path.endswith('.hpp')}
         self.assertLessEqual(receipt_headers, exports)
@@ -815,14 +822,19 @@ class Contracts(unittest.TestCase):
                     native_package.stage_duckdb_core_headers(producer, target)
             for relative, data in headers.items():
                 self.assertEqual((target / 'source' / relative).read_bytes(), data)
-            exported = target / 'source' / aggregate
             self.assertEqual(archive.read_bytes(), before)
             self.assertEqual(list(producer.iterdir()), [archive])
             expected = {'purpose': 'fixed builtin header export'}
             native_package.seal(target, expected)
             self.assertTrue(native_package.verify(target, expected))
-            exported.chmod(0o644); exported.write_bytes(b'corrupted'); exported.chmod(0o444)
-            self.assertFalse(native_package.verify(target, expected))
+            for relative in (aggregate, 'third_party/fmt/include/fmt/format.h',
+                             'third_party/fmt/include/fmt/core.h'):
+                with self.subTest(corrupted=relative):
+                    exported = target / 'source' / relative
+                    exported.chmod(0o644); exported.write_bytes(b'corrupted'); exported.chmod(0o444)
+                    self.assertFalse(native_package.verify(target, expected))
+                    exported.chmod(0o644); exported.write_bytes(headers[relative]); exported.chmod(0o444)
+                    self.assertTrue(native_package.verify(target, expected))
 
     def test_core_builtin_headers_reject_bad_sources_before_export(self):
         import io

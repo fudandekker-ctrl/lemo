@@ -106,7 +106,9 @@ foreach(JSON_NATIVE_HEADER
     extension/json/include/json_functions.hpp
     extension/json/include/json_common.hpp
     third_party/yyjson/include/yyjson.hpp
-    third_party/yyjson/include/yyjson_memory.hpp)
+    third_party/yyjson/include/yyjson_memory.hpp
+    third_party/fmt/include/fmt/format.h
+    third_party/fmt/include/fmt/core.h)
   if(NOT EXISTS "${DUCKDB_ROOT}/source/${JSON_NATIVE_HEADER}")
     message(FATAL_ERROR "Prepare matching JSON builtin headers through python3 scripts/prepare_dev.py")
   endif()
@@ -133,7 +135,8 @@ lemo_module(lemo_catalyst_duckdb src/native_planning/catalyst_decimal_aggregates
 target_link_libraries(lemo_catalyst_duckdb PUBLIC lemo_catalyst_expressions lemo_duckdb_semantics)
 target_include_directories(lemo_catalyst_duckdb SYSTEM PRIVATE
   "${DUCKDB_ROOT}/source/extension/json/include"
-  "${DUCKDB_ROOT}/source/third_party/yyjson/include")
+  "${DUCKDB_ROOT}/source/third_party/yyjson/include"
+  "${DUCKDB_ROOT}/source/third_party/fmt/include")
 set(LEMO_BOOST_ROOT "" CACHE PATH "Verified standalone Boost.Multiprecision/Config snapshot")
 if(NOT EXISTS "${LEMO_BOOST_ROOT}/include/boost/multiprecision/cpp_int.hpp" OR
    NOT EXISTS "${LEMO_BOOST_ROOT}/include/boost/config.hpp")
