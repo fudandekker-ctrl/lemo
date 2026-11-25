@@ -118,7 +118,10 @@ void scan_filter_project(d::Connection &connection) {
     auto duplicates=query;test::query_outputs(duplicates,{{"duplicate",text},{"duplicate",key}});rejects([&] { build_catalyst_query(connection,duplicates); },"invalid/duplicate column");
     auto nary=query;auto conjunction=std::make_shared<BoundExpression>(*query.native_blocks[0].filter);conjunction->kind=ExpressionKind::And;conjunction->name.clear();conjunction->children={query.native_blocks[0].filter,query.native_blocks[0].filter,query.native_blocks[0].filter};nary.native_blocks[0].filter=conjunction;rejects([&] { build_catalyst_query(connection,nary); },"boolean arity");
     auto scalar_query=query;test::query_outputs(scalar_query,{{"sum",arithmetic_expression(ExpressionKind::Add,key,integer_expression(1))}});rejects([&] { build_catalyst_query(connection,scalar_query); },"scalar family");
-    auto unsupported=query;unsupported.native_blocks[0].order.push_back({key,false,false});rejects([&] { build_catalyst_query(connection,unsupported); },"positive LIMIT");
+    auto ordered=query;ordered.native_blocks[0].order.push_back({key,false,false});
+    const auto sort=planning_cast<const c::Sort>(build_catalyst_query(connection,ordered));
+    check(sort && sort->global() && sort->resolved() && planning_cast<const c::Project>(sort->child()),
+        "scan/filter/project accepts ordinary global ORDER BY without LIMIT");
 }
 void terminal_clauses(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
