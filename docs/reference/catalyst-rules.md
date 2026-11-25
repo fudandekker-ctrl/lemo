@@ -1104,13 +1104,17 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 
 这条服务不扩大已有 safe_numeric_widening：固定 DuckDB v2.0.0 BoundCastExpression::CastIsInvertible 对浮点返回 false，而 comparison_simplification.cpp 独立使用 IsLosslessIntegralToFloatingCast。新服务在同一查询上下文中先排除正反两条自定义 Cast 注册，再通过原生 Value::TryCastAs 严格窄化和往返，用 DuckDB ValueOperations::Equals 核对常量；不执行未使用的自定义 bind callback，不以 C++ 浮点比较/舍入替代引擎。返回合法源类型 Literal 后，六种比较仍经 ComparisonBinder 重绑，保留原左右次序和单次 source 引用。FLOAT→DOUBLE 的无损资格还覆盖原生 NaN、无穷和正负零；值比较使用固定原生 NaN/zero 语义，不把 IEEE 的 C++ `NaN == NaN` 当作判据。
 
-采用 Spark 固定规则 simplifyNumericComparison 的精确往返（cmp==0）机制及对应 suite 的可精确表示常量、FLOAT 特殊值和 SPARK-39476 精度排除依据；尚未迁移 cmp!=0 的操作符舍入调整及浮点端点专门形状。Comparison 的精度有损或往返失败保留原式，不折为常量；浮点 IN/InSet 的后续筛选机制见下段。配套案例仍在 catalyst_simplify_casts 中，覆盖六对×六比较×双方向的 NULL/NaN/±Inf/±0/边界值原生向量对照，以及非精确常量、有损列类型、自定义正反 Cast 未调用、伪证据类型和服务错误。代码与新增断言未编译/运行；完整默认批次、生产 SQL/Task、多分区及动态求值次数未验证，默认排除保持不变。
+采用 Spark 固定规则 simplifyNumericComparison 的精确往返（cmp==0）机制及对应 suite 的可精确表示常量、FLOAT 特殊值和 SPARK-39476 精度排除依据；浮点端点专门形状尚未迁移；有限非精确常量的 cmp!=0 调整见下段。Comparison 的精度有损或往返失败保留原式，不折为常量；浮点 IN/InSet 的后续筛选机制见下段。配套案例仍在 catalyst_simplify_casts 中，覆盖六对×六比较×双方向的 NULL/NaN/±Inf/±0/边界值原生向量对照，以及非精确常量、有损列类型、自定义正反 Cast 未调用、伪证据类型和服务错误。代码与新增断言未编译/运行；完整默认批次、生产 SQL/Task、多分区及动态求值次数未验证，默认排除保持不变。
 
 浮点 IN/InSet 候选现复用上述六个类型对。额外引入独立 FloatingQualification，由同一查询的 native `is_lossless_floating_widening` 证明列侧域；不能将 FloatingLiteral 的 nullopt 同时解释为列未合格和常量不可表示。只有列资格与常量服务均存在且列资格成立，才把 nonnull 常量交给精确往返服务：可表示项转为源类型 Literal，不可表示项剔除；NULL 转为源类型 typed NULL 且不调用常量服务。两项服务须来自同一 NativePlanningConnection 语义快照；自定义正反 Cast、lossy INTEGER→FLOAT/BIGINT→FLOAT/DOUBLE、缺服务、非 literal 列表保持整个原式。内部/绑定错误不吞掉，不能当作“无匹配项”。
 
 FLOAT→DOUBLE 保留可匹配的 NaN、±Inf、±0 及可表示边界值；整数→浮点的列不产生 NaN/Inf，这些列表项可在列资格成立后作为不可匹配项剔除。NULL、IN 重复项、InSet 原生常量描述身份、legacy 快照、空集保留和全部不可表示时 falseIfNotNull 的机制与整数分支共用，仍只生成一个 source 求值位置。采用固定 Spark simplifyIn 的精确 roundtrip 筛选及 SPARK-39896 案例，复用此前核读的固定 DuckDB 原生 Cast/Equals/IN 执行和本项目 native binder；没有复制 C++ 浮点匹配或散列内核。
 
 新增向量对照案例覆盖六类型对×两 legacy×IN/InSet/NOT、NULL-only、NaN/Inf/±0/denormal、重复/混合/全不可表示/空列表，检查实际发生改写、source 静态引用、绑定及固定点；另核对有损列的 exact-looking/NULL-only 列表、缺列资格、false 资格不调用常量服务、NULL-only 不调用常量服务、无效证明类型及服务错误。跨服务配置使用新计划，避免复用 ineffective-rule 标记。只编写未编译/运行，不宣称动态 volatile 调用计数、默认组合或生产 Task 已验证；默认排除继续保留。
+
+有限非精确常量的 Comparison 调整已形成候选：新增 query-native rounded_floating_literal 服务，沿原六个无损类型对及正反 builtin Cast 资格，拒绝非有限输入常量；由 DuckDB TryCastAs 得到非 NULL 窄化值和往返值，以 ValueOperations 的顺序比较返回 compare(original,roundtrip)=-1/+1。精确服务仍先执行，非精确服务缺失/转换失败时保留原式；NaN/±Inf 输入继续走原精确路径或保留，不扩日期/Decimal。有限输入窄化到浮点无穷若原生允许，按原生往返顺序处理，不用 C++ 实现舍入。
+
+采用固定 Spark simplifyNumericComparison 的 cmp<0/cmp>0 分支：向上舍入时 >/>= 改 >=、</<= 改 <；向下舍入时 >/>= 改 >、</<= 改 <=，反向比较还原 operand 方向。等值改 falseIfNotNull，NULL-safe equality 仅在已有 deterministic/nonthrowing 资格下改 false；生成比较重新绑定并检查请求类/operand/资格。错误方向、证明类型和服务错误不能当作不适用而吞掉。新增案例覆盖六类型对、六比较、双向及正负阈值的原生向量对照、输出身份及固定点；仅编写，未编译/运行，默认排除不变。此服务不用于 IN/InSet，成员仍只保留精确往返项。
 
 ## SimplifyCasts
 
