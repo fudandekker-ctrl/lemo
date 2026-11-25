@@ -70,6 +70,27 @@ struct State {
     size_t registrations = 0, failures = 0;
     std::vector<NativeResultPartitionReceipt> receipts;
     std::exception_ptr throw_on_success, failure;
+    int32_t throw_index = 0;
+    size_t observer_created = 0, observer_destroyed = 0;
+    bool terminal_order_valid = true;
+    std::vector<std::pair<std::optional<NativeResultActionPublication>, std::exception_ptr>> terminals;
+    std::exception_ptr throw_on_terminal;
+};
+class ResultObserver final : public NativeResultActionObserver {
+public:
+    explicit ResultObserver(std::shared_ptr<State> state) : state_(std::move(state)) { ++state_->observer_created; }
+    ~ResultObserver() override { ++state_->observer_destroyed; }
+    void finished(std::optional<NativeResultActionPublication> receipt, std::exception_ptr error) override {
+        if (const auto job = state_->job.lock()) {
+            state_->terminal_order_valid = state_->terminal_order_valid && job->final_stage->job_ids.empty();
+            if (receipt) state_->terminal_order_valid = state_->terminal_order_valid &&
+                job->num_finished == job->num_partitions && state_->receipts.size() == size_t(job->num_partitions);
+        }
+        state_->terminals.emplace_back(std::move(receipt), error);
+        if (state_->throw_on_terminal) std::rethrow_exception(state_->throw_on_terminal);
+    }
+private:
+    std::shared_ptr<State> state_;
 };
 class Listener final : public s::JobListener {
 public:
@@ -87,7 +108,7 @@ public:
             for (const auto &parent : result->parents) check(parent->job_ids.empty(), "source parent membership removed before last listener");
         }
         state_->receipts.push_back(receipt);
-        if (state_->throw_on_success && index == 0) std::rethrow_exception(state_->throw_on_success);
+        if (state_->throw_on_success && index == state_->throw_index) std::rethrow_exception(state_->throw_on_success);
     }
     void job_failed(std::exception_ptr error) override {
         check(bool(error), "failure listener retains exact exception");
@@ -112,7 +133,7 @@ struct Fixture {
     std::shared_ptr<NativeJobCompilation> compilation;
     std::shared_ptr<State> state = std::make_shared<State>();
     std::unique_ptr<NativeJobExecution> owner;
-    Fixture() {
+    explicit Fixture(bool observe_result = true) {
         plan = test::native_shuffle_tasks({"a", "b"}, 2);
         for (auto &stage : plan.stages) for (auto &task : stage.tasks) {
             task.partition_id = task.id;
@@ -136,6 +157,8 @@ struct Fixture {
         compilation->stages = {{10, 0, 0, 1, 79, provenance, {}}, {11, 1, 0, {}, {}, provenance, {10}}};
         compilation->registered = [state = state](const auto &job) { state->job = job; ++state->registrations; };
         compilation->make_listener = [state = state] { return std::make_shared<Listener>(state); };
+        if (observe_result)
+            compilation->make_result_observer = [state = state] { return std::make_unique<ResultObserver>(state); };
         owner = std::make_unique<NativeJobExecution>(compilation, snapshot, outputs, AsyncLogFile{});
     }
     ~Fixture() { owner->close({}); outputs->retire(); outputs->release(); }
@@ -195,6 +218,96 @@ void success_and_selection() {
     f.owner->published(publication, false);
     check(f.state->receipts.size() == 2 && f.state->registrations == 1, "publication and registration are not duplicated during retry");
 }
+void result_action_terminal_handoff() {
+    {
+        Fixture f(false);
+        const auto job = f.begin();
+        f.owner->prepare_result(f.snapshot, f.complete());
+        f.owner->published({0, std::string(64, 'b')}, false);
+        f.owner->close({});
+        check(!f.owner->action_failure() && f.state->observer_created == 0 && f.state->terminals.empty() &&
+            job->num_finished == 2 && f.state->receipts.size() == 2, "absent optional observer preserves original source completion");
+    }
+    for (bool remote : {false, true}) {
+        Fixture f;
+        const auto job = f.begin();
+        f.owner->prepare_result(f.snapshot, f.complete());
+        check(f.state->observer_created == 1 && f.state->terminals.empty(), "one execution-local observer, no early action success");
+        const FileFingerprint receipt{77, std::string(64, 'e')};
+        f.owner->published(receipt, remote);
+        check(f.state->terminals.size() == 1 && f.state->terminal_order_valid && !f.state->terminals[0].second,
+            "action success follows every original listener and source Job cleanup");
+        const auto &publication = f.state->terminals[0].first;
+        check(publication && publication->definition == f.snapshot && publication->stage_round == 1 &&
+            publication->remote == remote && publication->publication.sha256 == receipt.sha256 &&
+            publication->publication.bytes == receipt.bytes, "terminal receipt retains actual native publication identity");
+        check(f.state->observer_destroyed == 0, "publication notification does not release the external observer");
+        f.owner->published(receipt, remote);
+        f.owner->close({}); f.owner->close({});
+        check(f.state->terminals.size() == 1 && f.state->observer_destroyed == 1 && job->num_finished == 2,
+            "post-detach close releases observer once without repeating success");
+    }
+    for (int32_t index : {0, 1}) {
+        Fixture f;
+        const auto job = f.begin();
+        const auto expected = std::make_exception_ptr(std::runtime_error("original listener error"));
+        f.state->throw_on_success = expected; f.state->throw_index = index;
+        f.compilation->action_failed = [](std::exception_ptr) { throw std::runtime_error("diagnostic callback error"); };
+        f.owner->prepare_result(f.snapshot, f.complete());
+        f.owner->published({0, std::string(64, 'a')}, false);
+        check(f.state->terminals.size() == 1 && f.state->terminal_order_valid &&
+            f.state->terminals[0].first && f.state->terminals[0].second == expected &&
+            f.owner->action_failure() == expected && job->num_finished == 2,
+            "first or final listener error reaches action observer without revoking publication");
+        f.owner->close(expected);
+        check(f.state->terminals.size() == 1 && f.state->observer_destroyed == 1,
+            "listener/action diagnostic errors do not repeat terminal observation");
+    }
+    {
+        Fixture f;
+        const auto job = f.begin();
+        const auto expected = std::make_exception_ptr(std::runtime_error("execution cancelled before publication"));
+        f.owner->close(expected);
+        check(f.state->terminals.size() == 1 && !f.state->terminals[0].first &&
+            f.state->terminals[0].second == expected && f.state->terminal_order_valid && job->num_finished == 0,
+            "unpublished execution failure arrives after source unlink with exact error");
+    }
+    {
+        Fixture f; // Construction may be followed by close before any source Job begins.
+        f.owner->close({});
+        check(f.state->terminals.size() == 1 && !f.state->terminals[0].first && f.state->terminals[0].second &&
+            f.state->observer_destroyed == 1, "incomplete error-free close is a prepared failure, never success");
+        try { std::rethrow_exception(f.state->terminals[0].second); }
+        catch (const std::runtime_error &error) {
+            check(std::string(error.what()) == "native Result action closed before publication", "prepared close failure identity");
+        }
+    }
+    {
+        Fixture f;
+        const auto job = f.begin();
+        f.owner->published({0, "invalid"}, false);
+        const auto expected = f.owner->action_failure();
+        check(expected && f.state->terminals.empty(), "invalid publication records action error without claiming a result");
+        f.owner->close({});
+        check(f.state->terminals.size() == 1 && !f.state->terminals[0].first &&
+            f.state->terminals[0].second == expected && job->num_finished == 0,
+            "publication validation failure cannot strand the terminal observer");
+    }
+    {
+        Fixture f;
+        const auto job = f.begin();
+        const auto expected = std::make_exception_ptr(std::runtime_error("terminal observer error"));
+        f.state->throw_on_terminal = expected;
+        f.owner->prepare_result(f.snapshot, f.complete());
+        f.owner->published({0, std::string(64, 'f')}, false);
+        check(f.state->terminals.size() == 1 && f.state->terminals[0].first &&
+            f.owner->action_failure() == expected && job->num_finished == 2,
+            "observer exception is an action failure and cannot reverse publication");
+        f.owner->close(expected);
+        check(f.state->terminals.size() == 1 && f.state->observer_destroyed == 1,
+            "throwing observer is not retried and stays owned until explicit close");
+    }
+}
 void listener_and_terminal_cleanup() {
     {
         Fixture f;
@@ -232,6 +345,6 @@ void listener_and_terminal_cleanup() {
 }
 }
 int main() {
-    try { success_and_selection(); listener_and_terminal_cleanup(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
+    try { success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

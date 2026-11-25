@@ -19,6 +19,21 @@ class LocalProperties;
 class StageOutputTracker;
 struct Materialization;
 
+// Observes the original native action, not QueryService cursor/archive or table
+// transaction publication. A receipt may coexist with a listener/action error:
+// the committed result is never revoked by that error.
+struct NativeResultActionPublication {
+    std::shared_ptr<const ExecutionPlanSnapshot> definition;
+    uint64_t stage_round = 0;
+    FileFingerprint publication;
+    bool remote = false;
+};
+class NativeResultActionObserver {
+public:
+    virtual ~NativeResultActionObserver() = default;
+    virtual void finished(std::optional<NativeResultActionPublication>, std::exception_ptr) = 0;
+};
+
 // A source Stage may share an execution Stage with another source Shuffle.
 // The source identity and the selected EP coordinates remain explicit.
 struct NativeCompiledStage {
@@ -39,6 +54,9 @@ struct NativeJobCompilation {
     std::function<std::shared_ptr<scheduler::JobListener>()> make_listener;
     std::function<void(const std::shared_ptr<const scheduler::ActiveJob> &)> registered;
     std::function<void(std::exception_ptr)> action_failed;
+    // Each execution owns its observer until explicit post-detach close, even
+    // after terminal notification. No observer is stored in qualified RDD cores.
+    std::function<std::unique_ptr<NativeResultActionObserver>()> make_result_observer;
 };
 
 // Metadata delivered after the existing publication fence has committed.

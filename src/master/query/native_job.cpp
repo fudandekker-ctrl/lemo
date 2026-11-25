@@ -139,7 +139,9 @@ struct NativeJobExecution::Impl {
     std::shared_ptr<const Materialization> prepared;
     std::shared_ptr<const ExecutionPlanSnapshot> prepared_definition;
     std::vector<std::shared_ptr<const ResultManifest>> prepared_results;
-    std::exception_ptr action_error;
+    std::exception_ptr action_error, incomplete_action_error;
+    std::shared_ptr<NativeResultActionObserver> result_observer;
+    bool action_notified = false;
     bool closed = false, publication = false;
 
     void event(const char *name) noexcept {
@@ -153,6 +155,15 @@ struct NativeJobExecution::Impl {
             try { compilation->action_failed(error); }
             catch (...) { event("native_job_action_failure_observer_failed"); }
         }
+    }
+    void finish_action(std::optional<NativeResultActionPublication> receipt, std::exception_ptr error) noexcept {
+        if (action_notified || !result_observer) return;
+        // Delivery bookkeeping only: Job, DAG, selected Attempts and result
+        // publication have already been decided by their original owners.
+        action_notified = true;
+        const auto observer = result_observer; // Remains alive across a reentrant close.
+        try { observer->finished(std::move(receipt), error); }
+        catch (...) { action_failed(std::current_exception()); }
     }
     s::Stage::Ptr ensure_stage(int32_t id, const std::shared_ptr<const ExecutionPlanSnapshot> &snapshot,
         uint32_t execution_stage, std::set<int32_t> &visiting) {
@@ -229,6 +240,14 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     const auto &result = *impl_->definitions.at(impl_->compilation->result_stage);
     require(!result.exchange && !result.shuffle_id && result.execution_stage == impl_->initial->plan().result_stage &&
         result.output_port == impl_->initial->plan().result_port, "native Result Stage mapping differs from execution result");
+    if (impl_->compilation->make_result_observer) {
+        // Prepare the incomplete-close error before any producer escapes. A
+        // noexcept close never allocates an exception or invents success.
+        impl_->incomplete_action_error = std::make_exception_ptr(
+            std::runtime_error("native Result action closed before publication"));
+        impl_->result_observer = impl_->compilation->make_result_observer();
+        require(bool(impl_->result_observer), "native Result action observer factory returned null");
+    }
 }
 NativeJobExecution::~NativeJobExecution() {
     if (impl_ && !impl_->closed) {
@@ -359,6 +378,18 @@ void NativeJobExecution::published(const FileFingerprint &receipt, bool remote) 
             catch (...) { impl_->action_failed(std::current_exception()); }
         }
     }
+    // The final listener can still fail after JobEnd. Observe only after every
+    // original callback attempt, outside scheduler locks and after publication.
+    if (!impl_->result_observer || impl_->action_notified) return;
+    try {
+        impl_->finish_action(NativeResultActionPublication{std::move(definition), round, receipt, remote},
+            impl_->action_error);
+    } catch (...) {
+        // Receipt allocation may fail after durable publication. Preserve that
+        // publication and deliver the existing first action failure instead.
+        impl_->action_failed(std::current_exception());
+        impl_->finish_action({}, impl_->action_error);
+    }
 }
 void NativeJobExecution::close(std::exception_ptr error) noexcept {
     if (impl_->closed) return;
@@ -373,6 +404,11 @@ void NativeJobExecution::close(std::exception_ptr error) noexcept {
             catch (...) { impl_->action_failed(std::current_exception()); }
         }
     }
+    impl_->finish_action({}, error ? error :
+        (impl_->action_error ? impl_->action_error : impl_->incomplete_action_error));
+    // Only this explicit post-detach fence may release an observer's external
+    // planning handles; terminal notification alone is not a drain proof.
+    impl_->result_observer.reset();
     impl_->job_stages.clear();
     impl_->prepared_results.clear(); impl_->prepared.reset(); impl_->prepared_definition.reset();
     impl_->event(error ? "native_job_closed_failure" : "native_job_closed");
