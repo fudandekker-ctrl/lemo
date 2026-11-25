@@ -1015,3 +1015,35 @@ typed SQLConf 增加 skewJoin.enabled（3.0.0、默认 true）、skewedPartition
 具体 controller 的 copy_with_input_plan、Session 的 adaptive_subquery_preparations(context)、defaultParallelism 和 collection backend 为必要内部适配依赖，默认缺失 throws；没有用空/缩减准备组代替尚缺的 InsertAdaptiveSparkPlan。copy 包装核对新身份、输入/初始 executedPlan、共享 context、isSubquery、columnar 和无活动/最终 action 状态。当前仅夹具提供具体 copy、Aggregate 规划和子查询包装规则，不能据此宣称生产 controller 或完整 AQE 已安装。后续仍须补完整入口/预处理/post-stage/native provider 以及真实完成回调与 EP revision 交接。
 
 spark_query_stage 夹具补三分支、开关、同 context、新 predicate 状态、缺执行 backend 拒绝、五规则与扩展顺序/实例保留及跨 frame GC；reuse_exchange_and_subquery 夹具补具体节点提交一次/完成结果保留、row limit、广播输出/结果形状、canonical 名称及 native backing 的最后根释放。它们只提供明确 fixture provider，不冒称真实广播提取或子查询计算。所有新增断言未编译、未执行，未运行 --list、文档/模块检查器或回归，无本次运行报告；无性能结论。
+
+
+<a id="adaptive-production-integration-scope"></a>
+### 生产 controller 接入边界（范围已确认，接入进行中）
+
+本节范围已由用户确认；候选准入与 Coordinator 分流首批代码已接，完整生产 controller/observer/backend 尚未安装，生产门禁未放开。前述规则/节点实现与本节生产安装分开计证。固定依据仍为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读 InsertAdaptiveSparkPlan.scala 的 applyInternal/shouldApplyAQE/supportAdaptive/buildSubqueryMap/compileSubquery，以及 AdaptiveSparkPlanExec.withFinalPlanUpdate 的阶段提交、完成事件发布和失败清理。源 controller 使用同一 context 递归准备子查询，完成回调只入队，controller 按事件更新其所创建 Stage 的 result/error 后重规划；不是另一 observer 再创建同一 Exchange 的 Stage。
+
+**当前主链接缝。** `cli/native_aqe_observer.cpp::ObserverState.fresh/observe` 为真实 Exchange 自行创建 ShuffleQueryStageExec，建立 submission/outcome 并发布 completion；原生 generation 失效会撤销 map-size 可用性，下次物化创建新 Stage。`master/query/coordinator.cpp` 在 DAG 完成回调调用 observer，并通过 `AdaptivePlanState.prepare_revision` 进入现有 native 候选选择，再以 `commit_revision` 将同一已验收快照交给 DAG/OutputTracker/Coordinator 安装。直接把新 AdaptiveSparkPlanExec 插在旁边，会形成不同 Stage/publication 和不同候选决策链。`NativeReadSession` 当前提供 native batch profile，`native_preparations.cpp` 明确拒绝 adaptive/subquery；`NativeSparkPlanRDDBackend` 尚无实际 collection provider。不能仅删除这些拒绝或增加成功占位方法就称接入完成。
+
+**拟纳入的最小完整范围。** 这一步必须同时修改 entry/session/backend、原 observer、Coordinator 及 AdaptivePlanState 的候选交接，属于主执行路径和内部公共合同的接入：
+
+1. 接入具体 controller、InsertAdaptiveSparkPlan/子查询准备和原生 post-stage 适配；由 query/result-action 生命周期保留其外部根。子查询沿同一 context，复制建立新的 wrapper 局部状态；不能保留跨 frame Borrow 或在 planning owner 同步执行 Job。
+2. Spark 路径只有 controller 创建 Stage/接收 completion。observer 转为原生真实 materialization 的认证与投递适配，不为同一 Spark 查询另建可发布 Stage；旧非 Spark 路径保留自己的现有入口。OutputTracker 继续唯一选择 Attempt/输出，observer/controller 都不新增选择权威。
+3. Spark controller 唯一决定 PP 重规划与成本采用；其候选经既有 native lowering 形成 EP 候选，交 AdaptivePlanState 统一 admission/当前版本和 generation 围栏，再沿原 commit_revision 安装。相同 Spark 查询不同时运行原 native 候选选型；保留 AdaptivePlanState/DAG/OutputTracker/Coordinator 的安装、预算和未启动任务约束，不在 wrapper 自行安装 EP。
+4. 普通子查询 collect/take 和广播键 projection/必要 DISTINCT 由真实 native 执行提供。复用现有 PlanningJobExecutor/执行线程与 managed continuation 的运行位置，完成后回同一 owner 保存 CollectedSubqueryResult；广播复用必须来自同一实际广播物化，不能为了补结果另跑 build 查询或复制出第二份广播状态。不把 Range sampling 的专用文本键编解码扩成通用结果 codec。
+5. 取消、失败、query close 和 generation 失效必须覆盖两侧：关闭实际工作并交 source failure 路径，撤销旧统计/读取资格，晚到事件不得发布给新 action。现有 observer 的 generation 行为与 source Stage/cache 的衔接仍需在实现时逐项核实；本方案不授权通过静默沿用旧 Stage 结果或削弱现有恢复校验来绕过该缺口。
+
+最小替代方案是仅继续翻译入口/准备规则并保持生产拒绝，但它不完成本次生产接入目标。上述主链接入需独立静态审查，并补写单次发布/决策、同 context 子查询、collect 空/NULL/重复/多列、关闭/取消/失败/失效与晚事件、优化关闭的合法原计划及 EP 版本围栏断言；当前约束仍为不编译、不运行测试或检查器，故不能形成运行验收结论。本节没有新增 wire、执行阶段或恢复权威的方案；如实际接线需要这些扩展，仍须单独说明证据和影响。
+
+
+<a id="source-adaptive-revision-admission"></a>
+### Source 候选与唯一 EP 准入（代码已接，未编译/运行）
+
+沿上述已确认接入边界，新增内部 `SourceAdaptiveRevision` 保存源候选、其精确 base snapshot、声明的 computation 变更 Stage 和实际 selected Materialization snapshot。它只是候选输入，不是可自行签发的选中输出或安装证明。`AdaptiveMaterializationObserver` 增加明确的 source-controls 模式及非阻塞候选入口；原 observer 默认保持 legacy 模式。此处尚无生产 source observer override，不将该入口存在写成生产 AQE 已开启。
+
+Coordinator 在 consumer Stage 的 prepare 回合优先检查该模式；source 返回无候选、Worker 拒绝或预算拒绝时保留当前 EP，不落入原 native 选型。source 路径不先经过旧 coalesce policy/read-group 选型分支。候选必须针对当前 callback 的 consumer。source 准备为 provisional，其 adapter 必须保留上次已准入计划，待 finish_source_revision 的 installed/rejected 结果再确认或丢弃本候选；默认缺 outcome provider 明确拒绝。成功通知发生在 native commit 完成之后，通知失败沿查询错误路径传播，不能撤销已安装状态；拒绝通知不得改变当前 EP。两条路径共用原 Worker TaskBase 准入和 DAG/OutputTracker/Coordinator 安装回调；后者仍只替换未启动任务，共用相同 immutable snapshot，运行中 Task 继续保留旧基底。
+
+`AdaptivePlanState.prepare_source_revision` 不选规则：核对 exact current base/query/original definition，认证每个 source 为 runtime lookup 返回的同一 snapshot、实际 generation 和 selected 集；核对 primary/secondary 绑定、revised/computation 声明域。当前 native 安装只支持固定 EP Stage 集、header、producer layout 和 table action；未声明 Stage/计算必须逐项相同，声明变更不能覆盖 absent Stage。候选 snapshot 仍经过既有完整 plan validation，原 revision 次数/字节预算、能力拒绝和 admission 后重入/源失效核对保留。新增 commit source fence 保存源指针、stage/generation/selected，在安装回调前再次向同一 OutputTracker lookup 核对；缺 lookup、失效、换代或 stale base 均拒绝。native 老入口调用合同保留。
+
+固定来源仍为上述 Spark withFinalPlanUpdate 的 source 成本采用/事件回合，以及项目现有 AdaptivePlanState prepare/commit、observer authentication 和 Coordinator install；这里采用 Spark 决策与 native admission/安装分离，不迁入 JVM 同步等待，不新增文件/wire 编码、Stage 类型或恢复账本。已读取现有 typed_execution 的真实 EP coalesce/materialization 断言，并补 source Worker 拒绝、伪造 base/复制 source、generation 错误、声明缺失、admission 中 source 变化、commit 前失效、单次安装和 stale proposal 拒绝断言。未编译、未运行测试/--list/文档或模块检查器；断言存在不是通过，没有本批运行报告。
+
+本批尚未连接 source controller 的实际 Stage registry/completion queue、候选 PP→EP lowering 和 NativeSparkPlanRDDBackend collection。现有 observer 仍为原 native 路径建 Stage，source 模式不能同时复用该建 Stage 行为。后续必须提供实际单一 Stage/publication 接线并完成 generation/close/late event 合同，才能启用 source 模式和移除相应 native 准备拒绝；不得用空候选或 fake completion 宣称已经完成该接入。
