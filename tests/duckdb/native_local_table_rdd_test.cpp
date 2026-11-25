@@ -13,6 +13,7 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include <duckdb.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
@@ -331,6 +332,28 @@ void exercise(const fs::path &root){
         native_actions.push_back([single_topk_core] {
             auto task=std::make_shared<Context>();auto stream=single_topk_core->iterator(*single_topk_core->partitions()->front(),*task);
             check(drain(stream)==Rows{{"x"},{"x"},{"x"}},"single TopK did not project/drop keys after final offset");task->mark_task_completed();
+        });
+        auto sort_input=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->local_table_scan(make_scan(ten,3)));
+        auto sort_key=test::native_rdd::make<c::SortOrder>(sort_input->region()->output()[0],c::SortDirection::descending());
+        auto sorted=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->sort(
+            test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{sort_key},false,sort_input->region()),sort_input));
+        check(*sorted->partitions()==*sort_input->partitions() && sorted->get_num_partitions()==3,
+            "LocalTable Sort lost its original Partition objects");
+        auto sorted_fragment=compile_native_rdd_region(*sorted).computation->fragment();
+        check(sorted_fragment.format_version==80 && !sorted_fragment.values && native_task_protocol(sorted_fragment)==92,
+            "LocalTable Sort lost its separate collection/Worker capability");
+        auto old_sort=sorted_fragment;old_sort.format_version=74;auto sort_verify=services->open_compile_session();
+        rejects([&]{restore_native_task_plan(sort_verify->connection(),old_sort);},"standalone native scan");
+        auto missing_sort=compile_native_rdd_region(*sort_input).computation->fragment();missing_sort.format_version=80;
+        rejects([&]{restore_native_task_plan(sort_verify->connection(),missing_sort);},"missing its explicit local Order");
+        auto sorted_core=test::native_rdd::export_core<NativeBatchRDD>(sorted);
+        native_actions.push_back([sorted_core] {
+            const std::vector<Rows> expected{{{"2","x"},{"1","x"},{"0","x"}},
+                {{"5","x"},{"4","x"},{"3","x"}},{{"9","x"},{"8","x"},{"7","x"},{"6","x"}}};
+            for(size_t i=0;i<expected.size();++i)for(int attempt=0;attempt<2;++attempt) {
+                auto task=std::make_shared<Context>(int32_t(i));auto stream=sorted_core->iterator(*sorted_core->partitions()->at(i),*task);
+                check(drain(stream)==expected[i],"collection Sort crossed a partition or lost order on retry");task->mark_task_completed();
+            }
         });
         auto candidate_core=test::native_rdd::export_core<NativeBatchRDD>(candidate);
         native_actions.push_back([candidate_core] {
