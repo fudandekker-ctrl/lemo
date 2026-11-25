@@ -131,40 +131,61 @@ def export_archive(directory, archive):
     archive.with_suffix(archive.suffix + '.sha256').write_text(build_cache.sha(archive) + '\n')
 
 
-# Fixed upstream declarations for core builtins used by native adapters. Export
-# exact archive bytes, never synthesize ABI declarations or modify a reused kit.
-DUCKDB_CORE_HEADERS = {
-    'core_functions/aggregate/distributive_functions.hpp':
+# Fixed upstream declarations for builtin adapters, relative to the source root. Export
+# exact archive bytes, except the explicitly pinned adapter-patched declaration.
+# Never synthesize ABI declarations or modify a reused kit/producer.
+DUCKDB_SOURCE_HEADERS = {
+    'extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp':
         'e47fee727f122a04888240814ff68b2b92e0cb4c9da626b842096115a0732dee',
-    'core_functions/scalar/generic_functions.hpp':
+    'extension/core_functions/include/core_functions/scalar/generic_functions.hpp':
         'faa66912bf74a219a67bf1cc8b41860f63cb98581f57652e230badff7dca7f80',
-    'core_functions/scalar/list_functions.hpp':
+    'extension/core_functions/include/core_functions/scalar/list_functions.hpp':
         '15c6883391b12fece575cf427f68c602801394bff290a64777212e25156f6c6c',
-    'core_functions/scalar/math_functions.hpp':
+    'extension/core_functions/include/core_functions/scalar/math_functions.hpp':
         '53aca0f9fb3e02f92be6213cf0bbe0e958162ee322af65b5fe8397710175ced3',
+    'extension/json/include/json_functions.hpp':
+        {'archive': '9190b79b4d1888cd4966d2f06c72ecda2aef6a2c802712d70d6690b3059cec31',
+         # 0013/0014 export the existing JSON transform/writer intrinsics.
+         'export': '1f667647e6674027c14ae6aeac199f3c91cc3523ae720453015c0a33bd173f21'},
+    'extension/json/include/json_common.hpp':
+        '30affeffc328640468df5fcf5f81f08cf20d7d6f99291fd8e1641ece6aa09f8c',
+    'third_party/yyjson/include/yyjson.hpp':
+        '43fcfe52cf1a09f2aa077037cb7ccfd4c20ab4063d6df457426c1de635a502fe',
+    'third_party/yyjson/include/yyjson_memory.hpp':
+        '4a12382e02bbac5b11350f571064d0fef233159cc7457c44486f02562e7192fe',
 }
 
 
 def stage_duckdb_core_headers(duckdb, target):
     archive = Path(duckdb) / f'v{DUCKDB_VERSION}-source.tar.gz'
     if not archive.is_file() or build_cache.sha(archive) != DUCKDB_SOURCE_SHA256:
-        raise PackageError('DuckDB core headers require the checksum-pinned source archive')
+        raise PackageError('DuckDB builtin headers require the checksum-pinned source archive')
     staged = []
     with tarfile.open(archive) as bundle:
         members = bundle.getmembers()
-        for relative, expected_sha in DUCKDB_CORE_HEADERS.items():
-            name = f'duckdb-{DUCKDB_VERSION}/extension/core_functions/include/{relative}'
+        for relative, expected_sha in DUCKDB_SOURCE_HEADERS.items():
+            name = f'duckdb-{DUCKDB_VERSION}/{relative}'
             matches = [member for member in members if member.name == name]
             if len(matches) != 1 or not matches[0].isfile():
-                raise PackageError('DuckDB core header must be one regular source member: ' + relative)
+                raise PackageError('DuckDB builtin header must be one regular source member: ' + relative)
             data = bundle.extractfile(matches[0]).read()
-            if hashlib.sha256(data).hexdigest() != expected_sha:
-                raise PackageError('DuckDB core header source checksum mismatch: ' + relative)
+            archive_sha = expected_sha['archive'] if isinstance(expected_sha, dict) else expected_sha
+            if hashlib.sha256(data).hexdigest() != archive_sha:
+                raise PackageError('DuckDB builtin header source checksum mismatch: ' + relative)
+            if isinstance(expected_sha, dict):
+                # Callers have already checked the producer's complete recipe
+                # receipt. Keep its patched ABI declaration and its receipt bytes.
+                producer = Path(duckdb) / 'source' / relative
+                if producer.is_symlink() or not producer.is_file():
+                    raise PackageError('DuckDB patched builtin header missing: ' + relative)
+                data = producer.read_bytes()
+                if hashlib.sha256(data).hexdigest() != expected_sha['export']:
+                    raise PackageError('DuckDB patched builtin header checksum mismatch: ' + relative)
             staged.append((relative, data))
     # Validate every source before writing any export. The caller publishes the
     # entire sealed package atomically; this helper never touches its producer.
     for relative, data in staged:
-        output = Path(target) / 'source/extension/core_functions/include' / relative
+        output = Path(target) / 'source' / relative
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open('xb') as stream:
             stream.write(data)

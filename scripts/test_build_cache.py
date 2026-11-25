@@ -207,15 +207,15 @@ class Contracts(unittest.TestCase):
         source = root / '.deps/test-runner/duckdb-2.0.0'
         library = bootstrap.ARTIFACTS[bootstrap.native_target()][2]
         data = b'fixed artifact'
-        headers = {relative: hashlib.sha256(data).hexdigest() for relative in native_package.DUCKDB_CORE_HEADERS}
+        headers = {relative: hashlib.sha256(data).hexdigest() for relative in native_package.DUCKDB_SOURCE_HEADERS}
         archive_data = io.BytesIO()
         with tarfile.open(fileobj=archive_data, mode='w') as bundle:
             for relative in headers:
-                member = tarfile.TarInfo(f'duckdb-{bootstrap.VERSION}/extension/core_functions/include/{relative}')
+                member = tarfile.TarInfo(f'duckdb-{bootstrap.VERSION}/{relative}')
                 member.size = len(data)
                 bundle.addfile(member, io.BytesIO(data))
         archive_bytes = gzip.compress(archive_data.getvalue(), mtime=0)
-        for field, value in [('DUCKDB_CORE_HEADERS', headers),
+        for field, value in [('DUCKDB_SOURCE_HEADERS', headers),
                              ('DUCKDB_SOURCE_SHA256', hashlib.sha256(archive_bytes).hexdigest())]:
             override = patch.object(native_package, field, value)
             override.start()
@@ -251,8 +251,8 @@ class Contracts(unittest.TestCase):
                     patch('test_environment.verify_duckdb', side_effect=lambda root, p: adapter.verified(root, p, library)):
                 install = package.acquire(first, cache, True)
                 first.bootstrap.assert_called_once()
-                for relative in native_package.DUCKDB_CORE_HEADERS:
-                    header = Path('source/extension/core_functions/include') / relative
+                for relative in native_package.DUCKDB_SOURCE_HEADERS:
+                    header = Path('source') / relative
                     self.assertEqual((install / header).read_bytes(), b'fixed artifact')
                     if relative.endswith(('math_functions.hpp', 'list_functions.hpp')):
                         self.assertFalse((first.duckdb / header).exists())
@@ -773,6 +773,22 @@ class Contracts(unittest.TestCase):
             self.assertEqual(prepare_dev.main(), 2)
             self.assertEqual(run.call_count, 1)
 
+    def test_builtin_header_exports_cover_cmake_and_producer_receipt(self):
+        import re
+        import bootstrap_duckdb_cancel as adapter
+        cmake = (Path(__file__).resolve().parents[1] / 'CMakeLists.txt').read_text()
+        explicit = set(re.findall(r'\$\{DUCKDB_ROOT\}/source/([^"$]+\.hpp)', cmake))
+        json_headers = re.search(r'foreach\(JSON_NATIVE_HEADER\s+([^)]*)\)', cmake)
+        self.assertIsNotNone(json_headers)
+        required = explicit | set(json_headers.group(1).split())
+        required = {path for path in required if not path.startswith('src/include')}
+        self.assertTrue(required)
+        exports = set(native_package.DUCKDB_SOURCE_HEADERS)
+        self.assertLessEqual(required, exports)
+        receipt_headers = {path.removeprefix('source/') for path in adapter.outputs('libduckdb')
+                           if path.startswith('source/') and path.endswith('.hpp')}
+        self.assertLessEqual(receipt_headers, exports)
+
     def test_core_builtin_headers_are_fixed_exports_and_sealed(self):
         import io
         import tarfile
@@ -780,26 +796,26 @@ class Contracts(unittest.TestCase):
             root = Path(tmp)
             producer = root / 'producer'; producer.mkdir()
             target = root / 'consumer'; target.mkdir()
-            aggregate = 'core_functions/aggregate/distributive_functions.hpp'
-            self.assertIn(aggregate, native_package.DUCKDB_CORE_HEADERS)
+            aggregate = 'extension/json/include/json_functions.hpp'
+            self.assertIn(aggregate, native_package.DUCKDB_SOURCE_HEADERS)
             headers = {relative: ('fixed upstream declarations: ' + relative).encode()
-                       for relative in native_package.DUCKDB_CORE_HEADERS}
+                       for relative in native_package.DUCKDB_SOURCE_HEADERS}
             archive = producer / f'v{native_package.DUCKDB_VERSION}-source.tar.gz'
             with tarfile.open(archive, 'w:gz') as bundle:
                 for relative, data in headers.items():
-                    member_name = f'duckdb-{native_package.DUCKDB_VERSION}/extension/core_functions/include/{relative}'
+                    member_name = f'duckdb-{native_package.DUCKDB_VERSION}/{relative}'
                     member = tarfile.TarInfo(member_name); member.size = len(data)
                     bundle.addfile(member, io.BytesIO(data))
             before = archive.read_bytes()
             with patch.object(native_package, 'DUCKDB_SOURCE_SHA256', hashlib.sha256(before).hexdigest()), \
-                    patch.object(native_package, 'DUCKDB_CORE_HEADERS',
+                    patch.object(native_package, 'DUCKDB_SOURCE_HEADERS',
                                  {relative: hashlib.sha256(data).hexdigest() for relative, data in headers.items()}):
                 native_package.stage_duckdb_core_headers(producer, target)
                 with self.assertRaises(FileExistsError):
                     native_package.stage_duckdb_core_headers(producer, target)
             for relative, data in headers.items():
-                self.assertEqual((target / 'source/extension/core_functions/include' / relative).read_bytes(), data)
-            exported = target / 'source/extension/core_functions/include' / aggregate
+                self.assertEqual((target / 'source' / relative).read_bytes(), data)
+            exported = target / 'source' / aggregate
             self.assertEqual(archive.read_bytes(), before)
             self.assertEqual(list(producer.iterdir()), [archive])
             expected = {'purpose': 'fixed builtin header export'}
@@ -814,16 +830,16 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             producer = root / 'producer'; producer.mkdir()
-            first = 'core_functions/scalar/generic_functions.hpp'
-            relative = 'core_functions/aggregate/distributive_functions.hpp'
+            first = 'extension/core_functions/include/core_functions/scalar/generic_functions.hpp'
+            relative = 'extension/json/include/json_functions.hpp'
             data = b'fixed upstream declarations'
             archive = producer / f'v{native_package.DUCKDB_VERSION}-source.tar.gz'
-            member_name = f'duckdb-{native_package.DUCKDB_VERSION}/extension/core_functions/include/{relative}'
+            member_name = f'duckdb-{native_package.DUCKDB_VERSION}/{relative}'
             for kind in ['missing', 'duplicate', 'symlink', 'changed']:
                 with self.subTest(kind=kind):
                     with tarfile.open(archive, 'w:gz') as bundle:
                         member = tarfile.TarInfo(
-                            f'duckdb-{native_package.DUCKDB_VERSION}/extension/core_functions/include/{first}')
+                            f'duckdb-{native_package.DUCKDB_VERSION}/{first}')
                         member.size = len(data); bundle.addfile(member, io.BytesIO(data))
                         for _ in range(2 if kind == 'duplicate' else 1):
                             member = tarfile.TarInfo('unrelated' if kind == 'missing' else member_name)
@@ -834,7 +850,7 @@ class Contracts(unittest.TestCase):
                     target = root / kind
                     digest = 'wrong' if kind == 'changed' else hashlib.sha256(data).hexdigest()
                     with patch.object(native_package, 'DUCKDB_SOURCE_SHA256', build_cache.sha(archive)), \
-                            patch.object(native_package, 'DUCKDB_CORE_HEADERS',
+                            patch.object(native_package, 'DUCKDB_SOURCE_HEADERS',
                                          {first: hashlib.sha256(data).hexdigest(), relative: digest}):
                         with self.assertRaises(native_package.PackageError):
                             native_package.stage_duckdb_core_headers(producer, target)
@@ -843,6 +859,37 @@ class Contracts(unittest.TestCase):
                 with self.assertRaisesRegex(native_package.PackageError, 'checksum-pinned'):
                     native_package.stage_duckdb_core_headers(producer, root / 'invalid-archive')
             self.assertFalse((root / 'invalid-archive').exists())
+
+    def test_patched_builtin_header_keeps_verified_producer_bytes(self):
+        import io
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            relative = 'extension/json/include/json_functions.hpp'
+            original, patched = b'upstream declaration', b'exported declaration'
+            archive = root / f'v{native_package.DUCKDB_VERSION}-source.tar.gz'
+            with tarfile.open(archive, 'w:gz') as bundle:
+                member = tarfile.TarInfo(f'duckdb-{native_package.DUCKDB_VERSION}/{relative}')
+                member.size = len(original); bundle.addfile(member, io.BytesIO(original))
+            producer = root / 'source' / relative
+            producer.parent.mkdir(parents=True)
+            pins = {relative: {'archive': hashlib.sha256(original).hexdigest(),
+                               'export': hashlib.sha256(patched).hexdigest()}}
+            with patch.object(native_package, 'DUCKDB_SOURCE_HEADERS', pins), \
+                    patch.object(native_package, 'DUCKDB_SOURCE_SHA256', build_cache.sha(archive)):
+                for data in (None, b'tampered', patched):
+                    with self.subTest(data=data):
+                        if data is not None:
+                            producer.write_bytes(data)
+                        target = root / ('valid' if data == patched else 'invalid')
+                        if data == patched:
+                            native_package.stage_duckdb_core_headers(root, target)
+                            self.assertEqual((target / 'source' / relative).read_bytes(), patched)
+                            self.assertEqual(producer.read_bytes(), patched)
+                        else:
+                            with self.assertRaises(native_package.PackageError):
+                                native_package.stage_duckdb_core_headers(root, target)
+                            self.assertFalse(target.exists())
 
     def test_package_archive_survives_producer_deletion_and_detects_corruption(self):
         import shutil

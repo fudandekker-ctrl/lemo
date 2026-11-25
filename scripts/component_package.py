@@ -21,7 +21,7 @@ def identity(root, name, build_type):
         inputs = {'toolchain': duckdb_adapter.toolchain_identity(root),
                   'sources': fingerprint(root, [p for p in duckdb_adapter.SOURCES
                                                if p != 'scripts/build_cache.py']),
-                  'headers': kit.DUCKDB_CORE_HEADERS}
+                  'headers': kit.DUCKDB_SOURCE_HEADERS}
     elif name == 'pg':
         import bootstrap_pg
         inputs = {'toolchain': duckdb_adapter.toolchain_identity(root),

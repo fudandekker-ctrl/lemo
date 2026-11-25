@@ -18,7 +18,7 @@ def identity(root):
     toolchain = adapter.toolchain_identity(root)
     return {'format': 1, 'toolchain': toolchain,
             'recipe': build_cache.sha(Path(__file__)),
-            'core_headers': dict(kit.DUCKDB_CORE_HEADERS),
+            'core_headers': dict(kit.DUCKDB_SOURCE_HEADERS),
             'sources': fingerprint(root, adapter.SOURCES)}
 
 
@@ -104,8 +104,8 @@ def acquire(environment, cache, prepare):
                     import bootstrap_duckdb
                     library = bootstrap_duckdb.ARTIFACTS[bootstrap_duckdb.native_target()][2]
                     for name in [*adapter.outputs(library), 'bootstrap-provenance.json']:
-                        if name in {'source/extension/core_functions/include/' + relative
-                                    for relative in kit.DUCKDB_CORE_HEADERS}:
+                        if name in {'source/' + relative
+                                    for relative in kit.DUCKDB_SOURCE_HEADERS}:
                             continue
                         path = source / name
                         if path.is_dir():
