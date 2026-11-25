@@ -18,17 +18,48 @@
 #pragma once
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
+#include "lemo/catalyst/planning/operation_patterns.hpp"
+#include "lemo/execution/datasources/v2/scan_builder_holder.hpp"
+#include "lemo/execution/datasources/v2/push_down_utils.hpp"
+#include "lemo/execution/datasources/v2/scan_aggregate_pushdown_resolution.hpp"
 namespace lemo::execution::datasources::v2 {
-// Fixed V2ScanRelationPushDown.createScanBuilder and PushDownUtils.pruneColumns
-// default branch. Installs a fresh builder per relation occurrence, performs no
-// optional pushdown and retains every original relational consumer. This is the
-// conservative no-pushdown path, not the full pushdown rule family.
-class V2ScanRelationPushDown final : public catalyst::Rule<catalyst::LogicalPlan> {
-    struct GCArgs { std::string name; };
+// Fixed seven-pass rule. Builder state never escapes apply(); optional native
+// function translation/refusal is separate from the relational rewrite driver.
+class V2ScanRelationPushDown final : public catalyst::Rule<catalyst::LogicalPlan>, public catalyst::PredicateHelper {
+    struct GCArgs {
+        cppgc::Member<const catalyst::PhysicalOperation> physical;
+        cppgc::Member<const catalyst::ScanOperation> scan;
+        cppgc::Member<const catalyst::CollapseProject> collapse;
+        cppgc::Member<const ScanAggregatePushdownResolution> aggregates;
+        cppgc::Member<const LegacyFilterTranslation> legacy;
+    };
     friend struct catalyst::NodeFactory<V2ScanRelationPushDown>;
-    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown"}; }
+    static GCArgs prepare(PlanningOwnerAccess &, catalyst::CollapseProjectOptions = {},
+        ScanAggregatePushdownResolution::Ptr = {}, LegacyFilterTranslation::Ptr = {});
 public:
-    V2ScanRelationPushDown(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Rule(access, std::move(args.name)) {}
+    V2ScanRelationPushDown(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, "org.apache.spark.sql.execution.datasources.v2.V2ScanRelationPushDown"),
+          physical_(args.physical), scan_(args.scan), collapse_(args.collapse),
+          aggregates_(args.aggregates), legacy_(args.legacy) {}
     Ptr apply(const Ptr &) const override;
+    Ptr push_down_aggregates(const Ptr &) const;
+    Ptr build_scan_with_pushed_aggregate(const Ptr &) const;
+    Ptr prune_columns(const Ptr &) const;
+    Ptr push_down_sample(const Ptr &) const;
+    Ptr push_down_limit_and_offset(const Ptr &) const;
+    void Trace(cppgc::Visitor *) const override;
+private:
+    Ptr create_scan_builder(const Ptr &) const;
+    Ptr push_down_filters(const Ptr &) const;
+    Ptr rewrite_aggregate(PlanningBorrow<const catalyst::Aggregate>) const;
+    std::pair<Ptr, bool> push_down_limit(const Ptr &, int32_t) const;
+    bool push_down_offset(const Ptr &, int32_t) const;
+    catalyst::Expression::Ptr add_cast_if_needed(catalyst::Expression::Ptr, const catalyst::AnnotatedType &) const;
+    catalyst::Scan::Ptr get_wrapped_scan(catalyst::Scan::Ptr, ScanBuilderHolder::HolderPtr) const;
+    cppgc::Member<const catalyst::PhysicalOperation> physical_;
+    cppgc::Member<const catalyst::ScanOperation> scan_;
+    cppgc::Member<const catalyst::CollapseProject> collapse_;
+    cppgc::Member<const ScanAggregatePushdownResolution> aggregates_;
+    cppgc::Member<const LegacyFilterTranslation> legacy_;
 };
 } // namespace lemo::execution::datasources::v2

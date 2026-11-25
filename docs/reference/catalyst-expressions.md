@@ -1188,7 +1188,7 @@ LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_chil
 
 现有 typed AST 的 literal/字段/嵌套字段、IN、NULL、比较、boolean 列、AND/OR/NOT、CASE 以及已列支持的 arithmetic/math/string 分支保源递归和全量转换资格，NOT equality、比较方向与 NULL literal 不擅自改写。不可转换返回 None，不用显示名字伪装未知节点，也不吞类型/绑定异常。DATA_SOURCE_DONT_ASSERT_ON_PREDICATE 的默认取固定源 !Utils.isTesting；规则调用真实 SQLConf，不设固定false。DataSourceUtils 共享 attrs 名字归一与 partition/data filter 拆分，既保 ExprId 又避免两种优化器各造 converter。
 
-源中尚未有本项目 producer 的 bitwise/remainder、Greatest、部分 substring/trim/datetime/crypto/padding、具体 source aggregate 的 AST 转换与 JVM scalar identity 分支未迁（connector 聚合描述见下节）；Cast 仅保已有类型证明，ANSI/canUpCast 完整策略仍待原生 provider。以上不是完整 441 行全部模式已可用的声明。V2 overwrite 调用方必须逐 conjunct 全部可译，metadata-delete 数量不齐保原 row-level 计划，不可把 None 当成删除成功或删掉过滤条件。
+源中尚未有本项目 producer 的 bitwise/remainder、Greatest、部分 substring/trim/datetime/crypto/padding、具体 source aggregate 的 DuckDB 函数身份映射与 JVM scalar identity 分支尚未安装（connector 聚合描述见下节）；Cast 仅保已有类型证明，ANSI/canUpCast 完整策略仍待原生 provider。以上不是完整 441 行全部模式已可用的声明。V2 overwrite 调用方必须逐 conjunct 全部可译，metadata-delete 数量不齐保原 row-level 计划，不可把 None 当成删除成功或删掉过滤条件。
 
 来源为固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/.../catalyst/util/V2ExpressionBuilder.scala`（并非 catalyst 目录），DataSourceV2Strategy 的 PushablePredicate/translateFilterV2 与 DataSourceStrategy.normalizeExprs、DataSourceUtils 分区拆分相关段。实读 PushablePredicateSuite 和 DataSourceV2StrategySuite 的 typed 转换主题，仅源码阅读；并行 agent 因额度终止后由主线程收拢现有实现。本包未编译、测试、新增 tests 或独立 review，不登记生产 pushdown/write 已验证。
 
@@ -1201,4 +1201,6 @@ LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_chil
 
 SupportsPushDownAggregates 保 source 默认 supportCompletePushDown=false 和实际 pushAggregation 返回值；接口未实现任何聚合运算，最终/局部聚合状态、内存和 spill 仍属于 DuckDB。GeneralAggregateFunc 的组内排序不混入普通 children，UDAF 描述不意味着 UDF 注册或执行已迁移。
 
-已实读固定 aggregate Java 全部上述类、SupportsPushDownAggregates、expressions.scala 的 LiteralValue/FieldReference/SortValue、GeneralScalarExpression/Predicate，以及 V2ExpressionBuilder 的完整聚合分派、V2ScanRelationPushDown 全文和 SQLBuilder 对这些节点的诊断分支。测试源核读 JDBCV2Suite 1938–1986、2002–2021、2064–2115 的 MAX/AVG、COUNT、DISTINCT/部分下推与 GROUP BY 主题，未执行。此包是全量扫描下推所需的完整 connector 依赖；实际 aggregate AST 转换、AVG 改写、scan holder 与七阶段 driver 尚未由此迁移。本轮只写代码，未编译、测试、新增测试或独立 review。
+已实读固定 aggregate Java 全部上述类、SupportsPushDownAggregates、expressions.scala 的 LiteralValue/FieldReference/SortValue、GeneralScalarExpression/Predicate，以及 V2ExpressionBuilder 的完整聚合分派、V2ScanRelationPushDown 全文和 SQLBuilder 对这些节点的诊断分支。测试源核读 JDBCV2Suite 1938–1986、2002–2021、2064–2115 的 MAX/AVG、COUNT、DISTINCT/部分下推与 GROUP BY 主题，未执行。此包是全量扫描下推所需的完整 connector 依赖；该描述包不独立声明 aggregate AST 转换或生产下推完成；后续七阶段 driver/AVG 改写/scan holder 源码及尚未安装的 native 映射归[扫描规则 owner](spark-plan.md#v2-scan-pushdown-driver)。本轮只写代码，未编译、测试、新增测试或独立 review。
+
+V2ExpressionBuilder 新增 Complete/无 FILTER 的 AggregateExpression 分派入口，通过受管 V2AggregateTranslation 对接真实 DuckDB 函数身份，不按 pretty_name 猜测 builtin，也不由缺 provider 生成假描述；接口只在调用者当前 frame 使用。原生 family/参数映射的实际 provider 仍待安装，关系侧聚合去重、AVG 改写和部分聚合规则归[扫描规则 owner](spark-plan.md#v2-scan-pushdown-driver)。

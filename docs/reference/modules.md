@@ -36,6 +36,8 @@ RowLevelOperationRuntimeGroupFiltering 归 `lemo_spark_execution`，纯引用解
 
 V2 connector 聚合描述、对象比较及 SupportsPushDownAggregates 归 `lemo_catalyst_expressions` 的纯元信息角色，不依赖 plans/execution/native binding，见[聚合描述 owner](catalyst-expressions.md#v2-connector-aggregates)。
 
+V2 七阶段扫描规则、ScanBuilderHolder、PushedDownOperators、V1ScanWrapper 及 Session 适配服务归 `lemo_spark_execution`；纯 V2AggregateTranslation 归 expressions，实际 DuckDB 函数绑定保留在 native 边界，未安装的 provider 不反向链接 execution，见[扫描规则 owner](spark-plan.md#v2-scan-pushdown-driver)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

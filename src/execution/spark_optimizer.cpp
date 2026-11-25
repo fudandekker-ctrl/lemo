@@ -64,16 +64,19 @@ SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
         // only by this exact read proof, never by a general write fallback.
         const auto session = QueryExecutionSession::active_session();
         return {catalyst::NodeFactory<datasources::SchemaPruning>::make(access),
-            catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, services().collapse_project),
+            catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, services().collapse_project,
+                session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
             catalyst::NodeFactory<datasources::V1Writes>::make(access),
-            catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access),
+            catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access, services().collapse_project,
+                session ? session->scan_aggregate_pushdown_resolution() : datasources::v2::ScanAggregatePushdownResolution::Ptr{},
+                session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
             catalyst::NodeFactory<datasources::v2::V2ScanPartitioningAndOrdering>::make(access),
             catalyst::NodeFactory<datasources::v2::V2Writes>::make(access,
                 session ? session->write_distribution_resolution() : datasources::v2::DistributionAndOrderingResolution::Ptr{}),
             catalyst::NodeFactory<datasources::PruneFileSourcePartitions>::make(access,
                 services().collapse_project, services().statistics)};
     }
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: the full V2ScanRelationPushDown and PushVariantIntoScan are not assembled");
+    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: PushVariantIntoScan is not assembled");
 }
 SparkOptimizer::RuleList SparkOptimizer::pre_cbo_rules() const {
     auto access = catalyst::CurrentAccess::get();

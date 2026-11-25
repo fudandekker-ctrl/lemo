@@ -2,6 +2,7 @@
 // DataSourceV2Strategy.scala, fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/connector/expressions/general_scalar_expression.hpp"
+#include "lemo/catalyst/expressions/v2_aggregate_translation.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_true.hpp"
 #include "lemo/catalyst/connector/expressions/filter/always_false.hpp"
 #include "lemo/catalyst/connector/expressions/filter/logical_predicates.hpp"
@@ -14,8 +15,8 @@ struct ColumnOrField {
 class V2ExpressionBuilder final {
 public:
     explicit V2ExpressionBuilder(Expression::Ptr expression, bool is_predicate = false,
-            std::optional<bool> dont_assert_on_predicate = {})
-        : expression_(expression), is_predicate_(is_predicate), dont_assert_(dont_assert_on_predicate) {
+            std::optional<bool> dont_assert_on_predicate = {}, V2AggregateTranslation::Ptr aggregates = {})
+        : expression_(expression), is_predicate_(is_predicate), dont_assert_(dont_assert_on_predicate), aggregates_(aggregates) {
         if (!expression) throw std::invalid_argument("null V2 expression builder input");
     }
     connector::Expression::Ptr build() const;
@@ -27,6 +28,7 @@ private:
     Expression::Ptr expression_;
     bool is_predicate_;
     std::optional<bool> dont_assert_;
+    V2AggregateTranslation::Ptr aggregates_;
 };
 struct PushablePredicate {
     static connector::filter::PredicatePtr unapply(Expression::Ptr,

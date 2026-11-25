@@ -102,6 +102,12 @@ V V2ExpressionBuilder::named(const std::string &name, const Expression::Children
 }
 V V2ExpressionBuilder::generate(Expression::Ptr expression, bool is_predicate) const {
     auto access = CurrentAccess::get();
+    if (const auto aggregate = access.cast<const AggregateExpression>(expression)) {
+        // Exact source Complete / no FILTER gate. Native function identity and
+        // family mapping are supplied by the DuckDB boundary, not display names.
+        if (aggregate->mode() != AggregateMode::Complete || aggregate->filter() || !aggregates_) return {};
+        return aggregates_->translate(aggregate->aggregate_function(), aggregate->is_distinct());
+    }
     if (const auto literal = access.cast<const Literal>(expression)) {
         if (literal->data_type() == duckdb::LogicalType::BOOLEAN && !literal->value().IsNull())
             return literal->value().GetValue<bool>() ? V(NodeFactory<f::AlwaysTrue>::make(access)) : V(NodeFactory<f::AlwaysFalse>::make(access));

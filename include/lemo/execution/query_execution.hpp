@@ -49,7 +49,12 @@ class CacheManager;
 class CacheManagerHost;
 namespace columnar { class CachedBatchSerializer; class CacheRuntime; }
 class MetadataOnlyQueryHost;
-namespace datasources::v2 { class CacheTableCommandHost; class DistributionAndOrderingResolution; }
+namespace datasources::v2 {
+class CacheTableCommandHost;
+class DistributionAndOrderingResolution;
+class ScanAggregatePushdownResolution;
+class LegacyFilterTranslation;
+}
 class ScalarSubqueryRuntime;
 class InSubqueryRuntime;
 class UnsupportedQueryExecutionPath : public std::runtime_error,
@@ -106,6 +111,8 @@ public:
     virtual PlanningBorrow<const CacheManager> cache_manager() const;
     virtual PlanningBorrow<const CacheManagerHost> cache_manager_host() const { return {}; }
     virtual PlanningBorrow<const MetadataOnlyQueryHost> metadata_only_query_host() const { return {}; }
+    virtual PlanningBorrow<const datasources::v2::ScanAggregatePushdownResolution> scan_aggregate_pushdown_resolution() const { return {}; }
+    virtual PlanningBorrow<const datasources::v2::LegacyFilterTranslation> legacy_scan_filter_translation() const { return {}; }
     virtual PlanningBorrow<const datasources::v2::DistributionAndOrderingResolution> write_distribution_resolution() const { return {}; }
     virtual PlanningBorrow<const columnar::CachedBatchSerializer> cached_batch_serializer() const;
     virtual PlanningBorrow<const columnar::CacheRuntime> cache_runtime() const { return {}; }

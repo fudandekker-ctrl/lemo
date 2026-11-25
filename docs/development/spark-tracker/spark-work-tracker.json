@@ -2296,7 +2296,7 @@
       "published": true,
       "accepted": false,
       "delivery": "e39e76977已推送main；仅源码发布，未编译/测试/review。",
-      "next": "沿固定V2ScanRelationPushDown依赖继续ScanBuilderHolder、聚合native转换/改写及七阶段driver。",
+      "next": "七阶段driver与状态对象源码已接入，实际native映射/绑定provider仍待安装。",
       "note": "完整connector依赖已翻译，原简单聚合保身份、通用/UDAF保源字段比较；未扩大保守V2Scan规则或启用生产聚合下推。",
       "documents": [
         "docs/reference/catalyst-expressions.md#v2-connector-aggregates"
@@ -2305,6 +2305,39 @@
       "depends_on": [
         "CORE-V2-PUSH-DOWN-UTILS",
         "CORE-V2-PREDICATE-CONVERSION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V2-SCAN-PUSHDOWN-DRIVER",
+      "title": "翻译 V2ScanRelationPushDown 七阶段主体及完整状态依赖",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V2-SCAN-PUSHDOWN-DRIVER",
+      "source": "固定Spark4.0.1 V2ScanRelationPushDown全文、PushedDownOperators/TableSampleInfo/V1Scan及两个Strategy转换helper。",
+      "goal": "保源顺序、builder可变状态、residual、AVG/部分聚合、alias/ExprId、TopN/offset和嵌套裁剪。",
+      "acceptance": "关系规则与DuckDB函数绑定分工保持，缺可选映射保合法原计划，实际provider与PG/Worker另验。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "继续PushVariantIntoScan及native聚合映射/AVG provider，generic与物理执行缺口保持明确。",
+      "note": "七阶段主体及受管状态完整写入，Session可选适配已接；当前实际native聚合映射/AVG provider未装。无新Task/wire/状态权威，不登记生产下推闭合。",
+      "documents": [
+        "docs/reference/spark-plan.md#v2-scan-pushdown-driver"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V2-CONNECTOR-AGGREGATES",
+        "CORE-V2-PUSH-DOWN-UTILS",
+        "CORE-NESTED-SCHEMA-PRUNING"
       ],
       "reports": [],
       "updated": "2026-11-26"

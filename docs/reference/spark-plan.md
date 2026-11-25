@@ -408,7 +408,7 @@ C++ 用模板基类表达源 trait 的线性组合：默认 PartitioningPreservi
 
 Catalyst的[SupportsRead](../../include/lemo/catalyst/catalog/supports_read.hpp)、ScanBuilder/Scan/Batch/InputPartition和[DataSourceV2ScanRelation](../../include/lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp)保留原角色、Schema、输出ExprId和独立builder。ScanRelation是原leaf而非MultiInstanceRelation；clone不另分配输出身份。readSchema与输出包括collation/递归类型附件及NULL性核验，普通重命名按位置保留。未知统计保留size-only；LP报告转换见下文，物理BatchScanExec仍拒绝非空keyGrouped/ordering；None/Some(empty)保留原Product区别。原Batch.createReaderFactory的读取职责由完整DuckDB Task适配承担，不引入逐行reader或假factory。
 
-[原无pushdown降低](../../src/execution/datasources/v2/v2_scan_relation_push_down.cpp)每个关系occurrence创建独立builder→build→ScanRelation，保留原Project/Filter及完整Schema；固定PushDownUtils.pruneColumns的无列裁剪分支提供此保守路径依据。实际[DataSourceV2Strategy](../../src/execution/datasources/v2/data_source_v2_strategy.cpp)由默认SparkPlanner在原位置消费ScanRelation，保留残余Project/Filter。[BatchScanExec](../../src/execution/datasources/v2/batch_scan_exec.cpp)按源普通lazy val分别缓存Batch和分片成功值，初始化失败可重试，空集合与失败不混同；不按路径或同Table合并occurrence，不从split数量谎报Hash/Single。非空runtime/DPP/SPJ/ordering、V1/LocalScan/stream/写入尚未承接，不能用回退reader补缺。物理do_execute仍明确等待生产运行图接线。
+[V2ScanRelationPushDown](../../src/execution/datasources/v2/v2_scan_relation_push_down.cpp)现按固定源七阶段管理每个 relation occurrence 的独立 builder，详见[扫描下推主体](#v2-scan-pushdown-driver)。可选 provider 不接受下推时保留相应算子/残余谓词；本轮源码没有重新验证历史保守读取快照。实际[DataSourceV2Strategy](../../src/execution/datasources/v2/data_source_v2_strategy.cpp)由默认SparkPlanner在原位置消费ScanRelation，保留残余Project/Filter。[BatchScanExec](../../src/execution/datasources/v2/batch_scan_exec.cpp)按源普通lazy val分别缓存Batch和分片成功值，初始化失败可重试，空集合与失败不混同；不按路径或同Table合并occurrence，不从split数量谎报Hash/Single。非空runtime/DPP/SPJ/ordering、V1/LocalScan/stream/写入尚未承接，不能用回退reader补缺。物理do_execute仍明确等待生产运行图接线。
 
 <a id="v2-scan-reported-properties"></a>
 
@@ -425,7 +425,7 @@ Catalyst的[SupportsRead](../../include/lemo/catalyst/catalog/supports_read.hpp)
 
 [spark_task/scan](../../include/lemo/spark_task/scan.hpp)在同Task Binder索引域绑定既有metadata proxy，按显式位置映射保列顺序/重复，交compile_native_task_region融合完整本地原生树。复用既有serialize/finalize/restore；路径和范围只在原PlanInput/Worker NativeFileInput，不放入计算payload、不另造codec或文件读取器。Worker原fixed-input读取仍由DuckDB完成。新增cspark_spark_task对纯cspark_duckdb_planning的依赖仅复用该接缝；execution公共层不依赖native/plan或服务角色。
 
-固定依据实际核读Spark4.0.1的SupportsRead/ScanBuilder/Scan/Batch/InputPartition、DataSourceV2Relation/ScanRelation、V2ScanRelationPushDown/PushDownUtils、DataSourceV2Strategy/BatchScanExec及DataSourceV2Suite相关读/裁剪/残余过滤场景；DataSourceV2StrategySuite的翻译检查不当整链读取证明。metadata代理的父子Binder共享索引核对固定DuckDB2.0.0 binder.cpp:55–62、248–249。新增三组专属测试、ingress、默认Planner、必要准备及模块边界共七项通过本批检查；固定快照ec00d62b的独立审查未发现可操作finding。首轮新helper头缺Connection声明而编译失败，修正并去除直接protocol头依赖后重验；不将首轮当产品断言失败。当前仍未宣称生产Session/Stage/Worker贯通。
+历史 ec00d62b 快照的固定依据实际核读Spark4.0.1的SupportsRead/ScanBuilder/Scan/Batch/InputPartition、DataSourceV2Relation/ScanRelation、V2ScanRelationPushDown/PushDownUtils、DataSourceV2Strategy/BatchScanExec及DataSourceV2Suite相关读/裁剪/残余过滤场景；DataSourceV2StrategySuite的翻译检查不当整链读取证明。metadata代理的父子Binder共享索引核对固定DuckDB2.0.0 binder.cpp:55–62、248–249。新增三组专属测试、ingress、默认Planner、必要准备及模块边界共七项通过本批检查；固定快照ec00d62b的独立审查未发现可操作finding。首轮新helper头缺Connection声明而编译失败，修正并去除直接protocol头依赖后重验；不将首轮当产品断言失败。当前仍未宣称生产Session/Stage/Worker贯通。
 
 ## 原生批处理的必要物理准备
 
@@ -1024,7 +1024,7 @@ CatalogTablePartition 元信息与 CatalogTable.normalize 为源关系的配套�
 
 数据嵌套裁剪受 typed nestedSchemaPruning 开关及实际 FileFormat::Kind::Parquet/Orc 资格约束；文件 metadata 可以在其它格式下继续按源裁剪，不能把所有 MetadataAttribute 当文件 metadata。SelectedField 覆盖数组/MAP/ElementAt 提取链，null-check 可选根和复杂 key 保留源资格；ProjectionOverSchema 只使用原输出集，子查询只按外部 references 识别。零字段 SubqueryExpressionMarker 识别模板家族，不让纯表达式库引用 LogicalPlan，schema 帮助模块不构造第二计算类型或 evaluator。
 
-early rules 在限定 read profile 保 SchemaPruning → V1Writes → V2ScanRelationPushDown → V2ScanPartitioningAndOrdering 的固定相对顺序；完整通用组仍因全量 V2ScanRelationPushDown、PushVariantIntoScan 等未组装而拒绝；后续 group-based scan 与 V2Writes 源码接入见本页对应 owner。新元信息不自动提供真实文件 reader/列投影后端，现物理资格未放开。
+early rules 在限定 read profile 保 SchemaPruning → GroupBasedRowLevelOperationScanPlanning → V1Writes → V2ScanRelationPushDown → V2ScanPartitioningAndOrdering 的固定相对顺序；完整通用组仍因 PushVariantIntoScan 未组装而拒绝；后续 group-based scan 与 V2Writes 源码接入见本页对应 owner。新元信息不自动提供真实文件 reader/列投影后端，现物理资格未放开。
 
 实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 execution SchemaPruning 210 行（SHA256 `a1101ba02061b6f285d944e661af5ee77d8fcd94b7c11416ba022ed61863e630`）、表达式 SchemaPruning 173 行、ProjectionOverSchema 85 行和 SelectedField 157 行全文并核 inventory。SchemaUtils.restoreOriginalOutputNames 复用既有实现。测试源码实读 Catalyst SchemaPruningSuite 25–146、SelectedFieldSuite 62–118/140–167/302–346/437–491、execution SchemaPruningSuite 110–180/305–368/919–1009/1080–1165，覆盖关闭优化、metadata/顺序/大小写、相关子查询、ElementAt 与多个过滤器等主题；未遍读其余 reader fixture，也未运行这些测试。本包只写源码，未编译、测试、新增 tests 或 review，不能登记真实生产扫描裁剪已通过。
 
@@ -1800,7 +1800,7 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 
 列裁剪最后构建实际 Scan，从实际 readSchema 生成输出属性并恢复原 ExprId；嵌套裁剪复用纯 SchemaPruning。无相应可选角色保留原谓词/输出，不假设扫描接受下推。V1 外部 Filter 的转换/重建是显式 owner 内适配，未提供时拒绝对应路径；FileScan 的过滤 kernel 通过真实本地引擎 provider 适配，未宣称整个 FileScanBuilder 已迁移。DuckDB 原生 schema/type annotations 保留；Spark CHAR/VARCHAR 专门替换策略尚未对齐，归类型映射后续项。
 
-这些是受管规划描述及可选 builder 能力，不增加 Task 计算器、传输 codec 或提交权威。原保守 V2ScanRelationPushDown 尚未按本模块扩展，七种能力没有由此自动获得生产 provider。固定源和测试主题只作源码对照；本包按用户要求仅写代码，未编译、测试、新增测试或独立 review。
+这些是受管规划描述及可选 builder 能力，不增加 Task 计算器、传输 codec 或提交权威。七阶段 V2ScanRelationPushDown 已按本模块扩展，见[规则主体](#v2-scan-pushdown-driver)；可选能力没有由此自动获得生产 provider。固定源和测试主题只作源码对照；本包按用户要求仅写代码，未编译、测试、新增测试或独立 review。
 
 <a id="group-based-row-level-scan"></a>
 ### Group-based row-level 扫描规划（仅源码）
@@ -1810,3 +1810,25 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 扫描规划从操作原 condition 提取表内引用，归一属性，排除子查询后调用实际 PushDownUtils；从 post-scan ExpressionSet 判断完整计算，不能从 pushed 推断。builder 只构建一次，UPDATE 的 UNION 两支共享同一 Scan，各支按自身原属性恢复 ExprId。MERGE 只从目标表左侧 join 条件中移除数据源已完整计算的谓词，空条件恢复 TRUE。原重写残余过滤保留。
 
 限定 read profile 的 early rules 在 SchemaPruning 与 V1Writes 之间装入真实规则，保固定源相对次序；通用组仍因全量 V2 pushdown/PushVariant 等未组装而拒绝，不以本规则存在放开 DML 执行。固定 tests 源码实读 GroupBasedDeleteFromTableSuite 的 IN/subquery runtime group filtering 及 DPP/AQE 开关主题，未执行。本包未编译、测试、新增测试或独立 review；实际 row-level provider、DML 生产者、写入/提交运行时仍未接通。
+
+<a id="v2-scan-pushdown-driver"></a>
+### V2ScanRelationPushDown 七阶段主体与状态对象（仅源码）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 V2ScanRelationPushDown.scala 全文按 createScanBuilder → pushDownSample → pushDownFilters → pushDownAggregates → pushDownLimitAndOffset → buildScanWithPushedAggregate → pruneColumns 的源顺序翻译。ScanBuilderHolder 是该规则内部的受管可变叶子；relation occurrence 各建一个 builder，不按 Table/name 合并。下推 limit/offset/sample/order/predicates/aggregation 及 aggregate-output map 均保源角色，最终转换为实际 ScanRelation，未发明额外执行阶段。
+
+| 源行为 | 当前源码交接 |
+|---|---|
+| Sample/过滤 | 仅 PhysicalOperation 无过滤时下推 sample；过滤归一后将含 subquery 的部分保留在扫描之上，按实际 post-scan 结果决定残余，V2 pushedPredicates 单独保存 |
+| 聚合 | CollapseProject(alwaysInline=true) 后按 canonicalized 表达式去重并记录 ordinal；完全下推还原 Project/ExprId，部分下推只接受源 Min/Max/Sum/Count/CountStar 合同，DISTINCT Sum/Count 不做部分下推 |
+| AVG | 完整下推不拆；否则用实际 bound Average.evaluateExpression/SUM/COUNT 和 slots 做替换、必要 Cast、重新收集和翻译，再询问 provider 的完整下推能力 |
+| Limit/Offset/TopN | 四个源 pattern 分开处理，保部分下推标记、Offset 只能穿过确定性 Project 的条件，以及 TopN 的 alias/aggregate-output 还原；limit+offset 使用定义明确的 Int32 wrap，不触发 C++ signed-overflow |
+| 聚合 scan 输出 | builder.build 后读取实际 schema，先核对输出宽度，生成实际属性，再以真实原生 Cast/Alias 恢复预期类型、名字与 ExprId；不复用原表 schema 伪装结果 |
+| 列裁剪 | ScanOperation 收集原 project/filters，PushDownUtils 最后 build；ProjectionOverSchema 重写嵌套字段 ordinal，底部过滤先重建，最后恢复原输出名 |
+
+PushedDownOperators、TableSampleInfo 和 V1ScanWrapper 同包翻译，保 sortValues 必须伴随 pushedLimit 的约束、V1 handledFilters 与 pushed operators 的独立角色。V1Scan 的 SQLContext 用既有 QueryExecutionSession 适配，BaseRelation & TableScan 交集用 V1TableScanRelation 表达，返回既有 RDDNode 图；未引入 JVM Row、值 codec 或 V1 物理 reader，wrapper 默认不提供 batch 执行。现有 native SupportsRead/BATCH_READ 入口资格保持，stream/LocalScan/V1 物理消费未据此开放。
+
+C++ 聚合 AST 由 DuckDB 实际绑定，故 V2AggregateTranslation 只承接函数身份/参数到 connector 描述的原生边界，V2ExpressionBuilder 保 Complete/无 FILTER 的源资格；ScanAggregatePushdownResolution 只提供已绑定的 AVG parts、函数重绑定及 Cast。规则自身拥有关系改写及完整/部分下推决策，不交给回调另造优化器。COUNT 的 merge SUM 等 DuckDB 宽化结果通过真实 Cast 恢复原公开类型；原生 NULL、溢出、时区和 UDF 映射仍归对应 provider，不复制 JVM 单机计算。Session 的这两个适配服务为明确可选项；当前生产 native 聚合映射/AVG provider 尚未安装，缺映射时保原 Aggregate。provider 一旦声明翻译或下推成功，就必须提供匹配绑定；错误不吞成普通优化不适用。
+
+限定 read profile 按现有位置消费实际七阶段规则及同一 CollapseProject 服务；generic early group 仍因 PushVariantIntoScan 缺失拒绝，其他完整默认优化器缺口也未因此消失。无新增 Task/wire、调度/提交或 AQE 权威。原 ec00d62b 保守扫描的七项历史结果不验证本次新源码。
+
+本次实际核读固定 V2ScanRelationPushDown 全文、PushDownUtils、PushedDownOperators、TableSampleInfo、V1Scan.java、sources/interfaces.scala 中 TableScan、DataSourceStrategy.translateAggregation/translateSortOrders 及 V2ExpressionBuilder 聚合分派。测试源码核读 JDBCV2Suite 970–1003、1938–2021、2064–2115、2222–2258 的 aggregate+TopN+offset、AVG/COUNT/DISTINCT/分区与别名组合。仅源码对照，未编译、测试、新增测试或独立 review；实际 native provider、普通 PG/Worker 运行、可选优化关闭及失败/GC 组合均未验证，不登记生产下推闭合。
