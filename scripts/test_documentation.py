@@ -1,4 +1,6 @@
 import tempfile
+import subprocess
+import os
 from pathlib import Path
 import unittest
 
@@ -15,6 +17,70 @@ class DocumentationChecks(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         return root
+
+    def track(self, root, *names):
+        subprocess.run(['git', '-C', str(root), 'init', '--quiet'], check=True)
+        subprocess.run(['git', '-C', str(root), 'add', '--', *names], check=True)
+
+    def test_existing_ignored_and_untracked_targets_are_not_deliverable(self):
+        root = self.fixture({'README.md': '[report](runs/report.json)\n[other](untracked.txt)\n[good](tracked.txt)',
+            '.gitignore': 'runs/\n', 'runs/report.json': '{}', 'untracked.txt': 'local', 'tracked.txt': 'delivered'})
+        self.track(root, 'README.md', '.gitignore', 'tracked.txt')
+        errors = check_documents(root, changed=[])['errors']
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all('target not delivered by Git' in e for e in errors))
+        self.assertTrue(any('runs/report.json' in e for e in errors))
+        self.assertTrue(any('untracked.txt' in e for e in errors))
+        # An explicitly archived file is deliverable even under an ignore rule.
+        subprocess.run(['git', '-C', str(root), 'add', '--force', 'runs/report.json'], check=True)
+        self.assertEqual(len(check_documents(root, changed=[])['errors']), 1)
+
+    def test_tracked_archive_and_directory_are_allowed_but_local_directory_is_not(self):
+        root = self.fixture({'README.md': '[archive](evidence/report.json) [dir](evidence/) [local](runs/)',
+            'evidence/report.json': '{}', 'runs/local.json': '{}'})
+        self.track(root, 'README.md', 'evidence/report.json')
+        errors = check_documents(root, changed=[])['errors']
+        self.assertEqual(len(errors), 1)
+        self.assertIn('target not delivered by Git: runs/', errors[0])
+
+    def test_git_check_handles_encoded_paths_references_and_code_examples(self):
+        root = self.fixture({'README.md': '[good](docs/a%20b.md#heading)\n[bad][r]\n[r]: runs/report.json\n'
+            '`[example](runs/example.json)`\n```md\n[example](runs/example.json)\n```',
+            'docs/a b.md': '# Heading', 'runs/report.json': '{}'})
+        self.track(root, 'README.md', 'docs/a b.md')
+        errors = check_documents(root, changed=[])['errors']
+        self.assertTrue(errors)
+        self.assertTrue(all('target not delivered by Git: runs/report.json' in e for e in errors))
+
+    def test_untracked_file_cannot_impersonate_a_tracked_directory(self):
+        root = self.fixture({'README.md': '[evidence](evidence)', 'evidence/report.json': '{}'})
+        self.track(root, 'README.md', 'evidence/report.json')
+        (root / 'evidence/report.json').unlink()
+        (root / 'evidence').rmdir()
+        (root / 'evidence').write_text('local replacement, absent from the Git index')
+        errors = check_documents(root, changed=[])['errors']
+        self.assertEqual(len(errors), 1)
+        self.assertIn('target not delivered by Git: evidence', errors[0])
+
+    def test_existing_target_outside_repository_is_rejected(self):
+        root = self.fixture({'README.md': '[external local file](../outside.txt)'})
+        with tempfile.TemporaryDirectory() as temporary:
+            outside = Path(temporary) / 'outside.txt'; outside.write_text('not delivered')
+            relative = os.path.relpath(outside.resolve(), root.resolve())
+            (root / 'README.md').write_text('[external local file](' + relative + ')')
+            self.track(root, 'README.md')
+            errors = check_documents(root, changed=[])['errors']
+            self.assertEqual(len(errors), 1)
+            self.assertIn('target not delivered by Git', errors[0])
+
+    def test_file_url_does_not_bypass_local_delivery_checks(self):
+        root = self.fixture({'README.md': '', '.gitignore': 'runs/\n', 'runs/report.json': '{}'})
+        local = (root / 'runs/report.json').resolve().as_uri()
+        (root / 'README.md').write_text('[local](' + local + ') [external](https://example.invalid/report.json)')
+        self.track(root, 'README.md', '.gitignore')
+        errors = check_documents(root, changed=[])['errors']
+        self.assertEqual(len(errors), 1)
+        self.assertIn('non-portable local file URL', errors[0])
 
     def test_local_unicode_fragments_references_and_code_fences(self):
         root = self.fixture({

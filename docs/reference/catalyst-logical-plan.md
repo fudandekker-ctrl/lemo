@@ -8,21 +8,21 @@
 
 | 上游组成 | 当前 C++ 状态 | 继续实施的依赖 |
 |---|---|---|
-| `AnalysisHelper.scala`：AnalysisHelper 与 companion object | [analysis_helper.hpp](../../include/cspark/catalyst/plans/logical/analysis_helper.hpp)、[作用域实现](../../src/catalyst/plans/logical/analysis_helper.cpp)已移植分析标记、resolve 系列、误用保护及 clone 合同 | 已在正式 LogicalPlan 中组合；实际 Analyzer/CheckAnalysis 消费尚未接通 |
-| `expressions/subquery.scala`：SubqueryExpression 抽象 | [subquery_expression.hpp](../../include/cspark/catalyst/expressions/subquery_expression.hpp)已有 plan/outerAttrs/exprId/joinCond/hint、children/references/resolved、withNew* 和 hasSubquery/hasCorrelatedSubquery 合同 | 完整 ResolveSubquery 与具体 List/Exists/Lateral 节点及真实分析规则仍待移植；HintInfo 值对象见下文 |
-| `joinTypes.scala` | [join_types.hpp](../../include/cspark/catalyst/plans/join_types.hpp)及[实现](../../src/catalyst/plans/join_types.cpp)已有完整类型家族、描述解析与合法性校验 | 由正式 Join/Lateral/AsOf 节点及分析/物理规划规则消费，不能直接作为当前 runtime Join 类型替代 |
-| `hints.scala` 的值对象与回调 | [hints.hpp](../../include/cspark/catalyst/plans/logical/hints.hpp)与[实现](../../src/catalyst/plans/logical/hints.cpp)已有 HintInfo/JoinHint、策略和错误回调合同 | UnresolvedHint/ResolvedHint 与 EliminateResolvedHint 已接入；完整 ResolveHints、Optimizer 批次及物理策略消费仍待移植 |
-| `LogicalPlan.scala` 主类 | [logical_plan.hpp](../../include/cspark/catalyst/plans/logical/logical_plan.hpp)、[实现](../../src/catalyst/plans/logical/logical_plan.cpp)已组合真实计划家族及主类的解析、元信息输出、resolved/streaming、maxRows、sameOutput 和诊断合同 | 默认生产入口未切换；完整节点、生产分析/优化接线及物理交接尚未完成 |
-| `Statistics.scala` 与 EstimationUtils 的计数缩放/输出映射/行宽估算 | [statistics.hpp](../../include/cspark/catalyst/plans/logical/statistics.hpp) 与[实现](../../src/catalyst/plans/logical/statistics.cpp)已有原始字段、未知/零区分及任意精度计数；详见[统计基础](#statistics-foundation) | Catalog 转换、HistogramSerializer 及其余 EstimationUtils 仍未迁移 |
-| `statsEstimation/LogicalPlanStats.scala` | [logical_plan_stats.hpp](../../include/cspark/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp)已有 CBO/仅字节访客选择、首次配置缓存及普通孩子递归失效合同 | 源码 default 访客、OneRowRelation、Filter 仅字节和折叠 INTEGER 的 LocalLimit、Sort、Repartition/RepartitionByExpression/RebalancePartitions、Intersect/Except 及 Distinct/Union 仅字节估算已接入；[Filter CBO](#filter-estimation)已接入；[Project/聚合及行数边界估算](#unary-statistics)已接入；[Sample 比例统计](#sample-statistics)已接入，其余具名估算仍未移植，独立夹具的缓存证据不证明完整估算能力 |
-| `LogicalPlanDistinctKeys.scala` / `DistinctKeyVisitor.scala` | [惰性组成](../../include/cspark/catalyst/plans/logical/logical_plan_distinct_keys.hpp)与访客的两个[内部辅助函数](../../src/catalyst/plans/logical/distinct_key_helpers.cpp)已迁移，详见[唯一键基础](#distinct-key-foundation) | Project/Filter、行数边界节点及 [Join](#join-statistics) 已接入唯一键分派；其余节点/完整规则尚未接入 |
-| `QueryPlanConstraints.scala`：QueryPlanConstraints / ConstraintHelper | [query_plan_constraints.hpp](../../include/cspark/catalyst/plans/logical/query_plan_constraints.hpp)、[实现](../../src/catalyst/plans/logical/query_plan_constraints.cpp)已迁移惰性组成、等式替换、非空推导及输出过滤，见[约束合同](#query-plan-constraints) | 当前类型适配仅为原生整数域提供等式替换证明；正式节点 validConstraints、Analyzer/Optimizer 消费及其余类型域仍待接通 |
+| `AnalysisHelper.scala`：AnalysisHelper 与 companion object | [analysis_helper.hpp](../../include/lemo/catalyst/plans/logical/analysis_helper.hpp)、[作用域实现](../../src/catalyst/plans/logical/analysis_helper.cpp)已移植分析标记、resolve 系列、误用保护及 clone 合同 | 已在正式 LogicalPlan 中组合；实际 Analyzer/CheckAnalysis 消费尚未接通 |
+| `expressions/subquery.scala`：SubqueryExpression 抽象 | [subquery_expression.hpp](../../include/lemo/catalyst/expressions/subquery_expression.hpp)已有 plan/outerAttrs/exprId/joinCond/hint、children/references/resolved、withNew* 和 hasSubquery/hasCorrelatedSubquery 合同 | 完整 ResolveSubquery 与具体 List/Exists/Lateral 节点及真实分析规则仍待移植；HintInfo 值对象见下文 |
+| `joinTypes.scala` | [join_types.hpp](../../include/lemo/catalyst/plans/join_types.hpp)及[实现](../../src/catalyst/plans/join_types.cpp)已有完整类型家族、描述解析与合法性校验 | 由正式 Join/Lateral/AsOf 节点及分析/物理规划规则消费，不能直接作为当前 runtime Join 类型替代 |
+| `hints.scala` 的值对象与回调 | [hints.hpp](../../include/lemo/catalyst/plans/logical/hints.hpp)与[实现](../../src/catalyst/plans/logical/hints.cpp)已有 HintInfo/JoinHint、策略和错误回调合同 | UnresolvedHint/ResolvedHint 与 EliminateResolvedHint 已接入；完整 ResolveHints、Optimizer 批次及物理策略消费仍待移植 |
+| `LogicalPlan.scala` 主类 | [logical_plan.hpp](../../include/lemo/catalyst/plans/logical/logical_plan.hpp)、[实现](../../src/catalyst/plans/logical/logical_plan.cpp)已组合真实计划家族及主类的解析、元信息输出、resolved/streaming、maxRows、sameOutput 和诊断合同 | 默认生产入口未切换；完整节点、生产分析/优化接线及物理交接尚未完成 |
+| `Statistics.scala` 与 EstimationUtils 的计数缩放/输出映射/行宽估算 | [statistics.hpp](../../include/lemo/catalyst/plans/logical/statistics.hpp) 与[实现](../../src/catalyst/plans/logical/statistics.cpp)已有原始字段、未知/零区分及任意精度计数；详见[统计基础](#statistics-foundation) | Catalog 转换、HistogramSerializer 及其余 EstimationUtils 仍未迁移 |
+| `statsEstimation/LogicalPlanStats.scala` | [logical_plan_stats.hpp](../../include/lemo/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp)已有 CBO/仅字节访客选择、首次配置缓存及普通孩子递归失效合同 | 源码 default 访客、OneRowRelation、Filter 仅字节和折叠 INTEGER 的 LocalLimit、Sort、Repartition/RepartitionByExpression/RebalancePartitions、Intersect/Except 及 Distinct/Union 仅字节估算已接入；[Filter CBO](#filter-estimation)已接入；[Project/聚合及行数边界估算](#unary-statistics)已接入；[Sample 比例统计](#sample-statistics)已接入，其余具名估算仍未移植，独立夹具的缓存证据不证明完整估算能力 |
+| `LogicalPlanDistinctKeys.scala` / `DistinctKeyVisitor.scala` | [惰性组成](../../include/lemo/catalyst/plans/logical/logical_plan_distinct_keys.hpp)与访客的两个[内部辅助函数](../../src/catalyst/plans/logical/distinct_key_helpers.cpp)已迁移，详见[唯一键基础](#distinct-key-foundation) | Project/Filter、行数边界节点及 [Join](#join-statistics) 已接入唯一键分派；其余节点/完整规则尚未接入 |
+| `QueryPlanConstraints.scala`：QueryPlanConstraints / ConstraintHelper | [query_plan_constraints.hpp](../../include/lemo/catalyst/plans/logical/query_plan_constraints.hpp)、[实现](../../src/catalyst/plans/logical/query_plan_constraints.cpp)已迁移惰性组成、等式替换、非空推导及输出过滤，见[约束合同](#query-plan-constraints) | 当前类型适配仅为原生整数域提供等式替换证明；正式节点 validConstraints、Analyzer/Optimizer 消费及其余类型域仍待接通 |
 | `LogicalPlan.scala` 的 LeafNode/UnaryNode/BinaryNode、ExposesMetadataColumns；`basicLogicalOperators.scala` 的 OneRowRelation | 已使用固定 arity 组合正式 LP，迁入叶输出产生、默认统计拒绝、单子约束/别名辅助与元信息冲突处理，以及真实零参数叶 OneRowRelation | OrderPreservingUnaryNode 已接通别名排序；[LogicalQueryStage抽象及execution统计桥](spark-aqe.md)已接入独立合同，生产分析/优化/AQE接线仍未完成；不能以 resolved 代替这些验收 |
-| `LogicalPlanVisitor.scala` 完整接口 | [logical_plan_visitor.hpp](../../include/cspark/catalyst/plans/logical/logical_plan_visitor.hpp)保留全部 23 个节点分派及 default；[实现](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)已接入三个访客的原 default 分支 | Project/Filter/GlobalLimit/LocalLimit/Offset/Tail/Sort/Aggregate/Intersect/Except/Distinct 的唯一键分支已接入；Filter 仅字节、折叠 INTEGER 的 LocalLimit、Sort、Repartition/RepartitionByExpression/RebalancePartitions、Intersect/Except 及 Distinct/Union 仅字节统计及 [Join 字节/唯一键分支](#join-statistics)已接入，其他具名统计及唯一键分支仍报未支持；不把它们降成统一 default 或空值 |
+| `LogicalPlanVisitor.scala` 完整接口 | [logical_plan_visitor.hpp](../../include/lemo/catalyst/plans/logical/logical_plan_visitor.hpp)保留全部 23 个节点分派及 default；[实现](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)已接入三个访客的原 default 分支 | Project/Filter/GlobalLimit/LocalLimit/Offset/Tail/Sort/Aggregate/Intersect/Except/Distinct 的唯一键分支已接入；Filter 仅字节、折叠 INTEGER 的 LocalLimit、Sort、Repartition/RepartitionByExpression/RebalancePartitions、Intersect/Except 及 Distinct/Union 仅字节统计及 [Join 字节/唯一键分支](#join-statistics)已接入，其他具名统计及唯一键分支仍报未支持；不把它们降成统一 default 或空值 |
 
 永久 LogicalPlan 已按原继承/组合职责使用 QueryPlan、AnalysisHelper、LogicalPlanStats、LogicalPlanDistinctKeys 和 QueryPlanConstraints。AnalysisHelper 的 C++ self-type 用计划家族模板表达，测试夹具可以实例化它；这不是另一套 LP 模型，不替代旧临时 LP，也不会让生产入口先消费缺少组成合同的框架。
 
-隔离全图迁移中的 Filter/Project/SubqueryAlias 通过 NodeFactory 显式接收当前 Access，private prepare 先形成原 children vector、捕获 Origin、校验原 Unary children，再按原次序检查 condition/投影字段；private GCArgs 仅保存已准备的原生值与 Member。AnalysisHelper/LogicalPlan/Unary/OrderPreserving/AliasAware 的 noexcept 父链只消费这些字段，不在 GC 构造期间查询孩子或分配。Ptr/公开图 getter 使用当前帧 Borrow/view，真实持久字段与缓存用 PlanningFields/Member，未保留 shared 图桥。copy_with_children 仍保原 at(0) 失败，以及 child 身份改变时清除 empty-to-null 排序证明；clone/tag/canonical 继续作用于真实节点。此批尚未构建或运行；[旧 prepared 报告](../../runs/test-runner/20261124-graph-handles-prepared-milestone/report.json)仅为之前制品的历史证据。
+隔离全图迁移中的 Filter/Project/SubqueryAlias 通过 NodeFactory 显式接收当前 Access，private prepare 先形成原 children vector、捕获 Origin、校验原 Unary children，再按原次序检查 condition/投影字段；private GCArgs 仅保存已准备的原生值与 Member。AnalysisHelper/LogicalPlan/Unary/OrderPreserving/AliasAware 的 noexcept 父链只消费这些字段，不在 GC 构造期间查询孩子或分配。Ptr/公开图 getter 使用当前帧 Borrow/view，真实持久字段与缓存用 PlanningFields/Member，未保留 shared 图桥。copy_with_children 仍保原 at(0) 失败，以及 child 身份改变时清除 empty-to-null 排序证明；clone/tag/canonical 继续作用于真实节点。此批尚未构建或运行；旧 prepared 记录仅为之前制品的历史证据。
 
 ## AnalysisHelper 的分析状态合同
 
@@ -42,7 +42,7 @@ resolveOperators/resolveExpressions 及方向/pruning 变体跳过已 analyzed �
 
 SubqueryExpression 的 `has_subquery` / `has_correlated_subquery` 保持 companion 的普通表达式遍历：相关性由 outerAttrs 是否非空决定，joinCond 自身不建立相关性，但其中的子表达式仍参与搜索；不进入内部 plan，不凭传播出的 TreePattern 把普通 PlanExpression 当作 SubqueryExpression。`hasInOrCorrelatedExistsSubquery` 依赖尚未移植的 ListQuery/Exists，仍未实现。
 
-[sub_expr_utils.hpp](../../include/cspark/catalyst/expressions/sub_expr_utils.hpp)移植 SubExprUtils 的 containsOuter、表达式/序列/计划 stripOuterReferences、wrapOuterReference 和 hasOuterReferences。表达式改写采用既有 transform，计划 strip 使用 OUTER_REFERENCE 剪枝；OuterReference 是叶，包装不会进入已有包装再次包裹。计划检查和改写仅走普通 children 及其表达式，不自动打开嵌套计划；子查询暴露的 outerAttrs/joinCond 仍是表达式孩子。C++ 返回 Expression::Ptr，避免原 Scala 泛型向下转换对根节点类型的假定；计划重写保留原计划族 Ptr。这些 helper 不执行计算，不选择分布、Gather 或 Task 数。
+[sub_expr_utils.hpp](../../include/lemo/catalyst/expressions/sub_expr_utils.hpp)移植 SubExprUtils 的 containsOuter、表达式/序列/计划 stripOuterReferences、wrapOuterReference 和 hasOuterReferences。表达式改写采用既有 transform，计划 strip 使用 OUTER_REFERENCE 剪枝；OuterReference 是叶，包装不会进入已有包装再次包裹。计划检查和改写仅走普通 children 及其表达式，不自动打开嵌套计划；子查询暴露的 outerAttrs/joinCond 仍是表达式孩子。C++ 返回 Expression::Ptr，避免原 Scala 泛型向下转换对根节点类型的假定；计划重写保留原计划族 Ptr。这些 helper 不执行计算，不选择分布、Gather 或 Task 数。
 
 本增量实际核读固定 subquery.scala 的 companion 与上述 SubExprUtils 方法、basicLogicalOperators.scala 的 Filter 消费，以及 ResolveSubquerySuite 的 SPARK-36028、嵌套 lateral 和结构字段外部引用场景。`catalyst_analysis_helper` 以已有测试派生类验证普通包装、joinCond 区别、内部计划隔离、外部引用剥离/包装、序列顺序及重复、不可变性与无改写身份；没有运行上游 JVM suite。当前[ResolveSubquery](catalyst-rules.md#resolve-subquery)、具体[Scalar/List/Exists/Lateral 描述](#optimized-integrity)及[outer引用提取](catalyst-rules.md#resolve-subquery)、[相关性事实](catalyst-rules.md#subquery-correlation)已有；完整ValidateSubqueryExpression/CheckAnalysis及Filter物理执行不由本节组件证明完成。
 
@@ -65,7 +65,7 @@ SubqueryExpression 的 `has_subquery` / `has_correlated_subquery` 保持 compani
 <a id="statistics-cache"></a>
 ## LogicalPlanStats 缓存组成
 
-[logical_plan_stats.hpp](../../include/cspark/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp) 直接对应固定上游 LogicalPlanStats.scala 的完整 trait。CRTP 表达 self: LogicalPlan，与 QueryPlan/AnalysisHelper 一致。`stats` 可由节点覆盖；`invalidate_stats_cache` 为 final，当前缓存是实际字段 tuple 中的 optional StatisticsStored；诊断后缀通过只读 cached_statistics 恢复本帧值，不因打印触发估算。StatisticsStored 的 attribute_stats 持真实 AttributeMapStored 图边，native 计数/列统计经过明确资格归一化。
+[logical_plan_stats.hpp](../../include/lemo/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp) 直接对应固定上游 LogicalPlanStats.scala 的完整 trait。CRTP 表达 self: LogicalPlan，与 QueryPlan/AnalysisHelper 一致。`stats` 可由节点覆盖；`invalidate_stats_cache` 为 final，当前缓存是实际字段 tuple 中的 optional StatisticsStored；诊断后缀通过只读 cached_statistics 恢复本帧值，不因打印触发估算。StatisticsStored 的 attribute_stats 持真实 AttributeMapStored 图边，native 计数/列统计经过明确资格归一化。
 
 C++ 通过 `StatisticsOptions` 显式传入调用时查询配置快照，与已有 RuleExecutor 的配置适配一致。缓存为空时按 `cbo_enabled` 选择 BasicStatsPlanVisitor 或 SizeInBytesOnlyStatsPlanVisitor；缓存非空时忽略新的选项。配置变更本身不触发重算，必须显式失效，不能悄悄变成按配置分别缓存。访客失败时当前节点仍为空；此前已计算的孩子缓存保持。返回 Statistics 值副本符合本模块值对象的 C++ 表达，调用方修改副本不能改写缓存。
 
@@ -93,7 +93,7 @@ C++ 通过 `StatisticsOptions` 显式传入调用时查询配置快照，与已�
 <a id="join-type-descriptors"></a>
 ## Join 类型描述
 
-已核读固定 joinTypes.scala 全文和 JoinTypesTest.scala 全部测试，以及 DataFrameAsOfJoinSuite 的不支持方向错误场景。[join_types.hpp](../../include/cspark/catalyst/plans/join_types.hpp)保持 JoinType/InnerLike 的家族关系，C++ 构造权限与 final 类限制派生范围；Inner/Cross、外连接、LeftSemi/LeftAnti/LeftSingle、ExistenceJoin/NaturalJoin/UsingJoin 均为独立描述类型，不合并为会丢失字段的 enum。无负载 case object 的解析结果使用共享单例，结构相等和哈希不依赖调用者是否直接构造了同类描述。
+已核读固定 joinTypes.scala 全文和 JoinTypesTest.scala 全部测试，以及 DataFrameAsOfJoinSuite 的不支持方向错误场景。[join_types.hpp](../../include/lemo/catalyst/plans/join_types.hpp)保持 JoinType/InnerLike 的家族关系，C++ 构造权限与 final 类限制派生范围；Inner/Cross、外连接、LeftSemi/LeftAnti/LeftSingle、ExistenceJoin/NaturalJoin/UsingJoin 均为独立描述类型，不合并为会丢失字段的 enum。无负载 case object 的解析结果使用共享单例，结构相等和哈希不依赖调用者是否直接构造了同类描述。
 
 - InnerLike 仅含 Inner/Cross，explicitCartesian 分别为 false/true。LeftSingle 保留内部类型，不加入用户类型解析器。
 - ExistenceJoin 携带原生 Attribute，按其结构相等比较，保留完整身份；它只用于后期优化/物理规划，不支持生成 SQL。LeftExistence 提取 LeftSemi/LeftAnti/ExistenceJoin，LeftSemiOrAnti 仅提取前两者，均返回原对象。
@@ -144,7 +144,7 @@ Scala 的 validConstraints lazy val 也有自己的发布/重试状态。C++ 以
 
 `catalyst_constraints` 使用测试计划夹具组合实际 trait，验证双向/单向/单轮推导、NULL-safe 自反排除、嵌套字段与数组索引、常量/输出范围/非确定性过滤、开关首次缓存、两层失败重试和并发发布；推导出的条件进入永久表达式编译，在含 NULL/重复/不匹配输入的真实原生批次上验证对所有源条件选中行成立。夹具不是正式 LogicalPlan 或 SQL Filter/Join 节点；其他节点的 validConstraints、跨类型域证明及实际优化规则仍待移植，不以本组通过代替整个约束传播能力完成。
 
-原constraints注册夹具已迁移真实NodeFactory/Trace：输出、valid集合及两层缓存均在同一owner图内，错误计数与fail开关保原行为。原12线程并发检查通过同一Root向owner派发，每次仅返回bool/整数，仍要求12次成功且compute一次；不把串行owner访问声称为并行规划。原36处check、4处rejects与全部字符串预期保持；未改产品约束推导；首轮三目标编译通过，但Constraints/InSet链接失败，基础AnalysisException适配误归高层analysis实现库，已按原expressions owner拆回，Extended计划附件仍留analysis；无反向依赖或异常身份合同变化。首轮零测试执行；collector91eb600f9的[约束/模式及错误合同六项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-constraints-patterns-r2/report.json)六项构建及实际执行均通过，包含原生等价、12线程owner派发、两层失败重试、原异常类型/cause/计划身份及模块边界。新独立审查未执行，不扩大为完整约束传播/默认生产验收。
+原constraints注册夹具已迁移真实NodeFactory/Trace：输出、valid集合及两层缓存均在同一owner图内，错误计数与fail开关保原行为。原12线程并发检查通过同一Root向owner派发，每次仅返回bool/整数，仍要求12次成功且compute一次；不把串行owner访问声称为并行规划。原36处check、4处rejects与全部字符串预期保持；未改产品约束推导；首轮三目标编译通过，但Constraints/InSet链接失败，基础AnalysisException适配误归高层analysis实现库，已按原expressions owner拆回，Extended计划附件仍留analysis；无反向依赖或异常身份合同变化。首轮零测试执行；collector91eb600f9的约束/模式及错误合同六项记录六项构建及实际执行均通过，包含原生等价、12线程owner派发、两层失败重试、原异常类型/cause/计划身份及模块边界。新独立审查未执行，不扩大为完整约束传播/默认生产验收。
 
 <a id="logical-plan-main"></a>
 ## 正式 LogicalPlan 主类与节点形状
@@ -172,9 +172,9 @@ OneRowRelation 来自固定 basicLogicalOperators.scala：空 output、maxRows=1
 <a id="project-alias-ordering"></a>
 ## Project 与别名排序投影
 
-已核读固定 basicLogicalOperators.scala 的 Project 类、LogicalPlan.scala 的 OrderPreservingUnaryNode、AliasAwareOutputExpression.scala 全文，以及 ProjectedOrderingAndPartitioningSuite 的 SPARK-42049 多别名/多引用、0/1/2/5 候选限制和 SPARK-46609 爆炸限制场景；同时核对 ProjectEstimation 与 EstimationUtils 的依赖边界。当前迁移 [Project](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)及其[实现](../../src/catalyst/plans/logical/basic_logical_operators.cpp)、OrderPreservingUnaryNode 和[别名投影组成](../../include/cspark/catalyst/plans/alias_aware_output_expression.hpp)。没有继续扩展旧原型 LP。
+已核读固定 basicLogicalOperators.scala 的 Project 类、LogicalPlan.scala 的 OrderPreservingUnaryNode、AliasAwareOutputExpression.scala 全文，以及 ProjectedOrderingAndPartitioningSuite 的 SPARK-42049 多别名/多引用、0/1/2/5 候选限制和 SPARK-46609 爆炸限制场景；同时核对 ProjectEstimation 与 EstimationUtils 的依赖边界。当前迁移 [Project](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)及其[实现](../../src/catalyst/plans/logical/basic_logical_operators.cpp)、OrderPreservingUnaryNode 和[别名投影组成](../../include/lemo/catalyst/plans/alias_aware_output_expression.hpp)。没有继续扩展旧原型 LP。
 
-Project/SubqueryAlias 当前的 managed 构造、字段和验证状态见本页开头；原 source→Project prepared 快照的语义证据保留为历史来源：[source2 报告](../../runs/test-runner/20261124-source-projection-worker-context-r2/report.json)与[ingress 补验报告](../../runs/test-runner/20261124-source-projection-ingress-r3/report.json)，不作为本批 GC/Member 的运行证明。实际 native parser 与默认优化器消费者须在整图构造闭包中同步切换，不能由局部工厂改动宣称生产入口已经通过。AliasAware 共享组成将别名索引存为真实 Member map，惰性替代序列通过 PlanningClosure 的明确 Stored captures 保存 map/output set，并由 PlanningSequence 保留原 replay 与候选限制；没有将惰性候选计算改成 eager。
+Project/SubqueryAlias 当前的 managed 构造、字段和验证状态见本页开头；原 source→Project prepared 快照的语义证据保留为历史来源：source2 记录与ingress 补验记录，不作为本批 GC/Member 的运行证明。实际 native parser 与默认优化器消费者须在整图构造闭包中同步切换，不能由局部工厂改动宣称生产入口已经通过。AliasAware 共享组成将别名索引存为真实 Member map，惰性替代序列通过 PlanningClosure 的明确 Stored captures 保存 map/output set，并由 PlanningSequence 保留原 replay 与候选限制；没有将惰性候选计算改成 eager。
 
 Project 保留 projectList/child 字段、输出身份、两个 maxRows 上界、PROJECT pattern、metadata 隐藏输出标签和 immutable copy。resolved 在普通表达式/孩子解析后排除当前表达式作用域内的 Aggregate/Generator/Window；Aggregate 使用正式 AggregateExpression 类型识别，Generator 同样检查真实类型；Window 同样检查真实 WindowExpression 类型；不能用混入子查询计划的 subtree bits 误拒绝外层 Project。canonicalization 只在列数/顺序不变且仅改名/ExprId 的情况下剥掉自身；显式 metadata（包括显式空 metadata）、qualifier 或不可继承键阻止 Alias 分支的剥离。其他情况沿 QueryPlan 的规范化。Project companion 的 matchSchema/reconcile/reorderFields 尚未迁移，不能把普通输出构造当成 schema 对齐能力。
 
@@ -191,7 +191,7 @@ AliasAwareQueryOutputOrdering 按每个 SortOrder 的 primary ++ sameOrderExpres
 
 ## Filter 逻辑节点
 
-[basic_logical_operators.hpp](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)的 Filter 直接移植固定 basicLogicalOperators.scala：持有 condition/child，继承 OrderPreservingUnaryNode 与 PredicateHelper，输出字段身份来自孩子；只有精确 Boolean FALSE Literal 把 maxRows/maxRowsPerPartition 变为 0，NULL、可折叠 FALSE 表达式与整数 0 不扩大此特例。源类不在 resolved 中验证条件 Boolean，这由尚待移植的 CheckAnalysis 拥有；不能把描述已解析写成 SQL 条件已通过分析。
+[basic_logical_operators.hpp](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)的 Filter 直接移植固定 basicLogicalOperators.scala：持有 condition/child，继承 OrderPreservingUnaryNode 与 PredicateHelper，输出字段身份来自孩子；只有精确 Boolean FALSE Literal 把 maxRows/maxRowsPerPartition 变为 0，NULL、可折叠 FALSE 表达式与整数 0 不扩大此特例。源类不在 resolved 中验证条件 Boolean，这由尚待移植的 CheckAnalysis 拥有；不能把描述已解析写成 SQL 条件已通过分析。
 
 validConstraints 取孩子 constraints 与拆分后的 conjuncts 并集，排除包含相关子查询的整个 conjunct，再经公共 QueryPlanConstraints 的确定性/引用范围验收。Or 中包含相关子查询时不会只保留 Or 的另一半。DistinctKeyVisitor 的真实 Filter 分支透传孩子唯一键，保持传播开关的惰性快照；依据实际核读的 DistinctKeyVisitor.scala 与 DistinctKeyVisitorSuite 的 Filter 场景。Filter 统计已接入固定 SizeInBytesOnlyStatsPlanVisitor.visitUnaryNode 的规则：Filter.output 与 child.output 相同，输入/输出行宽比例精确为 1，因而只保留孩子字节数，零字节修正为 1；新建 Statistics 清除行数、列统计和运行时标志。这里采用源码公式的精确约简，不用 DuckDB TupleDataLayout 的固定槽位或 JVM UTF8String 常数替代可变数据宽度。BasicStatsPlanVisitor 在孩子行数未知时，按 FilterEstimation 返回 None 后的原 fallback 使用同一规则；孩子行数已知时，已接入[FilterEstimation 主估算器](#filter-estimation)的选择率与列统计更新。
 
@@ -200,11 +200,11 @@ validConstraints 取孩子 constraints 与拆分后的 conjuncts 并集，排除
 
 正式 Filter 已由[CombineFilters](catalyst-rules.md#combinefilters)消费，规则的逐 conjunct 确定性/异常门禁及原生选择向量对照见该 owner；完整谓词下推与 Task backend 尚未接通。
 
-规划图迁移分支已适配原catalyst_filter注册夹具：Source输出与Statistics通过FieldCodec/Trace，相关Query保原SubqueryExpression的真实计划及outer attrs，Filter/Boolean/比较节点统一NodeFactory。原39处check、3处rejects和全部字符串预期保留，包括相关子查询排除、默认/关闭缓存、任意精度统计、Boolean/NULL原生真值表和抛错子项；未改产品规则；首轮旧weak_ptr立即过期断言不适用实际强Member originalRoot。已核固定Expression.scala:1309、1330–1365，将此处改为跨frame/GC保实际根身份及原返回类型的Root寿命检查；其余原断言保持，首轮零测试执行；collector370c1940f的[Empty/Filter/Union集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-empty-filter-union-r2/report.json)三项构建及原场景执行通过，包括新增跨frame/GC实际根身份边界。新独立审查未执行，不作为完整默认分析/优化链验收。
+规划图迁移分支已适配原catalyst_filter注册夹具：Source输出与Statistics通过FieldCodec/Trace，相关Query保原SubqueryExpression的真实计划及outer attrs，Filter/Boolean/比较节点统一NodeFactory。原39处check、3处rejects和全部字符串预期保留，包括相关子查询排除、默认/关闭缓存、任意精度统计、Boolean/NULL原生真值表和抛错子项；未改产品规则；首轮旧weak_ptr立即过期断言不适用实际强Member originalRoot。已核固定Expression.scala:1309、1330–1365，将此处改为跨frame/GC保实际根身份及原返回类型的Root寿命检查；其余原断言保持，首轮零测试执行；collector370c1940f的Empty/Filter/Union集中记录三项构建及原场景执行通过，包括新增跨frame/GC实际根身份边界。新独立审查未执行，不作为完整默认分析/优化链验收。
 
 ## Join 逻辑节点
 
-[Join 声明](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)及[join.cpp](../../src/catalyst/plans/logical/join.cpp)按固定 basicLogicalOperators.scala 的 Join companion 与 case class 移植，仍继承 BinaryNode/PredicateHelper，持有 left/right、独立 JoinType 描述、可选 condition 和 JoinHint。没有把 JoinType 压成局部执行枚举，亦不在 LP 选择 Join 算法、分布、Gather 或 task 数。
+[Join 声明](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)及[join.cpp](../../src/catalyst/plans/logical/join.cpp)按固定 basicLogicalOperators.scala 的 Join companion 与 case class 移植，仍继承 BinaryNode/PredicateHelper，持有 left/right、独立 JoinType 描述、可选 condition 和 JoinHint。没有把 JoinType 压成局部执行枚举，亦不在 LP 选择 Join 算法、分布、Gather 或 task 数。
 
 - computeOutput 保留原字段身份：普通内连接串接两侧；LeftOuter/LeftSingle 将右侧设可空，RightOuter 将左侧设可空，FullOuter 两侧设可空；semi/anti 仅左侧；ExistenceJoin 在左侧后加入原 exists 属性。metadataOutput 对左侧存在类仅保留左侧，其余按孩子顺序拼接，不把数据列的外连接 NULL 性变化套到元信息列。
 - maxRows 仅在源类型分支有定义时计算。内/外连接使用 BigInt 乘积，并按保留侧或 full outer 两侧之和设下限；超出 int64 后返回未知，semi/anti 只需左侧上界；ExistenceJoin 和 Natural/Using 保持源未知分支。未覆写 maxRowsPerPartition，继续使用 LogicalPlan 默认调用实际 maxRows。
@@ -216,11 +216,11 @@ validConstraints 取孩子 constraints 与拆分后的 conjuncts 并集，排除
 
 ## Limit、Offset 与 Tail 行数边界
 
-[basic_logical_operators.hpp](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)与[limits.cpp](../../src/catalyst/plans/logical/limits.cpp)直接移植固定 basicLogicalOperators.scala 的 GlobalLimit、LocalLimit、Offset、Tail、Limit factory/extractor、OffsetAndLimit 和 LimitAndOffset。它们仍是原独立节点，未增加统一的临时 Limit 模型或自行选择 Gather。已核读全部对应源码、literals.scala 的 IntegerLiteral、DistinctKeyVisitor 相应分支/测试，以及 BasicStatsEstimationSuite 的 Local/GlobalLimit 与 Offset/Tail 场景。
+[basic_logical_operators.hpp](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[limits.cpp](../../src/catalyst/plans/logical/limits.cpp)直接移植固定 basicLogicalOperators.scala 的 GlobalLimit、LocalLimit、Offset、Tail、Limit factory/extractor、OffsetAndLimit 和 LimitAndOffset。它们仍是原独立节点，未增加统一的临时 Limit 模型或自行选择 Gather。已核读全部对应源码、literals.scala 的 IntegerLiteral、DistinctKeyVisitor 相应分支/测试，以及 BasicStatsEstimationSuite 的 Local/GlobalLimit 与 Offset/Tail 场景。
 
 GlobalLimit 继承 UnaryNode，输出字段身份与孩子相同；仅 IntegerLiteral 提供总行数上界，保留源字面量值，不擅取孩子上界的 min。GlobalLimit 不继承孩子的排序保证，因为物理协调/Shuffle 可破坏顺序。LocalLimit 继承 OrderPreservingUnaryNode，只提供每分区上界，总行数仍未知；Offset 由孩子总行数减去整数偏移并取非负，Tail 提供总行数上界，两者保留排序。Offset/Tail 没有 LIMIT 模式，Global/LocalLimit 才有。非负、可折叠及 SQL 类型合法性由尚未移植的 CheckAnalysis 拥有，构造描述或 resolved 不代表 SQL 已通过完整分析；Tail 的根节点使用限制仍待真实规划消费。
 
-[IntegerLiteral](../../include/cspark/catalyst/expressions/literal.hpp)是精确结构提取器：只读取非 NULL 的原生 INTEGER Literal，不执行 Alias/Cast/函数，也不把 BIGINT 缩窄。此处移植 Spark 的 Int 字面量证明规则，不定义 DuckDB LIMIT 的最终支持类型；PG/DuckDB 原生宽整数适配及其上界证明尚待接入，未知证明不转换成 Gather。Offset 的 Long 减法和 OffsetAndLimit 的 Int 加法使用定义良好的无符号算术恢复源 JVM 环绕语义；负值等未分析描述仍须经过 CheckAnalysis 才能执行，不把元信息算术变成 SQL 求值器。
+[IntegerLiteral](../../include/lemo/catalyst/expressions/literal.hpp)是精确结构提取器：只读取非 NULL 的原生 INTEGER Literal，不执行 Alias/Cast/函数，也不把 BIGINT 缩窄。此处移植 Spark 的 Int 字面量证明规则，不定义 DuckDB LIMIT 的最终支持类型；PG/DuckDB 原生宽整数适配及其上界证明尚待接入，未知证明不转换成 Gather。Offset 的 Long 减法和 OffsetAndLimit 的 Int 加法使用定义良好的无符号算术恢复源 JVM 环绕语义；负值等未分析描述仍须经过 CheckAnalysis 才能执行，不把元信息算术变成 SQL 求值器。
 
 Limit.apply 保留 GlobalLimit(expr, LocalLimit(expr, child))；unapply 要求两层表达式结构相等。OffsetAndLimit 仅匹配 GlobalLimit -> Offset -> LocalLimit 且 local = global + offset，返回 offset/global/child；LimitAndOffset 匹配 Offset -> Limit，返回 limit/offset/child。没有把结构匹配改成任意语义等价或穿透其他节点。
 
@@ -233,7 +233,7 @@ Limit.apply 保留 GlobalLimit(expr, LocalLimit(expr, child))；unapply 要求�
 
 ## Sort 逻辑节点
 
-[Sort 声明](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)与[sort.cpp](../../src/catalyst/plans/logical/sort.cpp)按固定 basicLogicalOperators.scala 保留 order/global/child/可选 SortHint，继承 UnaryNode；没有在 LP 插入物理排序、Gather 或分区实现。输出字段/元信息/约束来自孩子，maxRows 保留孩子总上界；global=true 的 maxRowsPerPartition 使用总上界，false 使用孩子分区上界。outputOrdering 为完整显式 order，空 order 保持源行为；节点模式为 SORT，表达式改写仍须全部为 SortOrder。
+[Sort 声明](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[sort.cpp](../../src/catalyst/plans/logical/sort.cpp)按固定 basicLogicalOperators.scala 保留 order/global/child/可选 SortHint，继承 UnaryNode；没有在 LP 插入物理排序、Gather 或分区实现。输出字段/元信息/约束来自孩子，maxRows 保留孩子总上界；global=true 的 maxRowsPerPartition 使用总上界，false 使用孩子分区上界。outputOrdering 为完整显式 order，空 order 保持源行为；节点模式为 SORT，表达式改写仍须全部为 SortOrder。
 
 排序 key 的原生门禁见[排序描述](catalyst-expressions.md#排序描述与满足关系)。未绑定 key 使 Sort unresolved；只有受原生支持的绑定描述才可通过该解析步骤，不能据此省去完整 CheckAnalysis/输入范围校验。Stats 的两个访客和 DistinctKeyVisitor 均按原分支返回孩子事实，保留 bytes、rowCount、列统计、runtime 与已知唯一键，不引入新的估算。Sort 的规范化保留 hint，与 Join 的忽略 hint 规则不同；当前 SortHint 只有抽象标记，C++ 用不可变对象引用表达，尚无具体提示的协议或物理策略消费。
 
@@ -244,7 +244,7 @@ Limit.apply 保留 GlobalLimit(expr, LocalLimit(expr, child))；unapply 要求�
 
 ## Aggregate 逻辑节点
 
-[Aggregate 声明](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)与[aggregate.cpp](../../src/catalyst/plans/logical/aggregate.cpp)移植固定 basicLogicalOperators.scala 的 case class，保留 groupingExpressions、aggregateExpressions（NamedExpression 投影列表）、child 与可选 AggregateHint，继承 UnaryNode；仍将分组列表和完整输出列表作为不同字段，不改成旧原型的 groups/calls 结构。实际聚合包装见[规划接口](catalyst-expressions.md#聚合规划接口与模式)。
+[Aggregate 声明](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[aggregate.cpp](../../src/catalyst/plans/logical/aggregate.cpp)移植固定 basicLogicalOperators.scala 的 case class，保留 groupingExpressions、aggregateExpressions（NamedExpression 投影列表）、child 与可选 AggregateHint，继承 UnaryNode；仍将分组列表和完整输出列表作为不同字段，不改成旧原型的 groups/calls 结构。实际聚合包装见[规划接口](catalyst-expressions.md#聚合规划接口与模式)。
 
 output 来自完整 NamedExpression 列表，metadataOutput 为空；无分组时 maxRows=1，有分组时保留孩子总上界，maxRowsPerPartition 使用源默认调用实际 maxRows。resolved 验证普通表达式和孩子并排除当前表达式作用域中的窗口；它不代替 CheckAnalysis 的 GROUP BY/聚合嵌套/函数/过滤条件合法性检查。groupOnly 要求分组非空，输出解开一层 Alias 后均为 foldable 或与分组语义相同；分组非空、空投影仍按源码为 true。
 
@@ -255,7 +255,7 @@ validConstraints 排除任何含实际 AggregateExpression 的完整输出，再
 
 ## SetOperation、Intersect 与 Except
 
-[basic_logical_operators.hpp](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)和[set_operations.cpp](../../src/catalyst/plans/logical/set_operations.cpp)按固定 basicLogicalOperators.scala 保留 SetOperation 二元基类及两个独立 isAll 节点。resolved 先验证孩子，再验证等列数、对应原生类型含 collation 一致及左右 ExprId 不相交；类型规则采用 DuckDB 描述，不复制 Spark 的第二套类型系统。需要转换的输入保留 unresolved，完整原生集合类型协调仍待 Analyzer 接入，不因此选择 Gather。
+[basic_logical_operators.hpp](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)和[set_operations.cpp](../../src/catalyst/plans/logical/set_operations.cpp)按固定 basicLogicalOperators.scala 保留 SetOperation 二元基类及两个独立 isAll 节点。resolved 先验证孩子，再验证等列数、对应原生类型含 collation 一致及左右 ExprId 不相交；类型规则采用 DuckDB 描述，不复制 Spark 的第二套类型系统。需要转换的输入保留 unresolved，完整原生集合类型协调仍待 Analyzer 接入，不因此选择 Gather。
 
 Intersect 输出取左侧身份并使用左右 nullable 的 AND，Except 完整保留左侧输出；两者均隐藏 metadataOutput。Intersect 需要双方上界且取 min，左方未知时保持源短路，不读取右方上界；Except 只用左上界。SetOperationOptions 默认 lazy_output=true，对应 LAZY_SET_OPERATOR_OUTPUT，作为构造时查询快照；false 分支每次重算，复制保留选择，不将配置作为 case-class 身份字段。
 
@@ -265,16 +265,16 @@ Intersect 输出取左侧身份并使用左右 nullable 的 AND，Except 完整�
 
 ## UnresolvedHint 与 ResolvedHint 节点
 
-[hint_nodes.hpp](../../include/cspark/catalyst/plans/logical/hint_nodes.hpp)及[实现](../../src/catalyst/plans/logical/hint_nodes.cpp)保留固定 hints.scala 的两个 UnaryNode；原 HintInfo/JoinHint 值对象仍在 hints.hpp。UnresolvedHint 持有 name/parameters/child，resolved 只看孩子，让未解析的提示参数不阻止其余分析；模式为 UNRESOLVED_HINT。ResolvedHint 持有 child/HintInfo，规范化直接剥到孩子 canonicalized；不额外发明排序/行界透传。两者输出为孩子输出，普通表达式和子节点改写保留原字段。
+[hint_nodes.hpp](../../include/lemo/catalyst/plans/logical/hint_nodes.hpp)及[实现](../../src/catalyst/plans/logical/hint_nodes.cpp)保留固定 hints.scala 的两个 UnaryNode；原 HintInfo/JoinHint 值对象仍在 hints.hpp。UnresolvedHint 持有 name/parameters/child，resolved 只看孩子，让未解析的提示参数不阻止其余分析；模式为 UNRESOLVED_HINT。ResolvedHint 持有 child/HintInfo，规范化直接剥到孩子 canonicalized；不额外发明排序/行界透传。两者输出为孩子输出，普通表达式和子节点改写保留原字段。
 
 消费规则归[EliminateResolvedHint](catalyst-rules.md#首个逻辑规则eliminateresolvedhint)。节点与规则均未接入生产 Analyzer/Optimizer，UnresolvedHint.resolved 的特殊规则不代表提示名称/作用域已匹配；完整 ResolveHints 与真实策略选择仍待完成。
 
 
 ## AliasIdentifier 与 SubqueryAlias
 
-[identifiers.hpp](../../include/cspark/catalyst/identifiers.hpp)及[实现](../../src/catalyst/identifiers.cpp)仅移植固定 identifiers.scala 的 AliasIdentifier：保留原 name、顺序化 qualifier 与结构身份；toString 按 CatalogV2Implicits.parts.quoted/QuotingUtils.quoteIfNeeded 对每个部分分别做 ASCII 标识符识别及反引号转义，不按点号拆分单个部分、不归一化大小写。TableIdentifier/FunctionIdentifier/完整 QuotingUtils 尚未移植，不以此值对象冒充目录解析。
+[identifiers.hpp](../../include/lemo/catalyst/identifiers.hpp)及[实现](../../src/catalyst/identifiers.cpp)仅移植固定 identifiers.scala 的 AliasIdentifier：保留原 name、顺序化 qualifier 与结构身份；toString 按 CatalogV2Implicits.parts.quoted/QuotingUtils.quoteIfNeeded 对每个部分分别做 ASCII 标识符识别及反引号转义，不按点号拆分单个部分、不归一化大小写。TableIdentifier/FunctionIdentifier/完整 QuotingUtils 尚未移植，不以此值对象冒充目录解析。
 
-[SubqueryAlias](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/subquery_alias.cpp)按固定 basicLogicalOperators.scala 保留 identifier/child 及 OrderPreservingUnaryNode 继承。输出属性仅替换 qualifier 为 identifier.qualifier :+ alias，ExprId/类型/NULL 性和原属性保持。metadataOutput 仅从 LeafNode 或 SubqueryAlias 孩子传递，过滤 qualifiedAccessOnly 后再替换 qualifier；其他孩子返回空，不透过任意 UnaryNode 猜测来源。maxRows 取孩子总界，maxRowsPerPartition 保持源默认，不改用孩子分区界。规范化剥至孩子，名字/数据库/multipart 构造和固定前缀的 generateSubqueryName helper 均保留。
+[SubqueryAlias](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/subquery_alias.cpp)按固定 basicLogicalOperators.scala 保留 identifier/child 及 OrderPreservingUnaryNode 继承。输出属性仅替换 qualifier 为 identifier.qualifier :+ alias，ExprId/类型/NULL 性和原属性保持。metadataOutput 仅从 LeafNode 或 SubqueryAlias 孩子传递，过滤 qualifiedAccessOnly 后再替换 qualifier；其他孩子返回空，不透过任意 UnaryNode 猜测来源。maxRows 取孩子总界，maxRowsPerPartition 保持源默认，不改用孩子分区界。规范化剥至孩子，名字/数据库/multipart 构造和固定前缀的 generateSubqueryName helper 均保留。
 
 实际核读 AliasIdentifier、CatalogV2Implicits 及 QuotingUtils 相关方法、SubqueryAlias 全文及[消除规则](catalyst-rules.md#别名消除与-distinct-替换)。catalyst_alias_distinct 验证限定属性真实解析、ExprId 保留、元信息隐藏/别名链/非叶边界、quoteIfNeeded、复制/规范化及分析期消除。限定名是规划描述，不将它当作 SQL Parser 或目录第二权威。
 
@@ -287,7 +287,7 @@ Distinct 按固定 basicLogicalOperators.scala 保留 UnaryNode、原输出、�
 <a id="union-node"></a>
 ## UnionBase 与 Union
 
-[basic_logical_operators.hpp](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)和[union.cpp](../../src/catalyst/plans/logical/union.cpp)直接移植固定 basicLogicalOperators.scala 的 UnionBase / Union 及 companion.mergeChildOutputs。UnionBase 是多子 LogicalPlan 的共同抽象，Union 保留任意数量 children、byName、allowMissingCol，后者只能在 byName=true 时启用。[UnionLoop/CTE 永久节点](#cte-operators)已接入；递归 CTE 分析与执行尚未闭合，不把普通 UNION ALL 当作递归执行策略。
+[basic_logical_operators.hpp](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)和[union.cpp](../../src/catalyst/plans/logical/union.cpp)直接移植固定 basicLogicalOperators.scala 的 UnionBase / Union 及 companion.mergeChildOutputs。UnionBase 是多子 LogicalPlan 的共同抽象，Union 保留任意数量 children、byName、allowMissingCol，后者只能在 byName=true 时启用。[UnionLoop/CTE 永久节点](#cte-operators)已接入；递归 CTE 分析与执行尚未闭合，不把普通 UNION ALL 当作递归执行策略。
 
 输出按位置合并：保留首分支的 name、ExprId、qualifier、metadata 与类型，nullable 取各分支 OR；metadataOutput 为空，不提供 outputOrdering。SetOperationOptions.lazy_output 沿同一查询配置快照默认 true，关闭则重新读取孩子；异常不发布部分输出，后续可重试。DuckDB LogicalType 没有 Spark StructField/Array/Map 内嵌 NULL 性；现按固定 unionLikeMerge 的位置合同递归 OR struct 字段/数组元素/Map 值的 NULL 事实，保留首分支字段名字及 metadata；未知附件保守保留，未复制其计算类型表。类型或 collation 不一致等待显式分析定型；[WidenSetOperationTypes](catalyst-rules.md#widen-set-operation-types)已独立接入原生集合共同类型查询、Project/Cast 和父引用映射，完整 Analyzer 尚未接线。读取无法合并的输出仍拒绝，而不在节点 getter 隐式扩大类型、选择 Gather 或退回旧全局 Planner。按名重排/补 NULL 由 [ResolveUnion](catalyst-rules.md#resolve-union) 承担，已接入完整递归独立验证。
 
@@ -301,11 +301,11 @@ DistinctKeyVisitor.visitUnion 使用源 default，UNION ALL 不保留分支唯�
 
 Union 的确定性 Project 下推已由正式[PushProjectionThroughUnion](catalyst-rules.md#union-投影下推)规则消费，输出属性身份和分支局部原生执行证据见规则 owner；ResolveUnion/CombineUnions 的默认批次安装及物理执行仍按上述边界待接入。
 
-规划图迁移分支已适配原catalyst_union注册夹具：Source输出/Statistics及边界参数由FieldCodec/Trace保存，读取计数与失败门禁仍按原output/stats/bounds调用产生，结构比较不引入这些读取。原39处check、8处rejects及全部字符串预期保持，包含首分支ExprId/metadata、nullable合并、lazy开关/失败重试、重复输出、变长树、任意精度统计及逐列约束OR；未改产品Union机制；首轮夹具字段替换误改bounds_stats_and_keys函数名，已恢复原名及owner入口，首轮零测试执行；collector370c1940f的[Empty/Filter/Union集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-empty-filter-union-r2/report.json)三项构建及原场景执行全部通过。新独立审查未执行，不等于Union分布式执行或全输入域验收。
+规划图迁移分支已适配原catalyst_union注册夹具：Source输出/Statistics及边界参数由FieldCodec/Trace保存，读取计数与失败门禁仍按原output/stats/bounds调用产生，结构比较不引入这些读取。原39处check、8处rejects及全部字符串预期保持，包含首分支ExprId/metadata、nullable合并、lazy开关/失败重试、重复输出、变长树、任意精度统计及逐列约束OR；未改产品Union机制；首轮夹具字段替换误改bounds_stats_and_keys函数名，已恢复原名及owner入口，首轮零测试执行；collector370c1940f的Empty/Filter/Union集中记录三项构建及原场景执行全部通过。新独立审查未执行，不等于Union分布式执行或全输入域验收。
 
 ## Deduplicate 批处理描述
 
-[basic_logical_operators.hpp](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)及[deduplicate.cpp](../../src/catalyst/plans/logical/deduplicate.cpp)按固定 Spark 4.0.1 basicLogicalOperators.scala 保留 Deduplicate(keys: Seq[Attribute], child) 的 UnaryNode 结构、完整孩子输出、孩子 maxRows 和 DISTINCT_LIKE 标记。keys 是有序 Attribute 表达式字段，参与 references、结构相等/哈希及普通表达式改写；改写成非 Attribute 明确拒绝。空/子集 keys 均为合法节点形状；缺失输入仍由 missingInput 暴露，不能把 resolved 当作 CheckAnalysis 完成。
+[basic_logical_operators.hpp](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)及[deduplicate.cpp](../../src/catalyst/plans/logical/deduplicate.cpp)按固定 Spark 4.0.1 basicLogicalOperators.scala 保留 Deduplicate(keys: Seq[Attribute], child) 的 UnaryNode 结构、完整孩子输出、孩子 maxRows 和 DISTINCT_LIKE 标记。keys 是有序 Attribute 表达式字段，参与 references、结构相等/哈希及普通表达式改写；改写成非 Attribute 明确拒绝。空/子集 keys 均为合法节点形状；缺失输入仍由 missingInput 暴露，不能把 resolved 当作 CheckAnalysis 完成。
 
 metadataOutput、maxRowsPerPartition、constraints、outputOrdering 和具名访客选择均保持固定源码继承行为：默认元信息和 Unary 约束传播；分区界沿 maxRows，不改为孩子分区界；不提供排序保证。LogicalPlanVisitor 的固定 23 个具名 case 没有 Deduplicate，当前仍走 source default，因此不捏造额外唯一键或套用 Distinct/Aggregate 的具名统计分支。批处理降为 Aggregate 的 ReplaceDeduplicateWithAggregate 及原生 First 聚合提供者尚未接入，节点本身不执行去重或增加物化。
 
@@ -313,7 +313,7 @@ metadataOutput、maxRowsPerPartition、constraints、outputOrdering 和具名访
 
 ## Repartition 家族与 HasPartitionExpressions
 
-[basic_logical_operators.hpp](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)及[repartition.cpp](../../src/catalyst/plans/logical/repartition.cpp)直接移植固定 basicLogicalOperators.scala 的 RepartitionOperation、Repartition、HasPartitionExpressions、RepartitionByExpression 和 RebalancePartitions。前两类与 RepartitionByExpression 维持 RepartitionOperation 的 UnaryNode 结构、final maxRows 和 REPARTITION_OPERATION；Rebalance 是独立 UnaryNode + HasPartitionExpressions，使用 REBALANCE_PARTITIONS，不能通过 RepartitionOperation 的类判断替代。
+[basic_logical_operators.hpp](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)及[repartition.cpp](../../src/catalyst/plans/logical/repartition.cpp)直接移植固定 basicLogicalOperators.scala 的 RepartitionOperation、Repartition、HasPartitionExpressions、RepartitionByExpression 和 RebalancePartitions。前两类与 RepartitionByExpression 维持 RepartitionOperation 的 UnaryNode 结构、final maxRows 和 REPARTITION_OPERATION；Rebalance 是独立 UnaryNode + HasPartitionExpressions，使用 REBALANCE_PARTITIONS，不能通过 RepartitionOperation 的类判断替代。
 
 Repartition 要求正 numPartitions。shuffle=true 时，数量 1 对应 SinglePartition，其他数量对应 RoundRobinPartitioning；shuffle=false 表示 coalesce，partitioning() 按源 require 明确拒绝，不据目标数量承诺实际 shuffle 布局。输出与 maxRows 保留孩子，分区内排序无默认保证。
 
@@ -331,9 +331,9 @@ HasPartitionExpressions 捕获有效 numShufflePartitions，并要求最终数�
 <a id="local-relation"></a>
 ## LocalRelation 与 MultiInstanceRelation
 
-[LocalRelation](../../include/cspark/catalyst/plans/logical/local_relation.hpp)及[实现](../../src/catalyst/plans/logical/local_relation.cpp)按固定 LocalRelation.scala 的批处理叶节点合同移植；[MultiInstanceRelation](../../include/cspark/catalyst/analysis/multi_instance_relation.hpp)对应固定 analysis/MultiInstanceRelation.scala，虽位于 analysis 命名目录，属于规划节点 trait，不依赖 Analyzer 规则库。实际核读两个源文件全文、LogicalPlanSuite 的 LocalRelation/isStreaming 场景，以及 StatisticsCollectionSuite 的 SPARK-43383 六行 VALUES 行数案例。本范围不把 SparkDataStream/withStream 或 JVM Row/Product 转换助手登记为已移植；VALUES toSQL 诊断导出也尚未移植，生产并不依赖将 LP 再转 SQL 执行。
+[LocalRelation](../../include/lemo/catalyst/plans/logical/local_relation.hpp)及[实现](../../src/catalyst/plans/logical/local_relation.cpp)按固定 LocalRelation.scala 的批处理叶节点合同移植；[MultiInstanceRelation](../../include/lemo/catalyst/analysis/multi_instance_relation.hpp)对应固定 analysis/MultiInstanceRelation.scala，虽位于 analysis 命名目录，属于规划节点 trait，不依赖 Analyzer 规则库。实际核读两个源文件全文、LogicalPlanSuite 的 LocalRelation/isStreaming 场景，以及 StatisticsCollectionSuite 的 SPARK-43383 六行 VALUES 行数案例。本范围不把 SparkDataStream/withStream 或 JVM Row/Product 转换助手登记为已移植；VALUES toSQL 诊断导出也尚未移植，生产并不依赖将 LP 再转 SQL 执行。
 
-叶节点保存 resolved output、共享不可变 LocalRelationData 合同和源 isStreaming 标记；[上层适配器](../../include/cspark/native_planning/catalyst_local_relation.hpp)将[原生列集合](planning-kernel.md#native-local-relation-data)接入该合同，LP 本身不包含存储服务头、不执行扫描；空 data handle 表示源默认空集合，类型由 output 保留，构造空关系不要求建立引擎连接。非空 handle（包括有类型的零行存储）核对列数与完整原生类型，拒绝错误对齐。output 作为源 Product 的表达式字段参与遍历/复制/规范化，producedAttributes 消除其输入引用，不把字段藏在表达式机制之外。LOCAL_RELATION pattern、叶节点 default visitor 与 maxRows/maxRowsPerPartition 保留；未新增与源码不一致的具名访客分支。
+叶节点保存 resolved output、共享不可变 LocalRelationData 合同和源 isStreaming 标记；[上层适配器](../../include/lemo/native_planning/catalyst_local_relation.hpp)将[原生列集合](planning-kernel.md#native-local-relation-data)接入该合同，LP 本身不包含存储服务头、不执行扫描；空 data handle 表示源默认空集合，类型由 output 保留，构造空关系不要求建立引擎连接。非空 handle（包括有类型的零行存储）核对列数与完整原生类型，拒绝错误对齐。output 作为源 Product 的表达式字段参与遍历/复制/规范化，producedAttributes 消除其输入引用，不把字段藏在表达式机制之外。LOCAL_RELATION pattern、叶节点 default visitor 与 maxRows/maxRowsPerPartition 保留；未新增与源码不一致的具名访客分支。
 
 new_instance 逐输出调用 Attribute.newInstance，保留 name/qualifier/type/nullability/metadata，重新分配完整 ExprId；原生 data 和标记共享，统计缓存不共享。普通 clone/mapExpressions 保留相应输出身份和原生 data。from_schema 对应 StructType 到属性的语言适配。C++ 计划相等核对输出、标记、行数及原生有序值；哈希按输出/行数/标记分桶，不含值指纹，碰撞仍执行完整数据比较，不作为跨进程身份。大集合的分桶性能尚未测量，不据此宣称具备 Spark 数据集合哈希成本。
 
@@ -346,7 +346,7 @@ compute_stats 保留源 getSizePerRow(output) × data.length，空数据 sizeInB
 <a id="sample-expand"></a>
 ## Sample / Expand
 
-[Sample/Expand](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/sample_expand.cpp)按固定 basicLogicalOperators.scala 的两个完整类定义接入正式 UnaryNode。实际核读两个类、RandomSampler.roundingEpsilon=1e-6、LogicalPlanSuite 的 Expand/Sample 总量/分区上界场景、DistinctKeyVisitor/DistinctKeyVisitorSuite 的 Sample 分支，以及 BasicStatsPlanVisitor/SizeInBytesOnlyStatsPlanVisitor 的对应方法。本节是 LP 描述及指定访客覆盖，不是 SampleExec/ExpandExec 或原生 Task 已执行。
+[Sample/Expand](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/sample_expand.cpp)按固定 basicLogicalOperators.scala 的两个完整类定义接入正式 UnaryNode。实际核读两个类、RandomSampler.roundingEpsilon=1e-6、LogicalPlanSuite 的 Expand/Sample 总量/分区上界场景、DistinctKeyVisitor/DistinctKeyVisitorSuite 的 Sample 分支，以及 BasicStatsPlanVisitor/SizeInBytesOnlyStatsPlanVisitor 的对应方法。本节是 LP 描述及指定访客覆盖，不是 SampleExec/ExpandExec 或原生 Task 已执行。
 
 Sample 保存 lowerBound/upperBound/withReplacement/seed/child，校验的对象是 fraction=upper-lower：有放回只要求 >= -epsilon，无放回再要求 <= 1+epsilon；不增加源未要求的独立 lower/upper 区间门禁。NaN 差值失败，有放回正 Infinity 差值在 LP 层仍接受。无放回的 maxRows/maxRowsPerPartition 保留孩子上界，不按比例缩放；有放回两者未知。output/metadata/Unary 约束按源保留，LP 不新增排序保证或 intrinsic pattern；复制保留种子和所有参数。唯一键访客只在无放回时继承，有放回取源 default 空集合。
 
@@ -373,7 +373,7 @@ Expand 两项上界以 BigInt 将孩子上界乘投影数量，超出有符号 L
 
 ## Window 关系节点
 
-[Window](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/window.cpp)对应固定 basicLogicalOperators.scala 的完整 Window 关系类。实际核读该类、BasicStatsPlanVisitor/SizeInBytesOnlyStatsPlanVisitor 的 Window fallback/visitUnaryNode、DistinctKeyVisitor 及其 Window 测试，读取 BasicStatsEstimationSuite 的 windows 场景和 PropagateEmptyRelationSuite 的 SPARK-39449。[WindowExpression/WindowSpecDefinition 与 Frame 描述及原生校验](catalyst-expressions.md#window-expressions)已独立接入；本节点测试中的通用 NamedExpression 夹具仍只验证 LP。[三类具体排名描述/native窗口表达式出口](catalyst-expressions.md#ranking-window-functions)已有真实分析/原生夹具；生产WindowExec/Task lowering尚未接，不能把本LP夹具当成窗口计算实现。
+[Window](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/window.cpp)对应固定 basicLogicalOperators.scala 的完整 Window 关系类。实际核读该类、BasicStatsPlanVisitor/SizeInBytesOnlyStatsPlanVisitor 的 Window fallback/visitUnaryNode、DistinctKeyVisitor 及其 Window 测试，读取 BasicStatsEstimationSuite 的 windows 场景和 PropagateEmptyRelationSuite 的 SPARK-39449。[WindowExpression/WindowSpecDefinition 与 Frame 描述及原生校验](catalyst-expressions.md#window-expressions)已独立接入；本节点测试中的通用 NamedExpression 夹具仍只验证 LP。[三类具体排名描述/native窗口表达式出口](catalyst-expressions.md#ranking-window-functions)已有真实分析/原生夹具；生产WindowExec/Task lowering尚未接，不能把本LP夹具当成窗口计算实现。
 
 构造字段保持 windowExpressions、partitionSpec、orderSpec、child、hint；表达式遍历/复制按前三项的源字段顺序，输出必须仍是 NamedExpression，排序字段仍是 SortOrder，替换错类型明确拒绝。孩子复制保留完整 specs 和 hint 身份；WINDOW 为 intrinsic pattern。output 是原 child.output 后追加窗口字段的 toAttribute，producedAttributes 仅为 windowOutputSet。maxRows 透传孩子总界；源类没有覆盖 maxRowsPerPartition，沿 LogicalPlan 默认取总界，不能自行继承孩子分区界。metadata 和 Unary 约束保留，逻辑节点本身不新增 outputOrdering、分布策略、Gather 或 Task 数量。
 
@@ -384,7 +384,7 @@ Expand 两项上界以 BigInt 将孩子上界乘投影数量，超出有符号 L
 <a id="generate-node"></a>
 ## Generate 关系节点
 
-[Generate](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/generate.cpp)按固定 basicLogicalOperators.scala 的完整 Generate 类接入正式 UnaryNode。实际核读该类全文、两个统计访客及 DistinctKeyVisitor 的 Generate default 分支、ColumnPruningSuite 的 Generate 输入/输出剪裁场景，并对照 PropagateEmptyRelation 对 Explode 与普通 UDTF 的区别。这里不移植 ColumnPruning 规则本身，也不把既有抽象 Generator 或测试夹具当作 Explode/UDTF 的原生实现。
+[Generate](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/generate.cpp)按固定 basicLogicalOperators.scala 的完整 Generate 类接入正式 UnaryNode。实际核读该类全文、两个统计访客及 DistinctKeyVisitor 的 Generate default 分支、ColumnPruningSuite 的 Generate 输入/输出剪裁场景，并对照 PropagateEmptyRelation 对 Explode 与普通 UDTF 的区别。这里不移植 ColumnPruning 规则本身，也不把既有抽象 Generator 或测试夹具当作 Explode/UDTF 的原生实现。
 
 字段为 generator、unrequiredChildIndex、outer、qualifier、generatorOutput、child。requiredChildOutput 以索引集合过滤孩子输出，忽略重复/负数/超界索引而不增加源没有的校验；此集合只限制哪些孩子字段出现在输出，不删除 generator 的输入引用。输出是 requiredChildOutput 后接 qualifiedGeneratorOutput；outer 只把生成字段改为 nullable，不改变孩子字段或存储的 generatorOutput。qualifier=None 保留原 qualifier；Some(q) 按实际源代码替换为 Seq(q)，不按“prepend”注释拼接旧 qualifier，空字符串也属于已定义值。producedAttributes 来自原始 generatorOutput，而非改过 nullable/qualifier 的副本。
 
@@ -397,13 +397,13 @@ Expand 两项上界以 BigInt 将孩子上界乘投影数量，超出有符号 L
 <a id="scalar-integrity"></a>
 ## ScalarSubquery 与计划完整性辅助
 
-[ScalarSubquery](../../include/cspark/catalyst/expressions/scalar_subquery.hpp)与[实现](../../src/catalyst/plans/logical/scalar_subquery.cpp)按固定 subquery.scala 的完整同名类/companion 规划合同接入，归 cspark_catalyst_plans 而非通用表达式库，防止表达式基础反向依赖 LP。实际核读该类、QueryCompilationErrors 的 subqueryReturnMoreThanOneColumn 及 error-conditions.json 对应条件；AnalysisSuite 的 ScalarSubquery 计划组合用于核对其所持作用域，未将该 suite 的其他规则或 SQL 执行登记为已迁移。固定 Catalyst 测试目录未找到直接覆盖其全部 canonicalization/flags 的独立 suite，相关 C++ 场景从实现推导。
+[ScalarSubquery](../../include/lemo/catalyst/expressions/scalar_subquery.hpp)与[实现](../../src/catalyst/plans/logical/scalar_subquery.cpp)按固定 subquery.scala 的完整同名类/companion 规划合同接入，归 cspark_catalyst_plans 而非通用表达式库，防止表达式基础反向依赖 LP。实际核读该类、QueryCompilationErrors 的 subqueryReturnMoreThanOneColumn 及 error-conditions.json 对应条件；AnalysisSuite 的 ScalarSubquery 计划组合用于核对其所持作用域，未将该 suite 的其他规则或 SQL 执行登记为已迁移。固定 Catalyst 测试目录未找到直接覆盖其全部 canonicalization/flags 的独立 suite，相关 C++ 场景从实现推导。
 
 构造字段保持 plan、outerAttrs、exprId、joinCond、hint、mayHaveCountBug、needSingleJoin；普通表达式孩子为 outerAttrs ++ joinCond，references 仍只由 outerAttrs 构成，所持 LP 是独立作用域。nullable 恒 true，Unevaluable 的 foldable 恒 false，不依据子计划常量/行界自行在规划器执行。三个 withNew 接口和普通孩子复制保留其他字段；规范化依源同时规范化 plan/outerAttrs/joinCond、exprId 重置为 0，hint 和两个可选策略标志回默认 None。None 与 Some(false) 在未规范化描述中仍不同。
 
 data_type 只在 plan.schema 为空时抛出源 INVALID_SUBQUERY_EXPRESSION.SCALAR_SUBQUERY_RETURN_MORE_THAN_ONE_OUTPUT_COLUMN，保留 number、SQLSTATE 42823 和 Origin；源方法对多列非空计划仍取第一列类型，精确一列检查属于尚未迁入的 CheckAnalysis。C++ 不在这个 getter 偷加另一套分析条件。has_correlated_scalar_subquery 仅遍历普通表达式孩子，不跨入嵌套 LP 计数。0/1/多行运行检查、去关联与 SingleJoin/COUNT 修正规则和 DuckDB Task lowering 均仍待完成。
 
-[LogicalPlanIntegrity](../../include/cspark/catalyst/plans/logical/logical_plan_integrity.hpp)与[实现](../../src/catalyst/plans/logical/logical_plan_integrity.cpp)已按固定 LogicalPlan.scala 的同名 object 接入 canGetOutputAttrs、hasUniqueExprIdsForOutput、checkIfSameExprIdNotReused、validateExprIdUniqueness、validateNoDanglingReferences、validateSchemaOutput。实际读取 LogicalPlanIntegritySuite 两个测试主题及 Optimizer 的 full/lightweight 调用位置。canGetOutputAttrs 保留真实 ScalarSubquery 的零列保护；输出类型检查按完整 ExprId 分组并忽略原生类型之外的 nullability 注释，resolved Union 输出 IDs 按源全局排除。已 resolved 的计划输出仍逐字段过滤 unresolved attribute，不把 resolved 当成每个输出属性都可读的证明。
+[LogicalPlanIntegrity](../../include/lemo/catalyst/plans/logical/logical_plan_integrity.hpp)与[实现](../../src/catalyst/plans/logical/logical_plan_integrity.cpp)已按固定 LogicalPlan.scala 的同名 object 接入 canGetOutputAttrs、hasUniqueExprIdsForOutput、checkIfSameExprIdNotReused、validateExprIdUniqueness、validateNoDanglingReferences、validateSchemaOutput。实际读取 LogicalPlanIntegritySuite 两个测试主题及 Optimizer 的 full/lightweight 调用位置。canGetOutputAttrs 保留真实 ScalarSubquery 的零列保护；输出类型检查按完整 ExprId 分组并忽略原生类型之外的 nullability 注释，resolved Union 输出 IDs 按源全局排除。已 resolved 的计划输出仍逐字段过滤 unresolved attribute，不把 resolved 当成每个输出属性都可读的证明。
 
 别名复用检查只处理源 collectFirst 找到的第一个 resolved 普通计划节点及其顶层 Alias 字段；命中但得到 None 时停止，不扩大成递归扫描所有 Alias 或子查询。两项 ID 检查按源先 Alias 复用、后输出类型冲突；引用也先过滤 unresolved，再读取 ID。类型比较保留 DuckDB 完整原生类型/collation/alias 身份，C++ 私有哈希不代替完整 UUID 身份。这些 helper 不保证所有计划/子查询的全局正确性，不能以方法名扩大实际遍历范围。
 
@@ -411,16 +411,16 @@ validateNoDanglingReferences 同样保留 collectFirst[Option[String]].flatten �
 
 validateSchemaOutput 按 DataTypeUtils.equalsIgnoreNullability 语义比较按序字段名和类型，不比较 ExprId、qualifier、字段 nullable 和 metadata；名字大小写变化、列顺序/数量及类型变化均失败。嵌套类型、alias 和 collation 身份由 DuckDB LogicalType.EqualsIncludingCollation 保留，并递归比较结构的有效逻辑名字；原生 TUPLE 的显式名字由 TypeAnnotations 按位置承接。metadata/NULL 性不参与这个 schema 校验，不能忽略 TUPLE 的逻辑名称变化；没有另建 Spark 计算类型系统。诊断使用原生类型打印并附前后计划，不承诺 Spark SQL 类型文本字节相同。读取失败继续抛出，不将损坏 schema 当作校验通过。实际核读 DataTypeUtils.scala 代理及 sql/api 的 DataType.equalsIgnoreNullability；固定 Catalyst 与 sql/api 测试目录未找到这两个校验方法的直接调用测试，C++ 场景从固定实现推导。
 
-[command.hpp](../../include/cspark/catalyst/plans/logical/command.hpp)按固定 Command.scala 接入 Command 与 LeafCommand/UnaryCommand/BinaryCommand。保留可覆盖的空 output、producedAttributes=outputSet、stats=Statistics.DUMMY 及 final COMMAND intrinsic pattern，固定 arity 复用正式树机制。stats 不估算孩子，CBO 两种配置相同。已读取 BasicStatsEstimationSuite 的 command DUMMY 场景；没有把其中具体 DDL 命令类登记为已支持。[AnalysisOnlyCommand/KeepAnalyzedQuery及Analyzer末端合同](catalyst-rules.md#handle-special-command)已接永久角色和真实内部消费者；具体命令上下文捕获、[SupervisingCommand原角色](#parameterized-query)已定义；其具体Explain/Describe、PG 命令映射及 eager command 执行仍待移植，不能仅凭这个逻辑家族宣称 DDL 或写表新链路已闭合。
+[command.hpp](../../include/lemo/catalyst/plans/logical/command.hpp)按固定 Command.scala 接入 Command 与 LeafCommand/UnaryCommand/BinaryCommand。保留可覆盖的空 output、producedAttributes=outputSet、stats=Statistics.DUMMY 及 final COMMAND intrinsic pattern，固定 arity 复用正式树机制。stats 不估算孩子，CBO 两种配置相同。已读取 BasicStatsEstimationSuite 的 command DUMMY 场景；没有把其中具体 DDL 命令类登记为已支持。[AnalysisOnlyCommand/KeepAnalyzedQuery及Analyzer末端合同](catalyst-rules.md#handle-special-command)已接永久角色和真实内部消费者；具体命令上下文捕获、[SupervisingCommand原角色](#parameterized-query)已定义；其具体Explain/Describe、PG 命令映射及 eager command 执行仍待移植，不能仅凭这个逻辑家族宣称 DDL 或写表新链路已闭合。
 
-四个v2命令描述ShowTables/ShowNamespaces/DescribeNamespace/ShowTableProperties已按固定源码接入[v2_commands.hpp](../../include/cspark/catalyst/plans/logical/v2_commands.hpp)，其默认属性、输出身份、复制和legacy输出规则归[KeepLegacyOutputs合同](catalyst-rules.md#keep-legacy-outputs)。这不补齐命令目标解析、PG命令执行或其他v2Commands节点。
+四个v2命令描述ShowTables/ShowNamespaces/DescribeNamespace/ShowTableProperties已按固定源码接入[v2_commands.hpp](../../include/lemo/catalyst/plans/logical/v2_commands.hpp)，其默认属性、输出身份、复制和legacy输出规则归[KeepLegacyOutputs合同](catalyst-rules.md#keep-legacy-outputs)。这不补齐命令目标解析、PG命令执行或其他v2Commands节点。
 
 [catalyst_scalar_integrity](../../tests/catalyst/scalar_integrity_test.cpp)覆盖 flags/hint/普通孩子复制、规范化、nullable/foldable、首列/零列错误、相关性作用域、零列输出 guard、源 ExprId 类型冲突/别名主题、UUID 哈希碰撞、Union 忽略与 collectFirst 范围，并通过真实 RuleExecutor 的 ExprId-only 测试钩子验证错误交付。同一测试还覆盖真实 Filter 悬空引用、解析/首次匹配边界、MultiInstanceRelation/Command 豁免、Command 无需孩子统计，以及 schema 注释忽略/名称/顺序/数量/类型/嵌套类型/collation 变化。此 ExprId-only 钩子不是完整 Optimizer；[完整结构校验链](#optimized-integrity)已另行接入，仍不能用它冒充全量 CheckAnalysis。没有执行 JVM suites、标量值计算或多行错误的分布式验证，生产入口不消费这批节点/检查。
 
 <a id="observation-lateral"></a>
 ## CollectMetrics 与 Lateral 描述
 
-[basic_logical_operators.hpp](../../include/cspark/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/observation_lateral.cpp)按固定 basicLogicalOperators.scala 接入 CollectMetrics 和 LateralJoin；[LateralSubquery](../../include/cspark/catalyst/expressions/lateral_subquery.hpp)及[实现](../../src/catalyst/plans/logical/lateral_subquery.cpp)按固定 expressions/subquery.scala 接入完整同名表达式描述，归 cspark_catalyst_plans，避免通用表达式库反向依赖 LP。这些类为[PlanHelper 位置检查](#optimized-integrity)提供真实类型依赖，不以名称或 subtree pattern 代替类型识别。
+[basic_logical_operators.hpp](../../include/lemo/catalyst/plans/logical/basic_logical_operators.hpp)与[实现](../../src/catalyst/plans/logical/observation_lateral.cpp)按固定 basicLogicalOperators.scala 接入 CollectMetrics 和 LateralJoin；[LateralSubquery](../../include/lemo/catalyst/expressions/lateral_subquery.hpp)及[实现](../../src/catalyst/plans/logical/lateral_subquery.cpp)按固定 expressions/subquery.scala 接入完整同名表达式描述，归 cspark_catalyst_plans，避免通用表达式库反向依赖 LP。这些类为[PlanHelper 位置检查](#optimized-integrity)提供真实类型依赖，不以名称或 subtree pattern 代替类型识别。
 
 CollectMetrics 保存 name、metrics、child、dataframeId。resolved 惰性检查名字非空、指标非空且全部已解析、普通孩子已解析；不在构造时拒绝空描述，也不在 resolved 里增加指标语义检查。输出、metadataOutput、两个 maxRows 边界来自孩子；指标只参与表达式遍历、输入引用、复制和规范化，不增加关系输出或 producedAttributes。先执行 QueryPlan 的正常规范化，再将 dataframeId 归零；name 保留。继承 UnaryNode 约束及 default stats/distinct-key 访客，无新增 intrinsic pattern 或 ordering 保证。仅字节 default 取普通孩子正字节乘积；Basic default 另按源规则计算普通孩子正行数乘积，清除列/runtime 信息，不因指标输出宽度修改关系估算。
 
@@ -435,17 +435,17 @@ LateralJoin 的普通孩子只有 left；right 是 LateralSubquery 表达式，�
 <a id="optimized-integrity"></a>
 ## 优化计划完整性校验链
 
-[LogicalPlanIntegrity](../../include/cspark/catalyst/plans/logical/logical_plan_integrity.hpp)已按固定 LogicalPlan.scala 接入 validateAggregateExpressions 与完整 validateOptimizedPlan 调用顺序，复用前述 ExprId/schema/no-dangling helper。[PlanHelper](../../include/cspark/catalyst/plans/logical/plan_helper.hpp)及[实现](../../src/catalyst/plans/logical/plan_helper.cpp)对应固定 PlanHelper.scala；[ExprUtils.assert_valid_aggregation](../../include/cspark/catalyst/expressions/expr_utils.hpp)及[实现](../../src/catalyst/plans/logical/expr_utils.cpp)对应固定 expressions/ExprUtils.scala 的 assertValidAggregation。该 ExprUtils 实现归 cspark_catalyst_plans，通用表达式库不反向依赖 Aggregate；ExprUtils 的其他 schema/JSON/XML/求值方法仍未迁移。本批不建立简化 Optimizer，也没有把校验 helper 当作 CatalogManager、Analyzer、CheckAnalysis 或完整优化批次。
+[LogicalPlanIntegrity](../../include/lemo/catalyst/plans/logical/logical_plan_integrity.hpp)已按固定 LogicalPlan.scala 接入 validateAggregateExpressions 与完整 validateOptimizedPlan 调用顺序，复用前述 ExprId/schema/no-dangling helper。[PlanHelper](../../include/lemo/catalyst/plans/logical/plan_helper.hpp)及[实现](../../src/catalyst/plans/logical/plan_helper.cpp)对应固定 PlanHelper.scala；[ExprUtils.assert_valid_aggregation](../../include/lemo/catalyst/expressions/expr_utils.hpp)及[实现](../../src/catalyst/plans/logical/expr_utils.cpp)对应固定 expressions/ExprUtils.scala 的 assertValidAggregation。该 ExprUtils 实现归 cspark_catalyst_plans，通用表达式库不反向依赖 Aggregate；ExprUtils 的其他 schema/JSON/XML/求值方法仍未迁移。本批不建立简化 Optimizer，也没有把校验 helper 当作 CatalogManager、Analyzer、CheckAnalysis 或完整优化批次。
 
 PlanHelper 对每个普通 plan.expressions 根按前序收集非法表达式，保留重复项与次序；不会进入表达式所持子查询计划。WindowExpression 仅允许在 Window，AggregateExpression 允许在 Aggregate/Window/CollectMetrics，Generator 允许在 Generate/原生 UDTF 基类。LateralJoin 的聚合例外只有在 condition 和 right.joinCond 均不含聚合时成立；任一谓词含聚合就撤销整个节点的这个例外，而不是仅拒绝谓词中的那一项。
 
-[BaseEvalUDTF](../../include/cspark/catalyst/plans/logical/udtf.hpp)适配 pythonLogicalOperators.scala 的 BaseEvalPythonUDTF 抽象：保留 udtf/requiredChildOutput/resultAttrs、output 拼接、producedAttributes 与固定模式；PythonUDTF 计算描述替换为原生 Generator 接口。源 EVAL_PYTHON_UDTF 模式名保留为框架标识，不能理解为支持 Python 计算。没有迁入 Python/Arrow evaluator、进程或具体 UDTF；后续 DuckDB UDTF 承接仍须单独绑定和执行验证。
+[BaseEvalUDTF](../../include/lemo/catalyst/plans/logical/udtf.hpp)适配 pythonLogicalOperators.scala 的 BaseEvalPythonUDTF 抽象：保留 udtf/requiredChildOutput/resultAttrs、output 拼接、producedAttributes 与固定模式；PythonUDTF 计算描述替换为原生 Generator 接口。源 EVAL_PYTHON_UDTF 模式名保留为框架标识，不能理解为支持 Python 计算。没有迁入 Python/Arrow evaluator、进程或具体 UDTF；后续 DuckDB UDTF 承接仍须单独绑定和执行验证。
 
 assertValidAggregation 先按序校验 groupingExpressions，再校验 aggregateExpressions。分组表达式中有 AggregateExpression 时先报 GROUP_BY_AGGREGATE；然后检查原生分组类型，最后把未抽出的非确定性分组表达式作为 INTERNAL_ERROR 抛出。聚合参数按普通子树拒绝嵌套聚合，并检查每个参数的确定性；没有在这个 helper 增加聚合 filter 检查。普通 Attribute 在无分组时产生 MISSING_GROUP_BY，有分组但没有语义等价项时产生 MISSING_AGGREGATION，附 expression/诊断用 any_value 文本；不构造或执行 AnyValue 算子。ScalarSubquery 按源码检查 children 非空（不简化成 outerAttrs 非空）和是否为 grouping 项。完整匹配分组表达式后停止下钻；WindowExpression 的特殊分支检查 function.children 和 spec，不偷换为直接检查 function 本身。所有表达式搜索仅限普通孩子。
 
 类型适配由查询语义上下文提供 ExprUtils::GroupingTypeCheck。非空 grouping 未提供 checker 时明确失败；不会跳过检查，也不会选择 Gather。原生实现通过[分组能力检查](../../src/duckdb/grouping.cpp)绑定 NOT DISTINCT FROM、准备原生 collation，并对类型及嵌套类型调用零行原生 hash dispatch；不读取数据或运行用户表达式。它代替 Spark VariantType 专有禁令，不复制第二套计算类型表。只有原生 INVALID_TYPE 被解释为类型不支持；事务、取消、内存、内部、目录等错误原样传播。零行检查证明类型入口可用，不等于所有值或实际聚合执行均已验证；本批另以 DuckDB 原生 SQL 验证 VARIANT 分组代表场景。
 
-[AnalysisException/CatalystInternalError](../../include/cspark/catalyst/analysis/analysis_exception.hpp)是 C++ 错误传输，保留已迁入条件、SQLSTATE、named parameters 与 Origin，不是完整 JVM AnalysisException/error catalog 的移植。聚合完整性 helper 只捕获 AnalysisException 并转为校验原因；内部错误、原生错误、缺失语义绑定继续抛出。该 helper 的 collectFirst 在首个 Aggregate 检查成功时也停止，不扩大为全树逐聚合或跨子查询验证。
+[AnalysisException/CatalystInternalError](../../include/lemo/catalyst/analysis/analysis_exception.hpp)是 C++ 错误传输，保留已迁入条件、SQLSTATE、named parameters 与 Origin，不是完整 JVM AnalysisException/error catalog 的移植。聚合完整性 helper 只捕获 AnalysisException 并转为校验原因；内部错误、原生错误、缺失语义绑定继续抛出。该 helper 的 collectFirst 在首个 Aggregate 检查成功时也停止，不扩大为全树逐聚合或跨子查询验证。
 
 validateOptimizedPlan 的 lightweight 分支仅拒绝 previous.resolved=true 到 current.resolved=false；先前已经未解析的计划不会因这个分支被额外拒绝。full 分支依次检查 current.resolved、特殊表达式位置、ExprId、schema、悬空引用、聚合合法性，并在首个原因后补 previous schema/plan。它不吞读 schema/output 时的异常，不因错误打印而生成替代字段或合法计划。这些方法是完整结构校验合同，不等于已完成 CheckAnalysis 或当前生产链的 SQL 合法性验收。
 
@@ -456,7 +456,7 @@ validateOptimizedPlan 的 lightweight 分支仅拒绝 previous.resolved=true 到
 <a id="unpivot-node"></a>
 ## Unpivot 与未解析节点基础
 
-[Unpivot](../../include/cspark/catalyst/plans/logical/unpivot.hpp)及[实现](../../src/catalyst/plans/logical/unpivot.cpp)对应固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 basicLogicalOperators.scala Unpivot 全类。[unresolved_plan.hpp](../../include/cspark/catalyst/analysis/unresolved_plan.hpp)对应 analysis/unresolved.scala 的 UnresolvedNode/UnresolvedLeafNode/UnresolvedUnaryNode：C++ 以形状基类模板和分类接口组合，保持单一 LogicalPlan/TreeNode 身份，output 为空、resolved 为 false。头文件归规划库，不要求通用表达式库反向依赖 LP。
+[Unpivot](../../include/lemo/catalyst/plans/logical/unpivot.hpp)及[实现](../../src/catalyst/plans/logical/unpivot.cpp)对应固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 basicLogicalOperators.scala Unpivot 全类。[unresolved_plan.hpp](../../include/lemo/catalyst/analysis/unresolved_plan.hpp)对应 analysis/unresolved.scala 的 UnresolvedNode/UnresolvedLeafNode/UnresolvedUnaryNode：C++ 以形状基类模板和分类接口组合，保持单一 LogicalPlan/TreeNode 身份，output 为空、resolved 为 false。头文件归规划库，不要求通用表达式库反向依赖 LP。
 
 字段按源保存 ids:Option[Seq[NamedExpression]]、values:Option[Seq[Seq[NamedExpression]]]、aliases:Option[Seq[Option[String]]]、variableColumnName、valueColumnNames、child。只要求 ids/values 至少一项定义；None、Some(empty)、嵌套行边界和可选 alias 均参与结构身份。普通表达式遍历按 ids 后接 values 的行顺序展开；改写保持布局并要求 NamedExpression，替换孩子保持全部参数。metadataOutput 明确为空，UNPIVOT 为 intrinsic pattern；固定 LogicalPlanVisitor 没有 Unpivot 专用 case，因此沿源 generic default，不新增访客类别。
 
@@ -469,7 +469,7 @@ validateOptimizedPlan 的 lightweight 分支仅拒绝 previous.resolved=true 到
 <a id="object-plans"></a>
 ## ObjectProducer/ObjectConsumer 与对象 Schema 节点
 
-[object.hpp](../../include/cspark/catalyst/plans/logical/object.hpp)及[实现](../../src/catalyst/plans/logical/object.cpp)移植固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 logical/object.scala 中 ObjectProducer、ObjectConsumer、DeserializeToObject 和 SerializeFromObject 四项完整规划合同。C++ 通过 ObjectProducingNode<Base> 组合真实节点基类与类型接口；它可组合 UnaryNode 或 ObjectConsumer，保留一份 LogicalPlan/TreeNode。分类依靠实际类型，供 CleanupAliases 等规则消费，不能用节点名字或 pattern 假装接口成立。
+[object.hpp](../../include/lemo/catalyst/plans/logical/object.hpp)及[实现](../../src/catalyst/plans/logical/object.cpp)移植固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 logical/object.scala 中 ObjectProducer、ObjectConsumer、DeserializeToObject 和 SerializeFromObject 四项完整规划合同。C++ 通过 ObjectProducingNode<Base> 组合真实节点基类与类型接口；它可组合 UnaryNode 或 ObjectConsumer，保留一份 LogicalPlan/TreeNode。分类依靠实际类型，供 CleanupAliases 等规则消费，不能用节点名字或 pattern 假装接口成立。
 
 ObjectProducer 的 output 是 outputObjAttr 单列，producedAttributes 仅含该属性。ObjectConsumer 保留 UnaryNode/ReferenceAllColumns，构造时要求 child.output 恰好一列；inputObjAttr 从孩子输出取得，references 由全部输入列决定，即使 serializer 为空或仅含常量也不能丢掉对象输入。两者的组合继续分别拥有输入引用与输出产出事实。
 
@@ -492,7 +492,7 @@ DeserializeToObject 的 Product 表达式顺序为 deserializer、outputObjAttr�
 <a id="pivot-node"></a>
 ## Pivot 待降低描述
 
-[Pivot](../../include/cspark/catalyst/plans/logical/pivot.hpp)与[实现](../../src/catalyst/plans/logical/pivot.cpp)按固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 basicLogicalOperators.scala 同名 case class 保留 groupByExprsOpt、pivotColumn、pivotValues、aggregates、child。None 与空 group 列表不同；表达式 product 按该字段顺序遍历，group 改写必须仍是 NamedExpression。resolved 恒 false，metadataOutput 为空，PIVOT 为 intrinsic pattern。未添加分析期 SQL 合法性检查、聚合计算、Gather 或物化。
+[Pivot](../../include/lemo/catalyst/plans/logical/pivot.hpp)与[实现](../../src/catalyst/plans/logical/pivot.cpp)按固定 Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e 的 basicLogicalOperators.scala 同名 case class 保留 groupByExprsOpt、pivotColumn、pivotValues、aggregates、child。None 与空 group 列表不同；表达式 product 按该字段顺序遍历，group 改写必须仍是 NamedExpression。resolved 恒 false，metadataOutput 为空，PIVOT 为 intrinsic pattern。未添加分析期 SQL 合法性检查、聚合计算、Gather 或物化。
 
 输出先计算 pivotAgg，再拼 group.toAttribute：一个 aggregate 时列名取 value.toString，多 aggregate 时按 value-major 顺序取 value + "_" + aggregate.sql。每次 output getter 都按源创建新生成属性，不缓存或稳定化 ExprId；生成列 root nullable=true、metadata 为空，原生 aggregate 返回类型及嵌套 Schema 附件保留。C++ 诊断与字面量打印沿既有 Expression/native Value，不承诺 Spark 类型/SQL 字节完全相同。
 
@@ -503,7 +503,7 @@ DeserializeToObject 的 Product 表达式顺序为 deserializer、outputObjAttr�
 
 ## ReturnAnswer 规划根标记
 
-固定 basicLogicalOperators.scala 的 ReturnAnswer 已核读并按原结构接入 [return_answer.hpp](../../include/cspark/catalyst/plans/logical/return_answer.hpp)：真实 UnaryNode，output 与 maxRows 委托 child，其他行为保持源继承合同；不额外保留 ordering 或发明新的消费/执行权限。它用于规划阶段识别 take/collect 的根，不能据该描述宣布结果收集 API 已完成。复制、表达式字段及诊断输出遵从永久 LP；默认 visitor 继续承接该节点，不人为赋予统计或唯一键特殊规则。
+固定 basicLogicalOperators.scala 的 ReturnAnswer 已核读并按原结构接入 [return_answer.hpp](../../include/lemo/catalyst/plans/logical/return_answer.hpp)：真实 UnaryNode，output 与 maxRows 委托 child，其他行为保持源继承合同；不额外保留 ordering 或发明新的消费/执行权限。它用于规划阶段识别 take/collect 的根，不能据该描述宣布结果收集 API 已完成。复制、表达式字段及诊断输出遵从永久 LP；默认 visitor 继续承接该节点，不人为赋予统计或唯一键特殊规则。
 
 [spark_planner](../../tests/execution/spark_planner_test.cpp)验证该节点及其在 [SparkStrategies 逻辑链接路径](spark-plan.md#sparkstrategyplanlater-与-sparkplanner-公共路径)中的作用；具体根 Limit/TopK 策略和生产 collect/take 尚未迁入。
 
@@ -517,7 +517,7 @@ size-only 的 LeftSemi/LeftAnti 直接返回完整 left.stats 值，保留 rowCo
 
 distinct-key 的 Semi/Anti 返回左键；普通 equi 的 guard 按 left.nonEmpty || right.nonEmpty 短路。具体 Inner 两侧均在 join keys 上唯一时合并两侧证明；只有右侧满足唯一条件时，Inner/LeftOuter 保留左侧全部既有证明；只有左侧满足时，Inner/RightOuter 保留右侧证明；FullOuter/Cross 等回到空证明。判断方向始终为 distinct key ⊆ extracted join keys，不能反转，也不能只因存在某个联合唯一键就忽略缺失列。size-only 的 exists 只有访问到候选 distinct key 时才 canonicalize join keys；distinct visitor 则在 guard 成立后按源先构造 rightJoinKeySet、再构造 leftJoinKeySet，异常与读取次序不提前。
 
-必要适配：[DefaultLiteralFactory](../../include/cspark/catalyst/expressions/default_literal_factory.hpp)是既有 ExtractEquiJoinKeys 原生 Literal.default 工厂类型的公共低层别名。原 extractor 的嵌套别名保持兼容，DistinctKeyOptions.default_literal 及 StatisticsOptions.distinct_keys 将同一依赖贯穿访客；没有新增 value evaluator。JoinSelection 捕获配置时将自身显式工厂复制到其统计快照，保障嵌套 NULL-safe Join 使用同一类型默认值语义。直接调用 stats/distinct_keys 的 owner 仍须在需要 NULL-safe keys 时提供工厂；缺失/类型错误/提供者异常沿原 extractor 明确传播。默认普通等值键不需要工厂。原生类型全集的默认值提供者尚未接入生产。
+必要适配：[DefaultLiteralFactory](../../include/lemo/catalyst/expressions/default_literal_factory.hpp)是既有 ExtractEquiJoinKeys 原生 Literal.default 工厂类型的公共低层别名。原 extractor 的嵌套别名保持兼容，DistinctKeyOptions.default_literal 及 StatisticsOptions.distinct_keys 将同一依赖贯穿访客；没有新增 value evaluator。JoinSelection 捕获配置时将自身显式工厂复制到其统计快照，保障嵌套 NULL-safe Join 使用同一类型默认值语义。直接调用 stats/distinct_keys 的 owner 仍须在需要 NULL-safe keys 时提供工厂；缺失/类型错误/提供者异常沿原 extractor 明确传播。默认普通等值键不需要工厂。原生类型全集的默认值提供者尚未接入生产。
 
 NULL-safe 的 extracted keys 是 Coalesce 与 IsNull 表达式，bare attribute 的唯一性不能凭数学等价自行当作这些表达式的子集；只有真实 extracted-key 证明才命中源分支。现有统计 optional 缓存及 distinctKeys lazy cache 的生命周期保持不变：配置/工厂不会刷新此前成功缓存；统计失效不重置唯一键缓存。失败后允许重试，调用方负责绑定环境与查询快照一致性。
 
@@ -529,13 +529,13 @@ NULL-safe 的 extracted keys 是 Coalesce 与 IsNull 表达式，bare attribute 
 <a id="unary-statistics"></a>
 ## Project、Aggregate 与行数边界统计
 
-[正式统计访客](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)按固定 Spark 4.0.1 `SizeInBytesOnlyStatsPlanVisitor.scala:34–48,61–71,84–101,131–145,149,178–185` 接入 Project/grouped Aggregate 的 unary 行宽比例、global Aggregate 单行，以及 GlobalLimit/LocalLimit/Offset/Tail 的独立分支。[EstimationUtils.get_output_size](../../include/cspark/catalyst/plans/logical/statistics.hpp)及[实现](../../src/catalyst/plans/logical/statistics.cpp)对应固定 `EstimationUtils.scala:122–129`：rows>0 时乘原生行宽，否则返回 1；计数保持 BigInt，宽度继续使用既有 DuckDB 类型布局/avgLen 适配，不复制 Spark SQL 类型宽度表。
+[正式统计访客](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)按固定 Spark 4.0.1 `SizeInBytesOnlyStatsPlanVisitor.scala:34–48,61–71,84–101,131–145,149,178–185` 接入 Project/grouped Aggregate 的 unary 行宽比例、global Aggregate 单行，以及 GlobalLimit/LocalLimit/Offset/Tail 的独立分支。[EstimationUtils.get_output_size](../../include/lemo/catalyst/plans/logical/statistics.hpp)及[实现](../../src/catalyst/plans/logical/statistics.cpp)对应固定 `EstimationUtils.scala:122–129`：rows>0 时乘原生行宽，否则返回 1；计数保持 BigInt，宽度继续使用既有 DuckDB 类型布局/avgLen 适配，不复制 Spark SQL 类型宽度表。
 
 Project/grouped Aggregate 先取输入行宽，再取输出行宽，最后读孩子 stats，以 childBytes×outputWidth/inputWidth 做整数比值；结果 0 提升为 1，只返回 size，不传播 rowCount/列统计/runtime。global Aggregate 不读取 child.stats，固定 rows=1 并由输出字段计算大小，零列仍有 8 字节行开销。Distinct 继续调用同一 unary helper，而不是另设估算公式。
 
 GlobalLimit/Tail 先原生求值边界、读孩子 stats，再取输出，known child rows 使用 min(childRows,limit)，unknown 使用 limit。Offset known 使用 max(childRows-offset,0)，unknown 使用 0。三者用 child.attributeStats 计算输出大小，但新建结果只含 size/rows，列统计与 runtime 不传播；不能因为孩子 bytes 与估算行数不匹配就复制 bytes。LocalLimit 同样先求值、再读取孩子 stats，即使 limit=0 也读取孩子；零时返回 size=1/rows=0，非零复制孩子的 bytes、总 rows、runtime，仅清除列统计。源 BasicStatsPlanVisitor 对这些行数边界直接 fallback，因此同一路径也适用于 CBO 配置；不等于其他 CBO 估算已完成。
 
-必要适配：StatisticsOptions.constant_evaluator 使用 [ConstantEvaluator](../../include/cspark/catalyst/expressions/constant_evaluation.hpp)，与 ConstantFolding::Evaluator 保持同一类型及 ConstantEvaluation 的 evaluated/not_foldable/failed 结果，不新增计算回调协议。已折叠 INTEGER Literal 仅读取 DuckDB Value；非字面量必须由调用方提供原生 evaluator，失败原样抛出，not_foldable 或非 INTEGER/NULL 明确拒绝，不作 C++ 运算、强制转换或保守常量替代。实际 evaluator 可复用 CatalystExpressionCompiler.evaluate_for_folding，绑定及生命周期由完整 Task/查询 owner 拥有。配置仍只影响首次成功统计缓存；失败可以补齐原生 provider 后重试。
+必要适配：StatisticsOptions.constant_evaluator 使用 [ConstantEvaluator](../../include/lemo/catalyst/expressions/constant_evaluation.hpp)，与 ConstantFolding::Evaluator 保持同一类型及 ConstantEvaluation 的 evaluated/not_foldable/failed 结果，不新增计算回调协议。已折叠 INTEGER Literal 仅读取 DuckDB Value；非字面量必须由调用方提供原生 evaluator，失败原样抛出，not_foldable 或非 INTEGER/NULL 明确拒绝，不作 C++ 运算、强制转换或保守常量替代。实际 evaluator 可复用 CatalystExpressionCompiler.evaluate_for_folding，绑定及生命周期由完整 Task/查询 owner 拥有。配置仍只影响首次成功统计缓存；失败可以补齐原生 provider 后重试。
 
 实际核读固定 `BasicStatsEstimationSuite.scala:205–248,415–436` 的 Offset、Local/GlobalLimit、Tail 已知行数及0边界，并确认测试会分别开关 CBO、失效缓存后比较完整 Statistics；`349–377` 的 grouped Aggregate 在 size-only Join 中的间接证据。没有把默认 CBO 的 ProjectEstimationSuite 或用 getOutputSize 生成期望值的调用冒充 size-only 专项验证；Project/global Aggregate、未知 rowCount 和错误次序由本地源码衍生夹具覆盖。未运行 Spark JVM suites。
 
@@ -549,7 +549,7 @@ GlobalLimit/Tail 先原生求值边界、读孩子 stats，再取输出，known 
 
 [visit_sample](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)按固定 Spark 4.0.1 `SizeInBytesOnlyStatsPlanVisitor.scala:157–165` 移植，`BasicStatsPlanVisitor.scala:27–28,95` 的 fallback 使用同一路径，保留传给 child 的 CBO 配置。先以 Double 计算 upperBound-lowerBound，再读取孩子 bytes、做十进制乘法和 ceil，仅在结果等于 0 时将 bytes 改为 1；随后再次读取 child.rowCount，已知才缩放，未知保持未知。结果只含 size/可选 rows，不传播列统计或 runtime。withReplacement 不另外影响公式，也不以 maxRows 为估算值封顶；源码允许的 epsilon 负比例和略大于1的比例不被重写或额外钳制。
 
-[EstimationUtils.ceil_count_product](../../include/cspark/catalyst/plans/logical/statistics.hpp)及[实现](../../src/catalyst/plans/logical/statistics.cpp)是原 `ceil(BigDecimal(count) * ratio)` 的语言/后端接缝，只处理规划计数。已实际核读 Spark `EstimationUtils.scala:72`，以及 Spark 所用 Scala 2.13.16 的 [BigDecimal.scala](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/math/BigDecimal.scala) 的 exact(BigInt)、apply(BigInt)、Double decimal 构造和乘法：左侧计数按 max(34,计数十进制位数) 确定上下文精度，乘法 HALF_EVEN 舍入后才 CEILING 到整数；不能改成精确有理数的最终 ceil，也不能先将 count 转成 Double。
+[EstimationUtils.ceil_count_product](../../include/lemo/catalyst/plans/logical/statistics.hpp)及[实现](../../src/catalyst/plans/logical/statistics.cpp)是原 `ceil(BigDecimal(count) * ratio)` 的语言/后端接缝，只处理规划计数。已实际核读 Spark `EstimationUtils.scala:72`，以及 Spark 所用 Scala 2.13.16 的 [BigDecimal.scala](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/math/BigDecimal.scala) 的 exact(BigInt)、apply(BigInt)、Double decimal 构造和乘法：左侧计数按 max(34,计数十进制位数) 确定上下文精度，乘法 HALF_EVEN 舍入后才 CEILING 到整数；不能改成精确有理数的最终 ceil，也不能先将 count 转成 Double。
 
 必要类型适配明确保留：Scala 的 Double 入口通过 JDK Double.toString 生成十进制文本，本后端按已确定的 DuckDB 类型职责使用固定 DuckDB Value::DOUBLE(ratio).ToString。C++ 对这个引擎生成的有限数文本仅读取符号、十进制位及科学指数，用既有 BigInt/私有 HALF_EVEN 辅助完成规划计数的上下文运算；不实现 SQL decimal 类型、值 codec 或用户表达式计算。这个入口不承诺与所有 JDK 版本的文字化结果逐字或中间十进制数值等价，比例文字化不同可能改变估算值；其余计数精度/乘法舍入/ceil 保持源机制。未用固定宽度 SQL DECIMAL 替代任意精度规划计数，也未增加运行时 JVM 依赖。
 
@@ -563,13 +563,13 @@ GlobalLimit/Tail 先原生求值边界、读孩子 stats，再取输出，known 
 <a id="project-aggregate-estimation"></a>
 ## ProjectEstimation、AggregateEstimation 与 Alias 列统计
 
-[ProjectEstimation 接口](../../include/cspark/catalyst/plans/logical/stats_estimation/project_estimation.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/project_estimation.cpp)与 [AggregateEstimation 接口](../../include/cspark/catalyst/plans/logical/stats_estimation/aggregate_estimation.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/aggregate_estimation.cpp)分别对应固定 Spark 4.0.1 的 `ProjectEstimation.scala:23–40`、`AggregateEstimation.scala:24–75`。它们归既有 plans/statsEstimation，不把估算塞入 JoinSelection 或原生 Task。estimate 返回 optional<Statistics>；BasicStatsPlanVisitor 按原 `42–43,85–86` 在 None 时才惰性进入 size-only，传给孩子的查询配置保持不变，不将 CBO 全局关掉。
+[ProjectEstimation 接口](../../include/lemo/catalyst/plans/logical/stats_estimation/project_estimation.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/project_estimation.cpp)与 [AggregateEstimation 接口](../../include/lemo/catalyst/plans/logical/stats_estimation/aggregate_estimation.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/aggregate_estimation.cpp)分别对应固定 Spark 4.0.1 的 `ProjectEstimation.scala:23–40`、`AggregateEstimation.scala:24–75`。它们归既有 plans/statsEstimation，不把估算塞入 JoinSelection 或原生 Task。estimate 返回 optional<Statistics>；BasicStatsPlanVisitor 按原 `42–43,85–86` 在 None 时才惰性进入 size-only，传给孩子的查询配置保持不变，不将 CBO 全局关掉。
 
 Project 先用 rowCountsExist 检查孩子 rowCount，再读取 childStats。共享 alias 统计追加到 child 列统计序列之后，AttributeMap 以 ExprId 做 last-wins 合并，再按 Project.output 过滤。结果复制 childStats，仅替换 bytes 与列统计，保留 rows/isRuntime；空输出/零行沿 getOutputSize 保持最小正字节。没有行数时返回 None，常量 alias 不因此提前求值。
 
 Aggregate 先读取孩子统计、检查全部 grouping 都是 Attribute 且具有 distinctCount/nullCount，再执行 rowCountsExist。即使前者不足仍按源执行行数检查；不因 deterministic 函数或 Alias 可追到 Attribute 就扩大源 grouping 资格。合格时将每键 NDV 加上（nullCount>0 时的）一个 NULL 组，用 BigInt 相乘；有分组再以孩子 rows 封顶，无分组固定一行，包括空输入。输出列统计只取孩子已知统计和 shared alias 的映射，不缩放其 NDV/nullCount/histogram，也不凭聚合函数名生成 SUM/COUNT 等结果统计。结果新建 Statistics，runtime 为默认 false，与 Project 复制孩子不同。事实不足返回 None；异常不伪装成 None。
 
-[EstimationUtils](../../include/cspark/catalyst/plans/logical/statistics.hpp)的 row_counts_exist/get_alias_stats 对应 `EstimationUtils.scala:30–31,83–99`。前者顺序短路 forall，空列表为 true。后者仅扫描顶层 Alias：Attribute alias 且原列有事实时先复制完整 ColumnStat；否则只有 foldable 且 deterministic 的 child 才原生求值。NULL 常量给 NDV=0、无 min/max、nullCount=输出rows；非NULL 常量给 NDV=1、min=max=原生值、nullCount=0。即使 Project 输出 rows=0，非NULL常量仍按源保留 NDV=1。新常量统计无 histogram、version=2；Attribute alias 则保留原列全部字段/版本。重复 ExprId 的追加覆盖顺序由 AttributeMap 承接，不改成列名或结构身份。
+[EstimationUtils](../../include/lemo/catalyst/plans/logical/statistics.hpp)的 row_counts_exist/get_alias_stats 对应 `EstimationUtils.scala:30–31,83–99`。前者顺序短路 forall，空列表为 true。后者仅扫描顶层 Alias：Attribute alias 且原列有事实时先复制完整 ColumnStat；否则只有 foldable 且 deterministic 的 child 才原生求值。NULL 常量给 NDV=0、无 min/max、nullCount=输出rows；非NULL 常量给 NDV=1、min=max=原生值、nullCount=0。即使 Project 输出 rows=0，非NULL常量仍按源保留 NDV=1。新常量统计无 histogram、version=2；Attribute alias 则保留原列全部字段/版本。重复 ExprId 的追加覆盖顺序由 AttributeMap 承接，不改成列名或结构身份。
 
 必要类型适配：常量求值复用 StatisticsOptions.constant_evaluator/ConstantEvaluation；Literal 只读 DuckDB Value，其他常量由真实 CatalystExpressionCompiler.evaluate_for_folding 提供。缺失 provider、not_foldable、返回类型与原表达式不符或原生失败明确传播，不将这些能力/绑定错误当作普通事实缺失。常量求值后读取 DuckDB 单列 TupleDataLayout 的默认数据宽度填写 avgLen/maxLen，不用字符串实际 payload 长度替代 source defaultSize；固定 v2.0.0 的 VARCHAR 数据宽度为24字节（top-level heap-size字段8 + string descriptor16），已核读 `tuple_data_layout.cpp:82–112`，不误写为仅descriptor的16字节；行宽仍沿既有 VARCHAR/BLOB descriptor 适配。规划层只操作统计计数与原生只读值，不求用户表达式或建立另一套类型/UDF规则。
 
@@ -583,7 +583,7 @@ Aggregate 先读取孩子统计、检查全部 grouping 都是 Attribute 且具�
 <a id="union-estimation"></a>
 ## UnionEstimation 与原生边界比较
 
-[UnionEstimation 接口](../../include/cspark/catalyst/plans/logical/stats_estimation/union_estimation.hpp)及[实现](../../src/catalyst/plans/logical/stats_estimation/union_estimation.cpp)按固定 Spark 4.0.1 `UnionEstimation.scala:30–127` 迁入 plans/statsEstimation。BasicStatsPlanVisitor 沿固定 `BasicStatsPlanVisitor.scala:99–101` 调用该模块，保留 optional 返回与惰性 size-only fallback；原估算器在正常取事实成功后始终返回 Some，即使 rowCount 未知也不以 size-only 代替列统计计算。
+[UnionEstimation 接口](../../include/lemo/catalyst/plans/logical/stats_estimation/union_estimation.hpp)及[实现](../../src/catalyst/plans/logical/stats_estimation/union_estimation.cpp)按固定 Spark 4.0.1 `UnionEstimation.scala:30–127` 迁入 plans/statsEstimation。BasicStatsPlanVisitor 沿固定 `BasicStatsPlanVisitor.scala:99–101` 调用该模块，保留 optional 返回与惰性 size-only fallback；原估算器在正常取事实成功后始终返回 Some，即使 rowCount 未知也不以 size-only 代替列统计计算。
 
 先对所有孩子的 bytes 求和，再以 rowCountsExist 顺序检查全部 rowCount，全部已知时才逐项求行数和。行数缺失不阻止后续列统计；所有求和保持 BigInt，不把零大小提升为1、不按 ExprId 去重孩子。同一孩子出现三次仍计算三次。输出的名字/ExprId/元信息/合并 NULL 性由已有 Union.output 按首分支身份提供，不新建第二个输出模型。
 
@@ -605,7 +605,7 @@ min/max 和 nullCount 分别按 children.output.transpose 的列位置操作，�
 
 主估算器还依赖 In/InSet 永久表达式；两者的描述与原生编译已接入对应验证，[OptimizeIn 规则](catalyst-rules.md#optimize-in)已独立接入，[FilterEstimation 主消费者](#filter-estimation)已接入；固定源码、原始集合与执行集合合同、OptimizeIn 及原生绑定顺序见[表达式依赖核查](catalyst-expressions.md#in-expression-dependencies)。Like/Contains/StartsWith/EndsWith 在固定 FilterEstimation 的 unsupported 分支返回 None，不是本估算器必须先补齐的表达式家族。
 
-[ColumnStatsMap 接口](../../include/cspark/catalyst/plans/logical/stats_estimation/column_stats_map.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/column_stats_map.cpp)对应固定 Spark 4.0.1 `FilterEstimation.scala:875–927`；[ValueInterval 接口](../../include/cspark/catalyst/plans/logical/stats_estimation/value_interval.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/value_interval.cpp)对应固定 `ValueInterval.scala:25–94`。两者属于 plans/statsEstimation 的永久依赖，未将它们当作完整 FilterEstimation；[直方图公共辅助](#histogram-estimation-support)已接入；[主估算器的谓词分派与更新标志](#filter-estimation)已接入对应验证，其他未迁统计仍待完成。
+[ColumnStatsMap 接口](../../include/lemo/catalyst/plans/logical/stats_estimation/column_stats_map.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/column_stats_map.cpp)对应固定 Spark 4.0.1 `FilterEstimation.scala:875–927`；[ValueInterval 接口](../../include/lemo/catalyst/plans/logical/stats_estimation/value_interval.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/value_interval.cpp)对应固定 `ValueInterval.scala:25–94`。两者属于 plans/statsEstimation 的永久依赖，未将它们当作完整 FilterEstimation；[直方图公共辅助](#histogram-estimation-support)已接入；[主估算器的谓词分派与更新标志](#filter-estimation)已接入对应验证，其他未迁统计仍待完成。
 
 ColumnStatsMap 保存不可变 originalMap 与按 ExprId 更新的 mutable overlay。contains/get/at 和 hasCountStats/hasDistinctCount/hasMinMaxStats 优先读取更新，更新是整份 ColumnStat 覆盖，不逐字段补原值。output_column_stats 只遍历 originalMap，保留原 Attribute 代表；新增但不在原图中的 overlay 键可查询，却不新增到输出。调用原始 ColumnStat.update_count_stats(before,after,updated)，实际缩放分子使用旧计数，更新值决定门禁并提供其他字段；不能改为在 updated stat 上调用。输出不回写 overlay；row=0 时清空整图属于外层 FilterEstimation，helper 本身不抢该职责。这是每次估算的局部状态，不是共享统计权威。
 
@@ -627,7 +627,7 @@ intersect 的 Default 分支返回无 min/max；Numeric 用原始 <= 选择较�
 <a id="histogram-estimation-support"></a>
 ## 直方图区间占比、裁剪与重叠辅助
 
-[EstimationUtils 接口](../../include/cspark/catalyst/plans/logical/statistics.hpp)的 num_bins_holding_range、trim_bin、get_overlapped_ranges 及嵌套六字段 OverlappedRange，与[实现](../../src/catalyst/plans/logical/stats_estimation/estimation_utils_histogram.cpp)对应固定 Spark 4.0.1 `EstimationUtils.scala:158–423`。它们复用已有 Histogram/HistogramBin 值对象，属于 plans/statsEstimation，不另建直方图模型、synopsis 服务或 SQL 行计算器。
+[EstimationUtils 接口](../../include/lemo/catalyst/plans/logical/statistics.hpp)的 num_bins_holding_range、trim_bin、get_overlapped_ranges 及嵌套六字段 OverlappedRange，与[实现](../../src/catalyst/plans/logical/stats_estimation/estimation_utils_histogram.cpp)对应固定 Spark 4.0.1 `EstimationUtils.scala:158–423`。它们复用已有 Histogram/HistogramBin 值对象，属于 plans/statsEstimation，不另建直方图模型、synopsis 服务或 SQL 行计算器。
 
 num_bins_holding_range 保留源搜索和断言顺序：范围在整体直方图内、同点不得两端均 exclusive、选中的 lower bin 不得在 upper bin 之后。upper inclusive 选最后覆盖 bin、exclusive 选首个；lower 规则相反。退化 bin 优先占比1，普通单点占比1/NDV，其他范围按宽度比例并以1封顶；跨 bin 由两个边界部分与中间完整 bin 数相加。没有新增 NDV>0 门禁或将 shared-edge 单点视为只属于一个 bin。
 
@@ -647,7 +647,7 @@ OverlappedRange 的 lo/hi/leftNdv/rightNdv/leftNumRows/rightNumRows 均为 Doubl
 <a id="filter-estimation"></a>
 ## FilterEstimation 主估算器
 
-[接口](../../include/cspark/catalyst/plans/logical/stats_estimation/filter_estimation.hpp)及[实现](../../src/catalyst/plans/logical/stats_estimation/filter_estimation.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `FilterEstimation.scala:30–863` 接入既有 plans/statsEstimation；[BasicStats 访客](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)实际调用该估算器，None 时才使用原 size-only fallback。C++ 将每次估算的可变状态封装在内部 Estimator，公共静态 estimate 与已有 Project/AggregateEstimation 接口一致，不共享 overlay，不新增优化框架或全局状态权威。
+[接口](../../include/lemo/catalyst/plans/logical/stats_estimation/filter_estimation.hpp)及[实现](../../src/catalyst/plans/logical/stats_estimation/filter_estimation.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `FilterEstimation.scala:30–863` 接入既有 plans/statsEstimation；[BasicStats 访客](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)实际调用该估算器，None 时才使用原 size-only fallback。C++ 将每次估算的可变状态封装在内部 Estimator，公共静态 estimate 与已有 Project/AggregateEstimation 接口一致，不共享 overlay，不新增优化框架或全局状态权威。
 
 构造时先取得 childStats 与 ColumnStatsMap；rowCount 缺失返回 None，已知时 unsupported 选择率默认100%。计算输出行数后，零行明确清空全部列统计，非零调用原 ColumnStatsMap 缩放；getOutputSize 使用原生输出宽度。成功结果复制 child Statistics，仅替换 size/rows/attributeStats，保留 runtime。CBO 关闭仍走原 size-only 估算，不保留无依据的行数/列统计/runtime，不因估算资格不足生成 Gather。
 
@@ -672,7 +672,7 @@ OverlappedRange 的 lo/hi/leftNdv/rightNdv/leftNumRows/rightNumRows 均为 Doubl
 <a id="join-estimation"></a>
 ## JoinEstimation 主估算器
 
-[接口](../../include/cspark/catalyst/plans/logical/stats_estimation/join_estimation.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/join_estimation.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `JoinEstimation.scala:31–359`；[BasicStats 接线](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)实际调用并在 None 时委托 size-only 访客，保留子树的同一配置，不用 Basic default 访客额外制造行数。公共静态 estimate 与其他估算器一致，每次内部实例持有独立左右快照及键统计，无第二份全局规划状态。
+[接口](../../include/lemo/catalyst/plans/logical/stats_estimation/join_estimation.hpp)/[实现](../../src/catalyst/plans/logical/stats_estimation/join_estimation.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `JoinEstimation.scala:31–359`；[BasicStats 接线](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)实际调用并在 None 时委托 size-only 访客，保留子树的同一配置，不用 Basic default 访客额外制造行数。公共静态 estimate 与其他估算器一致，每次内部实例持有独立左右快照及键统计，无第二份全局规划状态。
 
 构造无条件先取左 stats、再取右 stats，包括 semi/anti 与不支持的 JoinType。支持 Inner/Cross/LeftOuter/RightOuter/FullOuter、LeftSemi/LeftAnti；其他 None。semi/anti 随后只要求左行数，再读取左统计、按原生输出宽度重建结果，保留左列统计但不继承 runtime；这与[既有 size-only semi/anti 直接返回左 Statistics](#join-statistics)的职责不同。rowCountsExist、ExtractEquiJoinKeys、完整键资格收集、左右 distinctKeys 查询、cardinality 计算按源顺序执行；不能因左唯一或初始零行跳过右侧唯一性。
 
@@ -697,7 +697,7 @@ OverlappedRange 的 lo/hi/leftNdv/rightNdv/leftNumRows/rightNumRows 均为 Doubl
 <a id="predicate-subqueries"></a>
 ## ListQuery 与 Exists
 
-[ListQuery](../../include/cspark/catalyst/expressions/list_query.hpp)/[实现](../../src/catalyst/plans/logical/list_query.cpp)与[Exists](../../include/cspark/catalyst/expressions/exists.hpp)/[实现](../../src/catalyst/plans/logical/exists.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/catalyst/.../expressions/subquery.scala:517–563,591–620`。具体逻辑子查询继续归 `cspark_catalyst_plans`，复用现有 PlanExpression/SubqueryExpression；计划是独立作用域，不是普通表达式 child。普通 children 保持 outerAttrs 后接 joinCond，references 只来自 outerAttrs，deterministic 同时依赖子计划，两类均 Unevaluable。
+[ListQuery](../../include/lemo/catalyst/expressions/list_query.hpp)/[实现](../../src/catalyst/plans/logical/list_query.cpp)与[Exists](../../include/lemo/catalyst/expressions/exists.hpp)/[实现](../../src/catalyst/plans/logical/exists.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/catalyst/.../expressions/subquery.scala:517–563,591–620`。具体逻辑子查询继续归 `cspark_catalyst_plans`，复用现有 PlanExpression/SubqueryExpression；计划是独立作用域，不是普通表达式 child。普通 children 保持 outerAttrs 后接 joinCond，references 只来自 outerAttrs，deterministic 同时依赖子计划，两类均 Unevaluable。
 
 ListQuery 保留 plan/outerAttrs/ExprId/numCols/joinCond/hint：child_outputs 按源 take(numCols)，负数取空、超过实际列数则截断；只有 numCols>1 才形成该前缀的结构类型，其余值（包括0和-1）仍读取计划第一列的类型。resolved 的额外限制只有 numCols!=-1，不加正数或 schema 上界限制。空计划在标量分支保留访问错误，在多列分支可形成空结构。nullable 默认明确拒绝独立访问；固定 `SQLConf.scala:5246–5254` 的 legacy 开关默认 false，开启后返回 false，不能按各列 nullable 猜测结果。Exists 的 Predicate 类型是 BOOLEAN，nullable 恒 false。
 
@@ -713,7 +713,7 @@ ListQuery 保留 plan/outerAttrs/ExprId/numCols/joinCond/hint：child_outputs �
 <a id="script-transformation"></a>
 ## ScriptTransformation
 
-[节点/Schema](../../include/cspark/catalyst/plans/logical/script_transformation.hpp)及[实现](../../src/catalyst/plans/logical/script_transformation.cpp)对应固定 Spark 4.0.1 `ScriptTransformation.scala` 全文。保留 script、output、child、ioschema 四字段及 ScriptInputOutputSchema 的九字段：输入/输出 row format、serde class、serde props、record reader/writer class 与 schemaLess。属性序列保序且保留重复键，optional 的缺失与空值不混同。它是规划元信息，无脚本启动、行 serde 或第二个计算引擎。
+[节点/Schema](../../include/lemo/catalyst/plans/logical/script_transformation.hpp)及[实现](../../src/catalyst/plans/logical/script_transformation.cpp)对应固定 Spark 4.0.1 `ScriptTransformation.scala` 全文。保留 script、output、child、ioschema 四字段及 ScriptInputOutputSchema 的九字段：输入/输出 row format、serde class、serde props、record reader/writer class 与 schemaLess。属性序列保序且保留重复键，optional 的缺失与空值不混同。它是规划元信息，无脚本启动、行 serde 或第二个计算引擎。
 
 按源 QueryPlan Product 字段提取，output Attributes 也属于 expressions；ReferenceAllColumns 使 references 仍为全部输入，输出改写要求保留 Attribute 形态。复制、结构比较/hash 与诊断 JSON 覆盖全部 schema 字段，JSON 仅是计划诊断。[访客](../../src/catalyst/plans/logical/logical_plan_visitors.cpp)的 basic 与 size-only 分派均走各自 source default，不能混用；basic 已知零行孩子仍由源正值乘积给出 Some(1)，未知行数保持 None。distinct keys 回退为空。
 
@@ -722,7 +722,7 @@ ListQuery 保留 plan/outerAttrs/ExprId/numCols/joinCond/hint：child_outputs �
 <a id="cte-operators"></a>
 ## CTE 永久节点
 
-[cte_operators.hpp](../../include/cspark/catalyst/plans/logical/cte_operators.hpp)及[实现](../../src/catalyst/plans/logical/cte_operators.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `plans/logical/cteOperators.scala` 全文建立六个节点及 CTEInChildren 组成机制。它们为 ColumnPruning、CTE 分析与优化提供永久结构，不是递归执行实现。
+[cte_operators.hpp](../../include/lemo/catalyst/plans/logical/cte_operators.hpp)及[实现](../../src/catalyst/plans/logical/cte_operators.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `plans/logical/cteOperators.scala` 全文建立六个节点及 CTEInChildren 组成机制。它们为 ColumnPruning、CTE 分析与优化提供永久结构，不是递归执行实现。
 
 - UnionLoop 保留 id、anchor、recursion、可选 limit，沿已有 UnionBase 继承输出合并/约束，不获得具体 Union 的 UNION pattern。UnionLoopRef 保留 loopId、output、accumulated；new_instance 对每个位置独立分配属性身份。
 - CTERelationDef 保留 child、原子生成的 id、originalPlanWithPredicates 和 underSubquery。resolved 时输出 child.output，否则为空。两种 self-reference 惰性查询仅查 ordinary child 树：CTERelationRef 须同时满足同 id 与 recursive；UnionLoopRef 只匹配同 loopId。复制重新建立惰性缓存。
@@ -733,7 +733,7 @@ ListQuery 保留 plan/outerAttrs/ExprId/numCols/joinCond/hint：child_outputs �
 
 逻辑 `Subquery(child, correlated)` 优化包装已按源basicLogicalOperators.scala:54–70定义，工厂、输出与基类合同见[InlineCTE依赖](catalyst-rules.md#inline-cte)；与SubqueryAlias、表达式子查询分别拥有职责。
 
-CTERelationRef 缺少 statsOpt 及 UnionLoopRef 的默认统计只给出 defaultSizeInBytes，不臆造行数。[StatisticsOptions](../../include/cspark/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp)新增对应只读查询快照，默认 INT64_MAX，实际核读 SQLConf.scala 的 bytesConf/Long.MaxValue 定义；已知统计完整保留，with_new_stats 创建新节点而非修改已有缓存。配置安装仍待完整 session/Analyzer/Optimizer 链路。
+CTERelationRef 缺少 statsOpt 及 UnionLoopRef 的默认统计只给出 defaultSizeInBytes，不臆造行数。[StatisticsOptions](../../include/lemo/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp)新增对应只读查询快照，默认 INT64_MAX，实际核读 SQLConf.scala 的 bytesConf/Long.MaxValue 定义；已知统计完整保留，with_new_stats 创建新节点而非修改已有缓存。配置安装仍待完整 session/Analyzer/Optimizer 链路。
 
 实际核读 cteOperators.scala、MultiInstanceRelation、QueryPlan expressions 提取、AttributeMap 和三个访客对应分支；另读 ResolveRecursiveCTESuite 两个完整输入/预期树与 InlineCTESuite 的 SPARK-48307。它们是节点消费者与后续规则的测试依据，没有把 Analyzer/InlineCTE suite 的运行结果归给本节点移植。[catalyst_cte_operators](../../tests/catalyst/cte_operators_test.cpp)验证重复 ExprId、两类 newInstance、全部字段复制/结构比较、历史 tuple 隔离、自引用检测、线程并发 id、WithCTE 孩子顺序/主查询统计与边界、非法孩子类型、UnresolvedWith 内外遍历以及 CTEInChildren 组合。
 
@@ -743,11 +743,11 @@ CTERelationRef 缺少 statsOpt 及 UnionLoopRef 的默认统计只给出 default
 <a id="merge-rows"></a>
 ## MergeRows / Instruction 与 AttachDistributedSequence 元信息
 
-[MergeRows 节点及指令](../../include/cspark/catalyst/plans/logical/merge_rows.hpp)/[实现](../../src/catalyst/plans/logical/merge_rows.cpp)按固定 Spark 4.0.1 `plans/logical/MergeRows.scala` 全文接入，保留 isSourceRowPresent、isTargetRowPresent、三个有序 Instruction 序列、checkCardinality、output、child。Instruction 是真实 Unevaluable 表达式，nullable=false、dataType 为 native SQLNULL；Keep 的 children 为 condition+output，Discard 为 UnaryLike，Split 另保留 output/otherOutput 两段边界。相同平铺 children 不代表不同 Split 分组相等；三个序列的边界也参与节点身份。指令不执行 C++ 行计算。
+[MergeRows 节点及指令](../../include/lemo/catalyst/plans/logical/merge_rows.hpp)/[实现](../../src/catalyst/plans/logical/merge_rows.cpp)按固定 Spark 4.0.1 `plans/logical/MergeRows.scala` 全文接入，保留 isSourceRowPresent、isTargetRowPresent、三个有序 Instruction 序列、checkCardinality、output、child。Instruction 是真实 Unevaluable 表达式，nullable=false、dataType 为 native SQLNULL；Keep 的 children 为 condition+output，Discard 为 UnaryLike，Split 另保留 output/otherOutput 两段边界。相同平铺 children 不代表不同 Split 分组相等；三个序列的边界也参与节点身份。指令不执行 C++ 行计算。
 
 producedAttributes 只含 output 中不属于 inputSet 的属性；references 合并普通表达式引用再减产出。当 checkCardinality=true 时，先按查询 resolver 从 child.output 找**首个** `__row_id`，缺失显式失败，并将其作为隐式必要输入。C++ Options 捕获既有 case-sensitive 配置；修改孩子后重新计算引用缓存，不复用旧引用。该事实由 [ColumnPruning](catalyst-rules.md#column-pruning) 消费，避免误删 cardinality 判定列。源声明未在节点执行条件或行数检查，本实现也不借元信息补出 MERGE runtime。
 
-[AttachDistributedSequence](../../include/cspark/catalyst/plans/logical/attach_distributed_sequence.hpp)对应固定 `pythonLogicalOperators.scala:346–361` 的纯节点：sequenceAttr 放在 child.output 前，producedAttributes 为该列，普通 expressions 仅该属性；复制保留身份、孩子和诊断字段，不新增 intrinsic pattern。内部函数/API、序号计算、缓存及 RDD 机制均未实现。实际核对 FunctionRegistry、Dataset.withSequenceColumn、Scala dataframe 测试及 pandas 调用：它主要用于 pandas 默认索引，但存在 Scala internalFn 调用，不能简单称为“只有 Python 可到达”。
+[AttachDistributedSequence](../../include/lemo/catalyst/plans/logical/attach_distributed_sequence.hpp)对应固定 `pythonLogicalOperators.scala:346–361` 的纯节点：sequenceAttr 放在 child.output 前，producedAttributes 为该列，普通 expressions 仅该属性；复制保留身份、孩子和诊断字段，不新增 intrinsic pattern。内部函数/API、序号计算、缓存及 RDD 机制均未实现。实际核对 FunctionRegistry、Dataset.withSequenceColumn、Scala dataframe 测试及 pandas 调用：它主要用于 pandas 默认索引，但存在 Scala internalFn 调用，不能简单称为“只有 Python 可到达”。
 
 [catalyst_column_pruning](../../tests/duckdb/column_pruning_test.cpp)验证 instruction 克隆/分段、真实 Unevaluable 分类、三个指令序列顺序、普通及隐式引用、重复名字下首 row ID、大小写配置、关闭 cardinality、缺 row ID、复制类型错误，以及保留必要 row ID 的实际列剪裁。序号节点验证生成属性、复制、未引用删除及使用时的输入剪裁。固定归档未找到直接的 MergeRows 元信息单测；另核读 MergeIntoTableSuiteBase 条件 DELETE cardinality 的相关端到端场景作为消费者依据，没有运行它或将其结果归给本描述。
 
@@ -757,7 +757,7 @@ producedAttributes 只含 output 中不属于 inputSet 的属性；references �
 <a id="in-subquery"></a>
 ## InSubquery
 
-[节点接口](../../include/cspark/catalyst/expressions/in_subquery.hpp)/[实现](../../src/catalyst/plans/logical/in_subquery.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `expressions/predicates.scala:359–420` 完整类核读并移植，具体定义归 cspark_catalyst_plans。它是 Unevaluable Predicate，不是普通 In 列表、字符串标记或可直接计算的子查询函数；复用 ListQuery、CreateNamedStruct、原生 SortOrder 资格及现有树合同。
+[节点接口](../../include/lemo/catalyst/expressions/in_subquery.hpp)/[实现](../../src/catalyst/plans/logical/in_subquery.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `expressions/predicates.scala:359–420` 完整类核读并移植，具体定义归 cspark_catalyst_plans。它是 Unevaluable Predicate，不是普通 In 列表、字符串标记或可直接计算的子查询函数；复用 ListQuery、CreateNamedStruct、原生 SortOrder 资格及现有树合同。
 
 children 始终为 values 后接唯一 ListQuery，普通复制重建 value 惰性缓存。标量 value 返回唯一输入，多列 value 按源构造 CreateNamedStruct，NamedExpression 用其 name，其他输入用 `_idx`；不在表达式 children 再加派生 value。零值列表在 value.head 对应访问处失败，不伪造空标量。默认 nullable 同时观察左值及 query.childOutputs；legacy 只看左值，不调用默认会拒绝的 ListQuery.nullable，也不把 numCols 之外的隐藏输出算入。
 
@@ -772,13 +772,13 @@ children 始终为 values 后接唯一 ListQuery，普通复制重建 value 惰�
 <a id="unresolved-relation-bridge"></a>
 ## UnresolvedRelation 与 AnalyzerBridgeState
 
-[UnresolvedRelation](../../include/cspark/catalyst/analysis/unresolved_relation.hpp)及[实现](../../src/catalyst/analysis/unresolved_relation.cpp)对应固定 Spark 4.0.1 `analysis/unresolved.scala:109–167`；[NamedRelation](../../include/cspark/catalyst/analysis/named_relation.hpp)对应 `analysis/NamedRelation.scala`，原文均已核读。保留UnresolvedLeafNode/NamedRelation职责、multipartIdentifier/options/isStreaming、空output/未resolved、内建UNRESOLVED_RELATION pattern、name/tableName及skipSchemaResolution默认false。限定名不做目录扩展或大小写折叠；诊断名称按源 `CatalogV2Implicits.MultipartIdentifierHelper` 与 `QuotingUtils.quoteIfNeeded` 转义反引号。
+[UnresolvedRelation](../../include/lemo/catalyst/analysis/unresolved_relation.hpp)及[实现](../../src/catalyst/analysis/unresolved_relation.cpp)对应固定 Spark 4.0.1 `analysis/unresolved.scala:109–167`；[NamedRelation](../../include/lemo/catalyst/analysis/named_relation.hpp)对应 `analysis/NamedRelation.scala`，原文均已核读。保留UnresolvedLeafNode/NamedRelation职责、multipartIdentifier/options/isStreaming、空output/未resolved、内建UNRESOLVED_RELATION pattern、name/tableName及skipSchemaResolution默认false。限定名不做目录扩展或大小写折叠；诊断名称按源 `CatalogV2Implicits.MultipartIdentifierHelper` 与 `QuotingUtils.quoteIfNeeded` 转义反引号。
 
 require_write_privileges按源序列（包括重复）写入 `__required_write_privileges__`，非空时复制计划，空序列保持原对象；clear仅在存在该键时复制。复制options使用源delegate的规范键，不从original另造合并规则。TableWritePrivilege只表达INSERT/UPDATE/DELETE要求，不执行权限检查；PG/目录的实际权限权威未因此接通。C++普通叶子复制、结构hash/equality及诊断保留三个字段。
 
-[CaseInsensitiveStringMap](../../include/cspark/catalyst/util/case_insensitive_string_map.hpp)按固定 `sql/util/CaseInsensitiveStringMap.java` 保留原始键map与规范键delegate；查询、entries、key_set/values及equals使用delegate，as_case_sensitive_map保留构造输入。C++的hash也按delegate值生成，保留固定Java类 `Objects.hash(delegate)` 的等价键哈希一致合同；使用既有C++字符串hash，不承诺与JVM的数值一致。值不做折叠。put/remove/put_all/clear拒绝修改，C++视图仅提供const访问；不引入Java集合可变视图副作用。当前ASCII key折叠及Boolean/Int/Long getter/default已实现；重复规范键按本机有序map遍历最后写入，不承诺Java HashMap不确定的遍历顺序。非ASCII option key及已有值的Double getter明确抛UnsupportedMetadataOperation，而不是错误地按ASCII/宽松浮点规则接受。
+[CaseInsensitiveStringMap](../../include/lemo/catalyst/util/case_insensitive_string_map.hpp)按固定 `sql/util/CaseInsensitiveStringMap.java` 保留原始键map与规范键delegate；查询、entries、key_set/values及equals使用delegate，as_case_sensitive_map保留构造输入。C++的hash也按delegate值生成，保留固定Java类 `Objects.hash(delegate)` 的等价键哈希一致合同；使用既有C++字符串hash，不承诺与JVM的数值一致。值不做折叠。put/remove/put_all/clear拒绝修改，C++视图仅提供const访问；不引入Java集合可变视图副作用。当前ASCII key折叠及Boolean/Int/Long getter/default已实现；重复规范键按本机有序map遍历最后写入，不承诺Java HashMap不确定的遍历顺序。非ASCII option key及已有值的Double getter明确抛UnsupportedMetadataOperation，而不是错误地按ASCII/宽松浮点规则接受。
 
-[AnalyzerBridgeState](../../include/cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp)对应 `resolver/AnalyzerBridgeState.scala` 的真实可变relationsWithResolvedMetadata map。键是owned `UnresolvedRelation`，使用结构equals/hash，值是owned LogicalPlan；等价键覆盖，不同限定名、options值或streaming位区分，origin/tags不是结构键。它保留的是同一次元数据解析的结果，不是数据或计算缓存，不引入第二个目录。AnalysisContext现有typed桥接引用可以持有非空map，正常/异常退出沿原scope恢复。
+[AnalyzerBridgeState](../../include/lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp)对应 `resolver/AnalyzerBridgeState.scala` 的真实可变relationsWithResolvedMetadata map。键是owned `UnresolvedRelation`，使用结构equals/hash，值是owned LogicalPlan；等价键覆盖，不同限定名、options值或streaming位区分，origin/tags不是结构键。它保留的是同一次元数据解析的结果，不是数据或计算缓存，不引入第二个目录。AnalysisContext现有typed桥接引用可以持有非空map，正常/异常退出沿原scope恢复。
 
 实际读取：上述源码、`BridgedRelationMetadataProvider.scala`全文、`RelationMetadataProvider.scala`全文；后两者要求按扩展后的RelationId重建内部map且无额外blocking元数据查询，**当前已移植并接入Resolver的metadata入口**，机制及剩余边界见[metadata provider](catalyst-catalog.md#metadata-provider)；[Hybrid](catalyst-rules.md#hybrid-analyzer)生命周期及consumer已接，默认Analyzer的legacy发布点与完整View仍未完成。已读 `CaseInsensitiveStringMapSuite.scala`全文；`MetadataResolverSuite.scala:170–198/240–256` 的bridged/未bridged用例，以及HybridAnalyzerSuite嵌套bridge段。后两者为目录/分析组合测试，不是本地map的执行证明。[catalyst_analyzer_bridge](../../tests/catalyst/analyzer_bridge_test.cpp)覆盖options值与原始键、整数边界/拒绝、关系复制/权限序列/结构身份、非空bridge map及嵌套context恢复；没有运行JVM、真实目录I/O或完整双路分析。
 
@@ -800,7 +800,7 @@ DataSourceV2RelationBase/DataSourceV2Relation 已有 catalog 依赖的 batch 关
 <a id="pipe-operator"></a>
 ## PipeOperator：分析作用域边界
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `expressions/pipeOperators.scala:45–61` 定义PipeOperator为普通UnaryNode，输出直接继承child，具有PIPE_OPERATOR pattern和不可变child复制。[C++描述](../../include/cspark/catalyst/expressions/pipe_operators.hpp)保留此结构，不添加排序、行数或执行实现。
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `expressions/pipeOperators.scala:45–61` 定义PipeOperator为普通UnaryNode，输出直接继承child，具有PIPE_OPERATOR pattern和不可变child复制。[C++描述](../../include/lemo/catalyst/expressions/pipe_operators.hpp)保留此结构，不添加排序、行数或执行实现。
 
 边界的实际消费者为 `analysis/ColumnResolutionHelper.scala:44–66`：递归查找并补入缺失属性时，和Distinct/SubqueryAlias一起禁止越过PipeOperator；仍允许解析边界本身输出的属性。[当前helper](../../src/catalyst/analysis/column_resolution_helper.cpp)已保留此门禁，[聚焦测试](../../tests/catalyst/column_resolution_helper_test.cpp)覆盖隐藏列阻断及可见列正常解析。
 
@@ -823,18 +823,18 @@ DataSourceV2RelationBase/DataSourceV2Relation 已有 catalog 依赖的 batch 关
 
 ## EmptyRelation保留原计划
 
-固定`logical/EmptyRelation.scala`对应[EmptyRelation](../../include/cspark/catalyst/plans/logical/empty_relation.hpp)：保留logical的Leaf描述；output动态委托，streaming/ordering构造快照，行数上界与统计均0。保留字段不加入普通children或表达式，不能被当成需要重新分析/执行的输入。物理冻结schema、canonical、本地空结果及AQE生命周期限制统一见[EmptyRelation合同](spark-plan.md#empty-relation)，不宣称完整AQE推导已接通。
+固定`logical/EmptyRelation.scala`对应[EmptyRelation](../../include/lemo/catalyst/plans/logical/empty_relation.hpp)：保留logical的Leaf描述；output动态委托，streaming/ordering构造快照，行数上界与统计均0。保留字段不加入普通children或表达式，不能被当成需要重新分析/执行的输入。物理冻结schema、canonical、本地空结果及AQE生命周期限制统一见[EmptyRelation合同](spark-plan.md#empty-relation)，不宣称完整AQE推导已接通。
 
 
 ## Range元信息节点
 
-[Range LP与PP合同](spark-plan.md#range-port-map)采用固定basicLogicalOperators的六字段Leaf/MultiInstance结构和BigInt元信息；代码为[Range](../../include/cspark/catalyst/plans/logical/range.hpp)。Numeric构造、newInstance、属性、复制与统计已有；直方图开启域明确拒绝，表达式构造/原生转换与序列生成未完成，不以规划元信息等同行计算。
+[Range LP与PP合同](spark-plan.md#range-port-map)采用固定basicLogicalOperators的六字段Leaf/MultiInstance结构和BigInt元信息；代码为[Range](../../include/lemo/catalyst/plans/logical/range.hpp)。Numeric构造、newInstance、属性、复制与统计已有；直方图开启域明确拒绝，表达式构造/原生转换与序列生成未完成，不以规划元信息等同行计算。
 
 
 <a id="event-time-watermark"></a>
 ## EventTimeWatermark / UpdateEventTimeWatermarkColumn
 
-[永久节点与元数据接口](../../include/cspark/catalyst/plans/logical/event_time_watermark.hpp)及[实现](../../src/catalyst/plans/logical/event_time_watermark.cpp)按固定 Spark 4.0.1 `EventTimeWatermark.scala` 全文保留 nodeId/eventTime/delay/child、两个不同 intrinsic TreePattern、属性表达式及复制、输出 metadata。`EventTimeWatermark` 在构造时缓存 output；UpdateEventTimeWatermarkColumn 在有 delay 时更新，无 delay 时直接转发原 output。目标列按 semanticEquals 识别，保留 ExprId、native 类型、nullable、qualifier、类型注释和其它 metadata；清除其它列旧的 `spark.watermarkDelayMs`，普通未标记列继续共享。替换 eventTime/child 时重建输出，不将 metadata 或 eventTime 字段丢出结构比较。None 与 Some(0)、不同 UUID、不同 interval 原始分量保持源结构身份差异。
+[永久节点与元数据接口](../../include/lemo/catalyst/plans/logical/event_time_watermark.hpp)及[实现](../../src/catalyst/plans/logical/event_time_watermark.cpp)按固定 Spark 4.0.1 `EventTimeWatermark.scala` 全文保留 nodeId/eventTime/delay/child、两个不同 intrinsic TreePattern、属性表达式及复制、输出 metadata。`EventTimeWatermark` 在构造时缓存 output；UpdateEventTimeWatermarkColumn 在有 delay 时更新，无 delay 时直接转发原 output。目标列按 semanticEquals 识别，保留 ExprId、native 类型、nullable、qualifier、类型注释和其它 metadata；清除其它列旧的 `spark.watermarkDelayMs`，普通未标记列继续共享。替换 eventTime/child 时重建输出，不将 metadata 或 eventTime 字段丢出结构比较。None 与 Some(0)、不同 UUID、不同 interval 原始分量保持源结构身份差异。
 
 nodeId 以16字节 UUID 元数据表示，delay 采用 DuckDB `interval_t` 的 months/days/micros 字段，不另造 SQL 类型。`get_delay_ms` 只移植固定 IntervalUtils.getDuration 的**水印规划策略**：31天/月、按源顺序 checked multiply/add、微秒到毫秒向零截断；不同分量的相同持续时间不意味着逻辑节点相同。该策略不改 DuckDB SQL interval 的比较/转换，也不是逐行 interval 计算器；没有移植 IntervalUtils 整个函数族、状态水印执行器、数据读写或 spill。溢出明确抛异常，不饱和、不wrap或返回0。
 
@@ -844,9 +844,9 @@ nodeId 以16字节 UUID 元数据表示，delay 采用 DuckDB `interval_t` 的 m
 <a id="commands-if-exists"></a>
 ## NoopCommand / UncacheTable / DropFunction / UnresolvedFunctionName
 
-[v2_commands.hpp](../../include/cspark/catalyst/plans/logical/v2_commands.hpp)保留固定源三个具体命令：NoopCommand为LeafCommand，保存commandName/multipartIdentifier、空输出及DUMMY统计；DropFunction为UnaryCommand，保留child/ifExists；UncacheTable为AnalysisOnlyCommand，保留table/ifExists/isAnalyzed，分析前暴露table、分析后将同一table保留为innerChild。mark_as_analyzed不捕获额外Context。C++零普通孩子clone需要保留隐藏table字段；普通孩子变换不重新开放已分析命令。所有源标志与隐藏table仍参与结构身份，不能将is_analyzed与通用AnalysisHelper.analyzed混同。
+[v2_commands.hpp](../../include/lemo/catalyst/plans/logical/v2_commands.hpp)保留固定源三个具体命令：NoopCommand为LeafCommand，保存commandName/multipartIdentifier、空输出及DUMMY统计；DropFunction为UnaryCommand，保留child/ifExists；UncacheTable为AnalysisOnlyCommand，保留table/ifExists/isAnalyzed，分析前暴露table、分析后将同一table保留为innerChild。mark_as_analyzed不捕获额外Context。C++零普通孩子clone需要保留隐藏table字段；普通孩子变换不重新开放已分析命令。所有源标志与隐藏table仍参与结构身份，不能将is_analyzed与通用AnalysisHelper.analyzed混同。
 
-[v2_resolution_plans.hpp](../../include/cspark/catalyst/plans/logical/v2_resolution_plans.hpp)中UnresolvedFunctionName为独立UnresolvedLeafNode：原五字段multipartIdentifier/commandName/requirePersistent/funcTypeMismatchHint/possibleQualifiedName和UNRESOLVED_FUNC；它是命令目标名字，不是UnresolvedFunction表达式或已绑定UDF。复制、JSON及结构相等保留全部字段，始终未解析，不提供计算或函数加载实现。
+[v2_resolution_plans.hpp](../../include/lemo/catalyst/plans/logical/v2_resolution_plans.hpp)中UnresolvedFunctionName为独立UnresolvedLeafNode：原五字段multipartIdentifier/commandName/requirePersistent/funcTypeMismatchHint/possibleQualifiedName和UNRESOLVED_FUNC；它是命令目标名字，不是UnresolvedFunction表达式或已绑定UDF。复制、JSON及结构相等保留全部字段，始终未解析，不提供计算或函数加载实现。
 
 来源、原Post-Hoc批次、同owner校验消费者和验证统一见[规则owner](catalyst-rules.md#resolve-commands-with-if-exists)。这些节点没有直接缓存/目录副作用；PG入口、resolved函数目标及实际命令执行仍待对应模块。默认分析/QueryExecution不能因这些描述已存在而放行未实现路径。
 
@@ -854,8 +854,8 @@ nodeId 以16字节 UUID 元数据表示，delay 采用 DuckDB `interval_t` 的 m
 <a id="parameterized-query"></a>
 ## ParameterizedQuery 与查询参数标记
 
-固定Source `analysis/parameters.scala` 的Parameter/NamedParameter/PosParameter及ParameterizedQuery/NameParameterizedQuery/PosParameterizedQuery已迁入原Namespace。表达式Header为[parameter.hpp](../../include/cspark/catalyst/analysis/parameter.hpp)，实现归expressions库；Parameter沿源sealed角色，仅允许两个final标记，resolved/foldable=false，data_type/nullable明确未绑定失败。name或int32 pos参与复制、JSON和身份；PosParameter.name为原offset前缀下划线，不混成PG参数序号。
+固定Source `analysis/parameters.scala` 的Parameter/NamedParameter/PosParameter及ParameterizedQuery/NameParameterizedQuery/PosParameterizedQuery已迁入原Namespace。表达式Header为[parameter.hpp](../../include/lemo/catalyst/analysis/parameter.hpp)，实现归expressions库；Parameter沿源sealed角色，仅允许两个final标记，resolved/foldable=false，data_type/nullable明确未绑定失败。name或int32 pos参与复制、JSON和身份；PosParameter.name为原offset前缀下划线，不混成PG参数序号。
 
-[查询包装](../../include/cspark/catalyst/analysis/parameterized_query.hpp)沿既有UnresolvedUnaryNode，保留child、argNames/argValues或args；args是QueryPlan真实表达式字段，可由原表达式遍历改写，全部值/名字参与hash/结构相等。原nonempty断言保持；Name包装的长度一致性按源留Bind时检查，不以构造器提前改变等待/错误顺序。map入口先建立匹配的名字/值序列，绑定时最后重复名覆盖，规则不预先执行参数。
+[查询包装](../../include/lemo/catalyst/analysis/parameterized_query.hpp)沿既有UnresolvedUnaryNode，保留child、argNames/argValues或args；args是QueryPlan真实表达式字段，可由原表达式遍历改写，全部值/名字参与hash/结构相等。原nonempty断言保持；Name包装的长度一致性按源留Bind时检查，不以构造器提前改变等待/错误顺序。map入口先建立匹配的名字/值序列，绑定时最后重复名覆盖，规则不预先执行参数。
 
-[SupervisingCommand](../../include/cspark/catalyst/plans/logical/command.hpp)沿源LeafCommand，提供同步变换监督计划的原虚接口；隐藏计划的存储/复制/展示由具体命令负责，当前无真实Explain producer或执行器。框架规则通过此角色递归下移包装，不能直接把隐藏计划加入普通children。详细原绑定/停止边界、错误、待办及验证归[参数规则owner](catalyst-rules.md#query-parameters)，不以这些描述证明默认Analyzer/PG/Task已闭合。
+[SupervisingCommand](../../include/lemo/catalyst/plans/logical/command.hpp)沿源LeafCommand，提供同步变换监督计划的原虚接口；隐藏计划的存储/复制/展示由具体命令负责，当前无真实Explain producer或执行器。框架规则通过此角色递归下移包装，不能直接把隐藏计划加入普通children。详细原绑定/停止边界、错误、待办及验证归[参数规则owner](catalyst-rules.md#query-parameters)，不以这些描述证明默认Analyzer/PG/Task已闭合。

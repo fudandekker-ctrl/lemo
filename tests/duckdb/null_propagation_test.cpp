@@ -20,6 +20,10 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include <duckdb/common/error_data.hpp>
+#include <duckdb/execution/expression_executor.hpp>
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
 #include "lemo/spark_task/region.hpp"
@@ -109,6 +113,50 @@ void count_and_window(Fixture &f){
     auto bad=f.counts();auto access=c::CurrentAccess::get();bad.count=decltype(bad.count)::make(access,c::qualify_native(f.owner),[](e::PlanningOwnerAccess &,const NativeCapture &capture,Expr child)->e::PlanningBorrow<const c::AggregateFunction>{return lemo::bind_native_max(*capture.get().get(),child);});rejects([&]{planning_node<c::NullPropagation>(f.casts(),bad)->apply(project(nonnull->to_aggregate_expression(),f.leaf));},"incompatible descriptor");
     auto assert_arg=planning_node<c::AssertNotNull>(f.a);auto fallible=lemo::bind_native_count(f.connection,assert_arg)->to_aggregate_expression();check(value(rule->apply(project(fallible,f.leaf)))==fallible,"Count(1) cannot erase a possibly failing assertion argument");
 }
+void count_elimination_qualification(Fixture &f) {
+    const auto random = planning_node<c::ApplyFunctionExpression>(
+        lemo::bind_native_scalar_function(f.connection, "main", "random", {}), c::Expression::Children{});
+    const Expr volatile_nonnull = planning_node<c::IsNull>(random);
+    check(!volatile_nonnull->nullable() && !volatile_nonnull->deterministic() && !volatile_nonnull->throwable(),
+        "real native nonnullable volatile input isolates Count determinism qualification");
+    const auto count_volatile = lemo::bind_native_count(f.connection, volatile_nonnull);
+    const auto count_safe = lemo::bind_native_count(f.connection, f.b);
+    const auto count_null = lemo::bind_native_count(f.connection, null());
+    for (auto mode : {c::AggregateMode::Partial, c::AggregateMode::PartialMerge, c::AggregateMode::Final, c::AggregateMode::Complete}) {
+        for (bool distinct : {false, true}) {
+            const auto id = c::ExprId::new_expr_id();
+            const auto original = planning_node<c::AggregateExpression>(count_volatile, mode, distinct, c::Literal::true_literal(), id);
+            const auto input = project(original, f.leaf);
+            check(f.rule()->apply(input) == input && f.rule()->apply(input) == input,
+                "Count cannot discard a volatile argument in any source mode or DISTINCT shape");
+            const auto filtered = planning_node<c::AggregateExpression>(count_null, mode, distinct, volatile_nonnull, id);
+            const auto filter_plan = project(filtered, f.leaf);
+            check(f.rule()->apply(filter_plan) == filter_plan && f.rule()->apply(filter_plan) == filter_plan,
+                "Count(NULL) cannot discard a volatile FILTER in any source mode or DISTINCT shape");
+        }
+        // FILTER survives Count(1), so its determinism must not disqualify this rewrite.
+        const auto id = c::ExprId::new_expr_id();
+        const auto original = planning_node<c::AggregateExpression>(count_safe, mode, false, volatile_nonnull, id);
+        const auto updated = planning_cast<const c::AggregateExpression>(value(f.rule()->apply(project(original, f.leaf))));
+        check(bool(updated), "qualified Count remains an AggregateExpression");
+        const auto function = planning_cast<const c::NativeAggregateFunction>(updated->aggregate_function());
+        check(function && function->children()[0]->fast_equals(*number(1)) && updated->filter() == original->filter() &&
+            updated->mode() == mode && updated->result_id() == id && !updated->is_distinct(),
+            "Count(1) preserves the actual FILTER, mode and result identity without unnecessary FILTER qualification");
+    }
+    const auto safe_filter = f.compiler.bind_comparison(planning_node<c::GreaterThan>(f.a, number(0)));
+    for (bool distinct : {false, true}) {
+        const auto original = count_null->to_aggregate_expression(distinct, safe_filter);
+        const auto result = value(f.rule()->apply(project(original, f.leaf)));
+        check(planning_cast<const c::Cast>(result) && f.compiler.evaluate_constant(result).GetValue<int64_t>() == 0,
+            "Count(NULL) with deterministic nonthrowing row FILTER retains typed-zero optimization");
+    }
+    const auto bad = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
+    const auto bad_filter = f.compiler.bind_comparison(planning_node<c::GreaterThan>(bad, number(0)));
+    const auto fallible = project(count_null->to_aggregate_expression(false, bad_filter), f.leaf);
+    check(bad_filter->deterministic() && bad_filter->throwable() && f.rule()->apply(fallible) == fallible,
+        "Count(NULL) retains existing protection for a deterministic throwable native FILTER");
+}
 class InExecutor final:public c::RuleExecutor<c::LogicalPlan> {
     struct GCArgs{std::tuple<NativeCapture,bool> fields;};friend struct c::NodeFactory<InExecutor>;
     static GCArgs prepare(e::PlanningOwnerAccess &,Fixture &fixture,bool legacy){return {{c::qualify_native(fixture.owner),legacy}};}
@@ -157,6 +205,153 @@ void in_shapes(Fixture &f){
     auto legacy_in=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{null()},legacy_query));
     c::NullPropagation::Options legacy;legacy.legacy_null_in_empty_behavior=true;auto legacy_result=value(f.rule(legacy)->apply(project(legacy_in,f.leaf)));
     check(legacy_result->nullable()&&dynamic_cast<const c::Literal *>((&*legacy_result)),"legacy NULL IN subquery folds before join-condition guard");
+}
+// Spark In skips the list for a NULL probe; native DuckDB IN executes it.
+// Only deterministic, nonthrowing native membership may be eliminated.
+void null_probe_qualification(Fixture &f) {
+    const auto conversion_error = [&](auto action) {
+        bool observed = false;
+        try { action(); }
+        catch (const d::Exception &error) {
+            check(d::ErrorData(error).Type() == d::ExceptionType::CONVERSION &&
+                std::string(error.what()).find("bad") != std::string::npos,
+                "NULL probe must retain the actual native bad-string conversion");
+            observed = true;
+        }
+        check(observed, "NULL probe must not erase the native list error");
+    };
+    const auto bad = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
+    for (bool legacy : {false, true}) {
+        c::NullPropagation::Options options; options.legacy_null_in_empty_behavior = legacy;
+        const auto membership = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{bad}, legacy));
+        check(membership->deterministic() && membership->throwable(), "determinism alone does not qualify native IN elimination");
+        for (bool negated : {false, true}) {
+            const Expr expression = negated ? Expr(planning_node<c::Not>(membership)) : Expr(membership);
+            const auto input = project(expression, f.leaf);
+            const auto unchanged = f.rule(options)->apply(input);
+            check(unchanged == input && f.rule(options)->apply(unchanged) == unchanged,
+                "unsafe NULL-probe IN/NOT IN is retained without eager evaluation and remains stable");
+            conversion_error([&] { (void)f.compiler.evaluate_constant(value(unchanged)); });
+            conversion_error([&] { (void)planning_node<InExecutor>(f, legacy)->execute(input); });
+        }
+        const auto safe = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{number(1), null()}, legacy));
+        const auto folded = value(f.rule(options)->apply(project(safe, f.leaf)));
+        check(planning_cast<const c::Literal>(folded) && folded->data_type() == d::LogicalType::BOOLEAN &&
+            f.compiler.evaluate_constant(folded).IsNull(), "qualified nonempty list retains source typed-NULL optimization");
+    }
+    const auto random = planning_node<c::ApplyFunctionExpression>(
+        lemo::bind_native_scalar_function(f.connection, "main", "random", {}), c::Expression::Children{});
+    const auto volatile_in = f.compiler.bind_in(planning_node<c::In>(literal(d::Value(d::LogicalType::DOUBLE)),
+        c::Expression::Children{random}));
+    check(volatile_in->binding_matches_input() && !volatile_in->deterministic(), "real native volatility reaches IN qualification");
+    const auto volatile_plan = project(volatile_in, f.leaf);
+    check(f.rule()->apply(volatile_plan) == volatile_plan, "NULL probe does not discard native volatile computation");
+    const auto unknown = project(planning_node<c::In>(null(), c::Expression::Children{number(1)}), f.leaf);
+    check(f.rule()->apply(unknown) == unknown, "missing native qualification never proves eliminability");
+    const auto dangerous = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{bad}));
+    const auto unreachable = planning_node<c::If>(c::Literal::false_literal(), dangerous,
+        literal(d::Value(d::LogicalType::BOOLEAN)));
+    const auto optimized = value(planning_node<InExecutor>(f, false)->execute(project(unreachable, f.leaf)));
+    check(optimized->data_type() == d::LogicalType::BOOLEAN && f.compiler.evaluate_constant(optimized).IsNull(),
+        "unreachable IN error remains unreachable through the original fixed-point batch");
+}
+void scalar_elimination_qualification(Fixture &f) {
+    const auto conversion_error = [&](auto action) {
+        bool observed = false;
+        try { action(); }
+        catch (const d::Exception &error) {
+            check(d::ErrorData(error).Type() == d::ExceptionType::CONVERSION &&
+                std::string(error.what()).find("bad") != std::string::npos,
+                "scalar elimination retains native CONVERSION rather than an arbitrary error");
+            observed = true;
+        }
+        check(observed, "scalar elimination must not erase a reachable conversion error");
+    };
+    // Volatile expressions use ordinary vector execution, not the constant-only evaluator.
+    const auto execute = [&](const Expr &expression) {
+        auto native = f.compiler.compile(expression);
+        d::DataChunk input;
+        input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::INTEGER});
+        input.SetChildCardinality(1); input.SetValue(0, 0, d::Value::INTEGER(1));
+        d::Vector output(expression->data_type());
+        f.connection.context->RunFunctionInTransaction([&] {
+            d::ExpressionExecutor executor(*f.connection.context, *native);
+            executor.ExecuteExpression(input, output);
+        });
+        return output.GetValue(0);
+    };
+    const auto bad = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
+    Expr reachable;
+    for (bool null_first : {false, true}) {
+        const auto comparison = f.compiler.bind_equality(planning_node<c::EqualTo>(
+            null_first ? null() : Expr(bad), null_first ? Expr(bad) : null()));
+        check(comparison->null_intolerant() && comparison->deterministic() && comparison->throwable(),
+            "real native comparison exposes result null intolerance and child error independently");
+        const auto input = project(comparison, f.leaf);
+        const auto retained = f.rule()->apply(input);
+        check(retained == input && f.rule()->apply(retained) == retained,
+            "fallible null-intolerant expression is retained without eager evaluation and is stable");
+        if (null_first) {
+            check(f.compiler.evaluate_constant(comparison).IsNull() &&
+                f.compiler.evaluate_constant(value(retained)).IsNull(),
+                "native NULL-first short circuit remains legal without this optional optimization");
+        } else {
+            reachable = comparison;
+            conversion_error([&] { (void)f.compiler.evaluate_constant(comparison); });
+            conversion_error([&] { (void)f.compiler.evaluate_constant(value(retained)); });
+            conversion_error([&] { (void)planning_node<InExecutor>(f, false)->execute(input); });
+        }
+    }
+    const auto text = attr("text", true, d::LogicalType::VARCHAR);
+    lemo::CatalystExpressionCompiler row_compiler(f.connection, c::AttributeSeq(Attrs{text}));
+    const auto row_cast = row_compiler.bind_cast(planning_node<c::Cast>(text, d::LogicalType::INTEGER));
+    const auto row_comparison = row_compiler.bind_equality(planning_node<c::EqualTo>(row_cast, null()));
+    const auto row_plan = project(row_comparison, planning_node<c::LocalRelation>(Attrs{text}));
+    check(!row_comparison->foldable() && f.rule()->apply(row_plan) == row_plan,
+        "nonfoldable row errors survive NULL propagation");
+    conversion_error([&] {
+        auto native = row_compiler.compile(row_comparison);
+        d::DataChunk input;
+        input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::VARCHAR});
+        input.SetChildCardinality(1); input.SetValue(0, 0, d::Value("bad"));
+        f.connection.context->RunFunctionInTransaction([&] {
+            d::ExpressionExecutor executor(*f.connection.context, *native);
+            d::Vector output(d::LogicalType::BOOLEAN); executor.ExecuteExpression(input, output);
+        });
+    });
+    const auto random = planning_node<c::ApplyFunctionExpression>(
+        lemo::bind_native_scalar_function(f.connection, "main", "random", {}), c::Expression::Children{});
+    const auto volatile_comparison = f.compiler.bind_equality(planning_node<c::EqualTo>(random, literal(d::Value(d::LogicalType::DOUBLE))));
+    check(volatile_comparison->null_intolerant() && !volatile_comparison->deterministic() && !volatile_comparison->throwable(),
+        "real native volatility is distinct from scalar errors");
+    const auto volatile_plan = project(volatile_comparison, f.leaf);
+    check(f.rule()->apply(volatile_plan) == volatile_plan && execute(volatile_comparison).IsNull(),
+        "nonthrowing volatile NULL comparison retains its native computation");
+    for (bool negate : {false, true}) {
+        const Expr child = planning_node<c::IsNull>(random);
+        const Expr expression = negate ? Expr(planning_node<c::IsNotNull>(child)) : Expr(planning_node<c::IsNull>(child));
+        check(!child->nullable() && !child->deterministic() && !child->throwable(),
+            "nonnullable native computation can still be volatile");
+        const auto input = project(expression, f.leaf);
+        check(f.rule()->apply(input) == input && f.rule()->apply(input) == input,
+            "IS NULL and IS NOT NULL retain volatile nonnullable children");
+        check(execute(expression).GetValue<bool>() == negate,
+            "retained native nested NULL checks preserve Boolean result");
+        const Expr fallible_child = planning_node<c::IsNull>(bad);
+        const Expr fallible = negate ? Expr(planning_node<c::IsNotNull>(fallible_child)) : Expr(planning_node<c::IsNull>(fallible_child));
+        const auto fallible_plan = project(fallible, f.leaf);
+        check(f.rule()->apply(fallible_plan) == fallible_plan, "NULL check keeps existing exception protection");
+        conversion_error([&] { (void)f.compiler.evaluate_constant(fallible); });
+    }
+    const auto safe = f.compiler.bind_equality(planning_node<c::EqualTo>(number(1), null()));
+    const auto folded = value(f.rule()->apply(project(safe, f.leaf)));
+    check(planning_cast<const c::Literal>(folded) && folded->data_type() == d::LogicalType::BOOLEAN &&
+        f.compiler.evaluate_constant(folded).IsNull(), "qualified scalar comparison still folds to typed NULL");
+    const auto unreachable = planning_node<c::If>(c::Literal::false_literal(), reachable,
+        literal(d::Value(d::LogicalType::BOOLEAN)));
+    const auto optimized = value(planning_node<InExecutor>(f, false)->execute(project(unreachable, f.leaf)));
+    check(optimized->data_type() == d::LogicalType::BOOLEAN && f.compiler.evaluate_constant(optimized).IsNull(),
+        "unreachable scalar conversion stays unreachable through the original fixed point");
 }
 class Input final:public e::LeafExecNode {
     using Stored=c::FieldCodec<Attrs>::Stored;
@@ -239,6 +434,8 @@ auto execute_grouped(d::Connection &con,const e::PlanningBorrow<const c::Aggrega
         auto function=planning_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
         check(bool(function),"group fixture requires real native aggregate definitions");
         d::unique_ptr<d::Expression> call=lemo::restore_native_aggregate_function(con,*function);
+        call->Cast<d::BoundAggregateExpression>().GetAggregateTypeMutable() =
+            aggregate->is_distinct() ? d::AggregateType::DISTINCT : d::AggregateType::NON_DISTINCT;
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(call,[&](auto &ref,auto &node){
             node=compiler.compile(function->children()[ref.Index()]);
         });
@@ -268,7 +465,20 @@ void native_scalars(Fixture &f){
 void native_aggregates(Fixture &f){
     auto g=attr("g"),v=attr("v",false);auto leaf=planning_node<c::LocalRelation>(Attrs{g,v});
     auto count_null=lemo::bind_native_count(f.connection,null())->to_aggregate_expression();auto count_value=lemo::bind_native_count(f.connection,v)->to_aggregate_expression();auto star=lemo::bind_native_count_star(f.connection)->to_aggregate_expression();
-    for(bool grouped:{false,true})for(const auto &count:std::vector<Expr>{count_null,count_value,star}){
+    const auto random = planning_node<c::ApplyFunctionExpression>(
+        lemo::bind_native_scalar_function(f.connection, "main", "random", {}), c::Expression::Children{});
+    const Expr volatile_nonnull = planning_node<c::IsNull>(random);
+    const auto safe_filter = f.compiler.bind_comparison(planning_node<c::GreaterThan>(v, number(1)));
+    const auto volatile_argument = lemo::bind_native_count(f.connection, volatile_nonnull)->to_aggregate_expression();
+    const auto volatile_filter = lemo::bind_native_count(f.connection, null())->to_aggregate_expression(false, volatile_nonnull);
+    const auto retained_filter = lemo::bind_native_count(f.connection, v)->to_aggregate_expression(false, volatile_nonnull);
+    // These direct native plans deliberately bypass analyzer rejection; they
+    // verify standalone rule qualification, not default SQL acceptance.
+    std::vector<Expr> counts{count_null, count_value, star, volatile_argument, volatile_filter, retained_filter};
+    for (bool distinct : {false, true})
+        counts.push_back(lemo::bind_native_count(f.connection, null())->to_aggregate_expression(distinct, safe_filter));
+    counts.push_back(lemo::bind_native_count(f.connection, v)->to_aggregate_expression(true));
+    for(bool grouped:{false,true})for(const auto &count:counts){
         c::Aggregate::AggregateList outputs;if(grouped)outputs.push_back(g);outputs.push_back(planning_node<c::Alias>(count,"n"));
         auto original=planning_node<c::Aggregate>(grouped?c::Expression::Children{g}:c::Expression::Children{},outputs,leaf);
         auto optimized=planning_cast<const c::Aggregate>(f.rule()->apply(original));
@@ -289,6 +499,35 @@ void native_aggregates(Fixture &f){
             }
         }
     }
+    // This nonconstant duplicate input distinguishes DISTINCT from ordinary COUNT.
+    const auto distinct_count = lemo::bind_native_count(f.connection, v)->to_aggregate_expression(true);
+    const auto distinct_plan = planning_node<c::Aggregate>(c::Expression::Children{},
+        c::Aggregate::AggregateList{planning_node<c::Alias>(distinct_count, "n")}, leaf);
+    const auto ordinary_plan = planning_node<c::Aggregate>(c::Expression::Children{},
+        c::Aggregate::AggregateList{planning_node<c::Alias>(count_value, "n")}, leaf);
+    const std::string duplicate_input = "SELECT * FROM (VALUES (0::INTEGER,1::INTEGER),(0,2),(1,3),(1,3)) t(g,v)";
+    const auto ordinary_result = execute_grouped(f.connection, ordinary_plan, duplicate_input);
+    const auto distinct_result = execute_grouped(f.connection, distinct_plan, duplicate_input);
+    check(ordinary_result->Collection().GetValue(0, 0).GetValue<int64_t>() == 4 &&
+        distinct_result->Collection().GetValue(0, 0).GetValue<int64_t>() == 3,
+        "native fixture really consumes DISTINCT rather than merely comparing two ordinary counts");
+    const auto bad = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
+    const auto filter = f.compiler.bind_comparison(planning_node<c::GreaterThan>(bad, number(0)));
+    const auto fallible = lemo::bind_native_count(f.connection, null())->to_aggregate_expression(false, filter);
+    const auto original = planning_node<c::Aggregate>(c::Expression::Children{},
+        c::Aggregate::AggregateList{planning_node<c::Alias>(fallible, "n")}, leaf);
+    const auto retained = planning_cast<const c::Aggregate>(f.rule()->apply(original));
+    check(retained == original, "throwable Count(NULL) FILTER is not removed before native aggregation");
+    for (const auto &plan : {original, retained}) {
+        bool conversion = false;
+        try { (void)execute_grouped(f.connection, plan, "SELECT 0::INTEGER AS g, 1::INTEGER AS v"); }
+        catch (const d::Exception &error) {
+            conversion = d::ErrorData(error).Type() == d::ExceptionType::CONVERSION &&
+                std::string(error.what()).find("bad") != std::string::npos;
+        }
+        check(conversion, "retained native aggregate FILTER reports its actual bad-string CONVERSION error");
+    }
+
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);in_shapes(f);source_in_batch(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);count_elimination_qualification(f);in_shapes(f);source_in_batch(f);null_probe_qualification(f);scalar_elimination_qualification(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

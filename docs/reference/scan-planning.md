@@ -190,9 +190,9 @@ frontend 获取编译所需 Schema、固定来源引用和规划属性，不要�
 
 ## 永久 Scan 到原 Task 输入的交接
 
-[固定Scan provider](planning-kernel.md#native-read-analyzer-与固定-scan-的查询装配)保留不可变目录和原分片策略。新增[append_fixed_source_inputs](../../include/cspark/plan/source_inputs.hpp)原样提取Stage lowering的source_input：沿原输入向量offset追加、保留文件occurrence/URI、slice优先于fixed.rows、parquet_read_schema及typed empty，完整分片校验仍由调用方原owner负责。它不分配port或Task/Stage身份，不发现文件。旧physical_stages也调用同一helper，不复制第二套装配。异常仍沿原range.at/部分追加且未发布port的行为传播，失败编译不能发布Task。
+[固定Scan provider](planning-kernel.md#native-read-analyzer-与固定-scan-的查询装配)保留不可变目录和原分片策略。新增[append_fixed_source_inputs](../../include/lemo/plan/source_inputs.hpp)原样提取Stage lowering的source_input：沿原输入向量offset追加、保留文件occurrence/URI、slice优先于fixed.rows、parquet_read_schema及typed empty，完整分片校验仍由调用方原owner负责。它不分配port或Task/Stage身份，不发现文件。旧physical_stages也调用同一helper，不复制第二套装配。异常仍沿原range.at/部分追加且未发布port的行为传播，失败编译不能发布Task。
 
 [spark_native_scan](../../tests/duckdb/spark_scan_test.cpp)使用真实NativeFixedInputPartition到PlanInput，再消费生产StorageScanSession URI解析及原Task restore执行；支持的行组/packing/重复/empty/重放/取消仅是组件合同验证，未将RDD<DataChunk>当PhysicalRDDGraph别名，未接生产SparkPlan.execute或新调度路径。实际报告见[迁移路线图](../development/roadmap.md#spark-trunk-priority)。
 
-规划图迁移分支已完整适配原spark_native_scan注册夹具：Scan/Table元数据以QualifiedNative PlanSchema持有、Boundary/BatchScanExec及真实NativeQueryTable/InputPartition走NodeFactory/Member，fixed/rowgroup/packing三split显式捕获原mode；纯native TaskComputation/文件范围/StorageScanSession继续沿原角色。原34处check、10处rejects及全部字符串预期保留，包含真实文件重复、行组/packing、快照/端口、Worker重放与取消/连接释放；未改数据路径或生产支持域；collector b8cb9390e的[Unary/Limit/Scan集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-unary-limit-scan-r2/report.json)三项构建及实际执行全部通过，包括本项真实重复文件/rowgroup/packing、immutable输入重放与取消后的连接释放。新独立审查未执行，不外推完整生产Scan/RDD或跨机恢复。
+规划图迁移分支已完整适配原spark_native_scan注册夹具：Scan/Table元数据以QualifiedNative PlanSchema持有、Boundary/BatchScanExec及真实NativeQueryTable/InputPartition走NodeFactory/Member，fixed/rowgroup/packing三split显式捕获原mode；纯native TaskComputation/文件范围/StorageScanSession继续沿原角色。原34处check、10处rejects及全部字符串预期保留，包含真实文件重复、行组/packing、快照/端口、Worker重放与取消/连接释放；未改数据路径或生产支持域。复现入口见[原注册夹具](../../tests/duckdb/spark_scan_test.cpp)；未执行新增独立审查，所述局部场景不构成完整生产链、数据布局或跨机恢复的验收。
 

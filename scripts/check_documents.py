@@ -73,12 +73,31 @@ def changed_documents(root):
     return result
 
 
+def delivered_targets(root):
+    """Git index is the delivery boundary, not files present in this checkout."""
+    repository = subprocess.run(['git', '-C', str(root), 'rev-parse', '--show-toplevel'],
+                                capture_output=True, text=True)
+    if repository.returncode or Path(repository.stdout.strip()).resolve() != root:
+        return None  # Standalone document fixtures/source snapshots have no Git index.
+    tracked = subprocess.run(['git', '-C', str(root), 'ls-files', '--cached', '-z'],
+                             capture_output=True, text=True, check=True)
+    files, directories = set(), set()
+    for name in tracked.stdout.split('\0'):
+        if not name:
+            continue
+        path = Path(name)
+        files.add(path)
+        directories.update(path.parents)
+    return files, directories
+
+
 def check_documents(root=ROOT, changed=None):
     root = Path(root).resolve()
     files = sorted({p.resolve() for p in (root / 'docs').rglob('*.md')} |
                    {p for p in [root / 'README.md', root / 'AGENTS.md'] if p.is_file()})
     texts = {p: p.read_text(encoding='utf-8') for p in files}
     ids = {p: anchors(text) for p, text in texts.items()}
+    delivered = delivered_targets(root)
     errors, warnings = [], []
     edges = defaultdict(set)
     for path, text in texts.items():
@@ -89,12 +108,21 @@ def check_documents(root=ROOT, changed=None):
                 continue
             seen_links.add(link)
             url = urlsplit(link)
+            if url.scheme == 'file':
+                errors.append(f'{name}:{line}: non-portable local file URL: {link}')
+                continue
             if url.scheme or url.netloc:
                 continue
             target = ((root if url.path.startswith('/') else path.parent) / unquote(url.path).lstrip('/')).resolve() if url.path else path
             if not target.exists():
                 errors.append(f'{name}:{line}: missing target: {link}')
                 continue
+            if delivered is not None:
+                allowed = (target.is_relative_to(root) and
+                           target.relative_to(root) in delivered[1 if target.is_dir() else 0])
+                if not allowed:
+                    errors.append(f'{name}:{line}: target not delivered by Git: {link}')
+                    continue
             if target in texts:
                 edges[path].add(target)
                 if url.fragment and unquote(url.fragment) not in ids[target]:
