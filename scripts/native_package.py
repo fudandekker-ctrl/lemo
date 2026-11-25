@@ -138,7 +138,9 @@ DUCKDB_SOURCE_HEADERS = {
     'extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp':
         'e47fee727f122a04888240814ff68b2b92e0cb4c9da626b842096115a0732dee',
     'extension/core_functions/include/core_functions/scalar/generic_functions.hpp':
-        'faa66912bf74a219a67bf1cc8b41860f63cb98581f57652e230badff7dca7f80',
+        {'archive': 'faa66912bf74a219a67bf1cc8b41860f63cb98581f57652e230badff7dca7f80',
+         # 0012 declares and exports the two native decimal primitives.
+         'export': 'cf7c1638ae8ed901b0f619ea36daae628ddc47a3bb93ac39b970f0859f90a28b'},
     'extension/core_functions/include/core_functions/scalar/list_functions.hpp':
         '15c6883391b12fece575cf427f68c602801394bff290a64777212e25156f6c6c',
     'extension/core_functions/include/core_functions/scalar/math_functions.hpp':
@@ -146,7 +148,7 @@ DUCKDB_SOURCE_HEADERS = {
     'extension/json/include/json_functions.hpp':
         {'archive': '9190b79b4d1888cd4966d2f06c72ecda2aef6a2c802712d70d6690b3059cec31',
          # 0013/0014 export the existing JSON transform/writer intrinsics.
-         'export': '1f667647e6674027c14ae6aeac199f3c91cc3523ae720453015c0a33bd173f21'},
+         'export': '1584cc3bed05434600e1fa71dfc4f31b720167df88b974a9a2063d04beb7cdb5'},
     'extension/json/include/json_common.hpp':
         '30affeffc328640468df5fcf5f81f08cf20d7d6f99291fd8e1641ece6aa09f8c',
     'third_party/yyjson/include/yyjson.hpp':

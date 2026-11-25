@@ -10,7 +10,7 @@
 +    static constexpr const char *Description = "Read a native decimal unscaled integer.";
 +    static constexpr const char *Example = "";
 +    static constexpr const char *Categories = "";
-+    static ScalarFunction GetFunction();
++    DUCKDB_API static ScalarFunction GetFunction();
 +};
 +
 +struct LemoDecimalSumResultFun {
@@ -19,7 +19,7 @@
 +    static constexpr const char *Description = "Finalize a native decimal SUM with its original range check.";
 +    static constexpr const char *Example = "";
 +    static constexpr const char *Categories = "";
-+    static ScalarFunction GetFunction();
++    DUCKDB_API static ScalarFunction GetFunction();
 +};
 +
  } // namespace duckdb
