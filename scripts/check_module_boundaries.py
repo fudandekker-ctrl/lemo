@@ -85,6 +85,9 @@ def main():
             cancelled_leaf = ROOT / "include/lemo/common/cancelled.hpp"
             if source == cancelled_leaf and any(quoted or angled != "stdexcept" for quoted, angled in INCLUDE.findall(text)):
                 errors.append(f"{source.relative_to(ROOT)}: Cancelled exception identity must be standard-library-only")
+            native_batch_leaf = ROOT / "include/lemo/common/native_batch_iterator.hpp"
+            if source == native_batch_leaf and any(quoted or angled != "memory" for quoted, angled in INCLUDE.findall(text)):
+                errors.append(f"{source.relative_to(ROOT)}: native batch cursor must remain an opaque standard-library-only interface")
             for name in includes(text):
                 target = include_target(source, name)
                 if not target.is_file():
@@ -102,7 +105,8 @@ def main():
                 # identity, never cancellation state/callbacks or a runtime library.
                 cancelled_leaf = ROOT / "include/lemo/common/cancelled.hpp"
                 cancelled_identity = source_owner in {"catalyst", "execution"} and target == cancelled_leaf
-                if source_owner != "cli" and target_owner not in ALLOWED[source_owner] and not client_api and not fingerprint_api and not cancelled_identity:
+                native_batch_api = source_owner in {"catalyst", "execution"} and target == native_batch_leaf
+                if source_owner != "cli" and target_owner not in ALLOWED[source_owner] and not client_api and not fingerprint_api and not cancelled_identity and not native_batch_api:
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.
