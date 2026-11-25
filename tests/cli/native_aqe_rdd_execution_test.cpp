@@ -9,6 +9,7 @@
 #include "cspark/spark_task/native_rdd_planning.hpp"
 #include "cspark/cli/native_read_planning.hpp"
 #include "cspark/cli/native_aqe_observer.hpp"
+#include "cspark/cli/native_result_action.hpp"
 #include "cspark/execution/planning_heap.hpp"
 #include "cspark/native_planning/catalyst_expression.hpp"
 #include "cspark/native_planning/catalyst_aggregate.hpp"
@@ -516,7 +517,23 @@ void run(const Directory &directory) {
         NetworkOptions options;options.aqe_enabled=scenario.network_enabled;options.aqe_rules.coalesce=scenario.network_coalesce;
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()},options);
         const auto views_before=built.observed->views;
-        const auto result=coordinator.execute(built.execution.query);
+        const auto result = [&] {
+            if (iteration != 0) return coordinator.execute(built.execution.query);
+            auto owner = planning_heap->dispatcher();
+            auto query = built.execution.query;
+            auto definition = std::move(query).bind_execution(coordinator.query_id());
+            owner.invoke([&](e::PlanningOwnerAccess &) {
+                rejects([&] { (void)execute_native_result_handler(coordinator, definition, QueryResultDelivery::LocalFile, owner); });
+            });
+            auto actual = execute_native_result_handler(coordinator, std::move(definition), QueryResultDelivery::LocalFile, owner);
+            const auto &delivered = actual.get<NativeResultHandlerValue>().result();
+            check(delivered.remote_files.empty() && !delivered.artifact.empty() && delivered.sha256.size() == 64,
+                "actual native resultHandler lost its original local result delivery");
+            planning_heap->collect();
+            check(actual.get<NativeResultHandlerValue>().result().artifact == delivered.artifact,
+                "native handler value must survive graph collection without retaining a planning facade");
+            return delivered.artifact;
+        }();
         const auto expected=scenario.explicit_number?"SELECT key,value FROM "+source:
             "SELECT key,count(value),count(*) FROM "+source+" GROUP BY key";
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";

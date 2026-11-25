@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/master/native_job.hpp"
+#include "cspark/master/coordinator.hpp"
 #include "cspark/execution/adaptive/materialization_future.hpp"
 
 namespace cspark {
@@ -33,6 +34,23 @@ struct NativeResultActionObservation {
 };
 NativeResultActionObservation make_native_result_action_observation(
     execution::PlanningOwnerAccess &, std::shared_ptr<const ExecutionPlanSnapshot>);
+// The actual native handler return, issued only after Coordinator execution
+// returns and the original Result action has completed. Its standard backing
+// owns native result descriptors, never callbacks or planning graph objects.
+class NativeResultHandlerValue final {
+public:
+    const DeliveredQueryResult &result() const { return *result_; }
+private:
+    friend execution::adaptive::NativeMaterializationResult execute_native_result_handler(
+        NetworkCoordinator &, QueryExecutionDefinition, QueryResultDelivery, execution::PlanningDispatcher);
+    explicit NativeResultHandlerValue(DeliveredQueryResult value)
+        : result_(std::make_shared<const DeliveredQueryResult>(std::move(value))) {}
+    std::shared_ptr<const DeliveredQueryResult> result_;
+};
+// Blocking execution-owner entry, never a planning-owner callback. The caller
+// supplies its existing execution thread; this creates no thread pool or Job.
+execution::adaptive::NativeMaterializationResult execute_native_result_handler(
+    NetworkCoordinator &, QueryExecutionDefinition, QueryResultDelivery, execution::PlanningDispatcher);
 } // namespace cspark
 namespace cspark::catalyst {
 template<> struct NativeQualification<NativeResultActionReceipt> {
@@ -40,5 +58,14 @@ template<> struct NativeQualification<NativeResultActionReceipt> {
     // Private construction and copies contain only owned strings and numbers;
     // no snapshot shared block, plan facade, callback, Root or Control survives.
     static void validate(const NativeResultActionReceipt &) noexcept {}
+};
+}
+
+namespace cspark::catalyst {
+template<> struct NativeQualification<NativeResultHandlerValue> {
+    static NativeResultHandlerValue prepare(NativeResultHandlerValue value) { return value; }
+    // Private construction always uses the standard make_shared block; the
+    // DeliveredQueryResult fields are owned paths, strings, numbers and vectors.
+    static void validate(const NativeResultHandlerValue &) noexcept {}
 };
 }
