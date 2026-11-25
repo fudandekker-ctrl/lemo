@@ -634,7 +634,7 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_produce
         shuffle->handle()->validate(shuffle->dependency());
         shuffle->hash_binding()->validate(*hash, producer->region()->output(), shuffle->input_schema());
         for (size_t i = 0; i < producer->region()->output().size(); ++i)
-            require(shuffle->hash_binding()->input_ordinals()[i] == i &&
+            require(shuffle->hash_binding()->input_ordinals()[i] == uint32_t(c::AttributeSeq(producer->region()->output()).index_of(producer->region()->output()[i]->expr_id())) &&
                 shuffle->hash_binding()->matches_key(i, *producer->region()->output()[i]), "DISTINCT Hash key identity/order differs");
     } else {
         require(access.cast<const c::SinglePartition>(parent->region()->output_partitioning()) && parent->get_num_partitions() == 1,
@@ -659,6 +659,37 @@ void validate_distinct_producer(NativeCountDistinctRole role,
         validate_distinct_producer(NativeCountDistinctRole::PartialCount, producer->parent(), producer->phase_binding()->distinct_producer());
     }
 }
+void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent,
+        const e::PlanningBorrow<const NativeAggregatePlanningRDD> &partial,
+        NativeCountDistinctRole role, const std::vector<e::PlanningBorrow<const c::NamedExpression>> &groups) {
+    auto access = e::CurrentAccess::get();
+    const bool single = bool(access.cast<const c::SinglePartition>(parent->region()->output_partitioning())) &&
+        bool(access.cast<const c::SinglePartition>(partial->region()->output_partitioning()));
+    const auto current = parent->partitions(), produced = partial->partitions();
+    if (single) {
+        require(current->size() == 1 && produced->size() == 1, "local Single Final has an invalid partition domain");
+    } else {
+        // Only the same-column DISTINCT path may finalize in its existing
+        // complete Hash buckets. No generic local grouped Final is authorized.
+        require(parent == partial && role == NativeCountDistinctRole::FinalCount && groups.size() == 1 &&
+            partial->phase_binding()->distinct_role() == NativeCountDistinctRole::PartialCount,
+            "local Hash Final requires its actual prepared DISTINCT Partial");
+        validate_distinct_producer(NativeCountDistinctRole::PartialCount, partial->parent(),
+            partial->phase_binding()->distinct_producer());
+        const auto keys = partial->parent()->region()->output();
+        require(keys.size() == 2 && keys[0]->expr_id() == keys[1]->expr_id() &&
+            groups[0]->semantic_equals(*keys[0]), "local Hash Final requires identical grouping and DISTINCT keys");
+        const auto hash = access.cast<const c::HashPartitioning>(partial->region()->output_partitioning());
+        require(hash && !hash->expressions().empty() && hash->num_partitions() == partial->get_num_partitions() &&
+            current->size() == produced->size() && !produced->empty(), "local Hash Final partition domain differs");
+        for (const auto &key : hash->expressions())
+            require(key->semantic_equals(*groups[0]), "local Hash Final partitions by an unrelated key");
+    }
+    for (size_t i = 0; i < current->size(); ++i)
+        require(current->at(i) == produced->at(i) && current->at(i)->index() == int32_t(i),
+            "local Final changed its actual Partial partition mapping");
+}
+
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node,
@@ -844,13 +875,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         require(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,
             "native Final requires its actual Partial producer");
         if (!shuffle) {
-            require(access.cast<const c::SinglePartition>(parent->region()->output_partitioning()) &&
-                access.cast<const c::SinglePartition>(partial->region()->output_partitioning()),
-                "native local Final requires actual prepared Single properties");
-            const auto inputs=parent->partitions(), producer_parts=partial->partitions();
-            require(inputs->size()==1 && producer_parts->size()==1 && inputs->at(0)==producer_parts->at(0) &&
-                inputs->at(0)->index()==0,
-                "native local Final requires exact Single Partial partition mapping");
+            validate_local_final_domain(parent, partial, distinct_role, request.grouping_expressions);
             local_partial=partial;
         }
         if (distinct_role == NativeCountDistinctRole::FinalCount) {
@@ -977,12 +1002,7 @@ void NativeAggregatePhaseBinding::validate_actual(const e::SparkPlan &node,
     layout->validate(*layout->owner(), schema);
     require(e::exchange::ValidateRequirements::validate_node(node), "native aggregate requirements changed after qualification");
     if (auto partial = local_partial_producer()) {
-        const auto owner = layout->owner();
-        const auto current = owner->partitions(), producer = partial->partitions();
-        require(access.cast<const c::SinglePartition>(owner->region()->output_partitioning()) &&
-            access.cast<const c::SinglePartition>(partial->region()->output_partitioning()) &&
-            current->size() == 1 && producer->size() == 1 && current->at(0) == producer->at(0),
-            "native local Final Partial partition mapping changed after qualification");
+        validate_local_final_domain(layout->owner(), partial, distinct_role(), request().grouping_expressions);
     }
     validate_distinct_producer(distinct_role(), layout->owner(), distinct_producer());
     if (is_sort_aggregate()) require(c::SortOrder::ordering_satisfies(node.children()[0]->output_ordering(), required_input_ordering()),
