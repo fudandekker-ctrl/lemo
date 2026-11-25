@@ -4147,3 +4147,22 @@ r5 内联表转换失败的 cause 迁移缺口：通用 PlanningFailure 捕获�
 后续实际从当前依赖 `v2.0.0-source.tar.gz` 重读 `src/function/scalar/comparison/comparison.cpp:75–85,147–155` 与 `src/execution/expression_executor/execute_function.cpp:234–245`：普通比较经 BoundComparisonExpression::Create 创建 DEFAULT_NULL_HANDLING 函数，NULL 常量可在右操作数执行前返回；null-safe 为 SPECIAL_HANDLING。结合原 owner 既有错误反例和当前规则未含native资格 guard，分支折叠仍为原产品缺陷，不是应删除/改写的旧测试预期。原资格决定状态保持，未扩展本轮错误策略或悄悄修改默认排除配置。
 
 原浮点WIP本次收尾证据：正式依赖准备首轮因gRPC配方变量不一致失败，恢复固定内部变量后环境r2完成。未更改固定依赖版本、wire、Shuffle或Task计算权威。集合恢复夹具使用独立producer owner回收并验证原Connection失效后再交consumer，聚合fixture以真实SparkPlannerBackend/Member请求日志/外部Root取代旧shared_ptr规划图；原raw代表值验收断言与缺DISTINCT证明的拒绝继续保留。
+
+<a id="function-table-argument"></a>
+## TABLE 参数表达式与 UDTF 分析结果属性
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 FunctionTableSubqueryArgumentExpression 全文件和 PythonUDTFSelectedExpression/PythonUDTFAnalyzeResult 已翻译；ResolveSubquery 按源新增对应分支，沿 executeSameContext/AnalysisContext 解析内嵌 plan，保 outerAttrs、完整 ExprId 和原有分区/排序/选列属性。没有新建 Analyzer 或将 TABLE 参数当 scalar/list subquery。
+
+TABLE 参数为不可普通求值的 SubqueryExpression，类型是 plan 的真实 schema，nullable=false，hint 固定无且 with_new_hint 忽略传入 hint。普通 expression children 仅为 outerAttrs；partitionByExpressions、single flag、orderByExpressions、selectedInputExpressions 是单独的有序参数字段，使用 Member/Trace，不假装处于外层表达式作用域。with_new_plan/outer/children 和 with_properties 都生成保原身份的不可变副本，重新建立各自 lazy 缓存。canonicalized 精确保源：plan/outerAttrs canonicalize、ExprId(0)，partition/order 保原表达式，selectedInputExpressions 按源构造器默认省略；不自行“修正”这一差异。
+
+extraProjectedPartitioningExpressions 在未出现在 plan.output 的分区表达式（或存在 selectedInputExpressions 时所有分区表达式）上按源顺序建立 partition_by_i Alias，缓存其实际 ExprId。partitioningExpressionIndexes 先查原 output，随后查额外 Alias.child；两种 Map 均保结构相等与最后一次重复获胜，不改成 semantic/canonical 去重。源 Int 索引域显式检查，别名、索引和 evaluable 缓存均是 traced graph/值字段，不把活动图藏在 graph-free native 值中。
+
+`evaluable` 完整生成源 LP：PARTITION BY 先 Project 原输出+额外分区列，按索引引用属性，再 RepartitionByExpression(None) 并局部 Sort（升序分区键在显式 ORDER BY 前）；WITH SINGLE PARTITION 用 Repartition(1,true)，有 ORDER BY 时随后局部 Sort。选列存在时 Project 指定表达式后接额外分区 Alias；非 Attribute 的无别名选列保源错误 condition/参数。最终 CreateStruct(当前全部输出) AS c，构成单列 TABLE 输入。保 single 与非空 PARTITION BY 的互斥检查，不擅自为独立 ORDER BY 添加另一分区策略。
+
+最终 STRUCT 的计算类型只在 DuckDB 边界绑定。`evaluable` 接受既有签名的可选 BindStruct 以及 query 的 PartitionExpressionOptions；表达式已解析且 binder 存在时校验真实绑定及原 name/value 顺序/身份。无 binder 或子表达式未解析时只保未绑定 LP blueprint，不捏造 STRUCT type、不据此声称可执行。缓存保源首次求值语义；后续 Analyzer 应重写其不可变 LP 中的表达式来绑定，不通过换 binder 修改已发布缓存。尚未接通的 TVF/多态解析不会因存在 blueprint 而被绕过。
+
+PythonUDTFAnalyzeResult 保真实带附件 STRUCT schema、single、partition/order/selected 及不解释的 Analyze bytes。apply_to_table_argument 按源顺序拒绝 single+partition、无自身分区要求的 order、analyze 分区与显式调用分区冲突；只以非空/true 的请求覆盖原 TABLE 属性，其余保原值，不改变 TABLE plan/outer/id。SelectedExpression 为独立 traced 元数据，值比较包含 expression 结构和可选 alias，不以对象地址冒充源 case class 相等。
+
+来源实读[固定 TABLE 参数源码](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/FunctionTableSubqueryArgumentExpression.scala)全文、PythonUDF.scala 中两个元数据类、Analyzer.scala:2403–2448 的子查询分支、2188–2256/2270–2310 的上游消费者，以及 QueryCompilationErrors 对应 condition/参数；未核完整错误目录 SQLSTATE。测试源码实读 PythonUDTFSuite:178–240 的 TABLE 分区/单分区/复合表达式与排序计划形状，仅阅读、未执行。本项目核对 SubqueryExpression/PlanExpression、ResolveSubquery、CreateStruct 原生绑定、Repartition/Sort 和字段寿命合同。
+
+本批未实现 UnresolvedTableValuedFunction/多态 analyze 调用与整个 ResolveFunctions TVF 分支；该规则对 TVF/TABLE 未装配域的拒绝仍保留。TABLE/选列表达式完整绑定、注册、Lateral 消费、UDTF native Task、PG/多 Worker 和 collector 运行均未由此验收。按用户要求未编译、测试、新增 tests 或独立 review；不能把结构/元数据源码翻译算成 TABLE SQL 已可运行。

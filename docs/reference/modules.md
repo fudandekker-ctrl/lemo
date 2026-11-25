@@ -1042,3 +1042,6 @@ NativeFunctionDefinition（身份 equals/hash）、PythonUDTF/NativeTableFunctio
 
 
 `spark_task/scalar_eval.hpp/.cpp` 拥有 scalar Eval 的原生投影视图与参数/函数链/最终输出编译，归 Spark Task；既有 native_planning/catalyst_callable 只核对真实 scalar 定义的类型/确定性/实参资格。执行模块不反向依赖 Spark Task；Scalar NativeRDD→Task 仍封存原物理 Eval，CLI 只消费既有 Task/列来源边界，不生成第二份计算或状态 authority。边界和未验收范围归[原生 scalar owner](spark-plan.md#native-scalar-eval)。
+
+
+PythonUDTFSelectedExpression 只含 Expression/alias，归表达式模块；FunctionTableSubqueryArgumentExpression 与 PythonUDTFAnalyzeResult 含逻辑 plan/重分区/排序改写，虽沿源表达式命名空间/header 路径，实施归 `lemo_catalyst_plans`（源文件明确列入该 target）。ResolveSubquery 是 analysis 的原消费者，单向依赖 plans；可选 STRUCT binder 不导入 DuckDB/执行库反向依赖。字段、缓存及未接边界归[TABLE 参数 owner](catalyst-rules.md#function-table-argument)。

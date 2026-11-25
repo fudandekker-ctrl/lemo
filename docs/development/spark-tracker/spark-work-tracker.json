@@ -2621,6 +2621,37 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-FUNCTION-TABLE-ARGUMENT",
+      "title": "翻译完整 TABLE 参数表达式与 AnalyzeResult 属性合并",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-FUNCTION-TABLE-ARGUMENT",
+      "source": "固定Spark4.0.1 FunctionTableSubqueryArgumentExpression全文、PythonUDTFAnalyzeResult/SelectedExpression和ResolveSubquery对应源分支。",
+      "goal": "保作用域/身份、稳定分区别名/索引、原LP形状、traced缓存与元数据冲突检查。",
+      "acceptance": "完整表达式/LP blueprint/属性合并及原子查询分支接线；TVF和运行另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "按固定源继续Unresolved TVF/多态analyze及ResolveFunctions完整模块；保原域拒绝直至接通。",
+      "note": "无binder仅未绑定STRUCT blueprint；普通children仅outerAttrs。未新增Analyzer、运行状态或计算器。",
+      "documents": [
+        "docs/reference/catalyst-rules.md#function-table-argument"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-PYTHON-UDTF-EXTRACTION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

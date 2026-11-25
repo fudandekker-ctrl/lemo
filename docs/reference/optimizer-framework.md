@@ -431,3 +431,6 @@ SparkOptimizer 的 Extract Python UDFs Once 批次现在完整装配源 11 条�
 
 
 PythonEvals、四类物理 Eval 和纯参数布局的接续范围见[物理 owner](spark-plan.md#python-evals)。其策略/描述源码接入不等于原生计算 provider 或 TABLE/多态分析已闭合。
+
+
+TABLE 参数表达式、计划生成及 AnalyzeResult 属性合并已按[Analyzer owner](catalyst-rules.md#function-table-argument)接续；多态 analyze 调用、完整 TVF 解析与 UDTF 原生执行仍未接通，提取/物理节点状态不因此升级。

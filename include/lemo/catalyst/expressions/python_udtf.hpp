@@ -3,6 +3,28 @@
 #pragma once
 #include "lemo/catalyst/expressions/python_udf.hpp"
 namespace lemo::catalyst {
+// Source PythonUDTFSelectedExpression: immutable graph metadata, not a child
+// expression itself. TABLE argument nodes trace these selected expressions.
+class PythonUDTFSelectedExpression final : public execution::PlanningHeapObject {
+    struct GCArgs { cppgc::Member<const Expression> expression; std::optional<std::string> alias; };
+    friend struct NodeFactory<PythonUDTFSelectedExpression>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Expression::Ptr expression, std::optional<std::string> alias = {}) {
+        if (!expression) throw std::invalid_argument("null UDTF selected expression");
+        return {access.member(expression), std::move(alias)};
+    }
+public:
+    PythonUDTFSelectedExpression(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_({args.expression, std::move(args.alias)}) {}
+    Expression::Ptr expression() const { return CurrentAccess::get().local(fields_.get<0>()); }
+    const std::optional<std::string> &alias() const { return fields_.get<1>(); }
+    bool equals(const PythonUDTFSelectedExpression &other) const {
+        return alias() == other.alias() && expression()->fast_equals(*other.expression());
+    }
+    size_t hash_code() const { return expression()->hash_code() ^ (alias() ? std::hash<std::string>{}(*alias()) ^ 1 : 0); }
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+private:
+    const PlanningFields<cppgc::Member<const Expression>, std::optional<std::string>> fields_;
+};
 // Identity of a backend table-function definition. This is a metadata role,
 // with no invocation API, connection, Python process or row representation.
 class NativeTableFunction : public NativeFunctionDefinition {

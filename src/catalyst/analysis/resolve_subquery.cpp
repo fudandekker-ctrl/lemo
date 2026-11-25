@@ -25,6 +25,7 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/supports_subquery.hpp"
 #include <limits>
+#include "lemo/catalyst/expressions/function_table_subquery_argument_expression.hpp"
 namespace lemo::catalyst {
 PlanningBorrow<const ResolveSubquery::Subquery> ResolveSubquery::resolve_sub_query(
     const PlanningBorrow<const Subquery> &expression, const Ptr &outer, const Rebuild &rebuild) const {
@@ -67,8 +68,12 @@ LogicalPlan::Ptr ResolveSubquery::resolve_sub_queries(const Ptr &plan, const Ptr
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<LateralSubquery>::make(access, p, refs, lateral->expr_id()); }();
             });
         }
-        // FunctionTableSubqueryArgumentExpression is not defined yet; its branch
-        // belongs here when that source node is ported, not in a generic fallback.
+        if (const auto argument = CurrentAccess::get().cast<const FunctionTableSubqueryArgumentExpression>(expression);
+                argument && !argument->plan()->resolved()) {
+            return resolve_sub_query(argument, outer, [&](const Ptr &p, const Expression::Children &refs) {
+                return argument->with_plan_and_outer_attrs(p, refs);
+            });
+        }
         return {};
     });
 }
