@@ -149,8 +149,9 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
             conversion->child()->foldable()) return expression;
     const auto source = conversion->child();
     const int width = signed_width(source->data_type());
-    if (!width || signed_width(conversion->data_type()) <= width ||
-            !conversion->native_binding()->safe_numeric_widening) return expression;
+    const bool floating = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
+    if (!floating && (!width || signed_width(conversion->data_type()) <= width ||
+            !conversion->native_binding()->safe_numeric_widening)) return expression;
     std::vector<duckdb::Value> values;
     if (in) {
         for (const auto &item : in->list()) {
@@ -159,12 +160,25 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
             values.push_back(literal->value());
         }
     } else for (const auto &item : set->hset()) values.push_back(item);
-    const auto bounds = range(width);
+    const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
+    if (floating) {
+        const auto qualification = FieldRead<QualificationStored>::read(access, fields_.get<4>());
+        // A failed constant round trip is not proof that the column domain is
+        // lossless. Qualify once before discarding any nonmatching values.
+        if (!proof || !qualification || !qualification(conversion)) return expression;
+    }
     std::vector<duckdb::Value> nulls, narrowed;
     for (const auto &value : values) {
         if (!value.type().EqualsIncludingCollation(conversion->data_type())) return expression;
         if (value.IsNull()) nulls.emplace_back(source->data_type());
-        else {
+        else if (floating) {
+            const auto inverse = proof(conversion, NodeFactory<Literal>::make(access, value));
+            if (!inverse) continue; // Qualified column: this constant cannot match.
+            if (inverse->IsNull() || !inverse->type().EqualsIncludingCollation(source->data_type()))
+                throw std::logic_error("UnwrapCastInBinaryComparison received incompatible floating literal proof");
+            narrowed.push_back(*inverse);
+        } else {
+            const auto bounds = range(width);
             const int64_t integer = value.GetValue<int64_t>();
             if (integer >= bounds.first && integer <= bounds.second) narrowed.push_back(narrow_literal(integer, width));
         }
