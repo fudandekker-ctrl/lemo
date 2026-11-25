@@ -26,6 +26,10 @@ protected:
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override;
 private:
+    friend class AdaptiveSparkPlanExec;
+    // Source withFinalPlanUpdate consumes resultOption and clears its Stage
+    // reference. Exchange publications must never be cleared by this action.
+    NativeMaterializationResult take_result() const { return publication()->take_result(); }
     Handler handler() const {
         auto access = catalyst::CurrentAccess::get();
         return catalyst::FieldRead<StoredHandler>::read(access, fields_.get<0>());

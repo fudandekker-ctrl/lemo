@@ -24,6 +24,98 @@
 #include "lemo/execution/spark_planner.hpp"
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
+SparkPlan::Ptr AdaptiveSparkPlanExec::prepare_initial_plan() const {
+    auto access = c::CurrentAccess::get();
+    if (action_fields_.get<1>()) return access.local(action_fields_.get<1>());
+    auto active = context()->session()->activate();
+    const auto conf = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
+    c::PlanChangeLogger<SparkPlan> logger(c::rule_executor_settings_from_sql_conf(conf).plan_change_log);
+    const auto apply = [&](SparkPlan::Ptr plan, const PhysicalRules &rules, const std::string &batch) {
+        const auto initial = plan;
+        for (auto rule : rules) {
+            if (!rule) throw std::logic_error("null AQE initial physical rule");
+            auto next = rule->apply(plan);
+            if (!next) throw std::logic_error("AQE initial physical rule returned no plan");
+            logger.log_rule(rule->rule_name(), plan, next);
+            plan = next;
+        }
+        logger.log_batch(batch, initial, plan);
+        return plan;
+    };
+    auto initial = apply(input_plan(), query_post_planner_strategy_rules(), "AQE Query Post Planner Strategy Rules");
+    initial = apply(initial, query_stage_preparation_rules(), "AQE Preparations");
+    action_fields_.get<1>() = access.member(initial);
+    return initial;
+}
+ResultQueryStageExec::Handler AdaptiveSparkPlanExec::action_handler() const {
+    auto access = c::CurrentAccess::get();
+    return c::FieldRead<StoredHandler>::read(access, action_fields_.get<0>());
+}
+void AdaptiveSparkPlanExec::release_action_state() const {
+    action_fields_.get<0>() = StoredHandler{};
+    fields_.get<5>() = nullptr;
+    fields_.get<6>().clear();
+    fields_.get<7>() = nullptr;
+    action_turn_active_ = false;
+    action_active_ = false;
+}
+AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::begin_final_plan_update(
+        ResultQueryStageExec::Handler handler) const {
+    if (action_active_) throw std::logic_error("AQE final plan action is already active");
+    if (!handler) throw std::invalid_argument("AQE final plan action requires its actual result handler");
+    auto access = c::CurrentAccess::get();
+    auto stored = c::FieldCodec<ResultQueryStageExec::Handler>::store(access, handler);
+    action_active_ = true;
+    action_turn_active_ = true;
+    is_final_plan_ = false;
+    action_fields_.get<0>() = std::move(stored);
+    try {
+        auto active = context()->session()->activate();
+        // Only the first action starts from initialPlan. Subsequent actions
+        // retain currentPhysicalPlan and create a fresh ResultQueryStage with
+        // the new handler, as in the source firstRun branch.
+        const bool first_action = !action_fields_.get<1>();
+        auto initial = prepare_initial_plan();
+        if (first_action) fields_.get<4>() = access.member(initial);
+        initialize_replanning_state(executed_plan());
+        auto progress = continue_final_plan_update(create_query_stages(handler, executed_plan(), true));
+        action_turn_active_ = false;
+        return progress;
+    } catch (...) {
+        release_action_state();
+        throw;
+    }
+}
+AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::advance_final_plan_update() const {
+    if (!action_active_) throw std::logic_error("AQE final plan action is not active");
+    if (action_turn_active_) throw std::logic_error("AQE final plan action cannot reenter its owner turn");
+    action_turn_active_ = true;
+    try {
+        auto active = context()->session()->activate();
+        auto next = process_materialization_events(action_handler());
+        auto progress = next ? continue_final_plan_update(*next) : ActionProgress{};
+        action_turn_active_ = false;
+        return progress;
+    } catch (...) {
+        release_action_state();
+        throw;
+    }
+}
+AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::continue_final_plan_update(
+        const CreateStageResult &result) const {
+    if (!result.all_child_stages_materialized) return {materialize_new_stages(result), {}};
+    auto stage = c::CurrentAccess::get().cast<const ResultQueryStageExec>(executed_plan());
+    if (!stage || result.new_plan != stage || !stage->is_materialized())
+        throw std::logic_error("AQE final plan action requires its materialized Result stage");
+    is_final_plan_ = true;
+    if (!final_plan_update_done_) {
+        on_final_plan_update();
+        final_plan_update_done_ = true;
+    }
+    auto value = stage->take_result();
+    release_action_state();
+    return {{}, std::move(value)};
+}
 SparkPlan::Ptr AdaptiveSparkPlanExec::optimize_query_stage(SparkPlan::Ptr plan, bool final) const {
     const auto configuration = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
     const bool skip_shuffle_read_rules = final && !configuration->adaptive_apply_final_stage_shuffle_optimizations();

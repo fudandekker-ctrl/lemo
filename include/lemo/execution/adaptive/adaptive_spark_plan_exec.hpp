@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-// C++ adaptation of Spark 4.0.1 AdaptiveSparkPlanExec.scala:223-234,349-380,531-728,759-844,863-870,
+// C++ adaptation of Spark 4.0.1 AdaptiveSparkPlanExec.scala:205-405,531-728,759-844,863-870,
 // commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/adaptive/adaptive_execution_context.hpp"
@@ -31,15 +31,31 @@ namespace lemo::execution::adaptive {
 // Stage optimization/post-creation rules, native runtime binding and execution
 // remain required abstract dependencies. No default controller is installed.
 class AdaptiveSparkPlanExec : public LeafExecNode {
+    using StoredHandler = catalyst::FieldCodec<ResultQueryStageExec::Handler>::Stored;
 public:
     inline static const catalyst::TreeNodeTag<catalyst::LogicalPlan::Ptr> TEMP_LOGICAL_PLAN_TAG{"temp_logical_plan"};
     SparkPlan::Ptr input_plan() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     AdaptiveExecutionContext::Ptr context() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     SparkPlan::Ptr executed_plan() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
+    bool is_final_plan() const { return is_final_plan_; }
+    struct ActionProgress {
+        // Owner-local views. An external completion adapter must export roots
+        // before retaining submissions beyond this planning frame.
+        std::vector<StageMaterializationSubmission::Ptr> submissions;
+        std::optional<NativeMaterializationResult> result;
+        bool completed() const { return result.has_value(); }
+    };
+    // Source withFinalPlanUpdate split at its blocking queue wait. Callers
+    // deliver actual completions on this owner, then resume this same action.
+    // No readiness polling, second planner, or implicit Stage publication.
+    ActionProgress begin_final_plan_update(ResultQueryStageExec::Handler) const;
+    ActionProgress advance_final_plan_update() const;
     Attributes output() const override { return input_plan()->output(); }
     bool supports_columnar() const override { return fields_.get<3>(); }
     std::string node_name() const override { return "AdaptiveSparkPlan"; }
-    void Trace(cppgc::Visitor *visitor) const override { LeafExecNode::Trace(visitor); fields_.Trace(visitor); }
+    void Trace(cppgc::Visitor *visitor) const override {
+        LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor);
+    }
 protected:
     struct BaseGCArgs {
         LeafExecNode::GCBase base;
@@ -86,6 +102,9 @@ protected:
     [[noreturn]] void clean_up_and_throw_exception(const std::vector<catalyst::PlanningFailure::Ptr> &,
         std::optional<int32_t> early_failed_stage) const;
     virtual void log_stage_cancellation_error(SparkPlan::Ptr,const std::exception &) const {}
+    // Source finalPlanUpdate lazy notification. Execution-ID/UI adapters can
+    // override it; it does not install a physical execution revision.
+    virtual void on_final_plan_update() const {}
     static void set_temp_tag_recursive(SparkPlan::Ptr, LogicalPtr);
     static void clean_up_temp_tags(SparkPlan::Ptr);
     // Required source collaborators. Missing defaults must fail; no empty
@@ -119,9 +138,21 @@ protected:
     bool same_parameters(const SparkPlan &) const override;
     size_t parameter_hash() const override { return input_plan()->hash_code(); }
 private:
+    SparkPlan::Ptr prepare_initial_plan() const;
+    ResultQueryStageExec::Handler action_handler() const;
+    ActionProgress continue_final_plan_update(const CreateStageResult &) const;
+    void release_action_state() const;
     QueryStageIdGenerator::Ptr stage_ids() const { return catalyst::CurrentAccess::get().local(fields_.get<2>()); }
     mutable catalyst::PlanningFields<cppgc::Member<const SparkPlan>, cppgc::Member<const AdaptiveExecutionContext>,
         cppgc::Member<const QueryStageIdGenerator>, bool, cppgc::Member<const SparkPlan>,
         cppgc::Member<const catalyst::LogicalPlan>, std::vector<cppgc::Member<const QueryStageExec>>,cppgc::Member<const StageMaterializationQueue>> fields_;
+    // These are the suspended source action's handler and prepared initial
+    // plan. All graph edges stay managed across owner turns.
+    mutable catalyst::PlanningFields<StoredHandler, cppgc::Member<const SparkPlan>> action_fields_{
+        std::tuple<StoredHandler, cppgc::Member<const SparkPlan>>{}};
+    mutable bool action_active_ = false;
+    mutable bool action_turn_active_ = false;
+    mutable bool is_final_plan_ = false;
+    mutable bool final_plan_update_done_ = false;
 };
 } // namespace lemo::execution::adaptive

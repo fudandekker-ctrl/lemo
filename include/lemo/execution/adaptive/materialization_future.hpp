@@ -17,6 +17,7 @@ class MaterializationProducerGuard;
 class MaterializationHandle;
 class QueryStageExec;
 class ResultQueryStageSubmission;
+class ResultQueryStageExec;
 class ShuffleQueryStageCompletion;
 
 // Native wake-up only. The source factory issues this state; neither a result,
@@ -110,6 +111,8 @@ private:
     struct Prepared { GCArgs args; };
     static Prepared prepare(PlanningOwnerAccess &) { return {{}}; }
     void publish_result(NativeMaterializationResult) const;
+    friend class ResultQueryStageExec;
+    NativeMaterializationResult take_result() const;
     void publish_failure(PlanningOwnerAccess &, catalyst::PlanningFailure::Ptr) const;
 public:
     MaterializationPublication(PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}

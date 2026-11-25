@@ -86,6 +86,11 @@ NativeMaterializationResult MaterializationPublication::result() const {
     if (!result_) throw std::logic_error("materialization result has not been published");
     return result_->get();
 }
+NativeMaterializationResult MaterializationPublication::take_result() const {
+    auto value = result();
+    result_.reset();
+    return value;
+}
 catalyst::PlanningFailure::Ptr MaterializationPublication::failure() const { return CurrentAccess::get().local(failure_); }
 void MaterializationPublication::publish_result(NativeMaterializationResult value) const {
     result_ = catalyst::qualify_native(std::move(value));
