@@ -383,6 +383,92 @@ void unwrap_integral_comparisons(Fixture &f) {
             return compiler_for(capture).rounded_floating_literal(conversion,literal);
         });
     auto rounded_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded);
+    auto endpoint=Rule::FloatingEndpoint::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,e::PlanningBorrow<const c::Literal> literal) {
+            return compiler_for(capture).floating_comparison_endpoint(conversion,literal);
+        });
+    auto endpoint_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint);
+    auto boolean=Rule::BooleanQualification::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion) {
+            return compiler_for(capture).is_lossless_boolean_integral_cast(conversion);
+        });
+    auto boolean_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean);
+    for(const auto &target:types) {
+        auto column=attr("boolean",true,d::LogicalType::BOOLEAN);auto local=planning_node<c::LocalRelation>(Attrs{column});
+        auto conversion=cast(f,column,target);
+        check(f.compiler.is_lossless_boolean_integral_cast(conversion),"default Boolean integral conversion independently qualifies");
+        d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+        input.SetValue(0,0,d::Value(d::LogicalType::BOOLEAN));input.SetValue(0,1,d::Value::BOOLEAN(false));
+        input.SetValue(0,2,d::Value::BOOLEAN(true));input.SetValue(0,3,d::Value::BOOLEAN(false));input.SetCardinality(4);
+        const auto execute=[&](const Expr &expression) {
+            lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));auto native=compiler.compile(expression);
+            auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+            f.connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*f.connection.context,*native);executor.Execute(input,*output);});return output;
+        };
+        for(int64_t threshold:{int64_t(-128),int64_t(-2),int64_t(-1),int64_t(0),int64_t(1),int64_t(2),int64_t(127)})
+            for(int op=0;op<6;++op) for(bool reversed:{false,true}) {
+                const Expr bound=literal(d::Value::BIGINT(threshold).DefaultCastAs(target));
+                const Expr before=comparison(op,reversed?bound:Expr(conversion),reversed?Expr(conversion):bound);
+                const auto original=project(before,local);const auto rewritten=boolean_rule->apply(original);const auto after=value(rewritten);
+                check(!after->fast_equals(*before) && after->resolved() && original->same_output(*rewritten),"Boolean range rewrite actually removes integral Cast with valid identity/binding");
+                const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"Boolean comparison cardinality");
+                for(size_t row=0;row<4;++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                    "Boolean comparison preserves native NULL/false/true and out-of-range semantics");
+                size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*column))++uses;});
+                check(uses==size_t(op==1 && (threshold<0 || threshold>1)?0:1),"Boolean rewrite does not duplicate source evaluation");
+                check(boolean_rule->apply(rewritten)->fast_equals(*rewritten),"Boolean rewrite converges");
+            }
+        const auto v=[&](int n){return d::Value::INTEGER(n).DefaultCastAs(target);};
+        const d::Value missing(target);
+        const std::vector<std::vector<d::Value>> lists{{},{missing},{missing,missing},{v(0)},{v(1)},{v(0),v(1)},
+            {v(-1),v(2)},{missing,v(2)},{v(-1),v(0),v(1),v(2)},{v(0),v(0),v(1)},{v(-128),v(127)}};
+        const auto make_membership=[&](const std::vector<d::Value> &items,bool hashed,bool legacy) -> Expr {
+            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
+            c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));
+            return f.compiler.bind_in(planning_node<c::In>(conversion,values,legacy));
+        };
+        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool legacy:{false,true})for(bool negate:{false,true}) {
+            const Expr membership=make_membership(lists[shape],hashed,legacy);
+            const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
+            const auto original=project(before,local);const auto rewritten=boolean_rule->apply(original);const auto after=value(rewritten);
+            check(original->same_output(*rewritten) && after->resolved(),"Boolean membership retains output identity and native binding");
+            check(shape==0?after==before:!after->fast_equals(*before),"nonempty Boolean membership actually removes integral Cast");
+            const Expr result=negate?planning_cast<const c::Not>(after)->child():after;
+            if(shape==6 || shape==10)check(result->node_name()=="And","all out-of-range Boolean items retain NULL via falseIfNotNull");
+            const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"Boolean membership cardinality");
+            for(size_t row=0;row<4;++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                "Boolean IN/INSET/NOT preserves NULL/false/true, duplicates and legacy semantics");
+            size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*column))++uses;});
+            check(uses==1,"Boolean membership retains a single static source evaluation site");
+            check(boolean_rule->apply(rewritten)->fast_equals(*rewritten),"Boolean membership is stable");
+        }
+        for(bool hashed:{false,true}) {
+            const auto original=project(make_membership({v(0),v(1)},hashed,false),local);
+            check(endpoint_rule->apply(original)==original,"Boolean membership without qualification remains unchanged");
+        }
+        const auto null_plan=project(comparison(0,conversion,literal(d::Value(target))),local);
+        check(boolean_rule->apply(null_plan)==null_plan,"Boolean cast versus NULL literal remains on original NULL path");
+        const auto no_service=project(comparison(0,conversion,literal(d::Value::INTEGER(1).DefaultCastAs(target))),local);
+        check(endpoint_rule->apply(no_service)==no_service,"missing Boolean qualification retains conservative plan");
+        auto failed_boolean=Rule::BooleanQualification::make(access,std::tuple<>{},
+            [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>) -> bool {throw std::runtime_error("boolean-proof-failure");});
+        const auto fresh=project(comparison(0,conversion,literal(d::Value::INTEGER(1).DefaultCastAs(target))),local);
+        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean)->apply(fresh);},"boolean-proof-failure");
+        for(bool hashed:{false,true}) {
+            const auto input=project(make_membership({missing},hashed,false),local);
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean)->apply(input);},"boolean-proof-failure");
+        }
+        const auto nonliteral=project(f.compiler.bind_in(planning_node<c::In>(conversion,c::Expression::Children{
+            cast(f,literal(d::Value::BOOLEAN(true)),target)})),local);
+        check(boolean_rule->apply(nonliteral)==nonliteral,"Boolean membership retains nonliteral list items even if foldable");
+    }
+    {
+        Fixture custom;auto column=attr("b",true,d::LogicalType::BOOLEAN);auto conversion=cast(custom,column,d::LogicalType::INTEGER);
+        forbidden_bind_calls=0;d::CastFunctionSet::Get(*custom.connection.context).RegisterCastFunction(
+            d::LogicalType::BOOLEAN,d::LogicalType::INTEGER,throwing_direct_bind);
+        check(!custom.compiler.is_lossless_boolean_integral_cast(conversion) && forbidden_bind_calls==0,
+            "Boolean qualification rejects custom Cast without invoking its unused bind callback");
+    }
     const std::vector<std::pair<d::LogicalType,d::LogicalType>> pairs{
         {d::LogicalType::TINYINT,d::LogicalType::FLOAT},{d::LogicalType::SMALLINT,d::LogicalType::FLOAT},
         {d::LogicalType::TINYINT,d::LogicalType::DOUBLE},{d::LogicalType::SMALLINT,d::LogicalType::DOUBLE},
@@ -395,7 +481,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         std::vector<d::Value> rows{d::Value(pair.first),d::Value::INTEGER(-1).DefaultCastAs(pair.first),
             d::Value::INTEGER(0).DefaultCastAs(pair.first),d::Value::INTEGER(1).DefaultCastAs(pair.first),d::Value::INTEGER(2).DefaultCastAs(pair.first),d::Value::INTEGER(-2).DefaultCastAs(pair.first)};
         if(real) for(float v:{-0.0f,1.5f,std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
-                -std::numeric_limits<float>::infinity(),std::numeric_limits<float>::max(),std::numeric_limits<float>::denorm_min()})
+                -std::numeric_limits<float>::infinity(),std::numeric_limits<float>::max(),-std::numeric_limits<float>::max(),std::numeric_limits<float>::denorm_min()})
             rows.push_back(d::Value::FLOAT(v));
         else {
             const int64_t hi=pair.first==d::LogicalType::TINYINT?127:pair.first==d::LogicalType::SMALLINT?32767:std::numeric_limits<int32_t>::max();
@@ -414,7 +500,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         for(size_t cidx=0;cidx<constants.size();++cidx) for(int op=0;op<6;++op) for(bool reversed:{false,true}) {
             const Expr bound=literal(d::Value::DOUBLE(constants[cidx]).DefaultCastAs(pair.second));
             const Expr before=comparison(op,reversed?bound:Expr(conversion),reversed?Expr(conversion):bound);
-            const auto original=project(before,local),rewritten=floating_rule->apply(original);const auto after=value(rewritten);
+            const auto original=project(before,local);const auto rewritten=floating_rule->apply(original);const auto after=value(rewritten);
             const bool exact=real?cidx!=5:cidx<4;
             check(exact?!after->fast_equals(*before):after==before,"only exact roundtrip floating constants unwrap");
             check(original->same_output(*rewritten) && after->resolved(),"floating comparison retains output identity and binding");
@@ -426,7 +512,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         for(double threshold:{0.1,-0.1,0.6,-0.6,1.4,-1.4,1.6,-1.6}) for(int op=0;op<6;++op) for(bool reverse:{false,true}) {
             const Expr bound=literal(d::Value::DOUBLE(threshold).DefaultCastAs(pair.second));
             const Expr before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
-            const auto original=project(before,local),rewritten=rounded_rule->apply(original);const auto after=value(rewritten);
+            const auto original=project(before,local);const auto rewritten=rounded_rule->apply(original);const auto after=value(rewritten);
             check(!after->fast_equals(*before) && original->same_output(*rewritten) && after->resolved(),
                 "finite nonexact constants adjust comparison with valid output and binding");
             const auto expected=execute(before),actual=execute(after);
@@ -439,6 +525,35 @@ void unwrap_integral_comparisons(Fixture &f) {
             const Expr before=comparison(2,conversion,literal(d::Value::DOUBLE(std::numeric_limits<double>::max())));
             const auto original=project(before,local);
             check(rounded_rule->apply(original)==original,"failed finite narrowing retains original comparison");
+        }
+        if(real) {
+            const std::vector<double> bounds{std::numeric_limits<double>::quiet_NaN(),-std::numeric_limits<double>::infinity(),
+                std::numeric_limits<double>::infinity(),double(std::numeric_limits<float>::max()),-double(std::numeric_limits<float>::max())};
+            const std::vector<std::string> min_shapes{"EqualTo","EqualNullSafe","And","EqualTo","Not","Or"};
+            const std::vector<std::string> max_shapes{"EqualTo","EqualNullSafe","Not","Or","And","EqualTo"};
+            const std::vector<int> swap{0,1,4,5,2,3};
+            for(size_t bound=0;bound<bounds.size();++bound) for(int op=0;op<6;++op) for(bool reverse:{false,true}) {
+                const Expr constant=literal(d::Value::DOUBLE(bounds[bound]));
+                const Expr before=comparison(op,reverse?constant:Expr(conversion),reverse?Expr(conversion):constant);
+                const auto original=project(before,local);const auto rewritten=endpoint_rule->apply(original);const auto after=value(rewritten);
+                if(bound<2)check(after->node_name()==(bound==0?max_shapes[reverse?swap[op]:op]:min_shapes[reverse?swap[op]:op]),
+                    "NaN and negative infinity use fixed Spark endpoint shapes in both directions");
+                else check(after->node_name()==before->node_name(),"positive infinity and finite maxima are not full-domain endpoints");
+                const auto expected=execute(before),actual=execute(after);
+                check(expected->size()==actual->size() && original->same_output(*rewritten) && after->resolved(),"endpoint rewrite retains cardinality/output/binding");
+                for(size_t row=0;row<rows.size();++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                    "endpoint rewrite preserves native NULL, NaN, infinity and finite values");
+                check(endpoint_rule->apply(rewritten)->fast_equals(*rewritten),"floating endpoint rewrite converges");
+            }
+            const auto make_nan=[&]{return project(comparison(2,conversion,literal(d::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()))),local);};
+            auto invalid_endpoint=Rule::FloatingEndpoint::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>){return 2;});
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,invalid_endpoint)->apply(make_nan());},"invalid floating endpoint proof");
+            auto failed_endpoint=Rule::FloatingEndpoint::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>) -> int {throw std::runtime_error("endpoint-proof-failure");});
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,failed_endpoint)->apply(make_nan());},"endpoint-proof-failure");
+            const auto huge=project(comparison(2,conversion,literal(d::Value::DOUBLE(std::numeric_limits<double>::max()))),local);
+            check(endpoint_rule->apply(huge)==huge,"finite overflow constant is retained when native narrowing fails");
         }
         const auto target=[&](double v) {return d::Value::DOUBLE(v).DefaultCastAs(pair.second);};
         const d::Value missing(pair.second);
@@ -460,7 +575,7 @@ void unwrap_integral_comparisons(Fixture &f) {
             }
             for(bool negate:{false,true}) {
                 const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
-                const auto original=project(before,local),rewritten=floating_rule->apply(original);const auto after=value(rewritten);
+                const auto original=project(before,local);const auto rewritten=floating_rule->apply(original);const auto after=value(rewritten);
                 check(original->same_output(*rewritten) && after->resolved(),"floating membership preserves valid bindings and output identity");
                 check(shape==0?after==before:!after->fast_equals(*before),"only nonempty qualified floating memberships unwrap");
                 const Expr result=negate?planning_cast<const c::Not>(after)->child():after;

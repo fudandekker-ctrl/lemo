@@ -85,7 +85,7 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     const NativeTaskRegion empty_region;
     const auto &region = cached_region ? *cached_region : (owned_region ? *owned_region : empty_region);
     task_binding_detail::validate(*fragment,region,spec,require);
-    if (native_task_protocol(*fragment) == 86)
+    if (native_task_protocol(*fragment) == 86 || native_task_protocol(*fragment) == 88)
         require(!spec.table_output && std::all_of(spec.inputs.begin(),spec.inputs.end(),
             [](const auto &input) { return input.parquet_read_schema.empty(); }),
             "ordered Join does not support table or mapped-read wrappers");
@@ -154,16 +154,16 @@ template<class Writer> void native_fragment(Writer &out, const NativeTaskFragmen
         out << "native_partition " << unsigned(fragment.partitioning.scope) << ' ' << fragment.partitioning.keys.size() << '\n';
         for (const auto &key : fragment.partitioning.keys) out << "native_key " << key.port << ' ' << key.field << '\n';
     }
-    if((fragment.format_version==69 || fragment.format_version==71 || fragment.format_version==73))out<<"native_range_input "<<fragment.range_input->start<<' '<<fragment.range_input->end<<' '
+    if((fragment.format_version==69 || fragment.format_version==71 || fragment.format_version==75))out<<"native_range_input "<<fragment.range_input->start<<' '<<fragment.range_input->end<<' '
         <<fragment.range_input->step<<' '<<fragment.range_input->partitions<<'\n';
-    if((fragment.format_version==68 || fragment.format_version==70 || fragment.format_version==72))out<<"native_collection_partitions "<<fragment.collection_partitions<<'\n';
+    if((fragment.format_version==68 || fragment.format_version==70 || fragment.format_version==74))out<<"native_collection_partitions "<<fragment.collection_partitions<<'\n';
     if(fragment.format_version==8 || fragment.format_version==9)out<<"native_window "<<fragment.window<<' '<<fragment.composition<<' '<<fragment.state_codec<<'\n';
     if(fragment.format_version==13)out<<"native_window_ranges "<<fragment.window_ranges<<' '<<fragment.window_values<<' '<<fragment.set_operations<<' '<<fragment.any_join<<' '<<fragment.window<<' '<<fragment.window_frames<<' '<<fragment.composition<<' '<<fragment.state_codec<<'\n';
     if(fragment.format_version==14)out<<"native_values "<<fragment.values<<' '<<fragment.window_ranges<<' '<<fragment.window_values<<' '<<fragment.set_operations<<' '<<fragment.any_join<<' '<<fragment.window<<' '<<fragment.window_frames<<' '<<fragment.composition<<' '<<fragment.state_codec<<'\n';
     if(fragment.format_version==15)out<<"native_subqueries "<<fragment.subqueries<<' '<<fragment.values<<' '<<fragment.window_ranges<<' '<<fragment.window_values<<' '<<fragment.set_operations<<' '<<fragment.any_join<<' '<<fragment.window<<' '<<fragment.window_frames<<' '<<fragment.composition<<' '<<fragment.state_codec<<'\n';
     if(fragment.format_version==16)out<<"native_generators "<<fragment.generators<<' '<<fragment.subqueries<<' '<<fragment.values<<' '<<fragment.window_ranges<<' '<<fragment.window_values<<' '<<fragment.set_operations<<' '<<fragment.any_join<<' '<<fragment.window<<' '<<fragment.window_frames<<' '<<fragment.composition<<' '<<fragment.state_codec<<'\n';
     if(fragment.format_version==27 || fragment.format_version==53)out<<"native_partition_pairs "<<fragment.partition_pairs<<'\n';
-    if(fragment.format_version==65 || fragment.format_version==67 || fragment.format_version==66 || fragment.format_version==64 || fragment.format_version==17 || fragment.format_version==20 || fragment.format_version==34 || fragment.format_version==35 || fragment.format_version==53 || (fragment.format_version==54 || fragment.format_version==56) || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==59 || fragment.format_version==58 || fragment.format_version==57 || fragment.format_version==55 || fragment.format_version==37 || fragment.format_version==38 || fragment.format_version==39 || fragment.format_version==40 || fragment.format_version==41 || fragment.format_version==42 || fragment.format_version==43 || fragment.format_version==44 || fragment.format_version==47 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==21 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==25 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30)out<<"native_join_keys "<<fragment.join_keys<<' '<<(fragment.partitioning.broadcast?fragment.partitioning.broadcast->build_port:0)<<' '<<(fragment.partitioning.broadcast?fragment.partitioning.broadcast->probe_port:0)<<' '<<fragment.generators<<' '<<fragment.subqueries<<' '<<fragment.values<<' '<<fragment.window_ranges<<' '<<fragment.window_values<<' '<<fragment.set_operations<<' '<<fragment.any_join<<' '<<fragment.window<<' '<<fragment.window_frames<<' '<<fragment.composition<<' '<<fragment.state_codec<<'\n';
+    if((fragment.format_version==65 || fragment.format_version==72) || fragment.format_version==67 || fragment.format_version==66 || fragment.format_version==64 || fragment.format_version==17 || fragment.format_version==20 || fragment.format_version==34 || fragment.format_version==35 || fragment.format_version==53 || (fragment.format_version==54 || fragment.format_version==56) || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==59 || fragment.format_version==58 || fragment.format_version==57 || fragment.format_version==55 || fragment.format_version==37 || fragment.format_version==38 || fragment.format_version==39 || fragment.format_version==40 || fragment.format_version==41 || fragment.format_version==42 || fragment.format_version==43 || fragment.format_version==44 || fragment.format_version==47 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==21 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==25 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30)out<<"native_join_keys "<<fragment.join_keys<<' '<<(fragment.partitioning.broadcast?fragment.partitioning.broadcast->build_port:0)<<' '<<(fragment.partitioning.broadcast?fragment.partitioning.broadcast->probe_port:0)<<' '<<fragment.generators<<' '<<fragment.subqueries<<' '<<fragment.values<<' '<<fragment.window_ranges<<' '<<fragment.window_values<<' '<<fragment.set_operations<<' '<<fragment.any_join<<' '<<fragment.window<<' '<<fragment.window_frames<<' '<<fragment.composition<<' '<<fragment.state_codec<<'\n';
     if (fragment.format_version == 22 || fragment.format_version==37 || fragment.format_version==38 || (fragment.offset && fragment.offset->role==NativeOffsetRole::Apply) || (fragment.rank && fragment.rank->role==NativeRankRole::Apply)) {
         out << "native_map " << fragment.partitioning.probe_port << ' ' << fragment.partitioning.build_ports.size() << '\n';
         for (auto port : fragment.partitioning.build_ports) out << "native_build " << port << '\n';
@@ -225,19 +225,19 @@ NativeTaskFragment native_fragment(std::istream &in) {
             result.partitioning.keys.push_back({static_cast<uint32_t>(port), static_cast<uint32_t>(column)});
         }
     }
-    if((result.format_version==69 || result.format_version==71 || result.format_version==73)) {
+    if((result.format_version==69 || result.format_version==71 || result.format_version==75)) {
         field(in,"native_range_input");NativeRangeInputContract range;
         require(bool(in>>range.start>>range.end>>range.step),"invalid signed Range input parameter");
         range.partitions=number(in,10000);result.range_input=range;result.generators=true;
     }
-    if((result.format_version==68 || result.format_version==70 || result.format_version==72)){field(in,"native_collection_partitions");result.collection_partitions=number(in,10000);}
+    if((result.format_version==68 || result.format_version==70 || result.format_version==74)){field(in,"native_collection_partitions");result.collection_partitions=number(in,10000);}
     if(result.format_version==8 || result.format_version==9){field(in,"native_window");result.window=number(in,1);result.composition=number(in,1);result.state_codec=number(in,1);}
     if(result.format_version==13){field(in,"native_window_ranges");result.window_ranges=number(in,1);result.window_values=number(in,1);result.set_operations=number(in,1);result.any_join=number(in,1);result.window=number(in,1);result.window_frames=number(in,1);result.composition=number(in,1);result.state_codec=number(in,1);}
     if(result.format_version==14){field(in,"native_values");result.values=number(in,1);result.window_ranges=number(in,1);result.window_values=number(in,1);result.set_operations=number(in,1);result.any_join=number(in,1);result.window=number(in,1);result.window_frames=number(in,1);result.composition=number(in,1);result.state_codec=number(in,1);}
     if(result.format_version==15){field(in,"native_subqueries");result.subqueries=number(in,1);result.values=number(in,1);result.window_ranges=number(in,1);result.window_values=number(in,1);result.set_operations=number(in,1);result.any_join=number(in,1);result.window=number(in,1);result.window_frames=number(in,1);result.composition=number(in,1);result.state_codec=number(in,1);}
     if(result.format_version==16){field(in,"native_generators");result.generators=number(in,1);result.subqueries=number(in,1);result.values=number(in,1);result.window_ranges=number(in,1);result.window_values=number(in,1);result.set_operations=number(in,1);result.any_join=number(in,1);result.window=number(in,1);result.window_frames=number(in,1);result.composition=number(in,1);result.state_codec=number(in,1);}
     if(result.format_version==27 || result.format_version==53){field(in,"native_partition_pairs");result.partition_pairs=number(in,1);}
-    if(result.format_version==65 || result.format_version==67 || result.format_version==66 || result.format_version==64 || result.format_version==17 || result.format_version==20 || result.format_version==34 || result.format_version==35 || result.format_version==53 || (result.format_version==54 || result.format_version==56) || result.format_version==63 || result.format_version==62 || result.format_version==61 || result.format_version==60 || result.format_version==59 || result.format_version==58 || result.format_version==57 || result.format_version==55 || result.format_version==37 || result.format_version==38 || result.format_version==39 || result.format_version==40 || result.format_version==41 || result.format_version==42 || result.format_version==43 || result.format_version==44 || result.format_version==47 || result.format_version==48 || result.format_version==49 || result.format_version==50 || result.format_version==51 || result.format_version==21 || result.format_version==22 || result.format_version==23 || result.format_version==24 || result.format_version==25 || result.format_version==28 || result.format_version==29 || result.format_version==30){field(in,"native_join_keys");result.join_keys=number(in,1);const auto build=number(in,UINT32_MAX),probe=number(in,UINT32_MAX);if(build || probe)result.partitioning.broadcast=NativeBroadcastJoin{static_cast<uint32_t>(build),static_cast<uint32_t>(probe)};result.generators=number(in,1);result.subqueries=number(in,1);result.values=number(in,1);result.window_ranges=number(in,1);result.window_values=number(in,1);result.set_operations=number(in,1);result.any_join=number(in,1);result.window=number(in,1);result.window_frames=number(in,1);result.composition=number(in,1);result.state_codec=number(in,1);}
+    if((result.format_version==65 || result.format_version==72) || result.format_version==67 || result.format_version==66 || result.format_version==64 || result.format_version==17 || result.format_version==20 || result.format_version==34 || result.format_version==35 || result.format_version==53 || (result.format_version==54 || result.format_version==56) || result.format_version==63 || result.format_version==62 || result.format_version==61 || result.format_version==60 || result.format_version==59 || result.format_version==58 || result.format_version==57 || result.format_version==55 || result.format_version==37 || result.format_version==38 || result.format_version==39 || result.format_version==40 || result.format_version==41 || result.format_version==42 || result.format_version==43 || result.format_version==44 || result.format_version==47 || result.format_version==48 || result.format_version==49 || result.format_version==50 || result.format_version==51 || result.format_version==21 || result.format_version==22 || result.format_version==23 || result.format_version==24 || result.format_version==25 || result.format_version==28 || result.format_version==29 || result.format_version==30){field(in,"native_join_keys");result.join_keys=number(in,1);const auto build=number(in,UINT32_MAX),probe=number(in,UINT32_MAX);if(build || probe)result.partitioning.broadcast=NativeBroadcastJoin{static_cast<uint32_t>(build),static_cast<uint32_t>(probe)};result.generators=number(in,1);result.subqueries=number(in,1);result.values=number(in,1);result.window_ranges=number(in,1);result.window_values=number(in,1);result.set_operations=number(in,1);result.any_join=number(in,1);result.window=number(in,1);result.window_frames=number(in,1);result.composition=number(in,1);result.state_codec=number(in,1);}
     if(result.format_version==19 || result.format_version==33 || result.format_version==45 || result.format_version==52){NativeRangeContract range;field(in,"native_range");range.role=static_cast<NativeRangeRole>(number(in,4));range.buckets=number(in,10000);range.data_port=number(in,128);range.bounds_port=number(in,128);range.bucket_column=number(in,UINT32_MAX);const auto count=number(in,10000);
         for(uint64_t i=0;i<count;++i){field(in,"native_order_key");const auto column=number(in,UINT32_MAX);const bool descending=number(in,1),nulls_first=number(in,1);range.keys.push_back({static_cast<uint32_t>(column),descending,nulls_first});}range.sampled=result.format_version==52;result.range=std::move(range);if(result.format_version==33 || result.format_version==45 || result.format_version==52){field(in,"native_range_type");result.range->key_type_identity=quoted(in);field(in,"native_range_codec");result.state_codec=number(in,1);}}
     if(result.format_version==12){field(in,"native_window_values");result.window_values=number(in,1);result.set_operations=number(in,1);result.any_join=number(in,1);result.window=number(in,1);result.window_frames=number(in,1);result.composition=number(in,1);result.state_codec=number(in,1);}
@@ -351,7 +351,7 @@ void TaskSpecValidator::validate(const TaskSpec &spec) {
         fragment_ = *spec.native_fragment;
 }
 static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bool inspect_region) {
-    require(((fragment.format_version==69 || fragment.format_version==71 || fragment.format_version==73))==bool(fragment.range_input),"Range input capability requires format69");
+    require(((fragment.format_version==69 || fragment.format_version==71 || fragment.format_version==75))==bool(fragment.range_input),"Range input capability requires format69");
     if(fragment.range_input) {
         const auto &range=*fragment.range_input;
         require(range.partitions>1 && range.partitions<=10000 && range.step!=0 && range.start!=range.end &&
@@ -364,7 +364,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
             !fragment.partition_pairs && !fragment.join_keys && !fragment.range && fragment.output_lineage.empty() &&
             !fragment.offset && !fragment.rank,"Range input requires an isolated nonempty native definition");
     }
-    require(((fragment.format_version==68 || fragment.format_version==70 || fragment.format_version==72))==bool(fragment.collection_partitions),
+    require(((fragment.format_version==68 || fragment.format_version==70 || fragment.format_version==74))==bool(fragment.collection_partitions),
         "parallel collection capability requires format68");
     if(fragment.collection_partitions) require(fragment.collection_partitions>1 && fragment.collection_partitions<=10000 &&
         fragment.partitioning.scope==NativePartitionScope::RowLocal && fragment.sources.empty() &&
@@ -374,7 +374,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         !fragment.window_values && !fragment.subqueries && !fragment.values && !fragment.window_ranges &&
         !fragment.generators && !fragment.partition_pairs && !fragment.join_keys && !fragment.range &&
         fragment.output_lineage.empty() && !fragment.offset && !fragment.rank, "parallel collection mixed capabilities");
-    if(fragment.format_version==65) require(fragment.partitioning.scope==NativePartitionScope::HashJoin &&
+    if(fragment.format_version==65 || fragment.format_version==72) require(fragment.partitioning.scope==NativePartitionScope::HashJoin &&
         fragment.sources.size()==2 && fragment.partitioning.keys.size()>=2 && fragment.partitioning.keys.size()%2==0 &&
         fragment.join_keys && !fragment.state_codec && !fragment.composition && !fragment.window && !fragment.window_frames &&
         !fragment.window_values && !fragment.window_ranges && !fragment.any_join && !fragment.set_operations &&
@@ -383,7 +383,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         !fragment.offset && !fragment.rank,"ordered Join mixed capabilities");
     const bool seeded_generator=fragment.format_version==41 || fragment.format_version==42;
     const bool partitioned_subquery=fragment.format_version==37 || fragment.format_version==38;
-    require((fragment.format_version == 72 || fragment.format_version == 73 || fragment.format_version == 65 || fragment.format_version == 71 || fragment.format_version == 70 || fragment.format_version == 69 || fragment.format_version == 68 || fragment.format_version == 67 || fragment.format_version == 66 || fragment.format_version == 64 || fragment.format_version == 1 || fragment.format_version == 2 || fragment.format_version == 3 || fragment.format_version == 4 || fragment.format_version == 5 || fragment.format_version == 6 || fragment.format_version == 7 || fragment.format_version == 8 || fragment.format_version == 9 || fragment.format_version == 10 || fragment.format_version == 11 || fragment.format_version == 12 || fragment.format_version == 13 || fragment.format_version == 14 || fragment.format_version == 15 || fragment.format_version == 16 || fragment.format_version == 17 || fragment.format_version == 19 || fragment.format_version == 20 || fragment.format_version == 21 || fragment.format_version == 22 || fragment.format_version == 23 || fragment.format_version == 24 || fragment.format_version == 25 || fragment.format_version == 26 || fragment.format_version == 27 || fragment.format_version == 28 || fragment.format_version == 29 || fragment.format_version == 30 || fragment.format_version == 32 || fragment.format_version == 33 || fragment.format_version == 34 || fragment.format_version == 35 || fragment.format_version == 36 || fragment.format_version == 37 || fragment.format_version == 38 || fragment.format_version == 39 || fragment.format_version == 40 || fragment.format_version == 41 || fragment.format_version == 42 || fragment.format_version == 43 || fragment.format_version == 44 || fragment.format_version == 45 || fragment.format_version == 46 || fragment.format_version==47 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==59 || fragment.format_version==58 || fragment.format_version==57 || fragment.format_version==55 || fragment.format_version==56) && fragment.engine_version == "v2.0.0" &&
+    require((fragment.format_version == 74 || fragment.format_version == 75 || fragment.format_version == 72 || fragment.format_version == 65 || fragment.format_version == 71 || fragment.format_version == 70 || fragment.format_version == 69 || fragment.format_version == 68 || fragment.format_version == 67 || fragment.format_version == 66 || fragment.format_version == 64 || fragment.format_version == 1 || fragment.format_version == 2 || fragment.format_version == 3 || fragment.format_version == 4 || fragment.format_version == 5 || fragment.format_version == 6 || fragment.format_version == 7 || fragment.format_version == 8 || fragment.format_version == 9 || fragment.format_version == 10 || fragment.format_version == 11 || fragment.format_version == 12 || fragment.format_version == 13 || fragment.format_version == 14 || fragment.format_version == 15 || fragment.format_version == 16 || fragment.format_version == 17 || fragment.format_version == 19 || fragment.format_version == 20 || fragment.format_version == 21 || fragment.format_version == 22 || fragment.format_version == 23 || fragment.format_version == 24 || fragment.format_version == 25 || fragment.format_version == 26 || fragment.format_version == 27 || fragment.format_version == 28 || fragment.format_version == 29 || fragment.format_version == 30 || fragment.format_version == 32 || fragment.format_version == 33 || fragment.format_version == 34 || fragment.format_version == 35 || fragment.format_version == 36 || fragment.format_version == 37 || fragment.format_version == 38 || fragment.format_version == 39 || fragment.format_version == 40 || fragment.format_version == 41 || fragment.format_version == 42 || fragment.format_version == 43 || fragment.format_version == 44 || fragment.format_version == 45 || fragment.format_version == 46 || fragment.format_version==47 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==59 || fragment.format_version==58 || fragment.format_version==57 || fragment.format_version==55 || fragment.format_version==56) && fragment.engine_version == "v2.0.0" &&
         fragment.build_id == native_fragment_build_id, "unsupported native fragment format/engine/build");
     require((fragment.format_version==27 || fragment.format_version==53)==fragment.partition_pairs,"partition pair capability requires format27/53");
     if(fragment.format_version==27)require(fragment.partitioning.scope==NativePartitionScope::HashJoin && fragment.sources.size()==2 && !fragment.join_keys &&
@@ -485,9 +485,9 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         !fragment.join_keys && !fragment.topn && !fragment.range && !fragment.offset && !fragment.rank &&
         !fragment.output_lineage.empty(),"Window lineage requires an isolated keyed Window");
     const bool inherited_join=fragment.format_version==60;
-    const bool composite_join=fragment.format_version==65 || fragment.format_version==51 || inherited_join;
+    const bool composite_join=(fragment.format_version==65 || fragment.format_version==72) || fragment.format_version==51 || inherited_join;
     if(inherited_join) require(fragment.partitioning.scope==NativePartitionScope::HashJoin,"composite inherited domain requires Hash Join");
-    if(composite_join) require(fragment.sources.size()==2 && (fragment.format_version==65?fragment.partitioning.keys.size()>=2:fragment.partitioning.keys.size()>2) && fragment.partitioning.keys.size()<=max_entries &&
+    if(composite_join) require(fragment.sources.size()==2 && ((fragment.format_version==65 || fragment.format_version==72)?fragment.partitioning.keys.size()>=2:fragment.partitioning.keys.size()>2) && fragment.partitioning.keys.size()<=max_entries &&
         fragment.partitioning.keys.size()%2==0 &&
         (fragment.partitioning.scope==NativePartitionScope::HashJoin || fragment.partitioning.scope==NativePartitionScope::BroadcastJoin) &&
         fragment.join_keys && (inherited_join || fragment.output_lineage.empty()) && !fragment.composition && !fragment.window &&
@@ -626,7 +626,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
     require(fragment.format_version>=15 || (fragment.format_version==14)==fragment.values,"native VALUES require format 14");
     require(fragment.format_version>=16 || (fragment.format_version==15)==fragment.subqueries,"native subquery feature requires format15");
     require(fragment.format_version>=17 || (fragment.format_version==16)==fragment.generators,"native generator feature requires format16");
-    require(fragment.format_version==65 || fragment.format_version==22 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56) || fragment.format_version==51 || fragment.format_version==60 || (fragment.format_version==17)==fragment.join_keys,"native Join feature requires format17");
+    require((fragment.format_version==65 || fragment.format_version==72) || fragment.format_version==22 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56) || fragment.format_version==51 || fragment.format_version==60 || (fragment.format_version==17)==fragment.join_keys,"native Join feature requires format17");
     if(fragment.generators)require((fragment.range_input || seeded_generator || partitioned_subquery || fragment.partitioning.scope==NativePartitionScope::Single) && !fragment.topn,"generators require complete Single domain");
     if(fragment.subqueries)require((partitioned_subquery || fragment.partitioning.scope==NativePartitionScope::Single) && !fragment.topn,"subqueries require complete Single domain");
     if(fragment.values)require((partitioned_subquery || fragment.partitioning.scope==NativePartitionScope::Single) && !fragment.topn,"VALUES require complete Single domain");
@@ -902,7 +902,8 @@ NativeTaskFragment native_output_fragment(const NativeTaskFragment &fragment, ui
 }
 
 static uint32_t native_protocol_impl(const NativeTaskFragment &fragment, const NativeTaskRegion *region) {
-    if(fragment.format_version==72 || fragment.format_version==73)return 88;
+    if(fragment.format_version==74 || fragment.format_version==75)return 89;
+    if(fragment.format_version==72)return 88;
     if(fragment.format_version==70 || fragment.format_version==71)return 87;
     if(fragment.format_version==65)return 86;
     if(fragment.range_input)return 85;
@@ -1050,7 +1051,8 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
     const auto *fragment=task_native_fragment(spec);
-    if(fragment && native_task_protocol(*fragment)==86)return 86;
+    const auto protocol=fragment?native_task_protocol(*fragment):0;
+    if(protocol==86 || protocol==88)return protocol;
     if (spec.table_output && !spec.table_output->upload_registry.empty())
         return spec.table_output->identity_partition_source ? 79 : 81;
     if (spec.table_output && spec.table_output->count_matched_rows) return 80;
@@ -1244,7 +1246,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         // A result wrapper contains exactly one ordinary task, never another wrapper.
         std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
-        require(nested!=75 && (nested<=76 || nested==82 || nested==83 || nested==84 || nested==85 || nested==86 || nested==87 || nested==88),"nested or unsupported result wrapper");
+        require(nested!=75 && (nested<=76 || nested==82 || nested==83 || nested==84 || nested==85 || nested==86 || nested==87 || nested==88 || nested==89),"nested or unsupported result wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         result.result_port=port;check_spec(result);return result;
     }
@@ -1261,9 +1263,9 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         if(wire_version>=57) {
             field(in,"sparse_shuffle");spec.sparse_shuffle=number(in,1);
             field(in,"computation_task_protocol");version=number(in,current_task_protocol);
-            require(version>=6 && version!=27 && version!=75 && (version<=76 || version==82 || version==83 || version==84 || version==85 || version==86 || version==87 || version==88),"invalid wrapped Task protocol");
+            require(version>=6 && version!=27 && version!=75 && (version<=76 || version==82 || version==83 || version==84 || version==85 || version==86 || version==87 || version==88 || version==89),"invalid wrapped Task protocol");
         }
-        if(wire_version==87 || wire_version==88) {
+        if(wire_version==87 || wire_version==89) {
             std::string partition;require(bool(in>>partition) &&
                 (partition=="range_partition" || partition=="collection_partition"),"expected input Partition binding");
             const auto index=number(in,9999);
@@ -1277,7 +1279,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         const auto *fragment = task_native_fragment(spec);
         const auto computation_protocol = spec.computation_base ? spec.computation_base->required_protocol() :
             native_task_protocol(*fragment);
-        require((version==88)==(computation_protocol==88) && (computation_protocol!=88 || wire_version==88), "partition Limit evaluator requires Task88");
+        require((version==89)==(computation_protocol==89) && (computation_protocol!=89 || wire_version==89), "partition Limit evaluator requires Task89");
         require((version==87)==(computation_protocol==87) && (computation_protocol!=87 || wire_version==87), "partition evaluator requires Task87");
         require((version==85)==(computation_protocol==85) && (computation_protocol!=85 || wire_version==85), "Range input requires Task85");
         require((version==84)==(computation_protocol==84) && (computation_protocol!=84 || wire_version==84), "parallel collection requires Task84");
@@ -1288,6 +1290,10 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require((version==55)==(fragment->format_version==45 || (is_native_region(*fragment) && computation_protocol==55)),"Range output Task version/capability mismatch");
         require(computation_protocol!=62 || wire_version==62,"composite Join wrapper requires Task62");
         require(fragment->format_version!=51 || version==62,"composite Join requires Task62");
+        if(version==88) require(computation_protocol==88 && (fragment->format_version==72 || is_native_region(*fragment)),
+            "Task88 requires ordered LEFT Join computation");
+        require(computation_protocol!=88 || wire_version==88,"ordered LEFT wrapper requires Task88");
+        require(fragment->format_version!=72 || version==88,"ordered LEFT requires Task88");
         if(version==86) require(computation_protocol==86 && (fragment->format_version==65 || is_native_region(*fragment)),
             "Task86 requires ordered Join computation");
         require(computation_protocol!=86 || wire_version==86,"ordered Join wrapper requires Task86");
@@ -1368,7 +1374,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require(fragment->format_version!=27 || version==37 || version==41 || version==38,"Partition pairs require Task37");
         require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version==41 || version==38,"Partial Window requires Task35");
         const bool skip_legacy_version_mapping = version == 17 || version == 23 || version == 25 ||
-            (version >= 34 && version <= 74) || version == 76 || version == 82 || version == 83 || version == 84 || version == 85 || version == 86 || version == 87;
+            (version >= 34 && version <= 74) || version == 76 || version == 82 || version == 83 || version == 84 || version == 85 || version == 86 || version == 87 || version == 88;
         require(skip_legacy_version_mapping || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
         require(skip_legacy_version_mapping || version==computation_protocol, "native aggregate Task version mismatch");
 

@@ -242,7 +242,7 @@ Built compile(Input input) {
             "Collect did not gather its original source partitions into one final Task");
         for(const auto &stage:execution.query.stages)for(const auto &task:stage.tasks) {
             auto spec=StageTaskBase(stage).bind(task,{"range-limit",stage.id,task.id,0},"/tmp/range-limit-task");
-            const uint32_t capability=input.limit_mode==2 && input.limit<0?(input.pipeline?87u:85u):88u;
+            const uint32_t capability=input.limit_mode==2 && input.limit<0?(input.pipeline?87u:85u):89u;
             if(task_native_fragment(spec)->range_input)check(required_task_protocol(spec)==capability &&
                 !task_protocol_compatible(spec,capability-1) && spec.range_partition==task.partition_id,
                 "source LIMIT lost its actual Partition or Worker gate");

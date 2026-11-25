@@ -212,7 +212,7 @@ int main() {
                     test::native_rdd::make<e::LocalLimitExec>(bound,projected->region()),projected));
                 check(*limited->partitions()==*input->partitions(),"Range LocalLimit changed its parent partitions");
                 auto fragment=compile_native_rdd_region(*limited).computation->fragment();
-                check(fragment.format_version==73 && native_task_protocol(fragment)==88,"Range Limit lost its Worker capability");
+                check(fragment.format_version==75 && native_task_protocol(fragment)==89,"Range Limit lost its Worker capability");
                 auto old=fragment;old.format_version=71;auto verify=services->open_compile_session();
                 rejects([&]{restore_native_task_plan(verify->connection(),old);},"actual native ordering");
                 limited_core=test::native_rdd::export_core<NativeBatchRDD>(limited);

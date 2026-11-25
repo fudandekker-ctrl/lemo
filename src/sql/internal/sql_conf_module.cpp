@@ -18,6 +18,7 @@
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/sql/internal/sql_conf_module.hpp"
 #include "lemo/sql/internal/sql_api_conf_helper.hpp"
+#include "lemo/configuration/config_helpers.hpp"
 #include <cstdlib>
 #include <atomic>
 namespace lemo::sql::internal {
@@ -141,6 +142,10 @@ bool SQLConf::coalesce_partitions_parallelism_first() const { return get_conf(*S
 int64_t SQLConf::advisory_partition_size_in_bytes() const { return get_conf(*SQLConfModule::get().advisory_partition_size_in_bytes); }
 double SQLConf::non_empty_partition_ratio_for_broadcast_join() const { return get_conf(*SQLConfModule::get().non_empty_partition_ratio_for_broadcast_join); }
 std::optional<std::string> SQLConf::adaptive_optimizer_excluded_rules() const { return get_conf(*SQLConfModule::get().adaptive_optimizer_excluded_rules); }
+std::vector<std::string> SQLConf::adaptive_optimizer_excluded_rule_names() const {
+    const auto configured = adaptive_optimizer_excluded_rules();
+    return configured ? lemo::internal::config::ConfigHelpers::string_to_seq(*configured) : std::vector<std::string>{};
+}
 int64_t SQLConf::adaptive_max_shuffled_hash_join_local_map_threshold() const { return get_conf(*SQLConfModule::get().adaptive_max_shuffled_hash_join_local_map_threshold); }
 int64_t SQLConf::coalesce_partitions_min_partition_size() const { return get_conf(*SQLConfModule::get().coalesce_partitions_min_partition_size); }
 std::optional<int32_t> SQLConf::coalesce_partitions_min_partition_num() const { return get_conf(*SQLConfModule::get().coalesce_partitions_min_partition_num); }

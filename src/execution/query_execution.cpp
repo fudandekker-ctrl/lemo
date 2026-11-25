@@ -259,7 +259,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
 
         if (plan_cast<const EmptyRelationExec>(node) || plan_cast<const RDDScanExec>(node)) return;
         if (const auto join = plan_cast<const joins::SortMergeJoinExec>(node)) {
-            if (!join->is_skew_join() && plan_cast<const c::Inner>(join->join_type())) {
+            if (!join->is_skew_join() && (plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()))) {
                 visit(join->left()); visit(join->right()); return;
             }
         }

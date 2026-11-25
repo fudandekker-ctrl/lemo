@@ -490,34 +490,37 @@ int main() {
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             {
-                // Metadata transport only; the codec suite independently proves
-                // both sorted inputs and the actual Inner/output Order graph.
-                auto ordered=identity;ordered.format_version=65;ordered.join_keys=true;
-                auto right=ordered.sources.front();right.port=ordered.sources.front().port+1;right.identity+="-right";
-                ordered.sources.push_back(right);
-                const auto l=ordered.sources[0].port,r=ordered.sources[1].port;
-                const auto key=ordered.sources[0].schema.front().id;
-                ordered.partitioning={NativePartitionScope::HashJoin,{{l,key},{r,key}}};
-                check_fragment_size(ordered);
-                auto selected=task;selected.native_fragment=ordered;
-                TaskInput empty;empty.empty=true;selected.inputs={empty,empty};selected.input_ports={{l,{0}},{r,{1}}};
-                require(native_task_protocol(ordered)==86 && required_task_protocol(selected)==86 &&
-                    !task_protocol_compatible(selected,85) && task_protocol_compatible(selected,86),"ordered Join admitted Worker85");
-                sparse_roundtrip(selected);result_port_roundtrip(selected);
-                auto downgraded=encode_task_spec(selected);
-                const auto header=downgraded.find("LEMO_TASK 86");
-                require(header!=std::string::npos,"ordered Join lost Task86 envelope");
-                downgraded.replace(header,12,"LEMO_TASK 85");
-                rejects([&]{decode_task_spec(downgraded);});
+                for(bool left_outer:{false,true}) {
+                    // Metadata transport only; the codec suite independently proves
+                    // both sorted inputs and the actual Inner/LEFT/output Order graph.
+                    const uint32_t required=left_outer?88:86;
+                    auto ordered=identity;ordered.format_version=left_outer?72:65;ordered.join_keys=true;
+                    auto right=ordered.sources.front();right.port=ordered.sources.front().port+1;right.identity+="-right";
+                    ordered.sources.push_back(right);
+                    const auto l=ordered.sources[0].port,r=ordered.sources[1].port;
+                    const auto key=ordered.sources[0].schema.front().id;
+                    ordered.partitioning={NativePartitionScope::HashJoin,{{l,key},{r,key}}};
+                    check_fragment_size(ordered);
+                    auto selected=task;selected.native_fragment=ordered;
+                    TaskInput empty;empty.empty=true;selected.inputs={empty,empty};selected.input_ports={{l,{0}},{r,{1}}};
+                    require(native_task_protocol(ordered)==required && required_task_protocol(selected)==required &&
+                        !task_protocol_compatible(selected,required-1) && task_protocol_compatible(selected,required),"ordered Join admitted Worker85");
+                    sparse_roundtrip(selected);result_port_roundtrip(selected);
+                    auto downgraded=encode_task_spec(selected);
+                    const auto header=downgraded.find("LEMO_TASK "+std::to_string(required));
+                    require(header!=std::string::npos,"ordered Join lost Task86 envelope");
+                    downgraded.replace(header,12,"LEMO_TASK "+std::to_string(required-1));
+                    rejects([&]{decode_task_spec(downgraded);});
 
-                auto mapped=selected;mapped.inputs.front().parquet_read_schema=ordered.sources.front().schema;
-                require(!task_protocol_compatible(mapped,85),"mapped wrapper hid ordered Join capability");
-                rejects([&]{validate_task_spec(mapped);});
-                auto region=make_native_region_base({{{1,ordered,{{l,0,l,{}},{r,0,r,{}}}}},{{0,1}}},ordered.sources)->fragment();
-                selected.native_fragment=region;sparse_roundtrip(selected);
-                selected.computation_base=make_task_computation_base(region);selected.native_fragment.reset();sparse_roundtrip(selected);
-                auto invalid=ordered;invalid.state_codec=true;
-                rejects([&]{validate_native_task_fragment(invalid);});
+                    auto mapped=selected;mapped.inputs.front().parquet_read_schema=ordered.sources.front().schema;
+                    require(!task_protocol_compatible(mapped,required-1),"mapped wrapper hid ordered Join capability");
+                    rejects([&]{validate_task_spec(mapped);});
+                    auto region=make_native_region_base({{{1,ordered,{{l,0,l,{}},{r,0,r,{}}}}},{{0,1}}},ordered.sources)->fragment();
+                    selected.native_fragment=region;sparse_roundtrip(selected);
+                    selected.computation_base=make_task_computation_base(region);selected.native_fragment.reset();sparse_roundtrip(selected);
+                    auto invalid=ordered;invalid.state_codec=true;
+                    rejects([&]{validate_native_task_fragment(invalid);});
+            }
             }
             // Protocol metadata only; native restore independently proves the
             // source-free tree is an actual EmptyResult, not a global operator.
@@ -608,12 +611,12 @@ int main() {
             }
             for(bool with_limit:{false,true}) for(bool is_range:{false,true}) {
                 auto pipeline=identity;pipeline.sources.clear();pipeline.partitioning={NativePartitionScope::RowLocal,{}};
-                pipeline.format_version=with_limit?(is_range?73:72):(is_range?71:70);pipeline.generators=is_range;
+                pipeline.format_version=with_limit?(is_range?75:74):(is_range?71:70);pipeline.generators=is_range;
                 if(is_range)pipeline.range_input=NativeRangeInputContract{0,10,1,3};else pipeline.collection_partitions=3;
                 check_fragment_size(pipeline);
                 auto selected=task;selected.native_fragment=pipeline;
                 if(is_range)selected.range_partition=0;else selected.collection_partition=0;
-                require(required_task_protocol(selected)==(with_limit?88u:87u) && !task_protocol_compatible(selected,with_limit?87:86),
+                require(required_task_protocol(selected)==(with_limit?89u:87u) && !task_protocol_compatible(selected,with_limit?88:86),
                     "input evaluator admitted a Worker that only supports pure leaves");
                 result_port_roundtrip(selected);
                 for(bool cached:{false,true}) {

@@ -292,7 +292,8 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
-    result.ordered_join=fragment.format_version==65;
+    result.ordered_join=fragment.format_version==65 || fragment.format_version==72;
+    result.ordered_left_join=fragment.format_version==72;
     result.composite_join_keys=fragment.format_version==51 || fragment.format_version==60;
     result.composite_join_reuse=fragment.format_version==60;
     result.composite_window_keys=fragment.format_version==55 || (fragment.format_version==61 && fragment.partitioning.keys.size()>1);
@@ -316,7 +317,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     result.collection_partitions=fragment.collection_partitions;
     result.range_input=fragment.range_input;
     result.input_pipeline=fragment.format_version==70 || fragment.format_version==71;
-    result.input_limits=fragment.format_version==72 || fragment.format_version==73;
+    result.input_limits=fragment.format_version==74 || fragment.format_version==75;
     result.state_window=fragment.format_version==49;
     result.topn=fragment.topn;result.range=fragment.range;result.offset=fragment.offset;result.rank=fragment.rank;
     result.topn_codec_candidate=fragment.format_version==32;
@@ -431,14 +432,15 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
     if(fragment.local_pipeline) {result.format_version=fragment.state_codec?40:39;result.state_codec=fragment.state_codec;}
     if((fragment.input_pipeline || fragment.input_limits) && !fragment.range_input && !fragment.collection_partitions)
         throw std::invalid_argument("input pipeline requires its original partitioned input contract");
-    if(fragment.range_input) {result.format_version=fragment.input_limits?73:fragment.input_pipeline?71:69;result.range_input=fragment.range_input;result.generators=true;}
-    if(fragment.collection_partitions) {result.format_version=fragment.input_limits?72:fragment.input_pipeline?70:68;result.collection_partitions=fragment.collection_partitions;}
+    if(fragment.range_input) {result.format_version=fragment.input_limits?75:fragment.input_pipeline?71:69;result.range_input=fragment.range_input;result.generators=true;}
+    if(fragment.collection_partitions) {result.format_version=fragment.input_limits?74:fragment.input_pipeline?70:68;result.collection_partitions=fragment.collection_partitions;}
     if(fragment.zero_limit) {
         if(!fragment.local_pipeline || fragment.local_sort_lineage)
             throw std::invalid_argument("zero-bound capability requires an ordinary local pipeline");
         result.format_version=67;result.state_codec=fragment.state_codec;
     }
-    if(fragment.ordered_join) {result.format_version=65;result.join_keys=true;}
+    if(fragment.ordered_left_join && !fragment.ordered_join)throw std::invalid_argument("ordered LEFT requires ordered Join capability");
+    if(fragment.ordered_join) {result.format_version=fragment.ordered_left_join?72:65;result.join_keys=true;}
     if(fragment.local_sort_lineage) {result.format_version=66;result.state_codec=fragment.state_codec;}
     if(fragment.seeded_generator) {result.format_version=fragment.state_codec?42:41;result.state_codec=fragment.state_codec;}
     if(fragment.offset) {result.format_version=fragment.state_codec?44:43;result.state_codec=fragment.state_codec;result.offset=fragment.offset;result.rank=fragment.rank;}
@@ -1201,13 +1203,13 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         computation?computation->region().get():nullptr);
     auto root = restore_task_node(connection, fragment, inputs, {}, false);
     if(range_partition)connection.context->RunFunctionInTransaction([&] {
-        bind_native_range_partition(*root,*fragment.range_input,*range_partition,fragment.format_version==71,fragment.format_version==73);
+        bind_native_range_partition(*root,*fragment.range_input,*range_partition,fragment.format_version==71,fragment.format_version==75);
     });
     if (collection_partition) {
         // The immutable Stage recipe is shared. Only this Task's actual
         // Partition is exposed to DuckDB execution, like RDD.iterator(split).
         connection.context->RunFunctionInTransaction([&] {
-            auto &scan = native_collection_partition_scan(*root, fragment.collection_partitions,fragment.format_version==70,fragment.format_version==72).Cast<d::LogicalColumnDataGet>();
+            auto &scan = native_collection_partition_scan(*root, fragment.collection_partitions,fragment.format_version==70,fragment.format_version==74).Cast<d::LogicalColumnDataGet>();
             const auto rows = scan.collection->Count();
             const uint64_t count = fragment.collection_partitions, index = *collection_partition;
             const auto begin = (index * rows) / count, end = ((index + 1) * rows) / count;
@@ -1232,7 +1234,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
             }
             if (selected->Count() != end - begin)
                 throw std::invalid_argument("native collection Partition cardinality differs");
-            scan.collection = std::move(selected);
+            scan.collection->Swap(*selected);
             scan.estimated_cardinality = end - begin;
             scan.has_estimated_cardinality = true;
             root->estimated_cardinality = end - begin;

@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/unwrap_cast_in_binary_comparison.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -111,6 +112,22 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
             else if (rounding < 0) request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThan>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<LessThan>::make(access,left,right));
             else request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThanOrEqual>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<LessThanOrEqual>::make(access,left,right));
         }
+        bool negate_endpoint = false;
+        if (!rounding && source->data_type() == duckdb::LogicalType::FLOAT && conversion->data_type() == duckdb::LogicalType::DOUBLE) {
+            const auto classify = FieldRead<EndpointStored>::read(access, fields_.get<6>());
+            const int endpoint = classify ? classify(conversion, literal) : 0;
+            if (endpoint < -1 || endpoint > 1) throw std::logic_error("invalid floating endpoint proof");
+            const bool greater = reversed ? (lt || le) : (gt || ge);
+            const bool less = reversed ? (gt || ge) : (lt || le);
+            const bool strict_greater = reversed ? lt : gt;
+            const bool strict_less = reversed ? gt : lt;
+            if ((endpoint == 1 && strict_greater) || (endpoint == -1 && strict_less)) return null_preserving(source, false);
+            if ((endpoint == 1 && less && !strict_less) || (endpoint == -1 && greater && !strict_greater)) return null_preserving(source, true);
+            if (endpoint && (greater || less)) {
+                negate_endpoint = (endpoint == 1 && strict_less) || (endpoint == -1 && strict_greater);
+                request = NodeFactory<EqualTo>::make(access, request->left(), request->right());
+            }
+        }
         const auto bind = binder();
         if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
         const auto result = bind(request);
@@ -118,11 +135,15 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
                 result->left() != request->left() || result->right() != request->right() ||
                 !result->resolved() || !result->deterministic() || result->throwable())
             throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
-        return result;
+        return negate_endpoint ? Expr(NodeFactory<Not>::make(access, result)) : Expr(result);
     }
-    if (!width || target_width <= width || !conversion->data_type().EqualsIncludingCollation(literal->data_type()) ||
-            !conversion->native_binding()->safe_numeric_widening) return expression;
-    const auto bounds = range(width);
+    const bool boolean_source = source->data_type() == duckdb::LogicalType::BOOLEAN;
+    if (boolean_source) {
+        const auto qualification = FieldRead<BooleanStored>::read(access, fields_.get<7>());
+        if (!target_width || !qualification || !qualification(conversion)) return expression;
+    } else if (!width || target_width <= width || !conversion->native_binding()->safe_numeric_widening) return expression;
+    if (!conversion->data_type().EqualsIncludingCollation(literal->data_type())) return expression;
+    const auto bounds = boolean_source ? std::make_pair(int64_t(0), int64_t(1)) : range(width);
     const int64_t value = literal->value().GetValue<int64_t>();
     if (value < bounds.first || value > bounds.second) {
         if (safe) return Literal::false_literal();
@@ -131,7 +152,7 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
         const bool truth = (source_greater && value < bounds.first) || (source_less && value > bounds.second);
         return null_preserving(source, truth);
     }
-    const auto narrowed = NodeFactory<Literal>::make(access, narrow_literal(value, width));
+    const auto narrowed = NodeFactory<Literal>::make(access, boolean_source ? duckdb::Value::BOOLEAN(value != 0) : narrow_literal(value, width));
     const bool source_greater = reversed ? (lt || le) : (gt || ge);
     const bool source_less = reversed ? (gt || ge) : (lt || le);
     const bool strict_greater = reversed ? lt : gt;
@@ -169,7 +190,10 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     const auto source = conversion->child();
     const int width = signed_width(source->data_type());
     const bool floating = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
-    if (!floating && (!width || signed_width(conversion->data_type()) <= width ||
+    const bool boolean_source = source->data_type() == duckdb::LogicalType::BOOLEAN;
+    if (boolean_source) {
+        if (!signed_width(conversion->data_type())) return expression;
+    } else if (!floating && (!width || signed_width(conversion->data_type()) <= width ||
             !conversion->native_binding()->safe_numeric_widening)) return expression;
     std::vector<duckdb::Value> values;
     if (in) {
@@ -179,6 +203,10 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
             values.push_back(literal->value());
         }
     } else for (const auto &item : set->hset()) values.push_back(item);
+    if (boolean_source) {
+        const auto qualification = FieldRead<BooleanStored>::read(access, fields_.get<7>());
+        if (!qualification || !qualification(conversion)) return expression;
+    }
     const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
     if (floating) {
         const auto qualification = FieldRead<QualificationStored>::read(access, fields_.get<4>());
@@ -197,9 +225,10 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
                 throw std::logic_error("UnwrapCastInBinaryComparison received incompatible floating literal proof");
             narrowed.push_back(*inverse);
         } else {
-            const auto bounds = range(width);
+            const auto bounds = boolean_source ? std::make_pair(int64_t(0), int64_t(1)) : range(width);
             const int64_t integer = value.GetValue<int64_t>();
-            if (integer >= bounds.first && integer <= bounds.second) narrowed.push_back(narrow_literal(integer, width));
+            if (integer >= bounds.first && integer <= bounds.second)
+                narrowed.push_back(boolean_source ? duckdb::Value::BOOLEAN(integer != 0) : narrow_literal(integer, width));
         }
     }
     nulls.insert(nulls.end(), narrowed.begin(), narrowed.end());

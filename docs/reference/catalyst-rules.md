@@ -1090,7 +1090,7 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 
 范围内改为同源类型比较，保留原左右 operand；min/max 端点按固定 Spark 进一步使用 EqualTo、Not(EqualTo) 或 NULL 保留的 true/false 形状，反向比较先按对应方向判定，生成的 equality 保持原 operand 位置。范围外普通比较按源构造 And(IsNull(source),NULL) 或 Or(IsNotNull(source),NULL)，NULL-safe equality 返回 false；后者删除 source 的求值，故 deterministic/nonthrowing 资格不可绕过。新比较通过查询级受管 ComparisonBinder 重新绑定，校验请求类、原 operand 身份、有效绑定和结果资格（端点可将 ordering 改成 EqualTo）；缺少/损坏服务明确失败，不使用失效的宽类型 binding。
 
-固定 DuckDB v2.0.0 `comparison_simplification.cpp` 的 ConstantCastIsInvertible、原 comparison rewrite 及 signed integral 逆变换，和项目 `CatalystExpressionCompiler::is_safe_numeric_widening/bind_cast/bind_comparison` 为实际核读依据。本项目采用已冻结的原生无损资格和精确 signed 范围，不照搬 Spark LEGACY/ANSI 转换内核。浮点非精确往返/Decimal 舍入、Boolean、unsigned/HUGEINT、日期/时区、TRY Cast、别名类型及未证明的函数域尚未闭合；不匹配保留原式，而非声称完整原 Rule 已迁移。
+固定 DuckDB v2.0.0 `comparison_simplification.cpp` 的 ConstantCastIsInvertible、原 comparison rewrite 及 signed integral 逆变换，和项目 `CatalystExpressionCompiler::is_safe_numeric_widening/bind_cast/bind_comparison` 为实际核读依据。本项目采用已冻结的原生无损资格和精确 signed 范围，不照搬 Spark LEGACY/ANSI 转换内核。浮点非精确往返/Decimal 舍入、Boolean 的非 signed-integer 域、unsigned/HUGEINT、日期/时区、TRY Cast、别名类型及未证明的函数域尚未闭合；不匹配保留原式，而非声称完整原 Rule 已迁移。
 
 配套案例加入现有 [catalyst_simplify_casts](../../tests/duckdb/simplify_casts_test.cpp) 的 unwrap_integral_comparisons：六个 signed widening 类型对、六种比较、双方向、范围外/min/max/内部阈值、NULL 与原生向量结果对照；另覆盖 NULL literal、foldable source、floating/TRY 保留、throwing source 不能被 NULL-safe 常量消除，以及缺失/无效 binder。新增代码和断言未编译/运行，不复用 SimplifyCasts 的历史通过记录宣称本候选已验证；未执行默认组合、Task/Worker 或 upstream JVM suite。默认接入和其它类型族分别保留后续范围。
 
@@ -1104,7 +1104,7 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 
 这条服务不扩大已有 safe_numeric_widening：固定 DuckDB v2.0.0 BoundCastExpression::CastIsInvertible 对浮点返回 false，而 comparison_simplification.cpp 独立使用 IsLosslessIntegralToFloatingCast。新服务在同一查询上下文中先排除正反两条自定义 Cast 注册，再通过原生 Value::TryCastAs 严格窄化和往返，用 DuckDB ValueOperations::Equals 核对常量；不执行未使用的自定义 bind callback，不以 C++ 浮点比较/舍入替代引擎。返回合法源类型 Literal 后，六种比较仍经 ComparisonBinder 重绑，保留原左右次序和单次 source 引用。FLOAT→DOUBLE 的无损资格还覆盖原生 NaN、无穷和正负零；值比较使用固定原生 NaN/zero 语义，不把 IEEE 的 C++ `NaN == NaN` 当作判据。
 
-采用 Spark 固定规则 simplifyNumericComparison 的精确往返（cmp==0）机制及对应 suite 的可精确表示常量、FLOAT 特殊值和 SPARK-39476 精度排除依据；浮点端点专门形状尚未迁移；有限非精确常量的 cmp!=0 调整见下段。Comparison 的精度有损或往返失败保留原式，不折为常量；浮点 IN/InSet 的后续筛选机制见下段。配套案例仍在 catalyst_simplify_casts 中，覆盖六对×六比较×双方向的 NULL/NaN/±Inf/±0/边界值原生向量对照，以及非精确常量、有损列类型、自定义正反 Cast 未调用、伪证据类型和服务错误。代码与新增断言未编译/运行；完整默认批次、生产 SQL/Task、多分区及动态求值次数未验证，默认排除保持不变。
+采用 Spark 固定规则 simplifyNumericComparison 的精确往返（cmp==0）机制及对应 suite 的可精确表示常量、FLOAT 特殊值和 SPARK-39476 精度排除依据；FLOAT→DOUBLE 的 NaN/负无穷端点及有限非精确常量 cmp!=0 调整见下段。Comparison 的精度有损或往返失败保留原式，不折为常量；浮点 IN/InSet 的后续筛选机制见下段。配套案例仍在 catalyst_simplify_casts 中，覆盖六对×六比较×双方向的 NULL/NaN/±Inf/±0/边界值原生向量对照，以及非精确常量、有损列类型、自定义正反 Cast 未调用、伪证据类型和服务错误。代码与新增断言未编译/运行；完整默认批次、生产 SQL/Task、多分区及动态求值次数未验证，默认排除保持不变。
 
 浮点 IN/InSet 候选现复用上述六个类型对。额外引入独立 FloatingQualification，由同一查询的 native `is_lossless_floating_widening` 证明列侧域；不能将 FloatingLiteral 的 nullopt 同时解释为列未合格和常量不可表示。只有列资格与常量服务均存在且列资格成立，才把 nonnull 常量交给精确往返服务：可表示项转为源类型 Literal，不可表示项剔除；NULL 转为源类型 typed NULL 且不调用常量服务。两项服务须来自同一 NativePlanningConnection 语义快照；自定义正反 Cast、lossy INTEGER→FLOAT/BIGINT→FLOAT/DOUBLE、缺服务、非 literal 列表保持整个原式。内部/绑定错误不吞掉，不能当作“无匹配项”。
 
@@ -1115,6 +1115,18 @@ FLOAT→DOUBLE 保留可匹配的 NaN、±Inf、±0 及可表示边界值；整�
 有限非精确常量的 Comparison 调整已形成候选：新增 query-native rounded_floating_literal 服务，沿原六个无损类型对及正反 builtin Cast 资格，拒绝非有限输入常量；由 DuckDB TryCastAs 得到非 NULL 窄化值和往返值，以 ValueOperations 的顺序比较返回 compare(original,roundtrip)=-1/+1。精确服务仍先执行，非精确服务缺失/转换失败时保留原式；NaN/±Inf 输入继续走原精确路径或保留，不扩日期/Decimal。有限输入窄化到浮点无穷若原生允许，按原生往返顺序处理，不用 C++ 实现舍入。
 
 采用固定 Spark simplifyNumericComparison 的 cmp<0/cmp>0 分支：向上舍入时 >/>= 改 >=、</<= 改 <；向下舍入时 >/>= 改 >、</<= 改 <=，反向比较还原 operand 方向。等值改 falseIfNotNull，NULL-safe equality 仅在已有 deterministic/nonthrowing 资格下改 false；生成比较重新绑定并检查请求类/operand/资格。错误方向、证明类型和服务错误不能当作不适用而吞掉。新增案例覆盖六类型对、六比较、双向及正负阈值的原生向量对照、输出身份及固定点；仅编写，未编译/运行，默认排除不变。此服务不用于 IN/InSet，成员仍只保留精确往返项。
+
+FLOAT→DOUBLE 的精确往返路径现可选接 FloatingEndpoint：同一查询 native 服务 `floating_comparison_endpoint` 复核原生资格，以 ValueOperations::Equals 确认 source FLOAT 的 NaN 上界/负无穷下界，分别返回 +1/-1，其他值返回0。固定 Spark getRange(FloatType) 使用 (-Inf,NaN)，固定 DuckDB v2.0.0 comparison_operators.cpp 明确 NaN 等于 NaN 且大于其它浮点值，故只在这两个端点采用原 min/max 的 EqualTo/Not/trueIfNotNull/falseIfNotNull 形状；反向比较保留原 operand 位置。缺少可选分类服务保留先前同类型比较，不扩大有损列资格。
+
+正无穷及最大/最小有限值不是全域端点：NaN 或无穷仍可能在其之外，继续保留已绑定的 FLOAT 比较；有限溢出常量若原生窄化失败则保留原 Cast 比较。新增六比较×双方向的形状与原生向量对照，覆盖 NULL、NaN、±Inf、±最大有限值，补非法分类/分类服务异常及有限溢出保留；继承原非确定/throwable、custom Cast 与无损资格门禁。代码和新增断言未编译/运行，不复用历史记录宣称本补丁已验证；默认排除不变，未扩大 Decimal/日期范围。
+
+Boolean→有符号整数的 Comparison 现形成独立候选域：query-native `is_lossless_boolean_integral_cast` 仅接受无 alias 的 BOOLEAN→TINYINT/SMALLINT/INTEGER/BIGINT、已绑定 Native 模式、非 foldable source、deterministic/nonthrowing 且原生 null-intolerant，并排除默认 Cast 的自定义覆盖；不扩大通用 safe_numeric_widening。规则以 `[false,true]` 对应的 `[0,1]` 复用固定 Spark min/max、超界与双方向机制，新 Boolean 比较仍重绑；NULL 字面量保持原式，NULL 输入保留三值结果，只有安全 NULL-safe 超界等值可以删除 source。
+
+实际依据为固定 Spark 的 Boolean canUnwrapCast/getRange 和 SPARK-36607 suite，以及固定 DuckDB v2.0.0 numeric_casts.cpp 的 bool→四种 signed dispatch 与既有 native Cast/比较绑定。新增四目标类型×六比较×双方向、0/1/越界及 NULL/重复行的原生向量对照，检查输出、source 静态引用和固定点；另有缺资格服务、服务异常和自定义 Cast 不调用反例。代码与断言未编译/运行；Boolean 的浮点/Decimal/unsigned 目标尚未迁入，默认排除不变，不宣称完整 Boolean 规则族或生产查询已验证。
+
+Boolean→signed integer 的 IN/InSet 候选分支复用同一 BooleanQualification 与 `[0,1]`：只接受非空 literal-only IN/常量 InSet，0/1 转为 BOOLEAN false/true，范围外项剔除而不是按数值非零转 true，NULL 保留为 typed BOOLEAN NULL。NULL-only 必须先通过列资格；空集及 legacy 快照保持原式，全部越界且无 NULL 时沿 falseIfNotNull，IN 重复项保留，InSet 使用既有原生常量集合重建与绑定检查。生成树中 source 仍只出现一次；没有新增布尔求值、散列或数据计算内核。
+
+依据沿用固定 Spark simplifyIn、Boolean getRange/SPARK-36607 与固定 DuckDB bool numeric dispatch、IN 三值执行及项目 native binder；不重复上游全套核查。新增四目标类型×两 legacy×IN/InSet/NOT 的 NULL-only/0/1/双值/重复/混合/全越界/空集原生向量对照，检查实际改写、绑定、输出、source 引用和固定点，补缺资格、资格异常和非 literal 保留。仅编写未编译/运行；默认排除不变，不将局部结构和案例当作生产组合已验收。
 
 ## SimplifyCasts
 

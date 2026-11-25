@@ -229,7 +229,7 @@ void exercise(const fs::path &root){
                 test::native_rdd::make<e::LocalLimitExec>(bound,projected->region()),projected));
             check(*limited->partitions()==*input->partitions(),"LocalLimit changed parent partitions");
             auto compiled=compile_native_rdd_region(*limited);
-            check(compiled.computation->fragment().format_version==72 && native_task_protocol(compiled.computation->fragment())==88,
+            check(compiled.computation->fragment().format_version==74 && native_task_protocol(compiled.computation->fragment())==89,
                 "collection Limit lost its distinct Worker capability");
             auto old=compiled.computation->fragment();old.format_version=70;
             auto verify=services->open_compile_session();
@@ -251,7 +251,7 @@ void exercise(const fs::path &root){
             candidate->phase_binding()->count()==std::optional<uint64_t>{2} && candidate->phase_binding()->skip()==0 &&
             final->phase_binding()->count()==std::optional<uint64_t>{1} && final->phase_binding()->skip()==1,
             "Collect changed Spark's local upper bound or global offset");
-        check(compile_native_rdd_region(*candidate).computation->fragment().format_version==72,
+        check(compile_native_rdd_region(*candidate).computation->fragment().format_version==74,
             "collection Collect candidate lost its partition evaluator");
         auto candidate_core=test::native_rdd::export_core<NativeBatchRDD>(candidate);
         native_actions.push_back([candidate_core] {

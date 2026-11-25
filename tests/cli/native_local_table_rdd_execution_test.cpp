@@ -1,3 +1,4 @@
+#include <spawn.h>
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/client/cluster.hpp"
@@ -6,7 +7,6 @@
 #include <transport.pb.h>
 #include <chrono>
 #include <algorithm>
-#include <spawn.h>
 #include <sys/wait.h>
 #include <cerrno>
 extern char **environ;
@@ -357,7 +357,7 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         const auto &task=stage.tasks[i];
         check(task.id==i && task.partition_id==i && task.inputs.empty() && task.input_ports.empty() && !task.native_variant,
             "LocalTable Task has dummy input/port, variant or a false partition domain");
-        auto spec=StageTaskBase(stage).bind(task,{"collection",stage.id,task.id,0},"/tmp/collection-task");
+        auto spec=StageTaskBase(stage,task.native_variant).bind(task,{"collection",stage.id,task.id,0},"/tmp/collection-task");
         const auto decoded=decode_task_spec(encode_task_spec(spec));
         check(decoded.collection_partition==spec.collection_partition && stage.native_variants.empty(),
             "collection Task wire lost its Partition or created per-partition computation variants");

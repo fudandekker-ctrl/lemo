@@ -642,7 +642,9 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 源码依据实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 LocalTableScanExec.scala:54–69、ParallelCollectionRDD.scala:96–127、DAGScheduler.scala:1654–1718、ResultTask.scala:78–93，及 ParallelCollectionSplitSuite 的等分、非等分、单元素分片和非法分片数断言；DuckDB 2.0.0 的 ColumnDataCollection Scan/Append、LogicalColumnDataGet 和原生批次 Slice/Copy。采用分片公式、真实 Partition→Task 绑定和分片计算约束，不修改 Stage 定义或选中 Attempt 的唯一权威。
 
-验证状态：本次多分片实现及配套测试源码未编译、未执行。测试入口仍为 `scripts/run_tests.py` 下已登记的 native_local_table_rdd、native_local_table_rdd_execution 和 task_protocol 相关测试；拟覆盖自然分片、NULL/重复值、owner 释放后执行、真实每片计算与重放、协议/缓存往返、非法分片及旧 Worker 拒绝。旧单片证据不能证明本次多片制品已通过。
+验证状态：2026-11-25 对 `9a4a6a8a1` 的独立验收在本地修补编译/API 阻塞后，`native_local_table_rdd_execution` 实际失败，报告为 `runs/test-runner/20261125-acceptance-local-fix-final/report.json`。失败为 `parallel collection mixed capabilities`，不是环境故障；旧单片证据不能证明多片制品通过。
+
+已确认交接缺口（L2，待专项核对，负责人待分配）：`serialize_native_collection_fragment` 同时产生 collection_partitions 与通用 values 标志；format68 校验禁止二者并存，恢复端又要求通用 VALUES 具备完整 Single 输入域。最小后续范围是沿集合生产、format68 校验、恢复及 Task 分片消费统一既定能力合同，并保留非法图、混合能力、完整域和每片覆盖的拒绝证据；不得仅清标志或放宽校验。当前只修补固定 DuckDB API 的集合内容交换及测试构建，没有改变协议校验或输入域准入；本项继续不通过。正式入口仍为 `run_tests.py` 下的 native_local_table_rdd、native_local_table_rdd_execution 和 task_protocol，重新进入条件是明确同一 format68 的生产/恢复合同及独立反证场景。
 
 
 <a id="native-range-rdd"></a>
@@ -927,6 +929,6 @@ LocalTable/Range 经实际 P/F 后可接 LocalLimit，保留父 Partition 对象
 
 源码依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala`：`BaseLimitExec.doExecute`、`LocalLimitExec`、`CollectLimitExec.doExecute`；已读 `sql/core/src/test/scala/org/apache/spark/sql/execution/PlannerSuite.scala` 的 terminal CollectLimit 与 limit/offset 场景。采用 RDD 执行路径的窄依赖、候选、Single Shuffle 和最终切片语义。未迁移 `executeCollect/executeTake` 的 Driver 分批探测优化，未运行 JVM suite。
 
-原生适配把源分片选择、P/F、LocalLimit 或 Collect Candidate 合入同一 DuckDB pipeline，单片 Collect Final 也直接合入；只有真实 Shuffle 产生物化边界。多片新增 [format72/73、Task88](protocols/task.md#partition-input-limit-evaluator)，复用已有 source recipe 和 Task 分片索引；Worker 先选本片，再执行原有逻辑算子顺序。新证明仅允许 P/F 和常量、无 offset 的局部 LogicalLimit 落到原受证叶子，允许嵌套局部截取；offset 留给已有 Single Final。单片采用既有完整 Single 能力，零域沿既有空域。未增加 Stage 类型、Protobuf 字段、C++ 逐行运算或通用 serde。Spark UnsafeRow/迭代器由 DuckDB 原生列批次/LogicalLimit 适配；LocalTable 全量共享快照、Range ordinal 容量和现有分片数限制仍保留。
+原生适配把源分片选择、P/F、LocalLimit 或 Collect Candidate 合入同一 DuckDB pipeline，单片 Collect Final 也直接合入；只有真实 Shuffle 产生物化边界。多片新增 [format74/75、Task89](protocols/task.md#partition-input-limit-evaluator)，复用已有 source recipe 和 Task 分片索引；Worker 先选本片，再执行原有逻辑算子顺序。新证明仅允许 P/F 和常量、无 offset 的局部 LogicalLimit 落到原受证叶子，允许嵌套局部截取；offset 留给已有 Single Final。单片采用既有完整 Single 能力，零域沿既有空域。未增加 Stage 类型、Protobuf 字段、C++ 逐行运算或通用 serde。Spark UnsafeRow/迭代器由 DuckDB 原生列批次/LogicalLimit 适配；LocalTable 全量共享快照、Range ordinal 容量和现有分片数限制仍保留。
 
-实现配套的测试源码包括 LocalTable/Range 逐片 LocalLimit 0/正值/重试、旧 P/F 格式拒绝 Limit、Task88 缓存/快照/Remote/结果包装/降级拒绝，以及 Range Session/双 Worker 的单片、多片、空片、过滤全空、Collect offset/offset-only、零输入与重放。多片 Collect 无 ORDER BY，断言数量、成员与唯一性，不要求不受保证的全局前缀顺序。本次按用户要求未编译、未运行任何测试；这些场景尚无运行验证证据。
+实现配套的测试源码包括 LocalTable/Range 逐片 LocalLimit 0/正值/重试、旧 P/F 格式拒绝 Limit、Task89 缓存/快照/Remote/结果包装/降级拒绝，以及 Range Session/双 Worker 的单片、多片、空片、过滤全空、Collect offset/offset-only、零输入与重放。多片 Collect 无 ORDER BY，断言数量、成员与唯一性，不要求不受保证的全局前缀顺序。本次按用户要求未编译、未运行任何测试；这些场景尚无运行验证证据。

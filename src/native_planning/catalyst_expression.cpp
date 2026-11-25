@@ -1,3 +1,4 @@
+#include <limits>
 #include <cmath>
 #include <duckdb/common/value_operations/value_operations.hpp>
 #include "lemo/native_planning/catalyst_like.hpp"
@@ -110,6 +111,21 @@ std::optional<bool> CatalystExpressionCompiler::qualify_up_cast(const d::Logical
     });
     return qualification;
 }
+bool CatalystExpressionCompiler::is_lossless_boolean_integral_cast(
+        const execution::PlanningBorrow<const c::Cast> &conversion) const {
+    if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
+            !conversion->deterministic() || conversion->throwable() || conversion->child()->foldable() ||
+            !conversion->native_binding()->null_intolerant) return false;
+    const auto source = conversion->child()->data_type(), target = conversion->data_type();
+    if (source != d::LogicalType::BOOLEAN || target.HasAlias()) return false;
+    using Id = d::LogicalTypeId;
+    if (target.id()!=Id::TINYINT && target.id()!=Id::SMALLINT && target.id()!=Id::INTEGER && target.id()!=Id::BIGINT) return false;
+    bool qualified = false;
+    connection_.context->RunFunctionInTransaction([&] {
+        qualified = !d::CastFunctionSet::Get(*connection_.context).CanOverrideDefaultCast(source,target);
+    });
+    return qualified;
+}
 bool CatalystExpressionCompiler::is_lossless_floating_widening(
         const execution::PlanningBorrow<const c::Cast> &conversion) const {
     if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
@@ -149,6 +165,17 @@ std::optional<d::Value> CatalystExpressionCompiler::unwrap_floating_literal(
         if (roundtrip && !roundtrip->IsNull() && d::ValueOperations::Equals(*roundtrip, literal->value())) result = *narrowed;
     });
     return result;
+}
+int CatalystExpressionCompiler::floating_comparison_endpoint(
+        const execution::PlanningBorrow<const c::Cast> &conversion,
+        const execution::PlanningBorrow<const c::Literal> &literal) const {
+    if (!conversion || conversion->child()->data_type() != d::LogicalType::FLOAT ||
+            conversion->data_type() != d::LogicalType::DOUBLE) return 0;
+    const auto value = unwrap_floating_literal(conversion, literal);
+    if (!value) return 0;
+    if (d::ValueOperations::Equals(*value, d::Value::FLOAT(std::numeric_limits<float>::quiet_NaN()))) return 1;
+    if (d::ValueOperations::Equals(*value, d::Value::FLOAT(-std::numeric_limits<float>::infinity()))) return -1;
+    return 0;
 }
 std::optional<std::pair<d::Value, int>> CatalystExpressionCompiler::rounded_floating_literal(
         const execution::PlanningBorrow<const c::Cast> &conversion,
