@@ -26,6 +26,11 @@ public:
         : PlanningHeapObject(access), state_(args.state) {}
     ShuffleRuntime runtime_for(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
     NativeShuffleQueryStageBinding binding_for(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
+    // Construct a source-owned child substitution from an already issued
+    // Exchange. This records exact derived identity; it never looks up a
+    // caller-created clone by equality, canonical form or name.
+    execution::SparkPlan::Ptr with_source_child(
+        execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>, execution::SparkPlan::Ptr) const;
     void attach(execution::adaptive::StageMaterializationSubmission::Ptr) const;
     // Freeze one ordinary full-map read domain after its Result was admitted.
     // Replacement native generations never republish the old source Future.
