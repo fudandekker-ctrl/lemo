@@ -78,10 +78,12 @@ duckdb::unique_ptr<duckdb::LogicalOperator> preserve_output_bindings(
 // These partition results have bag semantics, not implicit insertion order.
 // Select the ordinary streaming collector with a connection-local override;
 // never SET the shared database option or materialize the entire result.
+// A checked Tail computation explicitly requires insertion order and overrides
+// this bag-result adaptation for the lifetime of its own native stream.
 class UnionResultOrder {
 public:
-    UnionResultOrder(duckdb::Connection &connection, bool enabled)
-        : config_(enabled ? &duckdb::ClientConfig::GetConfig(*connection.context) : nullptr) {
+    UnionResultOrder(duckdb::Connection &connection, bool enabled, bool tail)
+        : config_((enabled || tail) ? &duckdb::ClientConfig::GetConfig(*connection.context) : nullptr) {
         if (!config_) return;
         const auto index = duckdb::PreserveInsertionOrderSetting::SettingIndex;
         if (config_->user_settings.IsSet(index)) {
@@ -89,7 +91,7 @@ public:
             connection.context->TryGetCurrentSetting("preserve_insertion_order", value);
             prior_ = std::move(value);
         }
-        config_->user_settings.SetUserSetting(index, duckdb::Value::BOOLEAN(false));
+        config_->user_settings.SetUserSetting(index, duckdb::Value::BOOLEAN(tail));
     }
     ~UnionResultOrder() {
         if (!config_) return;
@@ -211,7 +213,7 @@ public:
             fail(error.what(), DuckDBQueryPhase::Prepare, native_error_type(duckdb::ErrorData(error).Type()));
         } catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
         check();
-        order_ = std::make_unique<UnionResultOrder>(connection, unordered);
+        order_ = std::make_unique<UnionResultOrder>(connection, unordered, plan.preserve_input_order);
         auto handle = connection.Submit(std::move(statement));
         if (handle->HasError())
             fail(handle->GetError(), DuckDBQueryPhase::Pending, native_error_type(handle->GetErrorType()));

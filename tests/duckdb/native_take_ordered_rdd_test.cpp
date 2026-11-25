@@ -1,3 +1,4 @@
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/limit.hpp"
@@ -258,16 +259,78 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             "partial-key refusal fixture lost its unqualified declared order");
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{partial_order,{{partial_order->region()->children()[0],identity_final,{}}}});},
             "consumer ordering requires");
-        rejects([&]{backend->sort(test::native_rdd::make<e::SortExec>(identity_node->sort_order(),false,identity_final->region()),identity_final);},
-            "Project/Filter consumers only");
-        rejects([&]{backend->limit(test::native_rdd::make<e::GlobalLimitExec>(3,identity_final->region()),identity_final);},
-            "Project/Filter consumers only");
-        for(const auto bounds:std::vector<std::pair<int32_t,int32_t>>{{0,0},{2,2},{2,3},{3,-1}})
-            rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(bounds.first,
-                c::SortOrder::Ordering{first},e::TakeOrderedAndProjectExec::NamedList{columns[1]},scan,bounds.second),source);},"bounds");
+        auto after_topk_sort=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->sort(
+            test::native_rdd::make<e::SortExec>(identity_node->sort_order(),false,identity_final->region()),identity_final));
+        check(after_topk_sort && after_topk_sort->sort_binding() && compile_native_rdd_region(
+            NativeRDDRegionSelection{after_topk_sort,{{after_topk_sort->region()->children()[0],identity_final,{}}}}).computation,
+            "Sort did not consume actual Final TopK output");
+        auto after_topk_limit=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(
+            test::native_rdd::make<e::GlobalLimitExec>(3,identity_final->region(),1),identity_final));
+        check(after_topk_limit && after_topk_limit->limit_binding()->count()==std::optional<uint64_t>{2} &&
+            compile_native_rdd_region(NativeRDDRegionSelection{after_topk_limit,
+                {{after_topk_limit->region()->children()[0],identity_final,{}}}}).computation,
+            "Limit did not consume ordered actual Final TopK output");
+        // Spark takeOrdered(limit).drop(offset) is empty for either a zero
+        // bound or an offset at/past that bound, without unsigned underflow.
+        for(const auto bounds:std::vector<std::pair<int32_t,int32_t>>{{0,0},{2,2},{2,3}}) {
+            auto empty=test::native_rdd::cast<NativeEmptyPlanningRDD>(backend->take_ordered(
+                test::native_rdd::make<e::TakeOrderedAndProjectExec>(bounds.first,
+                    c::SortOrder::Ordering{first},e::TakeOrderedAndProjectExec::NamedList{columns[1]},scan,bounds.second),source));
+            check(empty && empty->get_num_partitions()==1 && empty->dependencies()->empty() &&
+                compile_native_rdd_region(*empty).computation,"empty TopK bounds did not retain one independent empty partition");
+        }
+        rejects([&]{test::native_rdd::make<e::TakeOrderedAndProjectExec>(3,c::SortOrder::Ordering{first},
+            e::TakeOrderedAndProjectExec::NamedList{columns[1]},scan,-1);},"bounds");
         auto collect=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(4,scan),source));
-        rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(3,c::SortOrder::Ordering{first},
-            e::TakeOrderedAndProjectExec::NamedList{columns[1]},collect->region()),collect);},"fixed-source unary chain");
+        auto after_collect=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(
+            test::native_rdd::make<e::TakeOrderedAndProjectExec>(3,c::SortOrder::Ordering{first},
+                e::TakeOrderedAndProjectExec::NamedList{columns[1]},collect->region()),collect));
+        check(after_collect && after_collect->parent()==collect && compile_native_rdd_region(*after_collect).computation,
+            "TopK did not consume the actual Collect computed output");
+        auto unordered_node=test::native_rdd::make<e::TakeOrderedAndProjectExec>(5,
+            c::SortOrder::Ordering{},e::TakeOrderedAndProjectExec::NamedList{columns[1]},scan,2);
+        auto unordered_final=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(unordered_node,source));
+        auto unordered_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(unordered_final->parent());
+        auto unordered_candidate=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(unordered_shuffle->parent());
+        const auto unordered_local=compile_native_rdd_region(*unordered_candidate);
+        const auto unordered_global=compile_native_rdd_region(*unordered_final);
+        check(unordered_candidate->phase_binding()->orders().empty() &&
+            unordered_candidate->phase_binding()->count()==std::optional<uint64_t>{5} &&
+            unordered_final->phase_binding()->count()==std::optional<uint64_t>{3} &&
+            unordered_final->phase_binding()->skip()==2 && unordered_local.computation && unordered_global.computation &&
+            !unordered_local.computation->fragment().topn && !unordered_global.computation->fragment().topn,
+            "empty Ordering did not retain Candidate/Final native slice and final projection");
+        for (const bool hash : {false, true}) {
+            c::PartitioningPtr distribution=c::SinglePartition::instance();
+            if (hash) distribution=test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{columns[0]},1);
+            auto exchange=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(distribution,scan);
+            auto reader=test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(exchange,source));
+            auto after_exchange=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(
+                test::native_rdd::make<e::TakeOrderedAndProjectExec>(4,c::SortOrder::Ordering{first},
+                    e::TakeOrderedAndProjectExec::NamedList{columns[1]},reader->region(),1),reader));
+            check(after_exchange && after_exchange->parent()==reader && reader->get_num_partitions()==1 &&
+                !reader->take_ordered_origin() && after_exchange->phase_binding()->count()==std::optional<uint64_t>{3} &&
+                compile_native_rdd_region(*after_exchange).computation,
+                "TopK rejected its actual ordinary Single/Hash1 computed child");
+        }
+        auto forged_origin=test::native_rdd::make<e::TakeOrderedAndProjectExec>(6,node->sort_order(),node->project_list(),scan,2);
+        auto phase_session=services->open_compile_session();
+        rejects([&]{test::native_rdd::make<NativeTakeOrderedBinding>(phase_session->connection(),forged_origin,
+            NativeTakeOrderedScope::Final,shuffle);},"actual internal Single Shuffle");
+        // An internal reader carrying the same visible identity output must
+        // still belong to this Final; it cannot impersonate a completed TopK.
+        auto identity_reader=test::native_rdd::cast<NativeShuffledPlanningRDD>(identity_final->parent());
+        auto nested_wrong_origin=test::native_rdd::make<e::TakeOrderedAndProjectExec>(1,
+            identity_node->sort_order(),identity_node->project_list(),identity_reader->region());
+        rejects([&]{backend->take_ordered(nested_wrong_origin,identity_reader);},"actual internal Single Shuffle");
+        // Cross-family internal readers are equally incomplete. Matching
+        // width/identity never turns another phase's Candidate into its Final.
+        auto collect_reader=test::native_rdd::cast<NativeShuffledPlanningRDD>(collect->parent());
+        rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(1,
+            c::SortOrder::Ordering{first},e::TakeOrderedAndProjectExec::NamedList{columns[1]},collect_reader->region()),
+            collect_reader);},"actual internal Single Shuffle");
+        rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(1,
+            identity_reader->region()),identity_reader);},"actual internal Single Shuffle");
         // Old ordinary/Collect output contracts still equal their actual PP output.
         check(native_rdd_output_layout(source)->business_attributes().size()==source->region()->output().size() &&
             native_rdd_output_layout(collect)->business_attributes().size()==collect->region()->output().size(),

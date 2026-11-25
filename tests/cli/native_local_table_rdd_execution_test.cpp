@@ -277,16 +277,13 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         const auto seed=find_native_one_row_input(*root);
         if(negative==Negative::OneRow) {
             auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
-            const auto refuse=[&](auto action) {
-                bool refused=false;
-                try {action();} catch(const std::invalid_argument &error) {
-                    check(std::string(error.what()).find("OneRowRelation supports actual Project/Filter consumers only")!=std::string::npos,
-                        "OneRow consumer rejection occurred at an unrelated boundary");refused=true;
-                }
-                check(refused,"Project-wrapped OneRow escaped its P/F consumer boundary");
-            };
-            refuse([&]{backend->shuffle_exchange(make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),root->region()),root);});
-            refuse([&]{backend->collect_limit(make<e::CollectLimitExec>(0,root->region()),root);});
+            auto shuffled=cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(
+                make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),root->region()),root));
+            check(shuffled && shuffled->parent()==root && shuffled->get_num_partitions()==1,
+                "OneRow Single Shuffle lost its actual singleton producer");
+            auto empty=cast<NativeEmptyPlanningRDD>(backend->collect_limit(make<e::CollectLimitExec>(0,root->region()),root));
+            check(empty && empty->get_num_partitions()==1 && empty->region()->output().size()==root->region()->output().size(),
+                "OneRow Collect(0) lost its empty Single output or business schema");
         }
         check(seed && seed->get_num_partitions()==1 && seed->region()->output().empty() &&
             seed->region()->output_partitioning()->num_partitions()==0 && seed->dependencies()->empty(),

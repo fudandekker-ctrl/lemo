@@ -174,7 +174,11 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             while(stream->fetch()){}stream->close();
         },"Limit bounds/role");
         auto zero=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},source->region()),source));
-        rejects([&]{backend->limit(test::native_rdd::make<e::LocalLimitExec>(2,zero->region()),zero);},"zero-business Limit");
+        auto zero_limited=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(
+            test::native_rdd::make<e::LocalLimitExec>(2,zero->region()),zero));
+        auto zero_layout=native_rdd_output_layout(zero_limited);
+        check(zero_layout->business_attributes().empty() && zero_layout->row_carrier_ordinal()==std::optional<uint32_t>{0} &&
+            compile_native_rdd_region(*zero_limited).computation,"zero-business Limit lost its actual row domain");
         auto other_services=Services::create(host);auto other=test::native_rdd::backend(other_services);
         rejects([&]{other->limit(local_node,source);},"same-query");
         auto changed=test::native_rdd::make<e::LocalLimitExec>(4,source->region());

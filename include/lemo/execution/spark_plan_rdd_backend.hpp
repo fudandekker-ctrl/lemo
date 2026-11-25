@@ -26,6 +26,7 @@ class FilterExec;
 class SortExec;
 class BaseLimitExec;
 class CollectLimitExec;
+class CollectTailExec;
 class TakeOrderedAndProjectExec;
 namespace datasources::v2 { class BatchScanExec; }
 // Query-owned typed execution collaborator, not a planning/strategy callback.
@@ -108,6 +109,9 @@ public:
     }
     virtual BatchRDDPtr limit(PlanningBorrow<const BaseLimitExec>, BatchRDDPtr) const {
         throw std::logic_error("Limit requires the complete DuckDB Task backend");
+    }
+    virtual BatchRDDPtr collect_tail(PlanningBorrow<const CollectTailExec>, BatchRDDPtr) const {
+        throw std::logic_error("CollectTail requires its actual native phase backend");
     }
     virtual BatchRDDPtr collect_limit(PlanningBorrow<const CollectLimitExec>, BatchRDDPtr) const {
         throw std::logic_error("CollectLimit requires its actual native phase backend");

@@ -18,7 +18,6 @@
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include <algorithm>
-#include <algorithm>
 namespace lemo::execution {
 SparkPlan::Ptr BaseLimitExec::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("Limit has no expression fields");
@@ -39,7 +38,7 @@ SparkPlan::Ptr LocalLimitExec::copy_with_children(Children children) const {
     return catalyst::NodeFactory<LocalLimitExec>::make(access, limit(), children[0]);
 }
 GlobalLimitExec::Prepared GlobalLimitExec::prepare(PlanningOwnerAccess &access, int32_t limit, Ptr child, int32_t offset) {
-    if (!(limit >= 0 || (limit == -1 && offset > 0)))
+    if (offset < 0 || !(limit >= 0 || (limit == -1 && offset > 0)))
         throw std::invalid_argument("GlobalLimit requires a nonnegative upper bound or offset-only -1");
     return {{prepare_limit(access, limit, std::move(child)), {offset}}};
 }
@@ -68,7 +67,7 @@ size_t GlobalLimitExec::parameter_hash() const {
     return BaseLimitExec::parameter_hash() * size_t(31) + std::hash<int32_t>{}(offset());
 }
 CollectLimitExec::Prepared CollectLimitExec::prepare(PlanningOwnerAccess &access, int32_t limit, Ptr child, int32_t offset) {
-    if (!(limit >= 0 || (limit == -1 && offset > 0)))
+    if (offset < 0 || !(limit >= 0 || (limit == -1 && offset > 0)))
         throw std::invalid_argument("CollectLimit requires a nonnegative upper bound or offset-only -1");
     return {{prepare_base(access, std::move(child)), {limit, offset}}};
 }
@@ -121,11 +120,16 @@ bool CollectTailExec::same_parameters(const SparkPlan &other) const {
     return limit() == static_cast<const CollectTailExec &>(other).limit();
 }
 PlanningRDD::Ptr CollectTailExec::do_execute() const {
-    throw std::logic_error("CollectTail requires distributed native collection and Task lowering");
+    auto access = catalyst::CurrentAccess::get();
+    auto result = rdd_backend()->collect_tail(access.cast<const CollectTailExec>(self()), child()->execute());
+    if (!result) throw std::logic_error("CollectTail RDD backend returned null");
+    return result;
 }
 TakeOrderedAndProjectExec::Prepared TakeOrderedAndProjectExec::prepare(PlanningOwnerAccess &access,
         int32_t limit, catalyst::SortOrder::Ordering order, NamedList projects, Ptr child,
         int32_t offset, catalyst::AliasProjectionOptions options) {
+    if (limit < 0 || offset < 0)
+        throw std::invalid_argument("TakeOrdered requires nonnegative bounds");
     StoredOrder stored_order;
     StoredProjects stored_projects;
     stored_order.reserve(order.size());

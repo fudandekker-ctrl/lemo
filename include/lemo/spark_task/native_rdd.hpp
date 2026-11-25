@@ -54,6 +54,7 @@ public:
     BatchRDDPtr sort_aggregate(execution::PlanningBorrow<const execution::aggregate::SortAggregateExec>, BatchRDDPtr) const override;
     BatchRDDPtr limit(execution::PlanningBorrow<const execution::BaseLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr sort(execution::PlanningBorrow<const execution::SortExec>, BatchRDDPtr) const override;
+    BatchRDDPtr collect_tail(execution::PlanningBorrow<const execution::CollectTailExec>, BatchRDDPtr) const override;
     BatchRDDPtr collect_limit(execution::PlanningBorrow<const execution::CollectLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr take_ordered(execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffle_exchange(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;

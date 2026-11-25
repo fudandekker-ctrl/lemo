@@ -13,6 +13,7 @@ struct DuckDBPlan {
     std::function<duckdb::unique_ptr<duckdb::LogicalOperator>(duckdb::Connection &)> bind;
     std::function<duckdb::unique_ptr<duckdb::SQLStatement>(
         duckdb::Connection &, duckdb::unique_ptr<duckdb::LogicalOperator>)> statement = {};
+    bool preserve_input_order = false; // Derived from the authenticated native computation (Tail or ordered native concatenation).
 };
 // Single-consumer native cursor. Only cancellation through its owned executor
 // is concurrent. No background bridge, row codec or extra result copy. Close

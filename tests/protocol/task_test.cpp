@@ -72,11 +72,18 @@ void failure_roundtrip() {
 }
 void result_port_roundtrip(TaskSpec task) {
     static bool mapped_checked=false;
-    if(!mapped_checked && !task.inputs.empty() && !is_native_range_external(*task_native_fragment(task))) {
+    // Task77's mapped-read wrapper accepts only the existing ordinary <=76
+    // family. New Tail/Region capabilities must exercise their own codecs;
+    // adding result intent does not authorize a mapped-read wrapper for them.
+    const auto *fragment=task_native_fragment(task);
+    const bool mapped_eligible=fragment && native_task_protocol(*fragment)<=76 && !is_native_range_external(*fragment) &&
+        !task.result_port && !task.table_output && !task.sparse_shuffle;
+    if(!mapped_checked && mapped_eligible && !task.inputs.empty()) {
         mapped_checked=true;auto mapped=task;for(auto &input:mapped.inputs)input.parquet_read_schema={{7,"x",{TypeKind::BigInt},true}};
         const auto wire=encode_task_spec(mapped);
         if(mapped.computation_base) {const auto parts=task_text_parts(mapped);require(parts.prefix+*parts.computation+parts.suffix==wire,"mapped replay parts lost wrapper");}
-        require(required_task_protocol(mapped)==77 && !task_protocol_compatible(mapped,76),"mapped input admitted old Worker");
+        require(required_task_protocol(mapped)==77 && !task_protocol_compatible(mapped,76),
+            "mapped input admitted old Worker");
         require(encode_task_spec(decode_task_spec(wire))==wire && encode_task_spec(protobuf::from_wire(protobuf::to_wire(mapped)))==wire &&
                 encode_task_spec(make_task_spec_snapshot(mapped))==wire,"mapped read contract lost in codec");
     }
@@ -164,7 +171,8 @@ void range_external_roundtrip(const TaskSpec &seed,const NativeTaskFragment &inp
         task.input_partition=0;TaskInput empty;empty.empty=true;if(mapped)empty.parquet_read_schema=input.sources.front().schema;task.inputs={empty};task.input_ports={{input.sources[0].port,{0}}};
         if(route)task.output_ports={{0,OutputLayout::Range,3,0,input.output_schema.front().id}};
         require(task.native_fragment->format_version==(route?87u:86u) && required_task_protocol(task)==(route?97u:96u) &&
-            !task_protocol_compatible(task,route?96:95),"external Range capability must be distinct from source-free/Expand");
+            !is_native_tail(*task.native_fragment) && !native_fragment_requires_input_order(*task.native_fragment) &&
+            !task_protocol_compatible(task,route?96:95),"external Range capability must be distinct from source-free/Expand/Tail");
         const auto encoded=encode_task_spec(task);
         require(encode_task_spec(make_task_spec_snapshot(task))==encoded,"uncached external Range snapshot drift");
         RemoteTask raw_remote;raw_remote.spec=task;
@@ -568,6 +576,44 @@ int main() {
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             range_external_roundtrip(task,identity);
+            {
+                auto input = identity;
+                input.output_schema = input.sources.front().schema;
+                auto tail = make_native_tail(input, 3, false);
+                check_fragment_size(tail);
+                require(tail.format_version==88 && native_task_protocol(tail) == 98 && native_fragment_requires_input_order(tail) &&
+                    !is_native_range_external(tail) && !is_native_range_sample(tail) && !is_native_range_map(tail),
+                    "Tail protocol/order capability overlaps a Range transformation");
+                require(native_fragment_payload_limit(88)==3u*1024u*1024u &&
+                    native_fragment_payload_limit(86)==3u*1024u*1024u && native_fragment_payload_limit(87)==5u*1024u*1024u,
+                    "Tail renumbering changed a fixed-source Range payload bound");
+                for (const bool cached : {false, true}) {
+                    auto selected = task; selected.native_fragment = tail;
+                    TaskInput empty; empty.empty = true; selected.inputs = {empty};
+                    selected.input_ports = {{tail.sources.front().port, {0}}};
+                    if (cached) { selected.computation_base = make_task_computation_base(tail); selected.native_fragment.reset(); }
+                    require(required_task_protocol(selected) == 98 && !task_protocol_compatible(selected, 97), "Tail admitted old Worker");
+                    result_port_roundtrip(selected);
+                    auto unsupported_mapped=selected;
+                    unsupported_mapped.inputs.front().parquet_read_schema=tail.sources.front().schema;
+                    rejects([&] { (void)decode_task_spec(encode_task_spec(unsupported_mapped)); });
+                    const auto wire = encode_task_spec(selected);
+                    require(encode_task_spec(decode_task_spec(wire)) == wire &&
+                        encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected))) == wire &&
+                        encode_task_spec(make_task_spec_snapshot(selected)) == wire, "Tail lost a canonical recipe in Task codec");
+                    auto old = wire;
+                    const auto header = old.find("LEMO_TASK 98");
+                    require(header != std::string::npos, "Tail Task wire has no version gate");
+                    old.replace(header, std::string("LEMO_TASK 98").size(), "LEMO_TASK 97");
+                    rejects([&] { decode_task_spec(old); });
+                }
+                auto forged = tail; forged.partitioning.scope = NativePartitionScope::Single;
+                rejects([&] { validate_native_task_fragment(forged); });
+                forged = tail; forged.payload += "junk";
+                rejects([&] { validate_native_task_fragment(forged); });
+                rejects([&] { make_native_tail(tail, 3, true); });
+            }
+
             {
                 // Metadata-only fixture. spark_native_expand independently
                 // proves the payload's generated row shape and builtin identities.
@@ -1477,7 +1523,7 @@ int main() {
                 }
                 require(rejected,"invalid Region version was not rejected at the version check");
             };
-            // Only V3 is legal: reject other version tags before reading a graph.
+            // Retired V0/V1/V2 tags must fail before reading a V3/V4 graph.
             for(unsigned version:{0u,1u,2u}) {
                 auto invalid_region=explicit_region;
                 invalid_region.payload="LEMO_REGION "+std::to_string(version)+"\n";
@@ -1522,6 +1568,35 @@ int main() {
             changed.output_ports.front().buckets = 2;
             rejects([&]{validator.validate(changed);});
             validator.validate(region_task);
+            result_port_roundtrip(region_task); // Keep the old V3 result wrapper contract.
+            {
+                NativeTaskRegion grouped;
+                grouped.nodes={{1,seed,{}},{2,seed,{}},
+                    {3,identity,{{identity.sources.front().port,0,0,{}, {1,2}}}}};
+                grouped.outputs={{0,3}};
+                auto v4_task=region_task;
+                v4_task.native_fragment=make_native_region_base(grouped,{})->fragment();
+                require(decode_native_region(*v4_task.native_fragment).version==4 &&
+                    required_task_protocol(v4_task)==99 && !task_protocol_compatible(v4_task,98),
+                    "V4 region result fixture lost its capability gate");
+                result_port_roundtrip(v4_task);
+                const auto plain=encode_task_spec(v4_task);
+                require(encode_task_spec(decode_task_spec(plain))==plain &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(v4_task)))==plain &&
+                    encode_task_spec(make_task_spec_snapshot(v4_task))==plain,
+                    "V4 ordinary Task changed across text/protobuf/snapshot codecs");
+                auto downgraded=plain;
+                downgraded.replace(0,std::string("LEMO_TASK 99").size(),"LEMO_TASK 98");
+                rejects([&]{(void)decode_task_spec(downgraded);});
+                v4_task.result_port=0;
+                const auto wrapped=encode_task_spec(v4_task);
+                require(wrapped.rfind("LEMO_TASK 75\n",0)==0,"V4 result fixture lost the result wrapper");
+                auto invalid=wrapped;
+                const auto inner=invalid.find("LEMO_TASK 99");
+                require(inner!=std::string::npos,"V4 result fixture lost its ordinary Task");
+                invalid.replace(inner,std::string("LEMO_TASK 99").size(),"LEMO_TASK 75");
+                rejects([&]{(void)decode_task_spec(invalid);});
+            }
             const auto encoded = encode_task_spec(region_task);
             require(encoded.rfind("LEMO_TASK 36\n",0)==0 && required_task_protocol(region_task)==36,
                 "region Task missing minimum capability");

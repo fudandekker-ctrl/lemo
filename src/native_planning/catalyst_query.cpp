@@ -258,13 +258,18 @@ private:
         // canonical builtin instructions, not an independently verifiable OID.
         // These native adapters additionally qualify the fixed kernel identity.
         for (const auto &call:block.aggregates) {
-            require(!call.distinct && !call.filter,"Catalyst ingress Aggregate DISTINCT/FILTER is not yet supported");
+            require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
+            if (call.distinct) require(call.function == "count" && block.groups.empty() && block.grouping_sets.empty() &&
+                block.aggregates.size() == 1, "native DISTINCT requires one global single-column COUNT");
             execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {
                 require(call.arguments.size()==1 && call.arguments[0] && call.arguments[0]->kind==ExpressionKind::Column &&
                     call.arguments[0]->children.empty(),"Catalyst ingress COUNT requires one actual attribute argument");
                 auto argument=access.cast<const c::AttributeReference>(scalar(call.arguments[0],input));
                 require(bool(argument),"Catalyst ingress COUNT requires an actual attribute argument");
+                if (call.distinct) require(!argument->data_type().HasAlias() && !argument->type_annotations() &&
+                    (argument->data_type() == d::LogicalType::INTEGER || argument->data_type() == d::LogicalType::BIGINT),
+                    "native COUNT DISTINCT requires an unannotated INTEGER/BIGINT column");
                 function=bind_native_count(connection_,argument);
             } else {
                 require(call.function=="count_star" && call.arguments.empty(),
@@ -273,7 +278,7 @@ private:
             }
             require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
                 "Catalyst ingress Aggregate result type disagrees with PG descriptor");
-            auto alias=c::NodeFactory<c::Alias>::make(access, function->to_aggregate_expression(),
+            auto alias=c::NodeFactory<c::Alias>::make(access, function->to_aggregate_expression(call.distinct),
                 "__native_aggregate_"+std::to_string(aggregate_slots_.size()+1));
             aggregate_slots_.push_back(alias->to_attribute());
             outputs.push_back(std::move(alias));

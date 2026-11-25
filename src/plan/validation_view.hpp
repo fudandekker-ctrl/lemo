@@ -71,7 +71,7 @@ private:
 struct LeafBinding { uint32_t variant=0;size_t node=0;std::optional<uint32_t> output_port; };
 struct NodeDefinition {
     uint32_t id=0, identity=0;
-    bool region=false, root=false;
+    bool region=false, root=false, partition_domain_slice=false;
     std::optional<uint32_t> output_port;
     size_t task_count=0;
     std::vector<size_t> exchanges;
@@ -150,7 +150,10 @@ struct NodeView {
     }
     size_t input_count(const PlanTask &task) const {
         if(!definition.region)return task.inputs.size();
-        size_t count=0;for(const auto &binding:leaf(task).inputs)count+=binding.node?1:external(task,binding.external).inputs.size();return count;
+        size_t count=0;
+        for(const auto &binding:leaf(task).inputs)
+            count+=binding.node?1:!binding.nodes.empty()?binding.nodes.size():external(task,binding.external).inputs.size();
+        return count;
     }
     InputView resolve(const PlanInput &input) const {
         auto producer=input.producer;
@@ -161,10 +164,13 @@ struct NodeView {
         const auto &node=*static_cast<const NodeView *>(c.owner);const auto &task=*static_cast<const PlanTask *>(c.item);
         if(!node.definition.region)return node.resolve(task.inputs.at(index));
         for(const auto &binding:node.leaf(task).inputs) {
-            const auto count=binding.node?1:node.external(task,binding.external).inputs.size();
+            const auto count=binding.node?1:!binding.nodes.empty()?binding.nodes.size():node.external(task,binding.external).inputs.size();
             if(index<count) {
-                if(binding.node) { const auto &producer=node.evidence.regions.at(task.native_variant)->nodes.at(binding.node-1);
-                    return {no_uri(),ProducerPartition{node.evidence.identities.at(producer.identity),task.id,0,0},false,{},no_read_schema()}; }
+                if(binding.node || !binding.nodes.empty()) {
+                    const auto parent=binding.node?binding.node:binding.nodes.at(index);
+                    const auto &producer=node.evidence.regions.at(task.native_variant)->nodes.at(parent-1);
+                    return {no_uri(),ProducerPartition{node.evidence.identities.at(producer.identity),task.id,0,0},false,{},no_read_schema()};
+                }
                 return node.resolve(task.inputs.at(node.external(task,binding.external).inputs.at(index)));
             }
             index-=count;
@@ -178,8 +184,10 @@ struct NodeView {
         const auto &node=*static_cast<const NodeView *>(c.owner);const auto &task=*static_cast<const PlanTask *>(c.item);
         if(!node.definition.region) { const auto &p=task.input_ports.at(index);return {p.port,{{nullptr,&p.inputs,0},p.inputs.size(),input_index},p.kind,p.exchange,p.read_group}; }
         const auto &bindings=node.leaf(task).inputs;const auto &binding=bindings.at(index);size_t offset=0;
-        for(size_t i=0;i<index;++i)offset+=bindings[i].node?1:node.external(task,bindings[i].external).inputs.size();
-        if(binding.node)return {binding.port,{{nullptr,nullptr,offset},1,input_index},PartitionReadKind::Narrow,0,binding.read_group};
+        for(size_t i=0;i<index;++i)
+            offset+=bindings[i].node?1:!bindings[i].nodes.empty()?bindings[i].nodes.size():node.external(task,bindings[i].external).inputs.size();
+        if(binding.node || !binding.nodes.empty())
+            return {binding.port,{{nullptr,nullptr,offset},binding.node?1:binding.nodes.size(),input_index},PartitionReadKind::Narrow,0,binding.read_group};
         const auto &p=node.external(task,binding.external);
         return {binding.port,{{nullptr,nullptr,offset},p.inputs.size(),input_index},p.kind,p.exchange,binding.read_group};
     }
@@ -218,7 +226,7 @@ inline TaskView::TaskView(const NodeView &node,const PlanTask &task)
     :id(task.id),inputs({&node,&task,0},node.input_count(task),NodeView::input),
      input_ports({&node,&task,0},node.definition.region?node.leaf(task).inputs.size():task.input_ports.size(),NodeView::port),
      output_ports({&node,&task,0},node.definition.region?1:task.output_ports.size(),NodeView::output),
-     native_variant(node.variant(task)),partition_id(task.partition_id),
+     native_variant(node.variant(task)),partition_id(node.definition.region && node.leaf(task).partition_id?node.leaf(task).partition_id:task.partition_id),
      publishes_output(!node.definition.region || node.definition.bindings.at(task.native_variant).output_port.has_value()) {}
 inline NodeView::NodeView(const StageEvidence &stage,const NodeDefinition &node,const Aliases &map)
     :evidence(stage),definition(node),aliases(map),id(node.id),tasks({this,nullptr,0},node.task_count,task,stage.original.tasks.size(),

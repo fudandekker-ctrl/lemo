@@ -28,6 +28,37 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     const auto producer = fragment("SELECT k,random() v FROM lemo_fragment_input_1()",{{1,"shared-region",schema}});
     const auto identity = fragment("SELECT k,v FROM lemo_fragment_input_1()",{{1,"shared-region",schema}});
     {
+        NativeTaskRegion graph;
+        graph.nodes = {{101,identity,{{1,0,1,{}}}}, {102,identity,{{1,0,2,{}}}},
+            {103,identity,{{1,0,0,{}, {1,2}}}}};
+        graph.outputs = {{0,3}};
+        auto checked = make_native_region_base(graph,{{1,"shared-region",schema},{2,"shared-region",schema}});
+        const auto &encoded = checked->fragment();
+        auto decoded = decode_native_region(decode_native_task_fragment(encode_native_task_fragment(encoded)));
+        check(decoded.version==4 && decoded.nodes[2].inputs[0].nodes==std::vector<uint32_t>({1,2}) &&
+            checked->required_protocol()==99 && native_task_protocol(encoded)==99 &&
+            native_fragment_requires_input_order(encoded), "ordered native concatenation lost its V4/Task99 contract");
+        {
+            d::Connection task(database);
+            auto root=restore_native_task(task,encoded,
+                {{1,{file.string()},false,{}},{2,{file.string()},false,{}}});
+            auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
+            auto rows=codec::collect(*result);
+            check(rows.size()==8194,"native multi-parent concatenation lost bag multiplicity");
+            for(size_t row=0;row<rows.size();++row)
+                check(rows[row][0]==std::to_string(row%4097),"native multi-parent concatenation reordered parent occurrences");
+        }
+        auto repeated=decoded;repeated.nodes[2].inputs[0].nodes={1,1,2};
+        codec::fails([&]{(void)make_native_region_base(repeated,encoded.sources);},"without native sharing");
+        auto ambiguous=decoded;ambiguous.nodes[2].inputs[0].node=1;
+        codec::fails([&]{(void)make_native_region_base(ambiguous,encoded.sources);},"one distinct internal or external");
+        auto cycle=decoded;cycle.nodes[2].inputs[0].nodes={1,3};
+        codec::fails([&]{(void)make_native_region_base(cycle,encoded.sources);},"not topological");
+        auto legacy=make_native_region_base({{{1,identity,{{1,0,1,{}}}}},{{0,1}}},{{1,"shared-region",schema}});
+        check(decode_native_region(legacy->fragment()).version==3 && legacy->fragment().payload.rfind("LEMO_REGION 3 ",0)==0,
+            "ordinary one-to-one region changed its V3 payload");
+    }
+    {
         auto empty_plan=plan_native_query(compiler,codec::parse(compiler,
             "SELECT DISTINCT k,v FROM lemo_fragment_input_1() WHERE false"));
         auto empty=native_task_fragment(serialize_native_fragment(compiler,empty_plan),{},schema);

@@ -11,7 +11,7 @@
 namespace lemo {
 // Only sampled Range leaves need the larger bounded native computation recipe.
 constexpr uint64_t native_fragment_payload_limit(uint32_t format) {
-    return ((format == 85 || format == 87) ? 5u : (format == 84 || format == 86) ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;
+    return ((format == 85 || format == 87) ? 5u : (format == 84 || format == 86 || format == 88) ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;
 }
 
 // Scope 9 is retired and must never be reused.
@@ -186,19 +186,25 @@ inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeT
 struct NativeExecutionRegionInput {
     uint32_t port = 0, node = 0, external = 0;
     std::optional<uint32_t> read_group;
+    // V4: ordered native parent occurrences concatenated at this one port.
+    std::vector<uint32_t> nodes;
 };
 struct NativeExecutionRegionNode {
     uint32_t identity = 0; // Compile-time computation identity, never a runtime Stage.
     NativeTaskFragment fragment;
     std::vector<NativeExecutionRegionInput> inputs;
     bool shared = false; // One native CTE producer; never copy its evaluation.
+    // The original source recipe partition, independent of the enclosing TaskContext.
+    std::optional<uint32_t> partition_id;
+    uint32_t computation_identity = 0; // Original recipe domain for coverage proofs.
 };
 struct NativeRegionOutput {
     uint32_t port = 0, node = 0;
 };
 struct NativeTaskRegion {
     std::vector<NativeExecutionRegionNode> nodes;
-    std::vector<NativeRegionOutput> outputs; // Nonempty explicit V3 output mapping.
+    std::vector<NativeRegionOutput> outputs; // Nonempty explicit output mapping.
+    uint32_t version = 3;
 };
 bool is_native_region(const NativeTaskFragment &);
 NativeTaskRegion decode_native_region(const NativeTaskFragment &);
@@ -232,6 +238,11 @@ struct NativeRangeMapSpec {
     std::vector<NativeTopNKey> keys;
     std::vector<std::string> bounds;
 };
+struct NativeTailProgram { uint64_t limit = 0; bool final = false; NativeTaskFragment input; };
+bool is_native_tail(const NativeTaskFragment &);
+bool native_fragment_requires_input_order(const NativeTaskFragment &);
+NativeTailProgram decode_native_tail(const NativeTaskFragment &);
+NativeTaskFragment make_native_tail(const NativeTaskFragment &, uint64_t limit, bool final);
 struct NativeRangeMapProgram { NativeRangeMapSpec map; NativeTaskFragment input; };
 bool is_native_range_map(const NativeTaskFragment &);
 NativeRangeMapProgram decode_native_range_map(const NativeTaskFragment &);

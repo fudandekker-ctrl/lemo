@@ -263,7 +263,7 @@ std::vector<std::string> NativeJoinRDD::get_preferred_locations(const rdd::Parti
 }
 NativeCoalescedRDDPartition::NativeCoalescedRDDPartition(int32_t index, NativePartitionGroup parents)
     : index_(index), parents_(std::move(parents)) {
-    require(index_ >= 0 && !parents_.empty(), "native Coalesce partition requires its actual nonempty parent group");
+    require(index_ >= 0, "native Coalesce partition requires its actual parent group");
     for (const auto &part : parents_) {
         require(bool(part), "native Coalesce partition has a null parent"); indices_.push_back(part->index());
     }
@@ -289,7 +289,7 @@ NativeUnionRDDPartition::NativeUnionRDDPartition(int32_t index, size_t parent_in
 }
 NativeUnionRDD::NativeUnionRDD(std::vector<std::shared_ptr<NativeBatchRDD>> parents,
         std::shared_ptr<const NativeRDDPlanningServices> services)
-    : NativeBatchRDD(parents.empty() ? nullptr : parents.front()->context(), union_dependencies(parents), std::move(services)),
+    : NativeBatchRDD(parents.empty() ? services->spark_context() : parents.front()->context(), union_dependencies(parents), services),
       parents_(std::move(parents)) {
     for (size_t side = 0; side < parents_.size(); ++side)
         for (const auto &partition : *parents_[side]->partitions())
@@ -322,7 +322,8 @@ void NativeCoalescedRDD::validate_groups() const {
     std::vector<bool> seen(parts->size(), false);
     for (size_t i = 0; i < partitions_.size(); ++i) {
         auto part = std::dynamic_pointer_cast<const NativeCoalescedRDDPartition>(partitions_[i]);
-        require(part && part->index() == int32_t(i) && !part->parent_partitions().empty() &&
+        require(part && part->index() == int32_t(i) &&
+            (!part->parent_partitions().empty() || (parts->empty() && partitions_.size()==1)) &&
             dependency->get_parents(int32_t(i)) == part->parent_indices(), "native Coalesce dependency differs from its actual partition group");
         for (const auto &parent : part->parent_partitions()) {
             require(parent && parent->index() >= 0 && size_t(parent->index()) < parts->size() &&

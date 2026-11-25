@@ -353,6 +353,7 @@ struct SliceSpec {
     uint64_t offset = 0;
     SliceRole role = SliceRole::GlobalFinal;
     SortKeys required_order; // Must be re-established after a Gather if necessary.
+    bool from_end = false; // Spark takeRight; retains the final rows in their input order.
 };
 enum class GlobalRankPhase { Local, Count, Prefix, Apply };
 struct RankFunctionSpec {

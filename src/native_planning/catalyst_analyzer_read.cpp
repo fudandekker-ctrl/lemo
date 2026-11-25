@@ -137,9 +137,16 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     require(bool(expression), "null native analysis expression");
     if (const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression)) {
         const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
-        if (!aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete || aggregate->is_distinct() ||
+        if (!aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete ||
                 !function || function->order_dependent())
             unsupported("native read Aggregate requires ordinary order-independent bound native functions");
+        if (aggregate->is_distinct()) {
+            const auto args = function->children();
+            require(!aggregate->filter() && native_count_role(*function) == NativeCountRole::Arguments && args.size() == 1 &&
+                exact<c::AttributeReference>(*args[0]) && !args[0]->data_type().HasAlias() && !args[0]->type_annotations() &&
+                (args[0]->data_type() == duckdb::LogicalType::INTEGER || args[0]->data_type() == duckdb::LogicalType::BIGINT),
+                "native DISTINCT requires one actual INTEGER/BIGINT COUNT column");
+        }
         // The semantic owner proves the real private definition and environment.
         // This foundation does not depend on Task/Shuffle storage adapters.
         (void)native_aggregate_definition_identity(connection,*function);
@@ -486,6 +493,14 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         }
         const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
         if (aggregate) {
+            size_t distinct_calls = 0, calls = 0;
+            for (const auto &result : aggregate->aggregate_expressions()) result->foreach([&](const Expr &value) {
+                if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+                    ++calls; if (call->is_distinct()) ++distinct_calls;
+                }
+            });
+            if (distinct_calls) require(aggregate->grouping_expressions().empty() && distinct_calls == 1 && calls == 1 &&
+                aggregate->aggregate_expressions().size() == 1, "native DISTINCT requires a single global COUNT result");
             if (aggregate->grouping_expressions().size() > 1) {
                 auto input = aggregate->child();
                 while ((exact<c::Project>(*input) || exact<c::Filter>(*input)) && input->children().size() == 1)
