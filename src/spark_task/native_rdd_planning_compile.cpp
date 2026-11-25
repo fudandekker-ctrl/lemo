@@ -1,4 +1,5 @@
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -111,6 +112,11 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
     if (const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(rdd)) {
         require(node->children().size()==1,"native narrow physical child arity differs");
         collect_correspondence(narrow->parent(),node->children()[0],result,leaves_only);return;
+    }
+    if (const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(rdd)) {
+        join->validate();
+        result.push_back({node->children()[0],join->stream()});
+        result.push_back({node->children()[1],join->build()});return;
     }
     if (const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(rdd)) {
         require(node->children().size()==2,"native Join physical child arity differs");
@@ -602,12 +608,15 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             (input.role==NativeRDDRegionInputRole::OrderedLocalInput && e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner))) {
             const auto aggregate=dynamic_cast<const NativeAggregatePlanningRDD *>(&rdd);
             const auto narrow=dynamic_cast<const NativeNarrowPlanningRDD *>(&rdd);
-            const bool selected_parent=(aggregate && aggregate->parent()==input.owner) ||
+            const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
+            const bool broadcast_input=broadcast && ((broadcast->stream()==input.owner && rdd.region()->children()[0]==input.boundary) ||
+                (broadcast->build()==input.owner && rdd.region()->children()[1]==input.boundary));
+            const bool selected_parent=broadcast_input || (aggregate && aggregate->parent()==input.owner) ||
                 (narrow && (e::CurrentAccess::get().cast<const e::SortExec>(rdd.region()) ||
                     e::CurrentAccess::get().cast<const e::BaseLimitExec>(rdd.region())) && narrow->parent()==input.owner) ||
                 (ordered_local && input.role==NativeRDDRegionInputRole::OrderedLocalInput && narrow && narrow->parent()==input.owner);
             require(e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input.owner) && (input.owner ? &*input.owner : nullptr)!=(selection.root ? &*selection.root : nullptr) &&
-                selected_parent && rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary,
+                selected_parent && (broadcast_input || (rdd.region()->children().size()==1 && rdd.region()->children()[0]==input.boundary)),
                 "native Source output requires its selected immediate Sort/Aggregate/Limit parent");
             require(input.storage_schema && *input.storage_schema==native_rdd_task_output_schema(*input.owner),
                 "native Source output cannot replace its complete positional schema");
@@ -677,7 +686,11 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
                 require(rdd.region()->output_ordering().empty() || ordered_local,
                     "native TopK consumer ordering requires its qualified immediate input");
             }
-            require(e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) || immediate_sort_parent || local_above_sort ||
+            const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
+            const bool broadcast_input=broadcast && ((broadcast->stream()==input.owner && rdd.region()->children()[0]==input.boundary) ||
+                (broadcast->build()==input.owner && rdd.region()->children()[1]==input.boundary));
+            require(e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
+                e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
                 immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk ||
                 (union_rdd && (input.owner ? &*input.owner : nullptr)==union_rdd) || (window && window->parent()==input.owner) ||
                 (upper_window && (input.owner ? &*input.owner : nullptr)==window_input),
@@ -817,6 +830,9 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         if(const auto join=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node)) {
             any_join=true;composite_join|=join->left_keys().size()>1;
         }
+        if(const auto join=e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
+            any_join=true;composite_join|=join->left_keys().size()>1;
+        }
         if(e::CurrentAccess::get().cast<const e::GlobalLimitExec>(node))++global_limits;
         else if(e::CurrentAccess::get().cast<const e::LocalLimitExec>(node))++local_limits;
         if(const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(node)) {
@@ -836,7 +852,11 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         "selected local Limit requires its actual preceding computed cutoff");
     const bool local_pipeline=!window && !global_limits && !global_sort && !any_join && (local_sort || local_limits || ordered_local);
     const auto window_hash=window?window->window_binding()->hash_binding():NativeHashShuffleBinding::Ptr{};
-    auto fragment=lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
+    const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
+    if(broadcast)broadcast->validate();
+    auto fragment=broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,NativeBroadcastJoin{2,1}) :
+        serialize_native_broadcast_fragment(connection,plan,NativeBroadcastJoin{2,1})) :
+        lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
         window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
         local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
@@ -1180,7 +1200,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     }
     require(node && parent &&
         (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent) ||
-         e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) ||
+         e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent) || topk || coalesced || union_rdd || window) &&
         parent->services() == services && parent->context() == context,
         "native narrow backend requires its real same-query parent RDD");

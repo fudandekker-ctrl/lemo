@@ -59,9 +59,9 @@ std::shared_ptr<const scheduler::NativeStageProvenance> provenance(const std::sh
 }
 std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
         const std::shared_ptr<execution::SQLExecutionRDD> &result,const CompiledQuery &query,
-        const std::vector<NativeJobShuffleCapture> &captures) {
+        const std::vector<NativeJobShuffleCapture> &captures, const std::vector<NativeJobBroadcastCapture> &broadcasts) {
     require(result && query.validation,"native Job capture requires actual result RDD and validated definition");
-    require(captures.size()<size_t(std::numeric_limits<int32_t>::max()),"native Job source Stage capacity exceeded");
+    require(captures.size()+broadcasts.size()<size_t(std::numeric_limits<int32_t>::max()),"native Job source Stage capacity exceeded");
     const auto context=result->context();const auto profile=actual_default_profile(context);
     require(bool(profile),"native Job Context has no real default ResourceProfile");
     auto compiled=std::make_shared<NativeJobCompilation>();compiled->definition=query.validation;
@@ -80,6 +80,13 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
             "native Job has duplicate actual source Shuffle identity");
         dependencies.emplace(dependency->shuffle_id(),dependency.get());
     }
+    std::map<const NativeBatchRDD *,int32_t> broadcast_ids;
+    for(size_t i=0;i<broadcasts.size();++i) {
+        const auto &capture=broadcasts[i];
+        require(capture.build && capture.build->context()==context &&
+            broadcast_ids.emplace(capture.build.get(),int32_t(captures.size()+i)).second,
+            "native Job broadcast has foreign or ambiguous build provenance");
+    }
     const auto parents=[&](const std::shared_ptr<rdd::RDDNode> &start) {
         std::set<int32_t> ids;std::unordered_set<const rdd::RDDNode *> visited;
         std::vector<std::shared_ptr<rdd::RDDNode>> pending{start};
@@ -88,6 +95,11 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
             require(bool(current),"native Job dependency has no actual RDD");
             if(!visited.insert(current.get()).second)continue;
             qualify_metadata(*current,context,profile);
+            if(const auto join=std::dynamic_pointer_cast<NativeBroadcastJoinRDD>(current)) {
+                const auto build=broadcast_ids.find(join->build().parent().get());
+                require(build!=broadcast_ids.end(),"native Job broadcast declaration has no actual build ResultStage");
+                ids.insert(build->second);
+            }
             const auto snapshot=current->dependencies();
             for(const auto &dependency:*snapshot) {
                 require(bool(dependency),"native Job has null actual dependency");
@@ -122,7 +134,23 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
             "native Job source Shuffle depends on itself");
         compiled->stages.push_back(std::move(stage));
     }
-    NativeCompiledStage final;final.id=int32_t(captures.size());compiled->result_stage=final.id;
+    for(size_t i=0;i<broadcasts.size();++i) {
+        const auto &capture=broadcasts[i];NativeCompiledStage stage;
+        stage.id=int32_t(captures.size()+i);stage.broadcast=true;stage.exchange=capture.exchange;
+        stage.provenance=provenance(capture.build,context,profile);stage.parents=parents(capture.build);
+        size_t owners=0;
+        for(const auto &execution:query.stages)for(const auto &exchange:execution.exchanges)
+            if(exchange.id==capture.exchange) {
+                require(exchange.kind==ExchangeKind::Broadcast && exchange.buckets==1 &&
+                    execution.tasks.size()==size_t(capture.build->get_num_partitions()),
+                    "native Job build ResultStage differs from complete Broadcast producer domain");
+                stage.execution_stage=execution.id;stage.output_port=exchange.port;++owners;
+            }
+        require(owners==1 && std::find(stage.parents.begin(),stage.parents.end(),stage.id)==stage.parents.end(),
+            "native Job broadcast source has ambiguous ownership or a self dependency");
+        compiled->stages.push_back(std::move(stage));
+    }
+    NativeCompiledStage final;final.id=int32_t(captures.size()+broadcasts.size());compiled->result_stage=final.id;
     final.execution_stage=query.result_stage;final.output_port=query.result_port;
     final.provenance=provenance(result,context,profile);final.parents=parents(result);
     compiled->stages.push_back(std::move(final));

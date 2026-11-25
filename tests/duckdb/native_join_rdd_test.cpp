@@ -6,6 +6,8 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
@@ -204,6 +206,40 @@ void exercise(const TableDefinition &fixed) {
         auto full=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::FullOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
         rejects([&]{backend->shuffled_hash_join(full,left,right);},"ordinary Inner/LeftOuter");
+        const auto probe_scan=physical_scan(fixed,splits),build_scan=physical_scan(fixed,splits);
+        auto bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(e::SparkPlan::Expressions{probe_scan->output()[0]},
+            e::SparkPlan::Expressions{build_scan->output()[0]},test::native_rdd::make<c::Inner>(),c::BuildRight,
+            std::nullopt,probe_scan,build_scan);
+        // Use the original required mode rather than inventing a broadcast property.
+        const auto requirement=bhj->required_child_distribution();
+        const auto distribution=test::native_rdd::cast<c::BroadcastDistribution>(requirement[1]);
+        auto exchange=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(distribution->mode(),build_scan);
+        bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),bhj->join_type(),
+            c::BuildRight,std::nullopt,probe_scan,exchange);
+        bhj->bind_rdd_backend(backend);
+        auto broadcast=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(bhj->execute());
+        broadcast->validate();
+        check(broadcast->dependencies()->size()==1 && *broadcast->partitions()==*broadcast->stream()->partitions() &&
+            broadcast->declaration().parent()==broadcast->build()->native_core(),
+            "BHJ lost actual streamed dependency or separate complete build declaration");
+        check(bhj->right()->execute_broadcast_value().type()==typeid(NativeBroadcastBuild),
+            "executeBroadcast did not cache the closed graph-free native build value");
+        const auto broadcast_fragment=compile_native_rdd_region(*broadcast);
+        check(broadcast_fragment.computation->fragment().partitioning.scope==NativePartitionScope::BroadcastJoin &&
+            broadcast_fragment.computation->fragment().sources.size()==2,"BHJ did not retain the actual broadcast Task capability");
+        rejects([&]{backend->broadcast_hash_join(bhj,broadcast->stream(),std::any(std::string("fake")));},"closed build declaration");
+        auto foreign_scan=physical_scan(fixed,splits);
+        auto foreign_exchange=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(distribution->mode(),foreign_scan);
+        foreign_exchange->bind_rdd_backend(backend);
+        rejects([&]{backend->broadcast_hash_join(bhj,broadcast->stream(),foreign_exchange->execute_broadcast_value());},
+            "ownership or schema");
+        auto invalid_build=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
+            bhj->join_type(),c::BuildLeft,std::nullopt,probe_scan,exchange);
+        invalid_build->bind_rdd_backend(backend);
+        rejects([&]{invalid_build->execute();},"Inner BuildRight");
+        auto identity=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(test::native_rdd::make<c::IdentityBroadcastMode>(),build_scan);
+        identity->bind_rdd_backend(backend);
+        rejects([&]{identity->execute_broadcast_value();},"hashed build child");
         auto core=test::native_rdd::export_core<NativeJoinRDD>(join);
         native_actions.push_back([core,services] {
             const auto compiled_count=services->compilations;

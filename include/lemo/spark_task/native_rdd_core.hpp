@@ -174,6 +174,33 @@ private:
     rdd::Partitioner::Ptr partitioner_;
     Partitions partitions_;
 };
+// A query-local build declaration. It contains no rows, engine connection,
+// managed plan, selected output or completion state. OutputTracker owns readiness.
+class NativeBroadcastBuild final {
+public:
+    const std::shared_ptr<NativeBatchRDD> &parent() const noexcept { return parent_; }
+    const Schema &schema() const noexcept { return schema_; }
+private:
+    friend class NativeSparkPlanRDDBackend;
+    NativeBroadcastBuild(std::shared_ptr<NativeBatchRDD> parent, Schema schema)
+        : parent_(std::move(parent)), schema_(std::move(schema)) {}
+    std::shared_ptr<NativeBatchRDD> parent_;
+    Schema schema_;
+};
+class NativeBroadcastJoinRDD final : public NativeBatchRDD {
+public:
+    const std::shared_ptr<NativeBatchRDD> &stream() const noexcept { return stream_; }
+    const NativeBroadcastBuild &build() const noexcept { return build_; }
+    std::string formatted_class_name() const override { return "NativeBroadcastJoinRDD"; }
+protected:
+    Partitions get_partitions() const override { return *stream_->partitions(); }
+private:
+    friend class NativeBroadcastJoinPlanningRDD;
+    NativeBroadcastJoinRDD(std::shared_ptr<NativeBatchRDD>, NativeBroadcastBuild,
+        std::shared_ptr<const NativeRDDPlanningServices>);
+    const std::shared_ptr<NativeBatchRDD> stream_;
+    const NativeBroadcastBuild build_;
+};
 class NativeJoinRDDPartition final : public rdd::Partition {
 public:
     NativeJoinRDDPartition(int32_t, std::shared_ptr<const rdd::Partition>, std::shared_ptr<const rdd::Partition>);
@@ -253,3 +280,13 @@ private:
     Partitions partitions_;
 };
 } // namespace lemo
+
+namespace lemo::catalyst {
+template<> struct NativeQualification<NativeBroadcastBuild> {
+    static NativeBroadcastBuild prepare(NativeBroadcastBuild value) { return value; }
+    static void validate(const NativeBroadcastBuild &value) {
+        if (!value.parent() || value.schema().empty())
+            throw std::invalid_argument("native broadcast requires an actual build RDD and sealed schema");
+    }
+};
+} // namespace lemo::catalyst

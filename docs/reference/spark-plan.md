@@ -430,7 +430,18 @@ BuildRight keyless Existence/LeftSingle 虽可按流式分区独立判断，固�
 
 实际核读固定 `BroadcastJoinSuite.scala:627–644` 的展开上限 1–4 及精确前缀顺序、`JoinSuite.scala:1226–1258` 的单列 NAAJ 正例/多列和附加条件边界；另核读 `AdaptiveQueryExecSuite.scala:659–675` 的展开开关相关断言，仅作为后续依赖，不宣称 AQE 已迁入或运行上游 suites。[spark_concrete_shuffled_join](../../tests/execution/concrete_shuffled_join_test.cpp)覆盖绑定槽位/mode 身份、重复键展开、源前缀顺序、嵌套集合、0 关闭、构造限制、复制与 Ensure 的单侧广播准备。[spark_native_join](../../tests/duckdb/spark_join_test.cpp)覆盖普通六类中的 BHJ 合法组合、两个独立 streamed 输入片段与完整 broadcast 的合并结果，以及 Existence、LeftSingle 和 NAAJ 的空/NULL/重复 RHS。
 
-尚未完成：JoinSelection 的默认选型安装、真实 BroadcastExchange 的数据交接/构建、跨 Worker Task 输入分发、共享 hash 生命周期、指标/取消/恢复，以及 AQE 接线。当前原生测试用具有广播属性的输入夹具证明局部 Task 结果，不是广播传输的执行证明；直接 RDD execute 仍明确拒绝缺失后端。完整 statement properties、BindingEnvironment 与类型/函数全域资格仍沿现有 Task 依赖，不由本节点的描述或局部执行关闭。
+<a id="native-broadcast-join-rdd"></a>
+#### Inner BuildRight 的真实 RDD/EP 广播交接（实现接入，未编译/未测试）
+
+本批接通普通 Inner + BuildRight，输入限定正分区域、无缓存/Checkpoint 的固定 Scan 与确定性 Project/Filter 链、非零业务列、已资格直接标量等值键，保留复合键、残余 ON 和上方 Project/Filter。`BroadcastExchangeExec::do_execute_broadcast` 沿原 executeBroadcast 缓存发布闭合 `NativeBroadcastBuild`，内容仅为实际 graph-free build RDD 与封存 Schema，没有表行、哈希表、GC plan 或 ready 状态。`BroadcastHashJoinExec::do_execute` 按源先取 build 广播声明，再执行 streamed 侧；`NativeBroadcastJoinRDD` 只保留 streamed 的 OneToOne 依赖与原分片对象，build 通过独立原生声明关联 collection Job，不伪造 ShuffleDependency 或普通广播 RDD。
+
+`NativeBroadcastJoinPlanningRDD` 复验同查询 Context/services、实际左右 physical child、原 HashedRelationBroadcastMode、完整输出布局与有序等值键。Task 编译使用原 `compile_native_broadcast_hash_join` 与现有 BroadcastJoin fragment；EP 从真实 source 域生成 build 的 Broadcast Exchange，所有 streamed Task 以完整 map 范围读取同一逻辑 build 域。probe 保原分片，不引入 probe Hash Shuffle；本地 source/Join/上层 P/F 由原 selector 同 Task 融合。Worker 直接读取选中的 build 产物，局部哈希构建、内存和 spill 归 DuckDB，数据不经 Master 收集。尚未迁入 Spark 的 Driver-side HashedRelation、跨 Task 共享 hash、源行数/8GiB 硬限制、广播专用统计和超时参数；本路径沿现有资源准入、查询/Task 期限和取消治理，不据此声称这些 Spark 控制项等价。
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 [BroadcastHashJoinExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala) 的 requiredChildDistribution、doExecute、重复匹配分支，以及 [BroadcastExchangeExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala) 的异步收集、模式构建、大小限制、成功/异常完成及超时取消；[BroadcastJoinSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/joins/BroadcastJoinSuite.scala) 的 timeout、probe 不新增 Shuffle 与输出属性断言。采用完整 build 准备先于消费、stream 分区独立计算和失败沿原 owner 返回；必要的 native 差异是 EP 承载广播数据、Master 只接收元数据，原 DAG/OutputTracker 唯一决定物化与 Attempt，collection ResultStage 的登记和退出见[调度交接](spark-scheduler.md#native-broadcast-collection-job)。未运行上游 suites。
+
+新增 `native_broadcast_join_rdd_execution` 定义双 Worker 行袋/重放断言，复用原资源预算与180秒超时；预期为一个完整 build Stage 和一个 streamed Stage，独立 SQL INNER JOIN 的双向 EXCEPT ALL 核 NULL、重复文件/键、复合键、ON 全失败、空左/右/双侧和投影/过滤。metadata 子场景定义未完成 build 拒绝收尾、实际选中 Attempt 失效后重新准备、准备中取消的失败通知只发生一次，以及消费后取消的 Job/Stage backlink 清理；准备中取消的 collection 对象未单独暴露给夹具，其 backlink 退出仍仅做静态核查。`native_join_rdd` 增补真实 executeBroadcast value、单 streamed 依赖、Task 广播资格、伪造/外来 build、错误 mode/BuildLeft 的拒绝。**以上是未运行的测试代码；按用户要求未编译、未执行测试或文档检查，不能据静态接线宣称运行验收通过。**
+
+剩余：本批限定之外的 build/stream 父族、其他 JoinType/BuildLeft、null-aware anti、共享哈希状态、广播专用统计/限制/期限、AQE 和宽域取消/恢复实证；无 hint PG Join 仍无本批验收。完整 statement properties、BindingEnvironment 与类型/函数全域资格沿现有 Task 依赖；PG 源码和 DuckDB 内核未改。
 
 
 <a id="join-selection"></a>

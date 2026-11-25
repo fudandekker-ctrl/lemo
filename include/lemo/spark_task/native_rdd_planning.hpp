@@ -39,6 +39,7 @@ private:
     friend class NativeTakeOrderedPlanningRDD;
     friend class NativeShuffledPlanningRDD;
     friend class NativeJoinPlanningRDD;
+    friend class NativeBroadcastJoinPlanningRDD;
     friend class NativeCoalescedPlanningRDD;
     friend class NativeUnionPlanningRDD;
     explicit NativeRDDCoreAttachment(std::shared_ptr<NativeBatchRDD> core) noexcept : core_(std::move(core)) {}
@@ -252,6 +253,27 @@ public:
 private:
     catalyst::PlanningFields<cppgc::Member<const NativeHashShuffleBinding>, cppgc::Member<const execution::CollectLimitExec>,
         cppgc::Member<const execution::TakeOrderedAndProjectExec>> fields_;
+};
+class NativeBroadcastJoinPlanningRDD final : public NativeBatchPlanningRDD {
+    struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeBatchPlanningRDD>,
+        catalyst::QualifiedNative<NativeBroadcastBuild>> fields; };
+    friend struct catalyst::NodeFactory<NativeBroadcastJoinPlanningRDD>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr, Ptr,
+        NativeBroadcastBuild, NativePlanningServicesAttachment);
+public:
+    NativeBroadcastJoinPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeBatchPlanningRDD(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    Ptr stream() const;
+    Ptr build() const;
+    std::vector<uint32_t> key_ordinals(bool build_side) const;
+    const NativeBroadcastBuild &declaration() const { return fields_.get<1>().get(); }
+    void validate() const;
+    Ptr boundary_rdd() const override;
+    execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override;
+    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); fields_.Trace(visitor); }
+private:
+    catalyst::PlanningFields<cppgc::Member<const NativeBatchPlanningRDD>,
+        catalyst::QualifiedNative<NativeBroadcastBuild>> fields_;
 };
 class NativeJoinPlanningRDD final : public NativeBatchPlanningRDD {
     using GCArgs = BaseGCArgs;
