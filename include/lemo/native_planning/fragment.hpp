@@ -95,6 +95,7 @@ struct NativeFragment {
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool partition_pairs = false; // Hash-bucket Inner pairs or global INNER/CROSS pairs, qualified by scope.
+    bool ordered_join = false; // Format65: isolated ordinary Inner, ordered Hash inputs/output.
     bool join_keys = false; // Format17 ordinary Join qualification (Broadcast/broad).
     bool generators = false; // Format 16: fixed builtin streaming integer series.
     std::optional<NativeRangeContract> range = {};
@@ -137,6 +138,7 @@ duckdb::LogicalOperator &native_collection_partition_scan(duckdb::LogicalOperato
 NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+NativeFragment serialize_native_ordered_join_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, NativeLogicalPlan &,
     std::optional<NativeBroadcastJoin> broadcast = {},bool inherited_domain = false);
 NativeFragment serialize_native_composite_set_fragment(duckdb::Connection &,NativeLogicalPlan &);

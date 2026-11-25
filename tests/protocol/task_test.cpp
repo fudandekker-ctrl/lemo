@@ -489,6 +489,36 @@ int main() {
             const auto query = test::scan_query_fixture("region_input",definition);
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
+            {
+                // Metadata transport only; the codec suite independently proves
+                // both sorted inputs and the actual Inner/output Order graph.
+                auto ordered=identity;ordered.format_version=65;ordered.join_keys=true;
+                auto right=ordered.sources.front();right.port=ordered.sources.front().port+1;right.identity+="-right";
+                ordered.sources.push_back(right);
+                const auto l=ordered.sources[0].port,r=ordered.sources[1].port;
+                const auto key=ordered.sources[0].schema.front().id;
+                ordered.partitioning={NativePartitionScope::HashJoin,{{l,key},{r,key}}};
+                check_fragment_size(ordered);
+                auto selected=task;selected.native_fragment=ordered;
+                TaskInput empty;empty.empty=true;selected.inputs={empty,empty};selected.input_ports={{l,{0}},{r,{1}}};
+                require(native_task_protocol(ordered)==85 && required_task_protocol(selected)==85 &&
+                    !task_protocol_compatible(selected,84) && task_protocol_compatible(selected,85),"ordered Join admitted Worker84");
+                sparse_roundtrip(selected);result_port_roundtrip(selected);
+                auto downgraded=encode_task_spec(selected);
+                const auto header=downgraded.find("LEMO_TASK 85");
+                require(header!=std::string::npos,"ordered Join lost Task85 envelope");
+                downgraded.replace(header,12,"LEMO_TASK 84");
+                rejects([&]{decode_task_spec(downgraded);});
+
+                auto mapped=selected;mapped.inputs.front().parquet_read_schema=ordered.sources.front().schema;
+                require(!task_protocol_compatible(mapped,84),"mapped wrapper hid ordered Join capability");
+                rejects([&]{validate_task_spec(mapped);});
+                auto region=make_native_region_base({{{1,ordered,{{l,0,l,{}},{r,0,r,{}}}}},{{0,1}}},ordered.sources)->fragment();
+                selected.native_fragment=region;sparse_roundtrip(selected);
+                selected.computation_base=make_task_computation_base(region);selected.native_fragment.reset();sparse_roundtrip(selected);
+                auto invalid=ordered;invalid.state_codec=true;
+                rejects([&]{validate_native_task_fragment(invalid);});
+            }
             // Protocol metadata only; native restore independently proves the
             // source-free tree is an actual EmptyResult, not a global operator.
             auto empty=identity;empty.sources.clear();empty.partitioning={NativePartitionScope::RowLocal,{}};

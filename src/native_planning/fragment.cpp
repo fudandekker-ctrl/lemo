@@ -1215,7 +1215,7 @@ NativePartitionContract hash_window_partition(d::LogicalOperator &root,bool comp
     }
     return result;
 }
-NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false,bool composite_join_keys=false,bool composite_window_keys=false,bool composite_distinct_keys=false,bool composite_set_keys=false,bool composite_aggregate=false) {
+NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_join_keys=false,bool ordered_distinct=false,bool composite_join_keys=false,bool composite_window_keys=false,bool composite_distinct_keys=false,bool composite_set_keys=false,bool composite_aggregate=false,bool ordered_join=false) {
     std::vector<uint32_t> ports;
     if (row_local(root, ports) && ports.size() == 1) return {NativePartitionScope::RowLocal, {}};
     std::set<uint32_t> union_ports; bool has_union = false;
@@ -1226,7 +1226,7 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
     const auto window=hash_window_partition(root,composite_window_keys);
     if(window.scope==NativePartitionScope::HashWindow)return window;
     auto *op = &root;bool filtered=false;
-    while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER) &&
+    while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER || (ordered_join && op->type==d::LogicalOperatorType::LOGICAL_ORDER_BY)) &&
         op->children.size() == 1) {filtered=filtered || op->type==d::LogicalOperatorType::LOGICAL_FILTER;op = op->children[0].get();}
     // An actual EmptyResult produces no rows independently in any partition.
     // Do not apply this to DummyScan or aggregates over an empty child.
@@ -1285,7 +1285,7 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
         return ordinary_aggregate_partition(*op);
     if (op->type != d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op->children.size() != 2) return {};
     ports.clear();
-    if (!row_local(*op->children[0], ports) || !row_local(*op->children[1], ports) || ports.size() != 2 || ports[0] == ports[1]) return {};
+    if (!row_local(*op->children[0], ports,ordered_join) || !row_local(*op->children[1], ports,ordered_join) || ports.size() != 2 || ports[0] == ports[1]) return {};
     const auto requirements = native_distribution_requirements(*op, 1,broad_join_keys,composite_join_keys).front();
     NativePartitionContract result{partial?NativePartitionScope::PartialAggregate:join_aggregate?NativePartitionScope::HashJoinAggregate:NativePartitionScope::HashJoin, {}};
     for (size_t side = 0; side < 2; ++side) {
@@ -1295,12 +1295,81 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
         const auto fields=composite_join_keys?requirement.key_fields:std::vector<uint32_t>{*requirement.key_field};
         if(fields.empty()) return {};
         for(auto field:fields) {
-            auto key=source_key(child,child.GetColumnBindings().at(field));
+            auto key=source_key(child,child.GetColumnBindings().at(field),ordered_join);
             if(!key) return {};
             result.keys.push_back(*key);
         }
     }
     return result;
+}
+// Explicit SMJ qualification. This proves a partition-local graph, not a
+// DuckDB algorithm choice. Default Hash Join qualification stays conservative.
+std::optional<NativeHashKey> ordered_join_source_key(d::LogicalOperator &op,d::ColumnBinding binding) {
+    if(op.type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+        std::optional<NativeHashKey> result;
+        for(auto &child:op.children) {
+            const auto bindings=child->GetColumnBindings();
+            if(std::find(bindings.begin(),bindings.end(),binding)==bindings.end())continue;
+            require(!result,"ordered Join output binding is ambiguous");
+            result=source_key(*child,binding,true);
+        }
+        return result;
+    }
+    if(op.type==d::LogicalOperatorType::LOGICAL_PROJECTION) {
+        const auto bindings=op.GetColumnBindings();
+        const auto found=std::find(bindings.begin(),bindings.end(),binding);
+        if(found==bindings.end())return {};
+        const auto &expression=*op.expressions.at(found-bindings.begin());
+        if(expression.GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF)return {};
+        const auto &ref=expression.Cast<d::BoundColumnRefExpression>();
+        if(ref.Depth())return {};
+        binding=ref.Binding();
+    } else if(op.type!=d::LogicalOperatorType::LOGICAL_ORDER_BY && op.type!=d::LogicalOperatorType::LOGICAL_FILTER)
+        return {};
+    if(op.children.size()!=1)return {};
+    return ordered_join_source_key(*op.children[0],binding);
+}
+NativePartitionContract ordered_join_contract(d::LogicalOperator &root) {
+    auto contract=partition_contract(root,true,false,true,false,false,false,false,true);
+    require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()>=2 && contract.keys.size()%2==0,
+        "ordered Join requires complete paired Hash keys");
+    auto *join=&root;
+    while((join->type==d::LogicalOperatorType::LOGICAL_PROJECTION || join->type==d::LogicalOperatorType::LOGICAL_FILTER ||
+        join->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) && join->children.size()==1)join=join->children[0].get();
+    require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+        join->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER,"ordered Join requires ordinary Inner");
+    for(const auto &condition:join->Cast<d::LogicalComparisonJoin>().conditions)
+        require(!condition.IsComparison() || condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,
+            "ordered Join currently requires ordinary equality");
+    const auto width=contract.keys.size()/2;
+    const auto check_order=[&](d::LogicalOperator &op,size_t side,bool output) {
+        const auto &orders=op.Cast<d::LogicalOrder>().orders;
+        require(orders.size()>=width,"ordered Join sort omits Hash keys");
+        for(size_t i=0;i<width;++i) {
+            const auto &order=orders[i];
+            require(order.type==d::OrderType::ASCENDING && order.null_order==d::OrderByNullType::NULLS_FIRST &&
+                order.expression->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,
+                "ordered Join requires ascending NULLS FIRST bound keys");
+            const auto &ref=order.expression->Cast<d::BoundColumnRefExpression>();
+            const auto key=output?ordered_join_source_key(*op.children[0],ref.Binding()):source_key(*op.children[0],ref.Binding(),true);
+            require(!ref.Depth() && key && *key==contract.keys[side*width+i],"ordered Join sort key occurrence/order differs");
+        }
+    };
+    for(size_t side=0;side<2;++side) {
+        size_t orders=0;auto *node=join->children[side].get();
+        while(node->children.size()==1) {
+            if(node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY){check_order(*node,side,false);++orders;}
+            node=node->children[0].get();
+        }
+        require(orders,"ordered Join input has no actual local Sort");
+    }
+    size_t orders=0;auto *node=&root;
+    while(node!=join) {
+        if(node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY){check_order(*node,0,true);++orders;}
+        node=node->children.at(0).get();
+    }
+    require(orders,"ordered Join output has no actual local Sort");
+    return contract;
 }
 // A logical aggregate owns complete groups even if its result is a state.
 // Only an explicitly selected distributed Partial phase may relax that domain.
@@ -2025,6 +2094,16 @@ NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &conne
     return result;
 }
 
+NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
+    auto result=serialize_native_fragment(connection,plan);
+    require(!result.composition && !result.window && !result.state_codec && !result.any_join && !result.set_operations &&
+        !result.values && !result.subqueries && !result.generators && !result.topn && !result.range &&
+        !result.window_frames && !result.window_values && !result.window_ranges,"ordered Join requires ordinary graph");
+    result.partitioning=ordered_join_contract(*plan.root);
+    result.join_keys=true;result.ordered_join=true;
+    return result;
+}
+
 NativeFragment serialize_native_composite_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,
     std::optional<NativeBroadcastJoin> broadcast,bool inherited_domain) {
     auto result=serialize_native_fragment(connection,plan);
@@ -2393,6 +2472,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             "legacy local pipeline cannot declare output lineage");
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role,fragment.topn_codec_candidate),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys,false,fragment.composite_join_keys,fragment.composite_window_keys,fragment.composite_distinct_keys,fragment.composite_set_keys,fragment.composite_aggregate_lineage);
+        if(fragment.ordered_join) actual_partition=ordered_join_contract(*root);
         if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
             (fragment.partitioning->scope==NativePartitionScope::HashAggregate || fragment.partitioning->scope==NativePartitionScope::Single)) {
             const auto complete=complete_export_contract(*root);
@@ -2444,7 +2524,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             } else require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN && join->Cast<d::LogicalComparisonJoin>().join_type==d::JoinType::INNER &&
                 actual_partition.scope==NativePartitionScope::HashJoin && !fragment.join_keys,"partition pairs require ordinary Inner Hash domain");
         }
-        if(fragment.join_keys && !fragment.composite_join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::MapPipeline){
+        if(fragment.join_keys && !fragment.ordered_join && !fragment.composite_join_keys && actual_partition.scope!=NativePartitionScope::BroadcastJoin && actual_partition.scope!=NativePartitionScope::MapPipeline){
             require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");

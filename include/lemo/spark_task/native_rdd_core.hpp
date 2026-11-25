@@ -233,17 +233,17 @@ private:
 };
 class NativeJoinRDD final : public NativeBatchRDD {
 public:
-    const std::shared_ptr<NativeShuffledRDD> &left() const { return left_; }
-    const std::shared_ptr<NativeShuffledRDD> &right() const { return right_; }
+    const std::shared_ptr<NativeBatchRDD> &left() const { return left_; }
+    const std::shared_ptr<NativeBatchRDD> &right() const { return right_; }
     std::string formatted_class_name() const override { return "NativeJoinRDD"; }
 protected:
     Partitions get_partitions() const override;
     std::vector<std::string> get_preferred_locations(const rdd::Partition &) const override;
 private:
     friend class NativeJoinPlanningRDD;
-    NativeJoinRDD(std::shared_ptr<NativeShuffledRDD>, std::shared_ptr<NativeShuffledRDD>,
+    NativeJoinRDD(std::shared_ptr<NativeBatchRDD>, std::shared_ptr<NativeBatchRDD>,
         std::shared_ptr<const NativeRDDPlanningServices>);
-    const std::shared_ptr<NativeShuffledRDD> left_, right_;
+    const std::shared_ptr<NativeBatchRDD> left_, right_;
 };
 using NativePartitionGroup = std::vector<std::shared_ptr<const rdd::Partition>>;
 using NativePartitionGroups = std::vector<NativePartitionGroup>;

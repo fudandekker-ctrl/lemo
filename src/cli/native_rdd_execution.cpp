@@ -1,3 +1,5 @@
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/cli/native_rdd_execution.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
@@ -180,22 +182,39 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
     const auto left=join->left(),right=join->right();
     require(left && right && join->context()==left->context() && join->context()==right->context() &&
         join->services()==left->services() && join->services()==right->services(),"native Join mixes query owners");
+    // These local parents are compiled inside the Join region rather than
+    // visited as separate EP regions. Apply the ordinary narrow-chain guards.
+    for(auto input:{join->left_input(),join->right_input()}) {
+        while(const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input)) {
+            unmaterialized(narrow);one_to_one(narrow,narrow->parent());
+            require(narrow->context()==join->context() && narrow->services()==join->services(),
+                "native Join sorted input mixes query owners");
+            input=narrow->parent();
+        }
+    }
     validate_shuffle(left);validate_shuffle(right);
     require(left->hash_binding() && right->hash_binding() &&
         left->hash_binding()->hash().equals(right->hash_binding()->hash()),"native Join requires one qualified Hash family");
-    const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
-    require(physical && (e::CurrentAccess::get().cast<const c::Inner>(physical->join_type()) ||
-        e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type()) || ((e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type()) || e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type())) && physical->build_side()==c::BuildRight)) && !physical->is_skew_join() &&
-        physical->left()->fast_equals(*left->region()) && physical->right()->fast_equals(*right->region()) &&
-        same_attributes(physical->left()->output(),left->region()->output()) &&
-        same_attributes(physical->right()->output(),right->region()->output()),"native Join differs from selected ordinary Inner/LeftOuter/LeftSemi/LeftAnti SHJ");
+    const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledJoin>(join->region());
+    const auto hash=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
+    const auto merge=e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(join->region());
+    require(physical && !physical->is_skew_join() &&
+        ((merge && e::CurrentAccess::get().cast<const c::Inner>(merge->join_type())) ||
+         (hash && (e::CurrentAccess::get().cast<const c::Inner>(hash->join_type()) ||
+            e::CurrentAccess::get().cast<const c::LeftOuter>(hash->join_type()) ||
+            (c::LeftSemiOrAnti::unapply(hash->join_type()) && hash->build_side()==c::BuildRight)))) &&
+        physical->left()->fast_equals(*join->left_input()->region()) &&
+        physical->right()->fast_equals(*join->right_input()->region()) &&
+        same_attributes(physical->left()->output(),join->left_input()->region()->output()) &&
+        same_attributes(physical->right()->output(),join->right_input()->region()->output()) &&
+        e::exchange::ValidateRequirements::validate_node(*physical), "native Join differs from its prepared physical inputs");
     const auto deps=join->dependencies();require(deps->size()==2,"native Join requires two real dependencies");
-    const auto parts=join->partitions(),lp=left->partitions(),rp=right->partitions();
+    const auto parts=join->partitions(),lp=join->left_input()->partitions(),rp=join->right_input()->partitions();
     require(parts->size()==lp->size() && lp->size()==rp->size(),"native Join reducer domain differs");
     for(size_t side=0;side<2;++side) {
         const auto parent=side?right:left;
         const auto dep=std::dynamic_pointer_cast<rdd::OneToOneDependency<duckdb::DataChunk>>(deps->at(side));
-        require(dep && typeid(*dep)==typeid(rdd::OneToOneDependency<duckdb::DataChunk>) && dep->rdd()==parent->native_core(),
+        require(dep && typeid(*dep)==typeid(rdd::OneToOneDependency<duckdb::DataChunk>) && dep->rdd()==(side?join->right_input():join->left_input())->native_core(),
             "native Join dependency is not its actual one-to-one shuffled parent");
         const auto &keys=side?physical->right_keys():physical->left_keys();
         const auto &binding=*parent->hash_binding();
@@ -1528,7 +1547,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 request.kind=p::PhysicalNodeKind::BroadcastJoin;request.broadcast=p::PhysicalBroadcastPorts{1,0};
                 request.selected_node=std::make_shared<p::BroadcastJoinNode>(description,p::BroadcastJoinSpec{std::move(spec),1,0});
             } else if(join_body) {
-                const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
+                const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledJoin>(join->region());
                 p::JoinSpec spec;
                 if(e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type()))spec.type=p::JoinType::LeftSemi;
                 else if(e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type()))spec.type=p::JoinType::LeftAnti;

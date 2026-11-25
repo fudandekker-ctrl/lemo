@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
@@ -173,6 +174,14 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
     auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,build,
         std::any_cast<const NativeBroadcastBuild &>(payload),services_attachment());
     result->validate();return result;
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_merge_join(
+        e::PlanningBorrow<const e::joins::SortMergeJoinExec> node, BatchRDDPtr left, BatchRDDPtr right) const {
+    auto access=e::CurrentAccess::get();
+    auto l=access.cast<const NativeBatchPlanningRDD>(left),r=access.cast<const NativeBatchPlanningRDD>(right);
+    require(l && r && l->context()==context() && r->context()==context() && l->services()==services() && r->services()==services(),
+        "native SMJ backend requires actual same-query inputs");
+    return c::NodeFactory<NativeJoinPlanningRDD>::make(access,node,l,r,services_attachment());
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffled_hash_join(
         e::PlanningBorrow<const e::joins::ShuffledHashJoinExec> node, BatchRDDPtr left, BatchRDDPtr right) const {

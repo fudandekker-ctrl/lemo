@@ -7,7 +7,7 @@ namespace duckdb { class DataChunk; }
 namespace lemo::rdd { template<class T> class RDD; }
 namespace lemo::execution {
 namespace exchange { class ShuffleExchangeExec; class BroadcastExchangeExec; }
-namespace joins { class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
+namespace joins { class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
 namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
 namespace window { class WindowExec; }
 class ProjectExec;
@@ -61,6 +61,9 @@ public:
     }
     virtual BatchRDDPtr broadcast_hash_join(PlanningBorrow<const joins::BroadcastHashJoinExec>, BatchRDDPtr, const std::any &) const {
         throw std::logic_error("BroadcastHashJoin requires its actual native broadcast backend");
+    }
+    virtual BatchRDDPtr sort_merge_join(PlanningBorrow<const joins::SortMergeJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
+        throw std::logic_error("SortMergeJoin requires its native ordered Join backend");
     }
     virtual BatchRDDPtr shuffled_hash_join(PlanningBorrow<const joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
         throw std::logic_error("ShuffledHashJoinExec requires the complete DuckDB Task join backend");

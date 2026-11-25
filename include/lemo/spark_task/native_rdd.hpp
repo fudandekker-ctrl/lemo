@@ -55,6 +55,7 @@ public:
     BatchRDDPtr shuffle_exchange(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;
     std::any broadcast_exchange(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeExec>, BatchRDDPtr) const override;
     BatchRDDPtr broadcast_hash_join(execution::PlanningBorrow<const execution::joins::BroadcastHashJoinExec>, BatchRDDPtr, const std::any &) const override;
+    BatchRDDPtr sort_merge_join(execution::PlanningBorrow<const execution::joins::SortMergeJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
     BatchRDDPtr shuffled_hash_join(execution::PlanningBorrow<const execution::joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
 private:
     BatchRDDPtr narrow(const execution::SparkPlan::Ptr &, BatchRDDPtr, NativeSortBinding::Ptr = {}, NativeLimitBinding::Ptr = {}) const;

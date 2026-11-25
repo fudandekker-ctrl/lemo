@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/spark_task/native_rdd_core.hpp"
@@ -47,6 +48,12 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
                 broadcast->build_side()==c::BuildRight && !broadcast->is_null_aware_anti_join(),
                 "native broadcast region requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight");
             self(self,broadcast->left());self(self,broadcast->right());return;
+        }
+        const auto merge = execution::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node);
+        if (merge) {
+            require(execution::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) && !merge->is_skew_join(),
+                "native SMJ requires ordinary Inner");
+            self(self,merge->left());self(self,merge->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
         require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
@@ -609,16 +616,11 @@ void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::
             output[i]->fast_equals(*first[i]->with_nullability(nullable[i])),
             "native Union output differs from actual first-side identity/nullable merge");
 }
-void qualify_join(const e::joins::ShuffledHashJoinExec &join,
+template<class Join>
+void qualify_join(const Join &join,
         const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &left, const execution::PlanningBorrow<const NativeShuffledPlanningRDD> &right) {
     require(left && right && left->context()==right->context() && left->services()==right->services(),
         "native Join requires its actual same-query shuffled parents");
-    require((execution::CurrentAccess::get().cast<const c::Inner>(join.join_type()) ||
-        execution::CurrentAccess::get().cast<const c::LeftOuter>(join.join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join.join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join.join_type())) && join.build_side()==c::BuildRight)) && !join.is_skew_join(),
-        "native Join RDD currently requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti ShuffledHashJoin");
-    require(join.left()->fast_equals(*left->region()) && join.right()->fast_equals(*right->region()) &&
-        same_attributes(join.left()->output(),left->region()->output()) && same_attributes(join.right()->output(),right->region()->output()),
-        "native Join parents differ from its actual physical children");
     require(e::exchange::ValidateRequirements::validate_node(join), "native Join has unmet physical requirements");
     require(left->hash_binding() && right->hash_binding() &&
         left->hash_binding()->hash().equals(right->hash_binding()->hash()),
@@ -746,23 +748,51 @@ NativeBatchPlanningRDD::Ptr NativeBroadcastJoinPlanningRDD::boundary_rdd() const
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeBroadcastJoinPlanningRDD::source_rdd() const {
     throw std::logic_error("multi-input native broadcast has no singular source RDD");
 }
+namespace {
+execution::PlanningBorrow<const NativeShuffledPlanningRDD> join_shuffle(NativeBatchPlanningRDD::Ptr input) {
+    auto access=e::CurrentAccess::get();
+    while (const auto narrow=access.cast<const NativeNarrowPlanningRDD>(input)) {
+        const auto sort=access.cast<const e::SortExec>(narrow->region());
+        require((sort && !sort->global()) || access.cast<const e::ProjectExec>(narrow->region()) ||
+            access.cast<const e::FilterExec>(narrow->region()), "native SMJ input crossed a nonlocal operator");
+        input=narrow->parent();
+    }
+    auto shuffle=access.cast<const NativeShuffledPlanningRDD>(input);
+    require(bool(shuffle), "native Join requires actual Hash Shuffle lineage");
+    return shuffle;
+}
+}
 NativeJoinPlanningRDD::GCArgs NativeJoinPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
-        execution::SparkPlan::Ptr node, execution::PlanningBorrow<const NativeShuffledPlanningRDD> left,
-        execution::PlanningBorrow<const NativeShuffledPlanningRDD> right, NativePlanningServicesAttachment services) {
-    require(node && left && right, "native Join RDD requires its actual parents and physical node");
-    auto region = access.cast<const execution::joins::ShuffledHashJoinExec>(node->clone());
-    require(bool(region), "native Join RDD requires its actual ShuffledHashJoin region");
-    qualify_join(*region, left, right);
-    require(services.get() == left->services(), "native Join belongs to different Task services");
-    auto core = std::shared_ptr<NativeJoinRDD>(new NativeJoinRDD(left->typed_core(), right->typed_core(), services.get()));
-    return prepare_base(access, region, {left, right}, NativeRDDCoreAttachment(std::move(core)));
+        execution::SparkPlan::Ptr node, Ptr left, Ptr right, NativePlanningServicesAttachment services) {
+    require(node && left && right, "native Join RDD requires actual parents");
+    auto region=node->clone();
+    auto l=join_shuffle(left), r=join_shuffle(right);
+    const auto hash=access.cast<const e::joins::ShuffledHashJoinExec>(region);
+    const auto merge=access.cast<const e::joins::SortMergeJoinExec>(region);
+    require(hash || merge, "native Join requires SHJ or SMJ");
+    if(hash) {
+        require(left==l && right==r && (access.cast<const c::Inner>(hash->join_type()) ||
+            access.cast<const c::LeftOuter>(hash->join_type()) ||
+            (c::LeftSemiOrAnti::unapply(hash->join_type()) && hash->build_side()==c::BuildRight)) && !hash->is_skew_join(),
+            "native SHJ requires ordinary supported Join and direct shuffled parents");
+        qualify_join(*hash,l,r);
+    } else {
+        require(access.cast<const c::Inner>(merge->join_type()) && !merge->is_skew_join(),
+            "native SMJ requires ordinary Inner");
+        qualify_join(*merge,l,r);
+    }
+    require(region->children()[0]->fast_equals(*left->region()) && region->children()[1]->fast_equals(*right->region()) &&
+        same_attributes(region->children()[0]->output(),left->region()->output()) &&
+        same_attributes(region->children()[1]->output(),right->region()->output()), "native Join physical parents differ");
+    require(services.get()==left->services() && services.get()==right->services() && left->context()==right->context(),
+        "native Join belongs to different Task services/context");
+    auto core=std::shared_ptr<NativeJoinRDD>(new NativeJoinRDD(left->native_core(),right->native_core(),services.get()));
+    return prepare_base(access,region,{left,right},NativeRDDCoreAttachment(std::move(core)));
 }
-execution::PlanningBorrow<const NativeShuffledPlanningRDD> NativeJoinPlanningRDD::left() const {
-    return execution::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(inputs()[0]);
-}
-execution::PlanningBorrow<const NativeShuffledPlanningRDD> NativeJoinPlanningRDD::right() const {
-    return execution::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(inputs()[1]);
-}
+NativeBatchPlanningRDD::Ptr NativeJoinPlanningRDD::left_input() const { return e::CurrentAccess::get().cast<const NativeBatchPlanningRDD>(inputs()[0]); }
+NativeBatchPlanningRDD::Ptr NativeJoinPlanningRDD::right_input() const { return e::CurrentAccess::get().cast<const NativeBatchPlanningRDD>(inputs()[1]); }
+execution::PlanningBorrow<const NativeShuffledPlanningRDD> NativeJoinPlanningRDD::left() const { return join_shuffle(left_input()); }
+execution::PlanningBorrow<const NativeShuffledPlanningRDD> NativeJoinPlanningRDD::right() const { return join_shuffle(right_input()); }
 std::shared_ptr<NativeJoinRDD> NativeJoinPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeJoinRDD>(native_core()); }
 NativeBatchPlanningRDD::Ptr NativeJoinPlanningRDD::boundary_rdd() const {
     throw std::logic_error("multi-input native Join has no singular boundary RDD");
