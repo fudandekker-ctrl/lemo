@@ -134,6 +134,8 @@ def export_archive(directory, archive):
 # Fixed upstream declarations for core builtins used by native adapters. Export
 # exact archive bytes, never synthesize ABI declarations or modify a reused kit.
 DUCKDB_CORE_HEADERS = {
+    'core_functions/aggregate/distributive_functions.hpp':
+        'e47fee727f122a04888240814ff68b2b92e0cb4c9da626b842096115a0732dee',
     'core_functions/scalar/generic_functions.hpp':
         'faa66912bf74a219a67bf1cc8b41860f63cb98581f57652e230badff7dca7f80',
     'core_functions/scalar/list_functions.hpp':
