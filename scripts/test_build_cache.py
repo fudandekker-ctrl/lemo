@@ -622,12 +622,12 @@ class Contracts(unittest.TestCase):
         self.assertNotEqual(build_cache.sha(root / 'scripts/grpc-build-recipe.json'),
                          build_cache.LEGACY_GRPC_RECIPE_SHA256)
         self.assertEqual(recipe['project'].format_map({'root': '/project'}),
-                         'cmake_minimum_required(VERSION 3.20)\nproject(cspark_grpc LANGUAGES C CXX)\n'
+                         'cmake_minimum_required(VERSION 3.20)\nproject(lemo_grpc LANGUAGES C CXX)\n'
                          'set(CMAKE_CXX_STANDARD 17)\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\n'
-                         'set(CSPARK_GRPC_INSTALL ON)\ninclude("/project/cmake/GrpcSource.cmake")\n')
+                         'set(LEMO_GRPC_INSTALL ON)\ninclude("/project/cmake/GrpcSource.cmake")\n')
         entry = (root / 'cmake/GrpcSource.cmake').read_text()
-        self.assertIn('if(CSPARK_GRPC_INSTALL)', entry)
-        self.assertIn('set(gRPC_INSTALL ${CSPARK_GRPC_INSTALL}', entry)
+        self.assertIn('if(LEMO_GRPC_INSTALL)', entry)
+        self.assertIn('set(gRPC_INSTALL ${LEMO_GRPC_INSTALL}', entry)
         frontend = (root / 'cmake/Frontend.cmake').read_text()
         self.assertIn('add_custom_target(cspark_pg DEPENDS lemo_pg)', frontend)
         self.assertNotIn('add_custom_target(lemo_pg DEPENDS lemo_pg)', frontend)
