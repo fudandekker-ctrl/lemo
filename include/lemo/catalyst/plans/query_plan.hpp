@@ -100,7 +100,7 @@ public:
     virtual Attributes output() const = 0;
     virtual std::vector<execution::PlanningBorrow<const SortOrder>> output_ordering() const { return {}; }
     AttributeSet output_set() const { return cached_value<0>(&QueryPlan::compute_output_set); }
-    AttributeSet input_set() const {
+    virtual AttributeSet input_set() const {
         if (this->children().size() == 1) return this->children()[0]->output_set();
         std::vector<AttributeSet> sets;
         for (const auto &child : this->children()) sets.push_back(child->output_set());

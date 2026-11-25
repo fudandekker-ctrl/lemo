@@ -151,6 +151,9 @@ if(NOT EXISTS "${LEMO_BOOST_ROOT}/include/boost/multiprecision/cpp_int.hpp" OR
   message(FATAL_ERROR "Prepare pinned Boost headers through scripts/prepare_dev.py or scripts/run_tests.py")
 endif()
 lemo_module(lemo_catalyst_plans
+  src/catalyst/connector/write/write_builder.cpp
+  src/catalyst/plans/logical/v2_write_commands.cpp
+  src/catalyst/plans/logical/resolve_connector_references.cpp
   src/catalyst/plans/logical/dynamic_pruning_subquery.cpp
   src/catalyst/plans/logical/hive_table_relation.cpp
   src/catalyst/plans/logical/event_time_watermark.cpp src/catalyst/plans/logical/range.cpp src/catalyst/plans/logical/empty_relation.cpp src/catalyst/plans/logical/predicate_subquery_pattern.cpp src/catalyst/plans/logical/domain_join.cpp src/catalyst/plans/logical/as_of_join.cpp src/catalyst/plans/logical/transpose.cpp src/catalyst/catalog/catalog_table.cpp src/catalyst/plans/logical/view.cpp src/catalyst/catalog/sql_function.cpp src/catalyst/analysis/sql_function_expression.cpp src/catalyst/analysis/sql_function_node.cpp src/catalyst/analysis/unresolved_inline_table.cpp src/catalyst/analysis/resolved_inline_table.cpp src/catalyst/plans/logical/v2_resolution_plans.cpp src/catalyst/plans/logical/v2_commands.cpp src/catalyst/plans/logical/parameterized_query.cpp src/catalyst/plans/logical/with_window_definition.cpp src/catalyst/analysis/unresolved_relation.cpp src/catalyst/util/case_insensitive_string_map.cpp src/catalyst/plans/normalize_plan.cpp src/catalyst/optimizer/replace_expressions.cpp src/catalyst/planning/patterns.cpp src/catalyst/plans/physical/partitioning.cpp src/catalyst/plans/join_types.cpp src/catalyst/plans/query_plan.cpp src/catalyst/plans/logical/analysis_helper.cpp

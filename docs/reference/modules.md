@@ -22,6 +22,8 @@ DPP 逻辑 `PartitionPruning/CleanupDynamicPruningFilters` 归 `lemo_spark_execu
 
 V2 connector predicate/scalar 描述与 typed V2ExpressionBuilder 归 Catalyst expressions；DataSourceUtils 的计划字段归一/分区拆分及 Strategy 委派归 execution，DPP 保同一公共 Predicate，见[转换 owner](catalyst-expressions.md#v2-expression-builder)。
 
+V2 batch/row-level LP、投影元信息、WriteBuilder 默认委托与纯 connector 引用解析归 Catalyst plans；execution 转换工具委派 pure resolver，无 plans → execution 反链，见[模型 owner](spark-plan.md#v2-batch-write-model)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

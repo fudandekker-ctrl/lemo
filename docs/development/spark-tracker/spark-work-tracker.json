@@ -2084,6 +2084,37 @@
       "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V2-BATCH-WRITE-MODEL",
+      "title": "翻译V2 batch与row-level逻辑写模型依赖包",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V2-BATCH-WRITE-MODEL",
+      "source": "固定v2Commands batch/row-level/Delete源域及WriteBuilder/LogicalWriteInfo/能力/projection/纯引用解析。",
+      "goal": "保字段身份、query/table/analyzed作用域及操作投影合同，源默认builder真实委派。",
+      "acceptance": "逻辑模型与实际DML生产者/物理Task/commit分开验收，不引入JVM或新wire权威。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码待发布，未编译/测试/review。",
+      "next": "同一模型供V2Writes和metadata-delete消费；实际写执行仍后续完整模块。",
+      "note": "query唯一child和source非child字段均Member；inputSet可覆写恢复table绑定域；投影仅metadata，实际计算交DuckDB。源码未编译/测试/新增tests/review，不登记执行闭合。",
+      "documents": [
+        "docs/reference/spark-plan.md#v2-batch-write-model"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V2-PREDICATE-CONVERSION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

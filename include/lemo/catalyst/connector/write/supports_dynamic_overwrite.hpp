@@ -1,0 +1,10 @@
+// Spark 4.0.1, fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e; Apache-2.0.
+#pragma once
+#include "lemo/catalyst/connector/write/write_builder.hpp"
+namespace lemo::catalyst::connector {
+class SupportsDynamicOverwrite : public cppgc::GarbageCollectedMixin {
+public:
+    void Trace(cppgc::Visitor *) const override {}
+    virtual WriteBuilder::Ptr overwrite_dynamic_partitions() const = 0;
+};
+}

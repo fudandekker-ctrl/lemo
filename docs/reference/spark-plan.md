@@ -1028,6 +1028,18 @@ early rules 在限定 read profile 保 SchemaPruning → V1Writes → V2ScanRela
 
 实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 execution SchemaPruning 210 行（SHA256 `a1101ba02061b6f285d944e661af5ee77d8fcd94b7c11416ba022ed61863e630`）、表达式 SchemaPruning 173 行、ProjectionOverSchema 85 行和 SelectedField 157 行全文并核 inventory。SchemaUtils.restoreOriginalOutputNames 复用既有实现。测试源码实读 Catalyst SchemaPruningSuite 25–146、SelectedFieldSuite 62–118/140–167/302–346/437–491、execution SchemaPruningSuite 110–180/305–368/919–1009/1080–1165，覆盖关闭优化、metadata/顺序/大小写、相关子查询、ElementAt 与多个过滤器等主题；未遍读其余 reader fixture，也未运行这些测试。本包只写源码，未编译、测试、新增 tests 或 review，不能登记真实生产扫描裁剪已通过。
 
+<a id="v2-batch-write-model"></a>
+
+## V2 batch 写与 row-level 逻辑模型
+
+固定 v2Commands.scala 的 V2WriteCommand/AppendData/OverwriteByExpression/OverwritePartitionsDynamic、RowLevelWrite/ReplaceData/WriteDelta 与 DeleteFromTable/WithFilters 源域已成组翻译。保 KeepAnalyzedQuery、CTEInChildren、query 唯一普通 child；table/originalTable/analyzedQuery 为受管 Product 字段，不混入查询 child 域。OverwriteByExpression 以原 table.outputSet 声明输入，QueryPlan.inputSet 按固定源恢复 virtual，missingInput 因而能消费其正确绑定域，算法本身未变。
+
+RowLevelOperation/SupportsDelta/RowLevelOperationTable 和投影描述保持 DELETE/UPDATE/MERGE/splitUpdate、row/row-id/metadata schema 与 NULL 资格；Table 能力委派回原对象，不新增元信息或提交权威。投影在此为 schema/ordinal 描述，不复制 ProjectingInternalRow 逐行访问计算；未来真实 Task 仍由 DuckDB 计算。WriteBuilder 默认有真实 managed BuilderWrite 委托 buildForBatch/buildForStreaming，Delta 的 C++ 返回类型边界以 typed buildDelta 适配，不把调用当执行成功。具体 BatchWrite/DataWriter/stream runtime 和提交实现未接。
+
+纯 connector 引用解析从 execution V2ExpressionUtils 下沉为 Catalyst plans 的 resolveConnectorReference(s)，原 execution 工具仅委派；保限定名、ExprId、SQLConf resolver 和错误，不让 RowLevelWrite 反链 execution，也不复制两套解析器。
+
+来源：固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` v2Commands 58–207/213–417/714–731、RowLevelOperationTable 与 row-level projections，以及 WriteBuilder/LogicalWriteInfo/SupportsWrite/Overwrite/Delete 相关 Java/Scala 角色已实际阅读；QueryPlan 的 inputSet/missingInput 原段亦已核读。测试源码实读 DataSourceV2SQLSuite 的 by-name/hidden partition/overwrite、GroupBasedDeleteFromTableSuite 25–55 与 DeltaBasedDeleteFromTableSuite 25–85 的 row/row-id/metadata 投影主题；仅源对照，未运行。本包未编译、测试、新增 tests 或 review，batch 逻辑模型存在不等于 DML 生产者、物理写执行或数据源 provider 已迁移。
+
 <a id="v2-write-distribution-preparation"></a>
 
 ## V2 写入分布与排序准备

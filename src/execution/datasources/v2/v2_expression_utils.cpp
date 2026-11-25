@@ -1,6 +1,7 @@
 // Spark 4.0.1 V2ExpressionUtils.scala resolved conversion; Apache-2.0.
 #include "lemo/execution/datasources/v2/v2_expression_utils.hpp"
 #include "lemo/catalyst/expressions/transform_expression.hpp"
+#include "lemo/catalyst/plans/logical/resolve_connector_references.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include <duckdb/common/identifier.hpp>
@@ -21,23 +22,7 @@ using Query = c::LogicalPlan::Ptr;
 }
 
 Expr resolve_reference(const v2::NamedReference &reference, Query query) {
-    if (!query) throw std::invalid_argument("connector reference requires actual query");
-    const bool sensitive = sql::internal::SQLConf::get()->case_sensitive_analysis();
-    c::AttributeSeq::Resolver resolver = [sensitive](const std::string &left, const std::string &right) {
-        return sensitive ? left == right : duckdb::Identifier(left) == duckdb::Identifier(right);
-    };
-    auto resolved = query->resolve(reference.field_names(), resolver);
-    if (!resolved) {
-        std::string output;
-        for (auto attribute : query->output()) {
-            if (!output.empty()) output += ',';
-            output += attribute->name();
-        }
-        throw c::AnalysisException("_LEGACY_ERROR_TEMP_1137", "42703",
-            {{"name", reference.describe()}, {"outputStr", output}}, c::Origin{},
-            "Cannot resolve " + reference.describe() + " among " + output);
-    }
-    return resolved;
+    return c::resolve_connector_reference(reference, query);
 }
 
 PlanningBorrow<const c::BoundFunction> load_function(Catalog catalog, const std::string &name,
