@@ -25,8 +25,8 @@ void add(uint64_t &sum, uint64_t value) {
 // but cannot retain, borrow or recover it. Statistics contain no AttributeMap.
 class Submission final : public aq::ShuffleExchangeRuntime {
 public:
-    static std::shared_ptr<Submission> create(e::PlanningObjectIdentity key) {
-        auto value = std::shared_ptr<Submission>(new Submission(std::move(key)));
+    static std::shared_ptr<Submission> create(e::PlanningObjectIdentity key, int32_t mappers, int32_t reducers) {
+        auto value = std::shared_ptr<Submission>(new Submission(std::move(key), mappers, reducers));
         value->issued_ = value;
         return value;
     }
@@ -48,18 +48,21 @@ public:
         require(bool(statistics_), "native Shuffle statistics are not materialized");
         return c::Statistics(statistics_->first, statistics_->second, {}, true);
     }
+    int32_t num_mappers(const ShufflePtr &exchange) const override { check(exchange); return mappers_; }
+    int32_t num_partitions(const ShufflePtr &exchange) const override { check(exchange); return reducers_; }
     void statistics(c::BigInt bytes, c::BigInt rows) {
         require(!statistics_, "native Shuffle statistics already settled");
         statistics_.emplace(std::move(bytes), std::move(rows));
     }
 private:
-    explicit Submission(e::PlanningObjectIdentity key)
-        : key_(std::move(key)), signal_(aq::NativeMaterializationSignal::create()) {}
+    explicit Submission(e::PlanningObjectIdentity key, int32_t mappers, int32_t reducers)
+        : key_(std::move(key)), signal_(aq::NativeMaterializationSignal::create()), mappers_(mappers), reducers_(reducers) {}
     void check(const ShufflePtr &exchange) const {
         require(e::CurrentAccess::get().matches_identity(key_, exchange), "foreign native Shuffle runtime");
     }
     const e::PlanningObjectIdentity key_;
     const aq::NativeMaterializationSignal signal_;
+    const int32_t mappers_, reducers_;
     std::weak_ptr<Submission> issued_;
     std::optional<std::pair<c::BigInt, c::BigInt>> statistics_;
 };
@@ -232,7 +235,14 @@ private:
         auto access = e::CurrentAccess::get();
         const auto next_stage = access.local(fields_.get<2>())->next_id();
         Generation value;
-        value.submission = Submission::create(access.identity_key(binding.exchange));
+        const auto &stages = runtime.definition->plan().stages;
+        const auto source = std::find_if(stages.begin(), stages.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
+        require(source != stages.end() && source->tasks.size() <= size_t(INT32_MAX) && binding.buckets <= uint32_t(INT32_MAX),
+            "native AQE Shuffle counts exceed the actual source Int domain");
+        // The original immutable producer layout owns the map count. Attempts,
+        // selected manifests and recovery generations never redefine it.
+        value.submission = Submission::create(access.identity_key(binding.exchange),
+            static_cast<int32_t>(source->tasks.size()), static_cast<int32_t>(binding.buckets));
         c::PlanningFailure::Ptr closed;
         try { throw std::runtime_error("native AQE query closed before Shuffle completion"); }
         catch (...) { closed = c::PlanningFailure::capture_current(access); }

@@ -114,6 +114,7 @@ public:
     bool adaptive_execution_enabled() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
     bool coalesce_shuffle_partitions_enabled() const;
+    bool local_shuffle_reader_enabled() const;
     bool coalesce_partitions_parallelism_first() const;
     int64_t advisory_partition_size_in_bytes() const;
     double non_empty_partition_ratio_for_broadcast_join() const;

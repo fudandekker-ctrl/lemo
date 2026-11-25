@@ -51,6 +51,7 @@ public:
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> adaptive_optimizer_excluded_rules;
     const Entry<int64_t> adaptive_max_shuffled_hash_join_local_map_threshold;
     const Entry<bool> coalesce_partitions_enabled;
+    const Entry<bool> local_shuffle_reader_enabled;
     const Entry<bool> coalesce_partitions_parallelism_first;
     const Entry<int64_t> coalesce_partitions_min_partition_size;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<int32_t>> coalesce_partitions_min_partition_num;
