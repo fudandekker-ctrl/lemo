@@ -10,6 +10,10 @@
 
 源码入口：[PG Query 接管](../../src/frontend/pg/plan_adapter.c)、[owned adapter](../../src/frontend/pg_adapter.cpp)、[原生查询构造](../../src/native_planning/query.cpp)、[统一编译组合](../../src/cli/sql_execution.cpp)。Task 和片段版本以[协议](../reference/protocols/task.md)为准。
 
+### Spark RDD 组合的源码边界
+
+显式 Spark 规划链当前补充 Hash 重分区输入、Union/Coalesce、OneRow/内部零业务列、LIMIT/TopK 边界及 CollectTail，详细准入由 [RDD owner](../reference/rdd-core.md#native-single-shuffled-rdd) 与 [SparkPlan owner](../reference/spark-plan.md#special-limits)维护。Tail 使用 format86/Task96，通用 Coalesce 的同 Task 多父组合使用 Region V4/Task97；新增实现与测试源码未编译或运行，不扩大正常 PG ingress、公开零列结果或完整恢复的验收范围。
+
 ### HDFS SELECT 结果生命周期
 
 PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker 稳定根重启后重开及到期清理；消费关闭不提前删除，读者租约、失败候选、删除重试和额度分别维护。元信息恢复不重跑 SQL。范围不包含 S3/local、显式 LocalFile 调试交付、HA、根盘丢失或旧 PG 游标恢复；配置与容量见[部署指南](../guides/deployment/cluster.md#local--cluster-存储模式)，发布、取消与恢复细节见[结果存储参考](../reference/result-storage.md)。

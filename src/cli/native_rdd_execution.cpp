@@ -116,7 +116,16 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
     const auto physical = e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
     const auto &collect = shuffle->collect_origin();
     const auto &topk = shuffle->take_ordered_origin();
-    require(!(collect && topk) && !(shuffle->range_binding() && (collect || topk)), "native internal Gather has conflicting closed origins");
+    const auto &tail = shuffle->tail_origin();
+    require(unsigned(bool(collect)) + unsigned(bool(topk)) + unsigned(bool(tail)) <= 1 &&
+        !(shuffle->range_binding() && (collect || topk || tail)), "native internal Gather has conflicting closed origins");
+    if (tail) {
+        const auto candidate = e::CurrentAccess::get().cast<const NativeCollectTailPlanningRDD>(parent);
+        require(!physical && shuffle->region()->fast_equals(*tail) && candidate &&
+            candidate->phase_binding()->scope() == NativeCollectTailScope::Candidate,
+            "Tail Gather requires its actual Candidate producer");
+        candidate->phase_binding()->validate(*tail, *candidate->parent());
+    } else
     if (topk) {
         const auto candidate=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(parent);
         require(!physical && shuffle->region()->fast_equals(*topk) && candidate &&
@@ -149,7 +158,7 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
         "native Shuffle does not match its selected physical Exchange");
     require(shuffle->input_schema() == native_rdd_task_output_schema(*parent),
         "native Shuffle input schema differs from its producer output");
-    const auto partitioning = topk ? topk->output_partitioning() : collect ? collect->output_partitioning() : physical->output_partitioning();
+    const auto partitioning = tail ? tail->output_partitioning() : topk ? topk->output_partitioning() : collect ? collect->output_partitioning() : physical->output_partitioning();
     const auto single = e::CurrentAccess::get().cast<const c::SinglePartition>(partitioning);
     const auto hash = e::CurrentAccess::get().cast<const c::HashPartitioning>(partitioning);
     const auto binding = shuffle->hash_binding();
@@ -331,9 +340,10 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             unmaterialized(boundary);
             require(boundary->context()==root->context() && boundary->services()==root->services(),"native RDD lineage mixes query context/services");
             if (const auto coalesced=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(boundary)) {
-                require(current==root && !region.coalesced && native_coalesced_input(*current)==coalesced,
-                    "native Coalesce EP requires its actual deterministic Project/Filter root chain");
+                require(!region.coalesced && native_coalesced_input(*current)==coalesced,
+                    "native Coalesce EP requires its actual Project/Filter chain");
                 coalesced->validate();
+                if (!native_coalesced_source_input(*coalesced)) break;
                 region.coalesced=coalesced;
                 require(physical->children().size()==1 &&
                     physical->children()[0]->fast_equals(*coalesced->parent()->region()) &&
@@ -363,12 +373,13 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 if (e::CurrentAccess::get().cast<const e::ExpandExec>(physical) && boundary != current) break;
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
-                if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) && find_native_partition_input(*current)) {
+                if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) &&
+                        (find_native_partition_input(*current) || find_native_one_row_input(*current))) {
                     narrow->limit_binding()->validate(*e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical),*narrow->parent());
                     region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
                 }
                 if(const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(physical);
-                        sort && find_native_partition_input(*current)) {
+                        sort && (find_native_partition_input(*current) || find_native_one_row_input(*current))) {
                     require(bool(narrow->sort_binding()),"source Sort lost its actual binding");
                     narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),native_rdd_task_output_schema(*narrow->parent()));
                     region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
@@ -378,7 +389,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // A qualified Window consumer retains its actual PP ordering,
                 // but WindowNode only publishes distribution. Compile the complete P/F
                 // chain over its real Window cut without inventing EP input order.
-                if(boundary==current && !find_native_partition_input(*current) && !native_window_input(*current) &&
+                if(boundary==current && !find_native_partition_input(*current) && !find_native_one_row_input(*current) && !native_window_input(*current) &&
                     native_ordered_local_input_mapping(*narrow)) {region.steps.push_back(physical);break;}
                 region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
             }
@@ -401,7 +412,15 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             }
         }
         std::reverse(region.steps.begin(),region.steps.end());
-        if (const auto seed=e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(boundary)) {
+        if (const auto grouped=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(boundary)) {
+            grouped->validate();
+            if (current!=grouped) {
+                gray.erase({scope,&*grouped});path.pop_back();region.parents={scoped_visit(grouped)};
+            } else {
+                require(region.steps.empty(),"native Coalesce body acquired unrelated steps");
+                region.parents={scoped_visit(grouped->parent())};
+            }
+        } else if (const auto seed=e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(boundary)) {
             require(region.parents.empty() && seed->dependencies()->empty() &&
                 seed->region()->output().empty() && seed->get_num_partitions()==1 &&
                 current->get_num_partitions()==1 && seed->partitions()->front()->index()==0,
@@ -478,8 +497,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 region.parents={scoped_visit(hash_reader?hash_reader->parent():window->parent())};
             }
         } else if (const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(boundary)) {
-            require((current==root || (current==united && native_union_input(*root)==united)) &&
-                native_union_input(*current)==united,
+            require(native_union_input(*current)==united,
                 "native Union EP requires its actual deterministic Project/Filter root chain");
             united->validate();
             if(current!=united) {
@@ -519,13 +537,21 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 require(current->region()->output_ordering().empty(),
                     "native TopK consumer ordering requires a qualified immediate input");
                 gray.erase({scope,(topk ? &*topk : nullptr)});path.pop_back();region.parents={scoped_visit(topk)};
-            } else if(const auto reader=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(topk->parent())) {
+            } else if(const auto reader=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(topk->parent());
+                    reader && reader->take_ordered_origin() && reader->take_ordered_origin()->fast_equals(*actual)) {
                 validate_shuffle(reader);
                 // As with FinalAggregate, the actual Shuffle RDD supplies the
                 // read contract; it is not an extra identity computation between
                 // the Candidate Gather and its paired Global TopN consumer.
                 region.parents={scoped_visit(reader->parent())};
             } else if(!find_native_partition_input(*topk->parent()))region.parents={scoped_visit(topk->parent())};
+        } else if (const auto tail=e::CurrentAccess::get().cast<const NativeCollectTailPlanningRDD>(boundary)) {
+            require(current == boundary && region.steps.empty(), "Tail phases cannot acquire unrelated local steps");
+            one_to_one(tail, tail->parent());
+            const auto actual = e::CurrentAccess::get().cast<const e::CollectTailExec>(tail->region());
+            require(actual && tail->phase_binding(), "Tail lost its actual typed phase");
+            tail->phase_binding()->validate(*actual, *tail->parent());
+            region.parents = {scoped_visit(tail->parent())};
         } else if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(boundary)) {
             require(current == boundary && region.steps.empty(), "native Collect phases cannot acquire unrelated local steps");
             one_to_one(collect,collect->parent());
@@ -1140,6 +1166,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const auto &region=lineage[ordinal];
         const auto source=e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(region.boundary);
         const auto &coalesced=region.coalesced;
+        const auto grouped=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(region.boundary);
+        const bool grouped_body=grouped && region.root==grouped;
         const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(region.boundary);
         const bool united_body=united && region.root==united;
         const bool union_after_cutoff=united && !united_body;
@@ -1159,7 +1187,13 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const auto topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(region.boundary);
         const bool topk_body=topk && region.root==topk;
         const bool topk_final=topk_body && topk->phase_binding()->scope()==NativeTakeOrderedScope::Final;
-        const auto topk_shuffle=topk_final?e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(topk->parent()):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+        const auto topk_parent_shuffle=topk_final?e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(topk->parent()):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+        const auto topk_shuffle=topk_parent_shuffle && topk_parent_shuffle->take_ordered_origin() &&
+            topk_parent_shuffle->take_ordered_origin()->fast_equals(*topk->region())?
+            topk_parent_shuffle:e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+        const auto tail=e::CurrentAccess::get().cast<const NativeCollectTailPlanningRDD>(region.boundary);
+        const bool tail_body=tail && region.root==tail;
+        const bool tail_final=tail_body && tail->phase_binding()->scope()==NativeCollectTailScope::Final;
         const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(region.boundary);
         const bool collect_body=collect && region.root==collect;
         const bool collect_final=collect_body && collect->phase_binding()->scope()==NativeCollectLimitScope::Final;
@@ -1193,7 +1227,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         require(!final_aggregate || aggregate_shuffle || local_final_aggregate,
             "native Final lost its actual Shuffle or certified Single Partial domain");
         const bool complete_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Complete;
-        const bool local_after_cutoff=expand_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
+        const bool local_after_cutoff=(grouped && !grouped_body) || expand_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=(
             native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<Schema>{}));
@@ -1209,7 +1243,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             require(inserted.second || same_column(inserted.first->second,column),
                 "native input ExprId is ambiguous across actual producer outputs");
         };
-        if(!united_body && !union_after_cutoff && !expand_after_cutoff)for(const auto parent_index:region.parents) {
+        if(!grouped && !united_body && !union_after_cutoff && !expand_after_cutoff)for(const auto parent_index:region.parents) {
             const auto &parent=outputs.at(parent_index);const auto &attributes=parent.layout->business_attributes();
             for(size_t i=0;i<attributes.size();++i) {
                 // AttributeSeq binds the first occurrence. The complete input
@@ -1227,6 +1261,10 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         InputReferences value_references;
         if(united_body || local_table || range || empty_branch || one_row) {
             value_references.resize(layout->business_attributes().size());
+        } else if(grouped_body) {
+            const auto &parent=outputs.at(region.parents.at(0));
+            for(size_t i=0;i<layout->business_attributes().size();++i)
+                value_references.emplace_back(parent.output.columns.at(parent.layout->business_to_storage().at(i)));
         } else if(window_body) {
             window->validate();
             const auto &binding=*window->window_binding();
@@ -1261,7 +1299,13 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         } else if(!region.steps.empty()) {
             auto current=local_body?local_owner->parent()->region()->output():
                 source?source->region()->output():region.boundary->region()->output();
-            if (expand_after_cutoff) {
+            if (grouped && !grouped_body) {
+                const auto &parent=outputs.at(region.parents.at(0));
+                require(parent.layout->owner()==grouped && same_attributes(current,parent.layout->business_attributes()),
+                    "native Coalesce consumer changed its actual common ordinal layout");
+                for(size_t i=0;i<current.size();++i)
+                    value_references.emplace_back(parent.output.columns.at(parent.layout->business_to_storage().at(i)));
+            } else if (expand_after_cutoff) {
                 require(region.parents.size() == 1 && region.boundary == expand_boundary,
                     "Expand consumer lost its actual computation cutoff");
                 const auto &parent = outputs.at(region.parents[0]);
@@ -1333,13 +1377,74 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             fragment.schema=schema;fragment.source_columns=external.columns;fragment.bindings=input.bindings;
             request.inputs.push_back(std::move(fragment));external_outputs.emplace(producer,external);
         };
+        if(grouped_body) {
+            grouped->validate();
+            require(region.parents.size()==1 && region.steps.empty(),"native Coalesce lost actual parent computation");
+            const auto &parent=outputs.at(region.parents[0]);
+            const bool inputless=grouped->parent()->get_num_partitions()==0;
+            if(inputless) {
+                const p::RegionRef expressions{session,p::RegionId(next_region++)};description.regions.push_back(expressions);
+                request.kind=p::PhysicalNodeKind::Values;
+                request.selected_node=std::make_shared<p::ValuesNode>(description,p::ValuesSpec{expressions,p::SeedMode::Independent,0});
+            } else {
+                // Every original parent pipeline must execute inside its group
+                // Task. A failed fusion is an error, never permission to spill
+                // the narrow dependency into an intermediate materialization.
+                request.require_inline_inputs=true;
+                add_input(0,parent.ref,parent.output,parent.schema,p::ConsumptionDomain::PerPartition);
+                const p::RegionRef expressions{session,p::RegionId(next_region++)};description.regions.push_back(expressions);
+                p::LocalRegionSpec spec;spec.steps.push_back({p::LocalStepKind::Project,expressions});
+                request.kind=p::PhysicalNodeKind::PartitionLocal;
+                request.selected_node=std::make_shared<p::PartitionLocalNode>(description,std::move(spec));
+            }
+            request.node=description;
+            p::NodeValidationContext validation;validation.session=session;
+            validation.resolve_output=[&](p::OutputRef ref)->const p::PhysicalOutput & {
+                const auto found=external_outputs.find(ref);require(found!=external_outputs.end(),"native Coalesce has undeclared producer");
+                return found->second;
+            };
+            request.selected_node->validate(validation);
+            pc::PhysicalComputation computation;computation.id=next_computation++;computation.request=request;
+            const auto &producer=graph.computations.at(parent.computation);
+            require(producer.partitions.size()==size_t(grouped->parent()->get_num_partitions()),"native Coalesce parent computation domain changed");
+            for(const auto &partition:*grouped->partitions()) {
+                const auto group=std::dynamic_pointer_cast<const NativeCoalescedRDDPartition>(partition);
+                require(bool(group),"native Coalesce lost its group partition");
+                pc::ComputationPartition part;part.id=uint32_t(group->index());part.partition_id=part.id;
+                std::vector<uint32_t> slots;
+                for(auto index:group->parent_indices()) {
+                    require(index>=0 && size_t(index)<producer.partitions.size(),"native Coalesce parent index outside actual domain");
+                    PlanInput input;input.producer=ProducerPartition{producer.id,producer.partitions[size_t(index)].id,0,0};
+                    slots.push_back(uint32_t(part.inputs.size()));part.inputs.push_back(std::move(input));
+                }
+                if(!inputless) part.input_ports={{0,std::move(slots),PartitionReadKind::Narrow,0}};
+                part.output_ports={{0,OutputLayout::Single,1,0,0}};computation.partitions.push_back(std::move(part));
+            }
+            task_count+=computation.partitions.size();require(task_count<=max_rdd_partition_entries,"native Coalesce task domain capacity");
+            encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,{},layout});
+            outputs.push_back({{node_id,0},description.outputs.front(),output_schema,graph.computations.size(),layout});
+            graph.execution.result_stage=computation.id;graph.execution.result_port=0;
+            graph.computations.push_back(std::move(computation));continue;
+        }
+        if(united_body && united->parents().empty()) {
+            const p::RegionRef expressions{session,p::RegionId(next_region++)};description.regions.push_back(expressions);
+            request.kind=p::PhysicalNodeKind::Values;
+            request.selected_node=std::make_shared<p::ValuesNode>(description,p::ValuesSpec{expressions,p::SeedMode::Independent,0});
+            request.node=description;
+            p::NodeValidationContext validation;validation.session=session;request.selected_node->validate(validation);
+            pc::PhysicalComputation computation;computation.id=next_computation++;computation.request=request;
+            encodings.emplace(node_id,Encoding{region.root,request.kind,output_schema,request.selected_node,{},layout});
+            outputs.push_back({{node_id,0},description.outputs.front(),output_schema,graph.computations.size(),layout});
+            graph.execution.result_stage=computation.id;graph.execution.result_port=0;
+            graph.computations.push_back(std::move(computation));continue;
+        }
         if(united_body) {
             united->validate();
             require(region.root==united && region.parents.size()==united->parents().size() && region.steps.empty(),
                 "native Union lost its actual root/branch occurrences");
             const auto common_layout=(native_rdd_output_layout(united));
             common_layout->validate(*united,common_layout->storage_schema());
-            require(!common_layout->row_carrier_ordinal() && common_layout->business_to_storage()==layout->business_to_storage(),
+            require(common_layout->business_to_storage()==layout->business_to_storage(),
                 "native Union common output differs from its actual business layout");
             for(size_t side=0;side<region.parents.size();++side) {
                 const auto &parent=outputs.at(region.parents[side]);
@@ -1447,7 +1552,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             } else {
                 const auto &parent=outputs.at(region.parents.at(0));
                 if(shuffle) require(parent.schema==shuffle->input_schema(),"native Shuffle input schema drifted");
-                const auto domain=window_reader?p::ConsumptionDomain::CoPartitioned:(window_body || collect_final || topk_final || local_final_aggregate || single_shuffle_final || (complete_aggregate && region.root->get_num_partitions()==1)) ? p::ConsumptionDomain::Complete : (final_aggregate || complete_aggregate) ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
+                const auto domain=window_reader?p::ConsumptionDomain::CoPartitioned:(window_body || collect_final || tail_final || topk_final || local_final_aggregate || single_shuffle_final || (complete_aggregate && region.root->get_num_partitions()==1)) ? p::ConsumptionDomain::Complete : (final_aggregate || complete_aggregate) ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
@@ -1585,11 +1690,27 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     spec.order.keys.push_back({{input.producer,ordinal,column.value},!order->direction().is_ascending(),
                         order->null_ordering().is_nulls_first(),fact->second.comparison});
                 }
-                NativeTopNContract native_topn{topk_final?NativeTopNRole::Global:NativeTopNRole::Local,
-                    *spec.slice.limit,spec.slice.offset,{}};
-                for(const auto &key:spec.order.keys)native_topn.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});
-                request.topn=std::move(native_topn);
-                request.kind=p::PhysicalNodeKind::TopN;request.selected_node=std::make_shared<p::TopNNode>(description,spec);
+                if (certificate.orders().empty()) {
+                    // Empty Ordering has no key contract. Preserve the actual
+                    // Candidate/Final slice; the native Final also evaluates
+                    // the original projection once after selecting its rows.
+                    request.kind=p::PhysicalNodeKind::Limit;
+                    request.selected_node=std::make_shared<p::LimitNode>(description,spec.slice);
+                } else {
+                    NativeTopNContract native_topn{topk_final?NativeTopNRole::Global:NativeTopNRole::Local,
+                        *spec.slice.limit,spec.slice.offset,{}};
+                    for(const auto &key:spec.order.keys)native_topn.keys.push_back({key.value.ordinal,key.descending,key.nulls_first});
+                    request.topn=std::move(native_topn);
+                    request.kind=p::PhysicalNodeKind::TopN;request.selected_node=std::make_shared<p::TopNNode>(description,spec);
+                }
+            } else if(tail_body) {
+                const auto actual=e::CurrentAccess::get().cast<const e::CollectTailExec>(tail->region());
+                require(bool(actual), "Tail phase lost its physical owner");
+                tail->phase_binding()->validate(*actual, *tail->parent());
+                p::SliceSpec spec; spec.limit=uint64_t(actual->limit()); spec.from_end=true;
+                spec.role=tail_final?p::SliceRole::GlobalFinal:p::SliceRole::LocalCandidate;
+                request.kind=p::PhysicalNodeKind::Limit;
+                request.selected_node=std::make_shared<p::LimitNode>(description, spec);
             } else if(collect_body) {
                 const auto &certificate=*collect->phase_binding();
                 const auto actual=e::CurrentAccess::get().cast<const e::CollectLimitExec>(collect->region());
@@ -1846,6 +1967,11 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,
                 outputs.at(region.parents[0]).schema,e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent)?
                     NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
+        } else if(tail_body) {
+            const auto parent=tail->parent();
+            selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,
+                outputs.at(region.parents[0]).schema,e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent)?
+                    NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary}}};
         } else if(collect_body) {
             const auto parent=collect->parent();
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,outputs.at(region.parents[0]).schema,
@@ -1957,7 +2083,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(encoding.root);
             auto expected_layout=encoding.layout;
             NativeRDDCompiledRegion compiled;
-            if(united) {
+            if(united && !united->parents().empty()) {
                 united->validate();
                 require(encoding.kind==p::PhysicalNodeKind::UnionAll && selected.union_phase && selected.inputs.size()==1 &&
                     selected.node.regions.empty() && selected.node.outputs.size()==1 &&
@@ -1989,7 +2115,12 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 }
             } else {
                 require(!selected.union_phase && selected.output_schema==encoding.schema,"native encoder changed selected storage schema/phase");
-                if(encoding.aggregate!=AggregateEncoding::None) {
+                if(united && united->parents().empty()) {
+                    compiled=compile_native_union_concat(*united,encoding.schema);
+                } else if(const auto grouped=e::CurrentAccess::get().cast<const NativeCoalescedPlanningRDD>(encoding.root);
+                        grouped && !native_coalesced_source_input(*grouped)) {
+                    compiled=compile_native_coalesced_output(*grouped,encoding.schema);
+                } else if(encoding.aggregate!=AggregateEncoding::None) {
                     const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(encoding.root);
                     require(aggregate && aggregate->phase_binding()->is_sort_aggregate(),"native aggregate encoder lost its actual SortAggregate");
                     if(encoding.aggregate==AggregateEncoding::Core && encoding.keyed==KeyedEncoding::Chain)

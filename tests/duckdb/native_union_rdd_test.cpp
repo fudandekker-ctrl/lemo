@@ -235,20 +235,38 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         auto foreign=test::native_rdd::backend(Services::create(host));
         rejects([&]{foreign->union_all(node,{actual->parents()[0],actual->parents()[1],actual->parents()[2]});},"another query");
         rejects([&]{backend->union_all(node,{actual->parents()[1],actual->parents()[1],actual->parents()[2]});},"physical child occurrence");
-        rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{first}),{actual->parents()[0]});},"2..128");
+        auto singleton=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
+            test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{first}),{actual->parents()[0]}));
+        check(singleton && singleton->get_num_partitions()==actual->parents()[0]->get_num_partitions(),
+            "single-child Union changed its actual partition domain");
+        auto no_children=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
+            test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{}),{}));
+        check(no_children && no_children->get_num_partitions()==0 && no_children->dependencies()->empty(),
+            "empty Union invented partitions/dependencies");
+        const auto empty_union_fragment=compile_native_union_concat(*no_children);
+        check(empty_union_fragment.ports.empty() && empty_union_fragment.computation->fragment().sources.empty(),
+            "empty Union invented an external source");
         auto empty=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},first);
         auto zero=backend->project(empty,actual->parents()[0]);
-        rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{empty,empty}),{zero,zero});},"nonzero business");
+        auto zero_union=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
+            test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{empty,empty}),{zero,zero}));
+        check(zero_union && zero_union->get_num_partitions()==2*zero->get_num_partitions() &&
+            compile_native_union_branch(*zero_union,0).output_layout->row_carrier_ordinal()==0,
+            "zero-column Union lost row cardinality storage");
         const auto source_output=actual->parents()[0]->region()->output();
         auto random=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
             test::native_rdd::make<c::Alias>(c::Rand::from_seed(7),"random"),source_output[1]},actual->parents()[0]->region());
         auto nondeterministic=backend->project(random,actual->parents()[0]);
-        rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{random,random}),
-            {nondeterministic,nondeterministic});},"deterministic Project/Filter");
+        auto random_union=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
+            test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{random,random}),{nondeterministic,nondeterministic}));
+        check(random_union && random_union->parents().size()==2,
+            "Union lost separate nondeterministic parent occurrences");
         auto count=test::native_rdd::make<e::CollectLimitExec>(2,actual->parents()[0]->region());
         auto collected=backend->collect_limit(count,actual->parents()[0]);
-        rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{count,count}),{collected,collected});},
-            "fixed-source Project/Filter");
+        auto collect_union=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
+            test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{count,count}),{collected,collected}));
+        check(collect_union && collect_union->get_num_partitions()==2,
+            "Union of Collect results changed independent occurrence domains");
         auto projected_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
             test::native_rdd::make<c::Alias>(source_output[1],"duplicate"),test::native_rdd::make<c::Alias>(source_output[0],"duplicate")},
             actual->parents()[0]->region());
@@ -355,7 +373,9 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
             test::native_rdd::make<c::Alias>(c::Rand::from_seed(31),"random")},actual->region());
         rejects([&]{backend->project(upper_random,actual);},"deterministic Project/Filter consumers");
         auto upper_limit=test::native_rdd::make<e::LocalLimitExec>(1,final->region());
-        rejects([&]{backend->limit(upper_limit,final);},"Project/Filter consumers");
+        auto union_limit=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(upper_limit,final));
+        check(union_limit && union_limit->parent()==final && !native_union_input(*union_limit),
+            "upper Limit was moved through Union occurrence boundaries");
         rejects([&]{foreign->project(direct_node,actual);},"same-query parent");
         auto empty_consumer_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNull>(output[0]),actual->region());
         auto empty_consumer=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(empty_consumer_node,actual));
@@ -443,8 +463,10 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
     auto bool_parent=backend->project(bool_field,actual->parents()[0]);
     rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{actual->parents()[0]->region(),bool_field}),
         {actual->parents()[0],bool_parent});},"aligned native types");
-    rejects([&]{backend->union_all(test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{actual->region(),actual->region()}),
-        {actual,actual});},"fixed-source Project/Filter");
+    auto nested=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
+        test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{actual->region(),actual->region()}),{actual,actual}));
+    check(nested && nested->get_num_partitions()==2*actual->get_num_partitions(),
+        "nested Union changed repeated branch multiplicity");
     const auto before_export=services->compilations;
     auto core=test::native_rdd::export_core<NativeUnionRDD>(actual);
     check(services->compilations==before_export,"Union refusal-domain export compiled a new direct execution domain");

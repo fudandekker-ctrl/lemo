@@ -179,6 +179,22 @@ void verify_execution_region_planning(const TableCatalog &tables) {
     auto direct = c::plan_execution_regions(graph, proofs);
     check(direct.groups() == selected.groups() && direct.owner(1) == selected.owner(1),
         "proof selector diverged from Prepared adapter");
+    {
+        auto grouped = graph;
+        auto &consumer = grouped.computations[1];
+        consumer.request.require_inline_inputs = true;
+        auto &task = consumer.partitions[0];
+        task.inputs.push_back(consumer.partitions[1].inputs.front());
+        task.input_ports[0].inputs.push_back(1);
+        consumer.partitions.resize(1);
+        check(c::plan_execution_regions(grouped, proofs).groups().size() == 1,
+            "many-to-one narrow parents became materialized Tasks");
+        grouped.computations[0].exchanges.push_back({1,0,ExchangeKind::Gather,1,0});
+        bool refused = false;
+        try { (void)c::plan_execution_regions(grouped,proofs); }
+        catch (const std::invalid_argument &) { refused = true; }
+        check(refused,"required native concatenation silently crossed an Exchange writer");
+    }
     const p::NodeId producer_node(901), consumer_node(902);
     auto dependent = graph;
     dependent.traces.push_back({producer_node, 1});

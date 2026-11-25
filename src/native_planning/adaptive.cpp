@@ -8,11 +8,16 @@ std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragme
     if(!checked)throw std::invalid_argument("missing checked adaptive computation");
     const auto &original=checked->fragment();
     const auto &program=checked->region();
+    if (program && program->version >= 4) return {};
     const auto &join = program ? program->nodes.front().fragment : original;
     if (join.partitioning.scope != NativePartitionScope::HashJoin ||
         join.partitioning.keys.size() != 2) return {};
     if (program) for (size_t i = 0; i < program->nodes.size(); ++i) {
         const auto &node = program->nodes[i];
+        // V4 may concatenate distinct original partition recipes. The current
+        // adaptive join template only rewrites one fixed input per port.
+        if (node.partition_id || node.computation_identity ||
+            std::any_of(node.inputs.begin(),node.inputs.end(),[](const auto &input) { return !input.nodes.empty(); })) return {};
         if (!i) {
             for (const auto &input : node.inputs)
                 if (!input.external || input.node || input.read_group) return {};

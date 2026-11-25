@@ -35,7 +35,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         if (execution::CurrentAccess::get().cast<const e::datasources::v2::BatchScanExec>(node) ||
             execution::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(node)) { result.push_back(node); return; }
         if(const auto union_node=execution::CurrentAccess::get().cast<const e::UnionExec>(node)) {
-            require(union_node->children().size()>=2,"native Union requires multiple actual physical children");
+            require(union_node->children().size()<=128,"native Union exceeds the supported physical child domain");
             for(const auto &child:union_node->children())self(self,child);
             return;
         }
@@ -61,7 +61,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             self(self,merge->left());self(self,merge->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectTailExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
             (join && (execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) ||
                 execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions");
@@ -94,15 +94,22 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                  (!access.cast<const execution::SortExec>(region)->global() ||
                   (inputs[i]->get_num_partitions()>0 && inputs[i]->region()->output_partitioning()->satisfies(
                     *access.cast<const execution::SortExec>(region)->required_child_distribution()[0])))) ||
-                bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) ||
+                bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::CollectTailExec>(region)) ||
+                bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) ||
+                bool(access.cast<const execution::UnionExec>(region)) || bool(access.cast<const execution::CoalesceExec>(region)) ||
                 (access.cast<const execution::exchange::ShuffleExchangeExec>(region) &&
                  (access.cast<const catalyst::SinglePartition>(region->output_partitioning()) ||
+                  access.cast<const catalyst::HashPartitioning>(region->output_partitioning()) ||
                   access.cast<const catalyst::RangePartitioning>(region->output_partitioning())) &&
                  !access.cast<const NativeCollectLimitPlanningRDD>(inputs[i])),
-                "partition input supports actual P/F, Limit or Single Exchange consumers only");
+                "partition input requires a qualified narrow, collection or Exchange consumer");
         if (find_native_one_row_input(*inputs[i]))
-            require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)),
-                "OneRowRelation supports actual Project/Filter consumers only");
+            require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
+                bool(access.cast<const execution::BaseLimitExec>(region)) || bool(access.cast<const execution::SortExec>(region)) ||
+                bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::CollectTailExec>(region)) ||
+                bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) || bool(access.cast<const execution::UnionExec>(region)) ||
+                bool(access.cast<const execution::CoalesceExec>(region)) || bool(access.cast<const execution::exchange::ShuffleExchangeExec>(region)),
+                "OneRowRelation requires a qualified row-domain consumer");
         auto member = access.member(input);
         if (dependencies->at(i)->rdd_node() != inputs[i]->native_core())
             throw std::invalid_argument("native planning input does not name its actual dependency occurrence");
@@ -235,29 +242,37 @@ NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlannin
 }
 execution::PlanningBorrow<const NativeOneRowPlanningRDD> find_native_one_row_input(const NativeBatchPlanningRDD &root) {
     auto current=root.self();
-    while(const auto narrow=execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current)) {
-        if(!execution::CurrentAccess::get().cast<const execution::ProjectExec>(narrow->region()) &&
-           !execution::CurrentAccess::get().cast<const execution::FilterExec>(narrow->region()))return {};
+    auto access=execution::CurrentAccess::get();
+    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
+        if(!access.cast<const execution::ProjectExec>(narrow->region()) &&
+           !access.cast<const execution::FilterExec>(narrow->region()) &&
+           !access.cast<const execution::BaseLimitExec>(narrow->region()) &&
+           !access.cast<const execution::SortExec>(narrow->region()))return {};
         current=narrow->parent();
     }
-    return execution::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(current);
+    return access.cast<const NativeOneRowPlanningRDD>(current);
 }
 NativeEmptyPlanningRDD::GCArgs NativeEmptyPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, NativePlanningServicesAttachment services, Ptr parent) {
     const auto collect=access.cast<const execution::CollectLimitExec>(node);
     if (collect) {
-        require(!parent || !find_native_one_row_input(*parent), "OneRowRelation supports actual Project/Filter consumers only");
         require(parent && parent->context()==services.context() && parent->services()==services.get() &&
             collect->child()->fast_equals(*parent->region()) &&
-            (collect->limit()==0 || parent->get_num_partitions()==0), "native empty Collect has no actual empty branch");
+            ((collect->limit() >= 0 && collect->offset() >= collect->limit()) || parent->get_num_partitions()==0), "native empty Collect has no actual empty branch");
     } else if(const auto topk=access.cast<const execution::TakeOrderedAndProjectExec>(node)) {
         require(parent && parent->context()==services.context() && parent->services()==services.get() &&
-            !find_native_one_row_input(*parent) && parent->get_num_partitions()==0 &&
+            (topk->offset() >= topk->limit() || parent->get_num_partitions()==0) &&
             topk->child()->fast_equals(*parent->region()), "native empty TopK has no actual zero-partition input");
         NativeTakeOrderedBinding::validate_source(*topk,*parent);
+    } else if (const auto tail=access.cast<const execution::CollectTailExec>(node)) {
+        require(parent && parent->context()==services.context() && parent->services()==services.get() &&
+            tail->child()->fast_equals(*parent->region()) &&
+            (tail->limit()==0 || parent->get_num_partitions()==0),
+            "native empty Tail has no actual empty branch");
     } else require(bool(access.cast<const execution::EmptyRelationExec>(node)), "native empty leaf has no source proof");
     auto core=std::shared_ptr<NativeEmptyRDD>(new NativeEmptyRDD(services.context(),services.get(),
-        bool(collect) || bool(access.cast<const execution::TakeOrderedAndProjectExec>(node))));
+        bool(collect) || bool(access.cast<const execution::TakeOrderedAndProjectExec>(node)) ||
+        bool(access.cast<const execution::CollectTailExec>(node))));
     auto base=prepare_base(access,node->clone(),{},NativeRDDCoreAttachment(std::move(core)));
     std::get<3>(base).clear();
     return base;
@@ -488,12 +503,23 @@ namespace {
 void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr region,
         NativeBatchPlanningRDD::Ptr parent, NativeHashShuffleBinding::Ptr hash_binding, NativeRangeShuffleBinding::Ptr range_binding,
         execution::PlanningBorrow<const execution::CollectLimitExec> collect,
-        execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> topk, const std::shared_ptr<NativeShuffledRDD> &core) {
+        execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> topk, execution::PlanningBorrow<const execution::CollectTailExec> tail,
+        const std::shared_ptr<NativeShuffledRDD> &core) {
     const auto &dependency = core->dependency(); const auto &handle = core->handle();
     require(handle && dependency->rdd() == parent->native_core() && core->services() == parent->services(),
         "native Gather parent identity differs");
     handle->validate(dependency);
-    require(!(collect && topk) && !(range_binding && (collect || topk)),"conflicting native Shuffle origins");
+    require(unsigned(bool(collect)) + unsigned(bool(topk)) + unsigned(bool(tail)) <= 1 &&
+        !(range_binding && (collect || topk || tail)), "conflicting native Shuffle origins");
+    if (tail) {
+        auto candidate = access.cast<const NativeCollectTailPlanningRDD>(parent);
+        require(candidate && candidate->phase_binding()->scope() == NativeCollectTailScope::Candidate &&
+            region->fast_equals(*tail) && parent->get_num_partitions() > 1 && !hash_binding &&
+            dynamic_cast<const rdd::ConstantPartitioner *>(dependency->partitioner().get()) && handle->num_partitions() == 1,
+            "Tail internal Single Shuffle differs");
+        candidate->phase_binding()->validate(*tail, *candidate->parent());
+        return;
+    }
     if (topk) {
         auto candidate = access.cast<const NativeTakeOrderedPlanningRDD>(parent);
         require(candidate && candidate->phase_binding()->scope() == NativeTakeOrderedScope::Candidate &&
@@ -543,21 +569,25 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
     auto region = node->clone();
     execution::PlanningBorrow<const execution::CollectLimitExec> collect;
     execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> topk;
+    execution::PlanningBorrow<const execution::CollectTailExec> tail;
     if (const auto value = std::get_if<execution::PlanningBorrow<const execution::CollectLimitExec>>(&origin)) collect = *value;
     if (const auto value = std::get_if<execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>>(&origin)) topk = *value;
+    if (const auto value = std::get_if<execution::PlanningBorrow<const execution::CollectTailExec>>(&origin)) tail = *value;
+    auto stored_tail = access.member(tail);
     auto stored_hash = access.member(hash);
     auto stored_collect = access.member(collect);
     auto stored_topk = access.member(topk);
     auto stored_range = access.member(range);
     auto schema = native_rdd_task_output_schema(*parent);
     auto core = std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(parent->native_core(), std::move(dependency), services.get(), std::move(schema)));
-    validate_shuffle(access, region, parent, hash, range, collect, topk, core);
-    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_hash, stored_collect, stored_topk,stored_range}};
+    validate_shuffle(access, region, parent, hash, range, collect, topk, tail, core);
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_hash, stored_collect, stored_topk,stored_range,stored_tail}};
 }
 NativeBatchPlanningRDD::Ptr NativeShuffledPlanningRDD::parent() const { return actual_parent(*this); }
 std::shared_ptr<NativeShuffledRDD> NativeShuffledPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeShuffledRDD>(native_core()); }
 NativeHashShuffleBinding::Ptr NativeShuffledPlanningRDD::hash_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
 NativeRangeShuffleBinding::Ptr NativeShuffledPlanningRDD::range_binding() const { return execution::CurrentAccess::get().local(fields_.get<3>()); }
+execution::PlanningBorrow<const execution::CollectTailExec> NativeShuffledPlanningRDD::tail_origin() const { return execution::CurrentAccess::get().local(fields_.get<4>()); }
 execution::PlanningBorrow<const execution::CollectLimitExec> NativeShuffledPlanningRDD::collect_origin() const { return execution::CurrentAccess::get().local(fields_.get<1>()); }
 execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> NativeShuffledPlanningRDD::take_ordered_origin() const { return execution::CurrentAccess::get().local(fields_.get<2>()); }
 const std::shared_ptr<NativeBatchShuffleDependency> &NativeShuffledPlanningRDD::dependency() const { return typed_core()->dependency(); }
@@ -574,12 +604,12 @@ namespace {
 void qualify_coalesce_input(const e::CoalesceExec &node,const execution::PlanningBorrow<const NativeBatchPlanningRDD> &parent,
         const std::shared_ptr<const NativeRDDPlanningServices> &services,const std::shared_ptr<SparkContext> &context) {
     require(node.num_partitions()>0,"native Coalesce requires a positive requested partition count");
-    require(parent && parent->services()==services && parent->context()==context && !parent->partitioner(),
-        "native Coalesce parent belongs to another query or has a partitioner");
+    require(parent && parent->services()==services && parent->context()==context,
+        "native Coalesce parent belongs to another query");
     require(node.children().size()==1 && node.child()->fast_equals(*parent->region()) &&
         same_attributes(node.child()->output(),parent->region()->output()) &&
-        same_attributes(node.output(),parent->region()->output()) && !node.output().empty() &&
-        node.output_ordering().empty(),"native Coalesce requires its actual nonzero-output physical child");
+        same_attributes(node.output(),parent->region()->output()) &&
+        node.output_ordering().empty(),"native Coalesce requires its actual physical child");
     if(node.num_partitions()==1) require(bool(execution::CurrentAccess::get().cast<const c::SinglePartition>(node.output_partitioning())),
         "native Coalesce lost its requested SinglePartition");
     else {
@@ -587,97 +617,36 @@ void qualify_coalesce_input(const e::CoalesceExec &node,const execution::Plannin
         require(unknown && unknown->num_partitions()==node.num_partitions(),"native Coalesce lost its requested unknown partitioning");
     }
     const auto parts=parent->partitions();
-    require(!parts->empty() && parts->size()<=size_t(INT32_MAX),"native Coalesce zero-partition parent is not yet supported");
-    auto leaf = parent;
-    while (const auto narrow = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
-        require(bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region())) ||
-            bool(execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region())),
-            "native Coalesce supports actual fixed-source Project/Filter parents only");
-        for(const auto &expression:narrow->region()->expressions())require(expression && expression->deterministic(),
-            "native Coalesce requires deterministic Project/Filter parents");
-        const auto deps=narrow->dependencies();
-        require(deps->size()==1 && bool(std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front())) &&
-            deps->front()->rdd_node()==narrow->parent()->native_core() && narrow->services()==services && narrow->context()==context &&
-            *narrow->partitions()==*narrow->parent()->partitions(),"native Coalesce Project/Filter lost its actual narrow partition domain");
-        leaf = narrow->parent();
-    }
-    require(execution::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(leaf) && leaf->services()==services && leaf->context()==context &&
-        *leaf->partitions()==*parts,"native Coalesce supports its actual fixed-source partition domain only");
-    for(size_t i=0;i<parts->size();++i) {
-        require(parts->at(i) && parts->at(i)->index()==int32_t(i),"native Coalesce requires actual contiguous parent partitions");
-        require(parent->preferred_locations(*parts->at(i)).empty() && leaf->preferred_locations(*parts->at(i)).empty(),"native Coalesce locality policy is not yet qualified");
-    }
-    const auto layout=native_rdd_output_layout(parent);layout->validate(*parent,native_rdd_task_output_schema(*parent));
-    require(same_attributes(layout->business_attributes(),node.output()) && !layout->row_carrier_ordinal(),
-        "native Coalesce requires the actual complete nonzero business output");
+    require(parts->size()<=size_t(INT32_MAX),"native Coalesce parent partition domain overflow");
+    for(size_t i=0;i<parts->size();++i)
+        require(parts->at(i) && parts->at(i)->index()==int32_t(i),
+            "native Coalesce requires actual contiguous parent partitions");
+    const auto layout=native_rdd_output_layout(parent);
+    layout->validate(*parent,native_rdd_task_output_schema(*parent));
+    require(same_attributes(layout->business_attributes(),node.output()),
+        "native Coalesce requires its actual complete business output");
 }
 void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::PlanningBorrow<const NativeBatchPlanningRDD>> &parents,
         const std::shared_ptr<const NativeRDDPlanningServices> &services,const std::shared_ptr<SparkContext> &context) {
-    require(parents.size()>=2 && parents.size()<=128 && node.children().size()==parents.size(),
-        "native Union requires 2..128 actual parent occurrences");
+    require(parents.size()<=128 && node.children().size()==parents.size(),
+        "native Union requires at most 128 actual parent occurrences");
     const auto output=node.output();
-    require(!output.empty() && output.size()<=10000 && node.output_ordering().empty() &&
+    require(output.size()<=10000 && node.output_ordering().empty() &&
         bool(execution::CurrentAccess::get().cast<const c::UnknownPartitioning>(node.output_partitioning())),
-        "native Union requires its nonzero business/unknown-partitioning output");
+        "native Union requires its actual business/unknown-partitioning output");
     std::vector<bool> nullable(output.size(),false);
     int64_t count=0;
     for(size_t side=0;side<parents.size();++side) {
         const auto &parent=parents[side];
-        require(parent && parent->services()==services && parent->context()==context && !parent->partitioner(),
-            "native Union parent belongs to another query or has a partitioner");
+        require(parent && parent->services()==services && parent->context()==context,
+            "native Union parent belongs to another query");
         require(node.children()[side]->fast_equals(*parent->region()) &&
             same_attributes(node.children()[side]->output(),parent->region()->output()),
             "native Union parent differs from its actual physical child occurrence");
-        auto leaf = parent;
-        while (const auto narrow = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
-            require(bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region())) ||
-                bool(execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region())),
-                "native Union supports actual fixed-source Project/Filter branches only");
-            for(const auto &expression:narrow->region()->expressions())
-                require(expression && expression->deterministic(),
-                    "native Union requires deterministic Project/Filter branches");
-            const auto dependencies=narrow->dependencies();
-            require(dependencies->size()==1 &&
-                bool(std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front())) &&
-                dependencies->front()->rdd_node()==narrow->parent()->native_core() &&
-                narrow->services()==services && narrow->context()==context,
-                "native Union Project/Filter branch lost its actual narrow dependency");
-            leaf = narrow->parent();
-        }
-        if (const auto final = execution::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(leaf)) {
-            const auto binding = final->phase_binding();
-            require(binding && binding->phase() == c::AggregateMode::Final && !binding->is_sort_aggregate() &&
-                binding->group_input_ordinals().size() <= 1, "native Union requires qualified ordinary COUNT Final");
-            for (const auto &call : binding->request().aggregate_expressions)
-                require(!call->is_distinct() && !call->filter() &&
-                    native_count_role(*call->aggregate_function()) != NativeCountRole::None,
-                    "native Union aggregate branches require actual native COUNT");
-            const auto shuffle = execution::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(final->parent());
-            const auto partial = shuffle ? execution::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(shuffle->parent()) :
-                execution::PlanningBorrow<const NativeAggregatePlanningRDD>{};
-            require(partial && partial->phase_binding()->phase() == c::AggregateMode::Partial &&
-                partial->phase_binding()->states().size() == binding->states().size(),
-                "native Union COUNT lost its actual Partial/Shuffle producer");
-            for(size_t i=0;i<binding->states().size();++i)
-                require(binding->states()[i]->equals(*partial->phase_binding()->states()[i]),
-                    "native Union COUNT state differs from actual Partial");
-            leaf = partial->parent();
-            while (const auto narrow = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
-                require(execution::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region()) ||
-                    execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region()),
-                    "native Union COUNT requires fixed-source P/F input");
-                for (const auto &expression : narrow->region()->expressions())
-                    require(expression && expression->deterministic(), "native Union COUNT requires deterministic input");
-                leaf = narrow->parent();
-            }
-        }
-        require(bool(execution::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(leaf)),
-            "native Union supports fixed-source P/F or ordinary COUNT branches only");
         const auto attributes=parent->region()->output();
         const auto layout=native_rdd_output_layout(parent);
         layout->validate(*parent,native_rdd_task_output_schema(*parent));
-        require(attributes.size()==output.size() && same_attributes(layout->business_attributes(),attributes) &&
-            !layout->row_carrier_ordinal(),"native Union requires each actual complete business output");
+        require(attributes.size()==output.size() && same_attributes(layout->business_attributes(),attributes),"native Union requires each actual complete business output");
         for(size_t i=0;i<output.size();++i) {
             require(attributes[i] && output[i] && attributes[i]->resolved() && output[i]->resolved() &&
                 attributes[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
@@ -686,15 +655,15 @@ void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::
             nullable[i]=nullable[i] || attributes[i]->nullable();
         }
         const auto partitions=parent->partitions();
-        require(!partitions->empty() && partitions->size()<=size_t(INT32_MAX),
-            "native Union zero-partition parent is not yet supported");
+        require(partitions->size()<=size_t(INT32_MAX),
+            "native Union parent partition domain overflow");
         for(size_t i=0;i<partitions->size();++i)
             require(partitions->at(i) && partitions->at(i)->index()==int32_t(i),
                 "native Union requires each actual contiguous parent partition domain");
         count+=int64_t(partitions->size());
         require(count<=INT32_MAX,"native Union partition domain exceeds its signed index contract");
     }
-    const auto first=parents.front()->region()->output();
+    const auto first=parents.empty()?e::SparkPlan::Attributes{}:parents.front()->region()->output();
     for(size_t i=0;i<output.size();++i)
         require(output[i]->nullable()==nullable[i] &&
             output[i]->fast_equals(*first[i]->with_nullability(nullable[i])),
@@ -915,7 +884,7 @@ NativeCoalescedPlanningRDD::GCArgs NativeCoalescedPlanningRDD::prepare(execution
     qualify_coalesce_input(*region, parent, services.get(), services.context());
     auto core = std::shared_ptr<NativeCoalescedRDD>(new NativeCoalescedRDD(parent->native_core(), services.get(), std::move(groups)));
     core->validate_groups();
-    require(core->get_num_partitions() == std::min(region->num_partitions(), parent->get_num_partitions()),
+    require(core->get_num_partitions() == (parent->get_num_partitions()==0 && region->num_partitions()==1 ? 1 : std::min(region->num_partitions(), parent->get_num_partitions())),
         "native Coalesce grouping count differs from its actual requested/parent domain");
     return prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core)));
 }
@@ -926,10 +895,12 @@ void NativeCoalescedPlanningRDD::validate() const {
     require(bool(node), "native Coalesce requires its actual CoalesceExec owner");
     qualify_coalesce_input(*node, parent(), services(), context());
     typed_core()->validate_groups();
-    require(get_num_partitions() == std::min(node->num_partitions(), parent()->get_num_partitions()),
+    require(get_num_partitions() == (parent()->get_num_partitions()==0 && node->num_partitions()==1 ? 1 : std::min(node->num_partitions(), parent()->get_num_partitions())),
         "native Coalesce grouping count differs from its actual requested/parent domain");
 }
-std::vector<NativeRDDTaskInput> NativeCoalescedPlanningRDD::task_inputs() const { validate(); return {{input_boundary(), source_rdd()}}; }
+std::vector<NativeRDDTaskInput> NativeCoalescedPlanningRDD::task_inputs() const {
+    validate(); return {{region()->children().at(0), parent()}};
+}
 NativeUnionPlanningRDD::GCArgs NativeUnionPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, std::vector<Ptr> parents, NativePlanningServicesAttachment services) {
     require(bool(node), "native Union requires its actual physical node");

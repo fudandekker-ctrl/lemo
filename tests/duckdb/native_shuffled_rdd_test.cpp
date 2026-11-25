@@ -15,6 +15,9 @@
 #include "lemo/plan/physical_nodes.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/local_table_scan_exec.hpp"
 #include <duckdb.hpp>
 #include <unistd.h>
 #include <atomic>
@@ -173,6 +176,58 @@ void exercise_hash(const TableDefinition &fixed) {
     });
     heap.collect();heap.close();
 }
+// Spark ShuffleExchangeExec.prepareShuffleDependency preserves the actual map
+// domain and constructs an independent, complete reducer domain for Hash.
+void exercise_partition_hash() {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto host=NativeSparkContext::create_native_safe([] { return util::CallSite{"partition Hash test","actual map/reducer domains"}; },
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto services=Services::create(host);auto backend=test::native_rdd::backend(services);
+        std::vector<NativeBatchPlanningRDD::Ptr> sources;
+        for(const auto end:std::vector<int64_t>{0,9}) {
+            auto plan=test::native_rdd::make<e::RangeExec>(test::native_rdd::make<c::Range>(
+                0,end,1,std::optional<int32_t>{3},c::Range::get_output_attrs(),false),3);
+            sources.push_back(test::native_rdd::cast<NativeBatchPlanningRDD>(backend->range(plan)));
+        }
+        d::DuckDB database(nullptr);
+        auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        for(const auto query:std::vector<std::string>{"SELECT 1::BIGINT k WHERE false","SELECT * FROM (VALUES (1::BIGINT),(NULL),(1),(2)) t(k)"}) {
+            auto result=connection.get()->Query(query);if(result->HasError())result->ThrowError();
+            std::vector<d::unique_ptr<d::DataChunk>> chunks;
+            while(auto chunk=result->Fetch())chunks.push_back(std::move(chunk));
+            std::vector<std::reference_wrapper<d::DataChunk>> refs;
+            for(auto &chunk:chunks)refs.emplace_back(*chunk);
+            auto data=catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(connection,result->GetTypes(),refs));
+            e::SparkPlan::Attributes attrs{test::native_rdd::make<c::AttributeReference>("k",d::LogicalType::BIGINT,true)};
+            auto plan=test::native_rdd::make<e::LocalTableScanExec>(attrs,data,e::PlanningBorrow<const c::SparkDataStream>{},3);
+            sources.push_back(test::native_rdd::cast<NativeBatchPlanningRDD>(backend->local_table_scan(plan)));
+        }
+        for(const auto &source:sources) {
+            auto project=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+                test::native_rdd::make<c::Alias>(source->region()->output()[0],"renamed")},source->region());
+            auto projected=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(project,source));
+            for(const auto &parent:std::vector<NativeBatchPlanningRDD::Ptr>{source,projected}) {
+                const auto key=parent->region()->output()[0];
+                auto hash=test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{key,key},4);
+                auto plan=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(hash,parent->region());
+                auto shuffled=test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(plan,parent));
+                check(shuffled && shuffled->parent()==parent && shuffled->get_num_partitions()==4 &&
+                    shuffled->dependency()->rdd()==parent->native_core(),"partition Hash changed actual map domain or reducer width");
+                check(shuffled->hash_binding()->input_ordinals()==std::vector<uint32_t>{0,0},
+                    "partition Hash lost actual repeated key occurrences");
+                shuffled->hash_binding()->validate(*hash,parent->region()->output(),shuffled->input_schema());
+                auto producer=compile_native_rdd_region(*parent);
+                auto reader=compile_native_rdd_region(*shuffled);
+                check(producer.computation && reader.computation && reader.ports.size()==1 &&
+                    reader.output_layout->storage_schema()==producer.output_layout->storage_schema(),
+                    "partition Hash failed to retain independently compiled producer/reader layouts");
+            }
+        }
+    });
+    heap.collect();heap.close();
+}
 void exercise(const TableDefinition &fixed) {
     e::PlanningHeapHost heap;
     std::vector<std::function<void()>> native_actions;
@@ -283,6 +338,7 @@ int main() {
         writer.query("COPY (SELECT 2::BIGINT key, 'b'::VARCHAR value) TO " + sql_string(b.string()) + " (FORMAT PARQUET)");
         exercise(discover_parquet_table({a,b}));
         exercise_hash(discover_parquet_table({a,b}));
+        exercise_partition_hash();
         fs::remove_all(directory);
         std::cout << "native Gather RDD metadata and boundary contracts passed\n"; return 0;
     } catch (const std::exception &error) {

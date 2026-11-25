@@ -925,3 +925,28 @@ TaskSpec 新增存在性字段 `input_partition`（protobuf values.proto 字段 
 Expand 上方确定性 P/F 的[限定组合](../spark-plan.md#native-expand-consumers)沿已有 Region26 包含原 format82 body 与普通 RowLocal 叶子，继续要求 Task93，不新增或放宽 wire 资格。该接缝由编译端核对实际 PP/RDD 及输入 ordinal，Worker 沿既有 Region 原生计划组合；协议源码未因本组合改变。源码已接入，相关 direct/network 断言未运行。
 
 Expand 后普通 COUNT 的分阶段接入复用 Region26/format82/Task93，复合键 Final 的字段来源证明沿已有 format62，direct Partial 组合先展平已有 P/F Region；未新增 wire 格式，资格及未运行验证范围见 [Expand COUNT owner](../spark-plan.md#native-expand-count)。
+
+<a id="native-collect-tail"></a>
+### CollectTail 的显式原生封套：format86 / Task96
+
+`NativeTailProgram` 保存非负 `limit`、Candidate/Final 标记和一个独立验证的单输入计算。format86 的业务存储 Schema 与输入完整一致，包含零业务列时原有的私有行数载体；Candidate 是 RowLocal，Final 是 Single。封套不接受嵌套 Tail、Region 或 Range sample/map，不接受输入 schema/输出 schema、能力字段或 phase 被拼接替换；外层 3 MiB payload 限制不放宽内层原格式限制。计算最低要求 Task96，旧 Worker、降级文本头和错误 computation protocol 都明确拒绝。已有 protobuf fragment 的 format/payload 字段直接承接该封套，不增加逐行数据协议。包含 Tail 的 Region 取子计算要求的最高协议版本。
+
+RDD 执行沿 Spark 的每分区 `takeRight`、原有 Single Shuffle、最终 `takeRight`；零 bound 或零父分区返回一个 typed empty 分区，单父分区不增加 Shuffle。EP 用 `SliceSpec::from_end` 区分取尾与取头，比较与 Candidate/Final 配对包含该字段，通用旧 Limit encoder 拒绝把 Tail 当普通 LIMIT 编译。Tail 各 phase 消费认证的计算输出而非重新执行 PP 子树；具体 RDD 输入域见 [CollectTail](../rdd-core.md#native-collect-tail-rdd)。
+
+Worker 恢复时由 DuckDB 原生无分组、无排序的 `ROW_NUMBER` 记录当前输入迭代序号，再用原生 TopN 按序号降序保留末 N 行、Order 按序号升序恢复这些行的输入顺序，最后删去内部序号。重复值、NULL 及零列载体仅为 payload，不参与尾部选择。内存、排序和 spill 仍归 DuckDB。已认证 fragment/Region 的 Tail 事实显式传到 `DuckDBPlan::preserve_input_order`，仅在该 Task 连接内将 `preserve_insertion_order` 设为 true 并在结束恢复，优先于既有 Union 的 bag-result collector 适配；不通过业务列名、表达式别名或 SQL 文本判断 Tail。
+
+Shuffle reader 沿现有 `ShuffleMetadataStore::page` 的固定 map ordinal 及 bucket ordinal 返回选中块，Worker 缓存/下载按原块序保留；DuckDB 的保序文件读取消费同一 location 顺序。该顺序是既定输入迭代域的具体化，不发布任意业务排序保证。Tail 不参与 AQE 新策略、Attempt 选择或来源版本更新；失败/取消沿原 Task、DuckDB stream 与输入 lease 退出，不保留自有行队列。
+
+实际读取固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `limit.scala::CollectTailExec.doExecute/takeRight`、`SparkPlan.scala::executeTail/executeTake(takeFromEnd)` 和 `DataFrameSuite.scala` 的 `head, take and tail` 断言（官方固定提交源码），以及固定 DuckDB 2.0.0 归档（SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `plan_window.cpp`、`physical_streaming_window.cpp/.hpp`、`physical_window.cpp/.hpp`、`window_rownumber_function.cpp`。DuckDB 的 streaming window 为 FIXED_ORDER；无 PARTITION/ORDER 的 blocking window 标记 order-dependent，`ParallelSink=false`，并保持 insertion order。采用这些原生机制，保留 C++ RDD/Shuffle 与既有发布合同，未迁 Spark `HybridRowQueue` 内核或 Java serializer。新增 `native_collect_tail_rdd` 覆盖 phase/codec/存储输入顺序、重复/NULL及空输入场景的源码断言；本轮按用户约束未编译、未运行测试，上述为实现和源码证据，不是执行验收。
+
+
+<a id="native-many-to-one-region"></a>
+### 多父窄依赖的原生组合：Region V4 / Task97
+
+`format26` 保留既有 Region 封套；普通单父图继续写 `LEMO_REGION 3`，有序多父端口或分片配方绑定使用 `LEMO_REGION 4`，最低 Task97。V4 的每个端口只能选择 `node`、`external`、有序 `nodes` 三者之一；多父引用必须严格拓扑、schema 一致，重复引用仍要求原生共享声明。没有外部文件或通用行值编解码层参与内部连接。
+
+每个源分片配方节点保存 `partition_id` 与原始 `computation_identity`。前者选择原 Range/LocalTable 切片，不改变外层 TaskContext；后者使 typed execution 能在整个真实任务域校验同一固定配方的全部分片完整且无重复。节点仍有独立编译 occurrence identity，不能把不同父分片误记成同一计算。Range 构造期 sample/map 包装、nested Region、offset/rank 包装仍不得嵌入；Range/collection 仅允许已有受检配方且 partition 索引合法。
+
+Coalesce 的通用父输入设置编译期 `require_inline_inputs`，所有窄父必须归属同一原生 Task，否则明确拒绝，不能退化为中间落盘。Worker 复制并重新绑定原生子图后，用 DuckDB `LogicalSetOperation(UNION ALL, allow_out_of_order=false)` 按端口的父发生次序连接；原生执行计划同时保留输入顺序设置。各父片内 Limit/Sort/投影先在各自子图求值，再拼接，不能移动到合并后的行域。真实 Shuffle 仍是原来的物化边界，没有新增 Stage 类别或输出选择权威。
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CoalescedRDD.compute/getDependencies` 与 `RDDSuite` 的 coalesced RDD 分片/依赖断言，约束多父委托、完整行袋和不扩宽分区域。实际核读 DuckDB v2.0.0 的 `logical_set_operation.cpp`、`plan_set_operation.cpp`、`physical_union.cpp`，采用其原生 UNION ALL 和显式有序 pipeline 依赖，保留由 DuckDB 管计算、内存与 spill 的边界；未读取完整 DuckDB UNION 测试族。现有 128 节点、片段 payload、Task variant 容量界限保持，超限拒绝，不以落盘绕过。本次仅修改源码与测试断言，未编译、未运行测试；不据静态接线宣称完整取消、恢复或 AQE 已验收。

@@ -273,6 +273,11 @@ e::SparkPlan::Attributes NativeRDDOutputLayout::actual_attributes(e::PlanningBor
             return actual_attributes(producer);
         }
     }
+    if (const auto tail = access.cast<const NativeCollectTailPlanningRDD>(owner)) {
+        const auto actual = access.cast<const e::CollectTailExec>(owner->region());
+        require(actual && tail->phase_binding(), "Tail layout lost its actual phase");
+        tail->phase_binding()->validate(*actual, *tail->parent());
+    }
     return owner->region()->output();
 }
 NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAccess &access,
@@ -282,10 +287,24 @@ NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAcc
     if (attributes.empty()) {
         const auto narrow = access.cast<const NativeNarrowPlanningRDD>(owner);
         const auto project = access.cast<const e::ProjectExec>(owner->region());
-        require(bool(find_native_one_row_input(*owner)) || (narrow && project && project->project_list().empty()) ||
-            (!owner->get_num_partitions() && (access.cast<const NativeLocalTablePlanningRDD>(owner) ||
-                access.cast<const NativeEmptyPlanningRDD>(owner))),
-            "native zero-column output requires its actual empty Project RDD owner");
+        // This is the expected storage layout of an actual zero-field RDD,
+        // not permission to fabricate rows. The compiler must still issue a
+        // NativeRowDomainBinding for the exact native root before sealing it.
+        const bool narrow_rows = narrow &&
+            ((project && project->project_list().empty()) ||
+             access.cast<const e::FilterExec>(owner->region()) ||
+             access.cast<const e::BaseLimitExec>(owner->region()) ||
+             access.cast<const e::SortExec>(owner->region()));
+        require(bool(find_native_one_row_input(*owner)) || narrow_rows ||
+            access.cast<const NativeEmptyPlanningRDD>(owner) ||
+            access.cast<const NativeUnionPlanningRDD>(owner) ||
+            access.cast<const NativeCoalescedPlanningRDD>(owner) ||
+            access.cast<const NativeCollectLimitPlanningRDD>(owner) ||
+            access.cast<const NativeCollectTailPlanningRDD>(owner) ||
+            access.cast<const NativeTakeOrderedPlanningRDD>(owner) ||
+            access.cast<const NativeShuffledPlanningRDD>(owner) ||
+            (!owner->get_num_partitions() && access.cast<const NativeLocalTablePlanningRDD>(owner)),
+            "native zero-column output requires an actual supported row-domain owner");
         schema = {{1, "__native_rdd_row_domain", {TypeKind::BigInt}, false}};
         require(!storage || *storage == schema, "native zero-column storage differs from canonical row carrier layout");
         row_carrier = 0;
@@ -350,32 +369,19 @@ namespace {
 NativeLimitBounds collect_bounds(const e::CollectLimitExec &node,NativeCollectLimitScope scope) {
     NativeLimitBounds bounds;
     if(scope==NativeCollectLimitScope::Candidate)bounds.count=uint64_t(node.limit());
-    else {bounds.skip=uint64_t(node.offset());if(node.limit()>=0)bounds.count=uint64_t(node.limit()-node.offset());}
+    else {bounds.skip=uint64_t(node.offset());if(node.limit()>=0)bounds.count=uint64_t(std::max<int64_t>(int64_t(node.limit())-node.offset(), 0));}
     return bounds;
 }
 void require_collect_child(const e::CollectLimitExec &node,const NativeBatchPlanningRDD &parent) {
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
         "native Collect parent differs from actual child computation");
-    // Authenticate the actual fixed source or supported source evaluator chain.
-    // A Single property or matching attributes alone does not qualify a leaf.
-    auto access=e::CurrentAccess::get();
-    auto current=parent.self();
-    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current))current=narrow->parent();
-    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)) || bool(find_native_partition_input(parent)),
-        "native Collect requires its actual fixed-source or partition-input chain");
 }
 
 void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node,const NativeBatchPlanningRDD &parent) {
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
         "native TakeOrdered parent differs from actual child computation");
-    auto access=e::CurrentAccess::get();
-    auto current=parent.self();
-    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current))current=narrow->parent();
-    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)) || bool(find_native_partition_input(parent)),
-        "native TakeOrdered requires its actual fixed-source unary chain or partition-input chain");
 }
 std::vector<uint32_t> take_ordered_ordinals(const e::TakeOrderedAndProjectExec &node) {
-    require(!node.sort_order().empty(),"native TakeOrdered requires ordering keys");
     const auto input=node.child()->output();const c::AttributeSeq attributes(input);
     std::vector<uint32_t> result;
     for(const auto &key:node.sort_order()) {
@@ -402,9 +408,9 @@ c::SortOrder::Ordering bind_take_ordered(d::Connection &connection,const e::Take
     return result;
 }
 NativeLimitBounds take_ordered_bounds(const e::TakeOrderedAndProjectExec &node,NativeTakeOrderedScope scope) {
-    require(node.limit()>0 && node.offset()>=0 && node.offset()<node.limit(),"native TakeOrdered bounds are outside this increment");
+    require(node.limit()>=0 && node.offset()>=0,"native TakeOrdered bounds are outside this increment");
     NativeLimitBounds result;result.skip=scope==NativeTakeOrderedScope::Final?uint64_t(node.offset()):0;
-    result.count=uint64_t(node.limit())-result.skip;return result;
+    result.count=uint64_t(std::max<int64_t>(int64_t(node.limit())-int64_t(result.skip), 0));return result;
 }
 
 } // namespace
@@ -434,8 +440,8 @@ void NativeCollectLimitBinding::validate_prepared(const e::CollectLimitExec &nod
         e::PlanningBorrow<const e::CollectLimitExec> actual, NativeCollectLimitScope scope,
         const std::optional<uint64_t> &count, uint64_t skip, NativeRDDOutputLayout::Ptr layout,
         const NativeBatchPlanningRDD &parent) {
-    require(node.fast_equals(*actual) && !node.output().empty() && node.offset() >= 0 &&
-        ((node.limit() > 0 && node.offset() <= node.limit()) || (node.limit() == -1 && node.offset() > 0)),
+    require(node.fast_equals(*actual) && node.offset() >= 0 &&
+        (node.limit() >= 0 || (node.limit() == -1 && node.offset() > 0)),
         "native Collect immutable phase or supported bounds differ");
     layout->validate(parent, native_rdd_task_output_schema(parent));
     require(same_attributes(node.output(), parent.region()->output()), "native Collect phase actual input output differs");
@@ -443,7 +449,7 @@ void NativeCollectLimitBinding::validate_prepared(const e::CollectLimitExec &nod
     if (scope == NativeCollectLimitScope::Candidate) {
         require(node.limit() > 0 && parent.get_num_partitions() > 1, "native Collect Candidate requires positive multi-input bound");
         require_collect_child(node, parent);
-    } else if (shuffle) {
+    } else if (shuffle && (shuffle->collect_origin() || shuffle->take_ordered_origin() || shuffle->tail_origin())) {
         require(shuffle->collect_origin() && shuffle->collect_origin()->fast_equals(node) && parent.get_num_partitions() == 1 &&
             shuffle->handle()->num_partitions() == 1 && dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()),
             "native Collect Final requires its actual internal Single Shuffle");
@@ -501,7 +507,7 @@ void NativeTakeOrderedBinding::validate_prepared(const e::TakeOrderedAndProjectE
         e::PlanningBorrow<const e::TakeOrderedAndProjectExec> actual, NativeTakeOrderedScope scope,
         const std::optional<uint64_t> &count, uint64_t skip, NativeRDDOutputLayout::Ptr layout,
         const c::SortOrder::Ordering &orders, const std::vector<uint32_t> &ordinals, const NativeBatchPlanningRDD &parent) {
-    require(node.fast_equals(*actual) && !node.child()->output().empty() && !node.output().empty() &&
+    require(node.fast_equals(*actual) &&
         node.limit() > 0 && node.offset() >= 0 && node.offset() < node.limit() && parent.get_num_partitions() > 0,
         "native TakeOrdered immutable phase or supported bounds differ");
     const auto bounds = take_ordered_bounds(node, scope);
@@ -514,7 +520,7 @@ void NativeTakeOrderedBinding::validate_prepared(const e::TakeOrderedAndProjectE
     if (scope == NativeTakeOrderedScope::Candidate) {
         require(parent.get_num_partitions() > 1, "native TakeOrdered Candidate requires multiple actual partitions");
         require_take_ordered_child(node, parent);
-    } else if (shuffle) {
+    } else if (shuffle && (shuffle->collect_origin() || shuffle->take_ordered_origin() || shuffle->tail_origin())) {
         require(shuffle->take_ordered_origin() && shuffle->take_ordered_origin()->fast_equals(node) &&
             parent.get_num_partitions() == 1 && shuffle->handle()->num_partitions() == 1 &&
             dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()),
@@ -572,7 +578,6 @@ void NativeLimitBinding::validate_prepared(const e::BaseLimitExec &node,
     const auto local = dynamic_cast<const e::LocalLimitExec *>(&node);
     require((global || local) && node.fast_equals(*actual) && node.limit() == upper && (global ? global->offset() : 0) == offset,
         "native Limit differs from immutable actual phase");
-    require(!node.output().empty() && !parent.region()->output().empty(), "zero-business Limit RDD output is not yet supported");
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(), parent.region()->output()) &&
         same_attributes(node.output(), parent.region()->output()), "native Limit parent/output differs from actual physical child");
     layout->validate(parent, native_rdd_task_output_schema(parent));
@@ -1100,17 +1105,16 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
 
 namespace lemo {
 void NativeCollectLimitBinding::validate_source(const execution::CollectLimitExec &node, const NativeBatchPlanningRDD &parent) {
-    require(node.offset() >= 0 && ((node.limit() > 0 && node.offset() <= node.limit()) ||
+    require(node.offset() >= 0 && (node.limit() >= 0 ||
         (node.limit() == -1 && node.offset() > 0)), "native Collect bounds are outside this increment");
     require_collect_child(node, parent);
-    require(!node.output().empty() && parent.get_num_partitions() > 0, "native Collect requires nonempty partition and business domains");
+    require(parent.get_num_partitions() >= 0, "native Collect requires its actual partition domain");
 }
 void NativeTakeOrderedBinding::validate_source(const execution::TakeOrderedAndProjectExec &node, const NativeBatchPlanningRDD &parent) {
     (void)take_ordered_bounds(node, NativeTakeOrderedScope::Candidate);
     (void)take_ordered_ordinals(node);
     require_take_ordered_child(node, parent);
-    require(!node.child()->output().empty() && !node.output().empty() && parent.get_num_partitions() >= 0,
-        "native TakeOrdered requires its actual partition and business domains");
+    require(parent.get_num_partitions() >= 0, "native TakeOrdered requires its actual partition domain");
 }
 void NativeWindowBinding::validate_source(const execution::window::WindowExec &node, const NativeBatchPlanningRDD &parent) {
     (void)window_parent_scope(node, parent);

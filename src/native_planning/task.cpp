@@ -1,3 +1,12 @@
+#include <limits>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/function/window/ranking_functions.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/operator/logical_top_n.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/main/http/http_transport_manager.hpp>
 #include <duckdb/common/vector/flat_vector.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
@@ -594,7 +603,24 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         std::vector<NativeFileInput> external;
         for (const auto &binding : node.inputs) {
             if (binding.node) internal.emplace(binding.port, plans.at(binding.node - 1));
-            else if (metadata) {
+            else if (!binding.nodes.empty()) {
+                auto combined = std::make_shared<NativeLogicalPlan>();
+                local.context->RunFunctionInTransaction([&] {
+                    auto binder = d::Binder::CreateBinder(*local.context);
+                    d::vector<d::unique_ptr<d::LogicalOperator>> children;
+                    for (auto parent : binding.nodes) {
+                        auto child = copy_native_logical_plan(*binder, *plans.at(parent - 1));
+                        if (children.empty()) { combined->types=child.types; combined->names=child.names; }
+                        else if (combined->types != child.types) throw std::invalid_argument("region concatenation types differ");
+                        combined->shared_references.insert(child.shared_references.begin(),child.shared_references.end());
+                        children.push_back(std::move(child.root));
+                    }
+                    combined->root=d::make_uniq<d::LogicalSetOperation>(binder->GenerateTableIndex(),
+                        combined->types.size(),std::move(children),d::LogicalOperatorType::LOGICAL_UNION,true,false);
+                    combined->root->ResolveOperatorTypes();
+                });
+                internal.emplace(binding.port,std::move(combined));
+            } else if (metadata) {
                 auto definitions=task_sources(local,node.fragment);
                 auto definition=*std::find_if(definitions.begin(),definitions.end(),[&](const auto &s){return s.port==binding.port;});
                 definition.port = 1024+binding.external;
@@ -615,7 +641,12 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
             }
         }
         auto plan = std::make_shared<NativeLogicalPlan>();
-        plan->root = restore_task_node(local, node.fragment, external, internal, metadata, &plan->shared_references);
+        if (node.partition_id) {
+            if (!external.empty() || !internal.empty()) throw std::invalid_argument("partition recipe acquired external inputs");
+            plan->root = restore_native_task(local,node.fragment,{}, {}, {},
+                node.fragment.collection_partitions ? node.partition_id : std::optional<uint32_t>{},
+                node.fragment.range_input ? node.partition_id : std::optional<uint32_t>{});
+        } else plan->root = restore_task_node(local, node.fragment, external, internal, metadata, &plan->shared_references);
         plan->types = plan->root->types;
         for (const auto &field : node.fragment.output_schema) plan->names.emplace_back(field.name);
         if (node.shared) {
@@ -711,6 +742,13 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
 } // namespace
 NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const NativeTaskFragment &fragment) {
     validate_native_task_fragment(fragment);
+    if (is_native_tail(fragment)) {
+        NativeLogicalPlan result;
+        result.root = restore_task_node(connection, fragment, {}, {}, true, nullptr);
+        result.types = result.root->types;
+        for (const auto &field : fragment.output_schema) result.names.emplace_back(field.name);
+        return result;
+    }
     if(is_native_range_sample(fragment) || is_native_range_map(fragment)) {
         NativeLogicalPlan result;result.root=restore_native_task(connection,fragment,{}, {}, {}, {}, {},0);
         result.types=result.root->types;
@@ -1153,10 +1191,71 @@ std::shared_ptr<NativeLogicalPlan> mixed_private_file_plan(d::Connection &connec
     return file_plan(connection, definition, native, std::move(decoded));
 }
 
+// Tail is an explicit capability wrapper over an independently checked input.
+// DuckDB owns the streaming ordinal, bounded TopN state, sorting and spill.
+d::unique_ptr<d::LogicalOperator> native_tail_plan(d::Connection &connection,
+        d::unique_ptr<d::LogicalOperator> input, uint64_t limit) {
+    input->ResolveOperatorTypes();
+    const auto payload = input->GetColumnBindings();
+    const auto types = input->types;
+    uint64_t next = 0;
+    const auto remember = [&](d::TableIndex index) {
+        if (index.index >= std::numeric_limits<uint64_t>::max() - 2)
+            throw std::invalid_argument("Tail native table index domain exhausted");
+        next = std::max(next, index.index + 1);
+    };
+    std::function<void(d::LogicalOperator &)> inspect = [&](d::LogicalOperator &node) {
+        for (const auto &index : node.GetTableIndex()) remember(index);
+        for (const auto &binding : node.GetColumnBindings()) remember(binding.table_index);
+        for (auto &child : node.children) inspect(*child);
+    };
+    inspect(*input);
+    const d::TableIndex ordinal_index(next++), projection_index(next++);
+    d::unique_ptr<d::BoundWindowExpression> ordinal;
+    connection.context->RunFunctionInTransaction([&] {
+        auto &entry = d::Catalog::GetEntry<d::WindowFunctionCatalogEntry>(*connection.context,
+            d::QualifiedName(d::Identifier("system"), d::Identifier("main"), d::Identifier("row_number")));
+        d::FunctionBinder binder(*connection.context); d::ErrorData error;
+        d::vector<d::LogicalType> orders, argument_orders;
+        ordinal = binder.BindWindowFunction(entry, {}, error, orders, argument_orders);
+        if (!ordinal) error.Throw();
+        if (!ordinal || !ordinal->WindowFunction() || ordinal->AggregateFunction() || ordinal->BindInfo() ||
+            ordinal->WindowFunction()->window_enum != d::RowNumberFun::GetFunction().window_enum ||
+            ordinal->GetReturnType() != d::LogicalType::BIGINT)
+            throw std::invalid_argument("Tail requires the fixed native ROW_NUMBER builtin");
+        ordinal->WindowStartMutable() = d::WindowBoundary::UNBOUNDED_PRECEDING;
+        ordinal->WindowEndMutable() = d::WindowBoundary::CURRENT_ROW_ROWS;
+    });
+    auto window = d::make_uniq<d::LogicalWindow>(ordinal_index);
+    window->expressions.push_back(std::move(ordinal)); window->children.push_back(std::move(input));
+    window->ResolveOperatorTypes();
+    d::vector<d::BoundOrderByNode> descending;
+    descending.emplace_back(d::OrderType::DESCENDING, d::OrderByNullType::NULLS_LAST,
+        d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT, d::ColumnBinding(ordinal_index, d::ProjectionIndex(0))));
+    auto last = d::make_uniq<d::LogicalTopN>(std::move(descending), limit, 0);
+    last->children.push_back(std::move(window)); last->ResolveOperatorTypes();
+    d::vector<d::BoundOrderByNode> ascending;
+    ascending.emplace_back(d::OrderType::ASCENDING, d::OrderByNullType::NULLS_LAST,
+        d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT, d::ColumnBinding(ordinal_index, d::ProjectionIndex(0))));
+    auto ordered = d::make_uniq<d::LogicalOrder>(std::move(ascending));
+    ordered->children.push_back(std::move(last)); ordered->ResolveOperatorTypes();
+    d::vector<d::unique_ptr<d::Expression>> columns;
+    for (size_t i = 0; i < payload.size(); ++i)
+        columns.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[i], payload[i]));
+    auto result = d::make_uniq<d::LogicalProjection>(projection_index, std::move(columns));
+    result->children.push_back(std::move(ordered)); result->ResolveOperatorTypes();
+    return result;
+}
+
 d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const RegionPlans &internal, bool metadata, std::map<d::TableIndex,uint32_t> *shared_references) {
     validate_native_task_fragment(fragment);
+    if (is_native_tail(fragment)) {
+        const auto program = decode_native_tail(fragment);
+        return native_tail_plan(connection, restore_task_node(connection, program.input, inputs, internal,
+            metadata, shared_references), program.limit);
+    }
     if (is_native_region(fragment)) return restore_execution_region(connection, fragment, inputs, metadata);
     std::vector<NativeFragmentInput> bindings;
     for (auto definition : task_sources(connection,fragment)) {

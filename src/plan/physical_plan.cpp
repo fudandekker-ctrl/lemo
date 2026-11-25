@@ -170,7 +170,7 @@ void PhysicalPlan::validate(bool prepared) const {
                 } else {
                     require(consumer->kind() == PhysicalNodeKind::Limit, "local Limit has no final slice");
                     const auto &global = dynamic_cast<const LimitNode &>(*consumer).parameters();
-                    require(global.role == SliceRole::GlobalFinal && global.limit &&
+                    require(local.from_end == global.from_end && global.role == SliceRole::GlobalFinal && global.limit &&
                         global.offset <= uint64_t(INT64_MAX) && *global.limit <= uint64_t(INT64_MAX)-global.offset &&
                         *local.limit == *global.limit + global.offset && local.required_order.size() == global.required_order.size(),
                         "local/final Limit bounds differ");

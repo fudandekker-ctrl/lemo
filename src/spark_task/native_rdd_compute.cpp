@@ -158,6 +158,7 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
     // Register before the stream listener. Original LIFO completion closes the
     // stream before lease release, including interruption while opening it.
     context->add_task_completion_listener([lifetime](TaskContext &) {});
+    native.preserve_input_order = native_fragment_requires_input_order(checked->fragment());
     auto inner = task_backend::NativeTaskIterator::open(std::move(executor), native, context);
     auto result=std::make_shared<NativeIterator>(std::move(lifetime),std::move(inner));
     if(sample) {

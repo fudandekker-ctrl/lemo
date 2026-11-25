@@ -1,6 +1,12 @@
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/spark_task/input.hpp"
+#include "lemo/execution/rdd_scan_exec.hpp"
+#include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/fragment.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/native_planning/task.hpp"
@@ -90,6 +96,79 @@ e::PlanningBorrow<const e::datasources::v2::BatchScanExec> physical_scan(const T
     check(bool(scan), "actual V2 builder did not produce ScanRelation");
     return test::native_rdd::make<e::datasources::v2::BatchScanExec>(scan->output(),scan->scan(),
         e::SparkPlan::Expressions{},std::optional<c::SortOrder::Ordering>{},table);
+}
+
+// SparkStrategies.singleRowRdd contains exactly one InternalRow() with no
+// fields. LIMIT changes that row bag, independently of its transport carrier.
+void one_row_limits() {
+    auto services=Services::create();auto backend=test::native_rdd::backend(services);
+    auto seed=test::native_rdd::cast<NativeOneRowPlanningRDD>(
+        backend->one_row(test::native_rdd::make<e::RDDScanExec>()));
+    auto collect=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(
+        test::native_rdd::make<e::CollectLimitExec>(1,seed->region()),seed));
+    auto collected=compile_native_rdd_region(*collect);
+    check(collect->get_num_partitions()==1 && collected.output_layout->row_carrier_ordinal()==0 &&
+        collected.output_layout->business_attributes().empty(),
+        "zero-column OneRow Collect lost its singleton row-domain layout");
+    auto topk=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(
+        test::native_rdd::make<e::TakeOrderedAndProjectExec>(1,c::SortOrder::Ordering{},
+            e::TakeOrderedAndProjectExec::NamedList{},seed->region()),seed));
+    auto selected=compile_native_rdd_region(*topk);
+    check(topk->get_num_partitions()==1 && selected.output_layout->row_carrier_ordinal()==0 &&
+        selected.output_layout->business_attributes().empty(),
+        "empty-order OneRow TopK lost its zero-field slice/project semantics");
+    auto united=test::native_rdd::cast<NativeUnionPlanningRDD>(backend->union_all(
+        test::native_rdd::make<e::UnionExec>(e::SparkPlan::Children{seed->region(),seed->region()}),{seed,seed}));
+    check(united->get_num_partitions()==2 && native_rdd_output_layout(united)->business_attributes().empty(),
+        "zero-column Union collapsed repeated singleton branch occurrences");
+    for(size_t branch=0;branch<2;++branch) {
+        auto code=compile_native_union_branch(*united,branch);
+        check(code.computation->fragment().sources.size()==1 && code.output_layout->row_carrier_ordinal()==0,
+            "zero-column Union branch lost its exact input and private row-domain output");
+    }
+    auto coalesced=test::native_rdd::cast<NativeCoalescedPlanningRDD>(backend->coalesce(
+        test::native_rdd::make<e::CoalesceExec>(1,seed->region()),seed));
+    check(coalesced->get_num_partitions()==1 && compile_native_coalesced_output(*coalesced).output_layout->row_carrier_ordinal()==0,
+        "OneRow Coalesce lost its zero-column singleton row domain");
+    auto empty=test::native_rdd::cast<NativeLocalTablePlanningRDD>(backend->local_table_scan(
+        test::native_rdd::make<e::LocalTableScanExec>(e::SparkPlan::Attributes{},
+            e::PlanningBorrow<const c::LocalRelationData>{},e::PlanningBorrow<const c::SparkDataStream>{},3)));
+    for(int32_t requested:{1,3}) {
+        auto grouped=test::native_rdd::cast<NativeCoalescedPlanningRDD>(backend->coalesce(
+            test::native_rdd::make<e::CoalesceExec>(requested,empty->region()),empty));
+        check(grouped->get_num_partitions()==(requested==1?1:0),
+            "empty zero-column Coalesce lost Spark's Single versus zero-partition distinction");
+        check(compile_native_coalesced_output(*grouped).output_layout->row_carrier_ordinal()==0,
+            "empty Coalesce lost its authenticated zero-column output layout");
+    }
+    auto project=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+        test::native_rdd::make<c::Alias>(test::native_rdd::make<c::Literal>(d::Value::BIGINT(7)),"k")},seed->region());
+    auto projected=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(project,seed));
+    auto order=test::native_rdd::make<c::SortOrder>(project->output()[0],c::SortDirection::ascending());
+    auto sorted=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->sort(
+        test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{order},false,project),projected));
+    check(find_native_one_row_input(*sorted)==seed && compile_native_rdd_region(*sorted).ports.empty(),
+        "OneRow Sort invented a source or lost its actual singleton seed");
+    for(int32_t count:{0,1,2}) {
+        auto limit=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(
+            test::native_rdd::make<e::LocalLimitExec>(count,seed->region()),seed));
+        check(find_native_one_row_input(*limit)==seed && limit->get_num_partitions()==1,
+            "OneRow Limit lost its actual inputless singleton partition");
+        auto nested=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(
+            test::native_rdd::make<e::LocalLimitExec>(1,limit->region()),limit));
+        auto filter=test::native_rdd::make<e::FilterExec>(
+            test::native_rdd::make<c::Literal>(d::Value::BOOLEAN(true)),nested->region());
+        auto filtered=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(filter,nested));
+        auto code=compile_native_rdd_region(*filtered);
+        check(code.ports.empty() && code.computation->fragment().sources.empty() &&
+            code.output_layout->business_attributes().empty() && code.output_layout->row_carrier_ordinal()==0,
+            "zero-column Limit/Filter exposed a carrier as a business column or external input");
+        auto session=services->open_compile_session();
+        auto plan=restore_native_task_plan(session->connection(),code.computation->fragment());
+        auto result=session->connection().Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan.root)));
+        result->Complete();if(result->HasError())result->ThrowError();
+        check(result->RowCount()==(count==0?0:1),"zero-column OneRow Limit changed its row multiplicity");
+    }
 }
 
 void rdd_layout(const TableDefinition &fixed) {
@@ -212,7 +291,7 @@ int main(){
     try{
         e::PlanningHeapHost heap;
         heap.invoke([&](e::PlanningOwnerAccess &) {
-            auto root=util::ThreadContext::bind_root();for(size_t n:{size_t(0),size_t(1),size_t(17)})native_rows(n);
+            auto root=util::ThreadContext::bind_root();one_row_limits();for(size_t n:{size_t(0),size_t(1),size_t(17)})native_rows(n);
         });
         heap.collect();
         std::string pattern=(fs::temp_directory_path()/"cspark-zero-column-XXXXXX").string();if(!mkdtemp(pattern.data()))throw std::runtime_error("fixture directory");

@@ -153,6 +153,7 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                     }
                     else for(auto &input : node.inputs) {
                         if(input.node)input.node+=base;
+                        else if(!input.nodes.empty()) { for(auto &parent:input.nodes)parent+=base; }
                         else {const auto port=input.port;input=bindings.at(input.external);input.port=port;}
                     }
                     region.nodes.push_back(std::move(node));
@@ -176,7 +177,10 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
             }
             if(build_region) {
                 std::vector<size_t> uses(region.nodes.size());
-                for(const auto &node : region.nodes)for(const auto &input : node.inputs)if(input.node)++uses.at(input.node-1);
+                for(const auto &node : region.nodes)for(const auto &input : node.inputs) {
+                    if(input.node)++uses.at(input.node-1);
+                    for(auto parent:input.nodes)++uses.at(parent-1);
+                }
                 for(const auto &out : region.outputs)++uses.at(out.node-1);
                 for(size_t n=0;n<uses.size();++n)if(uses[n]>1)region.nodes[n].shared=true;
 

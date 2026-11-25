@@ -143,6 +143,27 @@ private:
     catalyst::SortOrder::Ordering original_orders() const;
     catalyst::PlanningFields<Stored> fields_;
 };
+enum class NativeCollectTailScope { Candidate, Final };
+class NativeCollectTailBinding final : public execution::PlanningHeapObject {
+    using Fields = catalyst::PlanningFields<cppgc::Member<const execution::CollectTailExec>, NativeCollectTailScope,
+        cppgc::Member<const NativeBatchPlanningRDD>, cppgc::Member<const NativeRDDOutputLayout>>;
+    struct GCArgs { Fields fields; };
+    friend struct catalyst::NodeFactory<NativeCollectTailBinding>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::CollectTailExec>,
+        NativeCollectTailScope, execution::PlanningBorrow<const NativeBatchPlanningRDD>);
+public:
+    using Ptr = execution::PlanningBorrow<const NativeCollectTailBinding>;
+    NativeCollectTailBinding(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    execution::PlanningBorrow<const execution::CollectTailExec> actual() const;
+    NativeCollectTailScope scope() const { return fields_.get<1>(); }
+    execution::PlanningBorrow<const NativeBatchPlanningRDD> parent() const;
+    NativeRDDOutputLayout::Ptr input_layout() const;
+    void validate(const execution::CollectTailExec &, const NativeBatchPlanningRDD &) const;
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+private:
+    Fields fields_;
+};
 enum class NativeCollectLimitScope { Candidate, Final };
 class NativeRangeShuffleBinding final : public execution::PlanningHeapObject {
     using Stored = std::tuple<cppgc::Member<const execution::exchange::ShuffleExchangeExec>,
