@@ -160,11 +160,11 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 row-level runtime group filtering 整规则和 typed SQLConf 源码成包，PartitionPruning batch 按源顺序接入，见[原 owner](../reference/spark-aqe.md#row-level-runtime-group-filtering)。仅生成/优化真实逻辑子查询；物化、scan callback 与生产 DML 未据此闭合。本轮不编译/测试/review。
+2026-11-26 row-level runtime group filtering 整规则和 typed SQLConf 源码 `a8d83dcb9` 已推送main，PartitionPruning batch 按源顺序接入，见[原 owner](../reference/spark-aqe.md#row-level-runtime-group-filtering)。仅生成/优化真实逻辑子查询；物化、scan callback 与生产 DML 未据此闭合。本轮不编译/测试/review。
 
-2026-11-26 group-based row-level extractor 与整条扫描规划源码成包，见[原 owner](../reference/spark-plan.md#group-based-row-level-scan)。UPDATE 共享 Scan、MERGE 已计算过滤消除按固定源翻译；真实 DML/provider 未接，本轮不编译/测试/review。
+2026-11-26 group-based row-level extractor 与整条扫描规划源码 `c4421b6a5` 已推送main，见[原 owner](../reference/spark-plan.md#group-based-row-level-scan)。UPDATE 共享 Scan、MERGE 已计算过滤消除按固定源翻译；真实 DML/provider 未接，本轮不编译/测试/review。
 
-2026-11-26 PushDownUtils 与七个可选下推角色源码成包，见[原 owner](../reference/spark-plan.md#v2-push-down-utils)。过滤残留/列身份与部分下推合同已翻译，真实 provider 和通用 V2 扫描组装仍待后续；本轮不编译/测试/review。
+2026-11-26 PushDownUtils 与七个可选下推角色源码 `31ca0303b` 已推送main，见[原 owner](../reference/spark-plan.md#v2-push-down-utils)。过滤残留/列身份与部分下推合同已翻译，真实 provider 和通用 V2 扫描组装仍待后续；本轮不编译/测试/review。
 
 2026-11-26 静态文件分区裁剪及索引依赖源码 `9340fb52b` 已推送main，索引/缓存/路径与分区元信息依赖按[原owner](../reference/spark-plan.md#static-file-partition-pruning)成包，主线程补齐并行额度中断后的规则/统计接缝；真实provider未装，本轮只写代码，不编译/测试/review。
 

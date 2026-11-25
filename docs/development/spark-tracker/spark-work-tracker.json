@@ -2261,9 +2261,9 @@
       "goal": "保真实Scan身份、原表batch读取、UPDATE重映射/clone输出及动态IN子查询链。",
       "acceptance": "按固定顺序组装真实规则，不伪造runtime物化、scan callback或DML执行。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "a8d83dcb9已推送main；仅源码发布，未编译/测试/review。",
       "next": "按固定源码继续全量V2ScanRelationPushDown及其依赖模块。",
       "note": "PartitionPruning batch现为真实PartitionPruning→RowLevelRuntime(OptimizeSubqueries)，其他generic batch缺口仍明确拒绝；实际provider与物化未接。",
       "documents": [
