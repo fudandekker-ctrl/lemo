@@ -440,8 +440,8 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         size_t count=0;
         qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
             if(const auto join=cast<e::joins::ShuffledHashJoinExec>(node)) {
-                ++count;check(bool(cast<c::FullOuter>(join->join_type())) && join->build_side()==c::BuildRight,
-                    "FullOuter lost selected type/BuildRight");
+                ++count;check(bool(cast<c::FullOuter>(join->join_type())) && join->build_side()==(options_join.build_left?c::BuildLeft:c::BuildRight),
+                    "FullOuter lost selected type/build side");
                 const auto partitioning=cast<c::UnknownPartitioning>(join->output_partitioning());
                 check(partitioning && partitioning->num_partitions()==4 && join->output_ordering().empty(),
                     "FullOuter acquired false one-sided distribution/ordering");
@@ -1002,6 +1002,8 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         scenarios.push_back(nonnull_left_case);
         auto filter_left_case=scenarios[4];filter_left_case.join.filter_left=true;scenarios.push_back(filter_left_case);
         JoinCase failed;failed.full_outer=true;failed.all_fail=true;scenarios.push_back({failed,false});
+        const auto build_right_cases=scenarios;
+        for(auto scenario:build_right_cases) {scenario.join.build_left=true;scenarios.push_back(std::move(scenario));}
     }
     if(right_outer) {
         if(!broadcast) {
@@ -1041,7 +1043,7 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
             (scenario.projected?"l.value,r.value,l.key":"l.key,l.value,r.key,r.value"))+
             " FROM "+left_sql+" l "+(full_outer?"FULL OUTER JOIN ":right_outer?"RIGHT JOIN ":existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":(broadcast || merge) && !broadcast_outer?"JOIN ":"LEFT JOIN ")+right_sql+" r ON "+condition+
             (scenario.join.filter_unmatched?((right_outer || scenario.join.filter_left || existence)?" WHERE l.value IS NULL":" WHERE r.value IS NULL"):"");
-        for(unsigned replay=0;replay<(index==0?2U:1U);++replay) {
+        for(unsigned replay=0;replay<((index==0 || (full_outer && index==scenarios.size()/2))?2U:1U);++replay) {
             test::RegisteredCoordinator coordinator(directory.path/("left-join-"+std::to_string(index)+"-"+std::to_string(replay)),
                 {first.endpoint(),second.endpoint()});
             const auto output=coordinator.execute(plan.execution.query);
@@ -1052,7 +1054,7 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
             unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
             check(selected==((scenario.empty_left || scenario.nonnull_left)?1U:3U)+((scenario.empty_right || scenario.nonnull_right)?1U:2U)+(broadcast?0U:4U),
                 "LeftOuter changed actual map/reducer coverage");
-            std::cout<<(full_outer?"FullOuter":right_outer?"RightOuter":merge?"SortMergeInner":broadcast && existence==1?"BroadcastLeftSemi":broadcast && existence==2?"BroadcastLeftAnti":broadcast_outer?"BroadcastLeftOuter":broadcast?"BroadcastInner":existence==1?"LeftSemi":existence==2?"LeftAnti":"LeftOuter")<<" case="<<index<<" replay="<<replay<<" selected="<<selected<<'\n';
+            std::cout<<(full_outer?"FullOuter":right_outer?"RightOuter":merge?"SortMergeInner":broadcast && existence==1?"BroadcastLeftSemi":broadcast && existence==2?"BroadcastLeftAnti":broadcast_outer?"BroadcastLeftOuter":broadcast?"BroadcastInner":existence==1?"LeftSemi":existence==2?"LeftAnti":"LeftOuter")<<" case="<<index<<" build="<<(scenario.join.build_left?"left":"right")<<" replay="<<replay<<" selected="<<selected<<'\n';
         }
     }
 }

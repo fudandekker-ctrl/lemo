@@ -237,7 +237,20 @@ void exercise(const TableDefinition &fixed) {
         }
         auto full_left=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::FullOuter>(),c::BuildLeft,std::nullopt,left_plan,right_plan);
-        rejects([&]{backend->shuffled_hash_join(full_left,left,right);},"ordinary supported Join");
+        auto full_left_rdd=test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(full_left,left,right));
+        check(full_left_rdd && full_left_rdd->left_input()==left && full_left_rdd->right_input()==right &&
+            full_left_rdd->dependencies()->size()==2 && full_left_rdd->get_num_partitions()==2,"FullOuter BuildLeft changed logical parents/zip domain");
+        const auto full_left_partitioning=test::native_rdd::cast<c::UnknownPartitioning>(full_left->output_partitioning());
+        check(full_left_partitioning && full_left_partitioning->num_partitions()==2 && full_left->output_ordering().empty(),
+            "FullOuter BuildLeft acquired one-sided partitioning/ordering");
+        const auto full_left_compiled=compile_native_rdd_region(*full_left_rdd);
+        check(full_left_compiled.computation->fragment().partitioning.scope==NativePartitionScope::HashJoin &&
+            full_left_compiled.computation->fragment().sources.size()==2 &&
+            full_left_compiled.computation->fragment().output_schema==full_compiled.computation->fragment().output_schema,
+            "FullOuter BuildLeft changed existing HashJoin capability/output schema");
+        const auto full_left_attrs=full_left->output();check(full_left_attrs.size()==full_attrs.size(),"FullOuter BuildLeft changed output width");
+        for(size_t i=0;i<full_attrs.size();++i)check(full_left_attrs[i]->fast_equals(*full_attrs[i]),
+            "FullOuter BuildLeft changed logical output identity/nullable");
         const auto probe_scan=physical_scan(fixed,splits),build_scan=physical_scan(fixed,splits);
         auto bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(e::SparkPlan::Expressions{probe_scan->output()[0]},
             e::SparkPlan::Expressions{build_scan->output()[0]},test::native_rdd::make<c::Inner>(),c::BuildRight,

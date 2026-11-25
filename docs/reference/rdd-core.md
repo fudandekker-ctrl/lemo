@@ -569,7 +569,7 @@ RDD 保存左右实际父对象和两个真正的 `OneToOneDependency<DataChunk>
 
 普通 RightOuter SHJ 的源码增量限定 BuildLeft，复用同一双 Hash 父、真实双 OneToOne 依赖和 reducer zip 域；左输出 nullable 扩展、右输出及 partitioning 保持。RightOuter BuildRight 继续拒绝，无新 Stage/协议/输出权威。资格、上游证据和未执行验证见 [RightOuter SHJ](spark-plan.md#rightouter-shuffledhashjoinbuildleft)。
 
-普通 FullOuter SHJ 源码增量限定 BuildRight，复用双 Hash 父/双依赖与 reducer zip 域；两侧输出 nullable，输出分区为原 reducer 数量的 UnknownPartitioning、排序为空。BuildLeft 与 FullOuter Broadcast/SMJ 继续拒绝，无新 Stage/协议/状态权威。上游依据及未运行断言见 [FullOuter SHJ](spark-plan.md#fullouter-shuffledhashjoinbuildright)。
+普通 FullOuter SHJ 源码增量支持 BuildRight / BuildLeft，复用双 Hash 父/双依赖与 reducer zip 域；两侧输出 nullable，输出分区为原 reducer 数量的 UnknownPartitioning、排序为空。FullOuter Broadcast/SMJ 继续拒绝，无新 Stage/协议/状态权威。上游依据及未运行断言见 [FullOuter SHJ](spark-plan.md#fullouter-shuffledhashjoinbuildright)。
 
 **已选区域的纯编译：** `NativeRDDRegionSelection`只接受实际共享 RDD 根，以其 `region()`为物理根；每个 cutoff 携带实际子树指针和真实 owner。编译器沿已知 Source/Narrow/Join RDD 与 detached 物理子树对应，核对完整输出与查询 Context/服务，在 Shuffle 处停止，拒绝跨 wide 切入源、外来同 schema owner、无关物理克隆或未使用边界。Source 的固定 schema/列映射、Shuffle 的 sealed producer schema 不可替换；实际 Join cutoff 可使用调用方选定的完整 storage 输出 Schema，但必须保宽度、类型、可空性资格和合法唯一 storage 名字。它只提供计算描述，不解析最新快照、不重新 split、不打开文件或创建 Task。
 
