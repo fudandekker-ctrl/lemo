@@ -419,7 +419,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         for(size_t cidx=0;cidx<constants.size();++cidx) for(int op=0;op<6;++op) for(bool reversed:{false,true}) {
             const Expr bound=literal(d::Value::DOUBLE(constants[cidx]).DefaultCastAs(pair.second));
             const Expr before=comparison(op,reversed?bound:Expr(conversion),reversed?Expr(conversion):bound);
-            const auto original=project(before,local),rewritten=floating_rule->apply(original);const auto after=value(rewritten);
+            const auto original=project(before,local);const auto rewritten=floating_rule->apply(original);const auto after=value(rewritten);
             const bool exact=real?cidx!=5:cidx<4;
             check(exact?!after->fast_equals(*before):after==before,"only exact roundtrip floating constants unwrap");
             check(original->same_output(*rewritten) && after->resolved(),"floating comparison retains output identity and binding");
@@ -431,7 +431,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         for(double threshold:{0.1,-0.1,0.6,-0.6,1.4,-1.4,1.6,-1.6}) for(int op=0;op<6;++op) for(bool reverse:{false,true}) {
             const Expr bound=literal(d::Value::DOUBLE(threshold).DefaultCastAs(pair.second));
             const Expr before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
-            const auto original=project(before,local),rewritten=rounded_rule->apply(original);const auto after=value(rewritten);
+            const auto original=project(before,local);const auto rewritten=rounded_rule->apply(original);const auto after=value(rewritten);
             check(!after->fast_equals(*before) && original->same_output(*rewritten) && after->resolved(),
                 "finite nonexact constants adjust comparison with valid output and binding");
             const auto expected=execute(before),actual=execute(after);
@@ -494,7 +494,7 @@ void unwrap_integral_comparisons(Fixture &f) {
             }
             for(bool negate:{false,true}) {
                 const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
-                const auto original=project(before,local),rewritten=floating_rule->apply(original);const auto after=value(rewritten);
+                const auto original=project(before,local);const auto rewritten=floating_rule->apply(original);const auto after=value(rewritten);
                 check(original->same_output(*rewritten) && after->resolved(),"floating membership preserves valid bindings and output identity");
                 check(shape==0?after==before:!after->fast_equals(*before),"only nonempty qualified floating memberships unwrap");
                 const Expr result=negate?planning_cast<const c::Not>(after)->child():after;

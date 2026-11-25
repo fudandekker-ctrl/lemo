@@ -642,7 +642,9 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 源码依据实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 LocalTableScanExec.scala:54–69、ParallelCollectionRDD.scala:96–127、DAGScheduler.scala:1654–1718、ResultTask.scala:78–93，及 ParallelCollectionSplitSuite 的等分、非等分、单元素分片和非法分片数断言；DuckDB 2.0.0 的 ColumnDataCollection Scan/Append、LogicalColumnDataGet 和原生批次 Slice/Copy。采用分片公式、真实 Partition→Task 绑定和分片计算约束，不修改 Stage 定义或选中 Attempt 的唯一权威。
 
-验证状态：本次多分片实现及配套测试源码未编译、未执行。测试入口仍为 `scripts/run_tests.py` 下已登记的 native_local_table_rdd、native_local_table_rdd_execution 和 task_protocol 相关测试；拟覆盖自然分片、NULL/重复值、owner 释放后执行、真实每片计算与重放、协议/缓存往返、非法分片及旧 Worker 拒绝。旧单片证据不能证明本次多片制品已通过。
+验证状态：2026-11-25 对 `9a4a6a8a1` 的独立验收在本地修补编译/API 阻塞后，`native_local_table_rdd_execution` 实际失败，报告为 `runs/test-runner/20261125-acceptance-local-fix-final/report.json`。失败为 `parallel collection mixed capabilities`，不是环境故障；旧单片证据不能证明多片制品通过。
+
+已确认交接缺口（L2，待专项核对，负责人待分配）：`serialize_native_collection_fragment` 同时产生 collection_partitions 与通用 values 标志；format68 校验禁止二者并存，恢复端又要求通用 VALUES 具备完整 Single 输入域。最小后续范围是沿集合生产、format68 校验、恢复及 Task 分片消费统一既定能力合同，并保留非法图、混合能力、完整域和每片覆盖的拒绝证据；不得仅清标志或放宽校验。当前只修补固定 DuckDB API 的集合内容交换及测试构建，没有改变协议校验或输入域准入；本项继续不通过。正式入口仍为 `run_tests.py` 下的 native_local_table_rdd、native_local_table_rdd_execution 和 task_protocol，重新进入条件是明确同一 format68 的生产/恢复合同及独立反证场景。
 
 
 <a id="native-range-rdd"></a>

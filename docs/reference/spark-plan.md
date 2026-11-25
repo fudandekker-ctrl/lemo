@@ -1146,7 +1146,7 @@ OneRowRelation 已接入 BasicOperators → 受限 `RDDScanExec` → `NativeOneR
 
 实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合，均未由本接缝开放；独立 Range 分片另归[RDD owner](rdd-core.md#native-range-rdd)；独立 LocalTableScan 自然分片另归 [RDD owner](rdd-core.md#native-local-table-rdd)；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
 
-实现和断言已加入，尚未编译或运行测试。源码断言入口为 `spark_query_execution_native` 和 `native_local_table_rdd_execution`：区分空关系零分区和单行输入单分区，覆盖常量、类型化 NULL、关闭空关系优化后的 Filter(false)、无输入的一 Task EP，以及规划 owner 释放后的 Worker 结果与独立 DuckDB 行袋对照。用户本轮明确要求不编译、不跑测试，测试代码存在不表示运行验证通过。
+2026-11-25 独立验收的本地修补候选已通过 `spark_query_execution_native`，区分空关系零分区与单行输入单分区。`native_local_table_rdd_execution` 已可构建，但先在多片 LocalCollection 的协议交接处失败，尚未到达后续 OneRow Worker 场景，见[RDD 交接缺口](rdd-core.md#native-local-table-rdd)及 `runs/test-runner/20261125-acceptance-local-fix-final/report.json`。常量、类型化 NULL、Filter(false)、无输入的一 Task EP 和规划 owner 释放后的 Worker 对照仍须实际执行，不据局部契约通过认定 OneRow 整体验收通过。
 
 
 LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力/验证边界统一归 [RDD owner](rdd-core.md#native-partition-input-pipeline)。ProjectExec、FilterExec 与 Stage 定义仍沿固定 Spark；原生适配不新增执行阶段。

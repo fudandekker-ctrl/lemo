@@ -1231,7 +1231,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
             }
             if (selected->Count() != end - begin)
                 throw std::invalid_argument("native collection Partition cardinality differs");
-            scan.collection = std::move(selected);
+            scan.collection->Swap(*selected);
             scan.estimated_cardinality = end - begin;
             scan.has_estimated_cardinality = true;
             root->estimated_cardinality = end - begin;

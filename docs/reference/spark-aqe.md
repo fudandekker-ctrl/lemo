@@ -714,7 +714,11 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 
 
 <a id="aqe-optimizer-translation"></a>
-### AQEOptimizer 与 DynamicJoinSelection（已翻译组装，未接入默认重规划、未验证）
+### AQEOptimizer 与 DynamicJoinSelection（已翻译组装，未接入默认重规划）
+
+验收准备发现 execution 直接包含 configuration helper，违反现有模块边界。排除规则的逗号解析现由 SQLConf 的 `adaptive_optimizer_excluded_rule_names()` 提供，继续复用同一 ConfigHelpers、实时读取同一配置；AQEOptimizer 仅消费规则名，不增加跨模块依赖。该修复本身不代表规则或完整控制器已运行通过。
+
+2026-11-25 独立验收：远端快照 `9a4a6a8a1` 存在编译及模块边界阻塞；本地修补候选的 `spark_aqe_optimizer`、`spark_query_stage` 与 `module_boundaries` 均通过，见 `runs/test-runner/20261125-acceptance-local-fix-final/report.json`。通过限于所测规则批次、统计资格与抽象阶段合同；完整控制器和默认重规划尚未接入，不把本地候选等同于远端原制品。以下开始基线与初始未验证说明保留为原交付背景。
 
 本轮开始基线为 `885dfff28e8d16c020f331d8cac8a66f555c8338`，本 worktree 无未提交改动；期间远端并发更新，先保存本轮修改，再 fetch / fast-forward 到最新核对的 `origin/develop-spark` / `e7e43ab95de8814e05f283910525f2fcce8cd6aa` 并完整恢复修改。未使用 `origin/main`，新增接口统一为 `lemo`。默认 Result action 的现状与运行证据缺口仍以上节[默认入口](#default-result-action-factory-proposal)为准：factory/QueryService/共享 controller ID 已接线，尚未编译运行；handler 仍驱动原完整 Coordinator action，不能算作 Spark 的完整 Stage 就绪创建顺序。
 
