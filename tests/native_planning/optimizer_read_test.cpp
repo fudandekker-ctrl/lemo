@@ -555,7 +555,7 @@ void original_default_chain(Fixture &f) {
         "Pullup Correlated Expressions", "Subquery", "Replace Operators", "Aggregate",
         "Operator Optimization before Inferring Filters", "Infer Filters", "Operator Optimization after Inferring Filters",
         "Push extra predicate through join", "Clean Up Temporary CTE Info", "Early Filter and Projection Push-Down",
-        "Update CTE Relation Stats", "Join Reorder", "Eliminate Sorts", "Distinct Aggregate Rewrite", "LocalRelation",
+        "Update CTE Relation Stats", "Join Reorder", "Eliminate Sorts", "Decimal Optimizations", "Distinct Aggregate Rewrite", "LocalRelation",
         "Optimize One Row Plan", "Check Cartesian Products", "RewriteSubquery", "NormalizeFloatingNumbers",
         "ReplaceUpdateFieldsExpression", "MergeScalarSubqueries", "Pushdown Filters from PartitionPruning",
         "Cleanup filters that cannot be pushed down", "Extract Python UDFs", "Infer window group limit", "Replace CTE with Repartition"};
@@ -962,7 +962,8 @@ void factory_contract(Fixture &f) {
     auto settings = f.settings();
     check(f.conf->get_all_confs() == configured, "factory never implicitly edits SQLConf exclusions");
     f.conf->unset_conf("spark.sql.optimizer.excludedRules");
-    rejects<c::UnsupportedOptimizerPath>([&] { f.settings(); });
+    (void)f.settings();
+    check(!f.conf->contains("spark.sql.optimizer.excludedRules"), "native factory no longer requires or invents exclusions");
     configure_exclusions(f.conf);
 }
 // The actual factory callbacks cross outer frames only through their State Roots.

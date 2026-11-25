@@ -73,6 +73,9 @@ SQLConfModule::SQLConfModule()
       streaming_optimize_one_row_plan_enabled(declaration("spark.sql.streaming.optimizeOneRowPlan.enabled", "When true, enable OptimizeOneRowPlan rule for the case where the child is a streaming Dataset. This is a fallback flag to revert the 'incorrect' behavior, hence this configuration must not be used without understanding in depth. Use this only to quickly recover failure in existing query!", "4.0.0", true)->boolean_conf().create_with_default(false)),
       shuffle_target_postshuffle_input_size(declaration("spark.sql.adaptive.shuffle.targetPostShuffleInputSize", "(Deprecated since Spark 3.0)", "1.6.0", true)->bytes_conf(lemo::network::util::ByteUnit::BYTE).check_value([](int64_t value) { return value > 0; }, "advisoryPartitionSizeInBytes must be positive").create_with_default_string("64MB")),
       replace_except_with_filter(declaration("spark.sql.optimizer.replaceExceptWithFilter", "Replace eligible same-source EXCEPT with a negated right filter.", "2.3.0", true)->boolean_conf().create_with_default(true)),
+      json_expression_optimization(declaration("spark.sql.optimizer.enableJsonExpressionOptimization", "Enable JSON expression simplification and schema pruning.", "3.1.0", true)->boolean_conf().create_with_default(true)),
+      csv_expression_optimization(declaration("spark.sql.optimizer.enableCsvExpressionOptimization", "Enable CSV expression schema pruning.", "3.2.0", true)->boolean_conf().create_with_default(true)),
+      column_name_of_corrupt_record(declaration("spark.sql.columnNameOfCorruptRecord", "Column name used to retain corrupt JSON and CSV input.", "1.2.0", false)->string_conf().create_with_default("_corrupt_record")),
       cbo_enabled(declaration("spark.sql.cbo.enabled", "Enables CBO for estimation of plan statistics when set true.", "2.2.0", false)->boolean_conf().create_with_default(false)),
       join_reorder_enabled(declaration("spark.sql.cbo.joinReorder.enabled", "Enables join reorder in CBO.", "2.2.0", false)->boolean_conf().create_with_default(false)),
       join_reorder_dp_threshold(declaration("spark.sql.cbo.joinReorder.dp.threshold", "The maximum number of joined nodes allowed in the dynamic programming algorithm.", "2.2.0", false)->int_conf().check_value([](int32_t number) { return number > 0; }, "The maximum number must be a positive integer.").create_with_default(12)),
@@ -130,6 +133,9 @@ const SQLConfModule &SQLConfModule::get() {
     return *state.value;
 }
 bool SQLConf::replace_except_with_filter() const { return get_conf(*SQLConfModule::get().replace_except_with_filter); }
+bool SQLConf::json_expression_optimization() const { return get_conf(*SQLConfModule::get().json_expression_optimization); }
+bool SQLConf::csv_expression_optimization() const { return get_conf(*SQLConfModule::get().csv_expression_optimization); }
+std::string SQLConf::column_name_of_corrupt_record() const { return get_conf(*SQLConfModule::get().column_name_of_corrupt_record); }
 bool SQLConf::cbo_enabled() const { return get_conf(*SQLConfModule::get().cbo_enabled); }
 bool SQLConf::join_reorder_enabled() const { return get_conf(*SQLConfModule::get().join_reorder_enabled); }
 int32_t SQLConf::join_reorder_dp_threshold() const { return get_conf(*SQLConfModule::get().join_reorder_dp_threshold); }

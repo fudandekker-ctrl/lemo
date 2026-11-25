@@ -17,6 +17,11 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/catalyst/optimizer/finish_analysis_services.hpp"
+#include "lemo/catalyst/optimizer/reorder_associative_operator.hpp"
+#include "lemo/catalyst/optimizer/unwrap_cast_in_binary_comparison.hpp"
+#include "lemo/catalyst/optimizer/optimize_csv_json_exprs.hpp"
+#include "lemo/catalyst/optimizer/decimal_aggregates.hpp"
+#include "lemo/catalyst/optimizer/optimize_rand.hpp"
 #include "lemo/catalyst/plans/logical/set_operation_backend.hpp"
 #include "lemo/catalyst/optimizer/like_simplification.hpp"
 #include "lemo/catalyst/optimizer/normalize_floating_numbers.hpp"
@@ -103,6 +108,16 @@ public:
     ConstantEvaluator constant_evaluator;
     EliminateLimitsOptions::LeastBinder bind_least;
     PlanningBorrow<const SetOperationBackend> set_operations;
+    ReorderAssociativeOperator::Binder associative_arithmetic;
+    UnwrapCastInBinaryComparison::ComparisonBinder unwrap_comparison;
+    UnwrapCastInBinaryComparison::InBinder unwrap_in;
+    UnwrapCastInBinaryComparison::InSetBinder unwrap_in_set;
+    UnwrapCastInBinaryComparison::NumericLiteral unwrap_numeric_literal;
+    UnwrapCastInBinaryComparison::NumericQualification unwrap_numeric_qualification;
+    UnwrapCastInBinaryComparison::TemporalLiteral unwrap_temporal_literal;
+    PlanningBorrow<const FormatOptimizerBackend> format_expressions;
+    PlanningBorrow<const DecimalAggregateBackend> decimal_aggregates;
+    OptimizeRand::Qualification random_range;
     };
 private:
     using S0 = typename FieldCodec<decltype(Arguments::update_fields_binder)>::Stored;
@@ -153,7 +168,17 @@ private:
     using S45 = typename FieldCodec<decltype(Arguments::constant_evaluator)>::Stored;
     using S46 = typename FieldCodec<decltype(Arguments::bind_least)>::Stored;
     using S47 = typename FieldCodec<decltype(Arguments::set_operations)>::Stored;
-    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47> fields; };
+    using S48 = typename FieldCodec<decltype(Arguments::associative_arithmetic)>::Stored;
+    using S49 = typename FieldCodec<decltype(Arguments::unwrap_comparison)>::Stored;
+    using S50 = typename FieldCodec<decltype(Arguments::unwrap_in)>::Stored;
+    using S51 = typename FieldCodec<decltype(Arguments::unwrap_in_set)>::Stored;
+    using S52 = typename FieldCodec<decltype(Arguments::unwrap_numeric_literal)>::Stored;
+    using S53 = typename FieldCodec<decltype(Arguments::unwrap_numeric_qualification)>::Stored;
+    using S54 = typename FieldCodec<decltype(Arguments::unwrap_temporal_literal)>::Stored;
+    using S55 = typename FieldCodec<decltype(Arguments::format_expressions)>::Stored;
+    using S56 = typename FieldCodec<decltype(Arguments::decimal_aggregates)>::Stored;
+    using S57 = typename FieldCodec<decltype(Arguments::random_range)>::Stored;
+    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57> fields; };
     friend struct NodeFactory<OptimizerServices>;
     static GCArgs prepare(PlanningOwnerAccess &access, Arguments args) {
         return {{FieldCodec<decltype(Arguments::update_fields_binder)>::store(access, std::move(args.update_fields_binder)),
@@ -203,7 +228,17 @@ private:
             FieldCodec<decltype(Arguments::window_group_limit)>::store(access, std::move(args.window_group_limit)),
             FieldCodec<decltype(Arguments::constant_evaluator)>::store(access, std::move(args.constant_evaluator)),
             FieldCodec<decltype(Arguments::bind_least)>::store(access, std::move(args.bind_least)),
-            FieldCodec<decltype(Arguments::set_operations)>::store(access, std::move(args.set_operations))}};
+            FieldCodec<decltype(Arguments::set_operations)>::store(access, std::move(args.set_operations)),
+            FieldCodec<decltype(Arguments::associative_arithmetic)>::store(access, std::move(args.associative_arithmetic)),
+            FieldCodec<decltype(Arguments::unwrap_comparison)>::store(access, std::move(args.unwrap_comparison)),
+            FieldCodec<decltype(Arguments::unwrap_in)>::store(access, std::move(args.unwrap_in)),
+            FieldCodec<decltype(Arguments::unwrap_in_set)>::store(access, std::move(args.unwrap_in_set)),
+            FieldCodec<decltype(Arguments::unwrap_numeric_literal)>::store(access, std::move(args.unwrap_numeric_literal)),
+            FieldCodec<decltype(Arguments::unwrap_numeric_qualification)>::store(access, std::move(args.unwrap_numeric_qualification)),
+            FieldCodec<decltype(Arguments::unwrap_temporal_literal)>::store(access, std::move(args.unwrap_temporal_literal)),
+            FieldCodec<decltype(Arguments::format_expressions)>::store(access, std::move(args.format_expressions)),
+            FieldCodec<decltype(Arguments::decimal_aggregates)>::store(access, std::move(args.decimal_aggregates)),
+            FieldCodec<decltype(Arguments::random_range)>::store(access, std::move(args.random_range))}};
     }
 public:
     OptimizerServices(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -258,9 +293,19 @@ public:
             FieldRead<S44>::read(access, fields_.get<44>()),
             FieldRead<S45>::read(access, fields_.get<45>()),
             FieldRead<S46>::read(access, fields_.get<46>()),
-            FieldRead<S47>::read(access, fields_.get<47>())};
+            FieldRead<S47>::read(access, fields_.get<47>()),
+            FieldRead<S48>::read(access, fields_.get<48>()),
+            FieldRead<S49>::read(access, fields_.get<49>()),
+            FieldRead<S50>::read(access, fields_.get<50>()),
+            FieldRead<S51>::read(access, fields_.get<51>()),
+            FieldRead<S52>::read(access, fields_.get<52>()),
+            FieldRead<S53>::read(access, fields_.get<53>()),
+            FieldRead<S54>::read(access, fields_.get<54>()),
+            FieldRead<S55>::read(access, fields_.get<55>()),
+            FieldRead<S56>::read(access, fields_.get<56>()),
+            FieldRead<S57>::read(access, fields_.get<57>())};
     }
 private:
-    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47> fields_;
+    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57> fields_;
 };
 } // namespace lemo::catalyst

@@ -287,6 +287,12 @@ private:
     const std::string &stored_name() const { return fields_.get<8>(); }
 };
 }
+d::unique_ptr<d::Expression> bind_native_binary_intrinsic(d::Connection &connection,
+        c::BinaryArithmeticKind kind, d::vector<d::unique_ptr<d::Expression>> arguments) {
+    if (arguments.size() != 2 || !arguments[0] || !arguments[1])
+        throw std::invalid_argument("native binary intrinsic requires two operands");
+    return bind_binary_template(connection, kind, std::move(arguments));
+}
 std::optional<std::vector<c::AnnotatedType>> native_binary_arithmetic_input_types(d::Connection &connection,
     c::BinaryArithmeticKind kind, d::vector<d::unique_ptr<d::Expression>> probes) {
     if (probes.size() != 2 || !probes[0] || !probes[1]) throw std::invalid_argument("native binary input probe requires two operands");

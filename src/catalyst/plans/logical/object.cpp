@@ -16,6 +16,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/plans/logical/object.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 namespace lemo::catalyst {
 DeserializeToObject::GCArgs DeserializeToObject::prepare(PlanningOwnerAccess &access,
         Expression::Ptr deserializer, AttributePtr output, Ptr child) {
@@ -173,5 +175,108 @@ std::string AppendColumns::arg_string(size_t fields) const {
 AppendColumns::JsonFields AppendColumns::json_fields() const {
     return {{"function", quote_json(func()->debug_name())}, {"argumentClass", quote_json(argument_class().ToString())},
         {"serializerCount", std::to_string(fields_.get<4>().size())}};
+}
+
+TypedFilter::GCArgs TypedFilter::prepare(PlanningOwnerAccess &access, NativeCallablePtr func,
+        duckdb::LogicalType argument_class, PlanSchema argument_schema, Expression::Ptr deserializer, Ptr child) {
+    auto origin = capture_origin();
+    auto children = UnaryLike<LogicalPlan>::prepare_children(access, Children{std::move(child)});
+    if (!func || !deserializer || func->result_type().native_type != duckdb::LogicalType::BOOLEAN ||
+        !func->argument_type().native_type.EqualsIncludingCollation(deserializer->data_type()) ||
+        !argument_class.EqualsIncludingCollation(deserializer->data_type()))
+        throw std::invalid_argument("TypedFilter requires a matching native Boolean callable");
+    return {std::move(origin), std::move(children), Fields(std::make_tuple(access.member(func),
+        qualify_native(std::move(argument_class)), qualify_native(std::move(argument_schema)), access.member(deserializer)))};
+}
+Expression::Ptr TypedFilter::typed_condition(Expression::Ptr input) const {
+    if (!input || !input->data_type().EqualsIncludingCollation(func()->argument_type().native_type) ||
+        !same_type_annotations(input->type_annotations(), func()->argument_type().annotations))
+        throw std::invalid_argument("TypedFilter object input requires native rebinding");
+    auto access = CurrentAccess::get();
+    return NodeFactory<ApplyFunctionExpression>::make(access, func(), Expression::Children{std::move(input)});
+}
+LogicalPlan::Ptr TypedFilter::with_object_producer_child(Ptr object) const {
+    if (!object || object->output().size() != 1) throw std::invalid_argument("TypedFilter requires one object output");
+    auto access = CurrentAccess::get();
+    const auto condition = typed_condition(object->output()[0]);
+    return NodeFactory<Filter>::make(access, condition, std::move(object));
+}
+LogicalPlan::Ptr TypedFilter::copy_with_expressions(Expressions expressions) const {
+    if (expressions.size() != 1) throw std::invalid_argument("TypedFilter expression arity");
+    auto access = CurrentAccess::get();
+    return NodeFactory<TypedFilter>::make(access, func(), argument_class(), argument_schema(), expressions[0], child());
+}
+LogicalPlan::Ptr TypedFilter::copy_with_children(Children children) const {
+    if (children.size() != 1) throw std::invalid_argument("TypedFilter child arity");
+    auto access = CurrentAccess::get();
+    return NodeFactory<TypedFilter>::make(access, func(), argument_class(), argument_schema(), deserializer(), children[0]);
+}
+bool TypedFilter::same_parameters(const LogicalPlan &plan) const {
+    const auto &other = static_cast<const TypedFilter &>(plan);
+    return func()->equals(*other.func()) && argument_class().EqualsIncludingCollation(other.argument_class()) &&
+        argument_schema().fields == other.argument_schema().fields && deserializer()->fast_equals(*other.deserializer());
+}
+size_t TypedFilter::parameter_hash() const {
+    size_t hash = func()->hash_code() ^ argument_class().Hash() ^ deserializer()->hash_code();
+    for (const auto &field : argument_schema().fields) hash ^= field.hash_code() + (hash << 6) + (hash >> 2);
+    return hash;
+}
+AppendColumnsWithObject::GCArgs AppendColumnsWithObject::prepare(PlanningOwnerAccess &access, NativeCallablePtr func,
+        Serializer child_serializer, Serializer new_columns_serializer, Ptr child) {
+    if (!func) throw std::invalid_argument("AppendColumnsWithObject requires a native callable");
+    auto origin = capture_origin();
+    auto children = ObjectConsumer::prepare_children(access, Children{std::move(child)});
+    const auto store = [&](const Serializer &values) {
+        StoredSerializer result;
+        for (const auto &value : values) {
+            if (!value) throw std::invalid_argument("null AppendColumnsWithObject serializer");
+            result.push_back(access.member(value));
+        }
+        return result;
+    };
+    return {std::move(origin), std::move(children), Fields(std::make_tuple(access.member(func),
+        store(child_serializer), store(new_columns_serializer)))};
+}
+LogicalPlan::Expressions AppendColumnsWithObject::expression_arguments() const {
+    const auto old = child_serializer(), added = new_columns_serializer();
+    Expressions result(old.begin(), old.end());
+    result.insert(result.end(), added.begin(), added.end());
+    return result;
+}
+LogicalPlan::Attributes AppendColumnsWithObject::output() const {
+    Attributes result;
+    for (const auto &item : child_serializer()) result.push_back(item->to_attribute());
+    for (const auto &item : new_columns_serializer()) result.push_back(item->to_attribute());
+    return result;
+}
+LogicalPlan::Ptr AppendColumnsWithObject::copy_with_expressions(Expressions expressions) const {
+    if (expressions.size() != fields_.get<1>().size() + fields_.get<2>().size())
+        throw std::invalid_argument("AppendColumnsWithObject expression arity");
+    auto access = CurrentAccess::get();
+    Serializer old, added;
+    for (size_t i = 0; i < expressions.size(); ++i) {
+        const auto item = access.cast<const NamedExpression>(expressions[i]);
+        if (!item) throw std::invalid_argument("AppendColumnsWithObject requires named serializers");
+        (i < fields_.get<1>().size() ? old : added).push_back(item);
+    }
+    return NodeFactory<AppendColumnsWithObject>::make(access, func(), std::move(old), std::move(added), child());
+}
+LogicalPlan::Ptr AppendColumnsWithObject::copy_with_children(Children children) const {
+    if (children.size() != 1) throw std::invalid_argument("AppendColumnsWithObject child arity");
+    auto access = CurrentAccess::get();
+    return NodeFactory<AppendColumnsWithObject>::make(access, func(), child_serializer(), new_columns_serializer(), children[0]);
+}
+bool AppendColumnsWithObject::same_parameters(const LogicalPlan &plan) const {
+    const auto &other = static_cast<const AppendColumnsWithObject &>(plan);
+    if (!func()->equals(*other.func()) || fields_.get<1>().size() != other.fields_.get<1>().size() ||
+        fields_.get<2>().size() != other.fields_.get<2>().size()) return false;
+    const auto lhs = expression_arguments(), rhs = other.expression_arguments();
+    for (size_t i = 0; i < lhs.size(); ++i) if (!lhs[i]->fast_equals(*rhs[i])) return false;
+    return true;
+}
+size_t AppendColumnsWithObject::parameter_hash() const {
+    size_t hash = func()->hash_code();
+    for (const auto &item : expression_arguments()) hash ^= item->hash_code() + (hash << 6) + (hash >> 2);
+    return hash;
 }
 } // namespace lemo::catalyst

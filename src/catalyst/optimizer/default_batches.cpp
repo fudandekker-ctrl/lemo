@@ -81,6 +81,14 @@
 #include "lemo/catalyst/optimizer/remove_redundant_aggregates.hpp"
 #include "lemo/catalyst/optimizer/simplify_extract_value_ops.hpp"
 #include "lemo/catalyst/optimizer/combine_concats.hpp"
+#include "lemo/catalyst/optimizer/reorder_associative_operator.hpp"
+#include "lemo/catalyst/optimizer/eliminate_serialization.hpp"
+#include "lemo/catalyst/optimizer/optimize_csv_json_exprs.hpp"
+#include "lemo/catalyst/optimizer/decimal_aggregates.hpp"
+#include "lemo/catalyst/optimizer/optimize_rand.hpp"
+#include "lemo/catalyst/optimizer/push_foldable_into_branches.hpp"
+#include "lemo/catalyst/optimizer/unwrap_cast_in_binary_comparison.hpp"
+
 namespace lemo::catalyst {
 OptimizerServices::Arguments Optimizer::services() const {
     if (!configuration().services) throw UnsupportedOptimizerPath("default batches require query-owned OptimizerServices");
@@ -163,15 +171,6 @@ Optimizer::Batch Optimizer::local_relation_batch() const {
 Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     const auto excluded = excluded_rules_for_assembly();
     const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
-    // Missing or unqualified optional implementations require explicit exact
-    // exclusions. NullPropagation and PushFoldableIntoBranches have known
-    // native error-domain counterexamples; their candidate rules remain in
-    // their owners pending qualification, never installed by this assembly.
-    for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
-             "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"}) {
-        if (!excluded.count(prefix + name))
-            throw UnsupportedOptimizerPath(std::string("Operator Optimization: ") + name + " unavailable");
-    }
     RuleList result;
     const auto append = [&](const char *name, const std::function<PlanningBorrow<const Rule<LogicalPlan>>()> &build) {
         if (!excluded.count(prefix + name)) result.push_back(build());
@@ -198,16 +197,20 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("OptimizeRepartition", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeRepartition>::make(access); }(); });
     append("EliminateWindowPartitions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateWindowPartitions>::make(access); }(); });
     append("TransposeWindow", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<TransposeWindow>::make(access, services().alias_projection); }(); });
+    append("NullPropagation", [&] { auto access = CurrentAccess::get(); return NodeFactory<NullPropagation>::make(access, services().cast, services().null_propagation, services().null_propagation_options); });
     append("RewriteNonCorrelatedExists", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteNonCorrelatedExists>::make(access); }(); });
     append("NullDownPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<NullDownPropagation>::make(access); }(); });
     append("ConstantPropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantPropagation>::make(access); }(); });
     append("FoldablePropagation", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<FoldablePropagation>::make(access); }(); });
     append("OptimizeIn", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeIn>::make(access, services().in_set_conversion_threshold, services().optimize_in); }(); });
+    append("OptimizeRand", [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeRand>::make(access, services().random_range); });
     append("ConstantFolding", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ConstantFolding>::make(access, services().constant_evaluator, prevent_constant_folding_for_count_bug()); }(); });
     append("EliminateAggregateFilter", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateAggregateFilter>::make(access, services().empty_aggregate); }(); });
+    append("ReorderAssociativeOperator", [&] { auto access = CurrentAccess::get(); return NodeFactory<ReorderAssociativeOperator>::make(access, services().associative_arithmetic); });
     append("LikeSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<LikeSimplification>::make(access, services().like_simplification); }(); });
     append("BooleanSimplification", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<BooleanSimplification>::make(access, services().predicate_comparisons); }(); });
     append("SimplifyConditionals", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyConditionals>::make(access, services().collapse_project.null_safe_equality); }(); });
+    append("PushFoldableIntoBranches", [&] { auto access = CurrentAccess::get(); return NodeFactory<PushFoldableIntoBranches>::make(access); });
     append("SimplifyBinaryComparison", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyBinaryComparison>::make(access); }(); });
     append("ReplaceNullWithFalseInPredicate", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceNullWithFalseInPredicate>::make(access); }(); });
     append("PruneFilters", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PruneFilters>::make(access, services().prune_filters); }(); });
@@ -215,11 +218,22 @@ Optimizer::RuleList Optimizer::operator_optimization_rule_set() const {
     append("SimplifyCaseConversionExpressions", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyCaseConversionExpressions>::make(access, services().case_conversion); }(); });
     append("RewriteCorrelatedScalarSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteCorrelatedScalarSubquery>::make(access, services().scalar_subqueries); }(); });
     append("RewriteLateralSubquery", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteLateralSubquery>::make(access, services().decorrelation.domain); }(); });
+    append("EliminateSerialization", [&] { auto access = CurrentAccess::get(); return NodeFactory<EliminateSerialization>::make(access); });
     append("RemoveRedundantAliases", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAliases>::make(access, services().exclude_subquery_refs_from_remove_redundant_aliases); }(); });
     append("RemoveRedundantAggregates", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantAggregates>::make(access, services().distinct_keys, services().alias_projection); }(); });
+    append("UnwrapCastInBinaryComparison", [&] {
+        auto access = CurrentAccess::get();
+        using R = UnwrapCastInBinaryComparison;
+        const auto native = services();
+        return NodeFactory<R>::make(access, native.unwrap_comparison, native.unwrap_in, native.unwrap_in_set,
+            R::FloatingLiteral{}, R::FloatingQualification{}, R::RoundedFloating{}, R::FloatingEndpoint{},
+            R::BooleanQualification{}, R::BooleanFloatingOrder{}, R::DecimalLiteral{}, R::DecimalQualification{},
+            R::RoundedDecimal{}, native.unwrap_numeric_literal, native.unwrap_numeric_qualification, native.unwrap_temporal_literal);
+    });
     append("RemoveNoopOperators", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveNoopOperators>::make(access); }(); });
     append("OptimizeUpdateFields", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeUpdateFields>::make(access, services().update_fields_binder); }(); });
     append("SimplifyExtractValueOps", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<SimplifyExtractValueOps>::make(access, services().collapse_project.equality, services().collapse_project.map_keys); }(); });
+    append("OptimizeCsvJsonExprs", [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeCsvJsonExprs>::make(access, services().format_expressions); });
     append("CombineConcats", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<CombineConcats>::make(access, services().combine_concats); }(); });
     append("PushdownPredicatesAndPruneColumnsForCTEDef", [&] { return [&] { auto access = CurrentAccess::get(); return NodeFactory<PushdownPredicatesAndPruneColumnsForCTEDef>::make(access, services().collapse_project); }(); });
     return result;
@@ -270,10 +284,13 @@ Optimizer::Batch Optimizer::eliminate_sorts_batch() const {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RemoveRedundantSorts>::make(access, services().partition_expression_options); }()}};
 }
 Optimizer::Batch Optimizer::decimal_optimizations_batch() const {
-    const auto excluded = excluded_rules_for_assembly();
-    if (!has_read_profile() && !excluded.count("org.apache.spark.sql.catalyst.optimizer.DecimalAggregates"))
-        throw UnsupportedOptimizerPath("Decimal Optimizations: DecimalAggregates native qualification unavailable");
-    return {"Decimal Optimizations", optimizer_fixed_point(), {}};
+    if (excluded_rules_for_assembly().count("org.apache.spark.sql.catalyst.optimizer.DecimalAggregates"))
+        return {"Decimal Optimizations", optimizer_fixed_point(), {}};
+    if (!has_read_profile() && !services().decimal_aggregates)
+        throw UnsupportedOptimizerPath("DecimalAggregates requires a qualified native aggregate backend");
+    auto access = CurrentAccess::get();
+    return {"Decimal Optimizations", optimizer_fixed_point(),
+        {NodeFactory<DecimalAggregates>::make(access, services().decimal_aggregates)}};
 }
 Optimizer::Batch Optimizer::object_expressions_optimization_batch() const {
     const auto excluded = excluded_rules_for_assembly();

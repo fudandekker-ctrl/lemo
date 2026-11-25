@@ -24,7 +24,7 @@
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 namespace lemo::catalyst {
-// Source-shaped candidate; native qualifications are injected, never default-installed.
+// Source rule with query-native qualifications; unsupported casts retain their original expression.
 class UnwrapCastInBinaryComparison final : public Rule<LogicalPlan> {
 public:
     // Native evaluations only: inverse/endpoint literal, comparison with source

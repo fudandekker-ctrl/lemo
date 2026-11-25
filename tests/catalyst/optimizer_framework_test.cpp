@@ -17,6 +17,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/optimizer/optimize_rand.hpp"
+#include "lemo/catalyst/optimizer/eliminate_serialization.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
 #include <limits>
 #include "lemo/native_planning/catalyst_set_operations.hpp"
@@ -44,8 +46,33 @@ template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAcce
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 // Planning-only translation of fixed Spark OptimizeRandSuite. Native Rand
 // execution/seed ownership remains a separately excluded prerequisite.
+// Native INTEGER type equality does not prove decoder/serializer inversion.
+// The constant decoder's independent result is 42 for every input, including 7.
+void native_serialization_identity_contract() {
+    const auto input = make<AttributeReference>("obj", duckdb::LogicalType::INTEGER, false);
+    const auto leaf = make<LocalRelation>(LogicalPlan::Attributes{input});
+    const auto encoded = make<Alias>(input, "encoded");
+    const auto serialize = make<SerializeFromObject>(SerializeFromObject::Serializer{encoded}, leaf);
+    const auto output = make<AttributeReference>("decoded", duckdb::LogicalType::INTEGER, false,
+        Metadata{}, ExprId::new_expr_id(), std::vector<std::string>{"scope"});
+    const auto nonidentity = make<DeserializeToObject>(make<Literal>(duckdb::Value::INTEGER(42)), output, serialize);
+    const auto rule = make<EliminateSerialization>();
+    check(rule->apply(nonidentity)->fast_equals(*nonidentity),
+        "a same-type constant decoder must not become a projection of the input");
+    const auto identity = make<DeserializeToObject>(encoded->to_attribute(), output, serialize);
+    const auto optimized = cast<const Project>(rule->apply(identity));
+    check(optimized && optimized->child() == leaf && optimized->output().size() == 1,
+        "a proved pass-through codec may eliminate serialization");
+    check(optimized->output()[0]->fast_equals(*output),
+        "codec elimination retains full output identity, name, qualifier, metadata and nullability");
+    const auto alias = cast<const Alias>(optimized->project_list()[0]);
+    check(alias && alias->child()->fast_equals(*input), "the identity codec projects the actual original object");
+}
 void optimize_rand_source_contracts() {
-    const auto optimize = make<OptimizeRand>();
+    auto access = CurrentAccess::get();
+    const auto source_range = OptimizeRand::Qualification::make(access, std::tuple<>{},
+        [](PlanningOwnerAccess &, const std::tuple<> &, const Rand &) { return true; });
+    const auto optimize = make<OptimizeRand>(source_range);
     const auto random = Rand::from_seed(5);
     const auto leaf = make<LocalRelation>(LogicalPlan::Attributes{});
     const auto comparison = [&](int op, Expression::Ptr left, Expression::Ptr right) -> PlanningBorrow<const BinaryComparison> {
@@ -337,8 +364,8 @@ void explicit_native_assembly_exclusions() {
     const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
     const std::string key = "spark.sql.optimizer.excludedRules";
     const auto conf = lemo::sql::internal::SQLConf::get();
-    // The two existing candidates are not native-qualified; retaining their
-    // independent tests does not authorize installing them into this consumer.
+    // All source rules have factories. Explicit exclusions still remove only
+    // the selected optional rules, without changing either fixed-point round.
     const std::vector<std::string> missing{"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
         "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"};
     const auto configure = [&](const std::vector<std::string> &names) {
@@ -368,12 +395,15 @@ void explicit_native_assembly_exclusions() {
     auto native=make<OptimizerServices>(native_args);
     OptimizerSettings settings; settings.services = native;
     auto optimizer=make<BatchProbe>(settings);
-    refuses([&] { optimizer->operator_optimization_rule_set(); }, "OptimizeRand");
+    check(optimizer->operator_optimization_rule_set().size() == 53, "all fixed source Operator rule factories are assembled");
     for (const auto &required : missing) {
         auto excluded = missing;
         excluded.erase(std::remove(excluded.begin(), excluded.end(), required), excluded.end());
         configure(excluded);
-        refuses([&] { optimizer->operator_optimization_rule_set(); }, required);
+        const auto rules = optimizer->operator_optimization_rule_set();
+        check(rules.size() == 47, "restoring one optional rule preserves the source inventory");
+        check(std::any_of(rules.begin(), rules.end(), [&](const auto &rule) { return rule->rule_name() == prefix + required; }),
+            "the restored rule has its exact source identity");
     }
     configure(missing);
     const auto operators = optimizer->operator_optimization_rule_set();
@@ -435,7 +465,7 @@ void explicit_native_assembly_exclusions() {
     std::vector<std::string> expected;
     for (const auto &name : source_order)
         if (std::find(missing.begin(), missing.end(), name) == missing.end()) expected.push_back(prefix + name);
-    check(operators.size() == 46 && operators.size() == expected.size(), "only the seven explicitly excluded unavailable or unqualified source rules are absent");
+    check(operators.size() == 46 && operators.size() == expected.size(), "only the seven explicitly excluded optional source rules are absent");
     for (size_t i = 0; i < expected.size(); ++i)
         check(operators[i] && operators[i]->rule_name() == expected[i], "actual Operator order matches fixed Spark");
     const auto batches = optimizer->operator_optimization_batches();
@@ -507,7 +537,7 @@ void explicit_native_assembly_exclusions() {
     catch (const std::invalid_argument &error) { missing_service = std::string(error.what()).find("native window backend") != std::string::npos; }
     check(missing_service, "native construction errors are not swallowed as inapplicability");
     conf->unset_conf(key);
-    refuses([&] { optimizer->operator_optimization_rule_set(); }, "OptimizeRand");
+    check(optimizer->operator_optimization_rule_set().size() == 53, "all fixed source Operator rule factories are assembled");
 }
 class AssemblySnapshotProbe final : public Optimizer {
     struct GCArgs{BaseGCArgs base;std::tuple<bool>fields;};friend struct NodeFactory<AssemblySnapshotProbe>;
@@ -755,7 +785,7 @@ int main() {
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
         heap.invoke([&](PlanningOwnerAccess &){
-        for (const auto scenario : {optimize_rand_source_contracts, inherited_configuration_scope, native_batch_assembly,
+        for (const auto scenario : {native_serialization_identity_contract, optimize_rand_source_contracts, inherited_configuration_scope, native_batch_assembly,
                  explicit_native_assembly_exclusions, assembly_exclusion_snapshot,
                  exclusion_and_flattening, real_rule_and_validation, iterations_and_once, cte_stats}) {
             Conf::with_existing_conf(std::make_shared<Conf>(),scenario);

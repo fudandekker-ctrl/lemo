@@ -1,4 +1,7 @@
 #include <limits>
+#include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
+
 #include <cmath>
 #include <duckdb/common/value_operations/value_operations.hpp>
 #include "lemo/native_planning/catalyst_like.hpp"
@@ -927,6 +930,35 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             if(reference.Index()!=0||!reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native case conversion argument layout differs");
             node=argument->Copy();
         });
+    } else if (auto tagged = access.cast<const c::KnownNotNull>(expression)) {
+        result = compile_child(tagged->child());
+    } else if (auto format = access.cast<const c::FormatExpression>(expression)) {
+        result = restore_native_format_expression(connection_, *format);
+        const auto input = compile_child(format->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,
+            [&](d::BoundReferenceExpression &reference, d::unique_ptr<d::Expression> &node) {
+                if (reference.Index() != 0 || !reference.GetReturnType().EqualsIncludingCollation(input->GetReturnType()))
+                    throw std::invalid_argument("native format input slot/type mismatch");
+                node = input->Copy();
+            });
+    } else if (auto unscaled = access.cast<const c::UnscaledValue>(expression)) {
+        result = restore_native_unscaled_value(connection_, *unscaled);
+        const auto input = compile_child(unscaled->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,
+            [&](d::BoundReferenceExpression &reference, d::unique_ptr<d::Expression> &node) {
+                if (reference.Index() != 0 || !reference.GetReturnType().EqualsIncludingCollation(input->GetReturnType()))
+                    throw std::invalid_argument("native UnscaledValue input slot/type mismatch");
+                node = input->Copy();
+            });
+    } else if (auto decimal = access.cast<const c::MakeDecimal>(expression)) {
+        result = restore_native_make_decimal(connection_, *decimal);
+        const auto input = compile_child(decimal->child());
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,
+            [&](d::BoundReferenceExpression &reference, d::unique_ptr<d::Expression> &node) {
+                if (reference.Index() != 0 || !reference.GetReturnType().EqualsIncludingCollation(input->GetReturnType()))
+                    throw std::invalid_argument("native MakeDecimal input slot/type mismatch");
+                node = input->Copy();
+            });
     } else if (auto apply = access.cast<const c::ApplyFunctionExpression>(expression)) {
         if (!apply->resolved()) throw std::invalid_argument("Native scalar arguments require rebinding");
         result = restore_native_scalar_function(connection_,*apply->function());

@@ -75,6 +75,10 @@ Expr push_case(const CaseWhen &branch, const Push &push) {
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhen>::make(access, std::move(branches),push(fallback)); }();
 }
 std::optional<Expr> rewrite(const Expr &expression) {
+    // Moving an operation into CASE changes which native inputs it evaluates.
+    // Retain the original whenever the bound definition cannot prove that
+    // this change preserves errors and volatile evaluation.
+    if (!expression->resolved() || !expression->deterministic() || expression->throwable()) return {};
     if (const auto *unary = dynamic_cast<const UnaryExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
         unary && supported_unary_expression(*unary)) {
         const auto push = [&](const Expr &value) { return expression->with_new_children({value}); };
@@ -120,7 +124,13 @@ LogicalPlan::Ptr PushFoldableIntoBranches::apply(const Ptr &plan) const {
         return bits.contains_pattern(TreePattern::IF) || bits.contains_pattern(TreePattern::CASE_WHEN);
     };
     return plan->transform_with_pruning(relevant,rule_id(),[&](const Ptr &node) -> std::optional<Ptr> {
-        return node->transform_expressions_up_with_pruning(relevant,rule_id(),rewrite);
+        return node->transform_expressions_up_with_pruning(relevant,rule_id(),[](const Expr &before) -> std::optional<Expr> {
+            const auto result = rewrite(before);
+            if (!result) return {};
+            if (!(*result)->resolved() || !(*result)->data_type().EqualsIncludingCollation(before->data_type()) ||
+                !same_type_annotations((*result)->type_annotations(), before->type_annotations())) return {};
+            return result;
+        });
     });
 }
 } // namespace lemo::catalyst

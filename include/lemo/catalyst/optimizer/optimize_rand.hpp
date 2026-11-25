@@ -20,16 +20,29 @@
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 namespace lemo::catalyst {
-// Source rule candidate only; native seeded-Rand execution is not installed.
+class Rand;
 class OptimizeRand final : public Rule<LogicalPlan> {
-    struct GCArgs { std::string name; };
-    friend struct NodeFactory<OptimizeRand>;
-    static GCArgs prepare(PlanningOwnerAccess &) { return {"org.apache.spark.sql.catalyst.optimizer.OptimizeRand"}; }
 public:
-    OptimizeRand(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Rule(access, std::move(args.name)) {}
+    // Proves the selected native seeded implementation's [0,1) range and
+    // that eliminating this occurrence preserves error/state obligations.
+    using Qualification = PlanningClosure<bool(const Rand &)>;
+private:
+    using Stored = typename FieldCodec<Qualification>::Stored;
+    struct GCArgs { std::string name; std::tuple<Stored> fields; };
+    friend struct NodeFactory<OptimizeRand>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Qualification qualification = {}) {
+        return {"org.apache.spark.sql.catalyst.optimizer.OptimizeRand",
+            {FieldCodec<Qualification>::store(access, std::move(qualification))}};
+    }
+public:
+    OptimizeRand(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule<LogicalPlan>::Trace(v); fields_.Trace(v); }
     Ptr apply(const Ptr &) const override;
 private:
     static PlanningBorrow<const BinaryComparison> swap_comparison(const PlanningBorrow<const BinaryComparison> &);
     static Expression::Ptr eliminate_rand(const PlanningBorrow<const BinaryComparison> &);
+    Qualification qualification() const { auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, fields_.get<0>()); }
+    PlanningFields<Stored> fields_;
 };
 } // namespace lemo::catalyst

@@ -52,4 +52,29 @@ protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
 };
+class KnownNotNull final : public TaggingExpression {
+    struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
+    friend struct NodeFactory<KnownNotNull>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr child) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<Expression>::prepare_children(access, Children{std::move(child)});
+        return {std::move(origin), std::move(children)};
+    }
+public:
+    KnownNotNull(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : TaggingExpression(access, std::move(args.origin), std::move(args.children)) {}
+    bool nullable() const override { return false; }
+    std::string node_name() const override { return "KnownNotNull"; }
+    std::string arg_string(size_t fields) const override { return child()->simple_string(fields); }
+    std::string code_arguments() const override { return child()->as_code(); }
+    JsonFields json_fields() const override { return {{"child", child()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        if (children.size() != 1) throw std::invalid_argument("KnownNotNull arity");
+        auto access = CurrentAccess::get();
+        return NodeFactory<KnownNotNull>::make(access, children[0]);
+    }
+};
 } // namespace lemo::catalyst

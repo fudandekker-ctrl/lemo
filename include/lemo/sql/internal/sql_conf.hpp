@@ -104,6 +104,9 @@ public:
         return std::forward<F>(action)();
     }
     bool replace_except_with_filter() const;
+    bool json_expression_optimization() const;
+    bool csv_expression_optimization() const;
+    std::string column_name_of_corrupt_record() const;
     bool cbo_enabled() const;
     bool join_reorder_enabled() const;
     int32_t join_reorder_dp_threshold() const;

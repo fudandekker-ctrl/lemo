@@ -63,10 +63,15 @@ LogicalPlan::Ptr OptimizeRand::apply(const Ptr &plan) const {
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_pattern(TreePattern::EXPRESSION_WITH_RANDOM_SEED) &&
             bits.contains_pattern(TreePattern::LITERAL) && bits.contains_pattern(TreePattern::BINARY_COMPARISON);
-    }, rule_id(), [](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+    }, rule_id(), [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         auto access = CurrentAccess::get();
         const auto comparison = access.cast<const BinaryComparison>(expression);
         if (!comparison) return {};
+        const auto left_random = access.cast<const Rand>(comparison->left());
+        const auto right_random = access.cast<const Rand>(comparison->right());
+        const auto native = qualification();
+        const auto random = left_random ? left_random : right_random;
+        if (!random || !native || !native(*random)) return {};
         if (double_literal(comparison->left()) && access.cast<const Rand>(comparison->right()))
             return eliminate_rand(swap_comparison(comparison));
         if (access.cast<const Rand>(comparison->left()) && double_literal(comparison->right()))

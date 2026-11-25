@@ -1149,15 +1149,6 @@ bool run_cluster_cli(int argc,char **argv) {
                     require(partitions > 0 && partitions <= 4096,
                         "Spark read partition count must be 1..4096");
                     auto query_conf = lemo::sql::internal::SQLConf::create_native_safe();
-                    // Explicit coordinator entry policy for the qualified conservative
-                    // native optimizer chain. Neither factory nor fallback mutates it.
-                    std::string excluded;
-                    for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
-                            "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"}) {
-                        if (!excluded.empty()) excluded += ',';
-                        excluded += std::string("org.apache.spark.sql.catalyst.optimizer.") + name;
-                    }
-                    query_conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
                     const auto count = static_cast<int32_t>(partitions);
                     const auto row_groups = native_options.source_row_group_splitting;
                     const auto packing = native_options.source_small_file_packing;

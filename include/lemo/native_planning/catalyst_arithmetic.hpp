@@ -2,6 +2,10 @@
 #include "lemo/catalyst/expressions/arithmetic.hpp"
 #include <duckdb/main/connection.hpp>
 namespace lemo {
+// Fixed intrinsic overload selection for native expression templates. This
+// bypasses user catalog overloads while retaining DuckDB casts and bind data.
+duckdb::unique_ptr<duckdb::Expression> bind_native_binary_intrinsic(duckdb::Connection &,
+    catalyst::BinaryArithmeticKind, duckdb::vector<duckdb::unique_ptr<duckdb::Expression>>);
 execution::PlanningBorrow<const catalyst::UnaryArithmeticExpression> bind_native_unary_arithmetic(
     duckdb::Connection &, const execution::PlanningBorrow<const catalyst::UnaryArithmeticExpression> &);
 duckdb::unique_ptr<duckdb::Expression> restore_native_unary_arithmetic(
