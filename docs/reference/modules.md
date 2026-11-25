@@ -945,6 +945,10 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 `execution/in_subquery_exec.hpp/.cpp` 归 `lemo_spark_execution`，按源保存 InSubqueryExec 状态与受管 native/broadcast 依赖角色；`cli/native_in_subquery_runtime.hpp` 只在上层组合既有 execution 和 native DuckDB 接口，不向 `lemo_catalyst_duckdb` 加 execution 反向依赖。详见[状态与原生边界](spark-aqe.md#in-subquery-exec-state)，生产广播/默认安装未接。
 
+`execution/scalar_subquery.hpp/.cpp` 同属 `lemo_spark_execution`，负责物理标量子查询的单列/基数、更新状态、身份和生命周期；`cli/native_scalar_subquery_runtime.hpp` 仅在 entry 组合既有原生 collection 与 Literal。完成结果经显式 `to_literal()` 交接，不令原生表达式编译器依赖 execution，不新增类型或取值权威。详见[ScalarSubquery 合同及未安装边界](spark-plan.md#scalar-subquery-execution)。
+
+`execution/plan_subqueries.hpp/.cpp`、`execution/adaptive/plan_adaptive_subqueries.hpp/.cpp` 与 `execution/dynamicpruning/plan_dynamic_pruning_filters.hpp/.cpp` 归 `lemo_spark_execution`，保留固定源普通准备、AQE 已编译 map 改写及 DPP 三条关系规划职责。`catalyst/expressions/dynamic_pruning_subquery.hpp` / `catalyst/plans/logical/dynamic_pruning_subquery.cpp` 定义正式 LP 子查询节点，归 `lemo_catalyst_plans`；原 generic `dynamic_pruning.hpp` marker 仍留表达式库，不反向引入 LP。默认装配、原生后端和完整 AQE 各自验证，见[子查询模块](spark-plan.md#scalar-subquery-execution)及 [AQE 子查询改写](spark-aqe.md#plan-adaptive-subqueries)。
+
 `execution/adaptive/cost_evaluator.hpp/.cpp`、`invalid_aqe_plan_exception.hpp/.cpp` 及 AdaptiveSparkPlanExec 核心重规划方法组归 `lemo_spark_execution`，复用原 plans/optimizer/Stage 与 planning owner。InvalidAQE 的结构化字段/actual plan 由原 planning failure 记录保存；SparkPlan 私有同frame回链scope不增加native长期图字段。详见[核心重规划合同](spark-aqe.md#adaptive-replanning-core-translation)。
 
 `execution/adaptive/stage_materialization_event.hpp/.cpp`、`stage_materialization_exception.hpp/.cpp` 归原 `lemo_spark_execution`；阶段完成队列沿 planning owner 的 Member/Trace 保存，复用原 PlanningFailure 的 cause/suppressed 记录，不新增 wire 或执行权威。真实回调/生产安装尚未接，见[阶段事件推进](spark-aqe.md#adaptive-stage-event-processing)。

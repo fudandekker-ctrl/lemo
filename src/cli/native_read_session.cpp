@@ -16,6 +16,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_session.hpp"
+#include "lemo/cli/native_scalar_subquery_runtime.hpp"
+#include "lemo/cli/native_in_subquery_runtime.hpp"
 #include "lemo/native_planning/catalyst_analyzer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
@@ -260,7 +262,8 @@ NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwne
         c::FieldCodec<LogicalRules>::store(access, resolution_rules),
         c::FieldCodec<LogicalRules>::store(access, hint_resolution_rules),
         c::FieldCodec<LogicalRules>::store(access, post_hoc_resolution_rules),
-        c::FieldCodec<ExtendedChecks>::store(access, extended_check_rules)};
+        c::FieldCodec<ExtendedChecks>::store(access, extended_check_rules),
+        access.member(scalar_subquery_runtime), access.member(in_subquery_runtime)};
 }
 NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
     return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
@@ -271,7 +274,8 @@ NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &
         c::FieldRead<StoredRules>::read(access, std::get<5>(stored)),
         c::FieldRead<StoredRules>::read(access, std::get<6>(stored)),
         c::FieldRead<StoredRules>::read(access, std::get<7>(stored)),
-        c::FieldRead<StoredChecks>::read(access, std::get<8>(stored))};
+        c::FieldRead<StoredChecks>::read(access, std::get<8>(stored)),
+        access.local(std::get<9>(stored)), access.local(std::get<10>(stored))};
 }
 e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
     auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
@@ -313,6 +317,10 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     required(catalog, "CatalogManager"); required(hints, "HintErrorHandler");
     required(experimental, "ExperimentalMethods"); required(backend, "NativeRDD backend"); required(diagnostics, "analysis diagnostics");
     require_policy(policy); require_options(options);
+    if (!options.scalar_subquery_runtime)
+        options.scalar_subquery_runtime = c::NodeFactory<NativeScalarSubqueryRuntime>::make(access);
+    if (!options.in_subquery_runtime)
+        options.in_subquery_runtime = c::NodeFactory<NativeInSubqueryRuntime>::make(access, connection);
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
         analyzer_settings(connection, catalog, hints, conf), options);
     auto optimizer = c::NodeFactory<e::SparkOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
@@ -350,6 +358,12 @@ e::PlanningBorrow<const e::SparkPlanner> NativeReadSession::planner() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<10>());
 }
 std::shared_ptr<const sql::internal::SQLConf> NativeReadSession::sql_conf() const { return fields_.get<3>().get().get(); }
+e::PlanningBorrow<const e::ScalarSubqueryRuntime> NativeReadSession::scalar_subquery_runtime() const {
+    auto access = e::CurrentAccess::get(); return access.local(std::get<9>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::InSubqueryRuntime> NativeReadSession::in_subquery_runtime() const {
+    auto access = e::CurrentAccess::get(); return access.local(std::get<10>(fields_.get<7>()));
+}
 NativeReadSessionOptions NativeReadSession::options() const {
     auto access = e::CurrentAccess::get(); return NativeReadSessionOptions::read(access, fields_.get<7>());
 }

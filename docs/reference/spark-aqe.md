@@ -1082,3 +1082,21 @@ Coordinator 在 consumer Stage 的 prepare 回合优先检查该模式；source 
 依赖失效 Stage 的既有 AQEShuffleRead 会在变更图/cache 前明确拒绝，不能沿用旧 PartitionSpec 或把 Exchange 直接塞入旧 reader；reader 重建仍属后续范围。恢复已进入 ResultQueryStage 的图也会明确拒绝，避免规划回调重提已经运行的 Result handler；这时的读取恢复属于 native runtime，完整默认组合尚未提供。共享 context 中其它 controller/subquery 的当前图仍需各自 driver 调用恢复；cache eviction 不等于其它 controller 已恢复。关闭、实际工作取消和 provisional PP 候选的 installed/rejected 回执仍由现有 observer/外部 driver/唯一 native admission 拥有；本类不擅自安装 EP，也未提供完整 Result driver 或候选 lowering。
 
 typed_execution 补 concrete controller 构造/copy/缺 services 拒绝，以及两个共享 registry/context 的 fixture controller 依次退休/换代、cache/各自 queue、复用 wrapper 输出保留、重复旧失效、新 Stage 创建、历史 publication 保留和旧事件隔离断言；恢复夹具仍显式隔离优化器和后端，不证明完整 factory→Result driver→Worker 执行。未编译、未运行测试、--list 或文档/模块检查器。完整生产 services、默认安装、Result 提交后恢复、跨 controller 驱动、AQE reader、candidate lowering 和 collection 仍未闭合。
+
+<a id="plan-adaptive-subqueries"></a>
+### PlanAdaptiveSubqueries 完整模块
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `PlanAdaptiveSubqueries.scala` 全文已实际读取并按移植索引核验 SHA256 `c85cb389cadd9e7f7bf139010ec0868c8cd366dcf57deb1eec833c72d489ca6a`。实现按源依赖于正式 ScalarSubquery、InSubqueryExec、DynamicPruningSubquery 及 SubqueryAdaptiveBroadcastExec，不用 pattern 或显示名称伪造缺失节点。
+
+三分支保持原职责：Scalar 从 ExprId.id 精确取得已编译物理计划，包装两行收集工厂；IN 保留单值或 `col_i` 多值结构，标记非 DPP；DynamicPruningSubquery 保留原 build plan、build keys、广播键索引和 onlyInBroadcast，产生原自适应广播占位及 DynamicPruningExpression。map 缺项明确失败，不按 SQL、名称或 canonical 相似性猜计划，不在改写规则内重新调用 planner。C++ map、Session 与返回节点均沿 Member/Trace 保活，不新增执行结果或 Attempt 权威。
+
+必要适配限于由实际查询 Session 提供 DuckDB 单值/结构绑定和已完成 collection 的 typed runtime；原生编译器保持既有依赖边。实际读取固定 `AdaptiveQueryExecSuite.scala:353–387,963–970` 的普通及后续阶段标量、IN 子查询主题；这些上游端到端测试未执行，也不等于本项目已有相同覆盖。`spark_plan_subqueries` 负责本模块的 map/身份、三分支、拒绝和规划图生命周期断言，当前较大模块批次尚未构建运行。InsertAdaptiveSparkPlan 的真实调用、完整 source controller 与 Worker 执行仍按前文剩余门槛推进，不以此模块存在宣称完整 AQE 已接通。
+
+<a id="ordinary-dpp-translation"></a>
+### DynamicPruning 与普通 DPP 规划模块
+
+`CORE-EXECUTION-PREPARATIONS` 依固定 Spark 4.0.1 的 `DynamicPruning.scala`、`PlanDynamicPruningFilters.scala` 全文，补正式 DynamicPruningSubquery 及普通规划规则。节点保留 pruning key、build plan/keys、广播键索引、onlyInBroadcast、ExprId/hint、原 resolved 单键资格、copy/canonical 和子查询改写合同。它与原 DynamicPruningExpression marker 分层，未以显示名称或 TreePattern 代替真实节点。
+
+普通规则保留源三分支：可复用真实 BHJ build 时建立广播子查询；onlyInBroadcast 且无法复用时形成 TRUE 剪枝标记；否则建立按所选键聚合的逻辑 IN 子查询，继续交由后续 PlanSubqueries。Hash 广播键沿原生 typed key slots 适配，不迁入 JVM Long 打包或另一套键计算。是否成功广播、真实 collection 及 Worker 读取仍由原 runtime 拥有，不由改写规则伪造完成。
+
+实际读取固定 `DynamicPartitionPruningSuite.scala:758–818,1241–1280` 的广播复用、退 TRUE、独立子查询及复用资格主题，suite SHA256 `9138e98afc65e40555d1d6d3b8a217e5c69fec69a46097ba039ddd0d375fe65f` 与移植索引匹配；没有执行上游测试。`spark_plan_dynamic_pruning_filters` 已有逻辑节点、三分支、左右 build、禁用、失败及 GC 断言，当前模块批次尚未构建运行。规则由普通 QueryExecution static preparations 按源位置消费，通用默认入口、完整 InsertAdaptiveSparkPlan 与实际 DPP 后端仍未据此关闭。

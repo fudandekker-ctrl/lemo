@@ -22,6 +22,16 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
+#include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
+#include "lemo/execution/dynamicpruning/plan_dynamic_pruning_filters.hpp"
+#include "lemo/execution/plan_subqueries.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
+#include "lemo/execution/remove_redundant_projects.hpp"
+#include "lemo/execution/insert_sort_for_limit_and_offset.hpp"
+#include "lemo/execution/replace_hash_with_sort_agg.hpp"
+#include "lemo/execution/remove_redundant_sorts.hpp"
+#include "lemo/execution/remove_redundant_window_group_limits.hpp"
 #include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
@@ -54,6 +64,70 @@
 #include <atomic>
 #include <unordered_set>
 namespace lemo::execution {
+QueryExecution::PhysicalRules QueryExecution::preparations(QueryExecutionSession::Ptr session,
+        PlanningBorrow<const catalyst::Rule<SparkPlan>> adaptive_rule, bool subquery) {
+    if (!session) throw std::invalid_argument("physical preparations require their actual Session");
+    auto access = catalyst::CurrentAccess::get();
+    const auto conf = session->sql_conf();
+    if (!conf) throw UnsupportedQueryExecutionPath("physical preparations require query SQLConf");
+    // This is the source Session preparation chain. The separate legacy
+    // native profile does not replace its query-owned SQLConf policy.
+    NativeBatchPreparationOptions options;
+    options.requirements.num_shuffle_partitions = conf->num_shuffle_partitions();
+    options.requirements.default_num_shuffle_partitions = conf->default_num_shuffle_partitions();
+    options.requirements.max_single_partition_bytes = conf->max_single_partition_bytes();
+    options.requirements.shuffle_spec.require_all_cluster_keys_for_co_partition = conf->require_all_cluster_keys_for_co_partition();
+    options.requirements.statistics.cbo_enabled = conf->cbo_enabled();
+    options.remove_redundant_projects = conf->remove_redundant_projects();
+    options.ordering_aware_limit_offset = conf->ordering_aware_limit_offset();
+    options.replace_hash_with_sort_aggregate = conf->replace_hash_with_sort_agg();
+    options.remove_redundant_sorts = conf->remove_redundant_sorts();
+    options.exchange_reuse = conf->exchange_reuse_enabled();
+    options.subquery_reuse = conf->subquery_reuse_enabled();
+    // QueryExecution.scala:531-563: eagerly assemble the original relation
+    // preparation sequence before any rule runs. Missing dependencies fail
+    // construction; callers never receive a partially assembled rule list.
+    PhysicalRules rules;
+    if (adaptive_rule) rules.push_back(adaptive_rule);
+    rules.push_back(catalyst::NodeFactory<bucketing::CoalesceBucketsInJoin>::make(access));
+    rules.push_back(catalyst::NodeFactory<dynamicpruning::PlanDynamicPruningFilters>::make(access, session));
+    rules.push_back(catalyst::NodeFactory<PlanSubqueries>::make(access, session));
+    rules.push_back(catalyst::NodeFactory<RemoveRedundantProjects>::make(access, options.remove_redundant_projects));
+    rules.push_back(catalyst::NodeFactory<exchange::EnsureRequirements>::make(access, options.optimize_out_repartition,
+        exchange::EnsureRequirements::DistributionPtr{}, options.requirements));
+    rules.push_back(catalyst::NodeFactory<InsertSortForLimitAndOffset>::make(access, options.ordering_aware_limit_offset));
+    rules.push_back(catalyst::NodeFactory<ReplaceHashWithSortAgg>::make(access, options.replace_hash_with_sort_aggregate));
+    rules.push_back(catalyst::NodeFactory<RemoveRedundantSorts>::make(access, options.remove_redundant_sorts));
+    rules.push_back(catalyst::NodeFactory<RemoveRedundantWindowGroupLimits>::make(access, options.remove_redundant_window_group_limits));
+    rules.push_back(catalyst::NodeFactory<bucketing::DisableUnnecessaryBucketedScan>::make(access));
+    // Source ApplyColumnarRulesAndInsertTransitions / CollapseCodegenStages
+    // belong to the JVM's local engine. This backend hands native columnar
+    // regions to DuckDB's Task compiler instead (to_rdd / native lowering).
+    // No JVM row conversion/codegen identity rules or plugin claims are added.
+    if (!subquery)
+        rules.push_back(catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access,
+            options.exchange_reuse, options.subquery_reuse));
+    return rules;
+}
+QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecutionSession::Ptr session, PhysicalPtr plan) {
+    if (!session || !plan) throw std::invalid_argument("subquery preparation requires its actual Session and physical plan");
+    auto active = session->activate();
+    if (!active) throw UnsupportedQueryExecutionPath("subquery Session activation unavailable");
+    const auto rules = preparations(session, {}, true);
+    const auto conf = session->sql_conf();
+    if (!conf) throw UnsupportedQueryExecutionPath("subquery preparation requires query SQLConf");
+    return prepare_for_execution(rules, plan,
+        catalyst::rule_executor_settings_from_sql_conf(std::const_pointer_cast<sql::internal::SQLConf>(conf)).plan_change_log);
+}
+QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecutionSession::Ptr session, LogicalPtr logical) {
+    if (!session || !logical) throw std::invalid_argument("subquery preparation requires its actual Session and logical plan");
+    auto active = session->activate();
+    if (!active) throw UnsupportedQueryExecutionPath("subquery Session activation unavailable");
+    auto planner = session->planner();
+    if (!planner) throw UnsupportedQueryExecutionPath("subquery planner unavailable");
+    // The source accepts an already optimized LP: do not re-analyze/re-optimize.
+    return prepare_executed_plan(session, create_spark_plan(*planner, logical->clone()));
+}
 QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecutionSession::Ptr session,
         LogicalPtr logical, PlanningBorrow<const adaptive::AdaptiveExecutionContext> context) {
     if (!session || !logical || !context || context->session() != session)

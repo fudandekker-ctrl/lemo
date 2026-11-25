@@ -326,7 +326,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | executeWrite/cleanupResources | 同名入口与递归 hook | write 在 prepare/wait 后调用 doExecuteWrite，不使用执行缓存；默认 cleanup 递归普通 children。写入运行、资源真实释放尚无消费者验证 |
 | LeafExecNode/UnaryExecNode/BinaryExecNode | 实际零/单/双子树族 | Leaf 的 producedAttributes=outputSet；格式化解释分别打印 Output/Input/Left output/Right output；Unary companion 按任意 SparkPlan 的孩子数匹配，不要求继承 UnaryExecNode |
 | basicPhysicalOperators.scala：BaseSubqueryExec | 实际抽象节点 | name/child 及 child 的 output、partitioning、ordering 委托；具体 SubqueryExec future、格式化子查询排除与收集尚待移植 |
-| execution/subquery.scala：ExecSubqueryExpression | [subquery.hpp](../../include/lemo/execution/subquery.hpp) | 实际 PlanExpression<BaseSubqueryExec>、抽象 updateResult、hasSubquery；未引入 Spark Any 值单元、ScalarSubquery 或 IN 的 C++ 求值 |
+| execution/subquery.scala：ExecSubqueryExpression | [subquery.hpp](../../include/lemo/execution/subquery.hpp) | 实际 PlanExpression<BaseSubqueryExec>、抽象 updateResult、hasSubquery；[物理 ScalarSubquery](#scalar-subquery-execution) 沿原生结果交接，不引入 Spark Any 值单元或 C++ 计算内核 |
 
 execute/doExecute 与 executeColumnar/doExecuteColumnar 保留两条源调用路径，数据元素适配为 DuckDB 原生 DataChunk 批次；row-based 是源规划能力标记，不增加 C++ 逐行解释器。[RDD[T] 元数据主类与检查点状态](rdd-core.md)已接入，SparkPlan 单向依赖 cspark_rdd；Broadcast<T>、WriterCommitMessage 和 WriteFilesSpec 仍为对应角色的前置声明，具体计算、序列化或 Worker 交接尚未实现。它们不是 PhysicalRDDGraph 的别名。RDD 元数据组合测试已有真实对象，但仍不能宣称已有分布式数据计算。
 
@@ -1584,3 +1584,25 @@ OneRowRelation 已接入 BasicOperators → 受限 `RDDScanExec` → `NativeOneR
 
 
 LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力/验证边界统一归 [RDD owner](rdd-core.md#native-partition-input-pipeline)。ProjectExec、FilterExec 与 Stage 定义仍沿固定 Spark；原生适配不新增执行阶段。
+
+<a id="scalar-subquery-execution"></a>
+### 物理 ScalarSubquery 与原生单值交接
+
+本项属于 `CORE-EXECUTION-SUBQUERIES` 完整模块包，不单独作为一次标量接口交付。固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `execution/subquery.scala` 全文；按 ExecSubqueryExpression、ScalarSubquery、InSubqueryExec、PlanSubqueries 的原职责和依赖翻译。实际读取 `SubquerySuite.scala:90–105,140–163,485–505` 的空/NULL、单行及多行错误主题和 `basicPhysicalOperators.scala:891–895` 的两行工厂；源码及测试文件摘要与移植索引匹配，未运行上游测试。普通准备、collection 后端和 PG 子查询支持分别核验，不由节点存在推导完成。
+
+实现沿既有 `ExecSubqueryExpression` / `BaseSubqueryExec`：消费已经完成的单列原生结果，保留 ExprId 和实际类型/字段注释，空结果形成该类型的 NULL，多行保留标量子查询错误，提取成功后才发布已更新状态；未完成时不能取得结果。复制、替换子计划和 canonicalization 不携带旧 transient 结果，Member/Trace 负责子计划、runtime 和结果的规划图寿命。
+
+本地取值通过 entry 层原生 provider 从既有 DuckDB collection 提取一个值并形成 Literal；不新增行存储、通用值 codec 或单机计算器。execution 层不反向链接 entry/native_planning，原生表达式编译器也不取得 execution 依赖；准备后通过显式 `to_literal()` 边界交给原编译器。该接口不提交工作、不等待 future、不选择 Attempt。普通 Session 的递归准备、真实异步 collection backend、IN 广播及完整默认装配仍是后续主干接线，不能以夹具 provider 宣称生产闭环。
+
+`PlanSubqueries` 按源遍历表达式，普通 Scalar 经同一 Session 的 `QueryExecution.prepare_executed_plan` 递归准备、保留 ExprId 并限制两行；IN 单值保留原 child，多值按 `col_i` 构造原 CreateNamedStruct，交 DuckDB 绑定实际结构类型，保留非 DPP 标记。查询级 typed runtime 只承接原生值/结构绑定与已有 collection 的交接，不取得新的关系规划或结果选择权威。实际准备序列由 QueryExecution 模块包统一装配，不能把孤立规则夹具当作默认生产接通。
+
+完整模块批次实现进行中；`spark_scalar_subquery` 与 `spark_plan_subqueries` 已有源合同及原生边界断言，尚未构建或运行本批测试，不声明模块或整链验收通过。
+
+<a id="ordinary-preparations-translation"></a>
+### QueryExecution 普通准备入口及源依赖
+
+`CORE-EXECUTION-PREPARATIONS` 按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `QueryExecution.scala:531–563,599–623` 翻译普通两个 prepareExecutedPlan 重载及 static preparations；源文件 SHA256 `921bc927e7c3a85f4edbfcbd5f3ddda2b65f3536481635bc7ecc12e1d5a3d866` 与移植索引匹配。LP 重载只复制已优化 LP、调用真实 Session planner，再进入物理重载，不重跑 Analyzer/Optimizer。普通递归子查询不创建 AQE context。
+
+关系准备保留源顺序：可传入的实际 InsertAdaptiveSparkPlan → CoalesceBucketsInJoin → PlanDynamicPruningFilters → PlanSubqueries → RemoveRedundantProjects → EnsureRequirements → InsertSortForLimitAndOffset → ReplaceHashWithSortAgg → RemoveRedundantSorts → RemoveRedundantWindowGroupLimits → DisableUnnecessaryBucketedScan；仅非子查询追加 ReuseExchangeAndSubquery。原 JVM 行列转换和字节码生成由既定 DuckDB 原生列批次/完整 Task compiler 承接，不引入同名 identity 规则，不宣称已承接 JVM 列式插件。
+
+本批没有安装尚缺完整依赖的 InsertAdaptiveSparkPlan。通用成员 preparations 和带 AQE context 的准备仍保持原明确拒绝/真实 hook，现有 native 六规则 profile 与前后执行资格门禁保持；不能将上述 static 普通准备入口称为完整默认组装或生产切换。剩余按固定源命令执行/结果、planned-write、table-cache 及真实 native runtime 依赖继续翻译。实际读取固定 QueryExecutionSuite 的 clone isolation（184–231）和 Preparations 日志（233–245）主题；本项目 `spark_query_execution` 新断言覆盖普通两个重载、原顺序、clone、无需分析/优化及异常作用域，未运行本批测试。完整 QueryExecution 状态仍为移植中。

@@ -1567,13 +1567,13 @@
       "owner_line": "Spark 主干迁移",
       "risk": "R1",
       "package": "P1",
-      "status": "方案成型",
+      "status": "待验收",
       "goal": "沿既有 Analyzer 扩展点提供查询级规则与检查供给，使策略扩展无需修改内部 ReadAnalyzer。",
       "acceptance": "真实 NativeReadSession 按源批次消费 resolution/hint/post-hoc/check 扩展；保持资格、错误和作用域边界，跨 GC 保活并在末根释放后回收。",
-      "next": "本包实现已写入；与物理 ScalarSubquery 前置组成集成批次集中构建、测试和独立审查。",
-      "note": "基线25ee8288b。固定 Spark BaseSessionStateBuilder 与 SparkSessionExtensionSuite 已实际读取并核验索引摘要；显式 C++ Member/closure 列表承接，不新增阶段或权威。未构建、未运行，不关闭完整入口/Analyzer。",
-      "published": false,
-      "delivery": "",
+      "next": "保留已发布扩展供给；在较大模块批次集中补运行证据。",
+      "note": "固定源码独立审查25ee8288b→ae1f4b76e未发现可操作问题，未构建运行。完整Analyzer及入口不因该接口包升级。后续Session typed子查询runtime供给与完整模块批次一起验收。",
+      "published": true,
+      "delivery": "ae1f4b76e；已随925cce5f5进入远端main",
       "accepted": false,
       "documents": [
         "docs/reference/planning-kernel.md#native-read-analyzer-extensions"
@@ -1584,6 +1584,84 @@
       ],
       "record_type": "具体任务",
       "source_id": "CORE-ANALYZER-EXTENSIONS"
+    },
+    {
+      "id": "CORE-EXECUTION-SUBQUERIES",
+      "title": "翻译完整子查询执行与AQE子查询改写模块",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "AQE",
+      "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：execution/subquery.scala、PlanAdaptiveSubqueries.scala 全文；SubqueryExec两行工厂依赖。",
+      "goal": "按固定源职责、调用关系和状态翻译完整模块，仅适配原生结果/值绑定。",
+      "acceptance": "ExecSubqueryExpression、Scalar、IN、PlanSubqueries及PlanAdaptiveSubqueries三分支与真实普通准备调用关系完整，身份/结果/广播/错误/生命周期保持；匹配批次验证通过。",
+      "next": "整模块源码及断言已落；与DynamicPruning/普通QueryExecution准备依赖组成较大批次，集中构建测试review。",
+      "note": "已读取源全文及具名上游测试并核验索引摘要；C++单值、named struct和现有collection只作DuckDB边界适配。正式runner --list已识别spark_scalar_subquery、spark_plan_subqueries；未构建或运行。实际生产collection/broadcast与完整AQE仍未接，不能由夹具推导PG支持。 本批统一静态检查：documentation通过；module_boundaries失败于基线25ee8288b已有的spark_task对plan/capacity.hpp两处依赖，当前diff未改该两文件。未新增边界命中不等于完整模块验收。",
+      "documents": [
+        "docs/reference/spark-plan.md#scalar-subquery-execution",
+        "docs/reference/spark-aqe.md#plan-adaptive-subqueries"
+      ],
+      "related_task_ids": [
+        "T20",
+        "T27",
+        "T46"
+      ],
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "status": "方案成型",
+      "published": false,
+      "delivery": "",
+      "accepted": false,
+      "record_type": "具体任务",
+      "source_id": "CORE-EXECUTION-SUBQUERIES",
+      "depends_on": [],
+      "reports": [
+        {
+          "path": "/Users/dekker/.codex/worktrees/1e0c/cspark/runs/test-runner/20261125-spark-module-static/report.json",
+          "status": "test-failure",
+          "scope": "documentation passed；module_boundaries pre-existing two include violations；no C++ compile/product execution"
+        }
+      ]
+    },
+    {
+      "id": "CORE-EXECUTION-PREPARATIONS",
+      "title": "翻译DPP模块及QueryExecution普通准备依赖",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "AQE",
+      "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：DynamicPruning.scala、PlanDynamicPruningFilters.scala，QueryExecution.scala普通prepareExecutedPlan与preparations。",
+      "goal": "按模块依赖翻译正式DPP节点、普通DPP三分支及原序准备组装，继续补齐完整QueryExecution的上游依赖。",
+      "acceptance": "正式LP节点与三分支、普通两个重载/原关系准备序列可观察且保持失败和身份；不重跑分析优化，不以空规则代替缺失依赖。QueryExecution全模块另须完整Insert/command/cache依赖及真实执行闭环。",
+      "next": "完成当前依赖模块静态收尾；集中验证。随后沿真实command/result、planned-write、cache依赖推进完整InsertAdaptiveSparkPlan，不补空marker。",
+      "note": "原通用member preparations/adaptive hook仍保留明确拒绝，native六规则profile保持；普通static准备序列与两个重载已落。JVM行列转换和codegen明确由DuckDB完整Task承担，无同名identity规则。runner --list识别spark_plan_dynamic_pruning_filters及spark_query_execution；未构建运行，完整QueryExecution未关闭。 本批统一静态检查：documentation通过；module_boundaries失败于基线25ee8288b已有的spark_task对plan/capacity.hpp两处依赖，当前diff未改该两文件。未新增边界命中不等于完整模块验收。",
+      "documents": [
+        "docs/reference/spark-plan.md#ordinary-preparations-translation",
+        "docs/reference/spark-aqe.md#ordinary-dpp-translation"
+      ],
+      "related_task_ids": [
+        "T20",
+        "T27",
+        "AQE-INVENTORY"
+      ],
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "status": "方案成型",
+      "published": false,
+      "delivery": "",
+      "accepted": false,
+      "record_type": "具体任务",
+      "source_id": "CORE-EXECUTION-PREPARATIONS",
+      "depends_on": [],
+      "reports": [
+        {
+          "path": "/Users/dekker/.codex/worktrees/1e0c/cspark/runs/test-runner/20261125-spark-module-static/report.json",
+          "status": "test-failure",
+          "scope": "documentation passed；module_boundaries pre-existing two include violations；no C++ compile/product execution"
+        }
+      ]
     }
   ],
   "states": [
@@ -28404,13 +28482,13 @@
         "owner_line": "Spark 主干迁移",
         "risk": "R1",
         "package": "P1",
-        "status": "方案成型",
+        "status": "待验收",
         "goal": "沿既有 Analyzer 扩展点提供查询级规则与检查供给，使策略扩展无需修改内部 ReadAnalyzer。",
         "acceptance": "真实 NativeReadSession 按源批次消费 resolution/hint/post-hoc/check 扩展；保持资格、错误和作用域边界，跨 GC 保活并在末根释放后回收。",
-        "next": "本包实现已写入；与物理 ScalarSubquery 前置组成集成批次集中构建、测试和独立审查。",
-        "note": "基线25ee8288b。固定 Spark BaseSessionStateBuilder 与 SparkSessionExtensionSuite 已实际读取并核验索引摘要；显式 C++ Member/closure 列表承接，不新增阶段或权威。未构建、未运行，不关闭完整入口/Analyzer。",
-        "published": false,
-        "delivery": "",
+        "next": "保留已发布扩展供给；在较大模块批次集中补运行证据。",
+        "note": "固定源码独立审查25ee8288b→ae1f4b76e未发现可操作问题，未构建运行。完整Analyzer及入口不因该接口包升级。后续Session typed子查询runtime供给与完整模块批次一起验收。",
+        "published": true,
+        "delivery": "ae1f4b76e；已随925cce5f5进入远端main",
         "accepted": false,
         "documents": [
           "docs/reference/planning-kernel.md#native-read-analyzer-extensions"
@@ -28421,6 +28499,84 @@
         ],
         "record_type": "具体任务",
         "source_id": "CORE-ANALYZER-EXTENSIONS"
+      },
+      {
+        "id": "CORE-EXECUTION-SUBQUERIES",
+        "title": "翻译完整子查询执行与AQE子查询改写模块",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-AQE",
+        "component": "AQE",
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：execution/subquery.scala、PlanAdaptiveSubqueries.scala 全文；SubqueryExec两行工厂依赖。",
+        "goal": "按固定源职责、调用关系和状态翻译完整模块，仅适配原生结果/值绑定。",
+        "acceptance": "ExecSubqueryExpression、Scalar、IN、PlanSubqueries及PlanAdaptiveSubqueries三分支与真实普通准备调用关系完整，身份/结果/广播/错误/生命周期保持；匹配批次验证通过。",
+        "next": "整模块源码及断言已落；与DynamicPruning/普通QueryExecution准备依赖组成较大批次，集中构建测试review。",
+        "note": "已读取源全文及具名上游测试并核验索引摘要；C++单值、named struct和现有collection只作DuckDB边界适配。正式runner --list已识别spark_scalar_subquery、spark_plan_subqueries；未构建或运行。实际生产collection/broadcast与完整AQE仍未接，不能由夹具推导PG支持。 本批统一静态检查：documentation通过；module_boundaries失败于基线25ee8288b已有的spark_task对plan/capacity.hpp两处依赖，当前diff未改该两文件。未新增边界命中不等于完整模块验收。",
+        "documents": [
+          "docs/reference/spark-plan.md#scalar-subquery-execution",
+          "docs/reference/spark-aqe.md#plan-adaptive-subqueries"
+        ],
+        "related_task_ids": [
+          "T20",
+          "T27",
+          "T46"
+        ],
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "status": "方案成型",
+        "published": false,
+        "delivery": "",
+        "accepted": false,
+        "record_type": "具体任务",
+        "source_id": "CORE-EXECUTION-SUBQUERIES",
+        "depends_on": [],
+        "reports": [
+          {
+            "path": "/Users/dekker/.codex/worktrees/1e0c/cspark/runs/test-runner/20261125-spark-module-static/report.json",
+            "status": "test-failure",
+            "scope": "documentation passed；module_boundaries pre-existing two include violations；no C++ compile/product execution"
+          }
+        ]
+      },
+      {
+        "id": "CORE-EXECUTION-PREPARATIONS",
+        "title": "翻译DPP模块及QueryExecution普通准备依赖",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-AQE",
+        "component": "AQE",
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：DynamicPruning.scala、PlanDynamicPruningFilters.scala，QueryExecution.scala普通prepareExecutedPlan与preparations。",
+        "goal": "按模块依赖翻译正式DPP节点、普通DPP三分支及原序准备组装，继续补齐完整QueryExecution的上游依赖。",
+        "acceptance": "正式LP节点与三分支、普通两个重载/原关系准备序列可观察且保持失败和身份；不重跑分析优化，不以空规则代替缺失依赖。QueryExecution全模块另须完整Insert/command/cache依赖及真实执行闭环。",
+        "next": "完成当前依赖模块静态收尾；集中验证。随后沿真实command/result、planned-write、cache依赖推进完整InsertAdaptiveSparkPlan，不补空marker。",
+        "note": "原通用member preparations/adaptive hook仍保留明确拒绝，native六规则profile保持；普通static准备序列与两个重载已落。JVM行列转换和codegen明确由DuckDB完整Task承担，无同名identity规则。runner --list识别spark_plan_dynamic_pruning_filters及spark_query_execution；未构建运行，完整QueryExecution未关闭。 本批统一静态检查：documentation通过；module_boundaries失败于基线25ee8288b已有的spark_task对plan/capacity.hpp两处依赖，当前diff未改该两文件。未新增边界命中不等于完整模块验收。",
+        "documents": [
+          "docs/reference/spark-plan.md#ordinary-preparations-translation",
+          "docs/reference/spark-aqe.md#ordinary-dpp-translation"
+        ],
+        "related_task_ids": [
+          "T20",
+          "T27",
+          "AQE-INVENTORY"
+        ],
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "status": "方案成型",
+        "published": false,
+        "delivery": "",
+        "accepted": false,
+        "record_type": "具体任务",
+        "source_id": "CORE-EXECUTION-PREPARATIONS",
+        "depends_on": [],
+        "reports": [
+          {
+            "path": "/Users/dekker/.codex/worktrees/1e0c/cspark/runs/test-runner/20261125-spark-module-static/report.json",
+            "status": "test-failure",
+            "scope": "documentation passed；module_boundaries pre-existing two include violations；no C++ compile/product execution"
+          }
+        ]
       }
     ],
     "legacy_entries": [

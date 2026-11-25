@@ -19,6 +19,7 @@
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/optimizer/boolean_simplification.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
@@ -99,6 +100,20 @@ void ordinary_and_nested() {
     const auto actual = CurrentAccess::get().cast<const Alias>(CurrentAccess::get().cast<const Project>(boolean_result->plan())->project_list()[0]);
     check(actual->child()->fast_equals(*Literal::true_literal()), "recursive real RuleExecutor executes real BooleanSimplification");
 }
+void dynamic_pruning_retains_optimized_build() {
+    const auto build_key = attr();
+    const auto pruning_key = make_node<AttributeReference>("probe", duckdb::LogicalType::INTEGER);
+    const auto optimized_build = sorted(source(build_key));
+    const auto dynamic = make_node<DynamicPruningSubquery>(pruning_key, optimized_build,
+        Expression::Children{build_key}, std::vector<int32_t>{0}, true, ExprId::new_expr_id());
+    auto optimizer = make_node<ProbeOptimizer>();
+    const auto result = CurrentAccess::get().cast<const Filter>(optimizer->execute(
+        make_node<Filter>(dynamic, source(pruning_key))));
+    const auto preserved = CurrentAccess::get().cast<const DynamicPruningSubquery>(result->condition());
+    check(preserved == dynamic && preserved->build_plan() == optimized_build &&
+        preserved->expr_id() == dynamic->expr_id() && optimizer->recursive_inputs().empty(),
+        "OptimizeSubqueries must preserve exact optimized DPP build identity and top Sort for broadcast reuse");
+}
 void protected_aggregate_and_identity() {
     const auto a = attr(); const auto input = source(a);
     const auto aggregate = make_node<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{a}, input);
@@ -170,7 +185,7 @@ void invariants_and_failures() {
 }
 }
 int main() { lemo::test::initialize_planner_conf();
-    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_nested(); protected_aggregate_and_identity(); invariants_and_failures();});}
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_nested(); dynamic_pruning_retains_optimized_build(); protected_aggregate_and_identity(); invariants_and_failures();});}
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

@@ -395,6 +395,10 @@ void analyzer_extensions_lifetime(const Directory &directory) {
 void adaptive_session_dependencies(const Directory &directory) {
     Owner owner(directory.path/"adaptive-session");
     auto session = owner.session();
+    check(session->scalar_subquery_runtime() && session->in_subquery_runtime() &&
+        session->scalar_subquery_runtime() == session->scalar_subquery_runtime() &&
+        session->in_subquery_runtime() == session->in_subquery_runtime(),
+        "native Session retains its actual scalar and IN runtime collaborators");
     auto empty = session->adaptive_rules_holder();
     check(empty == session->adaptive_rules_holder() && empty->runtime_optimizer_rules().empty(),
         "native Session retains an actual empty extension holder");
@@ -402,6 +406,9 @@ void adaptive_session_dependencies(const Directory &directory) {
     auto holder = make<e::adaptive::AdaptiveRulesHolder>(e::adaptive::AdaptiveRulesHolder::PhysicalRules{},
         e::adaptive::AdaptiveRulesHolder::LogicalRules{rule});
     auto extended = owner.session(NativeReadCachePolicy::DisabledRegistration, holder);
+    check(extended->scalar_subquery_runtime() != session->scalar_subquery_runtime() &&
+        extended->in_subquery_runtime() != session->in_subquery_runtime(),
+        "independent Sessions must not share mutable subquery runtime attachments");
     check(extended->adaptive_rules_holder() == holder && session->adaptive_rules_holder() == empty,
         "native Session options preserve the supplied extension holder and isolate independent Sessions");
     auto inputs = extended->adaptive_optimizer_inputs();

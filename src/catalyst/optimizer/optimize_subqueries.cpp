@@ -19,6 +19,7 @@
 #include "lemo/catalyst/plans/logical/subquery.hpp"
 #include "lemo/catalyst/planning/operation_patterns.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 namespace lemo::catalyst {
 Optimizer::OptimizeSubqueries::GCArgs Optimizer::OptimizeSubqueries::prepare(PlanningOwnerAccess &access, const Optimizer &owner) {
@@ -50,8 +51,9 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
     }, rule_id(), [&](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
         const auto sub = CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(e);
         if (!sub) return {};
-        // DynamicPruningSubquery is not yet a defined C++ expression domain.
-        // Its typed source skip must be installed when that descriptor is ported.
+        // DPP is copied from an already optimized build plan. Optimizing it
+        // again can break broadcast/subquery reuse (Optimizer.scala:362-364).
+        if (CurrentAccess::get().cast<const DynamicPruningSubquery>(e)) return e;
         const auto scalar = CurrentAccess::get().cast<const ScalarSubquery>(e);
         if (scalar && owner()->configuration().prevent_constant_folding_for_count_bug && scalar->may_have_count_bug().value_or(false)) {
             auto access = CurrentAccess::get();

@@ -49,6 +49,8 @@ struct NativeReadSessionOptions {
     LogicalRules hint_resolution_rules;
     LogicalRules post_hoc_resolution_rules;
     ExtendedChecks extended_check_rules;
+    execution::PlanningBorrow<const execution::ScalarSubqueryRuntime> scalar_subquery_runtime;
+    execution::PlanningBorrow<const execution::InSubqueryRuntime> in_subquery_runtime;
     using StoredRules = typename catalyst::FieldCodec<LogicalRules>::Stored;
     using StoredChecks = typename catalyst::FieldCodec<ExtendedChecks>::Stored;
     using Stored = std::tuple<execution::SparkPlannerSettings::Stored,
@@ -56,7 +58,8 @@ struct NativeReadSessionOptions {
         std::vector<cppgc::Member<const catalyst::Rule<catalyst::LogicalPlan>>>,
         typename catalyst::FieldCodec<std::optional<Warning>>::Stored,
         cppgc::Member<const execution::adaptive::AdaptiveRulesHolder>,
-        StoredRules, StoredRules, StoredRules, StoredChecks>;
+        StoredRules, StoredRules, StoredRules, StoredChecks,
+        cppgc::Member<const execution::ScalarSubqueryRuntime>, cppgc::Member<const execution::InSubqueryRuntime>>;
     Stored store(execution::PlanningOwnerAccess &) const;
     static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);
 };
@@ -76,6 +79,8 @@ public:
     execution::PlanningBorrow<const catalyst::Optimizer> optimizer() const override;
     execution::PlanningBorrow<const execution::SparkPlanner> planner() const override;
     std::shared_ptr<const sql::internal::SQLConf> sql_conf() const override;
+    execution::PlanningBorrow<const execution::ScalarSubqueryRuntime> scalar_subquery_runtime() const override;
+    execution::PlanningBorrow<const execution::InSubqueryRuntime> in_subquery_runtime() const override;
     execution::PlanningBorrow<const execution::adaptive::AdaptiveRulesHolder> adaptive_rules_holder() const override;
     execution::adaptive::AQEOptimizerInputs adaptive_optimizer_inputs() const override;
     std::optional<execution::NativeBatchPreparationOptions> native_batch_preparation_options() const override;

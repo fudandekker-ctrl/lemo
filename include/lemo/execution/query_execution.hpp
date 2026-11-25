@@ -44,6 +44,8 @@ template<> struct NativeQualification<execution::UnsupportedQueryExecutionPath> 
 namespace lemo::execution {
 class SparkPlanner;
 class QueryExecution;
+class ScalarSubqueryRuntime;
+class InSubqueryRuntime;
 class UnsupportedQueryExecutionPath : public std::runtime_error,
         public catalyst::PlanningNativeError<UnsupportedQueryExecutionPath> {
 public:
@@ -66,6 +68,8 @@ public:
     virtual std::optional<NativeBatchPreparationOptions> native_batch_preparation_options() const { return {}; }
     virtual PlanningBorrow<const SparkPlanRDDBackend> native_rdd_backend() const { return {}; }
     virtual std::shared_ptr<const sql::internal::SQLConf> sql_conf() const = 0;
+    virtual PlanningBorrow<const ScalarSubqueryRuntime> scalar_subquery_runtime() const { return {}; }
+    virtual PlanningBorrow<const InSubqueryRuntime> in_subquery_runtime() const { return {}; }
     // Source SessionState.adaptiveRulesHolder: these are extensions, never
     // replacements for the controller's default rule groups.
     virtual PlanningBorrow<const adaptive::AdaptiveRulesHolder> adaptive_rules_holder() const;
@@ -128,6 +132,12 @@ public:
     static LogicalPtr normalize(const QueryExecutionSession &, const LogicalPtr &,
         const catalyst::QueryPlanningTracker * = nullptr, catalyst::PlanChangeLogSettings = {});
     static PhysicalPtr create_spark_plan(const SparkPlanner &, const LogicalPtr &);
+    // Source static preparation sequence; JVM local transitions/codegen are
+    // owned by the DuckDB Task backend, not installed as identity rules.
+    static PhysicalRules preparations(QueryExecutionSession::Ptr,
+        PlanningBorrow<const catalyst::Rule<SparkPlan>> adaptive_rule = {}, bool subquery = false);
+    static PhysicalPtr prepare_executed_plan(QueryExecutionSession::Ptr, PhysicalPtr);
+    static PhysicalPtr prepare_executed_plan(QueryExecutionSession::Ptr, LogicalPtr);
     static PhysicalPtr prepare_executed_plan(QueryExecutionSession::Ptr, LogicalPtr,
         PlanningBorrow<const adaptive::AdaptiveExecutionContext>);
     static PhysicalPtr prepare_for_execution(const PhysicalRules &, const PhysicalPtr &,

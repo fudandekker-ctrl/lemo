@@ -20,6 +20,7 @@
 #include "lemo/execution/subquery.hpp"
 #include "lemo/catalyst/expressions/predicates.hpp"
 #include "lemo/catalyst/expressions/in_set.hpp"
+namespace lemo::catalyst { class CreateNamedStruct; }
 namespace lemo::execution {
 // Actual broadcast role. A local collection is deliberately not a Broadcast.
 // Concrete publication/transport providers are required and remain external.
@@ -35,6 +36,12 @@ protected:
     explicit InSubqueryRuntime(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     using Ptr = PlanningBorrow<const InSubqueryRuntime>;
+    // Source PlanSubqueries constructs a named row for multi-column IN. The
+    // engine must bind that exact constructor before its native type is used.
+    virtual PlanningBorrow<const catalyst::CreateNamedStruct> bind_row_value(
+        PlanningBorrow<const catalyst::CreateNamedStruct>) const {
+        throw std::logic_error("IN subquery native named-row binder unavailable");
+    }
     // Native equivalent of rows-as-row-values or extracting column zero.
     // None of these calls may block the planning owner or select an Attempt.
     virtual CollectedSubqueryResult::Ptr select_values(CollectedSubqueryResult::Ptr,

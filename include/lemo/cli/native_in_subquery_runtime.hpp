@@ -26,6 +26,12 @@ public:
     NativeInSubqueryRuntime(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : InSubqueryRuntime(access), fields_(std::move(args)) {}
     void Trace(cppgc::Visitor *visitor) const override { InSubqueryRuntime::Trace(visitor); fields_.Trace(visitor); }
+    execution::PlanningBorrow<const catalyst::CreateNamedStruct> bind_row_value(
+            execution::PlanningBorrow<const catalyst::CreateNamedStruct> row) const override {
+        if (!row) throw std::invalid_argument("native IN row binding requires its actual constructor");
+        CatalystExpressionCompiler compiler(*connection().get(), catalyst::AttributeSeq(std::vector<catalyst::AttributePtr>{}));
+        return compiler.bind_named_struct(row);
+    }
     execution::CollectedSubqueryResult::Ptr select_values(execution::CollectedSubqueryResult::Ptr rows,
             const duckdb::LogicalType &type, bool multi) const override {
         if (!rows) throw std::invalid_argument("missing collected subquery rows");
