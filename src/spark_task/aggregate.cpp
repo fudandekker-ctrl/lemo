@@ -79,7 +79,7 @@ bool native_mixed_multi_count_distinct_phase(d::Connection &connection,
         return child;
     };
     const auto groups = request.grouping_expressions.size();
-    if (groups > 1 || request.aggregate_expressions.size() < 3 || !request.aggregate_expressions[0] || !request.child) return false;
+    if (request.aggregate_expressions.size() < 3 || !request.aggregate_expressions[0] || !request.child) return false;
     const auto mode = request.aggregate_expressions[0]->mode();
     if (mode == c::AggregateMode::Final) {
         const auto partial = access.cast<const Hash>(unwrap(request.child));
@@ -102,8 +102,9 @@ bool native_mixed_multi_count_distinct_phase(d::Connection &connection,
     const size_t key_width = groups + size_t(distincts) + 1;
     if (mode != c::AggregateMode::Partial ||
             !native_mixed_multi_count_distinct_filters(connection,request.aggregate_expressions,request.child->output(),groups)) return false;
-    if (request.child->output().size() <= key_width ||
-            (groups && !request.grouping_expressions[0]->fast_equals(*request.child->output()[0]))) return false;
+    if (request.child->output().size() <= key_width) return false;
+    for (size_t i = 0; i < groups; ++i)
+        if (!request.grouping_expressions[i]->fast_equals(*request.child->output()[i])) return false;
     if (const auto later = access.cast<const execution::PlanLater>(request.child)) {
         const auto inner = access.cast<const c::Aggregate>(later->plan());
         return inner && inner->grouping_expressions().size() == key_width && native_mixed_multi_count_distinct_inner(*inner);

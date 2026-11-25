@@ -27,7 +27,7 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_un
 // Arguments is the unary builtin Count; Star is never Spark legacy Count(empty).
 enum class NativeCountRole { None, Arguments, Star };
 NativeCountRole native_count_role(const catalyst::AggregateFunction &);
-// Exact multi-DISTINCT plus ordinary COUNTs rewrite with at most one integer group, including gid=0.
+// Exact multi-DISTINCT plus ordinary COUNTs rewrite with integer grouping keys, including gid=0.
 bool native_mixed_multi_count_distinct_input(const catalyst::Aggregate &);
 std::optional<size_t> native_mixed_multi_count_distinct_keys(const catalyst::Expand::Projections &,
     const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);
@@ -41,7 +41,7 @@ bool native_mixed_multi_count_distinct_filters(duckdb::Connection &,
 bool native_mixed_multi_count_distinct_inner(const catalyst::Aggregate &);
 bool native_mixed_multi_count_distinct_rewrite(duckdb::Connection &, const catalyst::Aggregate &);
 // Exact multi-set COUNT DISTINCT closure: distinct integer columns, no SQL FILTER,
-// regular aggregates, at most one integer grouping key. Uses identities, never names.
+// regular aggregates, integer grouping keys. Uses identities, never names.
 bool native_multi_count_distinct_input(const catalyst::Aggregate &);
 bool native_multi_count_distinct_expansion(const catalyst::Expand::Projections &,
     const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);

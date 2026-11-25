@@ -545,8 +545,10 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     (group->data_type() == duckdb::LogicalType::INTEGER || group->data_type() == duckdb::LogicalType::BIGINT),
                     "DISTINCT grouping requires one actual INTEGER/BIGINT column");
             if (aggregate->grouping_expressions().size() > 1) {
-                if (!has_expand_input(aggregate->child()))
-                    unsupported("native read composite aggregate requires its qualified Expand input");
+                if (!has_expand_input(aggregate->child()) && !native_multi_count_distinct_input(*aggregate) &&
+                        !native_mixed_multi_count_distinct_input(*aggregate) && !native_multi_count_distinct_rewrite(*aggregate) &&
+                        !mixed_distinct_outers.count(&*node))
+                    unsupported("native read composite aggregate requires its qualified Expand or multi-DISTINCT rewrite");
                 // The local Expand aggregate check authenticates the ordinary COUNT
                 // functions; scalar key qualification stays with the binding.
             }
