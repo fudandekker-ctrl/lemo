@@ -390,13 +390,17 @@ void unwrap_integral_comparisons(Fixture &f) {
     auto endpoint_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint);
     auto boolean=Rule::BooleanQualification::make(access,c::qualify_native(f.owner),
         [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion) {
-            return compiler_for(capture).is_lossless_boolean_integral_cast(conversion);
+            return compiler_for(capture).is_lossless_boolean_numeric_cast(conversion);
         });
-    auto boolean_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean);
-    for(const auto &target:types) {
+    auto boolean_order=Rule::BooleanFloatingOrder::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,e::PlanningBorrow<const c::Literal> literal)
+                -> std::optional<std::pair<int,int>> {return compiler_for(capture).boolean_floating_literal_order(conversion,literal);});
+    auto boolean_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order);
+    auto boolean_targets=types;boolean_targets.push_back(d::LogicalType::FLOAT);boolean_targets.push_back(d::LogicalType::DOUBLE);
+    for(const auto &target:boolean_targets) {
         auto column=attr("boolean",true,d::LogicalType::BOOLEAN);auto local=planning_node<c::LocalRelation>(Attrs{column});
         auto conversion=cast(f,column,target);
-        check(f.compiler.is_lossless_boolean_integral_cast(conversion),"default Boolean integral conversion independently qualifies");
+        check(f.compiler.is_lossless_boolean_numeric_cast(conversion),"default Boolean numeric conversion independently qualifies");
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
         input.SetValue(0,0,d::Value(d::LogicalType::BOOLEAN));input.SetValue(0,1,d::Value::BOOLEAN(false));
         input.SetValue(0,2,d::Value::BOOLEAN(true));input.SetValue(0,3,d::Value::BOOLEAN(false));input.SetCardinality(4);
@@ -420,8 +424,34 @@ void unwrap_integral_comparisons(Fixture &f) {
             }
         const auto v=[&](int n){return d::Value::INTEGER(n).DefaultCastAs(target);};
         const d::Value missing(target);
-        const std::vector<std::vector<d::Value>> lists{{},{missing},{missing,missing},{v(0)},{v(1)},{v(0),v(1)},
+        std::vector<std::vector<d::Value>> lists{{},{missing},{missing,missing},{v(0)},{v(1)},{v(0),v(1)},
             {v(-1),v(2)},{missing,v(2)},{v(-1),v(0),v(1),v(2)},{v(0),v(0),v(1)},{v(-128),v(127)}};
+        const bool fp=target==d::LogicalType::FLOAT || target==d::LogicalType::DOUBLE;
+        if(fp) {
+            check(!f.compiler.is_lossless_boolean_integral_cast(conversion),"old integral Boolean qualification retains its original domain");
+            const auto numeric=[&](double x){return d::Value::DOUBLE(x).DefaultCastAs(target);};
+            lists.push_back({numeric(0.5)});lists.push_back({numeric(std::numeric_limits<double>::quiet_NaN()),numeric(std::numeric_limits<double>::infinity()),numeric(-std::numeric_limits<double>::infinity())});
+            lists.push_back({missing,numeric(0.5),numeric(-0.0),numeric(1.0)});
+            lists.push_back({numeric(-0.0),numeric(0.0),numeric(1.0),numeric(1.0)});
+            for(double x:{-std::numeric_limits<double>::infinity(),-0.5,0.25,0.5,1.5,std::numeric_limits<double>::infinity(),
+                    std::numeric_limits<double>::quiet_NaN(),-0.0,0.0,1.0}) for(int op=0;op<6;++op) for(bool reverse:{false,true}) {
+                const Expr bound=literal(numeric(x));const Expr before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
+                const auto original=project(before,local);const auto rewritten=boolean_rule->apply(original);const auto after=value(rewritten);
+                check(!after->fast_equals(*before) && after->resolved() && original->same_output(*rewritten),"Boolean floating comparison actually rewrites with valid binding and output");
+                const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"Boolean floating comparison cardinality");
+                for(size_t row=0;row<4;++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                    "Boolean floating range rewrite retains NULL/fraction/NaN/Inf/signed zero semantics");
+                check(boolean_rule->apply(rewritten)->fast_equals(*rewritten),"Boolean floating comparison converges");
+            }
+            const auto missing_order=project(comparison(0,conversion,literal(numeric(0.5))),local);
+            check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean)->apply(missing_order)==missing_order,
+                "Boolean floating comparison without native range proof remains unchanged");
+            auto invalid_order=Rule::BooleanFloatingOrder::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>)
+                    -> std::optional<std::pair<int,int>> {return std::make_pair(-1,1);});
+            const auto fresh=[&]{return project(comparison(0,conversion,literal(numeric(0.5))),local);};
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,invalid_order)->apply(fresh());},"invalid Boolean floating order proof");
+        }
         const auto make_membership=[&](const std::vector<d::Value> &items,bool hashed,bool legacy) -> Expr {
             if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
             c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));
@@ -446,6 +476,11 @@ void unwrap_integral_comparisons(Fixture &f) {
             const auto original=project(make_membership({v(0),v(1)},hashed,false),local);
             check(endpoint_rule->apply(original)==original,"Boolean membership without qualification remains unchanged");
         }
+        if(fp) for(bool hashed:{false,true}) {
+            const auto missing_order=project(make_membership({missing},hashed,false),local);
+            check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean)->apply(missing_order)==missing_order,
+                "Boolean floating NULL-only membership still requires native range proof");
+        }
         const auto null_plan=project(comparison(0,conversion,literal(d::Value(target))),local);
         check(boolean_rule->apply(null_plan)==null_plan,"Boolean cast versus NULL literal remains on original NULL path");
         const auto no_service=project(comparison(0,conversion,literal(d::Value::INTEGER(1).DefaultCastAs(target))),local);
@@ -453,10 +488,10 @@ void unwrap_integral_comparisons(Fixture &f) {
         auto failed_boolean=Rule::BooleanQualification::make(access,std::tuple<>{},
             [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>) -> bool {throw std::runtime_error("boolean-proof-failure");});
         const auto fresh=project(comparison(0,conversion,literal(d::Value::INTEGER(1).DefaultCastAs(target))),local);
-        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean)->apply(fresh);},"boolean-proof-failure");
+        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean,boolean_order)->apply(fresh);},"boolean-proof-failure");
         for(bool hashed:{false,true}) {
             const auto input=project(make_membership({missing},hashed,false),local);
-            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean)->apply(input);},"boolean-proof-failure");
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean,boolean_order)->apply(input);},"boolean-proof-failure");
         }
         const auto nonliteral=project(f.compiler.bind_in(planning_node<c::In>(conversion,c::Expression::Children{
             cast(f,literal(d::Value::BOOLEAN(true)),target)})),local);
