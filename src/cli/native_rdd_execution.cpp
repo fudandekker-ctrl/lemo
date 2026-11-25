@@ -1505,7 +1505,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             } else if(broadcast_body) {
                 const auto physical=e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(broadcast->region());
                 p::JoinSpec spec;
-                spec.type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
+                if(e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type()))spec.type=p::JoinType::LeftSemi;
+                else if(e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type()))spec.type=p::JoinType::LeftAnti;
+                else spec.type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
                 spec.buckets=uint32_t(broadcast->get_num_partitions());
                 const auto left=broadcast->key_ordinals(false),right=broadcast->key_ordinals(true);
                 std::vector<duckdb::LogicalType> types;

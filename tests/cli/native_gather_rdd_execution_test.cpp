@@ -365,7 +365,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     }
     auto qe=session->execute_plan(logical);
     const auto view=qe->to_rdd();
-    if(options_join.existence) {
+    if(options_join.existence && !options_join.broadcast) {
         size_t selected_joins=0;
         qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
             if(const auto join=cast<e::joins::ShuffledHashJoinExec>(node)) {
@@ -404,8 +404,16 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
             if(const auto join=cast<e::joins::BroadcastHashJoinExec>(node)) {
                 ++joins;check(join->build_side()==c::BuildRight &&
-                    (options_join.outer?bool(cast<c::LeftOuter>(join->join_type())):bool(cast<c::Inner>(join->join_type()))) &&
-                    !join->is_null_aware_anti_join(),"native BHJ lost selected Inner/LeftOuter BuildRight");
+                    (options_join.existence==1?bool(cast<c::LeftSemi>(join->join_type())):
+                        options_join.existence==2?bool(cast<c::LeftAnti>(join->join_type())):
+                        options_join.outer?bool(cast<c::LeftOuter>(join->join_type())):bool(cast<c::Inner>(join->join_type()))) &&
+                    !join->is_null_aware_anti_join(),"native BHJ lost selected join type/BuildRight");
+                if(options_join.existence) {
+                    const auto output=join->output(),left=join->left()->output();
+                    check(output.size()==left.size() && *join->output_partitioning()==*join->left()->output_partitioning(),
+                        "Semi/Anti BHJ must retain only left output and partitioning");
+                    for(size_t i=0;i<left.size();++i)check(output[i]->fast_equals(*left[i]),"Semi/Anti BHJ changed left attributes");
+                }
                 if(options_join.outer) {
                     check(*join->output_partitioning()==*join->left()->output_partitioning(),
                         "LeftOuter BHJ must retain only the preserved left partitioning");
@@ -831,7 +839,9 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         for(auto &scenario:scenarios) {
             scenario.join.existence=existence;scenario.join.broadcast=broadcast;scenario.join.outer=broadcast_outer;
         }
-        if(broadcast && !broadcast_outer)scenarios[4].join.residual=false; // A meaningful upper IS NULL, not a statically false ON/WHERE.
+        // Inner/Semi residual '<' rejects NULL, so keep their upper IS NULL
+        // case meaningful. Anti keeps UNKNOWN nonmatches; exercise that branch.
+        if(broadcast && !broadcast_outer && existence!=2)scenarios[4].join.residual=false;
 
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
@@ -849,7 +859,7 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         const auto right_sql=scenario.nonnull_right?"read_parquet("+sql_string(nonnull_file.string())+")":scenario.empty_right?"(SELECT * FROM "+r+" WHERE false)":r;
         const auto expected=std::string("SELECT ")+(existence?(scenario.projected?"l.value,l.key":"l.key,l.value"):
             (scenario.projected?"l.value,r.value,l.key":"l.key,l.value,r.key,r.value"))+
-            " FROM "+left_sql+" l "+(broadcast && !broadcast_outer?"JOIN ":existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":"LEFT JOIN ")+right_sql+" r ON "+condition+
+            " FROM "+left_sql+" l "+(existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":broadcast && !broadcast_outer?"JOIN ":"LEFT JOIN ")+right_sql+" r ON "+condition+
             (scenario.join.filter_unmatched?(existence?" WHERE l.value IS NULL":" WHERE r.value IS NULL"):"");
         for(unsigned replay=0;replay<(index==0?2U:1U);++replay) {
             test::RegisteredCoordinator coordinator(directory.path/("left-join-"+std::to_string(index)+"-"+std::to_string(replay)),
@@ -862,7 +872,7 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
             unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
             check(selected==(scenario.empty_left?1U:3U)+((scenario.empty_right || scenario.nonnull_right)?1U:2U)+(broadcast?0U:4U),
                 "LeftOuter changed actual map/reducer coverage");
-            std::cout<<(broadcast_outer?"BroadcastLeftOuter":broadcast?"BroadcastInner":existence==1?"LeftSemi":existence==2?"LeftAnti":"LeftOuter")<<" case="<<index<<" replay="<<replay<<" selected="<<selected<<'\n';
+            std::cout<<(broadcast && existence==1?"BroadcastLeftSemi":broadcast && existence==2?"BroadcastLeftAnti":broadcast_outer?"BroadcastLeftOuter":broadcast?"BroadcastInner":existence==1?"LeftSemi":existence==2?"LeftAnti":"LeftOuter")<<" case="<<index<<" replay="<<replay<<" selected="<<selected<<'\n';
         }
     }
 }
@@ -1003,6 +1013,8 @@ int main(int argc,char **argv) {
         auto binding=util::ThreadContext::bind_root();
         const bool hash=argc==2 && std::string(argv[1])=="--hash";
         const bool join=argc==2 && std::string(argv[1])=="--join";
+        const bool broadcast_semi_join=argc==2 && std::string(argv[1])=="--broadcast-semi-join";
+        const bool broadcast_anti_join=argc==2 && std::string(argv[1])=="--broadcast-anti-join";
         const bool broadcast_left_join=argc==2 && std::string(argv[1])=="--broadcast-left-join";
         const bool broadcast_join=argc==2 && std::string(argv[1])=="--broadcast-join";
         const bool semi_join=argc==2 && std::string(argv[1])=="--semi-join";
@@ -1010,8 +1022,8 @@ int main(int argc,char **argv) {
         const bool left_join=argc==2 && std::string(argv[1])=="--left-join";
         const bool global_sort=argc==2 && std::string(argv[1])=="--sort";
         const bool local_sort=argc==2 && std::string(argv[1])=="--local-sort";
-        if(argc!=1 && !hash && !join && !left_join && !broadcast_join && !broadcast_left_join && !semi_join && !anti_join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--join|--left-join|--broadcast-join|--broadcast-left-join|--semi-join|--anti-join|--sort|--local-sort]");
-        Directory directory;if(broadcast_left_join)run_left_join(directory,0,true,true);else if(broadcast_join)run_left_join(directory,0,true);else if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
-        std::cout<<"Native QueryExecution "<<(broadcast_left_join?"BroadcastLeftOuterJoin":broadcast_join?"BroadcastInnerJoin":semi_join?"LeftSemiJoin":anti_join?"LeftAntiJoin":left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
+        if(argc!=1 && !hash && !join && !left_join && !broadcast_join && !broadcast_left_join && !broadcast_semi_join && !broadcast_anti_join && !semi_join && !anti_join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--join|--left-join|--broadcast-join|--broadcast-left-join|--broadcast-semi-join|--broadcast-anti-join|--semi-join|--anti-join|--sort|--local-sort]");
+        Directory directory;if(broadcast_semi_join || broadcast_anti_join)run_left_join(directory,broadcast_semi_join?1:2,true);else if(broadcast_left_join)run_left_join(directory,0,true,true);else if(broadcast_join)run_left_join(directory,0,true);else if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
+        std::cout<<"Native QueryExecution "<<(broadcast_semi_join?"BroadcastLeftSemiJoin":broadcast_anti_join?"BroadcastLeftAntiJoin":broadcast_left_join?"BroadcastLeftOuterJoin":broadcast_join?"BroadcastInnerJoin":semi_join?"LeftSemiJoin":anti_join?"LeftAntiJoin":left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }
