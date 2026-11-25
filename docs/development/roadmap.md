@@ -160,11 +160,13 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-25 Command/完成结果/SQLMetrics/SQLExecution 源码批次：按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 已落 CommandResult LP/PP、Executed/DataWriting/V2 成功 lazy 结果、QE ALL/NON_ROOT/SKIP/eager、独立 SQLExecution ID/root/registry/配置与事件、真实 Context 指标和 native 完成结果切片 RDD；必要差异与完整缺口归[原 owner](../reference/spark-plan.md#sql-command-execution)。本批尚未编译或产品测试，独立 review 发现的 Task 写统计直接更新 driver 指标缺陷已在 `5b965906d` 修正并通过源码复审，整批仍未验收；新增测试存在不代表通过。正式 `prepare_dev.py` 在配置阶段因 DuckDB SDK 漏聚合 builtin 头退出为 **environment-failure**，本次准备回执为 `runs/dev-prepare/20261125-spark-command-batch-build/report.json`（本地运行证据，不随 Git 交付），零产品 C++ 编译、零产品测试执行，不能报作产品测试失败。正式环境入口已补固定 SDK 聚合头并成功重封依赖；第二次配置又发现同一导出清单漏 JSON 头，正在按 CMake 完整头文件闭包修正，下一步固定整合制品集中验证。源码已提交 `9a6180233`，已合并远端 main 的 8 个提交；尚未 push，不能写为已发布。
+2026-11-25 Command/完成结果/SQLMetrics/SQLExecution 源码批次：按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 已落 CommandResult LP/PP、Executed/DataWriting/V2 成功 lazy 结果、QE ALL/NON_ROOT/SKIP/eager、SQLExecution ID/root/registry/配置与事件、Context 指标和 native 完成结果切片 RDD；必要适配及完整缺口归[原 owner](../reference/spark-plan.md#sql-command-execution)。源码及本轮接缝修正已随 `af15980ba` 推送远端 main，并保留同期聚合、Expand、AQE 改动。独立源码审查发现的 Task 写统计共享 driver 指标已修正并复核；此为静态证据，整批未验收。
+
+用户最新指示为**只写代码，不编译或测试**，优先于此前集中验证计划。已停止正在运行的主工程构建，后续不启动环境准备、构建或测试，直到用户重新要求。先前工程检查成功仅覆盖其具名快照；首轮产品编译发现接缝错误后已作源码修正，第二轮由用户要求中止，不能写为编译通过或产品测试通过。原始回执保留于 `runs/dev-prepare/20261125-spark-command-batch-build-r3/report.json` 和 `runs/dev-prepare/20261125-spark-command-batch-build-r4/report.json`（后者 runner 记录 signal -15，实际原因为用户要求停止）；最终 Decimal/JSON factory 头声明修订未重新准备或验证。按完整缓存模块及其依赖继续源码翻译，不围绕验证/环境逐缺口迭代。
 
 真实 SparkPlan `runJob` collector、iterator 分区调度及 take/tail 源探测算法仍缺；完成结果 RDD 未获现有 NativeBatchPlanningRDD/Union 消费资格，全命令 Union 分类不等于其 collect 可运行。生产 listener bus、具体命令/provider、完整 PG 链与默认 Session/缓存等继续依赖后续模块，不因本批骨架补齐而关闭。进度卡见[原总表](spark-tracker/index.html)，本批按完整源码包维护一张卡，原 CommandResult/Executed/DataWriting 卡同步实现与未验证状态。
 
-2026-11-25 当前状态：主分支保留已验证legacy图版本；全图迁移只在隔离 `codex/planning-graph-migration` 继续，尚未最终集成。依用户最新要求，原模块负责人及其子代理已交付收口，不再新增或续派，后续实现、接口裁决和集成均由主线程处理。以下为当前状态；源码接入、局部运行和最终集成分别判断，不能将分段证据拼成当前全仓通过。
+2026-11-25 当前推进以本节固定源码模块顺序和最新用户指示为准。主线程拥有公共接口与集成，独立完整模块可交给 agent；此前单一迁移分支/不再续派的工作方式已被本轮授权替代。源码已发布、局部运行和最终集成分别判断；原默认切换与旧链退役门槛保持，不能将分段证据拼成当前全仓通过。
 
 当前关键路径：[Local Shuffle Read](../reference/spark-aqe.md#local-shuffle-read-translation)已翻译原规则及实际计数 native 适配，未默认安装、未编译测试。[Shuffle 分区合并链](../reference/spark-aqe.md#aqe-shuffle-coalescing-translation)已翻译规则/属性/数值路径和阶段优化校验，默认规则组与实际 native RDD 尚未安装、未编译测试。[AdaptiveSparkPlanExec 阶段创建递归](../reference/spark-aqe.md#adaptive-stage-creation-translation)已实现现有 Shuffle/Broadcast 分支，保留必需抽象依赖，未默认安装、未编译测试；TableCache/完整阶段规则、事件重规划仍待继续。AQEOptimizer 与 DynamicJoinSelection 已按固定源组装真实规则批次，未编译测试、未接默认重规划；范围及后续依赖见[AQE optimizer owner](../reference/spark-aqe.md#aqe-optimizer-translation)。Result action 公共合同及本切片已批准，原生读的 Result factory/共享 controller ID 基础接线已实现，尚未编译测试，实际职责和适配边界见[AQE owner](../reference/spark-aqe.md#default-result-action-factory-proposal)。保持单 owner 规划访问与 DuckDB Task 并发；完整 Stage 就绪创建顺序、AQE 事件重规划、共享缓存与图回链仍待后续实现，既有 Result driver 的局部证据不能认证本包新接口。
 
