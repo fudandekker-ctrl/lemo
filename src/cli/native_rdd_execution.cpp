@@ -1,3 +1,4 @@
+#include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/cli/native_rdd_execution.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
@@ -339,7 +340,12 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             }
         }
         std::reverse(region.steps.begin(),region.steps.end());
-        if (const auto empty=e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(boundary)) {
+        if (const auto seed=e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(boundary)) {
+            require(region.parents.empty() && seed->dependencies()->empty() &&
+                seed->region()->output().empty() && seed->get_num_partitions()==1 &&
+                current->get_num_partitions()==1 && seed->partitions()->front()->index()==0,
+                "OneRowRelation must retain its independent singleton domain");
+        } else if (const auto empty=e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(boundary)) {
             require(region.parents.empty() && empty->dependencies()->empty() &&
                 current->get_num_partitions()==empty->get_num_partitions(),
                 "native empty branch must retain its actual independent core");
@@ -1025,6 +1031,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(region.boundary);
         const bool united_body=united && region.root==united;
         const bool union_after_cutoff=united && !united_body;
+        const auto one_row=e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(region.boundary);
         const auto empty_branch=e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(region.boundary);
         const auto local_table=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(region.boundary);
         const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(region.boundary);
@@ -1093,7 +1100,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 inherit(source->region()->output()[i]->expr_id(),source_output_columns[i]);
         }
         InputReferences value_references;
-        if(united_body || local_table || range || empty_branch) {
+        if(united_body || local_table || range || empty_branch || one_row) {
             value_references.resize(layout->business_attributes().size());
         } else if(window_body) {
             window->validate();
@@ -1263,11 +1270,11 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             spec.closure_reason="self-contained native ordered root";spec.semantic_families={"source_free_ordered"};
             request.kind=p::PhysicalNodeKind::SingleRegion;
             request.selected_node=std::make_shared<p::SingleRegionNode>(description,std::move(spec));
-        } else if(local_table || empty_branch) {
+        } else if(local_table || empty_branch || one_row) {
             const p::RegionRef expression{session,p::RegionId(next_region++)};description.regions.push_back(expression);
             request.kind=p::PhysicalNodeKind::Values;
             request.selected_node=std::make_shared<p::ValuesNode>(description,
-                p::ValuesSpec{expression,p::SeedMode::Independent,local_table?local_table->slice_count():0});
+                p::ValuesSpec{expression,p::SeedMode::Independent,local_table?local_table->slice_count():one_row?1:0});
         } else if(source && region.steps.empty()) {
             request.kind=p::PhysicalNodeKind::Source;request.source=p::SourceId(next_source++);
             request.selected_node=std::make_shared<p::SourceNode>(description,p::SourceSpec{*request.source});
@@ -1529,7 +1536,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         };
         request.selected_node->validate(validation);
         pc::PhysicalComputation computation;computation.id=next_computation++;computation.request=request;
-        if((local_table || range || empty_branch) && region.root->get_num_partitions()) {
+        if((local_table || range || empty_branch || one_row) && region.root->get_num_partitions()) {
             pc::ComputationPartition part;part.id=0;part.partition_id=0;
             part.output_ports={{0,OutputLayout::Single,1,0,0}};
             computation.partitions.push_back(std::move(part));

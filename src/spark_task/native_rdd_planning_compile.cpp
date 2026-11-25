@@ -1,3 +1,5 @@
+#include "lemo/execution/rdd_scan_exec.hpp"
+#include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/common/cancelled.hpp"
@@ -111,7 +113,7 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
     if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(rdd)) {
         result.push_back({node->children()[0],collect->parent()});return;
     }
-    if (e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(rdd) || e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(rdd) || e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(rdd)) return;
+    if (e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(rdd) || e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(rdd) || e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(rdd) || e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(rdd)) return;
     if (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(rdd) || e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(rdd)) {
         if (leaves_only) result.push_back({node,rdd});return;
     }
@@ -533,6 +535,33 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         return compile_take_ordered_shuffle(*shuffle,selection,storage_schema);
     if(const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(selection.root))
         return compile_collect_phase(*collect,selection,storage_schema);
+    if (const auto seed=selection.root?find_native_one_row_input(*selection.root):e::PlanningBorrow<const NativeOneRowPlanningRDD>{}) {
+        require(selection.inputs.empty(), "OneRowRelation cannot read external cutoffs");
+        auto leaf=selection.root->region();
+        while(leaf->children().size()==1) leaf=leaf->children()[0];
+        require(bool(e::CurrentAccess::get().cast<const e::RDDScanExec>(leaf)) &&
+            leaf->fast_equals(*seed->region()), "OneRowRelation lost its actual scan boundary");
+        auto session=selection.root->planning_services()->open_compile_session();
+        require(bool(session), "OneRowRelation compile session unavailable");
+        auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
+        NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+        NativeTaskInputBinding input{leaf,[](d::Connection &,const NativeTaskIndexAllocator &allocate) {
+            // A zero-column projection retains the real DummyScan cardinality.
+            // The existing row-domain lift supplies its private transport slot.
+            auto dummy=d::make_uniq<d::LogicalDummyScan>(allocate());
+            auto tuple=d::make_uniq<d::LogicalProjection>(allocate(),d::vector<d::unique_ptr<d::Expression>>{});
+            tuple->children.push_back(std::move(dummy));tuple->ResolveOperatorTypes();return tuple;
+        }};
+        NativeLogicalPlan plan;
+        plan.root=compile_native_task_region(connection,selection.root->region(),{input},options);
+        auto layout=native_rdd_output_layout(selection.root,storage_schema);
+        const auto proof=retain_native_row_domains(plan.root,*binder);
+        layout->validate_native(*selection.root,*plan.root,proof);
+        plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+        for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
+        auto checked=finalize_native_task_fragment(serialize_native_fragment(connection,plan),{},layout->storage_schema());
+        return {std::move(checked),0,{},std::move(layout)};
+    }
     if (const auto empty=selection.root; empty &&
             (inputless_empty_chain(*empty) ||
              (empty->get_num_partitions()==0 && selection.inputs.empty() &&
@@ -1112,7 +1141,7 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
         std::shared_ptr<const NativeRDDSealedCompute> capsule;
         std::vector<NativeFixedInputUris> inputs;
         std::shared_ptr<const NativeBatchRDD> boundary;
-        if (inputless_empty_chain(*this) || dynamic_cast<const NativeLocalTablePlanningRDD *>(this) || dynamic_cast<const NativeRangePlanningRDD *>(this)) {
+        if (find_native_one_row_input(*this) || inputless_empty_chain(*this) || dynamic_cast<const NativeLocalTablePlanningRDD *>(this) || dynamic_cast<const NativeRangePlanningRDD *>(this)) {
             auto compiled = compile_native_rdd_region(*this);
             auto checked = std::move(compiled.computation);
             require(compiled.ports.empty() && compiled.source_port == 0 && checked->fragment().sources.empty(),
@@ -1208,12 +1237,15 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             "native TopK Final supports actual Project/Filter consumers only");
         qualify_take_ordered_final_output(*topk);
     }
+    if (parent && find_native_one_row_input(*parent))
+        require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)),
+            "OneRowRelation supports actual Project/Filter consumers only");
     require(node && parent &&
         (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent) ||
          (e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(parent) && !parent->get_num_partitions()) ||
-         e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(parent) || topk || coalesced || union_rdd || window) &&
+         e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(parent) || topk || coalesced || union_rdd || window) &&
         parent->services() == services && parent->context() == context,
         "native narrow backend requires its real same-query parent RDD");
 }

@@ -333,15 +333,9 @@ void failure_boundaries(const Directory &directory,const TableDefinition &fixed)
             e::CurrentAccess::get().cast<const c::LogicalPlan>(make<c::Filter>(
                 make<c::Literal>(d::Value::BOOLEAN(false)), source_free->read(fixed)));
         auto refused = make<e::QueryExecution>(source_free,logical);
-        // A constant-false real read reaches LocalTableScan; OneRow has no
-        // physical strategy yet. Only OneRow remains refused at its owner.
-        if(one_row) {
-            rejects([&]{refused->to_rdd();}, "No plan for");
-            check(source_free->conf_calls==0,"uninstalled OneRow reached native configuration");
-        } else {
-            const auto empty=refused->to_rdd();
-            check(empty && empty->core()->get_num_partitions()==0,"constant-false QueryExecution invented a partition");
-        }
+        const auto result=refused->to_rdd();
+        check(result && result->core()->get_num_partitions()==(one_row?1:0),
+            "OneRow singleton and empty LocalTable partition domains were confused");
         check(source_free->trace()->executors==0,"source-free planning executed data");
     }
 }

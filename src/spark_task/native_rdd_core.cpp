@@ -117,6 +117,9 @@ NativeRangeRDD::NativeRangeRDD(std::shared_ptr<SparkContext> context, std::share
     : NativeBatchRDD(std::move(context), {}, std::move(services)) {
     partitions_.push_back(std::make_shared<NativeRangeRDDPartition>());
 }
+NativeOneRowRDD::NativeOneRowRDD(std::shared_ptr<SparkContext> context,
+    std::shared_ptr<const NativeRDDPlanningServices> services)
+    : NativeBatchRDD(std::move(context), {}, std::move(services)) {}
 NativeEmptyRDD::NativeEmptyRDD(std::shared_ptr<SparkContext> context,
     std::shared_ptr<const NativeRDDPlanningServices> services, bool single)
     : NativeBatchRDD(std::move(context), {}, std::move(services)) {

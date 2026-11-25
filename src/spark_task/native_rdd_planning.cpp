@@ -1,3 +1,4 @@
+#include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/spark_task/native_rdd_core.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -20,7 +21,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
     require(bool(root), "native RDD requires a detached physical region");
     std::vector<e::SparkPlan::Ptr> result;
     const auto visit = [&](const auto &self, const e::SparkPlan::Ptr &node) -> void {
-        if (execution::CurrentAccess::get().cast<const e::EmptyRelationExec>(node) || execution::CurrentAccess::get().cast<const e::LocalTableScanExec>(node) || execution::CurrentAccess::get().cast<const e::RangeExec>(node)) {
+        if (execution::CurrentAccess::get().cast<const e::RDDScanExec>(node) || execution::CurrentAccess::get().cast<const e::EmptyRelationExec>(node) || execution::CurrentAccess::get().cast<const e::LocalTableScanExec>(node) || execution::CurrentAccess::get().cast<const e::RangeExec>(node)) {
             require(node->children().empty(), "native LocalTableScan must remain a leaf");return;
         }
         if (execution::CurrentAccess::get().cast<const e::datasources::v2::BatchScanExec>(node) ||
@@ -58,6 +59,9 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
     for (size_t i = 0; i < inputs.size(); ++i) {
         execution::PlanningRDD::Ptr input = inputs[i];
         if (!input) throw std::invalid_argument("native planning RDD has a null actual input");
+        if (find_native_one_row_input(*inputs[i]))
+            require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)),
+                "OneRowRelation supports actual Project/Filter consumers only");
         auto member = access.member(input);
         if (dependencies->at(i)->rdd_node() != inputs[i]->native_core())
             throw std::invalid_argument("native planning input does not name its actual dependency occurrence");
@@ -166,10 +170,27 @@ std::shared_ptr<NativeRangeRDD> NativeRangePlanningRDD::typed_core() const {
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeRangePlanningRDD::source_rdd() const {
     throw std::logic_error("native Range owns an internal generator, not a fixed file source");
 }
+NativeOneRowPlanningRDD::GCArgs NativeOneRowPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr node, NativePlanningServicesAttachment services) {
+    require(bool(access.cast<const execution::RDDScanExec>(node)) && node->output().empty() && node->children().empty(),
+        "OneRowRelation requires its actual zero-column singleton scan");
+    auto core=std::shared_ptr<NativeOneRowRDD>(new NativeOneRowRDD(services.context(),services.get()));
+    return prepare_base(access,node->clone(),{},NativeRDDCoreAttachment(std::move(core)));
+}
+execution::PlanningBorrow<const NativeOneRowPlanningRDD> find_native_one_row_input(const NativeBatchPlanningRDD &root) {
+    auto current=root.self();
+    while(const auto narrow=execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current)) {
+        if(!execution::CurrentAccess::get().cast<const execution::ProjectExec>(narrow->region()) &&
+           !execution::CurrentAccess::get().cast<const execution::FilterExec>(narrow->region()))return {};
+        current=narrow->parent();
+    }
+    return execution::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(current);
+}
 NativeEmptyPlanningRDD::GCArgs NativeEmptyPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, NativePlanningServicesAttachment services, Ptr parent) {
     const auto collect=access.cast<const execution::CollectLimitExec>(node);
     if (collect) {
+        require(!parent || !find_native_one_row_input(*parent), "OneRowRelation supports actual Project/Filter consumers only");
         require(parent && parent->context()==services.context() && parent->services()==services.get() &&
             collect->child()->fast_equals(*parent->region()) &&
             (collect->limit()==0 || parent->get_num_partitions()==0), "native empty Collect has no actual empty branch");

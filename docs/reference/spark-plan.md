@@ -1092,3 +1092,14 @@ BaseLimit的b6cc6058固定快照独立审查确认一项P2：实际Sort(k)→Pro
 
 
 集中注册构建第二轮的Exchange/Window夹具配套（未重验）：MetadataRDD专属NativeQualification补prepare，先调用已有is_source校验再复用同一native宿主，不允许任意shared RDD；OptimizeWindowFunctions原Window/WindowSpec构造显式取partition/order成员视图快照。原生命周期、native身份、窗口规则及拒绝/断言字符串不改，未增加通用资格或产品执行机制。collector 5706834fb的424项构建仍在原快照收集阶段，未运行测试。
+
+<a id="one-row-native-input"></a>
+### OneRowRelation 的单行输入
+
+OneRowRelation 已接入 BasicOperators → 受限 `RDDScanExec` → `NativeOneRowRDD/NativeOneRowPlanningRDD` → SQLExecutionRDD/EP。保留一行零列、一个真实分区和空依赖；物理属性保持 Spark 默认的 UnknownPartitioning(0)，不按 RDD 分区数重写为 SinglePartition。该 RDDScanExec 只实现 OneRowRelation 策略，不接收任意外部 RDD、流来源或分布/排序覆盖参数。
+
+实际 Project/Filter 链完整编译给 DuckDB；叶子是零列 Projection over LogicalDummyScan，沿既有 native row-domain 机制增加私有传输槽。它保留真实单行基数，公开列来自实际投影，不伪造业务源、文件、输入端口或结果行；过滤为 false 时仍保留原单分区，由真实 Task 产生零行。无外部输入的原生片段保持现有 Single 完整域能力，不增加协议号、执行阶段或状态权威。公开零列结果仍不开放。
+
+实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合、多 slice LocalTableScan/Range，均未由本接缝开放；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
+
+实现和断言已加入，尚未编译或运行测试。源码断言入口为 `spark_query_execution_native` 和 `native_local_table_rdd_execution`：区分空关系零分区和单行输入单分区，覆盖常量、类型化 NULL、关闭空关系优化后的 Filter(false)、无输入的一 Task EP，以及规划 owner 释放后的 Worker 结果与独立 DuckDB 行袋对照。用户本轮明确要求不编译、不跑测试，测试代码存在不表示运行验证通过。

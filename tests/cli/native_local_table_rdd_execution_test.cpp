@@ -1,3 +1,4 @@
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/client/cluster.hpp"
 #include "lemo/common/environment.hpp"
@@ -187,7 +188,7 @@ public:
     }
     bool equals(const c::LocalRelationData &other) const override { return this==&other; }
 };
-enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project, EmptyRelation, CollectZero, CollectEmpty, ZeroProject, ZeroFilter, ZeroLimit, ZeroBaseLimit };
+enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project, EmptyRelation, CollectZero, CollectEmpty, ZeroProject, ZeroFilter, ZeroLimit, ZeroBaseLimit, OneRow, OneRowNull, OneRowFalse };
 struct Built {
     NativeRDDExecution execution;
     std::weak_ptr<d::Connection> session_connection;
@@ -226,6 +227,15 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     Borrow<c::LocalRelationData> rows=negative==Negative::Foreign?
         Borrow<c::LocalRelationData>(make<ForeignData>()):catalyst_local_relation_data(data);
     c::LogicalPlan::Ptr logical=make<c::LocalRelation>(attributes,rows,negative==Negative::Streaming);
+    const bool singleton=negative==Negative::OneRow || negative==Negative::OneRowNull || negative==Negative::OneRowFalse;
+    if(singleton) {
+        auto seed=make<c::OneRowRelation>();
+        logical=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(make<c::Literal>(negative==Negative::OneRowNull?d::Value(d::LogicalType::BIGINT):d::Value::BIGINT(7)),"duplicate"),
+            make<c::Alias>(make<c::Literal>(d::Value(d::LogicalType::VARCHAR)),"duplicate")},seed);
+        if(negative==Negative::OneRowFalse)
+            logical=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),logical);
+    }
     if(negative==Negative::Shuffle)logical=make<c::Repartition>(1,true,logical);
     if(negative==Negative::Project)logical=make<c::Project>(c::Project::ProjectList{
         make<c::Alias>(attributes.at(0),"changed"),attributes.at(1)},logical);
@@ -236,6 +246,9 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     if(negative==Negative::ZeroProject || negative==Negative::ZeroFilter || negative==Negative::ZeroLimit)
         conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
             ",org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.EliminateLimits");
+    if(singleton)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+        conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+        ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
     if(negative==Negative::Project)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or(std::string{})+",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation");
     NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=parallelism;
@@ -250,6 +263,34 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     catch(const std::exception &error) { throw ObservedFailure(Phase::ToRDD,error.what()); }
     const Schema storage{{17,"stored_key",encode_duckdb_type(d::LogicalType::BIGINT),true},
         {83,"stored_value",encode_duckdb_type(d::LogicalType::VARCHAR),true}};
+    if(singleton) {
+        const auto root=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
+        check(bool(root),"OneRow native root missing");
+        const auto seed=find_native_one_row_input(*root);
+        if(negative==Negative::OneRow) {
+            auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
+            const auto refuse=[&](auto action) {
+                bool refused=false;
+                try {action();} catch(const std::invalid_argument &error) {
+                    check(std::string(error.what()).find("OneRowRelation supports actual Project/Filter consumers only")!=std::string::npos,
+                        "OneRow consumer rejection occurred at an unrelated boundary");refused=true;
+                }
+                check(refused,"Project-wrapped OneRow escaped its P/F consumer boundary");
+            };
+            refuse([&]{backend->shuffle_exchange(make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),root->region()),root);});
+            refuse([&]{backend->collect_limit(make<e::CollectLimitExec>(0,root->region()),root);});
+        }
+        check(seed && seed->get_num_partitions()==1 && seed->region()->output().empty() &&
+            seed->region()->output_partitioning()->num_partitions()==0 && seed->dependencies()->empty(),
+            "OneRowRelation changed its zero-column/Unknown0/single-partition source contract");
+        auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(170),0},p::SessionId(171),storage);
+        const auto &stage=execution.query.stages.front();
+        check(execution.query.stages.size()==1 && stage.tasks.size()==1 && stage.tasks[0].inputs.empty() &&
+            stage.tasks[0].input_ports.empty() && stage.native_fragment->sources.empty(),
+            "OneRowRelation fabricated external input or extra Tasks");
+        built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,{},sql,false});
+        return;
+    }
     if(negative==Negative::EmptyRelation || negative==Negative::CollectZero || negative==Negative::CollectEmpty ||
         negative==Negative::ZeroProject || negative==Negative::ZeroFilter || negative==Negative::ZeroLimit || negative==Negative::ZeroBaseLimit) {
         if(negative==Negative::EmptyRelation || negative==Negative::CollectZero || negative==Negative::CollectEmpty || negative==Negative::ZeroBaseLimit) {
@@ -447,12 +488,29 @@ void run(const Directory &directory,const fs::path &cli) {
     rejects(Phase::ToRDD,"native LocalTableScan collection exceeds native fragment cell budget",
         [&]{(void)compile("SELECT i::BIGINT AS k,'x'::VARCHAR AS v FROM range(5001)t(i)",1);});
     zero_result_service(directory,empty.execution.query,cli);
+    std::vector<Built> singleton_plans;
+    for(auto kind:{Negative::OneRow,Negative::OneRowNull,Negative::OneRowFalse})
+        singleton_plans.push_back(compile(one,{},kind));
     std::vector<Built> empty_branches;
     for(auto kind:{Negative::EmptyRelation,Negative::CollectEmpty,Negative::ZeroProject,Negative::ZeroFilter,Negative::ZeroLimit,Negative::ZeroBaseLimit})
         empty_branches.push_back(compile("SELECT 1::BIGINT AS k,'x'::VARCHAR AS v WHERE false",1,kind));
     empty_branches.push_back(compile(three,1,Negative::CollectZero));
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    for(size_t i=0;i<singleton_plans.size();++i) {
+        const auto &built=singleton_plans[i];
+        check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired(),
+            "OneRow EP retained its planning runtime");
+        test::RegisteredCoordinator coordinator(directory.path/("one-row-"+std::to_string(i)),{first.endpoint(),second.endpoint()});
+        auto result=coordinator.execute_result(built.execution.query,QueryResultDelivery::LocalFile);
+        const auto actual="SELECT stored_key,stored_value FROM read_parquet("+sql_string(result.artifact.string())+")";
+        const auto expected=i==0?"SELECT 7::BIGINT,NULL::VARCHAR":i==1?"SELECT NULL::BIGINT,NULL::VARCHAR":"SELECT 7::BIGINT,NULL::VARCHAR WHERE FALSE";
+        check(!result.sealed_empty && oracle.query("WITH e AS ("+std::string(expected)+"),a AS ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "OneRow constants/NULL/filter differ from independent DuckDB semantics");
+        check(coordinator.attempts().size()==1 && coordinator.attempts()[0].state=="selected",
+            "OneRowRelation did not execute its one actual Task");
+    }
     for(size_t i=0;i<empty_branches.size();++i) {
         test::RegisteredCoordinator coordinator(directory.path/("empty-branch-"+std::to_string(i)),{first.endpoint(),second.endpoint()});
         const auto &query=empty_branches[i].execution.query;

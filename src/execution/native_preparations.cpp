@@ -1,3 +1,4 @@
+#include "lemo/execution/rdd_scan_exec.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -59,7 +60,7 @@ void validate_options(const NativeBatchPreparationOptions &options) {
         options.optimize_out_repartition, exchange::EnsureRequirements::DistributionPtr{}, options.requirements);
 }
 bool supported_internal_node(const SparkPlan &node) {
-    return dynamic_cast<const EmptyRelationExec *>(&node) || dynamic_cast<const ProjectExec *>(&node) || dynamic_cast<const FilterExec *>(&node) ||
+    return dynamic_cast<const RDDScanExec *>(&node) || dynamic_cast<const EmptyRelationExec *>(&node) || dynamic_cast<const ProjectExec *>(&node) || dynamic_cast<const FilterExec *>(&node) ||
         dynamic_cast<const SortExec *>(&node) || dynamic_cast<const BaseLimitExec *>(&node) ||
         dynamic_cast<const CollectLimitExec *>(&node) || dynamic_cast<const CollectTailExec *>(&node) ||
         dynamic_cast<const TakeOrderedAndProjectExec *>(&node) || dynamic_cast<const UnionExec *>(&node) ||

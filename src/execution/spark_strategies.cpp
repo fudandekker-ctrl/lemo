@@ -1,3 +1,4 @@
+#include "lemo/execution/rdd_scan_exec.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -225,6 +226,8 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
         return {catalyst::NodeFactory<RangeExec>::make(access, range, leaf_node_default_parallelism_value())};
     if (const auto empty = catalyst::CurrentAccess::get().cast<const c::EmptyRelation>(plan))
         return {catalyst::NodeFactory<EmptyRelationExec>::make(access, empty->logical())};
+    if (catalyst::CurrentAccess::get().cast<const c::OneRowRelation>(plan))
+        return {catalyst::NodeFactory<RDDScanExec>::make(access)};
     if (const auto local = catalyst::CurrentAccess::get().cast<const c::LocalRelation>(plan))
         return {catalyst::NodeFactory<LocalTableScanExec>::make(access, local->output(), local->data(), local->get_stream(), leaf_node_default_parallelism_value())};
     // SparkStrategies.scala:1017-1031: match composite shapes before their

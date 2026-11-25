@@ -39,6 +39,7 @@ public:
     BatchRDDPtr coalesce(execution::PlanningBorrow<const execution::CoalesceExec>, BatchRDDPtr) const override;
     BatchRDDPtr union_all(execution::PlanningBorrow<const execution::UnionExec>, std::vector<BatchRDDPtr>) const override;
     BatchRDDPtr range(execution::PlanningBorrow<const execution::RangeExec>) const override;
+    BatchRDDPtr one_row(execution::PlanningBorrow<const execution::RDDScanExec>) const override;
     BatchRDDPtr empty_relation(execution::PlanningBorrow<const execution::EmptyRelationExec>) const override;
     BatchRDDPtr local_table_scan(execution::PlanningBorrow<const execution::LocalTableScanExec>) const override;
     BatchRDDPtr data_source(execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec>) const override;

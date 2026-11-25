@@ -636,7 +636,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 叶子复用既有NativeLocalRelationData及`compile_native_local_table_scan`，按native batch复制本次真实slice到目标连接。内部绑定按实际Local PP定位，不注册外部NativeTaskSource、文件URI、SourceId或dummy input。native collection沿DuckDB原生LogicalColumnDataGet序列化恢复；本地compute沿原NativeTaskIterator/TaskContext取消及完成清理，零外部文件输入且不请求lease。规划服务不能冒充Task executor。
 
-Session Analyzer仅允许真实native-owned LocalRelation，Optimizer沿原LocalRelation证明；QE保持物理结构门禁、backend重核真实data/类型/分片域。非空首域仍只处理独立非零业务leaf；零集合及其Narrow/Shuffle/聚合组合由[零域合同](spark-plan.md#source-free-zero-partition-boundary)补齐，零字段OneRow、多slice及PG ingress不因此开放。EP采用已有Values Independent角色、template_rows=N及唯一真实Task，不增加协议、Stage类型或输出选择权威。原生局部计算及collection存储仍归DuckDB，原JVM UnsafeRow/driver收集及SQL metrics不移植为C++行实现。
+Session Analyzer仅允许真实native-owned LocalRelation，Optimizer沿原LocalRelation证明；QE保持物理结构门禁、backend重核真实data/类型/分片域。非空首域仍只处理独立非零业务leaf；零集合及其Narrow/Shuffle/聚合组合由[零域合同](spark-plan.md#source-free-zero-partition-boundary)补齐，零字段 OneRow 的独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)；多 slice 及 PG ingress 不因此开放。EP采用已有Values Independent角色、template_rows=N及唯一真实Task，不增加协议、Stage类型或输出选择权威。原生局部计算及collection存储仍归DuckDB，原JVM UnsafeRow/driver收集及SQL metrics不移植为C++行实现。
 
 不能称全绿。未改产品资格或放宽异常捕获；固定13项按影响复用，不写成最终全量重跑。
 

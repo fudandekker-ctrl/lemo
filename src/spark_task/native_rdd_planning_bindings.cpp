@@ -223,7 +223,7 @@ NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAcc
     if (attributes.empty()) {
         const auto narrow = access.cast<const NativeNarrowPlanningRDD>(owner);
         const auto project = access.cast<const e::ProjectExec>(owner->region());
-        require((narrow && project && project->project_list().empty()) ||
+        require(bool(find_native_one_row_input(*owner)) || (narrow && project && project->project_list().empty()) ||
             (!owner->get_num_partitions() && (access.cast<const NativeLocalTablePlanningRDD>(owner) ||
                 access.cast<const NativeEmptyPlanningRDD>(owner))),
             "native zero-column output requires its actual empty Project RDD owner");

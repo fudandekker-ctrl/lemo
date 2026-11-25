@@ -63,6 +63,14 @@ private:
     NativeRangeRDD(std::shared_ptr<SparkContext>, std::shared_ptr<const NativeRDDPlanningServices>);
     Partitions partitions_;
 };
+class NativeOneRowRDD final : public NativeBatchRDD {
+    friend class NativeOneRowPlanningRDD;
+    NativeOneRowRDD(std::shared_ptr<SparkContext>, std::shared_ptr<const NativeRDDPlanningServices>);
+public:
+    std::string formatted_class_name() const override { return "NativeOneRowRDD"; }
+protected:
+    Partitions get_partitions() const override { return {std::make_shared<NativeRangeRDDPartition>()}; }
+};
 class NativeEmptyPlanningRDD;
 class NativeEmptyRDD final : public NativeBatchRDD {
     friend class NativeEmptyPlanningRDD;

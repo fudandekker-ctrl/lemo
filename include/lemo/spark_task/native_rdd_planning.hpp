@@ -30,6 +30,7 @@ public:
     const std::shared_ptr<NativeBatchRDD> &get() const noexcept { return core_; }
 private:
     friend class NativeEmptyPlanningRDD;
+    friend class NativeOneRowPlanningRDD;
     friend class NativeRangePlanningRDD;
     friend class NativeLocalTablePlanningRDD;
     friend class NativeDataSourcePlanningRDD;
@@ -128,6 +129,20 @@ public:
     execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override;
     void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); }
 };
+class NativeOneRowPlanningRDD final : public NativeBatchPlanningRDD {
+    using GCArgs = BaseGCArgs;
+    friend struct catalyst::NodeFactory<NativeOneRowPlanningRDD>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, NativePlanningServicesAttachment);
+public:
+    NativeOneRowPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeBatchPlanningRDD(access, std::move(args)) {}
+    Ptr boundary_rdd() const override { return self(); }
+    execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override {
+        throw std::logic_error("OneRowRelation has no external file source");
+    }
+    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); }
+};
+execution::PlanningBorrow<const NativeOneRowPlanningRDD> find_native_one_row_input(const NativeBatchPlanningRDD &);
 class NativeEmptyPlanningRDD final : public NativeBatchPlanningRDD {
     using GCArgs = BaseGCArgs;
     friend struct catalyst::NodeFactory<NativeEmptyPlanningRDD>;
