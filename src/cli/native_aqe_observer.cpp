@@ -465,7 +465,8 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     using Registration = std::pair<cppgc::Member<const aq::ShuffleQueryStageExec>, cppgc::Member<const aq::StageMaterializationSubmission>>;
     using Registrations = std::map<uint32_t, std::vector<Registration>>;
     using Maps = std::map<uint32_t, std::vector<uint32_t>>;
-    using GCArgs = std::tuple<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>>;
+    using RetiredStages = std::vector<cppgc::Member<const aq::ShuffleQueryStageExec>>;
+    using GCArgs = std::tuple<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages>;
     friend struct c::NodeFactory<State>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition,
             const std::vector<NativeShuffleQueryStageBinding> &bindings) {
@@ -484,7 +485,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
             for (const auto &task : stage->tasks) tasks.push_back(task.id);
             maps.emplace(binding.exchange_id, std::move(tasks));
         }
-        return {access.member(factory), definition->query(), definition->sha256(), std::move(maps), {}, {}, {}};
+        return {access.member(factory), definition->query(), definition->sha256(), std::move(maps), {}, {}, {}, {}};
     }
 public:
     State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
@@ -537,6 +538,16 @@ public:
     bool handles(uint32_t stage) const {
         const auto values = bindings();
         return std::any_of(values.begin(),values.end(),[&](const auto &binding) { return binding.producer_stage == stage; });
+    }
+    std::vector<e::PlanningBorrow<const aq::ShuffleQueryStageExec>> invalidated_stages() const {
+        nd::require(!closed_, "source registry is closed");
+        auto access = e::CurrentAccess::get();
+        std::vector<e::PlanningBorrow<const aq::ShuffleQueryStageExec>> result;
+        // Renewal by one controller must not consume another controller's
+        // recovery notification. Keep the actual old outcome witnesses for
+        // this query; each controller tracks its own retired outcomes.
+        for (auto stage : fields_.get<7>()) result.push_back(access.local(stage));
+        return result;
     }
     nd::Generation &synchronize(nd::Runtime &runtime, uint32_t id) const {
         auto access = e::CurrentAccess::get(); const auto &entry = fields_.get<4>().at(id);
@@ -599,7 +610,13 @@ public:
         for (auto &entry : runtime.entries) {
             auto &value = entry.second;
             if (value.source && std::find(value.source->statistics.selected.begin(), value.source->statistics.selected.end(), identity) != value.source->statistics.selected.end()) {
+                if (value.invalidated) continue; // A late old notice cannot revoke the replacement runtime.
                 value.invalidated = true; value.submission->revoke(); fields_.get<6>().insert(entry.first);
+                const auto records = fields_.get<5>().find(entry.first);
+                if (records != fields_.get<5>().end()) for (const auto &record : records->second) {
+                    auto &retired = fields_.get<7>();
+                    if (std::find(retired.begin(), retired.end(), record.first) == retired.end()) retired.push_back(record.first);
+                }
             }
         }
     }
@@ -647,7 +664,7 @@ public:
         if (first) std::rethrow_exception(first);
     }
 private:
-    mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>> fields_;
+    mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages> fields_;
     mutable bool claimed_ = false, closed_ = false;
 };
 NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepare(e::PlanningOwnerAccess &access,
@@ -662,6 +679,9 @@ NativeSourceShuffleStageRegistry::ShuffleRuntime NativeSourceShuffleStageRegistr
     return e::CurrentAccess::get().local(state_)->runtime_for(exchange);
 }
 void NativeSourceShuffleStageRegistry::attach(aq::StageMaterializationSubmission::Ptr submission) const { e::CurrentAccess::get().local(state_)->attach(submission); }
+std::vector<e::PlanningBorrow<const aq::ShuffleQueryStageExec>> NativeSourceShuffleStageRegistry::invalidated_stages() const {
+    return e::CurrentAccess::get().local(state_)->invalidated_stages();
+}
 void NativeSourceShuffleStageRegistry::abort_before_observer(std::exception_ptr error) const {
     e::CurrentAccess::get().local(state_)->abort_before_observer(error);
 }

@@ -927,7 +927,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     for(const auto &region:lineage) if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary)) {
         has_aggregate=true;const auto &phase=*aggregate->phase_binding();
         if(phase.phase()==c::AggregateMode::Complete)continue;
-        const bool partial=phase.phase()==c::AggregateMode::Partial;
+        const bool partial=phase.phase()==c::AggregateMode::Partial || phase.phase()==c::AggregateMode::PartialMerge;
         const auto attributes=partial?aggregate->region()->output():aggregate->parent()->region()->output();
         const auto &slots=partial?phase.buffer_output_ordinals():phase.buffer_input_ordinals();
         require(slots.size()==phase.states().size(),"native phase buffer/state signature width differs");
@@ -1316,7 +1316,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         } else if(aggregate_body) {
             const auto &phase=*aggregate->phase_binding();const auto &actual=phase.request();
             const auto &input=phase.input_layout()->business_attributes();
-            if(phase.phase()==c::AggregateMode::Partial) {
+            if(phase.phase()==c::AggregateMode::Partial || phase.phase()==c::AggregateMode::PartialMerge) {
                 value_references.resize(layout->business_attributes().size());
                 for(size_t i=0;i<phase.group_input_ordinals().size();++i)
                     value_references[i]=input_columns.at(input.at(phase.group_input_ordinals()[i])->expr_id());
