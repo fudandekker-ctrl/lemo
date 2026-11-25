@@ -326,4 +326,6 @@ protected:
     }
     Ptr compute_canonicalized() const override;
 };
+// Actual bound ANSI BIGINT attribute +/- BIGINT literal shape. No algebraic rewrite.
+bool is_bound_bigint_column_offset(const Expression &);
 } // namespace lemo::catalyst

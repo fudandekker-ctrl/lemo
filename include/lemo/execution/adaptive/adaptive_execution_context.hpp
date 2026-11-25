@@ -19,6 +19,9 @@ public:
     PlanningBorrow<const ExchangeQueryStageExec> find_stage(SparkPlan::Ptr canonical) const;
     PlanningBorrow<const ExchangeQueryStageExec> cache_stage(SparkPlan::Ptr canonical,
         PlanningBorrow<const ExchangeQueryStageExec>) const;
+    // Native selected-output invalidation evicts reuse, never rewrites the
+    // historical publication shared by existing Stage instances.
+    void evict_stage(MaterializationOutcome::Ptr) const;
     bool record_shuffle_id(int32_t) const;
     bool contains_shuffle_id(int32_t) const;
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }

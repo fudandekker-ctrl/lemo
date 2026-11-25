@@ -16,6 +16,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
 namespace lemo::catalyst {
 bool UnaryArithmeticExpression::binding_matches_input() const {
     return function() && child()->resolved() && function()->kind() == kind() && function()->fail_on_error() == fail_on_error() &&
@@ -115,5 +117,16 @@ Expression::Ptr Multiply::compute_canonicalized() const {
         if (node != this && !function()->can_reassociate()) return {};
         return Children(node->children().begin(), node->children().end());
     }, [&](Ptr l, Ptr r) { return rebuild(std::move(l), std::move(r), function()); }, commutative_options(), eval_mode());
+}
+bool is_bound_bigint_column_offset(const Expression &expression) {
+    const auto *value = dynamic_cast<const BinaryArithmetic *>(&expression);
+    if ((!dynamic_cast<const Add *>(&expression) && !dynamic_cast<const Subtract *>(&expression)) ||
+            !value || value->eval_mode() != EvalMode::Ansi || !value->binding_matches_input()) return false;
+    const auto *attribute = dynamic_cast<const AttributeReference *>(&*value->left());
+    const auto *literal = dynamic_cast<const Literal *>(&*value->right());
+    return attribute && literal && !literal->value().IsNull() && value->deterministic() &&
+        value->data_type() == duckdb::LogicalType::BIGINT && !value->type_annotations() &&
+        attribute->data_type() == duckdb::LogicalType::BIGINT && !attribute->type_annotations() &&
+        literal->data_type() == duckdb::LogicalType::BIGINT && !literal->type_annotations();
 }
 } // namespace lemo::catalyst

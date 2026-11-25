@@ -33,9 +33,10 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     std::vector<NativeShuffleQueryStageBinding> bindings);
 // Export actual PP metadata as explicit external roots on the lowering owner.
 // Managed factory/state fields hold Members only; native submissions hold an
-// opaque non-retaining identity and wake signal. Each observer creates its own
+// opaque non-retaining identity and wake signal. Each legacy observer creates its own
 // Outcome and independent event-publication cells on that same owner. External
 // roots and native leases reject heap close until all consumers release them.
+// Controller-owned Stage registration uses native_source_aqe_observer.hpp.
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     std::vector<NativeShuffleQueryStageBinding> bindings,
     execution::PlanningDispatcher owner);

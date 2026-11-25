@@ -60,6 +60,8 @@ public:
         LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor); assembly_fields_.Trace(visitor);
         for (auto rule : preparation_rules_) visitor->Trace(rule);
         for (auto rule : optimizer_rules_) visitor->Trace(rule);
+        for (auto outcome : retired_shuffle_outcomes_) visitor->Trace(outcome);
+        for (auto plan : restored_reuse_plans_) visitor->Trace(plan);
     }
 protected:
     struct BaseGCArgs {
@@ -71,6 +73,7 @@ protected:
     };
     static BaseGCArgs prepare_base(PlanningOwnerAccess &, SparkPlan::Ptr, AdaptiveExecutionContext::Ptr,
         QueryStageIdGenerator::Ptr, bool supports_columnar = false, bool is_subquery = false);
+    QueryStageIdGenerator::Ptr source_stage_ids() const { return stage_ids(); }
     AdaptiveSparkPlanExec(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
         : LeafExecNode(access, std::move(args.base)), fields_(std::move(args.fields)), is_subquery_(args.is_subquery) {}
     struct CreateStageResult {
@@ -102,6 +105,16 @@ protected:
     std::optional<ReoptimizedPlan> re_optimize(LogicalPtr) const;
     bool replan_and_adopt() const;
     std::vector<StageMaterializationSubmission::Ptr> materialize_new_stages(const CreateStageResult &) const;
+    // Called in the materialization failure boundary, before a native callback
+    // can arrive. The source still creates every Stage and Submission.
+    virtual void on_stage_submitted(StageMaterializationSubmission::Ptr) const {}
+    // Owner-local adaptation for native OutputTracker invalidation. Preserve
+    // healthy Stage cells and the same action queue; stale events from the
+    // retired outcomes cannot publish into the rebuilt graph.
+    void retire_shuffle_stages(const std::vector<PlanningBorrow<const ShuffleQueryStageExec>> &) const;
+    ActionProgress resume_after_shuffle_invalidation() const;
+    bool source_action_suspended() const { return action_active_ && !action_turn_active_; }
+    bool shuffle_stage_retired(PlanningBorrow<const ShuffleQueryStageExec>) const;
     // Non-blocking owner turn: no event means no state advance. The external
     // completion adapter, not this owner, waits/wakes and dispatches delivery.
     std::optional<CreateStageResult> process_materialization_events(ResultQueryStageExec::Handler) const;
@@ -172,6 +185,8 @@ private:
     mutable std::vector<cppgc::Member<const catalyst::Rule<SparkPlan>>> optimizer_rules_;
     mutable bool optimizer_rules_initialized_ = false;
     mutable bool distribution_initialized_ = false;
+    mutable std::vector<cppgc::Member<const MaterializationOutcome>> retired_shuffle_outcomes_;
+    mutable std::vector<cppgc::Member<const exchange::ReusedExchangeExec>> restored_reuse_plans_;
     const bool is_subquery_;
 };
 } // namespace lemo::execution::adaptive

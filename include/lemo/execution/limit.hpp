@@ -152,6 +152,7 @@ private:
         int32_t = 0, catalyst::AliasProjectionOptions = {});
 public:
     TakeOrderedAndProjectExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    PlanningBorrow<const TakeOrderedAndProjectExec> with_sort_order_and_child(catalyst::SortOrder::Ordering, Ptr) const;
     int32_t limit() const { return std::get<0>(fields_.get<0>()); }
     int32_t offset() const { return std::get<1>(fields_.get<0>()); }
     catalyst::SortOrder::Ordering sort_order() const {

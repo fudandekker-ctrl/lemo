@@ -330,11 +330,9 @@ void validate_aggregate(const e::PlanningBorrow<const NativeAggregatePlanningRDD
         if(shuffle)validate_shuffle(shuffle);
         const e::PlanningBorrow<const NativeAggregatePlanningRDD> partial=shuffle ?
             e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(shuffle->parent()):binding->local_partial_producer();
-        require(shuffle || (partial &&
-            e::CurrentAccess::get().cast<const c::SinglePartition>(aggregate->parent()->region()->output_partitioning()) &&
-            e::CurrentAccess::get().cast<const c::SinglePartition>(partial->region()->output_partitioning()) &&
-            aggregate->get_num_partitions()==1 && partial->get_num_partitions()==1),
-            "native Final requires a real Shuffle or certified Single Partial input");
+        // validate_aggregate above rechecks the exact Single or DISTINCT Hash
+        // local producer domain, including every actual partition identity.
+        require(shuffle || partial, "native Final lost its certified local Partial input");
         require(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,"native Final requires actual Partial maps");
         require(binding->states().size()==partial->phase_binding()->states().size(),"native aggregate phase state width differs");
         for(size_t i=0;i<binding->states().size();++i)
@@ -929,7 +927,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     for(const auto &region:lineage) if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary)) {
         has_aggregate=true;const auto &phase=*aggregate->phase_binding();
         if(phase.phase()==c::AggregateMode::Complete)continue;
-        const bool partial=phase.phase()==c::AggregateMode::Partial;
+        const bool partial=phase.phase()==c::AggregateMode::Partial || phase.phase()==c::AggregateMode::PartialMerge;
         const auto attributes=partial?aggregate->region()->output():aggregate->parent()->region()->output();
         const auto &slots=partial?phase.buffer_output_ordinals():phase.buffer_input_ordinals();
         require(slots.size()==phase.states().size(),"native phase buffer/state signature width differs");
@@ -1318,7 +1316,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         } else if(aggregate_body) {
             const auto &phase=*aggregate->phase_binding();const auto &actual=phase.request();
             const auto &input=phase.input_layout()->business_attributes();
-            if(phase.phase()==c::AggregateMode::Partial) {
+            if(phase.phase()==c::AggregateMode::Partial || phase.phase()==c::AggregateMode::PartialMerge) {
                 value_references.resize(layout->business_attributes().size());
                 for(size_t i=0;i<phase.group_input_ordinals().size();++i)
                     value_references[i]=input_columns.at(input.at(phase.group_input_ordinals()[i])->expr_id());
@@ -1599,7 +1597,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             } else {
                 const auto &parent=outputs.at(region.parents.at(0));
                 if(shuffle) require(parent.schema==shuffle->input_schema(),"native Shuffle input schema drifted");
-                const auto domain=window_reader?p::ConsumptionDomain::CoPartitioned:(window_body || collect_final || tail_final || topk_final || local_final_aggregate || single_shuffle_final || (complete_aggregate && region.root->get_num_partitions()==1)) ? p::ConsumptionDomain::Complete : (final_aggregate || complete_aggregate) ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
+                const auto domain=window_reader?p::ConsumptionDomain::CoPartitioned:(window_body || collect_final || tail_final || topk_final || (local_final_aggregate && aggregate->get_num_partitions()==1) || single_shuffle_final || (complete_aggregate && region.root->get_num_partitions()==1)) ? p::ConsumptionDomain::Complete : (final_aggregate || complete_aggregate) ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
@@ -1683,7 +1681,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 const auto &phase=*aggregate->phase_binding();p::AggregateSpec spec;
                 spec.computation={session,p::RegionId(next_region++)};description.regions.push_back(spec.computation);
                 spec.buckets=final_aggregate && aggregate_shuffle?uint32_t(aggregate_shuffle->get_num_partitions()):
-                    complete_aggregate?uint32_t(aggregate->parent()->get_num_partitions()):1;
+                    (complete_aggregate || local_final_aggregate)?uint32_t(aggregate->parent()->get_num_partitions()):1;
                 const auto &input=description.inputs[0];
                 const auto &input_layout=*outputs.at(region.parents[0]).layout;
                 const auto input_slot=[&](uint32_t ordinal) { return input_layout.business_to_storage().at(ordinal); };
@@ -1693,10 +1691,18 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 }
                 if(final_aggregate && aggregate_shuffle && aggregate_shuffle->hash_binding() && !spec.groups.empty())
                     spec.hash=aggregate_shuffle->hash_binding()->hash().physical_contract();
-                if((complete_aggregate || local_final_aggregate || single_shuffle_final) && !spec.groups.empty()) {
+                if((complete_aggregate || single_shuffle_final) && !spec.groups.empty()) {
                     std::vector<duckdb::LogicalType> types;
                     for(const auto &group:phase.request().grouping_expressions)types.push_back(group->data_type());
                     spec.hash=native_physical::NativeHashContract(std::move(types)).physical_contract();
+                }
+                if (local_final_aggregate && aggregate->get_num_partitions() > 1) {
+                    const auto partial = phase.local_partial_producer();
+                    const auto global_keys = partial->phase_binding()->distinct_producer();
+                    const auto reader = e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(global_keys->parent());
+                    require(reader && reader->hash_binding() && reader->get_num_partitions() == aggregate->get_num_partitions(),
+                        "local DISTINCT Final lost its actual Hash routing producer");
+                    spec.hash = reader->hash_binding()->hash().physical_contract();
                 }
                 const auto &slots=final_aggregate?phase.buffer_input_ordinals():phase.buffer_output_ordinals();
                 for(size_t i=0;!complete_aggregate && i<phase.states().size();++i) {

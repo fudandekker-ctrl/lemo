@@ -67,7 +67,8 @@ void validate_native_batch_preparation_output(const SparkPlan::Ptr &,
 // use prepare_native_batch_plan so capability and physical checks cannot be
 // forgotten. EnsureRequirements is present even with all optional cleanup off.
 NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPreparationOptions & = {});
-// Safe bounded preparation entry: preflight -> source fold/logging -> postflight.
+// Safe bounded entry: preflight -> mandatory native expression-key slots ->
+// source fold/logging -> postflight. Slot preparation is independent of optional rules.
 // No arbitrary rule injection; QueryExecution retains phase/tracker ownership.
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &,
     const NativeBatchPreparationOptions & = {}, catalyst::PlanChangeLogSettings = {});

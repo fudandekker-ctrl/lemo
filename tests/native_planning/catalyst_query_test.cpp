@@ -1,5 +1,13 @@
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
@@ -192,7 +200,7 @@ void terminal_clauses(d::Connection &connection) {
     auto hidden=query;test::query_outputs(hidden,{{"payload",value}});hidden.native_blocks[0].order={{key,false,false}};
     check(bool(build_catalyst_query(connection,hidden)),"positive LIMIT accepts a direct hidden sort key");
     auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
-    rejects([&]{build_catalyst_query(connection,complex);},"direct projected attribute");
+    check(build_catalyst_query(connection,complex)->resolved(),"BIGINT offset ordering retains its bound expression");
     auto wrong=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;wrong.native_blocks[0].order={{unknown,false,false}};
     rejects([&]{build_catalyst_query(connection,wrong);},"column");
     auto ties=query;ties.native_query_version=23;ties.native_blocks[0].with_ties=true;
@@ -204,6 +212,83 @@ void terminal_clauses(d::Connection &connection) {
     const TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
     auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].has_slice=true;joined.native_blocks[0].limit=2;
     rejects([&]{build_catalyst_query(connection,joined);},"one nonaggregate fixed input");
+}
+void arithmetic_terminal_order(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
+    for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract})for(bool hidden:{false,true})for(bool int4:{false,true}) {
+        auto query=test::scan_query_fixture("arithmetic_sort",TableDefinition({},schema));
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+        test::query_outputs(query,{{"result",hidden?value:key}});
+        auto arithmetic=std::make_shared<BoundExpression>(*arithmetic_expression(kind,key,integer_expression(-1)));
+        if(int4) {
+            // Match PG's int8 +/- int4 operator descriptor without inserting a generic Cast.
+            auto literal=std::make_shared<BoundExpression>(*arithmetic->children[1]);literal->type={TypeKind::Integer};
+            arithmetic->children[1]=literal;
+        }
+        query.native_blocks[0].order={{arithmetic,true,true},{value,false,false}};
+        auto plan=build_catalyst_query(connection,query);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+        const auto public_project=planning_cast<const c::Project>(plan);
+        const auto sort=public_project?planning_cast<const c::Sort>(public_project->child()):planning_cast<const c::Sort>(plan);
+        check(sort && c::is_bound_bigint_column_offset(*sort->order()[0]->child()) &&
+            sort->order()[0]->direction().is_ascending()==false && sort->order()[0]->null_ordering().is_nulls_first() &&
+            plan->output().size()==1,"logical sort retains checked expression and public schema");
+        if(int4) {
+            auto invalid=std::make_shared<BoundExpression>(*arithmetic);
+            auto literal=std::make_shared<BoundExpression>(*invalid->children[1]);
+            literal->integer=std::numeric_limits<int64_t>::max();invalid->children[1]=literal;
+            auto bad=query;bad.native_blocks[0].order[0].expression=invalid;
+            rejects([&]{build_catalyst_query(connection,bad);},"");
+        }
+        auto bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(ExpressionKind::Multiply,key,integer_expression(1));
+        rejects([&]{build_catalyst_query(connection,bad);},"direct projected attribute");
+        bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(kind,integer_expression(1),key);
+        rejects([&]{build_catalyst_query(connection,bad);},"BIGINT column");
+        bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(kind,
+            arithmetic_expression(kind,key,integer_expression(1)),integer_expression(1));
+        rejects([&]{build_catalyst_query(connection,bad);},"direct projected attribute");
+    }
+}
+void arithmetic_sort_preparation(d::Connection &connection) {
+    namespace e=lemo::execution;
+    auto range=planning_node<c::Range>(0,10,1,4);
+    auto scan=planning_node<e::RangeExec>(range);scan->set_logical_link(range);
+    const auto attribute=scan->output()[0];
+    auto filtered=planning_node<e::FilterExec>(planning_node<c::IsNotNull>(attribute),scan);
+    auto expression=bind_native_binary_arithmetic(connection,planning_node<c::Add>(attribute,planning_node<c::Literal>(d::Value::BIGINT(1))));
+    auto order=planning_node<c::SortOrder>(expression,c::SortDirection::descending(),c::NullOrdering::nulls_last());
+    e::NativeBatchPreparationOptions options;
+    options.remove_redundant_projects=false;options.remove_redundant_sorts=false;
+    options.ordering_aware_limit_offset=false;options.replace_hash_with_sort_aggregate=false;
+    options.remove_redundant_window_group_limits=false;options.optimize_out_repartition=false;
+    for(bool global:{false,true}) {
+        auto sort=planning_node<e::SortExec>(c::SortOrder::Ordering{order},global,filtered,9);
+        auto prepared=e::prepare_native_batch_plan(sort,options);
+        auto public_project=planning_cast<const e::ProjectExec>(prepared);
+        auto sorted=public_project?planning_cast<const e::SortExec>(public_project->child()):e::PlanningBorrow<const e::SortExec>{};
+        auto input=sorted?sorted->child():e::SparkPlan::Ptr{};
+        if(global) {
+            auto exchange=planning_cast<const e::exchange::ShuffleExchangeExec>(input);
+            check(bool(exchange),"global expression Sort still requires a Range Exchange");input=exchange->child();
+        }
+        auto keys=planning_cast<const e::ProjectExec>(input);
+        auto alias=keys?planning_cast<const c::Alias>(keys->project_list().back()):e::PlanningBorrow<const c::Alias>{};
+        check(public_project && sorted && keys && alias && keys->child()==filtered &&
+            alias->child()->fast_equals(*expression) && keys->output().size()==2 &&
+            prepared->output()==sort->output() && sorted->test_spill_frequency()==9 &&
+            sorted->sort_order()[0]->child()->fast_equals(*alias->to_attribute()),
+            "mandatory key slots follow Filter, retain checked arithmetic and restore public output");
+        auto again=e::prepare_native_batch_plan(prepared,options);
+        check(again->fast_equals(*prepared),"sort key preparation is idempotent");
+    }
+    auto topk=planning_node<e::TakeOrderedAndProjectExec>(7,c::SortOrder::Ordering{order},
+        e::TakeOrderedAndProjectExec::NamedList{attribute},filtered,2);
+    auto prepared=planning_cast<const e::TakeOrderedAndProjectExec>(e::prepare_native_batch_plan(topk,options));
+    auto keys=prepared?planning_cast<const e::ProjectExec>(prepared->child()):e::PlanningBorrow<const e::ProjectExec>{};
+    check(keys && keys->child()==filtered && keys->output().size()==2 && prepared->output()==topk->output() &&
+        prepared->limit()==7 && prepared->offset()==2 &&
+        bool(planning_cast<const c::AttributeReference>(prepared->sort_order()[0]->child())),
+        "TopK keeps internal keys in candidates and its original final projection/offset");
 }
 void hidden_terminal_order(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},{53,"payload",{TypeKind::BigInt},false}};
@@ -267,7 +352,7 @@ void hidden_terminal_order(d::Connection &connection) {
         foreign.native_blocks[0].order={{unknown,false,false}};
         rejects([&]{build_catalyst_query(connection,foreign);},"column");
         auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
-        rejects([&]{build_catalyst_query(connection,complex);},"direct projected attribute");
+        check(build_catalyst_query(connection,complex)->resolved(),"BIGINT offset ordering retains its bound expression");
     }
 }
 void joins(d::Connection &connection) {
@@ -794,6 +879,6 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);hidden_terminal_order(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);arithmetic_terminal_order(connection);arithmetic_sort_preparation(connection);hidden_terminal_order(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

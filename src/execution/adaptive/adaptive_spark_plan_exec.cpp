@@ -38,6 +38,7 @@
 #include "lemo/execution/adaptive/optimize_skew_in_rebalance_partitions.hpp"
 #include "lemo/execution/adaptive/coalesce_shuffle_partitions.hpp"
 #include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
 PlanningBorrow<const AdaptiveSparkPlanExec> AdaptiveSparkPlanExec::with_input_plan(SparkPlan::Ptr input) const {
@@ -344,6 +345,25 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
         }
         return {new_plan, false, std::move(result.new_stages)};
     }
+    // Only raw ReusedExchange leaves restored by native invalidation enter
+    // this branch. Preserve the caller's ExprIds while source reconstruction
+    // obtains a new actual Stage/outcome for the underlying Exchange.
+    if (auto reused = access.cast<const exchange::ReusedExchangeExec>(plan); reused &&
+            std::any_of(restored_reuse_plans_.begin(), restored_reuse_plans_.end(), [&](const auto &value) { return access.local(value) == reused; })) {
+        auto result = create_non_result_query_stages(reused->child());
+        if (auto stage = access.cast<const ExchangeQueryStageExec>(result.new_plan)) {
+            auto next = stage->new_reuse_instance(stage_ids()->next_id(), reused->output());
+            set_logical_link_for_new_query_stage(next, reused);
+            const bool ready = next->is_materialized();
+            return {next, ready, ready ? StageList{} : StageList{next}};
+        }
+        auto child = access.cast<const exchange::Exchange>(result.new_plan);
+        if (!child) throw std::logic_error("native reused Shuffle recovery lost its actual Exchange");
+        auto next = c::NodeFactory<exchange::ReusedExchangeExec>::make(access, reused->output(), child);
+        next->copy_tags_from(*reused);
+        restored_reuse_plans_.push_back(access.member(next));
+        return {next, false, std::move(result.new_stages)};
+    }
     // InMemoryTableScanLike/TableCacheQueryStageExec do not exist in the native
     // node domain yet. Their separate source branch is not translated here.
     if (auto stage = access.cast<const QueryStageExec>(plan)) {
@@ -566,6 +586,7 @@ std::vector<StageMaterializationSubmission::Ptr> AdaptiveSparkPlanExec::material
             if (!future.valid()) throw std::logic_error("AQE materialize returned no actual future");
             auto submission=c::NodeFactory<StageMaterializationSubmission>::make(access,
                 StageMaterializationSubmission::Source{stage,future.outcome()},access.local(fields_.get<7>()),context());
+            on_stage_submitted(submission);
             submissions.push_back(submission);
         } catch (const std::bad_alloc &) { throw; }
         catch (const lemo::Cancelled &) {
@@ -594,14 +615,100 @@ std::optional<AdaptiveSparkPlanExec::CreateStageResult> AdaptiveSparkPlanExec::p
     if (events.empty()) return {};
     auto active=context()->session()->activate();
     std::vector<c::PlanningFailure::Ptr> errors;
+    bool current_event = false;
     for (auto event : events) {
         auto stage=event->stage();
+        if (std::any_of(retired_shuffle_outcomes_.begin(), retired_shuffle_outcomes_.end(), [&](const auto &outcome) {
+                return access.local(outcome) == stage->outcome();
+            })) continue;
+        current_event = true;
         if (auto error=event->failure()) { stage->publish_error(error);errors.push_back(error); }
         else stage->publish_result(event->result());
     }
+    if (!current_event) return {};
     if (!errors.empty()) clean_up_and_throw_exception(errors,{});
     if (!access.cast<const ResultQueryStageExec>(executed_plan())) (void)replan_and_adopt();
     return create_query_stages(handler,executed_plan(),false);
+}
+void AdaptiveSparkPlanExec::retire_shuffle_stages(
+        const std::vector<PlanningBorrow<const ShuffleQueryStageExec>> &stages) const {
+    if (stages.empty()) return;
+    if (action_turn_active_ || !fields_.get<7>())
+        throw std::logic_error("native Shuffle recovery requires a suspended source action");
+    auto access = c::CurrentAccess::get();
+    // An in-flight Result handler may already consume this graph. Its native
+    // runtime must recover reads; a planning callback cannot resubmit it.
+    if (access.cast<const ResultQueryStageExec>(executed_plan()))
+        throw UnsupportedQueryExecutionPath("native source Shuffle recovery after Result submission");
+    auto retired = retired_shuffle_outcomes_;
+    for (auto stage : stages) {
+        if (!stage || !stage->outcome() || !stage->outcome()->ready())
+            throw std::invalid_argument("native Shuffle recovery requires settled invalidated source stages");
+        const auto outcome = access.member(stage->outcome());
+        if (std::find(retired.begin(), retired.end(), outcome) == retired.end()) retired.push_back(outcome);
+    }
+    const auto matches = [&](PlanningBorrow<const QueryStageExec> stage) {
+        return std::any_of(retired.begin(), retired.end(), [&](const auto &outcome) { return access.local(outcome) == stage->outcome(); });
+    };
+    executed_plan()->foreach([&](const SparkPlan::Ptr &node) {
+        auto read = access.cast<const AQEShuffleReadExec>(node);
+        auto stage = read ? access.cast<const QueryStageExec>(read->child()) : PlanningBorrow<const QueryStageExec>{};
+        if (stage && matches(stage))
+            throw UnsupportedQueryExecutionPath("native source recovery requires rebuilding AQE partition-spec reads");
+    });
+    auto restored_reuses = restored_reuse_plans_;
+    // QueryStage is a leaf. Do not invalidate a healthy downstream output
+    // merely because its historical plan mentions an old upstream Stage.
+    const auto restored = executed_plan()->transform_down([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+        auto stage = access.cast<const ShuffleQueryStageExec>(node);
+        if (stage && matches(stage)) {
+            if (auto reused = access.cast<const exchange::ReusedExchangeExec>(stage->plan())) {
+                auto stored = access.member(reused);
+                if (std::find(restored_reuses.begin(), restored_reuses.end(), stored) == restored_reuses.end()) restored_reuses.push_back(stored);
+            }
+            return stage->plan();
+        }
+        return {};
+    });
+    auto logical = input_plan()->logical_link();
+    if (!logical) throw std::logic_error("native Shuffle recovery lost its original logical link");
+    auto replacements = fields_.get<6>();
+    replacements.erase(std::remove_if(replacements.begin(), replacements.end(), [&](const auto &stage) {
+        return matches(access.local(stage));
+    }), replacements.end());
+    restored->foreach([&](const SparkPlan::Ptr &node) {
+        auto stage = access.cast<const QueryStageExec>(node);
+        if (stage && !matches(stage)) {
+            const auto stored = access.member(stage);
+            if (std::find(replacements.begin(), replacements.end(), stored) == replacements.end()) replacements.push_back(stored);
+        }
+    });
+    // Rebuild logical links from the original logical input. LogicalQueryStage
+    // nodes from an earlier replan must not retain revoked runtime statistics.
+    for (auto outcome : retired) context()->evict_stage(access.local(outcome));
+    fields_.get<4>() = access.member(restored);
+    fields_.get<5>() = access.member(logical);
+    fields_.get<6>() = std::move(replacements);
+    retired_shuffle_outcomes_ = std::move(retired);
+    restored_reuse_plans_ = std::move(restored_reuses);
+    is_final_plan_ = false;
+}
+bool AdaptiveSparkPlanExec::shuffle_stage_retired(PlanningBorrow<const ShuffleQueryStageExec> stage) const {
+    auto access = c::CurrentAccess::get();
+    return stage && std::any_of(retired_shuffle_outcomes_.begin(), retired_shuffle_outcomes_.end(), [&](const auto &outcome) {
+        return access.local(outcome) == stage->outcome();
+    });
+}
+AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_after_shuffle_invalidation() const {
+    if (!action_active_ || action_turn_active_)
+        throw std::logic_error("native Shuffle recovery requires an active suspended source action");
+    action_turn_active_ = true;
+    try {
+        auto active = context()->session()->activate();
+        auto progress = continue_final_plan_update(create_query_stages(action_handler(), executed_plan(), false));
+        action_turn_active_ = false;
+        return progress;
+    } catch (...) { release_action_state(); throw; }
 }
 [[noreturn]] void AdaptiveSparkPlanExec::clean_up_and_throw_exception(
         const std::vector<c::PlanningFailure::Ptr> &errors,std::optional<int32_t> early) const {

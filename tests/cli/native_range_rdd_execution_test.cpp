@@ -1,3 +1,4 @@
+#include <cctype>
 #include <cstdlib>
 #include <set>
 #include <algorithm>
@@ -562,15 +563,17 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 // The production NativeQuery ingress builds the permanent LP here; no test
 // logical replacement or precomputed sample/boundaries are installed.
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers) {
-    for(int mode:{0,1,2,3,4,5,6,7,8})for(bool descending:{false,true})for(int projection:{0,1,2,3})for(int slice:{0,1,2,3,4}) {
+    for(int mode:{0,1,2,3,4,5,6,7,8,9,10,11})for(bool descending:{false,true})for(int projection:{0,1,2,3})for(int slice:{0,1,2,3,4})for(int arithmetic:{0,1,2}) {
+        if(mode>=9 && (descending || projection!=2 || arithmetic!=(mode==10?2:1) || (slice!=0 && slice!=2 && slice!=3)))continue;
+        if(arithmetic && (projection!=2 || (mode!=0 && mode!=2 && mode!=4 && mode<9)))continue;
         // Keep all existing provenance/resampling cases; hidden-key variants
         // add populated, fully filtered, empty-file and field-ID mapped inputs.
-        if(projection && mode!=0 && mode!=2 && mode!=4 && mode!=6 && mode!=8)continue;
+        if(projection && mode!=0 && mode!=2 && mode!=4 && mode!=6 && mode!=8 && mode<9)continue;
         if(mode==8 && (!slice || projection!=2))continue;
-        if(slice && !((mode==0 && (projection==1 || projection==2)) || ((mode==2 || mode==4 || mode==8) && projection==2)))continue;
+        if(slice && !((mode==0 && (projection==1 || projection==2)) || ((mode==2 || mode==4 || mode==8 || mode>=9) && projection==2)))continue;
         const bool topk=slice==1 || slice==2;
         const uint64_t skip=slice>=2?11:0, count=17, upper=count+skip;
-        const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection)+"-slice-"+std::to_string(slice));fs::create_directories(root);
+        const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+"-expr-"+std::to_string(arithmetic)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection)+"-slice-"+std::to_string(slice));fs::create_directories(root);
         auto runtime=NativePlanningRuntime::create_native_safe();d::Connection oracle(runtime->database());
         std::vector<fs::path> files;
         for(int part=0;part<(mode==8?1:4);++part) {
@@ -578,7 +581,8 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
             const int count=mode==5?(part==0?5001:70):mode==4?0:mode==3?(part==0?4001:1):70;
             const auto sql=mode==1?"SELECT 7::BIGINT k, 3::BIGINT v, -3::BIGINT payload FROM range("+std::to_string(count)+")":
                 "SELECT CASE WHEN range%9=0 THEN NULL ELSE range%7 END::BIGINT k, (range+"+std::to_string(part*10000)+")::BIGINT v, -(range+"+std::to_string(part*10000)+")::BIGINT payload FROM range("+std::to_string(count)+")";
-            const auto stored=mode==6?"SELECT k AS physical_k,v AS physical_v,payload AS physical_payload FROM ("+sql+") t":sql;
+            const auto boundary=mode>=9?"SELECT CASE WHEN range=0 THEN "+std::string(mode==10?"'-9223372036854775808'":"'9223372036854775807'")+"::BIGINT ELSE range END k, CASE WHEN range=0 THEN "+(mode==11?"-1":"1")+" ELSE range+"+std::to_string(part*10000)+" END::BIGINT v, range::BIGINT payload FROM range("+std::to_string(count)+")":sql;
+            const auto stored=mode==6?"SELECT k AS physical_k,v AS physical_v,payload AS physical_payload FROM ("+sql+") t":boundary;
             auto result=oracle.Query("COPY ("+stored+") TO "+sql_string(path.string())+
                 (mode==6?" (FORMAT PARQUET, ROW_GROUP_SIZE 2048, FIELD_IDS {physical_k:1,physical_v:2,physical_payload:3})":" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)"));
             if(result->HasError())result->ThrowError();
@@ -593,8 +597,10 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         if(projection==1)test::query_outputs(query,{{"result",value}});
         if(projection==2)test::query_outputs(query,{{"k",payload},{"again",payload}});
         if(projection==3)test::query_outputs(query,{{"result",key}});
-        block.order={{key,descending,true},{value,!descending,false}};
-        if(projection)block.order.push_back({key,descending,true});
+        const auto ordering=arithmetic?arithmetic_expression(arithmetic==1?ExpressionKind::Add:ExpressionKind::Subtract,
+            key,integer_expression(mode>=9?1:arithmetic==1?-1:std::numeric_limits<int64_t>::min()+8)):key;
+        block.order={{ordering,descending,true},{value,!descending,false}};
+        if(projection)block.order.push_back({ordering,descending,true});
         if(slice){block.has_slice=true;block.limit=count;block.offset=skip;}
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.adaptive.enabled","false");
@@ -615,6 +621,24 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
                 });
             return result;
         };
+        if(mode==9 || mode==10) {
+            // Ordinary/fallback fail during sampling; TopK fails in a real Worker.
+            // Either boundary must surface the native checked arithmetic error.
+            bool overflow=false;
+            try {
+                auto failed=app.compile(query,{{"sort_input",fixed}},conf,configure_source,
+                    {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
+                test::RegisteredCoordinator coordinator(root/"overflow-result",workers);
+                (void)coordinator.execute_result(failed.query,QueryResultDelivery::LocalFile);
+            } catch(const std::exception &error) {
+                std::string message=error.what();
+                std::transform(message.begin(),message.end(),message.begin(),[](unsigned char ch){return char(std::tolower(ch));});
+                overflow=message.find("overflow")!=std::string::npos;
+                if(!overflow)throw;
+            }
+            check(overflow,"BIGINT sort keys must fail on overflow, never sort by the source column instead");
+            continue;
+        }
         auto compiled=app.compile(query,{{"sort_input",fixed}},conf,configure_source,
             {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
         if(topk) {
@@ -654,7 +678,7 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         const auto oracle_input=mode==6?"SELECT physical_k AS k,physical_v AS v,physical_payload AS payload FROM read_parquet("+paths+")":
             "SELECT k,v,payload FROM read_parquet("+paths+")";
         const auto public_columns=projection==0?"k,v":projection==1?"v":projection==2?"payload,payload":"k";
-        const auto expected=values(oracle,std::string("SELECT ")+public_columns+" FROM ("+oracle_input+") t WHERE v "+(mode==2?"<":">=")+" 0 ORDER BY k "+
+        const auto expected=values(oracle,std::string("SELECT ")+public_columns+" FROM ("+oracle_input+") t WHERE v "+(mode==2?"<":">=")+" 0 ORDER BY "+(mode==11?"(k + (1::BIGINT))":arithmetic==1?"(k + (-1::BIGINT))":arithmetic==2?"(k - (-9223372036854775800::BIGINT))":"k")+" "+
             (descending?"DESC":"ASC")+" NULLS FIRST, v "+(descending?"ASC":"DESC")+" NULLS LAST"+
             (slice?" LIMIT "+std::to_string(count)+" OFFSET "+std::to_string(skip):""));
         auto unrelated=oracle.Query("COPY (SELECT -999::BIGINT k, -999::BIGINT v) TO "+sql_string((root/"later-file.parquet").string())+" (FORMAT PARQUET)");
