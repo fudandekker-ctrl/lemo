@@ -2041,9 +2041,9 @@
       "goal": "保元信息查询原资格/目录/替换顺序，具体物化使用DuckDB，真实catalog仍独立拥有目录事实。",
       "acceptance": "源码与实际catalog/文件生产链/运行证据分开；默认关闭策略不因迁移启用，未知内核保原计划。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码待提交发布；未编译/测试/review。",
+      "delivery": "233a4774e已推送main；仅源码发布，未编译/测试/review。",
       "next": "沿固定源继续静态分区裁剪与V2写依赖；缺目录provider和时区资格明确，当前只写代码。",
       "note": "完整规则和具体native host已接Session/真实受控Connection。actualnative builtin绑定认证，非name猜测。TIMESTAMP_TZ时区不同时拒绝，Hive listing尚需实际provider。不编译/测试/新增tests/review，不登记生产能力闭合。",
       "documents": [
@@ -2053,6 +2053,35 @@
       "depends_on": [
         "CORE-V1-FILE-RELATION"
       ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V2-PREDICATE-CONVERSION",
+      "title": "翻译V2谓词转换框架与当前typed AST分支",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V2-PREDICATE-CONVERSION",
+      "source": "固定Spark4.0.1 V2ExpressionBuilder/PushablePredicate与DataSourceUtils/normalize元信息帮助。",
+      "goal": "保持转换递归、全量资格与字段身份，未知表达式None不代替成功，复用单一Predicate描述。",
+      "acceptance": "框架/当前typed分支和未迁source模式分开；不推导生产write/pushdown通过。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码待提交发布，未编译/测试/review。",
+      "next": "按同一converter接完整batch写准备和静态裁剪，后续表达式策略扩展保source资格。",
+      "note": "公共predicate/scalar框架、Strategy委派、normalize和filter拆分已接。缺producer模式及Cast完整策略明确未迁，未编译/测试/newtests/review。并行额度中断后主线程收拢，不登记运行证明。",
+      "documents": [
+        "docs/reference/catalyst-expressions.md#v2-expression-builder"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
     }

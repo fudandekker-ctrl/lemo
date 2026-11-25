@@ -1179,3 +1179,15 @@ LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_chil
 原生编译复用固定 DuckDB 2.0.0 的 invoke/CASE、list_extract、map_extract_value。双层 invoke 保 left 一次求值、仅非 NULL 时求 right 一次；NULL、索引 0、负索引、越界、默认值和 MAP 缺键按源区分，源 INT_MIN abs 溢出后的错误也未改成默认值。native 错误文本沿现 array-item 适配，未实现 JVM 结构化错误的完整兼容。没有逐行 C++ 索引器、map比较器、SQL evaluator 或 codec。
 
 源码已实读固定 ElementAt 及 CollectionExpressionsSuite 的数组/MAP、NULL/nullable、ANSI/default/缺键相关场景；DuckDB 固定 tar 的 invoke.cpp/list_extract.cpp 和 core_functions/scalar/map/map_extract.cpp 已核读。没有运行任何测试。本包仅写代码，未编译、测试、新增 tests 或 review；混合 MAP key 最紧公共类型仍交实际原生 coercion provider，未准备输入明确拒绝。此节点供 SchemaPruning/SelectedField/ProjectionOverSchema 原机制消费，不等于普通 PG 表达式入口已全量开放。
+
+
+<a id="v2-expression-builder"></a>
+## V2 谓词转换与元信息描述
+
+固定 Spark 的 V2ExpressionBuilder/PushablePredicate 转换框架已接到 DataSourceV2Strategy.translateFilterV2。connector Predicate 从 DPP header 移至公共 owner，原运行时过滤接口继续消费同一个抽象类型；补 GeneralScalarExpression、Cast、AlwaysTrue/False 和逻辑 predicate 描述，全部受管且不执行业务表达式。
+
+现有 typed AST 的 literal/字段/嵌套字段、IN、NULL、比较、boolean 列、AND/OR/NOT、CASE 以及已列支持的 arithmetic/math/string 分支保源递归和全量转换资格，NOT equality、比较方向与 NULL literal 不擅自改写。不可转换返回 None，不用显示名字伪装未知节点，也不吞类型/绑定异常。DATA_SOURCE_DONT_ASSERT_ON_PREDICATE 的默认取固定源 !Utils.isTesting；规则调用真实 SQLConf，不设固定false。DataSourceUtils 共享 attrs 名字归一与 partition/data filter 拆分，既保 ExprId 又避免两种优化器各造 converter。
+
+源中尚未有本项目 producer 的 bitwise/remainder、Greatest、部分 substring/trim/datetime/crypto/padding、具体 source aggregate 与 JVM scalar identity 分支未迁；Cast 仅保已有类型证明，ANSI/canUpCast 完整策略仍待原生 provider。以上不是完整 441 行全部模式已可用的声明。V2 overwrite 调用方必须逐 conjunct 全部可译，metadata-delete 数量不齐保原 row-level 计划，不可把 None 当成删除成功或删掉过滤条件。
+
+来源为固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/.../catalyst/util/V2ExpressionBuilder.scala`（并非 catalyst 目录），DataSourceV2Strategy 的 PushablePredicate/translateFilterV2 与 DataSourceStrategy.normalizeExprs、DataSourceUtils 分区拆分相关段。实读 PushablePredicateSuite 和 DataSourceV2StrategySuite 的 typed 转换主题，仅源码阅读；并行 agent 因额度终止后由主线程收拢现有实现。本包未编译、测试、新增 tests 或独立 review，不登记生产 pushdown/write 已验证。

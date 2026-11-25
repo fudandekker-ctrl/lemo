@@ -20,6 +20,8 @@ DPP 逻辑 `PartitionPruning/CleanupDynamicPruningFilters` 归 `lemo_spark_execu
 
 元信息查询优化规则归 `lemo_spark_execution`，具体 NativeMetadataOnlyQueryHost 归入口 `lemo_entry`（cli 路径），builtin 聚合资格 helper 仍归纯 native 适配；不让 native_planning 反向依赖 execution，见[元信息查询 owner](optimizer-framework.md#metadata-only-query)。
 
+V2 connector predicate/scalar 描述与 typed V2ExpressionBuilder 归 Catalyst expressions；DataSourceUtils 的计划字段归一/分区拆分及 Strategy 委派归 execution，DPP 保同一公共 Predicate，见[转换 owner](catalyst-expressions.md#v2-expression-builder)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

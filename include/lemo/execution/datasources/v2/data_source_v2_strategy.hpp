@@ -18,6 +18,7 @@
 #pragma once
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/catalyst/planning/operation_patterns.hpp"
+#include "lemo/catalyst/connector/expressions/filter/predicate.hpp"
 namespace lemo::execution::datasources::v2 {
 // Fixed DataSourceV2Strategy.scala:144-156,689-701, ordinary batch ScanRelation.
 // No LocalScan/V1/stream/write branches or fallback reader are installed here.
@@ -31,6 +32,7 @@ class DataSourceV2Strategy final : public SparkStrategy {
 public:
     DataSourceV2Strategy(PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkStrategy(access), fields_(std::move(args.fields)) {}
     Candidates apply(const catalyst::LogicalPlan::Ptr &) const override;
+    static catalyst::connector::filter::Predicate::Ptr translate_filter_v2(catalyst::Expression::Ptr);
     void Trace(cppgc::Visitor *v) const override { SparkStrategy::Trace(v); fields_.Trace(v); }
 private:
     PlanningBorrow<const catalyst::PhysicalOperation> operation() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }

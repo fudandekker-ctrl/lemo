@@ -160,7 +160,9 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 元信息查询规则与具体DuckDB目录常量物化沿[原owner](../reference/optimizer-framework.md#metadata-only-query)成包，保固定源默认关闭；真实Hive目录provider/时区资格缺口明确，本轮只写代码，未编译/测试/review。
+2026-11-26 V2 公共predicate转换框架与当前typed AST模式、字段归一/分区拆分沿[表达式owner](../reference/catalyst-expressions.md#v2-expression-builder)接入，缺生产节点与策略域明确未迁；不编译/测试/review。
+
+2026-11-26 元信息查询规则与具体DuckDB目录常量物化源码 `233a4774e` 已推送 main，沿[原owner](../reference/optimizer-framework.md#metadata-only-query)成包，保固定源默认关闭；真实Hive目录provider/时区资格缺口明确，本轮只写代码，未编译/测试/review。
 
 2026-11-26 嵌套字段裁剪/SelectedField/ProjectionOverSchema源码 `b95eb6526` 已推送 main，按[固定 owner](../reference/spark-plan.md#nested-schema-pruning)成包接入实际文件关系与ElementAt；未安装真实文件投影provider，本轮只写代码，未编译/测试/review。
 

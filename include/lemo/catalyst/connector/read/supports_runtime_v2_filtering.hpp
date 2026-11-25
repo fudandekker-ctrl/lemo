@@ -2,18 +2,7 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e; Apache-2.0.
 #pragma once
 #include "lemo/catalyst/connector/read/scan.hpp"
-#include "lemo/catalyst/connector/expressions/expression.hpp"
-namespace lemo::catalyst::connector::filter {
-// Typed public connector predicate role. Concrete providers supply their
-// descriptors; this is not a Catalyst evaluator or a runtime row filter.
-class Predicate : public connector::Expression {
-public:
-    using Ptr = PlanningBorrow<const Predicate>;
-    virtual const std::string &name() const = 0;
-protected:
-    explicit Predicate(PlanningOwnerAccess &access) noexcept : connector::Expression(access) {}
-};
-}
+#include "lemo/catalyst/connector/expressions/filter/predicate.hpp"
 namespace lemo::catalyst {
 class SupportsRuntimeV2Filtering : public Scan {
 public:

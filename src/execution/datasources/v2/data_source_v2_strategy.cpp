@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
+#include "lemo/catalyst/expressions/v2_expression_builder.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/cache_table_exec.hpp"
 #include "lemo/catalyst/plans/logical/cache_table.hpp"
@@ -26,6 +27,10 @@
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 namespace lemo::execution::datasources::v2 {
+catalyst::connector::filter::Predicate::Ptr DataSourceV2Strategy::translate_filter_v2(catalyst::Expression::Ptr expression) {
+    return catalyst::translate_filter_v2(std::move(expression));
+}
+
 namespace c = catalyst;
 DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPlan::Ptr &plan) const {
     auto access = c::CurrentAccess::get();
