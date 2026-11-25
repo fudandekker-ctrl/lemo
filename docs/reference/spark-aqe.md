@@ -820,7 +820,7 @@ native Submission 不保存 manifest、文件、租约、外来 shared owner 或
 
 
 <a id="adaptive-broadcast-subquery-placeholder"></a>
-### DPP 前置：SubqueryAdaptiveBroadcastExec（中间节点已翻译，DPP 规则未完成、未验证）
+### DPP 前置：SubqueryAdaptiveBroadcastExec（中间节点源码已接，完整DPP运行未闭合）
 
 本轮从 `0778c15e1` 的干净工作区开始，保护本轮修改后同步核对的 `origin/develop-spark` / `c1de59d04a1b02a1925f384417490e3a09818250` 并恢复。固定上游仍为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读 [PlanAdaptiveDynamicPruningFilters.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/PlanAdaptiveDynamicPruningFilters.scala)、[SubqueryAdaptiveBroadcastExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryAdaptiveBroadcastExec.scala)、SubqueryBroadcastExec.scala、DynamicPruning.scala、subquery.scala 中 InSubqueryExec，以及 QueryPlan.scala 表达式字段枚举；读取 AdaptiveSparkPlanHelper.scala 确认控制器遍历依赖。测试依据实际读取 [DynamicPartitionPruningSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/DynamicPartitionPruningSuite.scala):1217 起 SPARK-32509 canonicalization/exchange reuse 和紧接的广播复用资格用例；这些是完整 DPP 场景，未运行、未据此声称当前节点已有端到端证据。
 
@@ -1118,6 +1118,19 @@ native_aqe_rdd_execution 增写实际 no-Shuffle NativeReadSession→QE→loweri
 普通规则保留源三分支：可复用真实 BHJ build 时建立广播子查询；onlyInBroadcast 且无法复用时形成 TRUE 剪枝标记；否则建立按所选键聚合的逻辑 IN 子查询，继续交由后续 PlanSubqueries。Hash 广播键沿原生 typed key slots 适配，不迁入 JVM Long 打包或另一套键计算。是否成功广播、真实 collection 及 Worker 读取仍由原 runtime 拥有，不由改写规则伪造完成。
 
 实际读取固定 `DynamicPartitionPruningSuite.scala:758–818,1241–1280` 的广播复用、退 TRUE、独立子查询及复用资格主题，suite SHA256 `9138e98afc65e40555d1d6d3b8a217e5c69fec69a46097ba039ddd0d375fe65f` 与移植索引匹配；没有执行上游测试。`spark_plan_dynamic_pruning_filters` 已有逻辑节点、三分支、左右 build、禁用、失败及 GC 断言，当前模块批次尚未构建运行。规则由普通 QueryExecution static preparations 按源位置消费，通用默认入口、完整 InsertAdaptiveSparkPlan 与实际 DPP 后端仍未据此关闭。
+
+<a id="logical-partition-pruning"></a>
+### DPP 逻辑插入与清理源码模块
+
+固定 `PartitionPruning.scala` 与 `CleanupDynamicPruningFilters.scala` 全文已译入原 dynamicpruning 模块，依[真实文件关系](spark-plan.md#v1-file-relation)、HiveTableRelation 和 V2 SupportsRuntimeV2Filtering 的实际分区/过滤引用资格判断。PredicateHelper 补源 Project/Aggregate alias、Leaf、Union ordinal 和其余子树追踪；选择性判断为元信息启发式，未在 C++ 执行业务表达式。
+
+插入保相关 Subquery/streaming 排除、已有 DPP 不重复插入、左右 Join 合法侧、真实 Join keys 和 onlyInBroadcast；统计收益沿 NDV/fallback ratio 与缓存/叶子开销，exchange reuse 和无收益回退按源顺序。Cleanup 保可确定过滤/常量等值下不必要 DPP 清理、合法 leaf 过滤链停止和其余位置 TRUE 替换，不把尚未执行的 DPP 当作已经过滤了业务数据。优化关闭保留原合法计划。
+
+HiveTableRelation 保五字段、data/partition schema 断言、规范化与 ExprId/newInstance，以及 catalogStats→tableStats→明确失败的原序；CatalogTablePartition 为六字段元信息，不引入 Hive 读取引擎。V2 named-ref 复用公共 V2ExpressionUtils，不复制解析器。JVM 字节方法的 StaticInvoke 没有本项目 producer，选择性资格使用现有 typed 原生字符串谓词；native 默认 Literal 和统计解析仍遵守各自真实 provider 能力。
+
+SparkOptimizer 的限定 read profile 已按源注册实际 PartitionPruning，完整 PartitionPruning batch 仍因 RowLevelOperationRuntimeGroupFiltering 缺失拒绝；Cleanup 批次已按源由 CleanupDynamicPruningFilters/BooleanSimplification/PruneFilters 组装。完整默认优化器还缺其他模块，生产 Join/DPP/扫描后端未据此放行。本包仅源码，未编译、测试、增加 tests 或 review，不将上游测试阅读当成执行证据。
+
+固定源码实读 PartitionPruning/CleanupDynamicPruningFilters 全文、predicates.scala 117–150/291–302、SupportsRuntimeV2Filtering 全文以及 Hive/catalog 上述源段；前两规则和 DynamicPartitionPruningSuite 摘要已对固定清单。测试源码实读 DynamicPartitionPruningSuite 286–333、361–418、455–486、1118–1154、1621–1689 的禁用、收益、ExprId、非确定过滤、Union 常量键及 streaming 主题，未运行。原生分区选择与重装、DPP Task 消费、完整广播/子查询 runtime、HiveCatalog/serde 和 CatalogTablePartition.toRow 不在本源码包的运行实现声明中。
 
 <a id="native-partition-spec-reader"></a>
 ### Native PartitionSpec RDD 与选中读取域（代码已接，未编译/运行）

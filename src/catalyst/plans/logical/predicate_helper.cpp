@@ -18,6 +18,7 @@
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/list_query.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 
 namespace lemo::catalyst {
 bool PredicateHelper::can_evaluate_within_join(const Expression::Ptr &expression) {
@@ -31,5 +32,34 @@ bool PredicateHelper::can_evaluate_within_join(const Expression::Ptr &expression
     if (dynamic_cast<const detail::UnevaluableMarker *>(&*expression)) return false;
     for (const auto &child : expression->children()) if (!can_evaluate_within_join(child)) return false;
     return true;
+}
+// predicates.scala:117-150. Keep output identity and first-success traversal,
+// including Aggregate alias substitution and Union's ordinal mapping.
+std::optional<std::pair<Expression::Ptr,PlanningBorrow<const LogicalPlan>>>
+PredicateHelper::find_expression_and_track_lineage_down(const Expression::Ptr &expression,PlanningBorrow<const LogicalPlan> plan) {
+    if (expression->references().empty()) return {};
+    auto access = CurrentAccess::get();
+    if (auto project = access.cast<const Project>(plan))
+        return find_expression_and_track_lineage_down(replace_alias(expression,get_alias_map(*project)),project->child());
+    if (auto aggregate = access.cast<const Aggregate>(plan))
+        return find_expression_and_track_lineage_down(replace_alias(expression,get_alias_map(*aggregate)),aggregate->child());
+    if (access.cast<const LeafNode>(plan) && expression->references().subset_of(plan->output_set()))
+        return std::make_pair(expression,plan);
+    if (auto node = access.cast<const Union>(plan)) {
+        const auto output = node->output();
+        for (size_t i=0;i<output.size();++i) if (output[i]->semantic_equals(*expression)) {
+            for (auto child : node->children()) {
+                const auto found = find_expression_and_track_lineage_down(child->output().at(i),child);
+                if (found) return found;
+            }
+            break;
+        }
+        return {};
+    }
+    for (auto child : plan->children()) if (expression->references().subset_of(child->output_set())) {
+        const auto found = find_expression_and_track_lineage_down(expression,child);
+        if (found) return found;
+    }
+    return {};
 }
 } // namespace lemo::catalyst

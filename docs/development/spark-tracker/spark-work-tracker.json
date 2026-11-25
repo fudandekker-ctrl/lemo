@@ -1920,9 +1920,9 @@
       "goal": "保字段身份、完整关系元信息/刷新、目录predicate资格与统计绑定，复用实际原生提供者。",
       "acceptance": "源码与真实枚举/文件选择/native metadata/provider分开验收，未安装时拒绝，不伪空目录。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "完整源码模块待提交发布，未编译/测试/review。",
+      "delivery": "f5326c28d已推送main；仅源码发布，未编译/测试/review。",
       "next": "沿共享关系依赖接SchemaPruning和DPP完整规则；后续生产provider需另行集成，当前只写代码。",
       "note": "完整关系与索引纯接口、source FilePruningRunner及metadata字段已落，真实枚举/native predicate/provider尚未安装。Catalog统计的version1 JVM日期/时区等不等价类型明确拒绝，政策缺口保留。不编译/测试/新tests/review，不登记运行闭合。",
       "documents": [
@@ -1930,6 +1930,37 @@
       ],
       "related_task_ids": [],
       "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-LOGICAL-PARTITION-PRUNING",
+      "title": "翻译DPP逻辑插入清理与必要依赖源码模块",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-LOGICAL-PARTITION-PRUNING",
+      "source": "固定Spark4.0.1 PartitionPruning/CleanupDynamicPruningFilters、PredicateHelper lineage/selectivity及HiveTableRelation。",
+      "goal": "保DPP资格/收益/复用策略和字段作用域，优化关闭与无收益时保合法计划。",
+      "acceptance": "逻辑源码与生产DPP执行分开；真实数据源/广播/子查询/Worker消费者和运行证据尚缺。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码待提交发布，未编译/测试/review。",
+      "next": "按固定源继续剩余RowLevelRuntimeGroupFiltering等默认组依赖；当前只写代码，不验证生产DPP。",
+      "note": "完整逻辑DPP两规则与必要元信息/lineage源码已编写，readprofile实际规则注册、Cleanup完整组三规则；generic PartitionPruning组和生产后端仍未闭合。无新wire/选Attempt/元信息权威，无编译/测试/新tests/review。",
+      "documents": [
+        "docs/reference/spark-aqe.md#logical-partition-pruning"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V1-FILE-RELATION"
+      ],
       "reports": [],
       "updated": "2026-11-26"
     }

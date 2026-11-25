@@ -34,6 +34,8 @@
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 #include "lemo/execution/datasources/v2/v2_scan_partitioning_and_ordering.hpp"
 #include "lemo/execution/datasources/v1_writes.hpp"
+#include "lemo/execution/dynamicpruning/partition_pruning.hpp"
+#include "lemo/execution/dynamicpruning/cleanup_dynamic_pruning_filters.hpp"
 namespace lemo::execution {
 SparkOptimizer::GCBase SparkOptimizer::prepare_optimizer(PlanningOwnerAccess &access,
         PlanningBorrow<const catalyst::CatalogManager> manager,
@@ -101,8 +103,13 @@ SparkOptimizer::Batch SparkOptimizer::optimize_metadata_only_query_batch() const
     throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Optimize Metadata Only Query: OptimizeMetadataOnlyQuery requires SessionCatalog integration");
 }
 SparkOptimizer::Batch SparkOptimizer::partition_pruning_batch() const {
-    if (has_read_profile()) return {"PartitionPruning", once, {}}; // No Join/dynamic pruning/row-level operation.
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer PartitionPruning: PartitionPruning and RowLevelOperationRuntimeGroupFiltering(OptimizeSubqueries) are not ported");
+    if (has_read_profile()) {
+        auto access = catalyst::CurrentAccess::get();
+        return {"PartitionPruning", once, {
+            catalyst::NodeFactory<dynamicpruning::PartitionPruning>::make(access,
+                services().statistics, services().normalize_floating_numbers.default_literal)}};
+    }
+    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer PartitionPruning: RowLevelOperationRuntimeGroupFiltering(OptimizeSubqueries) is not ported");
 }
 SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
     if (has_read_profile()) return {"InjectRuntimeFilter", fixed_point(1), {}}; // No Join.
@@ -121,10 +128,10 @@ SparkOptimizer::Batch SparkOptimizer::pushdown_partition_pruning_filters_batch()
 }
 SparkOptimizer::Batch SparkOptimizer::cleanup_partition_pruning_filters_batch() const {
     auto access = catalyst::CurrentAccess::get();
-    if (has_read_profile()) return {"Cleanup filters that cannot be pushed down", once, {
+    return {"Cleanup filters that cannot be pushed down", once, {
+        catalyst::NodeFactory<dynamicpruning::CleanupDynamicPruningFilters>::make(access),
         catalyst::NodeFactory<catalyst::BooleanSimplification>::make(access, services().predicate_comparisons),
         catalyst::NodeFactory<catalyst::PruneFilters>::make(access, services().prune_filters)}};
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Cleanup filters that cannot be pushed down: CleanupDynamicPruningFilters is not ported; BooleanSimplification/PruneFilters alone are not this batch");
 }
 SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
     auto access = catalyst::CurrentAccess::get();

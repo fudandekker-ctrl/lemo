@@ -12,6 +12,8 @@ V2 写入分布配置的 connector 描述归 Catalyst；`V2ExpressionUtils` 与 
 
 V1 `LogicalRelation/HadoopFsRelation/FileIndex/BaseRelation/FileRelation` 源角色归 `lemo_spark_execution`；BaseRelation 保 `sql::sources` namespace，但 header 位于 execution 域，避免 SQL 配置库反向依赖执行模块。文件 metadata markers 仍归 Catalyst expressions，目录与统计边界见[文件关系 owner](spark-plan.md#v1-file-relation)。
 
+DPP 逻辑 `PartitionPruning/CleanupDynamicPruningFilters` 归 `lemo_spark_execution`；HiveTableRelation 与 plan-aware lineage 归 Catalyst plans，表达式选择性分类归 expressions，V2 runtime-filter trait 只报告元信息，见[DPP owner](spark-aqe.md#logical-partition-pruning)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

@@ -23,6 +23,7 @@
 #include "lemo/catalyst/expressions/attribute_set.hpp"
 
 namespace lemo::catalyst {
+class LogicalPlan;
 class Not final : public ImplicitCastInputTypesExpression<Predicate<UnaryExpression>> {
     struct GCArgs { PreparedOrigin origin; UnaryLike<Expression>::PreparedChildren children; };
     struct Prepared { GCArgs args; Children pins; };
@@ -119,6 +120,10 @@ public:
 class PredicateHelper : public AliasHelper {
 public:
     static bool is_null_intolerant(const Expression::Ptr &);
+    static bool is_likely_selective(const Expression::Ptr &);
+    // Plan-aware source implementation is linked from catalyst_plans.
+    static std::optional<std::pair<Expression::Ptr,PlanningBorrow<const LogicalPlan>>>
+        find_expression_and_track_lineage_down(const Expression::Ptr &,PlanningBorrow<const LogicalPlan>);
     static Expression::Children split_conjunctive_predicates(const Expression::Ptr &);
     static Expression::Children split_disjunctive_predicates(const Expression::Ptr &);
 protected:

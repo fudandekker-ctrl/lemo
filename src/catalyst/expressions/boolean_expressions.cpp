@@ -20,8 +20,24 @@
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 
 #include <type_traits>
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/in_set.hpp"
+#include "lemo/catalyst/expressions/string_expressions.hpp"
+#include "lemo/catalyst/expressions/regexp_expressions.hpp"
 
 namespace lemo::catalyst {
+// predicates.scala:291-302: a heuristic classification, not evaluation.
+bool PredicateHelper::is_likely_selective(const Expression::Ptr &expression) {
+    auto access = CurrentAccess::get();
+    if (auto node = access.cast<const Not>(expression)) return is_likely_selective(node->child());
+    if (auto node = access.cast<const And>(expression)) return is_likely_selective(node->left()) || is_likely_selective(node->right());
+    if (auto node = access.cast<const Or>(expression)) return is_likely_selective(node->left()) && is_likely_selective(node->right());
+    return bool(access.cast<const StringRegexExpression>(expression)) || bool(access.cast<const BinaryComparison>(expression)) ||
+        bool(access.cast<const In>(expression)) || bool(access.cast<const InSet>(expression)) ||
+        bool(access.cast<const StringPredicate>(expression)) || bool(access.cast<const MultiLikeBase>(expression));
+    // JVM ByteArrayMethods StaticInvoke has no producer in this native tree;
+    // native string predicates retain their actual typed predicate class above.
+}
 Expression::Ptr Not::compute_canonicalized() const {
     auto access = execution::CurrentAccess::get();
     auto canonical = child()->canonicalized();
