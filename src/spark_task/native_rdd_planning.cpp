@@ -93,7 +93,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
             require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
-                bool(access.cast<const execution::CollectLimitExec>(region)) ||
+                bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) ||
                 (access.cast<const execution::exchange::ShuffleExchangeExec>(region) &&
                  access.cast<const catalyst::SinglePartition>(region->output_partitioning()) &&
                  !access.cast<const NativeCollectLimitPlanningRDD>(inputs[i])),
@@ -244,8 +244,14 @@ NativeEmptyPlanningRDD::GCArgs NativeEmptyPlanningRDD::prepare(execution::Planni
         require(parent && parent->context()==services.context() && parent->services()==services.get() &&
             collect->child()->fast_equals(*parent->region()) &&
             (collect->limit()==0 || parent->get_num_partitions()==0), "native empty Collect has no actual empty branch");
+    } else if(const auto topk=access.cast<const execution::TakeOrderedAndProjectExec>(node)) {
+        require(parent && parent->context()==services.context() && parent->services()==services.get() &&
+            !find_native_one_row_input(*parent) && parent->get_num_partitions()==0 &&
+            topk->child()->fast_equals(*parent->region()), "native empty TopK has no actual zero-partition input");
+        NativeTakeOrderedBinding::validate_source(*topk,*parent);
     } else require(bool(access.cast<const execution::EmptyRelationExec>(node)), "native empty leaf has no source proof");
-    auto core=std::shared_ptr<NativeEmptyRDD>(new NativeEmptyRDD(services.context(),services.get(),bool(collect)));
+    auto core=std::shared_ptr<NativeEmptyRDD>(new NativeEmptyRDD(services.context(),services.get(),
+        bool(collect) || bool(access.cast<const execution::TakeOrderedAndProjectExec>(node))));
     auto base=prepare_base(access,node->clone(),{},NativeRDDCoreAttachment(std::move(core)));
     std::get<3>(base).clear();
     return base;
@@ -376,7 +382,10 @@ NativeBatchPlanningRDD::Ptr NativeTakeOrderedPlanningRDD::boundary_rdd() const {
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeTakeOrderedPlanningRDD::source_rdd() const {
     throw std::logic_error("TakeOrdered phase consumes actual computed output, not a source scan");
 }
-std::vector<NativeRDDTaskInput> NativeTakeOrderedPlanningRDD::task_inputs() const { return {{region()->children()[0], parent()}}; }
+std::vector<NativeRDDTaskInput> NativeTakeOrderedPlanningRDD::task_inputs() const {
+    if(find_native_partition_input(*parent()))return {};
+    return {{region()->children()[0], parent()}};
+}
 } // namespace lemo
 
 namespace lemo {

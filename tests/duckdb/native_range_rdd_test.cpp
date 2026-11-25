@@ -10,6 +10,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
 #include "lemo/spark_task/range.hpp"
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb.hpp>
@@ -255,6 +256,39 @@ int main() {
             std::vector<int64_t> values;
             while(stream->has_next()) {auto chunk=stream->next();for(d::idx_t row=0;row<chunk->size();++row)values.push_back(chunk->GetValue(0,row).GetValue<int64_t>());}
             check(values==std::vector<int64_t>{2,3},"Single GlobalLimit moved its upper Filter before offset/limit");task->mark_task_completed();
+        }
+        std::shared_ptr<NativeBatchRDD> topk_core;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto thread_root=util::ThreadContext::bind_root();auto backend=test::native_rdd::backend(services);
+            for(bool empty:{false,true}) {
+                auto source=make_range(services,5,empty?5:9,1,3);
+                rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(2,c::SortOrder::Ordering{},
+                    e::TakeOrderedAndProjectExec::NamedList{source->region()->output()[0]},source->region()),source);},"requires ordering keys");
+                auto expression=test::native_rdd::make<c::Add>(source->region()->output()[0],test::native_rdd::make<c::Literal>(d::Value::BIGINT(1)));
+                auto unsupported=test::native_rdd::make<c::SortOrder>(expression,c::SortDirection::ascending());
+                rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(2,c::SortOrder::Ordering{unsupported},
+                    e::TakeOrderedAndProjectExec::NamedList{source->region()->output()[0]},source->region()),source);},"direct AttributeReference keys");
+            }
+            auto input=make_range(services,0,4,1,6);
+            auto order=test::native_rdd::make<c::SortOrder>(input->region()->output()[0],c::SortDirection::descending());
+            auto final=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(
+                test::native_rdd::make<e::TakeOrderedAndProjectExec>(2,c::SortOrder::Ordering{order},
+                    e::TakeOrderedAndProjectExec::NamedList{input->region()->output()[0]},input->region(),1),input));
+            auto gather=test::native_rdd::cast<NativeShuffledPlanningRDD>(final->parent());
+            auto candidate=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(gather->parent());
+            auto fragment=compile_native_rdd_region(*candidate).computation->fragment();
+            check(fragment.format_version==79 && native_task_protocol(fragment)==91 && *candidate->partitions()==*input->partitions(),
+                "Range TopK lost its real empty slices or Worker gate");
+            auto old=fragment;old.format_version=75;auto verify=services->open_compile_session();
+            rejects([&]{restore_native_task_plan(verify->connection(),old);},"actual native ordering");
+            topk_core=test::native_rdd::export_core<NativeBatchRDD>(candidate);
+        });
+        heap.collect();
+        const std::vector<std::vector<int64_t>> topk_expected{{},{0},{1},{},{2},{3}};
+        for(size_t i=0;i<topk_expected.size();++i)for(int attempt=0;attempt<2;++attempt) {
+            auto task=std::make_shared<Context>(int32_t(i));auto stream=topk_core->iterator(*topk_core->partitions()->at(i),*task);
+            std::vector<int64_t> values;while(stream->has_next()) {auto chunk=stream->next();for(d::idx_t row=0;row<chunk->size();++row)values.push_back(chunk->GetValue(0,row).GetValue<int64_t>());}
+            check(values==topk_expected[i],"Range local TopK applied final offset or changed empty slices");task->mark_task_completed();
         }
         std::shared_ptr<NativeBatchRDD> empty_filtered;
         heap.invoke([&](e::PlanningOwnerAccess &) {

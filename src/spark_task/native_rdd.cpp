@@ -260,10 +260,12 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::take_ordered(
         e::PlanningBorrow<const e::TakeOrderedAndProjectExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require_non_one_row_parent(parent);
+    require(!parent || !find_native_one_row_input(*parent), "OneRowRelation supports actual Project/Filter consumers only");
     require(node && parent && parent->services() == services() && parent->context() == context(),
         "native TakeOrdered requires its actual same-query parent RDD");
     NativeTakeOrderedBinding::validate_source(*node, *parent);
+    if(parent->get_num_partitions()==0)
+        return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),parent);
     auto session = services()->open_compile_session(); require(bool(session), "native TakeOrdered compile session unavailable");
     const auto phase = [&](NativeTakeOrderedScope scope, NativeBatchPlanningRDD::Ptr actual) -> NativeBatchPlanningRDD::Ptr {
         auto binding = c::NodeFactory<NativeTakeOrderedBinding>::make(access, session->connection(), node, scope, actual);

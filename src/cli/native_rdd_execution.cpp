@@ -492,7 +492,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // read contract; it is not an extra identity computation between
                 // the Candidate Gather and its paired Global TopN consumer.
                 region.parents={scoped_visit(reader->parent())};
-            } else region.parents={scoped_visit(topk->parent())};
+            } else if(!find_native_partition_input(*topk->parent()))region.parents={scoped_visit(topk->parent())};
         } else if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(boundary)) {
             require(current == boundary && region.steps.empty(), "native Collect phases cannot acquire unrelated local steps");
             one_to_one(collect,collect->parent());
@@ -1092,8 +1092,10 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const bool union_after_cutoff=united && !united_body;
         const auto one_row=e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(region.boundary);
         const auto empty_branch=e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(region.boundary);
-        const auto local_table=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(region.boundary);
-        const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(region.boundary);
+        const auto source_topk=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(region.root);
+        const auto topk_input=source_topk?find_native_partition_input(*source_topk->parent()):NativeBatchPlanningRDD::Ptr{};
+        const auto local_table=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(topk_input?topk_input:region.boundary);
+        const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(topk_input?topk_input:region.boundary);
         const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(region.boundary);
         const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(region.boundary);
         const bool join_body=join && region.root==join;
@@ -1328,7 +1330,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             graph.execution.result_stage=computation.id;graph.execution.result_port=0;
             graph.computations.push_back(std::move(computation));continue;
         }
-        if(range || (local_table && !region.steps.empty())) {
+        if(topk_input || range || (local_table && !region.steps.empty())) {
             const p::RegionRef computation{session,p::RegionId(next_region++)};description.regions.push_back(computation);
             p::SingleRegionSpec spec;spec.reason=p::SingleRegionReason::SourceFree;spec.computation=computation;
             spec.closure_reason="self-contained native ordered root";spec.semantic_families={"source_free_ordered"};
@@ -1727,7 +1729,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         } else if(local_body) {
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],local_owner->parent(),
                 outputs.at(region.parents[0]).schema,NativeRDDRegionInputRole::OrderedLocalInput}}};
-        } else if(topk_body) {
+        } else if(topk_body && !topk_input) {
             const auto parent=topk->parent();
             selection=NativeRDDRegionSelection{region.root,{{region.root->region()->children()[0],parent,
                 outputs.at(region.parents[0]).schema,e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent)?

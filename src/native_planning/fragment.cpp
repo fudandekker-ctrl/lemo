@@ -2027,11 +2027,32 @@ std::array<int64_t, 3> native_range_input_bounds(const NativeRangeInputContract 
     return {begin,end,range.step};
 }
 namespace {
-d::LogicalGet &range_input_scan(d::LogicalOperator &root, const NativeRangeInputContract &range, bool input_pipeline = false, bool input_limits = false) {
-    if(input_pipeline || input_limits) {
+d::LogicalGet &range_input_scan(d::LogicalOperator &root, const NativeRangeInputContract &range, bool input_pipeline = false, bool input_limits = false, bool input_topk = false) {
+    if(input_pipeline || input_limits || input_topk) {
         auto *node=&root;
+        if(input_topk) {
+            require(node->type==d::LogicalOperatorType::LOGICAL_TOP_N && node->children.size()==1,
+                "partition TopK requires its actual root TopN");
+            const auto &top=node->Cast<d::LogicalTopN>();auto &child=*node->children[0];
+            require(top.limit>0 && top.limit<=uint64_t(INT64_MAX) && top.offset==0 &&
+                !top.unpruned_offset.IsValid() && !top.dynamic_filter && !top.orders.empty(),
+                "partition TopK requires a positive local bound without offset");
+            const auto bindings=child.GetColumnBindings();
+            for(const auto &order:top.orders) {
+                require(order.expression->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,
+                    "partition TopK requires a direct input ordering slot");
+                const auto &ref=order.expression->Cast<d::BoundColumnRefExpression>();
+                const auto found=std::find(bindings.begin(),bindings.end(),ref.Binding());
+                require(!ref.Depth() && found!=bindings.end() &&
+                    ref.GetReturnType().EqualsIncludingCollation(child.types.at(found-bindings.begin())) &&
+                    (order.type==d::OrderType::ASCENDING || order.type==d::OrderType::DESCENDING) &&
+                    (order.null_order==d::OrderByNullType::NULLS_FIRST || order.null_order==d::OrderByNullType::NULLS_LAST),
+                    "partition TopK ordering differs from its actual input");
+            }
+            node=node->children[0].get();
+        }
         while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION || node->type==d::LogicalOperatorType::LOGICAL_FILTER ||
-                (input_limits && node->type==d::LogicalOperatorType::LOGICAL_LIMIT)) {
+                ((input_limits || input_topk) && node->type==d::LogicalOperatorType::LOGICAL_LIMIT)) {
             require(node->children.size()==1,"input evaluator requires a unary operator");
             if(node->type==d::LogicalOperatorType::LOGICAL_LIMIT) {
                 const auto &limit=node->Cast<d::LogicalLimit>();
@@ -2093,17 +2114,17 @@ d::LogicalGet &range_input_scan(d::LogicalOperator &root, const NativeRangeInput
 }
 }
 NativeFragment serialize_native_range_input_fragment(d::Connection &connection, NativeLogicalPlan &plan,
-        const NativeRangeInputContract &range, bool input_pipeline, bool input_limits) {
+        const NativeRangeInputContract &range, bool input_pipeline, bool input_limits, bool input_topk) {
     require(plan.root && range.partitions>1,"partitioned Range requires its actual native plan");
-    (void)range_input_scan(*plan.root,range,input_pipeline,input_limits);
+    (void)range_input_scan(*plan.root,range,input_pipeline,input_limits,input_topk);
     // Expressions and their native roles are checked by the common serializer.
     auto result=serialize_fragment(connection,plan,{});
-    result.range_input=range;result.input_pipeline=input_pipeline;result.input_limits=input_limits;
+    result.range_input=range;result.input_pipeline=input_pipeline;result.input_limits=input_limits;result.input_topk=input_topk;
     result.partitioning=NativePartitionContract{NativePartitionScope::RowLocal,{}};
     return result;
 }
-void bind_native_range_partition(d::LogicalOperator &root, const NativeRangeInputContract &range, uint32_t partition, bool input_pipeline, bool input_limits) {
-    auto &get=range_input_scan(root,range,input_pipeline,input_limits);
+void bind_native_range_partition(d::LogicalOperator &root, const NativeRangeInputContract &range, uint32_t partition, bool input_pipeline, bool input_limits, bool input_topk) {
+    auto &get=range_input_scan(root,range,input_pipeline,input_limits,input_topk);
     const auto bounds=native_range_input_bounds(range,partition);
     for(size_t i=0;i<3;++i)
         get.children[0]->expressions[i]=d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(bounds[i]));
@@ -2112,11 +2133,32 @@ void bind_native_range_partition(d::LogicalOperator &root, const NativeRangeInpu
     get.estimated_cardinality=d::idx_t(rows);get.has_estimated_cardinality=true;
     root.estimated_cardinality=d::idx_t(rows);root.has_estimated_cardinality=true;
 }
-d::LogicalOperator &native_collection_partition_scan(d::LogicalOperator &root, uint32_t partitions, bool input_pipeline, bool input_limits) {
-    if(input_pipeline || input_limits) {
+d::LogicalOperator &native_collection_partition_scan(d::LogicalOperator &root, uint32_t partitions, bool input_pipeline, bool input_limits, bool input_topk) {
+    if(input_pipeline || input_limits || input_topk) {
         auto *node=&root;
+        if(input_topk) {
+            require(node->type==d::LogicalOperatorType::LOGICAL_TOP_N && node->children.size()==1,
+                "partition TopK requires its actual root TopN");
+            const auto &top=node->Cast<d::LogicalTopN>();auto &child=*node->children[0];
+            require(top.limit>0 && top.limit<=uint64_t(INT64_MAX) && top.offset==0 &&
+                !top.unpruned_offset.IsValid() && !top.dynamic_filter && !top.orders.empty(),
+                "partition TopK requires a positive local bound without offset");
+            const auto bindings=child.GetColumnBindings();
+            for(const auto &order:top.orders) {
+                require(order.expression->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,
+                    "partition TopK requires a direct input ordering slot");
+                const auto &ref=order.expression->Cast<d::BoundColumnRefExpression>();
+                const auto found=std::find(bindings.begin(),bindings.end(),ref.Binding());
+                require(!ref.Depth() && found!=bindings.end() &&
+                    ref.GetReturnType().EqualsIncludingCollation(child.types.at(found-bindings.begin())) &&
+                    (order.type==d::OrderType::ASCENDING || order.type==d::OrderType::DESCENDING) &&
+                    (order.null_order==d::OrderByNullType::NULLS_FIRST || order.null_order==d::OrderByNullType::NULLS_LAST),
+                    "partition TopK ordering differs from its actual input");
+            }
+            node=node->children[0].get();
+        }
         while(node->type==d::LogicalOperatorType::LOGICAL_PROJECTION || node->type==d::LogicalOperatorType::LOGICAL_FILTER ||
-                (input_limits && node->type==d::LogicalOperatorType::LOGICAL_LIMIT)) {
+                ((input_limits || input_topk) && node->type==d::LogicalOperatorType::LOGICAL_LIMIT)) {
             require(node->children.size()==1,"input evaluator requires a unary operator");
             if(node->type==d::LogicalOperatorType::LOGICAL_LIMIT) {
                 const auto &limit=node->Cast<d::LogicalLimit>();
@@ -2160,11 +2202,11 @@ d::LogicalOperator &native_collection_partition_scan(d::LogicalOperator &root, u
             "parallel collection output projection changes column type");
     return *node;
 }
-NativeFragment serialize_native_collection_fragment(d::Connection &connection, NativeLogicalPlan &plan, uint32_t partitions, bool input_pipeline, bool input_limits) {
+NativeFragment serialize_native_collection_fragment(d::Connection &connection, NativeLogicalPlan &plan, uint32_t partitions, bool input_pipeline, bool input_limits, bool input_topk) {
     require(bool(plan.root), "parallel collection requires its actual native root");
-    const auto &input = native_collection_partition_scan(*plan.root, partitions,input_pipeline,input_limits);
+    const auto &input = native_collection_partition_scan(*plan.root, partitions,input_pipeline,input_limits,input_topk);
     auto result = serialize_fragment(connection, plan, {}, false, &input);
-    result.collection_partitions = partitions;result.input_pipeline=input_pipeline;result.input_limits=input_limits;
+    result.collection_partitions = partitions;result.input_pipeline=input_pipeline;result.input_limits=input_limits;result.input_topk=input_topk;
     result.partitioning = NativePartitionContract{NativePartitionScope::RowLocal, {}};
     return result;
 }
@@ -2564,7 +2606,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.subqueries==subqueries_graph(*root),"native subquery graph capability mismatch");
         require(bool(subquery_map) || !fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
         const auto *collection_input = fragment.collection_partitions ?
-            &native_collection_partition_scan(*root,fragment.collection_partitions,fragment.input_pipeline,fragment.input_limits) : nullptr;
+            &native_collection_partition_scan(*root,fragment.collection_partitions,fragment.input_pipeline,fragment.input_limits,fragment.input_topk) : nullptr;
         require(fragment.values==values_graph(*root,collection_input),"native VALUES graph capability mismatch");
         require(bool(subquery_map) || !fragment.values || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native VALUES require complete Single domain");
         require(fragment.window_ranges==window_ranges_graph(*root),"native window ranges graph capability mismatch");
@@ -2660,7 +2702,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(actual_partition.scope==NativePartitionScope::HashJoin && !(partition_contract(*root)==actual_partition),"native broad Join capability mismatch");
         }
         if(fragment.range_input) {
-            (void)range_input_scan(*root,*fragment.range_input,fragment.input_pipeline,fragment.input_limits);
+            (void)range_input_scan(*root,*fragment.range_input,fragment.input_pipeline,fragment.input_limits,fragment.input_topk);
             actual_partition=NativePartitionContract{NativePartitionScope::RowLocal,{}};
         }
         require(bool(fragment.range) || !range_functions(*root),"native range graph missing capability");

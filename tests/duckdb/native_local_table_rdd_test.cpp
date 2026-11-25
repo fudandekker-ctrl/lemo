@@ -16,6 +16,7 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include <duckdb.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
+#include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <atomic>
 #include <filesystem>
@@ -294,6 +295,43 @@ void exercise(const fs::path &root){
         check_collection_domain(compile_native_rdd_region(*candidate).computation->fragment());
         check(compile_native_rdd_region(*candidate).computation->fragment().format_version==74,
             "collection Collect candidate lost its partition evaluator");
+        auto empty_topk_input=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->local_table_scan(make_scan(
+            snapshot(owner,"SELECT 1::INTEGER k,'x'::VARCHAR v WHERE FALSE"),3)));
+        rejects([&]{backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(2,c::SortOrder::Ordering{},
+            e::TakeOrderedAndProjectExec::NamedList{empty_topk_input->region()->output()[0]},empty_topk_input->region()),empty_topk_input);},"requires ordering keys");
+        auto descending=test::native_rdd::make<c::SortOrder>(multi->region()->output()[0],c::SortDirection::descending());
+        auto topk=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(backend->take_ordered(
+            test::native_rdd::make<e::TakeOrderedAndProjectExec>(3,c::SortOrder::Ordering{descending},
+                e::TakeOrderedAndProjectExec::NamedList{test::native_rdd::make<c::Alias>(multi->region()->output()[1],"payload")},multi->region(),1),multi));
+        auto topk_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(topk->parent());
+        auto topk_candidate=test::native_rdd::cast<NativeTakeOrderedPlanningRDD>(topk_shuffle->parent());
+        auto topk_fragment=compile_native_rdd_region(*topk_candidate).computation->fragment();
+        check(topk_fragment.format_version==78 && !topk_fragment.values && native_task_protocol(topk_fragment)==91 &&
+            topk_fragment.output_schema.size()==2 && topk->phase_binding()->output_attributes().size()==1,
+            "TopK Candidate lost its hidden key/full payload or Worker gate");
+        auto old_topk=topk_fragment;old_topk.format_version=74;auto topk_verify=services->open_compile_session();
+        rejects([&]{restore_native_task_plan(topk_verify->connection(),old_topk);},"standalone native scan");
+        auto topk_plan=restore_native_task_plan(topk_verify->connection(),topk_fragment);
+        topk_plan.root->Cast<d::LogicalTopN>().offset=1;
+        rejects([&]{serialize_native_collection_fragment(topk_verify->connection(),topk_plan,3,false,true,true);},"without offset");
+        auto topk_core=test::native_rdd::export_core<NativeBatchRDD>(topk_candidate);
+        native_actions.push_back([topk_core] {
+            const std::vector<Rows> expected{{{"2","x"},{"1","x"},{"0","x"}},
+                {{"5","x"},{"4","x"},{"3","x"}},{{"9","x"},{"8","x"},{"7","x"}}};
+            for(size_t i=0;i<expected.size();++i)for(int attempt=0;attempt<2;++attempt) {
+                auto task=std::make_shared<Context>(int32_t(i));auto stream=topk_core->iterator(*topk_core->partitions()->at(i),*task);
+                check(drain(stream)==expected[i],"TopK crossed source partitions or applied global projection/offset early");task->mark_task_completed();
+            }
+        });
+        auto single_topk_input=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->local_table_scan(make_scan(ten,1)));
+        auto single_order=test::native_rdd::make<c::SortOrder>(single_topk_input->region()->output()[0],c::SortDirection::descending());
+        auto single_topk=backend->take_ordered(test::native_rdd::make<e::TakeOrderedAndProjectExec>(4,c::SortOrder::Ordering{single_order},
+            e::TakeOrderedAndProjectExec::NamedList{single_topk_input->region()->output()[1]},single_topk_input->region(),1),single_topk_input);
+        auto single_topk_core=test::native_rdd::export_core<NativeBatchRDD>(single_topk);
+        native_actions.push_back([single_topk_core] {
+            auto task=std::make_shared<Context>();auto stream=single_topk_core->iterator(*single_topk_core->partitions()->front(),*task);
+            check(drain(stream)==Rows{{"x"},{"x"},{"x"}},"single TopK did not project/drop keys after final offset");task->mark_task_completed();
+        });
         auto candidate_core=test::native_rdd::export_core<NativeBatchRDD>(candidate);
         native_actions.push_back([candidate_core] {
             const std::vector<Rows> expected{{{"1","x"}},{},{{"1","x"}}};

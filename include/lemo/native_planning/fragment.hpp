@@ -117,6 +117,7 @@ struct NativeFragment {
     bool preserved_join_lineage = false; // Format50 / Task61: proven preserved-side Join lineage.
     bool local_pipeline = false; // Explicit partition-local Order/Limit capability.
     bool input_pipeline = false; // Format70/71: actual P/F above a partitioned input.
+    bool input_topk = false; // Format78/79: source partition with actual bounded TopN.
     bool input_limits = false; // Format74/75: partition-local P/F/Limit input evaluator.
     std::optional<NativeRangeInputContract> range_input;
     uint32_t collection_partitions = 0; // Pure LocalTableScan; Task selects its actual Partition.
@@ -139,11 +140,11 @@ bool native_generator_output_nonnull(duckdb::LogicalOperator &root, size_t ordin
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 // Only metadata arithmetic and native graph binding; DuckDB generates every row.
 std::array<int64_t, 3> native_range_input_bounds(const NativeRangeInputContract &, uint32_t partition);
-NativeFragment serialize_native_range_input_fragment(duckdb::Connection &, NativeLogicalPlan &, const NativeRangeInputContract &, bool input_pipeline = false, bool input_limits = false);
-void bind_native_range_partition(duckdb::LogicalOperator &, const NativeRangeInputContract &, uint32_t partition, bool input_pipeline = false, bool input_limits = false);
-NativeFragment serialize_native_collection_fragment(duckdb::Connection &, NativeLogicalPlan &, uint32_t partitions, bool input_pipeline = false, bool input_limits = false);
+NativeFragment serialize_native_range_input_fragment(duckdb::Connection &, NativeLogicalPlan &, const NativeRangeInputContract &, bool input_pipeline = false, bool input_limits = false, bool input_topk = false);
+void bind_native_range_partition(duckdb::LogicalOperator &, const NativeRangeInputContract &, uint32_t partition, bool input_pipeline = false, bool input_limits = false, bool input_topk = false);
+NativeFragment serialize_native_collection_fragment(duckdb::Connection &, NativeLogicalPlan &, uint32_t partitions, bool input_pipeline = false, bool input_limits = false, bool input_topk = false);
 // Re-prove the standalone scan and its optional ordinal-only output projection.
-duckdb::LogicalOperator &native_collection_partition_scan(duckdb::LogicalOperator &, uint32_t partitions, bool input_pipeline = false, bool input_limits = false);
+duckdb::LogicalOperator &native_collection_partition_scan(duckdb::LogicalOperator &, uint32_t partitions, bool input_pipeline = false, bool input_limits = false, bool input_topk = false);
 // State export describes a value, not a distributed Partial execution phase.
 NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);

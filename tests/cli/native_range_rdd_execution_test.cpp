@@ -169,6 +169,7 @@ struct Input {
     int limit_mode=0; // 1: LocalLimit; 2: CollectLimit; 3: prepared PP GlobalLimit + upper P/F; 4: Session logical nonterminal Limit.
     int limit=2;
     int offset=0;
+    bool descending=false;
 };
 struct Built {
     NativeRDDExecution execution;
@@ -208,6 +209,12 @@ Built compile(Input input) {
         logical=make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
         logical=make<c::Project>(c::Project::ProjectList{logical->output()[0]},logical);
     }
+    if(input.limit_mode==6) {
+        auto order=make<c::SortOrder>(logical->output()[0],input.descending?c::SortDirection::descending():c::SortDirection::ascending());
+        logical=make<c::Sort>(c::SortOrder::Ordering{order},true,logical);
+        logical=c::Limit::apply(make<c::Literal>(d::Value::INTEGER(input.limit)),logical);
+        if(input.offset)logical=make<c::Offset>(make<c::Literal>(d::Value::INTEGER(input.offset)),logical);
+    }
     const auto attribute=logical->output().at(0);
     if(input.pipeline)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
@@ -227,7 +234,7 @@ Built compile(Input input) {
     check(bool(wrapper),"Range bypassed original QueryExecution/SQLExecutionRDD");
     auto root=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
     auto range=cast<NativeRangePlanningRDD>(find_native_partition_input(*root));
-    if(input.limit_mode==4) {
+    if(input.limit_mode==4 || input.limit_mode==6) {
         const auto find_range=[&](const auto &self,Borrow<NativeBatchPlanningRDD> current)->Borrow<NativeRangePlanningRDD> {
             if(auto leaf=cast<NativeRangePlanningRDD>(current))return leaf;
             for(auto child:current->inputs())if(auto found=self(self,cast<NativeBatchPlanningRDD>(child)))return found;
@@ -259,19 +266,24 @@ Built compile(Input input) {
             physical=make<e::FilterExec>(make<c::IsNotNull>(physical->output()[0]),physical);
             physical=make<e::ProjectExec>(c::Project::ProjectList{physical->output()[0]},physical);
         }
-        if(input.limit_mode!=4) {physical->bind_rdd_backend(backend);wrapper=make<e::SQLPlanningRDD>(physical->execute(),*conf);}
+        if(input.limit_mode==5) {
+            auto order=make<c::SortOrder>(root->region()->output()[0],input.descending?c::SortDirection::descending():c::SortDirection::ascending());
+            physical=make<e::TakeOrderedAndProjectExec>(input.limit,c::SortOrder::Ordering{order},
+                e::TakeOrderedAndProjectExec::NamedList{make<c::Alias>(root->region()->output()[0],"chosen")},root->region(),input.offset);
+        }
+        if(input.limit_mode!=4 && input.limit_mode!=6) {physical->bind_rdd_backend(backend);wrapper=make<e::SQLPlanningRDD>(physical->execute(),*conf);}
         auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(172),0},p::SessionId(173),storage);
-        const bool gather=input.limit_mode>=3?expected_parts!=1:input.limit_mode==2 && expected_parts>1 && input.limit!=0;
+        const bool gather=input.limit_mode>=5?expected_parts>1:input.limit_mode>=3?expected_parts!=1:input.limit_mode==2 && expected_parts>1 && input.limit!=0;
         check(execution.query.validation && execution.query.stages.size()==size_t(gather?2:1),
             "source LIMIT acquired a materialization beyond Spark's actual Shuffle");
         const auto &first=execution.query.stages.front();
-        check(first.tasks.size()==size_t(input.limit_mode==2 && (!expected_parts || !input.limit)?1:expected_parts),
+        check(first.tasks.size()==size_t((input.limit_mode==2 && (!expected_parts || !input.limit)) || (input.limit_mode>=5 && !expected_parts)?1:expected_parts),
             "source LIMIT changed the actual source/empty partition domain");
         if(gather)check(execution.query.stages.back().tasks.size()==1 && !first.exchanges.empty(),
             "Collect did not gather its original source partitions into one final Task");
         for(const auto &stage:execution.query.stages)for(const auto &task:stage.tasks) {
             auto spec=StageTaskBase(stage).bind(task,{"range-limit",stage.id,task.id,0},"/tmp/range-limit-task");
-            const uint32_t capability=input.limit_mode>=2 && input.limit<0?(input.pipeline?87u:85u):89u;
+            const uint32_t capability=input.limit_mode>=2 && input.limit<0?(input.pipeline?87u:85u):input.limit_mode>=5?91u:89u;
             if(task_native_fragment(spec)->range_input)check(required_task_protocol(spec)==capability &&
                 !task_protocol_compatible(spec,capability-1) && spec.range_partition==task.partition_id,
                 "source LIMIT lost its actual Partition or Worker gate");
@@ -287,12 +299,14 @@ Built compile(Input input) {
                 oracle+="(SELECT range FROM range("+std::to_string(bounds.start)+","+std::to_string(bounds.end)+","+std::to_string(bounds.step)+") ORDER BY range LIMIT "+std::to_string(input.limit)+")";
             }
         } else oracle=full;
+        if(input.limit_mode>=5 && input.descending && input.pipeline!=2 && expected_parts)
+            oracle="SELECT range FROM range("+std::to_string(input.start)+","+std::to_string(input.end)+","+std::to_string(input.step)+") ORDER BY range DESC";
         std::optional<size_t> unordered_count;
         if(input.limit_mode>=2) {
             // This bounded fixture uses positive steps; the oracle remains independent of RDD output.
             const int64_t rows=input.pipeline==2?0:int64_t((input.end-input.start+input.step-1)/input.step);
             const auto count=size_t(std::max<int64_t>(0,(input.limit<0?rows:std::min<int64_t>(rows,input.limit))-input.offset));
-            if(gather)unordered_count=count;
+            if(gather && input.limit_mode<5)unordered_count=count;
             else oracle="SELECT * FROM ("+oracle+") t LIMIT "+std::to_string(count)+" OFFSET "+std::to_string(input.offset);
         }
         built.emplace(Built{std::move(execution),connection,runtime,services,range->typed_core(),oracle,false,unordered_count});
@@ -376,6 +390,13 @@ void run(const Directory &directory) {
         Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=3;input.limit=bound;input.offset=bound==0?0:1;plans.push_back(compile(input));
     }
     {Input input{5,5,1,3,false,1,1};input.limit_mode=3;plans.push_back(compile(input));}
+    for(int slices:{1,3,6})for(int pipeline:{1,2,3})for(bool descending:{false,true}) {
+        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=5;input.limit=3;input.offset=1;input.descending=descending;plans.push_back(compile(input));
+    }
+    {Input input{5,5,1,3,false,1,1};input.limit_mode=5;plans.push_back(compile(input));}
+    for(int slices:{1,3})for(bool descending:{false,true}) {
+        Input input{0,10,1,slices,false,1,3};input.limit_mode=6;input.limit=4;input.offset=1;input.descending=descending;plans.push_back(compile(input));
+    }
     for(int slices:{1,3})for(int bound:{2,20,-1}) {
         Input input{0,4,1,slices,false,1,3};input.limit_mode=4;input.limit=bound;input.offset=1;plans.push_back(compile(input));
     }
