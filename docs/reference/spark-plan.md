@@ -1075,9 +1075,9 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 已补[独立 RDD 测试](../../tests/duckdb/native_sort_aggregate_rdd_test.cpp)与[独立网络测试](../../tests/cli/native_sort_aggregate_rdd_execution_test.cpp)，保持原 Hash 矩阵独立；后者保原八场景及两次重放，另准备独立四场景关闭 RemoveRedundantSorts/Projects，必要 EnsureRequirements 与输出校验仍保留，并结合实际 final publication receipt 与原 RemotePartitions reader 验证每个 reducer 的输出顺序及空分区合同。cleanup-off 与最终 reducer/Complete 顺序场景已随上述 r4 网络检查通过；未直接测得 Partial 中间输出顺序。须以实际准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；本项仅按上述报告及固定快照审查登记为限定链已验收，不外推完整聚合家族。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。
 
 <a id="ordered-hash-join-codec-decision"></a>
-### 普通 Inner/LeftOuter SortMergeJoin：有序 Hash Join 片段
+### 普通 Inner/LeftOuter/LeftSemi/LeftAnti SortMergeJoin：有序 Hash Join 片段
 
-本次经用户确认接入普通 Inner/LeftOuter SMJ 与公共协议扩展，**源码已实现，未编译、未运行测试**。入口为 `SortMergeJoinExec::do_execute → SparkPlanRDDBackend::sort_merge_join → NativeJoinPlanningRDD → native_rdd_execution → Worker/DuckDB`。只开放非 skew、普通 Inner/LeftOuter、直接属性组成的完整同序 Hash 键；Right/Full、Semi/Anti SMJ、Range/全局 Sort、局部 Limit/TopN/Window/Aggregate/Set 与 Join 混合域不在本次能力内。
+本次经用户确认接入普通 Inner/LeftOuter SMJ 与公共协议扩展，**源码已实现，未编译、未运行测试**。入口为 `SortMergeJoinExec::do_execute → SparkPlanRDDBackend::sort_merge_join → NativeJoinPlanningRDD → native_rdd_execution → Worker/DuckDB`。只开放非 skew、普通 Inner/LeftOuter/LeftSemi/LeftAnti、直接属性组成的完整同序 Hash 键；Right/Full SMJ、Range/全局 Sort、局部 Limit/TopN/Window/Aggregate/Set 与 Join 混合域不在本次能力内。
 
 沿用 Spark 4.0.1（commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`）实际读取的 `sql/core/src/main/scala/org/apache/spark/sql/execution/joins/SortMergeJoinExec.scala`（requiredChildOrdering、outputOrdering、doExecute）、`SortMergeJoinEvaluatorFactory.scala`（两输入数量、完整 residual condition、Inner 扫描与重复匹配输出）及 `sql/core/src/test/scala/org/apache/spark/sql/execution/joins/InnerJoinSuite.scala`（EnsureRequirements、codegen/evaluator 开关、单匹配、重复匹配、无匹配与 NULL fixture）。本次翻译双侧 Clustered/ascending 排序要求、按相同 reducer 分区配对、输出排序属性和完整 ON 语义。Spark 的 JVM evaluator、逐行 merge、重复键缓冲与其 spill 实现不搬入 C++；本次未逐项核查上游 spill/recovery 内部实现，不声称移植这些机制。
 
@@ -1094,6 +1094,13 @@ LeftOuter 使用独立 **format72 / Task88**，原实现基线 current Task86、
 上游本批实际核读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 SortMergeJoinExec required/output ordering、doExecute zip 分区、LeftOuter 左stream/右buffer选择、LeftOuterIterator/OneSideOuterIterator，EvaluatorFactory LeftOuter 分支及 OuterJoinSuite 的SMJ、重复/残余ON与空输入。采用完整 ON 匹配后才输出候选、全失败/UNKNOWN/NULL键或空RHS补一次右NULL；只保左分区与左键排序，不把右键视为输出等价键。重复匹配与左侧重复按行袋保留。本地实际 Join 算法、内存和spill依然由DuckDB负责，未迁移Spark的行缓冲、spill实现或指标，不保证DuckDB使用merge。
 
 新增 `native_left_outer_sort_merge_join_rdd_execution` 沿资源4/180秒双Worker，定义9场景和基础重放，含显式MERGE及无hint（禁自动广播）、复合/残余ON、NULL/重复、空左右/双侧、IS NULL、公开右nullable和完整三Stage分区域。codec补Inner/LEFT双格式、实际NULLS FIRST左键顺序、行袋与互改格式/非法类型/Sort/键拒绝；protocol补Task88旧Worker87拒绝与封套往返。**所有新增/修改用例未编译、未运行**，无运行正确性、恢复/取消或性能证据。
+
+
+普通 LeftSemi / LeftAnti SMJ 增量采用独立 **format73 / format74，最低 Task89**（实施基线格式上限72、Task88）。保留 Inner65/86、LeftOuter72/88 的 exact matcher；Semi73 与 Anti74 恢复时必须分别为 native SEMI、ANTI，互改格式或降成旧格式均拒绝。沿同一完整 Hash tuple、双侧真实 ASC NULLS FIRST、同 reducer 配对、左键输出 Sort 证明，无新 Stage、数据通道或输出权威。Task89 的普通/Region/计算定义/结果/sparse 封套保留最低89，旧Worker88派发前拒绝；表写/mapped-read组合继续拒绝。
+
+本批实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 SortMergeJoinEvaluatorFactory.scala 的 LeftSemi 与 LeftAnti 分支、SortMergeJoinExec 已有 required/output ordering 与左stream/右buffer选择，以及 ExistenceJoinSuite.scala 的 SMJ、重复、NULL、完整残余 ON 期望。Semi 从等键候选中发现完整 ON 为 TRUE 才输出一次原左行；普通 Anti 在没有这样的匹配时输出原左行，NULL/UNKNOWN不算匹配。右重复不放大结果，左重复仍按行袋保留，空RHS时Semi为空、Anti保左。输出仅原左属性/类型/nullable及左分区/键排序；不开放 ExistenceJoin、null-aware NOT IN、Right/Full/skew，DuckDB仍承担本地 SEMI/ANTI、算法选择、内存及spill，不移植Spark逐行扫描/缓冲。
+
+新增 `native_left_semi_sort_merge_join_rdd_execution` / `native_left_anti_sort_merge_join_rdd_execution` 沿双Worker、资源4/180秒，各定义9场景和基础重放：显式MERGE及无hint（禁自动广播）、单/复合键、残余ON、NULL/重复、空左右/双侧、Project/IS NULL、仅左输出/分区与完整三Stage域。codec将Inner/LEFT/Semi/Anti分别对照独立SQL行袋、实际NULLS FIRST键顺序、仅左schema、错标/键/排序拒绝；protocol增加73/74→89、旧Worker88及Region/结果/sparse/定义往返断言。**本批未编译、未运行这些用例**；无运行正确性、恢复/取消或性能证据，PG和DuckDB内核未改。
 
 
 ### 零业务列与私有 RowWitness 的 EP 槽

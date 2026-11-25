@@ -490,11 +490,11 @@ int main() {
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             {
-                for(bool left_outer:{false,true}) {
+                for(unsigned kind:{0u,1u,2u,3u}) {
                     // Metadata transport only; the codec suite independently proves
                     // both sorted inputs and the actual Inner/LEFT/output Order graph.
-                    const uint32_t required=left_outer?88:86;
-                    auto ordered=identity;ordered.format_version=left_outer?72:65;ordered.join_keys=true;
+                    const uint32_t required=kind>=2?89:kind==1?88:86;
+                    auto ordered=identity;ordered.format_version=kind>=2?71+kind:kind==1?72:65;ordered.join_keys=true;
                     auto right=ordered.sources.front();right.port=ordered.sources.front().port+1;right.identity+="-right";
                     ordered.sources.push_back(right);
                     const auto l=ordered.sources[0].port,r=ordered.sources[1].port;

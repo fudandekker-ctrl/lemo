@@ -96,6 +96,7 @@ struct NativeFragment {
     bool values = false; // Format 14: internal LogicalExpressionGet.
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool partition_pairs = false; // Hash-bucket Inner pairs or global INNER/CROSS pairs, qualified by scope.
+    uint32_t ordered_existence_join = 0; // Format73 Semi / 74 Anti, exact type; 0 otherwise.
     bool ordered_left_join = false; // Format72: exact LEFT qualification, requires ordered_join.
     bool ordered_join = false; // Formats65/72: isolated ordered Hash Join, exact type proved separately.
     bool join_keys = false; // Format17 ordinary Join qualification (Broadcast/broad).
@@ -146,7 +147,7 @@ duckdb::LogicalOperator &native_collection_partition_scan(duckdb::LogicalOperato
 NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
-NativeFragment serialize_native_ordered_join_fragment(duckdb::Connection &, NativeLogicalPlan &, bool left_outer = false);
+NativeFragment serialize_native_ordered_join_fragment(duckdb::Connection &, NativeLogicalPlan &, bool left_outer = false, uint32_t existence = 0);
 NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, NativeLogicalPlan &,
     std::optional<NativeBroadcastJoin> broadcast = {},bool inherited_domain = false);
 NativeFragment serialize_native_composite_set_fragment(duckdb::Connection &,NativeLogicalPlan &);

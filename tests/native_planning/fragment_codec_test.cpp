@@ -493,7 +493,8 @@ void distribution_contracts() {
 void ordered_join_contracts() {
     using namespace lemo;
     // Spark 4.0.1 InnerJoinSuite: duplicates, NULL keys, full residual ON.
-    for(bool left_outer:{false,true}) for(bool composite:{false,true}) {
+    for(unsigned kind:{0u,1u,2u,3u}) for(bool composite:{false,true}) {
+        const bool left_outer=kind==1;const uint32_t existence=kind>=2?kind-1:0;
         d::DuckDB database(nullptr);d::Connection owner(database);
         execute(owner,"PRAGMA disable_optimizer");
         NativeTaskSource left{1,"ordered-left",{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},true}}};
@@ -504,16 +505,19 @@ void ordered_join_contracts() {
         const std::string lhs="(SELECT * FROM lemo_fragment_input_1() ORDER BY "+keys+")";
         const std::string rhs="(SELECT * FROM lemo_fragment_input_2() ORDER BY "+keys+")";
         const std::string predicate="a.k=b.k"+std::string(composite?" AND a.v=b.v":"")+" AND a.v<=b.v";
-        const auto sql="SELECT a.k,a.v,b.v AS rv FROM "+lhs+" a "+(left_outer?"LEFT JOIN ":"JOIN ")+rhs+" b ON "+predicate+" ORDER BY "+output_keys;
+        const std::string select=existence?"SELECT a.k,a.v":"SELECT a.k,a.v,b.v AS rv";
+        const std::string join=existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":left_outer?"LEFT JOIN ":"JOIN ";
+        const auto sql=select+" FROM "+lhs+" a "+join+rhs+" b ON "+predicate+" ORDER BY "+output_keys;
         auto graph=plan_native_query(owner,parse(owner,sql));
         const auto ordinary=serialize_native_fragment(owner,graph);
         require(ordinary.partitioning->scope==NativePartitionScope::Single,"ordinary codec silently admitted ordered Join");
-        const auto fragment=serialize_native_ordered_join_fragment(owner,graph,left_outer);
+        const auto fragment=serialize_native_ordered_join_fragment(owner,graph,left_outer,existence);
         auto schema=native_intermediate_schema(graph.types);
         for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{left,right},schema);
-        require(task.format_version==(left_outer?72u:65u) && native_task_protocol(task)==(left_outer?88u:86u) && task.partitioning.keys.size()==(composite?4:2),
+        require(task.format_version==(existence?72u+existence:left_outer?72u:65u) && native_task_protocol(task)==(existence?89u:left_outer?88u:86u) && task.partitioning.keys.size()==(composite?4:2),
             "ordered Join lost its explicit format/complete keys");
+        require(!existence || task.output_schema.size()==left.schema.size(),"ordered existence leaked right output");
         const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
         (void)restore_native_task_plan(owner,decoded);
         auto changed=task;changed.partitioning.keys.front().field=2;
@@ -522,7 +526,7 @@ void ordered_join_contracts() {
             bool rejected=false;try {restore_native_task_plan(owner,value);}catch(const std::exception &){rejected=true;}
             require(rejected,"ordered Join accepted tampered source/tuple metadata");
         };
-        changed=task;changed.format_version=left_outer?65:72;rejected_restore(changed);
+        changed=task;changed.format_version=existence==1?74:existence==2?73:left_outer?65:72;rejected_restore(changed);
         changed=task;changed.partitioning.keys.front().port=2;rejected_restore(changed);
         changed=task;changed.sources.front().schema.front().type={TypeKind::Integer};rejected_restore(changed);
         if(composite) {changed=task;std::swap(changed.partitioning.keys[0],changed.partitioning.keys[1]);rejected_restore(changed);}
@@ -535,7 +539,7 @@ void ordered_join_contracts() {
                 for(auto &child:node.children)self(self,*child);
             };
             alter(alter,*altered.root);require(changed_order,"ordered Join fixture lost its actual Sort");
-            fails([&]{serialize_native_ordered_join_fragment(owner,altered,left_outer);},"ascending NULLS FIRST");
+            fails([&]{serialize_native_ordered_join_fragment(owner,altered,left_outer,existence);},"ascending NULLS FIRST");
         }
         const std::string l="SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,10),(2,NULL),(NULL,30),(3,40)) t(k,v)";
         const std::string r="SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,20),(2,NULL),(NULL,30),(3,40),(4,40)) t(k,v)";
@@ -544,7 +548,7 @@ void ordered_join_contracts() {
         for(const auto &source:sources)inputs.push_back({source,query(owner,source.port==1?l:r)});
         auto restored=restore_native_fragment(owner,fragment,inputs);
         auto actual=collect(*owner.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(restored))));
-        auto expected=collect(*owner.Query("SELECT a.k,a.v,b.v FROM ("+l+") a "+(left_outer?"LEFT JOIN (":"JOIN (")+r+") b ON "+predicate+" ORDER BY "+output_keys));
+        auto expected=collect(*owner.Query(select+" FROM ("+l+") a "+join+"("+r+") b ON "+predicate+" ORDER BY "+output_keys));
         using Key=std::pair<bool,long long>; // NULL sorts first, matching Spark ASC.
         const auto key=[](const std::string &value)->Key {return value=="<NULL>"?Key{false,0}:Key{true,std::stoll(value)};};
         std::vector<std::pair<Key,Key>> actual_keys;
@@ -557,7 +561,7 @@ void ordered_join_contracts() {
             "SELECT a.k FROM "+lhs+" a "+(left_outer?"RIGHT JOIN ":"LEFT JOIN ")+rhs+" b ON a.k=b.k ORDER BY a.k ASC NULLS FIRST",
             sql+" LIMIT 1"}) {
             auto bad=plan_native_query(owner,parse(owner,invalid));
-            bool rejected=false;try {serialize_native_ordered_join_fragment(owner,bad,left_outer);}catch(const std::exception &){rejected=true;}
+            bool rejected=false;try {serialize_native_ordered_join_fragment(owner,bad,left_outer,existence);}catch(const std::exception &){rejected=true;}
             require(rejected,"ordered Join accepted missing Sort/outer/Limit");
         }
     }
