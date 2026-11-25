@@ -276,8 +276,29 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                     if(leaf->children().size()!=1)throw UnsupportedQueryExecutionPath("native Union invalid unary branch arity");
                     leaf=leaf->children()[0];
                 }
+                if (const auto final = plan_cast<const aggregate::HashAggregateExec>(leaf)) {
+                    const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(final->child());
+                    const auto partial = shuffle ? plan_cast<const aggregate::HashAggregateExec>(shuffle->child()) :
+                        PlanningBorrow<const aggregate::HashAggregateExec>{};
+                    const auto phase = [](const auto &owner, c::AggregateMode mode) {
+                        if (!owner || owner->is_streaming() || owner->grouping_expressions().size() > 1 ||
+                                owner->aggregate_expressions().empty()) return false;
+                        for (const auto &call : owner->aggregate_expressions())
+                            if (!call || call->mode() != mode || call->is_distinct() || call->filter()) return false;
+                        return true;
+                    };
+                    if (!phase(final,c::AggregateMode::Final) || !phase(partial,c::AggregateMode::Partial))
+                        throw UnsupportedQueryExecutionPath("native Union COUNT requires actual Partial/Shuffle/Final");
+                    leaf = partial->child();
+                    while (plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
+                        for (const auto &expression : leaf->expressions())
+                            if (!expression || !expression->deterministic())
+                                throw UnsupportedQueryExecutionPath("native Union COUNT requires deterministic input");
+                        leaf = leaf->children()[0];
+                    }
+                }
                 if(!plan_cast<const datasources::v2::BatchScanExec>(leaf))
-                    throw UnsupportedQueryExecutionPath("native Union requires actual fixed-source Project/Filter branches");
+                    throw UnsupportedQueryExecutionPath("native Union requires fixed-source P/F or COUNT branches");
                 const auto output=child->output();
                 if(output.size()!=first.size())throw UnsupportedQueryExecutionPath("native Union branch output widths differ");
                 for(size_t i=0;i<output.size();++i) {

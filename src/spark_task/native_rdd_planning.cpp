@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -643,8 +644,35 @@ void qualify_union_inputs(const e::UnionExec &node,const std::vector<execution::
                 "native Union Project/Filter branch lost its actual narrow dependency");
             leaf = narrow->parent();
         }
+        if (const auto final = execution::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(leaf)) {
+            const auto binding = final->phase_binding();
+            require(binding && binding->phase() == c::AggregateMode::Final && !binding->is_sort_aggregate() &&
+                binding->group_input_ordinals().size() <= 1, "native Union requires qualified ordinary COUNT Final");
+            for (const auto &call : binding->request().aggregate_expressions)
+                require(!call->is_distinct() && !call->filter() &&
+                    native_count_role(*call->aggregate_function()) != NativeCountRole::None,
+                    "native Union aggregate branches require actual native COUNT");
+            const auto shuffle = execution::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(final->parent());
+            const auto partial = shuffle ? execution::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(shuffle->parent()) :
+                execution::PlanningBorrow<const NativeAggregatePlanningRDD>{};
+            require(partial && partial->phase_binding()->phase() == c::AggregateMode::Partial &&
+                partial->phase_binding()->states().size() == binding->states().size(),
+                "native Union COUNT lost its actual Partial/Shuffle producer");
+            for(size_t i=0;i<binding->states().size();++i)
+                require(binding->states()[i]->equals(*partial->phase_binding()->states()[i]),
+                    "native Union COUNT state differs from actual Partial");
+            leaf = partial->parent();
+            while (const auto narrow = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
+                require(execution::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region()) ||
+                    execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region()),
+                    "native Union COUNT requires fixed-source P/F input");
+                for (const auto &expression : narrow->region()->expressions())
+                    require(expression && expression->deterministic(), "native Union COUNT requires deterministic input");
+                leaf = narrow->parent();
+            }
+        }
         require(bool(execution::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(leaf)),
-            "native Union supports actual fixed-source Project/Filter branches only");
+            "native Union supports fixed-source P/F or ordinary COUNT branches only");
         const auto attributes=parent->region()->output();
         const auto layout=native_rdd_output_layout(parent);
         layout->validate(*parent,native_rdd_task_output_schema(*parent));

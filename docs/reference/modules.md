@@ -948,3 +948,5 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `execution/adaptive/cost_evaluator.hpp/.cpp`、`invalid_aqe_plan_exception.hpp/.cpp` 及 AdaptiveSparkPlanExec 核心重规划方法组归 `lemo_spark_execution`，复用原 plans/optimizer/Stage 与 planning owner。InvalidAQE 的结构化字段/actual plan 由原 planning failure 记录保存；SparkPlan 私有同frame回链scope不增加native长期图字段。详见[核心重规划合同](spark-aqe.md#adaptive-replanning-core-translation)。
 
 `execution/adaptive/stage_materialization_event.hpp/.cpp`、`stage_materialization_exception.hpp/.cpp` 归原 `lemo_spark_execution`；阶段完成队列沿 planning owner 的 Member/Trace 保存，复用原 PlanningFailure 的 cause/suppressed 记录，不新增 wire 或执行权威。真实回调/生产安装尚未接，见[阶段事件推进](spark-aqe.md#adaptive-stage-event-processing)。
+
+`native_planning/catalyst_query.cpp` 的 `lower_native_count_grouping_sets` 归现有 native 规划桥接，接收 owned Catalyst 节点并输出普通 Aggregate/Union；entry 的 NativeReadSession 调用它后沿原分析链。原始来源/分布/计算权威不变，限定范围见[GroupingSets COUNT](spark-plan.md#native-count-grouping-sets)。

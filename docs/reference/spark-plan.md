@@ -613,13 +613,26 @@ Analyzer/Optimizer 限定单层逻辑聚合，复合键只开放实际确定性 
 
 Expand 与上层 P/F、Partial 通过已有计算 cutoff 独立编译，EP 的既有窄依赖融合为原 map Task，再跨真实 Exchange 交给 Final。direct Partial export 将已有两片段 P/F Region 展平后追加 Partial 叶子；不嵌套 Region、不扩旧 UNNEST proof、不增加协议或 Stage 类型。仍使用 Region26、Expand format82 和最低 Task93。实际分区域沿原 Source；空结果不能据行数裁掉 map/reducer，COUNT 的状态身份继续独立于共同载体类型。
 
-复合分组键沿现有 vector 表示、逐槽标量类型资格和 NativeHashShuffleBinding 核对，不把 `(key, grouping_id)` 包成 STRUCT 或自定义行编码。Partial 保持无继承 Hash 承诺的 PartialAggregate，真实 writer 按完整元组重新分桶；Final 核对实际 Partial 的分组身份/顺序、所有状态及偏移，并按完整 Hash 元组读取。需要保留分组值身份的 Final 选用已有 `attach_native_aggregate_lineage(..., true)` / format62 证明，不能只证明首键；未增加 codec 或 Task 版本，Expand 叶子仍要求 Task93。NULL 分组键与展开产生的 NULL 由 grouping_id 区分；本批接通的是显式 Expand 与普通多键 COUNT，不宣称已接完整 GROUPING SETS/ROLLUP/CUBE 前端及空集合语义。
+复合分组键沿现有 vector 表示、逐槽标量类型资格和 NativeHashShuffleBinding 核对，不把 `(key, grouping_id)` 包成 STRUCT 或自定义行编码。Partial 保持无继承 Hash 承诺的 PartialAggregate，真实 writer 按完整元组重新分桶；Final 核对实际 Partial 的分组身份/顺序、所有状态及偏移，并按完整 Hash 元组读取。需要保留分组值身份的 Final 选用已有 `attach_native_aggregate_lineage(..., true)` / format62 证明，不能只证明首键；未增加 codec 或 Task 版本，Expand 叶子仍要求 Task93。NULL 分组键与展开产生的 NULL 由 grouping_id 区分；本批接通的是显式 Expand 与普通多键 COUNT；限定单键 GroupingSets COUNT 入口及其 DuckDB 空输入语义见[后续接缝](#native-count-grouping-sets)，不宣称完整 GROUPING SETS/ROLLUP/CUBE。
 
 全局 COUNT(*) 不引用输入列，固定 Spark ColumnPruning 会生成零列 Project/Expand。当前 native Expand 只认证非零输出，因此仅在 ColumnPruning 的空裁剪目标为正输出 Expand 或连续 P/F→Expand 时保留原 child，作为兼容的保守优化选择；不放宽显式零列消费者资格，也不删除 Expand 的 cardinality。其它列裁剪继续沿原规则。
 
 本批读取 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AggUtils.scala `planAggregateWithoutDistinct`（分组元组及 initialInputBufferOffset）、ExpandExec.scala 的 UnknownPartitioning/mapPartitions、Optimizer.scala `prunedChild`，以及 DataFrameAggregateSuite.scala 的 count/null count/zero count 和 grouping/grouping_id；采用 Partial 状态布局及 Final 必需分布，保留 DuckDB 原生状态替代 Spark JVM buffer 的既定差异。DuckDB 2.0.0 实际核读 `src/function/aggregate/distributive/count.cpp` 的 CountFunction/CountStarFunction、NULL 过滤、Combine/Finalize 与状态布局，`src/planner/binder/query_node/plan_select_node.cpp` 的分组表达式元组与原生 LogicalAggregate 构造，以及 `test/sql/aggregate/aggregate_state_export/count_export_state.test` 的状态合并、NULL/空状态和 COUNT/COUNT-star 身份拒绝断言。上游测试未运行；未新增取消、AQE 或恢复机制。
 
 原 `native_aggregate_rdd_execution` 用例源码补充原三 map、四 hash reducer/单 Gather reducer，NULL/重复键、空输入、Expand 上层 P/F、独立 COUNT(*)、直接 Partial export、owner 释放、同 EP 重放和独立 DuckDB UNION ALL/COUNT 行袋 oracle；复合键补充 `(key, grouping_id)` 的 bare/重复标签投影、P/F/空输入、同 EP 重放、真实 NULL 与 subtotal NULL 分离、完整 Hash 键元组与状态偏移、已有 format62 lineage 资格；同时保留 DISTINCT/FILTER/MAX 和非 Expand 复合聚合的拒绝。**新增与受影响用例均未编译、未执行**，运行正确性及故障边界仍待验证。
+
+<a id="native-count-grouping-sets"></a>
+### 单键 GroupingSets COUNT 的原生语义入口
+
+**源码已接入，未编译、未运行测试，尚未验收。** 限定固定 Source/确定性 P/F 输入上的 `GROUPING SETS ((key), ())`，支持普通 COUNT(*)/COUNT(column)，以及直接输出 key、GroupingID() 或 GroupingID(key)（BIGINT）。NativeQuery ingress 将现有 `grouping_sets={{0},{}}` 描述构造成真实 Catalyst GroupingSets 节点；NativeReadSession 在创建 QueryExecution 时调用桥接层 `lower_native_count_grouping_sets`，然后仍由原 Analyzer/Optimizer/Planner/RDD/Stage/Task 执行。该必要语义适配不依赖可选优化开关，不解析业务 SQL，不执行输入行。
+
+Spark 4.0.1 原 ResolveGroupingAnalytics/ExpandExec 将分组集展开为 `(key, grouping_id)` 后聚合；空输入没有展开行，HashAggregateExec 对非空分组键直接返回空 iterator。DuckDB 2.0.0 的 RadixPartitionedHashTable 在空输入且 grouping_set 为空时初始化并 finalize 一行原生状态，因此总计 COUNT 为 0。本项目选择 DuckDB 语义：这条特定 GroupingSets 计划改为单键普通聚合与全局普通聚合，经已有 positional UNION ALL 拼接。key/GroupingID 的 NULL/0/1 是计划中的类型化常量，COUNT、NULL 过滤、空状态、combine/finalize 均由 DuckDB 执行；不在 C++ 补造计数或合并状态。
+
+两路保留同一固定来源语义、输出顺序/ExprId/名称/metadata，并将 key 的总计 NULL 性传播至上层引用。原 Analyzer 继续处理重复来源/分支身份；Union 继承第一分支输出身份并合并 NULL 性。总计是全局 COUNT，不会把真实 NULL 键的分组与总计合并；无 GroupingID 输出时两行同为 NULL key 也保留 UNION ALL 的袋语义。两个普通聚合各走已有 Partial/Hash-or-Gather/Final；Union 的 Analyzer/Optimizer/QE/backend 接缝仅增加已认证普通 COUNT 结果分支，保持真实分区域及逐位置 schema。未新增算子类、Task 版本或中间行 codec。允许重复读取来源，不承诺共享扫描或性能收益。
+
+实际读取固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 Analyzer.scala ResolveGroupingAnalytics、ExpandExec.scala 和 HashAggregateExec.scala 空输入分支，以及本项目既有 GroupingSets/Union/AggUtils 链。DuckDB 2.0.0 读取 `src/execution/radix_partitioned_hashtable.cpp` 的空 grouping_set 初始化/finalize，及 `test/sql/subquery/lateral/lateral_grouping_sets.test` 的空输入 COUNT=0 断言；采用其结果语义，分布式阶段继续用 Spark 普通聚合/Union 描述。未运行上游用例。
+
+原 `native_aggregate_rdd_execution` 用例源码补充原始 Catalyst GroupingSets（含 grouping_id）与 NativeQuery 描述两条入口，空/非空、实际 NULL 分组、原生 GROUPING SETS SQL 行袋 oracle、公开身份与 nullable、原 grouped/global 分区域、owner 释放及同 EP 重放；重复空分组集明确拒绝。**所有新增及受影响用例未编译、未执行**。多业务键、其它集合列表/顺序、重复集合、GROUPING 位操作、ROLLUP/CUBE、DISTINCT/FILTER/其它聚合、任意表达式结果、HAVING/排序及 source-free/零域扩展未开放；PG 文本到 NativeQuery 的全部可达语法与故障/AQE/取消/恢复尚未验收。
 
 ## EnsureRequirements 普通分布与排序准备
 
