@@ -555,15 +555,15 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && (calls == 1 || calls == 2) &&
+            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls >= 1 &&
                 aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls,
-                "native DISTINCT requires one DISTINCT COUNT and optionally one ordinary COUNT with at most one grouping key");
-            if (distinct_calls && calls == 2) for (const auto &result : aggregate->aggregate_expressions())
+                "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
+            if (distinct_calls && calls > 1) for (const auto &result : aggregate->aggregate_expressions())
                 result->foreach([&](const Expr &value) {
                     if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
                         const auto function = c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(call->aggregate_function());
                         require(function && !call->filter() && native_count_role(*function) != NativeCountRole::None,
-                            "mixed DISTINCT supports only one ordinary native COUNT without FILTER");
+                            "mixed DISTINCT supports ordinary native COUNTs without FILTER only");
                         for (const auto &arg : function->children())
                             require(exact<c::AttributeReference>(*arg) && !arg->type_annotations() && !arg->data_type().HasAlias() &&
                                 (arg->data_type() == duckdb::LogicalType::INTEGER || arg->data_type() == duckdb::LogicalType::BIGINT),
