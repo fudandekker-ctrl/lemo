@@ -27,6 +27,8 @@
 
 Catalyst connector/read角色及DataSourceV2ScanRelation沿现有lemo_catalyst_analysis拥有，纯描述不依赖plan或服务；V2ScanRelationPushDown、DataSourceV2Strategy、BatchScanExec归lemo_spark_execution。NativeQueryTable的ReadBuilder由entry注入固定BoundRelation语义，不让execution反向依赖native。lemo_spark_task/scan同时消费物理边界和既有native metadata代理；其新增对lemo_duckdb_planning纯库依赖只复用源注册/绑定与原Task信封，不能授权调用旧全局关系规划器。分片策略、运行图、Attempt/输出选择和Worker文件输入仍归原owner；当前实现/未接边界归[SparkPlan参考](spark-plan.md#v2-batch-scan)。
 
+`execution/joins/native_broadcast_join.hpp` 归现有 Spark execution 模块，只拥有 BHJ/BNLJ 共用的准入和逻辑侧索引值；QE、Spark Task 和 CLI 沿已有 execution 依赖读取。它不拥有 RDD 数据、Task 协议或广播物化状态。当前行为及固定源码依据归 [广播 Join 合同](spark-plan.md#native-broadcast-join-rdd)。
+
 ## 规划寿命基础模块
 
 `lemo_planning_owner` 单独拥有 `execution/planning_owner_executor.hpp/.cpp`，仅依赖标准库与 Threads；`lemo_spark_execution` 链接该基础库，保留原调用入口。目录名不赋予其依赖 Catalyst、RDD 或执行算子的权限，include 检查按这两个精确文件登记独立归属。

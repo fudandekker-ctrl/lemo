@@ -983,7 +983,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto window_hash=window?window->window_binding()->hash_binding():NativeHashShuffleBinding::Ptr{};
     const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
     if(broadcast)broadcast->validate();
-    const auto broadcast_roles=broadcast && broadcast->build_left()?NativeBroadcastJoin{1,2}:NativeBroadcastJoin{2,1};
+    const auto broadcast_roles=broadcast?NativeBroadcastJoin{broadcast->sides().build_index+1,broadcast->sides().stream_index+1}:NativeBroadcastJoin{};
     auto fragment=ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :

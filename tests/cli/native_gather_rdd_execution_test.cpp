@@ -296,6 +296,7 @@ struct JoinCase {
     bool full_outer=false;
     bool all_fail=false;
     bool filter_left=false;
+    bool input_project=false;
     unsigned nested=0; // 1: <, 2: >, 3: <=, 4: OR, 5: interval, 6: all ON candidates fail
 };
 Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected,
@@ -305,6 +306,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile_join(left,right,projected,options_join,true));});
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
+    const bool broadcast_build_left=options_join.build_left || options_join.right_outer;
     auto access=e::CurrentAccess::get();
     auto runtime=NativePlanningRuntime::create_native_safe();
     auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
@@ -371,13 +373,21 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     // This is the original permanent hint consumed by JoinSelection. No phase
     // or strategy override and no testing.forceApply control is installed.
     logical=logical->transform_up([&](const c::LogicalPlan::Ptr &node) -> c::LogicalPlan::Ptr {
-        if(const auto join=cast<c::Join>(node))
-            return make<c::Join>(join->left(),join->right(),options_join.existence==1?c::JoinType::Ptr(make<c::LeftSemi>()):
+        if(const auto join=cast<c::Join>(node)) {
+            auto left_input=join->left(),right_input=join->right();
+            if(options_join.input_project) {
+                const auto lhs=left_input->output(),rhs=right_input->output();
+                left_input=make<c::Filter>(make<c::IsNotNull>(lhs[1]),left_input);
+                right_input=make<c::Filter>(make<c::IsNotNull>(rhs[1]),right_input);
+                left_input=make<c::Project>(c::Project::ProjectList{lhs[1],lhs[0]},left_input);
+            }
+            return make<c::Join>(left_input,right_input,options_join.existence==1?c::JoinType::Ptr(make<c::LeftSemi>()):
                 options_join.existence==2?c::JoinType::Ptr(make<c::LeftAnti>()):join->join_type(),join->condition(),
                 options_join.no_hint?c::JoinHint{}:
                 options_join.merge?c::JoinHint{{},c::HintInfo{c::SHUFFLE_MERGE}}:
-                options_join.broadcast?(options_join.right_outer?c::JoinHint{c::HintInfo{c::BROADCAST},{}}:c::JoinHint{{},c::HintInfo{c::BROADCAST}}):
+                options_join.broadcast?(broadcast_build_left?c::JoinHint{c::HintInfo{c::BROADCAST},{}}:c::JoinHint{{},c::HintInfo{c::BROADCAST}}):
                 options_join.build_left?c::JoinHint{c::HintInfo{c::SHUFFLE_HASH},{}}:c::JoinHint{{},c::HintInfo{c::SHUFFLE_HASH}});
+        }
         return node;
     });
     if(!projected)logical=cast<c::Project>(logical)->child();
@@ -499,7 +509,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
                     options_join.existence==2?bool(cast<c::LeftAnti>(join->join_type())):
                     options_join.right_outer?bool(cast<c::RightOuter>(join->join_type())):
                     options_join.outer?bool(cast<c::LeftOuter>(join->join_type())):bool(cast<c::Inner>(join->join_type()))) &&
-                    join->build_side()==(options_join.right_outer?c::BuildLeft:c::BuildRight) && exchange &&
+                    join->build_side()==(broadcast_build_left?c::BuildLeft:c::BuildRight) && exchange &&
                     cast<c::IdentityBroadcastMode>(exchange->mode()),"BNLJ lost selected JoinType/BuildRight/Identity mode");
             }
             if(options_join.existence)if(const auto join=cast<e::joins::BroadcastNestedLoopJoinExec>(node)) {
@@ -530,7 +540,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         size_t joins=0,exchanges=0,shuffles=0;
         qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
             if(const auto join=cast<e::joins::BroadcastHashJoinExec>(node)) {
-                ++joins;check(join->build_side()==(options_join.right_outer?c::BuildLeft:c::BuildRight) &&
+                ++joins;check(join->build_side()==(broadcast_build_left?c::BuildLeft:c::BuildRight) &&
                     (options_join.existence==1?bool(cast<c::LeftSemi>(join->join_type())):
                         options_join.existence==2?bool(cast<c::LeftAnti>(join->join_type())):
                         options_join.right_outer?bool(cast<c::RightOuter>(join->join_type())):
@@ -570,7 +580,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     const auto managed=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"Join did not pass through original QueryExecution/SQLExecutionRDD");
     auto native=managed;
-    check(native && native->get_num_partitions()==(options_join.broadcast?int32_t(std::max(size_t(1),(options_join.right_outer?right:left).files.size())):4) && splits->value==2,"Join changed true source/reducer domains");
+    check(native && native->get_num_partitions()==(options_join.broadcast?int32_t(std::max(size_t(1),(broadcast_build_left?right:left).files.size())):4) && splits->value==2,"Join changed true source/reducer domains");
     rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
     auto compiled=lower_native_rdd_execution(view,{p::PlanId(90),0},p::SessionId(91));
     if(options_join.full_outer) {
@@ -601,15 +611,15 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
             if(stage.id==compiled.query.result_stage)probe_stage=&stage;
             else build_stage=&stage;
         }
-        check(build_stage && probe_stage && build_stage->tasks.size()==std::max(size_t(1),(options_join.right_outer?left:right).files.size()) &&
-            probe_stage->tasks.size()==std::max(size_t(1),(options_join.right_outer?right:left).files.size()) && build_stage->exchanges.size()==1 &&
+        check(build_stage && probe_stage && build_stage->tasks.size()==std::max(size_t(1),(broadcast_build_left?left:right).files.size()) &&
+            probe_stage->tasks.size()==std::max(size_t(1),(broadcast_build_left?right:left).files.size()) && build_stage->exchanges.size()==1 &&
             build_stage->exchanges[0].kind==ExchangeKind::Broadcast && build_stage->exchanges[0].buckets==1 &&
             probe_stage->exchanges.empty(),"BHJ changed the real fixed-source/build domain");
         for(const auto &task:probe_stage->tasks) {
             const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
                 return port.kind==PartitionReadKind::Broadcast;
             });
-            check(port!=task.input_ports.end() && port->port==(options_join.right_outer?1U:2U) && port->exchange==build_stage->exchanges[0].id && port->inputs.size()==1,
+            check(port!=task.input_ports.end() && port->port==(broadcast_build_left?1U:2U) && port->exchange==build_stage->exchanges[0].id && port->inputs.size()==1,
                 "BHJ task lost its explicit complete broadcast input");
             const auto &input=task.inputs.at(port->inputs[0]);
             check(input.producer && input.producer->stage_id==build_stage->id && input.shuffle &&
@@ -957,7 +967,7 @@ void check_broadcast_job_lifecycle(const NativeRDDExecution &execution,const fs:
         } catch (...) {outputs->retire();owner.close(std::current_exception());throw;}
     }
 }
-void run_left_join(const Directory &directory,unsigned existence=0,bool broadcast=false,bool broadcast_outer=false,bool merge=false,bool nested=false,bool right_outer=false,bool full_outer=false) {
+void run_left_join(const Directory &directory,unsigned existence=0,bool broadcast=false,bool broadcast_outer=false,bool merge=false,bool nested=false,bool right_outer=false,bool full_outer=false,bool inner_build_left=false) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"left-a.parquet",b=directory.path/"left-b.parquet";
     const auto cfile=directory.path/"right-a.parquet",dfile=directory.path/"right-b.parquet";
@@ -988,7 +998,7 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         scenarios={{{},false},{{false,false,true},true},{{false,true},true},{{false,true,true},true},
             {{false,false,true,true},true},{{},true,false,true},{{},true,true,false},{{},true,true,true},{{},false,false,false,true}};
         for(auto &scenario:scenarios) {
-            scenario.join.existence=existence;scenario.join.broadcast=broadcast;scenario.join.outer=broadcast_outer;scenario.join.merge=merge;scenario.join.no_hint=merge && scenario.projected;scenario.join.nested=nested?1:0;
+            scenario.join.build_left=inner_build_left;scenario.join.existence=existence;scenario.join.broadcast=broadcast;scenario.join.outer=broadcast_outer;scenario.join.merge=merge;scenario.join.no_hint=merge && scenario.projected;scenario.join.nested=nested?1:0;
         }
         // Inner/Semi residual '<' rejects NULL, so keep their upper IS NULL
         // case meaningful. Anti keeps UNKNOWN nonmatches; exercise that branch.
@@ -1016,12 +1026,20 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         }
     }
     if(nested)for(unsigned variant:{2u,3u,4u,5u}) {
-        JoinCase options;options.broadcast=true;options.outer=broadcast_outer;options.existence=existence;options.nested=variant;options.right_outer=right_outer;options.build_left=right_outer;
+        JoinCase options;options.broadcast=true;options.outer=broadcast_outer;options.existence=existence;options.nested=variant;options.right_outer=right_outer;options.build_left=right_outer || inner_build_left;
         scenarios.push_back({options,true});
     }
-    if(nested && (broadcast_outer || right_outer || existence)) {
-        JoinCase options;options.broadcast=true;options.outer=broadcast_outer;options.existence=existence;options.nested=6;options.right_outer=right_outer;options.build_left=right_outer;
+    if(nested && (broadcast_outer || right_outer || existence || inner_build_left)) {
+        JoinCase options;options.broadcast=true;options.outer=broadcast_outer;options.existence=existence;options.nested=6;options.right_outer=right_outer;options.build_left=right_outer || inner_build_left;
         scenarios.push_back({options,true});
+    }
+    if(inner_build_left && !nested) {
+        JoinCase failed;failed.broadcast=true;failed.build_left=true;failed.all_fail=true;scenarios.push_back({failed,false});
+    }
+    if(inner_build_left) {
+        JoinCase projected_input;projected_input.broadcast=true;projected_input.build_left=true;
+        projected_input.input_project=true;projected_input.composite=!nested;projected_input.residual=true;projected_input.nested=nested?1:0;
+        scenarios.push_back({projected_input,true});
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
@@ -1037,8 +1055,12 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         if(scenario.join.composite)condition+=scenario.join.nested?" AND l.value<r.value":" AND l.value=r.value";
         if(scenario.join.residual)condition+=scenario.join.composite?" AND l.key<r.value":" AND l.value<r.value";
         if(scenario.join.all_fail)condition+=" AND l.value<r.key";
-        const auto left_sql=scenario.nonnull_left?"read_parquet("+sql_string(nonnull_file.string())+")":scenario.empty_left?"(SELECT * FROM "+l+" WHERE false)":l;
-        const auto right_sql=scenario.nonnull_right?"read_parquet("+sql_string(nonnull_file.string())+")":scenario.empty_right?"(SELECT * FROM "+r+" WHERE false)":r;
+        auto left_sql=scenario.nonnull_left?"read_parquet("+sql_string(nonnull_file.string())+")":scenario.empty_left?"(SELECT * FROM "+l+" WHERE false)":l;
+        auto right_sql=scenario.nonnull_right?"read_parquet("+sql_string(nonnull_file.string())+")":scenario.empty_right?"(SELECT * FROM "+r+" WHERE false)":r;
+        if(scenario.join.input_project) {
+            left_sql="(SELECT * FROM "+left_sql+" WHERE value IS NOT NULL)";
+            right_sql="(SELECT * FROM "+right_sql+" WHERE value IS NOT NULL)";
+        }
         const auto expected=std::string("SELECT ")+(existence?(scenario.projected?"l.value,l.key":"l.key,l.value"):
             (scenario.projected?"l.value,r.value,l.key":"l.key,l.value,r.key,r.value"))+
             " FROM "+left_sql+" l "+(full_outer?"FULL OUTER JOIN ":right_outer?"RIGHT JOIN ":existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":(broadcast || merge) && !broadcast_outer?"JOIN ":"LEFT JOIN ")+right_sql+" r ON "+condition+
@@ -1210,14 +1232,16 @@ int main(int argc,char **argv) {
         const bool broadcast_join=argc==2 && std::string(argv[1])=="--broadcast-join";
         const bool semi_join=argc==2 && std::string(argv[1])=="--semi-join";
         const bool anti_join=argc==2 && std::string(argv[1])=="--anti-join";
+        const bool broadcast_build_left_join=argc==2 && std::string(argv[1])=="--broadcast-build-left-join";
+        const bool nested_build_left_join=argc==2 && std::string(argv[1])=="--nested-build-left-join";
         const bool broadcast_right_join=argc==2 && std::string(argv[1])=="--broadcast-right-join";
         const bool full_join=argc==2 && std::string(argv[1])=="--full-join";
         const bool right_join=argc==2 && std::string(argv[1])=="--right-join";
         const bool left_join=argc==2 && std::string(argv[1])=="--left-join";
         const bool global_sort=argc==2 && std::string(argv[1])=="--sort";
         const bool local_sort=argc==2 && std::string(argv[1])=="--local-sort";
-        if(argc!=1 && !full_join && !nested_right_join && !broadcast_right_join && !right_join && !merge_semi_join && !merge_anti_join && !merge_left_join && !nested_semi_join && !nested_anti_join && !nested_left_join && !nested_join && !merge_join && !hash && !join && !left_join && !broadcast_join && !broadcast_left_join && !broadcast_semi_join && !broadcast_anti_join && !semi_join && !anti_join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--full-join|--nested-right-join|--broadcast-right-join|--right-join|--join|--nested-join|--nested-left-join|--nested-semi-join|--nested-anti-join|--merge-join|--merge-left-join|--merge-semi-join|--merge-anti-join|--left-join|--broadcast-join|--broadcast-left-join|--broadcast-semi-join|--broadcast-anti-join|--semi-join|--anti-join|--sort|--local-sort]");
-        Directory directory;if(full_join)run_left_join(directory,0,false,false,false,false,false,true);else if(nested_right_join)run_left_join(directory,0,true,false,false,true,true);else if(broadcast_right_join)run_left_join(directory,0,true,false,false,false,true);else if(right_join)run_left_join(directory,0,false,false,false,false,true);else if(merge_semi_join || merge_anti_join)run_left_join(directory,merge_semi_join?1:2,false,false,true);else if(nested_semi_join || nested_anti_join)run_left_join(directory,nested_semi_join?1:2,true,false,false,true);else if(nested_left_join)run_left_join(directory,0,true,true,false,true);else if(nested_join)run_left_join(directory,0,true,false,false,true);else if(merge_left_join)run_left_join(directory,0,false,true,true);else if(merge_join)run_left_join(directory,0,false,false,true);else if(broadcast_semi_join || broadcast_anti_join)run_left_join(directory,broadcast_semi_join?1:2,true);else if(broadcast_left_join)run_left_join(directory,0,true,true);else if(broadcast_join)run_left_join(directory,0,true);else if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
-        std::cout<<"Native QueryExecution "<<(full_join?"FullOuterJoin":nested_right_join?"BroadcastNestedLoopRightOuterJoin":broadcast_right_join?"BroadcastRightOuterJoin":right_join?"RightOuterJoin":merge_semi_join?"SortMergeLeftSemiJoin":merge_anti_join?"SortMergeLeftAntiJoin":merge_left_join?"SortMergeLeftOuterJoin":nested_semi_join?"BroadcastNestedLoopLeftSemiJoin":nested_anti_join?"BroadcastNestedLoopLeftAntiJoin":nested_left_join?"BroadcastNestedLoopLeftOuterJoin":nested_join?"BroadcastNestedLoopInnerJoin":merge_join?"SortMergeInnerJoin":broadcast_semi_join?"BroadcastLeftSemiJoin":broadcast_anti_join?"BroadcastLeftAntiJoin":broadcast_left_join?"BroadcastLeftOuterJoin":broadcast_join?"BroadcastInnerJoin":semi_join?"LeftSemiJoin":anti_join?"LeftAntiJoin":left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
+        if(argc!=1 && !broadcast_build_left_join && !nested_build_left_join && !full_join && !nested_right_join && !broadcast_right_join && !right_join && !merge_semi_join && !merge_anti_join && !merge_left_join && !nested_semi_join && !nested_anti_join && !nested_left_join && !nested_join && !merge_join && !hash && !join && !left_join && !broadcast_join && !broadcast_left_join && !broadcast_semi_join && !broadcast_anti_join && !semi_join && !anti_join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--broadcast-build-left-join|--nested-build-left-join|--full-join|--nested-right-join|--broadcast-right-join|--right-join|--join|--nested-join|--nested-left-join|--nested-semi-join|--nested-anti-join|--merge-join|--merge-left-join|--merge-semi-join|--merge-anti-join|--left-join|--broadcast-join|--broadcast-left-join|--broadcast-semi-join|--broadcast-anti-join|--semi-join|--anti-join|--sort|--local-sort]");
+        Directory directory;if(broadcast_build_left_join)run_left_join(directory,0,true,false,false,false,false,false,true);else if(nested_build_left_join)run_left_join(directory,0,true,false,false,true,false,false,true);else if(full_join)run_left_join(directory,0,false,false,false,false,false,true);else if(nested_right_join)run_left_join(directory,0,true,false,false,true,true);else if(broadcast_right_join)run_left_join(directory,0,true,false,false,false,true);else if(right_join)run_left_join(directory,0,false,false,false,false,true);else if(merge_semi_join || merge_anti_join)run_left_join(directory,merge_semi_join?1:2,false,false,true);else if(nested_semi_join || nested_anti_join)run_left_join(directory,nested_semi_join?1:2,true,false,false,true);else if(nested_left_join)run_left_join(directory,0,true,true,false,true);else if(nested_join)run_left_join(directory,0,true,false,false,true);else if(merge_left_join)run_left_join(directory,0,false,true,true);else if(merge_join)run_left_join(directory,0,false,false,true);else if(broadcast_semi_join || broadcast_anti_join)run_left_join(directory,broadcast_semi_join?1:2,true);else if(broadcast_left_join)run_left_join(directory,0,true,true);else if(broadcast_join)run_left_join(directory,0,true);else if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
+        std::cout<<"Native QueryExecution "<<(broadcast_build_left_join?"BroadcastInnerBuildLeftJoin":nested_build_left_join?"BroadcastNestedLoopInnerBuildLeftJoin":full_join?"FullOuterJoin":nested_right_join?"BroadcastNestedLoopRightOuterJoin":broadcast_right_join?"BroadcastRightOuterJoin":right_join?"RightOuterJoin":merge_semi_join?"SortMergeLeftSemiJoin":merge_anti_join?"SortMergeLeftAntiJoin":merge_left_join?"SortMergeLeftOuterJoin":nested_semi_join?"BroadcastNestedLoopLeftSemiJoin":nested_anti_join?"BroadcastNestedLoopLeftAntiJoin":nested_left_join?"BroadcastNestedLoopLeftOuterJoin":nested_join?"BroadcastNestedLoopInnerJoin":merge_join?"SortMergeInnerJoin":broadcast_semi_join?"BroadcastLeftSemiJoin":broadcast_anti_join?"BroadcastLeftAntiJoin":broadcast_left_join?"BroadcastLeftOuterJoin":broadcast_join?"BroadcastInnerJoin":semi_join?"LeftSemiJoin":anti_join?"LeftAntiJoin":left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

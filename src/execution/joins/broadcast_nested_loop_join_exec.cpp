@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/native_broadcast_join.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -100,14 +101,12 @@ std::string BroadcastNestedLoopJoinExec::code_arguments() const {
 }
 SparkPlan::JsonFields BroadcastNestedLoopJoinExec::json_fields() const { return {{"joinType", quote_json(join_type()->to_string())}, {"buildSide", quote_json(build_side().to_string())}}; }
 PlanningRDD::Ptr BroadcastNestedLoopJoinExec::do_execute() const {
-    const bool supported=((c::CurrentAccess::get().cast<const c::Inner>(join_type()) ||
-        c::CurrentAccess::get().cast<const c::LeftOuter>(join_type()) || c::LeftSemiOrAnti::unapply(join_type())) && build_side()==c::BuildRight) ||
-        (c::CurrentAccess::get().cast<const c::RightOuter>(join_type()) && build_side()==c::BuildLeft);
-    if (!supported)
-        throw std::invalid_argument("native BroadcastNestedLoopJoin requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
+    const NativeBroadcastJoinSides sides(build_side());
+    if (!sides.supports(join_type()))
+        throw std::invalid_argument("native BroadcastNestedLoopJoin requires Inner either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
     // Spark evaluates the complete broadcast relation before streamed.execute.
-    auto build=(build_side()==c::BuildLeft?left():right())->execute_broadcast_value();
-    auto stream=(build_side()==c::BuildLeft?right():left())->execute();
+    auto build=children()[sides.build_index]->execute_broadcast_value();
+    auto stream=children()[sides.stream_index]->execute();
     auto result=rdd_backend()->broadcast_nested_loop_join(c::CurrentAccess::get().cast<const BroadcastNestedLoopJoinExec>(self()),
         std::move(stream),build);
     if(!result)throw std::logic_error("BroadcastNestedLoopJoin backend returned null");

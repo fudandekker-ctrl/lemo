@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/native_broadcast_join.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
@@ -240,21 +241,17 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             return;
         }
         if (const auto join=plan_cast<const joins::BroadcastNestedLoopJoinExec>(node)) {
-            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->build_side()==c::BuildLeft?join->left():join->right());
-            const bool supported=((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
-                c::LeftSemiOrAnti::unapply(join->join_type())) && join->build_side()==c::BuildRight) ||
-                (plan_cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft);
-            if(supported && build) {
-                visit(join->build_side()==c::BuildLeft?join->right():join->left());visit(build->child());return;
+            const joins::NativeBroadcastJoinSides sides(join->build_side());
+            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->children()[sides.build_index]);
+            if(sides.supports(join->join_type()) && build) {
+                visit(join->children()[sides.stream_index]);visit(build->child());return;
             }
         }
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
-            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->build_side()==c::BuildLeft?join->left():join->right());
-            const bool supported=((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
-                c::LeftSemiOrAnti::unapply(join->join_type())) && join->build_side()==c::BuildRight) ||
-                (plan_cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft);
-            if (supported && !join->is_null_aware_anti_join() && build) {
-                visit(join->build_side()==c::BuildLeft?join->right():join->left());visit(build->child());return;
+            const joins::NativeBroadcastJoinSides sides(join->build_side());
+            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->children()[sides.build_index]);
+            if (sides.supports(join->join_type()) && !join->is_null_aware_anti_join() && build) {
+                visit(join->children()[sides.stream_index]);visit(build->child());return;
             }
         }
 

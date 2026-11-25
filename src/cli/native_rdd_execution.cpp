@@ -1363,7 +1363,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     require(parent.layout->owner()==input && parent.schema==native_rdd_task_output_schema(*input),
                         "native broadcast input lost its complete actual producer layout");
                     add_input(uint32_t(side),parent.ref,parent.output,parent.schema,
-                        (side==size_t(broadcast->build_left()?0:1))?p::ConsumptionDomain::ReplicatedBuild:p::ConsumptionDomain::PerPartition);
+                        (side==size_t(broadcast->sides().build_index))?p::ConsumptionDomain::ReplicatedBuild:p::ConsumptionDomain::PerPartition);
                 }
             } else if(join_body) {
                 for(size_t side=0;side<2;++side) {
@@ -1556,7 +1556,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 if(broadcast->is_nested_loop()) {
                     const p::RegionRef predicate{session,p::RegionId(next_region++)};description.regions.push_back(predicate);
                     request.kind=p::PhysicalNodeKind::PartitionedNestedLoopJoin;
-                    const uint32_t build_port=broadcast->build_left()?0:1,probe_port=1-build_port;
+                    const auto roles=broadcast->sides();
+                    const uint32_t build_port=roles.build_index,probe_port=roles.stream_index;
                     request.broadcast=p::PhysicalBroadcastPorts{build_port,probe_port};
                     const auto physical=e::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(broadcast->region());
                     const auto type=e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type())?p::JoinType::LeftSemi:
@@ -1586,7 +1587,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     for(uint32_t side=0;side<2;++side)for(const auto &key:spec.keys)
                         request.partition_keys.push_back({side,side?key.right.ordinal:key.left.ordinal});
                     spec.predicate={session,p::RegionId(next_region++)};description.regions.push_back(spec.predicate);
-                    const uint32_t build_port=broadcast->build_left()?0:1,probe_port=1-build_port;
+                    const auto roles=broadcast->sides();
+                    const uint32_t build_port=roles.build_index,probe_port=roles.stream_index;
                     request.kind=p::PhysicalNodeKind::BroadcastJoin;request.broadcast=p::PhysicalBroadcastPorts{build_port,probe_port};
                     request.selected_node=std::make_shared<p::BroadcastJoinNode>(description,p::BroadcastJoinSpec{std::move(spec),build_port,probe_port});
                 }
@@ -1676,7 +1678,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         } else for(uint32_t bucket=0;bucket<uint32_t(region.root->get_num_partitions());++bucket) {
             pc::ComputationPartition part;part.id=bucket;part.partition_id=bucket;
             if(broadcast_body) {
-                const uint32_t build_port=broadcast->build_left()?0:1,probe_port=1-build_port;
+                const auto roles=broadcast->sides();
+                const uint32_t build_port=roles.build_index,probe_port=roles.stream_index;
                 const auto &probe=graph.computations.at(outputs.at(region.parents[probe_port]).computation);
                 auto &build=graph.computations.at(outputs.at(region.parents[build_port]).computation);
                 require(probe.partitions.size()==size_t(broadcast->get_num_partitions()) && !build.partitions.empty(),
